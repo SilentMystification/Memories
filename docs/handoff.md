@@ -21,7 +21,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
-| Android, iOS | Built by CI, with tabs instead of windows. Never run on a real phone. |
+| Android, iOS | Built by CI, with tabs instead of windows. Android showed 60 photos on an emulator and survived switching apps. **iOS has not shown a photo yet**, only its controls and the question about access. Never run on a real phone. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
@@ -32,6 +32,11 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
 - System notifications: under Xvfb, `notify-send` delivered them to a stand-in D-Bus service, only while another window was in front.
 - `cargo check` of `thumbdb`, `gpu`, `codec` and `scheduler` for Windows and macOS targets. The app itself was not checked for them here.
+
+CI, last complete state:
+- `e2511fc`: everything passed except one viewer test on Windows, which waited 30 s for an import. The test now leaves more time for the engine; Windows has not run it since.
+- `94e191b`: lint, the macOS tests and the Linux and macOS builds passed. The iOS trial failed, because the question of its first run stayed on the screen. The other jobs were cancelled by the next push.
+- `044d621`: GitHub started no job, because of the payments or the spending limit of the account. So these are not verified: the corrected iOS trial, the Windows test, and on Android that the menu stays open after a long press (a test on Linux covers it).
 
 ## Measured
 4 virtual cores of an Intel Xeon at 2.3 GHz, release build. Nothing here says anything about GPU speed.
