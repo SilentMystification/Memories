@@ -1,12 +1,14 @@
 //! One window: input in, frames out.
 
-use crate::camera::{Camera, Frame};
+use crate::camera::{Camera, Frame, Movement};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
 use crate::menu::{ease, Choice, Menu};
 use crate::motion::{Motion, Turn};
 use crate::panel::{Change, Panel};
-use crate::photos::{group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Look};
+use crate::photos::{
+    group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
+};
 use crate::picker::{Answer, Picker, Purpose};
 use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
@@ -15,9 +17,10 @@ use crate::theme::{alpha, LABELS};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    fields, Criterion, FolderId, PhotoId, Scene, Trouble, View, ViewId, MAIN_VIEW,
+    fields, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -28,6 +31,9 @@ const FIRST_STEP: f64 = 1.0 / 60.0;
 /// Longest step, in seconds. Down to four frames per second, movement keeps its
 /// speed.
 const LONGEST_STEP: f64 = 0.25;
+/// A canvas dragged by more than this share of the window's shortest side in a
+/// second is passing photos, not looking at them.
+const DRAGGED_FAST: f64 = 0.5;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 
@@ -97,6 +103,14 @@ pub struct Viewer {
     /// Nothing was moving in the last frame, so none followed it at once.
     paused: bool,
     camera: Camera,
+    /// The view of the last frame.
+    seen: crate::camera::View,
+    /// Until when the canvas counts as dragged quickly.
+    dragged_until: f64,
+    /// Originals asked for in the last frame, with their sizes.
+    loading: HashMap<PhotoId, u32>,
+    /// What the last frame drew.
+    drawn: Plan,
     motion: Motion,
     /// When the user last did anything.
     last_input: f64,
@@ -156,6 +170,10 @@ impl Viewer {
             now: 0.0,
             paused: true,
             camera: Camera::new(size),
+            seen: Camera::new(size).view,
+            dragged_until: f64::MIN,
+            loading: HashMap::new(),
+            drawn: Plan::default(),
             motion: Motion::default(),
             last_input: f64::MIN,
             input_time: 0.0,
@@ -314,6 +332,7 @@ impl Viewer {
             }
             if !self.placed {
                 self.camera.jump();
+                self.seen = self.camera.view;
             }
             self.placed = true;
         } else if regrouped {
@@ -324,6 +343,7 @@ impl Viewer {
             if open_before != Some(self.scene.photo_id(index)) {
                 self.open_photo(Some(index));
                 self.camera.jump();
+                self.seen = self.camera.view;
             }
         }
     }
@@ -882,6 +902,7 @@ impl Viewer {
         });
         let mut busy = self.camera.update(seconds);
         let moving = busy;
+        busy |= self.camera.is_pinching();
         busy |= self.panel.update(seconds);
         if let Some(menu) = &mut self.menu {
             busy |= menu.update(seconds);
@@ -942,6 +963,9 @@ impl Viewer {
             shared.text.changed = false;
         }
 
+        let movement = self.movement(seconds, now);
+        busy |= now < self.dragged_until;
+        let goal = self.camera.goal();
         let look = Look {
             camera: &self.camera,
             motion: &self.motion,
@@ -949,12 +973,19 @@ impl Viewer {
             cursor: self.cursor,
             max: shared.preferences.settings.max_thumb,
             whole: self.is_single(),
-            still: !moving,
+            goal: &goal,
+            movement,
+            asked: &self.loading,
             now,
         };
         let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
         busy |= plan.busy;
         busy |= shared.want(self.id, &plan.wants, now);
+        let originals = plan.wants.iter().filter_map(|want| match want.source {
+            Source::Original(px) => Some((want.photo, px)),
+            Source::Thumb(_) => None,
+        });
+        self.loading = originals.collect();
         if let Some((_, until)) = &self.message {
             if now >= *until {
                 self.message = None;
@@ -994,6 +1025,7 @@ impl Viewer {
             draws: &draws.1,
         };
         shared.renderer.render(&shared.gpu, target, &frame);
+        self.drawn = plan;
         self.paused = !busy && !drifting && !waiting;
         if busy {
             Next::Now
@@ -1001,6 +1033,26 @@ impl Viewer {
             Next::Soon
         } else {
             Next::OnChange
+        }
+    }
+
+    /// The camera's movement, or that the canvas is dragged across many photos,
+    /// which the camera follows without moving on its own.
+    fn movement(&mut self, seconds: f64, now: f64) -> Movement {
+        let (view, seen) = (self.camera.view, self.seen);
+        self.seen = view;
+        let movement = self.camera.movement();
+        if movement != Movement::Rest {
+            return movement;
+        }
+        let moved = (view.x - seen.x).hypot(view.y - seen.y) * view.zoom;
+        if moved > DRAGGED_FAST * self.camera.shortest_side() * seconds && moved > 1.0 {
+            self.dragged_until = now + 0.1;
+        }
+        if now < self.dragged_until {
+            Movement::Panning
+        } else {
+            Movement::Rest
         }
     }
 
@@ -1358,6 +1410,22 @@ impl Viewer {
         if pick {
             self.actions.push(Action::PickFolder(None));
         }
+    }
+
+    /// For tests: what was drawn for a photo in the last frame, bottom first.
+    #[doc(hidden)]
+    pub fn layers(&self, index: usize) -> Vec<(Layer, f32)> {
+        let layers = self.drawn.layers(self.photo_position(index));
+        layers
+            .iter()
+            .map(|(layer, quad)| (*layer, quad.alpha))
+            .collect()
+    }
+
+    /// For tests: whether the camera moves on its own.
+    #[doc(hidden)]
+    pub fn is_heading(&self) -> bool {
+        self.camera.view != self.camera.target()
     }
 
     /// For tests: center and zoom of the canvas.

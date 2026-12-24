@@ -182,6 +182,19 @@ fn imports_shows_and_remembers() {
     assert_eq!((original.width, original.height), (200, 300));
     assert!(original.full);
 
+    // A list that was sent before the original was received still names it,
+    // which must not decode it again.
+    let again = vec![want(first, Source::Original(300))];
+    ui.engine.want(again.clone());
+    ui.engine.want(again.clone());
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("nothing", |_| true);
+    assert_eq!(ui.originals.len(), 1);
+    // Once it was left out, it can be asked for again.
+    ui.engine.want(Vec::new());
+    ui.engine.want(again);
+    ui.until("the original again", |ui| ui.originals.len() == 2);
+
     // Grouping by device gives two groups below the root.
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.criteria = vec![Criterion::Device];

@@ -390,6 +390,7 @@ impl Context {
             photo,
             width: image.width,
             height: image.height,
+            orientation: 1,
             rgba: rgba(&image),
             substitute: false,
             // One smaller than asked for is all there is.
@@ -758,6 +759,7 @@ impl Context {
             photo,
             width: reduced.width,
             height: reduced.height,
+            orientation: 1,
             rgba: rgba(&reduced),
             substitute: false,
             full: longest / divisor >= whole || longest / divisor * 2 > most,

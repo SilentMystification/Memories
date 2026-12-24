@@ -8,10 +8,11 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Engine, Event, Folder, FolderId, Preferences, Progress, Scene, ViewId, Want, MAIN_VIEW,
+    Engine, Event, Folder, FolderId, PhotoId, Preferences, Progress, Scene, Source, ViewId, Want,
+    MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -36,6 +37,8 @@ pub struct Shared {
     wants: BTreeMap<ViewId, Vec<Want>>,
     wants_changed: bool,
     wants_sent: f64,
+    /// Originals in the last list that was sent.
+    originals_sent: HashSet<(PhotoId, Source)>,
     last_view: ViewId,
 }
 
@@ -62,6 +65,7 @@ impl Shared {
             wants: BTreeMap::new(),
             wants_changed: false,
             wants_sent: f64::MIN,
+            originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
         }
     }
@@ -165,6 +169,27 @@ impl Shared {
         &self.preferences
     }
 
+    /// For tests: the originals last asked of the engine, with their sizes.
+    #[doc(hidden)]
+    pub fn originals_asked(&self) -> Vec<(PhotoId, u32)> {
+        let sizes = self
+            .originals_sent
+            .iter()
+            .filter_map(|(photo, source)| match source {
+                Source::Original(px) => Some((*photo, *px)),
+                Source::Thumb(_) => None,
+            });
+        let mut asked: Vec<_> = sizes.collect();
+        asked.sort_by_key(|(photo, px)| (photo.0, *px));
+        asked
+    }
+
+    /// For tests: an original as if the engine had decoded it.
+    #[doc(hidden)]
+    pub fn give_original(&mut self, original: memories_engine::Original) {
+        self.photos.add_original(&self.gpu, original);
+    }
+
     /// For tests: longest side of the original that is ready to be drawn.
     #[doc(hidden)]
     pub fn original_size(&self, photo: memories_engine::PhotoId) -> Option<u32> {
@@ -262,9 +287,20 @@ impl Shared {
     }
 
     fn send_wants(&mut self, now: f64) -> bool {
-        if self.wants_changed && now - self.wants_sent >= WANT_INTERVAL {
-            self.engine
-                .want(self.wants.values().flatten().copied().collect());
+        let original = |want: &&Want| matches!(want.source, Source::Original(_));
+        // The user waits for an original, so asking for one does not.
+        let urgent = self.wants_changed
+            && self
+                .wants
+                .values()
+                .flatten()
+                .filter(original)
+                .any(|want| !self.originals_sent.contains(&(want.photo, want.source)));
+        if self.wants_changed && (urgent || now - self.wants_sent >= WANT_INTERVAL) {
+            let wants: Vec<Want> = self.wants.values().flatten().copied().collect();
+            let originals = wants.iter().filter(original);
+            self.originals_sent = originals.map(|w| (w.photo, w.source)).collect();
+            self.engine.want(wants);
             self.wants_changed = false;
             self.wants_sent = if now == f64::MAX {
                 self.wants_sent

@@ -96,6 +96,9 @@ pub struct Original {
     pub photo: PhotoId,
     pub width: u32,
     pub height: u32,
+    /// EXIF orientation, 1 to 8, by which the pixels have to be turned to be
+    /// upright. Drawing does that for nothing; turning them first takes long.
+    pub orientation: u16,
     /// sRGB with an opaque fourth channel.
     pub rgba: Vec<u8>,
     /// Cannot get any sharper.
