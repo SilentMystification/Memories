@@ -214,6 +214,12 @@ fn write(@builtin(global_invocation_id) id: vec3u) {
     }
 }
 
+// `value` in one component, zero in the others. Direct3D's compiler rejects
+// writing to a component chosen at run time.
+fn in_component(component: u32, value: i32) -> vec4i {
+    return select(vec4i(), vec4i(value), vec4u(0u, 1u, 2u, 3u) == vec4u(component));
+}
+
 fn low_half(word: u32) -> i32 {
     return bitcast<i32>(word << 16u) >> 16u;
 }
@@ -227,7 +233,7 @@ fn sum_dc(@builtin(global_invocation_id) id: vec3u) {
     var sum = vec4i();
     for (var b = 0u; b < image.blocks_per_mcu; b++) {
         let component = block_info(image, b) >> 16u;
-        sum[component] += low_half(atomicLoad(&coefficients[(first + b) * 32u]));
+        sum += in_component(component, low_half(atomicLoad(&coefficients[(first + b) * 32u])));
     }
     dc[id.x] = sum;
 }
@@ -242,7 +248,7 @@ fn apply_dc(@builtin(global_invocation_id) id: vec3u) {
     for (var b = 0u; b < image.blocks_per_mcu; b++) {
         let component = block_info(image, b) >> 16u;
         let word = atomicLoad(&coefficients[(first + b) * 32u]);
-        sum[component] += low_half(word);
+        sum += in_component(component, low_half(word));
         atomicStore(
             &coefficients[(first + b) * 32u],
             (word & 0xFFFF0000u) | (u32(sum[component]) & 0xFFFFu),

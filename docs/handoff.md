@@ -47,6 +47,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
 - Real photos. All tests use synthetic images.
 - The app with 1M photos. Only layout and catalog were measured at that size.
+- Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
 ## Missing
 - GPU decoding after the coefficients (inverse DCT, color, resize, BC1), then using it for import, and the second GPU.
