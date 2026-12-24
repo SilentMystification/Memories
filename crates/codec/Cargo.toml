@@ -6,6 +6,7 @@ license.workspace = true
 
 [dev-dependencies]
 memories-testkit.workspace = true
+zune-jpeg.workspace = true
 
 [lints]
 workspace = true

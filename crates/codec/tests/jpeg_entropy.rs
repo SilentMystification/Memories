@@ -11,7 +11,12 @@ fn decode(file: &[u8], bits: u32) -> Result<entropy::Decoded, Error> {
 
 #[test]
 fn parallel_matches_sequential() {
-    for sampling in [Sampling::S444, Sampling::S422, Sampling::S420, Sampling::Gray] {
+    for sampling in [
+        Sampling::S444,
+        Sampling::S422,
+        Sampling::S420,
+        Sampling::Gray,
+    ] {
         for restart_interval in [0, 1, 7] {
             for (width, height) in [(1, 1), (17, 33), (320, 200)] {
                 let spec = JpegSpec {
@@ -79,4 +84,17 @@ fn damaged_files_never_panic() {
         }
         let _ = decode(&file, 128);
     }
+}
+
+#[test]
+fn rgb_component_names_go_to_the_cpu_decoder() {
+    let mut file = jpeg(&JpegSpec::default());
+    let frame = file.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
+    let scan = file.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
+    for (i, name) in b"RGB".iter().enumerate() {
+        file[frame + 10 + i * 3] = *name;
+        file[scan + 5 + i * 2] = *name;
+    }
+    let error = Header::parse(&file).unwrap_err();
+    assert_eq!(error, Error::Unsupported("RGB color"));
 }

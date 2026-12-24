@@ -58,7 +58,8 @@ impl Scan {
         let data = file
             .get(header.scan_start..)
             .ok_or(Error::Malformed("no image data"))?;
-        if data.len() > (u32::MAX / 8) as usize {
+        // Bit positions are u32 and may run a little past the end.
+        if data.len() > (u32::MAX / 8) as usize - 64 {
             return Err(Error::Unsupported("too large"));
         }
         let (mcus_x, mcus_y) = header.mcus();
@@ -114,7 +115,10 @@ impl Scan {
         }
         // A block takes at least two bits. Checking here stops a tiny file from
         // claiming huge dimensions and forcing a huge allocation.
-        if segments.iter().any(|s| s.blocks > (s.end_bit - s.start_bit) / 2) {
+        if segments
+            .iter()
+            .any(|s| s.blocks > (s.end_bit - s.start_bit) / 2)
+        {
             return Err(Error::Malformed("too little image data"));
         }
         Ok(Self { bytes, segments })
@@ -136,9 +140,9 @@ impl Scan {
         let table = &tables[state.block as usize];
         let is_dc = state.coef == 0;
         let huff = if is_dc { table.dc } else { table.ac };
-        let decoded = huff
-            .lookup(self.peek16(state.bit))
-            .filter(|&(_, s)| if is_dc { s <= 11 } else { s & 15 <= 10 });
+        let decoded =
+            huff.lookup(self.peek16(state.bit))
+                .filter(|&(_, s)| if is_dc { s <= 11 } else { s & 15 <= 10 });
         let Some((length, symbol)) = decoded else {
             // Expected while out of step: skip a bit and carry on.
             return Symbol {
@@ -202,7 +206,10 @@ pub struct Decoded {
 /// Decodes all coefficients using subsequences of `subsequence_bits`.
 /// `u32::MAX` gives ordinary sequential decoding.
 pub fn decode(header: &Header, scan: &Scan, subsequence_bits: u32) -> Result<Decoded, Error> {
-    assert!(subsequence_bits >= 32, "subsequences must outlast one symbol");
+    assert!(
+        subsequence_bits >= 32,
+        "subsequences must outlast one symbol"
+    );
     let mut tables = Vec::new();
     for (component, c) in header.components.iter().enumerate() {
         for _ in 0..c.h * c.v {
@@ -232,7 +239,10 @@ pub fn decode(header: &Header, scan: &Scan, subsequence_bits: u32) -> Result<Dec
             block[0] = *sum;
         }
     }
-    Ok(Decoded { blocks, sync_passes })
+    Ok(Decoded {
+        blocks,
+        sync_passes,
+    })
 }
 
 fn decode_segment(

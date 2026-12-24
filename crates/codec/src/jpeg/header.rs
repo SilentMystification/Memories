@@ -81,7 +81,11 @@ impl Header {
                 return Err(Error::Malformed("no image data"));
             }
             let length = r.u16()? as usize;
-            let body = r.take(length.checked_sub(2).ok_or(Error::Malformed("segment length"))?)?;
+            let body = r.take(
+                length
+                    .checked_sub(2)
+                    .ok_or(Error::Malformed("segment length"))?,
+            )?;
             let mut body = Reader(body);
             match marker {
                 0xC0 => header.frame(&mut body)?,
@@ -90,11 +94,14 @@ impl Header {
                 0xDB => header.quantization(&mut body)?,
                 0xDD => header.restart_interval = body.u16()?.into(),
                 0xEE => {
-                    adobe_rgb = body.0.len() >= 12 && body.0.starts_with(b"Adobe") && body.0[11] == 0;
+                    adobe_rgb =
+                        body.0.len() >= 12 && body.0.starts_with(b"Adobe") && body.0[11] == 0;
                 }
                 0xDA => {
                     header.scan(&mut body)?;
-                    if adobe_rgb && header.components.len() == 3 {
+                    // Without an Adobe marker, some encoders name components R, G, B.
+                    let rgb = adobe_rgb || header.components.iter().map(|c| c.id).eq(*b"RGB");
+                    if rgb && header.components.len() == 3 {
                         return Err(Error::Unsupported("RGB color"));
                     }
                     header.scan_start = file.len() - r.0.len();
@@ -173,7 +180,11 @@ impl Header {
             }
             let mut table = [0; 64];
             for value in &mut table {
-                *value = if kind >> 4 == 0 { r.u8()?.into() } else { r.u16()? };
+                *value = if kind >> 4 == 0 {
+                    r.u8()?.into()
+                } else {
+                    r.u16()?
+                };
             }
             self.quant[(kind & 15) as usize] = Some(table);
         }
@@ -209,7 +220,10 @@ impl Header {
     }
 
     pub fn blocks_per_mcu(&self) -> u32 {
-        self.components.iter().map(|c| c.h as u32 * c.v as u32).sum()
+        self.components
+            .iter()
+            .map(|c| c.h as u32 * c.v as u32)
+            .sum()
     }
 
     /// Image size in MCUs.
