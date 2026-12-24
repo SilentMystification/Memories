@@ -116,12 +116,16 @@ fn decode_png(file: &[u8]) -> Result<Image, Error> {
     let rgb = match info.color_type {
         png::ColorType::Rgb => pixels,
         png::ColorType::Rgba => pixels
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [over(p[0], p[3]), over(p[1], p[3]), over(p[2], p[3])])
             .collect(),
         png::ColorType::Grayscale => pixels.iter().flat_map(|&g| [g; 3]).collect(),
         png::ColorType::GrayscaleAlpha => pixels
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .flat_map(|p| [over(p[0], p[1]); 3])
             .collect(),
         png::ColorType::Indexed => return Err(message("palette was not expanded")),
@@ -213,12 +217,12 @@ impl Image {
         // Sum source rows, already shrunk horizontally, into each output row.
         let shrink_row = |y: usize, out: &mut [f32]| {
             let row = &self.rgb[y * rows..][..rows];
-            for (span, out) in across.iter().zip(out.chunks_exact_mut(3)) {
+            for (span, out) in across.iter().zip(out.as_chunks_mut::<3>().0.iter_mut()) {
                 let mut sum = [0f32; 3];
                 // Inner pixels count fully, so add them as integers.
                 let inner = &row[(span.first + 1) * 3..span.last.max(span.first + 1) * 3];
                 let mut whole = [0u32; 3];
-                for p in inner.chunks_exact(3) {
+                for p in inner.as_chunks::<3>().0.iter() {
                     for c in 0..3 {
                         whole[c] += linear[p[c] as usize] as u32;
                     }

@@ -1,0 +1,15 @@
+[package]
+name = "memories-duplicates"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memories-codec.workspace = true
+
+[dev-dependencies]
+jpeg-encoder.workspace = true
+memories-testkit.workspace = true
+
+[lints]
+workspace = true

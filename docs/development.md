@@ -23,11 +23,15 @@ This works on machines without a display, so agents can look at their changes. `
 ## GPU tests
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
 
+## Builds
+Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+
 ## Measurements
 ```
 cargo test --release -p memories-cluster -- --ignored --nocapture
 cargo test --release -p memories-catalog -- --ignored --nocapture
 cargo test --release -p memories-codec -- --ignored --nocapture
+cargo test --release -p memories-duplicates -- --ignored --nocapture
 cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 ```
 
@@ -41,6 +45,6 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 | Back out | tap the open photo | click it | Escape |
 | Photo details | long press | right click | |
 | Show everything | button | button | Home or 0 |
-| Settings, add folder, rescan | buttons | buttons | S, O, F5 |
+| Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
 | Reach any control | | | Tab, Enter |

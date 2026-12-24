@@ -978,6 +978,15 @@ name = "memories-core"
 version = "0.1.0"
 
 [[package]]
+name = "memories-duplicates"
+version = "0.1.0"
+dependencies = [
+ "jpeg-encoder",
+ "memories-codec",
+ "memories-testkit",
+]
+
+[[package]]
 name = "memories-engine"
 version = "0.1.0"
 dependencies = [
@@ -986,11 +995,13 @@ dependencies = [
  "memories-cluster",
  "memories-codec",
  "memories-core",
+ "memories-duplicates",
  "memories-ingest",
  "memories-scheduler",
  "memories-testkit",
  "memories-thumbdb",
  "notify",
+ "png",
  "tempfile",
 ]
 

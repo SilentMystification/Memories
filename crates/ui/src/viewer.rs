@@ -11,7 +11,9 @@ use crate::text::{Fonts, Text};
 use crate::theme::{alpha, by_name, Theme};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, Engine, Event, FolderId, Preferences, Progress, Scene, Want};
+use memories_engine::{
+    Criterion, Engine, Event, FolderId, PhotoId, Preferences, Progress, Scene, Want,
+};
 use memories_gpu::{wgpu, Gpu};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -26,6 +28,7 @@ const SETTINGS: u64 = 900;
 const ADD_FOLDER: u64 = 901;
 const SHOW_ALL: u64 = 902;
 const FIRST_FOLDER: u64 = 903;
+const LEAVE_DUPLICATES: u64 = 904;
 
 /// What only the window system can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +74,8 @@ pub struct Viewer {
     /// Photo last flown to, as an index into the scene.
     focused: Option<usize>,
     message: Option<(String, f64)>,
+    /// Photo whose details are shown and whose path is on its way.
+    asked: Option<PhotoId>,
     fatal: Option<String>,
     wants: Vec<Want>,
     wants_sent: f64,
@@ -109,6 +114,7 @@ impl Viewer {
             progress: Progress::default(),
             focused: None,
             message: None,
+            asked: None,
             fatal: None,
             wants: Vec::new(),
             wants_sent: f64::MIN,
@@ -135,6 +141,8 @@ impl Viewer {
     }
 
     pub fn show_message(&mut self, text: String) {
+        // One line only.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.message = Some((text, self.now + MESSAGE_TIME));
     }
 
@@ -180,6 +188,18 @@ impl Viewer {
                 }
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
+                Event::Located(photo, path) => {
+                    // Only if the details of that photo are still wanted.
+                    if self.asked == Some(photo) {
+                        let details = self.message.take().map(|(text, _)| text);
+                        let path = path.display();
+                        self.show_message(match details {
+                            Some(text) => format!("{text} · {path}"),
+                            None => path.to_string(),
+                        });
+                        self.asked = None;
+                    }
+                }
                 Event::Problem(text) => self.show_message(text),
                 Event::Fatal(text) => self.fatal = Some(text),
             }
@@ -187,7 +207,8 @@ impl Viewer {
     }
 
     fn set_scene(&mut self, scene: Arc<Scene>) {
-        let regrouped = scene.criteria != self.scene.criteria;
+        let regrouped =
+            scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
         // Keep the photo that was opened, wherever it is now.
         let focused = self.focused.map(|index| self.scene.photo_id(index));
         self.focused = focused.and_then(|photo| {
@@ -327,8 +348,12 @@ impl Viewer {
                 }
             }
             Gesture::LongPress(at) => {
-                if let Some(text) = self.describe(at) {
-                    self.show_message(text);
+                let canvas = self.camera.to_canvas(at);
+                if let Some(index) = photo_at(&self.scene, canvas) {
+                    self.show_message(self.photo_text(index));
+                    let photo = self.scene.photo_id(index);
+                    self.asked = Some(photo);
+                    self.engine.locate(photo);
                 }
             }
         }
@@ -404,11 +429,6 @@ impl Viewer {
         self.camera.show_all();
     }
 
-    fn describe(&self, at: Point) -> Option<String> {
-        let index = photo_at(&self.scene, self.camera.to_canvas(at))?;
-        Some(self.photo_text(index))
-    }
-
     fn photo_text(&self, index: usize) -> String {
         let snapshot = &self.scene.snapshot;
         let row = self.scene.layout.photos[index].row as usize;
@@ -417,11 +437,11 @@ impl Viewer {
         let taken = photos.taken[row];
         if let Some(day) = Criterion::Day.date_label(day_of(taken)) {
             let minutes = taken.rem_euclid(86_400) / 60;
-            parts.push(format!("{day}  {:02}:{:02}", minutes / 60, minutes % 60));
+            parts.push(format!("{day} {:02}:{:02}", minutes / 60, minutes % 60));
         }
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
-        parts.join("   ·   ")
+        parts.join(" · ")
     }
 
     fn key(&mut self, key: Key) {
@@ -471,6 +491,7 @@ impl Viewer {
             Key::Settings => self.panel.open = !self.panel.open,
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => self.engine.rescan(),
+            Key::FindDuplicates => self.engine.find_duplicates(),
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
         }
     }
@@ -666,6 +687,18 @@ impl Viewer {
             ui.label(text, (w - width) / 2.0, y, width + 1.0, 14.0, 0.75);
         }
 
+        if self.scene.duplicates {
+            let sets = self.scene.layout.groups.len().saturating_sub(1);
+            let label = format!("{sets} duplicated   ·   Show all photos");
+            let left = place(2.0).x;
+            let width = (260.0 * s).min(w - left - target - 2.0 * margin);
+            let rect = Rect::new(left, margin, width, target);
+            ui.surface(rect, 14.0);
+            if ui.button(LEAVE_DUPLICATES, rect, None, &label, false) {
+                self.engine.show_all_photos();
+            }
+        }
+
         // One line at the bottom: errors first, then messages, then the photo.
         let status = progress_text(&self.progress);
         let message = self.message.as_ref().map(|(text, _)| text.clone());
@@ -719,6 +752,10 @@ impl Viewer {
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Rescan) => self.engine.rescan(),
+            Some(Change::FindDuplicates) => {
+                self.panel.open = false;
+                self.engine.find_duplicates();
+            }
             Some(Change::EnableFolder(id, on)) => self.engine.set_folder_enabled(id, on),
             Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
             Some(Change::ForgetFolder(id)) => self.engine.remove_folder(id),

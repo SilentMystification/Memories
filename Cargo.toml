@@ -12,6 +12,7 @@ memories-core = { path = "crates/core" }
 memories-catalog = { path = "crates/catalog" }
 memories-cluster = { path = "crates/cluster" }
 memories-codec = { path = "crates/codec" }
+memories-duplicates = { path = "crates/duplicates" }
 memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
@@ -28,7 +29,7 @@ png = "0.18"
 pollster = "1"
 kamadak-exif = "0.6"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 swash = "0.2"
 tempfile = "3"
 wgpu = "31"

@@ -342,6 +342,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "0" => Key::Home,
             "," | "s" | "S" => Key::Settings,
             "o" | "O" => Key::AddFolder,
+            "d" | "D" => Key::FindDuplicates,
             "f" | "F" => Key::Fullscreen,
             _ => return None,
         },

@@ -175,7 +175,7 @@ mod tests {
     fn keeps_flat_colors_and_gradients() {
         for color in [[0, 0, 0], [255, 255, 255], [255, 0, 0], [12, 200, 99]] {
             let mut image = Image::new(8, 5);
-            for p in image.rgb.chunks_exact_mut(3) {
+            for p in image.rgb.as_chunks_mut::<3>().0.iter_mut() {
                 p.copy_from_slice(&color);
             }
             let result = decode(&encode(&image), 8, 5);
@@ -191,7 +191,11 @@ mod tests {
             // A corner of a larger image: a whole gradient across three pixels
             // is not something photos contain or BC1 can represent.
             let whole = rgb_pixels(64, 64, 2);
-            let rows = whole.chunks_exact(64 * 3).take(height as usize);
+            let rows = whole
+                .as_chunks::<{ 64 * 3 }>()
+                .0
+                .iter()
+                .take(height as usize);
             let image = Image {
                 width,
                 height,

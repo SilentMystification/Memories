@@ -307,7 +307,9 @@ impl Batch {
                     return Err(Failure::Malformed);
                 }
                 let blocks = words[range.start as usize * 32..range.end as usize * 32]
-                    .chunks_exact(32)
+                    .as_chunks::<32>()
+                    .0
+                    .iter()
                     .map(|words| {
                         std::array::from_fn(|i| (words[i / 2] >> (i % 2 * 16)) as u16 as i16)
                     });

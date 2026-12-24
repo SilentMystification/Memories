@@ -5,10 +5,12 @@
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
 mod coordinator;
+mod duplicates;
 mod scene;
 mod tiny;
 mod work;
 
+pub use duplicates::DuplicateSet;
 pub use memories_catalog::{Folder, Snapshot};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
@@ -54,6 +56,8 @@ pub struct Progress {
     pub thumbs_left: usize,
     /// Thumbnails made since the app started.
     pub thumbs_done: usize,
+    /// Photos not yet compared by the search for duplicates.
+    pub comparing: usize,
     /// Photos that could not be read.
     pub failed: usize,
     /// RAW files without a JPEG. They cannot be shown yet.
@@ -62,7 +66,7 @@ pub struct Progress {
 
 impl Progress {
     pub fn is_idle(&self) -> bool {
-        self.folders_scanning + self.files_left + self.thumbs_left == 0
+        self.folders_scanning + self.files_left + self.thumbs_left + self.comparing == 0
     }
 }
 
@@ -91,6 +95,8 @@ pub enum Event {
     /// The wanted original cannot be read. Keep showing the thumbnail.
     Unreadable(PhotoId),
     Progress(Progress),
+    /// Answer to [`Engine::locate`].
+    Located(PhotoId, PathBuf),
     /// Something the user should know, such as a full disk.
     Problem(String),
     /// The library cannot be opened. No more events follow.
@@ -171,6 +177,22 @@ impl Engine {
     /// Looks for new, changed and deleted files in all folders.
     pub fn rescan(&self) {
         self.send(Command::Rescan);
+    }
+
+    /// Searches for copies of the same picture, then shows only those, one group
+    /// per picture. Nothing is deleted.
+    pub fn find_duplicates(&self) {
+        self.send(Command::FindDuplicates);
+    }
+
+    /// Goes back from duplicates to all photos.
+    pub fn show_all_photos(&self) {
+        self.send(Command::ShowAllPhotos);
+    }
+
+    /// Asks where the file of a photo is.
+    pub fn locate(&self, photo: PhotoId) {
+        self.send(Command::Locate(photo));
     }
 
     pub fn set_preferences(&self, preferences: Preferences) {

@@ -75,7 +75,7 @@ pub fn jpeg(spec: &JpegSpec) -> Vec<u8> {
             .expect("EXIF fits in one segment");
     }
     let result = if matches!(spec.sampling, Sampling::Gray) {
-        let gray: Vec<u8> = rgb.chunks_exact(3).map(|p| p[1]).collect();
+        let gray: Vec<u8> = rgb.as_chunks::<3>().0.iter().map(|p| p[1]).collect();
         encoder.encode(&gray, spec.width, spec.height, ColorType::Luma)
     } else {
         encoder.encode(&rgb, spec.width, spec.height, ColorType::Rgb)

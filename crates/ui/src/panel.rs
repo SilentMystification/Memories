@@ -19,6 +19,7 @@ pub enum Change {
     Preferences(Preferences),
     AddFolder,
     Rescan,
+    FindDuplicates,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -248,6 +249,11 @@ impl Panel {
             change = Some(Change::Rescan);
         }
         y += target + gap;
+        let find = Rect::new(left, y, width, target);
+        if ui.button(52, find, None, "Find duplicates", false) {
+            change = Some(Change::FindDuplicates);
+        }
+        y += target + gap;
 
         heading(ui, &mut y, "Library");
         let mut lines = vec![format!("{} photos", snapshot.photos.len())];
@@ -289,6 +295,8 @@ pub fn progress_text(progress: &Progress) -> Option<String> {
         Some(format!("Reading {} files", progress.files_left))
     } else if progress.folders_scanning > 0 {
         Some("Looking for photos".into())
+    } else if progress.comparing > 0 {
+        Some(format!("Comparing {} photos", progress.comparing))
     } else if progress.thumbs_left > 0 {
         Some(format!("Making {} thumbnails", progress.thumbs_left))
     } else {

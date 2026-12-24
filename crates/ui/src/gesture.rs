@@ -24,6 +24,7 @@ pub enum Key {
     Settings,
     AddFolder,
     Rescan,
+    FindDuplicates,
     Fullscreen,
 }
 

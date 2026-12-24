@@ -50,7 +50,7 @@ impl HuffTable {
         out.extend(self.offset.map(|offset| offset as u32));
         let mut values = [0; 256];
         values[..self.values.len()].copy_from_slice(&self.values);
-        let words = values.chunks_exact(4);
+        let words = values.as_chunks::<4>().0.iter();
         out.extend(words.map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
     }
 }

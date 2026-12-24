@@ -63,7 +63,7 @@ impl Format {
             size = [width, height];
             row = width * 4;
             let image = bc1::decode(bc1, width, height);
-            let pixels = image.rgb.chunks_exact(3);
+            let pixels = image.rgb.as_chunks::<3>().0.iter();
             unpacked = pixels
                 .flat_map(|p| [p[0], p[1], p[2], 255])
                 .collect::<Vec<u8>>();
@@ -304,7 +304,13 @@ impl Photos {
             self.tiny = new;
             self.base_group = None;
         }
-        for (i, bytes) in lines.bytes.chunks_exact(TINY_LINE_BYTES).enumerate() {
+        for (i, bytes) in lines
+            .bytes
+            .as_chunks::<TINY_LINE_BYTES>()
+            .0
+            .iter()
+            .enumerate()
+        {
             let line = lines.first + i as u32;
             let layer = line / TINY_LINES;
             if layer < self.tiny.depth_or_array_layers() {

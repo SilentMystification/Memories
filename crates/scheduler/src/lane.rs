@@ -171,7 +171,7 @@ struct Shared {
 impl Shared {
     fn try_reserve(&self, priority: Priority) -> bool {
         self.queued[priority as usize]
-            .fetch_update(SeqCst, SeqCst, |n| (n < self.capacity).then_some(n + 1))
+            .try_update(SeqCst, SeqCst, |n| (n < self.capacity).then_some(n + 1))
             .is_ok()
     }
 

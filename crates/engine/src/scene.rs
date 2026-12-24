@@ -1,3 +1,4 @@
+use crate::DuplicateSet;
 use memories_catalog::Snapshot;
 use memories_cluster::{layout, Criterion, Layout, Photos};
 use memories_core::{PhotoId, ThumbSize};
@@ -30,6 +31,8 @@ pub struct Scene {
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
     pub base: Vec<BasePhoto>,
+    /// Only duplicates are shown, one group per picture.
+    pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
     pub epoch: u32,
 }
@@ -60,6 +63,7 @@ pub(crate) fn build(
     epoch: u32,
     max: ThumbSize,
     reader: &Reader,
+    duplicates: Option<&[DuplicateSet]>,
 ) -> Built {
     let photos = Arc::clone(&snapshot.photos);
     let shown = snapshot.shown();
@@ -69,11 +73,20 @@ pub(crate) fn build(
         device: &photos.device,
         folder: &photos.folder,
     };
-    let layout = layout(input, &shown, &criteria, slots);
+    let layout = match duplicates {
+        None => layout(input, &shown, &criteria, slots),
+        Some(sets) => duplicate_layout(input, &shown, sets),
+    };
     let labels = layout
         .groups
         .iter()
         .map(|group| match group.depth.checked_sub(1) {
+            None if duplicates.is_some() => "Duplicates".into(),
+            Some(_) if duplicates.is_some() => {
+                let exact = duplicates.is_some_and(|sets| sets[group.key as usize].exact);
+                let kind = if exact { "Identical" } else { "Converted" };
+                kind.into()
+            }
             None => "All photos".into(),
             Some(level) => label(&snapshot, criteria[level as usize], group.key),
         })
@@ -105,7 +118,9 @@ pub(crate) fn build(
         .filter(|&row| match reader.info(photos.id[row]) {
             None => true,
             Some(info) => {
-                info.source_key != photos.source_key[row]
+                // Making thumbnails is also what hashes a photo.
+                !photos.hashed[row]
+                    || info.source_key != photos.source_key[row]
                     || (info.max < max && info.width.max(info.height) > info.max.px())
             }
         })
@@ -118,10 +133,36 @@ pub(crate) fn build(
             layout,
             labels,
             base,
+            duplicates: duplicates.is_some(),
             epoch,
         },
         missing,
     }
+}
+
+/// One group per set. Positions are not saved, because sets come and go.
+fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Layout {
+    let mut set_of = vec![u32::MAX; photos.id.len()];
+    for (i, set) in sets.iter().enumerate() {
+        for photo in &set.photos {
+            if let Ok(row) = photos.id.binary_search(photo) {
+                set_of[row] = i as u32;
+            }
+        }
+    }
+    let rows: Vec<u32> = shown
+        .iter()
+        .copied()
+        .filter(|&row| set_of[row as usize] != u32::MAX)
+        .collect();
+    // Grouping by device does what is needed, with sets in place of devices.
+    let photos = Photos {
+        device: &set_of,
+        ..photos
+    };
+    let mut layout = layout(photos, &rows, &[Criterion::Device], &[]);
+    layout.new_slots.clear();
+    layout
 }
 
 fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {

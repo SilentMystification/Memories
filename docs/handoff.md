@@ -16,10 +16,12 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `cluster` | Nested groups, stable slots, no overlaps. |
 | `gpu`, GPU JPEG | **Draft.** Entropy decoding only, up to coefficients. The app does not use it yet. |
 | `ingest`, `engine` | Scan, EXIF, RAW+JPEG pairing, offline drives, folder watching, moved photos, thumbnails, originals. |
+| `duplicates` | Finds identical, resized, recompressed and converted copies. Settings, then "Find duplicates". |
+| CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 
 ## Checks that passed
-Linux x86-64, Rust 1.97, Mesa lavapipe (a software GPU):
+Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - `cargo fmt --all --check`
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
@@ -35,6 +37,7 @@ Linux x86-64, Rust 1.97, Mesa lavapipe (a software GPU):
 | Loading a catalog of 1M photos | 0.23 s |
 | Inserting 1M photos into the catalog | 6.0 s |
 | Thumbnails of one 24 MP JPEG on one core | 0.14 s: decoding 0.10 s, resizing and BC1 0.05 s |
+| Comparing 1M fingerprints for duplicates | 9.6 s, without reading thumbnails |
 | Synchronization passes, synthetic 4:2:0 at quality 95 | 18 with 1024-bit subsequences, 10 with 2048 |
 
 At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is the case for the GPU decoder.
@@ -56,6 +59,13 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Reclaiming space in ThumbDB after photos are removed or replaced.
 - Thumbnails on screen are not refreshed when the photo file changes, until they leave the cache.
 
+## Duplicates: limits
+- The limits were tuned on synthetic pictures. Please try them on real ones, burst shots above all.
+- Cropped, rotated or edited copies are not found, by intention.
+- A copy whose capture time was changed is not found.
+- Two burst shots of the same second that differ only in tiny details could be taken for copies.
+- The view does not update by itself. Search again after adding photos.
+
 ## Decisions to know about
 - Small and large thumbnails are in separate packs, so zoomed-out views read little.
 - One worker per lane is kept free of import work, so viewing stays responsive.
@@ -66,6 +76,6 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 ## Questions for the user
 1. Your local session was to own `ui` and `app`. If it has started on them, which version should stay?
 2. Default grouping is year, then day. Would you prefer device, then day?
-3. If a photo exists twice, both copies are shown. Should identical files be shown once?
+3. Outside the duplicates view, every copy is shown. Should identical files be shown once?
 4. Should RAW files be hashed too? It means reading 25 to 50 MB more per photo, as low-priority work.
 5. Could you run `sync_passes` on some of your own photos? It decides the settings of the GPU decoder.

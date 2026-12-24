@@ -191,6 +191,30 @@ fn slots_are_kept_per_layout() {
 }
 
 #[test]
+fn upgrades_the_first_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    catalog.put_photos(folder, vec![photo("a")]).wait().unwrap();
+    let before = catalog.snapshot().photos;
+    drop(catalog);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "DROP INDEX photo_size;
+         ALTER TABLE photo DROP COLUMN hash;
+         ALTER TABLE photo DROP COLUMN source_key;
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let catalog = Catalog::open(&path).unwrap();
+        assert_eq!(catalog.snapshot().photos, before);
+    }
+}
+
+#[test]
 fn refuses_a_newer_format() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");

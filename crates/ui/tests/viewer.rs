@@ -280,10 +280,14 @@ fn right_click_and_long_press_do_the_same() {
         .as_ref()
         .is_some_and(|text| text.contains("900 × 600")));
 
+    let path = |viewer: &Viewer| viewer.message().is_some_and(|text| text.contains(".jpg"));
+    test.until("the path", path);
+    let clicked = test.viewer.message().map(str::to_owned);
+
     test.viewer.show_message(String::new());
     test.viewer.input(Input::Down(Touch, 1, at));
     test.now += 0.6;
-    test.frame();
+    test.until("the path again", path);
     assert_eq!(test.viewer.message(), clicked.as_deref());
     // Lifting the finger afterwards is not a tap.
     test.viewer.input(Input::Up(Touch, 1, at));

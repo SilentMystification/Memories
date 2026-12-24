@@ -1,5 +1,6 @@
 //! The thread that owns the engine's state and decides what to do next.
 
+use crate::duplicates::DuplicateSet;
 use crate::scene::Scene;
 use crate::tiny::TinyAtlas;
 use crate::work::{self, Context, Events, Slots, Work};
@@ -32,6 +33,9 @@ pub(crate) enum Command {
     RemoveFolder(FolderId),
     EnableFolder(FolderId, bool),
     Rescan,
+    FindDuplicates,
+    ShowAllPhotos,
+    Locate(PhotoId),
     SetPreferences(Preferences),
     Want(Vec<Want>),
     Quit,
@@ -49,6 +53,10 @@ pub(crate) enum Command {
         slots: Slots,
         missing: Vec<PhotoId>,
     },
+    /// Photos left to compare.
+    Comparing(usize),
+    /// `None` if the search failed or was cancelled.
+    DuplicatesFound(Option<Vec<DuplicateSet>>),
     ThumbStored(PhotoId),
     ThumbFailed(PhotoId),
     /// Photo and size of a read, and whether it was there.
@@ -86,6 +94,9 @@ struct Coordinator {
     scene: Arc<Scene>,
     slots: HashMap<String, Slots>,
     epoch: u32,
+    /// Shown instead of all photos.
+    duplicates: Option<Arc<Vec<DuplicateSet>>>,
+    searching: bool,
     layout_running: bool,
     layout_needed: bool,
     last_layout: Option<Instant>,
@@ -184,6 +195,8 @@ pub(crate) fn run(
         scene: Default::default(),
         slots: HashMap::new(),
         epoch: 1,
+        duplicates: None,
+        searching: false,
         layout_running: false,
         layout_needed: true,
         last_layout: None,
@@ -329,6 +342,35 @@ impl Coordinator {
                 self.after(result);
             }
             Command::Rescan => self.rescan(),
+            Command::FindDuplicates => {
+                if !self.searching {
+                    let work = Work::Duplicates(self.catalog.snapshot());
+                    self.searching = self.submit(work, Priority::Import, 0).is_some();
+                    self.progress.comparing = self.searching as usize;
+                }
+            }
+            Command::Comparing(left) => self.progress.comparing = left,
+            Command::DuplicatesFound(found) => {
+                self.searching = false;
+                self.progress.comparing = 0;
+                match found {
+                    Some(sets) if sets.is_empty() => self.problem("No duplicates found"),
+                    Some(sets) => {
+                        self.duplicates = Some(Arc::new(sets));
+                        self.changed_by_user();
+                    }
+                    None => {}
+                }
+            }
+            Command::ShowAllPhotos => {
+                self.duplicates = None;
+                self.changed_by_user();
+            }
+            Command::Locate(photo) => {
+                if let Ok(path) = self.catalog.photo_path(photo) {
+                    self.events.send(Event::Located(photo, path));
+                }
+            }
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Want(wants) => self.set_wanted(wants),
             Command::Quit => unreachable!("handled by the loop"),
@@ -581,6 +623,7 @@ impl Coordinator {
             criteria,
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,
+            duplicates: self.duplicates.clone(),
         };
         if self.submit(work, Priority::Visible, 0).is_some() {
             self.layout_running = true;

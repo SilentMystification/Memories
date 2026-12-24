@@ -1,6 +1,7 @@
 use crate::columns::{Columns, Device, Folder, Row, Snapshot, NO_DATE, NO_DEVICE};
 use crate::Error;
 use memories_core::{FolderId, PhotoId};
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -9,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 1;
+const FORMAT: i64 = 2;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -147,6 +148,7 @@ impl Catalog {
             0 => db.execute_batch(&format!(
                 "BEGIN; {SCHEMA} PRAGMA user_version = {FORMAT}; COMMIT;"
             ))?,
+            1 => add_hashes(&db)?,
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
@@ -316,8 +318,17 @@ impl Catalog {
             let mut update = w
                 .db
                 .prepare_cached("UPDATE photo SET hash = ?1 WHERE id = ?2 AND source_key = ?3")?;
+            let mut done = Vec::with_capacity(hashes.len());
             for (photo, source_key, hash) in hashes {
-                update.execute(params![hash, photo.0 as i64, source_key as i64])?;
+                if update.execute(params![hash, photo.0 as i64, source_key as i64])? > 0 {
+                    done.push(photo);
+                }
+            }
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for photo in done {
+                if let Some(i) = columns.position(photo) {
+                    columns.hashed[i] = true;
+                }
             }
             Ok(())
         })
@@ -373,6 +384,17 @@ impl Catalog {
                 })
                 .optional()?;
             Ok(value)
+        })
+    }
+
+    /// All known content hashes, sorted by photo. Reads the disk.
+    pub fn hashes(&self) -> Result<Vec<(PhotoId, ContentHash)>, Error> {
+        self.query(|db| {
+            let mut select =
+                db.prepare_cached("SELECT id, hash FROM photo WHERE hash IS NOT NULL ORDER BY id")?;
+            let rows =
+                select.query_map([], |r| Ok((PhotoId(r.get::<_, i64>(0)? as u64), r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
     }
 
@@ -587,6 +609,7 @@ impl Writer {
                 width: photo.width,
                 height: photo.height,
                 source_key,
+                hashed: false,
                 missing: false,
             });
         }
@@ -613,6 +636,26 @@ fn unicode(path: &Path) -> Result<&str, Error> {
     path.to_str().ok_or_else(error)
 }
 
+/// Upgrades format 1, which had no hashes and computed `source_key` when loading.
+fn add_hashes(db: &Connection) -> Result<(), Error> {
+    db.create_scalar_function(
+        "source_key",
+        2,
+        FunctionFlags::SQLITE_DETERMINISTIC,
+        |values| Ok(source_key(values.get::<i64>(0)? as u64, values.get(1)?) as i64),
+    )?;
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN source_key INTEGER NOT NULL DEFAULT 0;
+         ALTER TABLE photo ADD COLUMN hash BLOB;
+         UPDATE photo SET source_key = source_key(file_size, modified);
+         CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;
+         PRAGMA user_version = 2;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
 fn load(db: &Connection) -> Result<Snapshot, Error> {
     let folders = db
         .prepare("SELECT id, path, enabled, offline FROM folder ORDER BY id")?
@@ -636,7 +679,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         .collect::<Result<_, _>>()?;
     let mut photos = Columns::default();
     let mut select = db.prepare(
-        "SELECT id, folder, taken, device, width, height, source_key, missing
+        "SELECT id, folder, taken, device, width, height, source_key, hash IS NOT NULL, missing
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -649,7 +692,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             width: r.get(4)?,
             height: r.get(5)?,
             source_key: r.get::<_, i64>(6)? as u64,
-            missing: r.get(7)?,
+            hashed: r.get(7)?,
+            missing: r.get(8)?,
         });
     }
     Ok(Snapshot {

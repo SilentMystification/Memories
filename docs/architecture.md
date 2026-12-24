@@ -18,6 +18,7 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 | `thumbdb` | Packed thumbnail storage |
 | `ingest` | Scan, EXIF, change detection, RAW+JPEG pairing |
 | `cluster` | Nested grouping and scatter layout |
+| `duplicates` | Recognizing copies of the same picture |
 | `engine` | UI-independent API over everything above |
 | `ui` | Renderer, text, vector icons, widgets, photo canvas |
 | `app` | Executable, windows, native folder picker |
@@ -59,6 +60,10 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 **Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
 
 **Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. Paired RAW files follow their JPEG by name and are not hashed yet.
+
+**Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The search uses only stored hashes and thumbnails, so it reads no originals. Results are shown as one group per picture; nothing is deleted.
+
+**Builds.** Work happens on branches. CI attaches builds for Windows, macOS and Linux to every pull request, and a merge into `main` publishes them as a GitHub release. The Rust version is pinned in `rust-toolchain.toml`.
 
 **Clusters.** An ordered list of criteria (for example device, then day) produces nested groups by sorting columns. Clusters are packed as circles, with photos on a jittered spiral seeded by photo ID. Each photo's slot is saved, and new photos take free outer slots so existing ones do not move.
 

@@ -37,6 +37,7 @@ struct Ui {
     thumbs: HashMap<PhotoId, memories_engine::Thumb>,
     originals: Vec<memories_engine::Original>,
     tiny_lines: usize,
+    located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
 }
 
@@ -55,6 +56,7 @@ impl Ui {
             thumbs: HashMap::new(),
             originals: Vec::new(),
             tiny_lines: 0,
+            located: HashMap::new(),
             problems: Vec::new(),
         }
     }
@@ -70,6 +72,9 @@ impl Ui {
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
                     Event::Unreadable(photo) => panic!("{photo:?} is readable"),
+                    Event::Located(photo, path) => {
+                        self.located.insert(photo, path);
+                    }
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
                 }
@@ -280,6 +285,53 @@ fn finds_photos_again_after_everything_moved() {
     let photo = ui.scene.snapshot.photos.id[3];
     ui.engine.want(vec![want(photo, Source::Original(300))]);
     ui.until("original", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn finds_identical_and_converted_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), i * 31 + 1, 1 + i as u32);
+    }
+    fs::create_dir(photos.join("copies")).unwrap();
+    fs::copy(photos.join("1.jpg"), photos.join("copies/same.jpg")).unwrap();
+    // The third photo, saved again as a smaller PNG without its metadata.
+    let original = memories_codec::image::decode(&fs::read(photos.join("3.jpg")).unwrap());
+    let small = original.unwrap().shrunk(200, 133);
+    let mut encoder = png::Encoder::new(
+        fs::File::create(photos.join("copies/other.png")).unwrap(),
+        200,
+        133,
+    );
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&small.rgb).unwrap();
+    writer.finish().unwrap();
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    ui.engine.find_duplicates();
+    ui.until("duplicates", |ui| ui.scene.duplicates);
+    let mut labels = ui.scene.labels.clone();
+    labels.sort();
+    assert_eq!(labels, ["Converted", "Duplicates", "Identical"]);
+    let shown: Vec<PhotoId> = (0..ui.scene.base.len())
+        .map(|i| ui.scene.photo_id(i))
+        .collect();
+    shown.iter().for_each(|&photo| ui.engine.locate(photo));
+    ui.until("paths", |ui| ui.located.len() == 4);
+    let mut paths: Vec<_> = ui.located.values().cloned().collect();
+    paths.sort();
+    let expected = ["1.jpg", "3.jpg", "copies/other.png", "copies/same.jpg"];
+    assert_eq!(paths, expected.map(|path| photos.join(path)));
+
+    ui.engine.show_all_photos();
+    ui.until("all photos", |ui| !ui.scene.duplicates);
+    assert_eq!(ui.scene.base.len(), 8);
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 

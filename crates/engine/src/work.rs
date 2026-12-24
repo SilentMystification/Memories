@@ -1,6 +1,7 @@
 //! Jobs that run on scheduler workers.
 
 use crate::coordinator::Command;
+use crate::duplicates::{self, DuplicateSet};
 use crate::scene::{self, Built};
 use crate::{Event, Original, Waker};
 use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
@@ -48,7 +49,10 @@ pub(crate) enum Work {
         slots: Option<Slots>,
         epoch: u32,
         max: ThumbSize,
+        /// Shows only these.
+        duplicates: Option<Arc<Vec<DuplicateSet>>>,
     },
+    Duplicates(Snapshot),
     Thumbnail(PhotoId, u64, ThumbSize),
     Original {
         photo: PhotoId,
@@ -104,6 +108,7 @@ impl Context {
                 slots,
                 epoch,
                 max,
+                duplicates,
             } => {
                 let slots = slots.clone().unwrap_or_else(|| {
                     let saved = self.catalog.slots(&layout_name(criteria));
@@ -116,12 +121,31 @@ impl Context {
                     *epoch,
                     *max,
                     &self.reader,
+                    duplicates.as_deref().map(Vec::as_slice),
                 );
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
                     slots,
                     missing,
                 });
+            }
+            Work::Duplicates(snapshot) => {
+                let progress = |left| self.done(Command::Comparing(left));
+                let search = || {
+                    let (catalog, reader) = (&self.catalog, &self.reader);
+                    Some(duplicates::find(
+                        snapshot, catalog, reader, &progress, &cancelled,
+                    ))
+                };
+                let found = match self.guarded(search) {
+                    Some(Ok(found)) => found,
+                    Some(Err(error)) => {
+                        self.event(Event::Problem(error.to_string()));
+                        None
+                    }
+                    None => None,
+                };
+                self.done(Command::DuplicatesFound(found));
             }
             Work::Thumbnail(photo, source_key, max) => {
                 let made = self.guarded(|| self.thumbnail(*photo, *source_key, *max));
@@ -351,7 +375,7 @@ impl Context {
             (decoded.width / divisor).max(1),
             (decoded.height / divisor).max(1),
         );
-        let pixels = reduced.rgb.chunks_exact(3);
+        let pixels = reduced.rgb.as_chunks::<3>().0.iter();
         Some(Original {
             photo,
             width: reduced.width,
