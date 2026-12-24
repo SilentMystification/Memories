@@ -14,7 +14,10 @@ const CLOSE: u64 = 1;
 const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
 const MOTION: u64 = 25;
+const SYSTEM_NOTICES: u64 = 26;
 const RESCAN: u64 = 51;
+/// The first card had the number after this one.
+const NOTICES: u64 = 1 << 40;
 
 struct Test {
     photos: std::path::PathBuf,
@@ -82,8 +85,17 @@ impl Test {
         test.until("import", |t| {
             t.shared.progress().thumbs_done == 9 && t.viewer.scene().base.len() == 9
         });
+        // The notice about the result comes and goes, quickly here.
+        test.step = 0.2;
+        test.until("notice", |t| t.titles() == ["9 photos added"]);
+        test.until("no notice", |t| t.titles().is_empty());
+        test.step = 1.0 / 60.0;
         test.rest();
         Some(test)
+    }
+
+    fn titles(&self) -> Vec<&str> {
+        self.shared.notices().map(|n| n.title.as_str()).collect()
     }
 
     fn input(&mut self, input: Input) {
@@ -499,4 +511,81 @@ fn an_open_menu_survives_changes_of_the_library() {
     test.until("the change", |t| t.viewer.scene().base.len() == 1);
     test.rest();
     assert!(test.viewer.target_rect(MENU_PHOTO).is_none());
+}
+
+#[test]
+fn notices_can_be_closed_with_fingers_mouse_and_keys() {
+    let Some(mut test) = Test::new() else { return };
+    let before = test.viewer.view();
+    // The import had the first card.
+    for (id, kind) in [(2, Some(Touch)), (3, Some(Mouse)), (4, None)] {
+        test.shared.report_problem("The disk is full");
+        test.rest();
+        assert_eq!(test.titles(), ["Something went wrong"]);
+        // A tap on the card itself does not reach the photos behind it.
+        let [x, y] = test.center(NOTICES + id);
+        test.tap(Touch, [x - 150.0, y]);
+        assert_eq!(test.titles().len(), 1);
+        match kind {
+            Some(kind) => test.tap(kind, [x, y]),
+            None => {
+                // After add folder, show all and settings.
+                for _ in 0..4 {
+                    test.input(Input::Key(Key::Tab(false)));
+                }
+                test.input(Input::Key(Key::Enter));
+                test.rest();
+            }
+        }
+        assert!(test.titles().is_empty(), "{kind:?}");
+        assert!(test.viewer.target_rect(NOTICES + id).is_none());
+    }
+    assert_eq!(test.viewer.view(), before);
+}
+
+#[test]
+fn a_result_waits_for_the_mouse_and_for_the_user() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Rescan));
+    test.frame();
+    assert_eq!(test.titles(), ["Looking for photos"], "answers at once");
+    test.step = 0.2;
+    test.until("result", |t| t.titles() == ["No new photos found"]);
+    let [x, y] = test.center(NOTICES + 2);
+    let wait = |test: &mut Test| {
+        (0..100).for_each(|_| {
+            test.frame();
+        })
+    };
+
+    test.input(Input::Move(Mouse, 7, [x - 200.0, y]));
+    wait(&mut test);
+    assert_eq!(test.titles().len(), 1, "the mouse is on it");
+    test.input(Input::Move(Mouse, 7, [100.0, 500.0]));
+    test.shared.set_active(false);
+    wait(&mut test);
+    assert_eq!(test.titles().len(), 1, "nobody has seen it");
+    test.shared.set_active(true);
+    wait(&mut test);
+    assert!(test.titles().is_empty());
+}
+
+#[test]
+fn the_system_shows_notices_once_turned_on() {
+    let Some(mut test) = Test::new() else { return };
+    test.shared.set_active(false);
+    test.shared.report_problem("One");
+    assert!(test.shared.take_system_notices().is_empty(), "off at first");
+    test.shared.set_active(true);
+    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Touch, SYSTEM_NOTICES);
+    assert!(test.shared.preferences().system_notices);
+    let told = test.shared.take_system_notices();
+    assert_eq!(told.len(), 1, "shows that it works");
+    test.shared.report_problem("Two");
+    assert!(test.shared.take_system_notices().is_empty(), "in front");
+    test.shared.set_active(false);
+    test.shared.report_problem("Three");
+    let told = test.shared.take_system_notices();
+    assert_eq!(told[0].note, "Three");
 }

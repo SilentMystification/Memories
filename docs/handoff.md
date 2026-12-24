@@ -19,6 +19,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `duplicates` | Finds identical, resized, recompressed and converted copies. Settings, then "Find duplicates". |
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
+| Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
 Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
@@ -26,6 +27,7 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - `cargo clippy --workspace --all-targets -- -D warnings`
 - `cargo test --workspace`
 - The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
+- System notifications: under Xvfb, `notify-send` delivered them to a stand-in D-Bus service, only while another window was in front.
 - `cargo check` of `thumbdb`, `gpu`, `codec` and `scheduler` for Windows and macOS targets. The app itself was not checked for them here.
 
 ## Measured
@@ -46,11 +48,13 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 ## Not verified
 - **Any real GPU**, and any speed on one. Everything was drawn by lavapipe.
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
+- System notifications on Windows and macOS: the code compiles for both, but nobody has seen one.
 - Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
 - The app with 1M photos. Only layout and catalog were measured at that size.
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
 ## Missing
+- System notifications appear under the name of PowerShell on Windows and of the Script Editor on macOS, because the app is not installed there. Their titles start with "Memories:". Clicking one does not open the app.
 - Thumbnails made before color profiles were supported are not made again. Delete the `thumbs` folder in the data directory to redo them; photos and their positions are kept.
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
 - GPU decoding of originals for viewing, and of progressive files.

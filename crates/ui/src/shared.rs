@@ -1,6 +1,7 @@
 //! What all windows have in common: the engine, images on the GPU, fonts and
 //! settings.
 
+use crate::notices::{Activity, Notice, Notices, SystemNotice};
 use crate::photos::Photos;
 use crate::renderer::{Renderer, Shaders};
 use crate::text::{Fonts, Text};
@@ -22,6 +23,8 @@ pub struct Shared {
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
     pub(crate) progress: Progress,
+    pub(crate) notices: Notices,
+    activity: Activity,
     pub(crate) fatal: Option<String>,
     /// What makes thumbnails, if not simply the processor.
     pub(crate) importer: Option<String>,
@@ -42,6 +45,8 @@ impl Shared {
             text: Text::default(),
             preferences: Preferences::default(),
             progress: Progress::default(),
+            notices: Notices::default(),
+            activity: Activity::default(),
             fatal: None,
             importer: None,
             wants: BTreeMap::new(),
@@ -56,11 +61,51 @@ impl Shared {
     }
 
     /// Takes a folder chosen for [`crate::Action::PickFolder`].
-    pub fn folder_picked(&self, folder: Option<FolderId>, path: PathBuf) {
+    pub fn folder_picked(&mut self, folder: Option<FolderId>, path: PathBuf) {
+        self.activity.asked(&mut self.notices);
         match folder {
             Some(folder) => self.engine.move_folder(folder, path),
             None => self.engine.add_folder(path),
         }
+    }
+
+    pub(crate) fn rescan(&mut self) {
+        self.activity.asked(&mut self.notices);
+        self.engine.rescan();
+    }
+
+    /// Tells the user about something that went wrong outside the engine.
+    pub fn report_problem(&mut self, text: &str) {
+        self.notices.problem(text);
+    }
+
+    /// Whether one of the windows is in front. Notices wait for the user, and are
+    /// only passed to the system while this is `false`.
+    pub fn set_active(&mut self, active: bool) {
+        self.notices.active = active;
+    }
+
+    /// What the operating system should show since the last call.
+    pub fn take_system_notices(&mut self) -> Vec<SystemNotice> {
+        self.notices.take_outbox(self.preferences.system_notices)
+    }
+
+    /// What the user is being told, oldest first.
+    pub fn notices(&self) -> impl Iterator<Item = &Notice> {
+        self.notices.iter()
+    }
+
+    /// When to call [`Shared::poll`] again even if the engine has no news.
+    pub fn due(&self) -> Option<f64> {
+        self.activity.due()
+    }
+
+    pub(crate) fn set_preferences(&mut self, new: Preferences) {
+        if new.system_notices && !self.preferences.system_notices {
+            self.notices.confirm_system();
+        }
+        self.preferences = new.clone();
+        self.engine.set_preferences(new);
     }
 
     /// Reloads shaders from the source directory, for development. Returns a
@@ -96,13 +141,16 @@ impl Shared {
     }
 
     /// Takes the engine's news and passes them to the windows they concern.
-    /// Call before drawing. `now` is as for [`Viewer::frame`].
+    /// Call before drawing, and also while no window can draw. `now` is as for [`Viewer::frame`].
     pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
         while let Some(event) = self.engine.poll() {
             match event {
                 Event::Preferences(preferences) => self.preferences = preferences,
                 Event::Scene(id, scene) => {
                     self.photos.set_epoch(&self.gpu, scene.epoch);
+                    if id == MAIN_VIEW {
+                        self.activity.library(&scene.snapshot);
+                    }
                     if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {
                         window.set_scene(self, scene);
                     }
@@ -118,14 +166,19 @@ impl Shared {
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),
+                Event::DuplicatesFound(count) => {
+                    // Reported a moment later as well.
+                    self.progress.comparing = 0;
+                    self.activity.duplicates_found(count, &mut self.notices);
+                }
                 Event::Problem(text) => {
-                    if let Some(window) = windows.iter_mut().find(|w| w.id() == MAIN_VIEW) {
-                        window.show_message(text);
-                    }
+                    self.activity.failed();
+                    self.notices.problem(&text);
                 }
                 Event::Fatal(text) => self.fatal = Some(text),
             }
         }
+        self.activity.update(now, &self.progress, &mut self.notices);
     }
 
     /// Call when a window has closed.

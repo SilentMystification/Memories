@@ -5,7 +5,7 @@ use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
 use crate::menu::{Choice, Menu};
 use crate::motion::{Motion, Turn};
-use crate::panel::{progress_text, Change, Panel};
+use crate::panel::{Change, Panel};
 use crate::photos::{group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Look};
 use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
@@ -584,7 +584,7 @@ impl Viewer {
             _ if !self.is_main() => {}
             Key::Settings => self.panel.open = !self.panel.open,
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
-            Key::Rescan => shared.engine.rescan(),
+            Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
         }
     }
@@ -630,6 +630,10 @@ impl Viewer {
             self.clock += seconds;
         }
         busy |= self.interaction.animate(seconds);
+        if self.is_main() {
+            let turning = shared.preferences.motion;
+            shared.notices.update(seconds, &self.interaction, turning);
+        }
 
         shared.text.begin_frame();
         self.shapes.clear();
@@ -638,6 +642,12 @@ impl Viewer {
         self.draw_copies(shared);
         self.draw_labels(shared);
         self.draw_controls(shared);
+        let mut waiting = waiting;
+        if self.is_main() {
+            // Only known after drawing, which sets their size.
+            busy |= shared.notices.is_moving();
+            waiting |= shared.notices.is_waiting(shared.preferences.motion);
+        }
         if shared.text.changed {
             shared
                 .renderer
@@ -876,9 +886,8 @@ impl Viewer {
         }
 
         // One line at the bottom: errors first, then messages, then the photo.
-        let status = progress_text(&shared.progress).filter(|_| main);
         let message = self.message.as_ref().map(|(text, _)| text.clone());
-        let line = shared.fatal.clone().or(message).or(photo_text).or(status);
+        let line = shared.fatal.clone().or(message).or(photo_text);
         if let Some(text) = line {
             let padding = 16.0 * s;
             let width = ui
@@ -908,6 +917,14 @@ impl Viewer {
         if main && !self.panel.open && ui.turning_button(SETTINGS, gear, Icon::Settings, angle) {
             self.panel.open = true;
         }
+        if main {
+            // Below the gear, and beside the settings while there is room.
+            let right = self.panel.rect([w, h], s).x - margin;
+            let top = margin + target + 8.0 * s;
+            let bottom = h - 2.0 * margin - 40.0 * s;
+            let area = Rect::new(margin, top, right - margin, bottom - top);
+            shared.notices.draw(&mut ui, area);
+        }
         let change = if self.panel.is_visible() {
             self.panel.draw(
                 &mut ui,
@@ -933,11 +950,10 @@ impl Viewer {
             None => {}
             Some(Change::Close) => self.panel.open = false,
             Some(Change::Preferences(new)) => {
-                shared.preferences = new.clone();
-                shared.engine.set_preferences(new);
+                shared.set_preferences(new);
             }
             Some(Change::AddFolder) => pick = true,
-            Some(Change::Rescan) => shared.engine.rescan(),
+            Some(Change::Rescan) => shared.rescan(),
             Some(Change::FindDuplicates) => {
                 self.panel.open = false;
                 shared.engine.find_duplicates();

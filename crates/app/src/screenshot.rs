@@ -56,7 +56,7 @@ pub fn run(
             shared.poll(now, &mut [viewer]);
             let busy = viewer.frame(shared, &view, now) == Next::Now;
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            quiet = if busy || !shared.progress().is_idle() {
+            quiet = if busy || !shared.progress().is_idle() || shared.due().is_some() {
                 0
             } else {
                 quiet + 1

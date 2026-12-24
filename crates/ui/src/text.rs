@@ -212,6 +212,35 @@ impl Text {
             .sum()
     }
 
+    /// Splits text into at most `lines` lines, shortening the last one.
+    pub fn wrapped(&mut self, text: &str, size: f32, width: f32, lines: usize) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = text.trim();
+        while !rest.is_empty() {
+            if out.len() + 1 >= lines {
+                out.push(self.fitted(rest, size, width));
+                break;
+            }
+            let mut left = width;
+            let mut end = rest.len();
+            let mut space = None;
+            for (i, c) in rest.char_indices() {
+                left -= self.width(c.encode_utf8(&mut [0; 4]), size);
+                if c.is_whitespace() {
+                    space = Some(i);
+                } else if left < 0.0 {
+                    // A long path has no spaces and breaks anywhere.
+                    end = space.unwrap_or(i.max(c.len_utf8()));
+                    break;
+                }
+            }
+            let (line, next) = rest.split_at(end);
+            out.push(line.trim_end().to_owned());
+            rest = next.trim_start();
+        }
+        out
+    }
+
     /// Draws one line from the left, vertically centered on `y`.
     pub fn draw(
         &mut self,

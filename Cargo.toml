@@ -31,6 +31,7 @@ kamadak-exif = "0.6"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 swash = "0.2"
+tauri-winrt-notification = "0.8"
 tempfile = "3"
 wgpu = "31"
 winit = "0.30"

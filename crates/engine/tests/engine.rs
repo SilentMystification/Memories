@@ -53,6 +53,7 @@ struct Ui {
     with_raw: Vec<PhotoId>,
     located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
+    duplicates_found: Vec<usize>,
     importer: Vec<String>,
 }
 
@@ -79,6 +80,7 @@ impl Ui {
             with_raw: Vec::new(),
             located: HashMap::new(),
             problems: Vec::new(),
+            duplicates_found: Vec::new(),
             importer: Vec::new(),
         }
     }
@@ -99,6 +101,7 @@ impl Ui {
                         self.located.insert(photo, path);
                         self.with_raw.extend(has_raw.then_some(photo));
                     }
+                    Event::DuplicatesFound(count) => self.duplicates_found.push(count),
                     Event::Importer(text) => self.importer.push(text),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
@@ -175,6 +178,7 @@ fn imports_shows_and_remembers() {
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.criteria = vec![Criterion::Device];
     preferences.theme = "Ember".into();
+    preferences.system_notices = true;
     ui.engine.set_preferences(preferences.clone());
     ui.until("grouping", |ui| ui.scene.criteria == [Criterion::Device]);
     assert_eq!(ui.scene.labels, ["All photos", "Test One", "Test Two"]);
@@ -383,6 +387,7 @@ fn finds_identical_and_converted_copies() {
     });
     ui.engine.find_duplicates();
     ui.until("duplicates", |ui| ui.scene.duplicates);
+    assert_eq!(ui.duplicates_found, [2]);
     let mut labels = ui.scene.labels.clone();
     labels.sort();
     assert_eq!(labels, ["Converted", "Duplicates", "Identical"]);
@@ -399,6 +404,11 @@ fn finds_identical_and_converted_copies() {
     ui.engine.show_all_photos();
     ui.until("all photos", |ui| !ui.scene.duplicates);
     assert_eq!(ui.scene.base.len(), 6, "every picture is shown once");
+
+    // Finding none is a result as well, not a problem.
+    ui.engine.remove_folder(ui.scene.snapshot.folders[0].id);
+    ui.engine.find_duplicates();
+    ui.until("no duplicates", |ui| ui.duplicates_found == [2, 0]);
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 

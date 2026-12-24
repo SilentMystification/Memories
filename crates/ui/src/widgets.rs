@@ -145,6 +145,11 @@ impl<'a> Widgets<'a> {
                 self.theme.accent,
             );
         }
+        let focus = self.interaction.focus;
+        if !self.targets.iter().any(|(id, _)| Some(*id) == focus) {
+            // The control has gone away.
+            self.interaction.focus = None;
+        }
         self.interaction.targets = self.targets;
         self.interaction.clicked = None;
     }

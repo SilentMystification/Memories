@@ -17,5 +17,8 @@ png.workspace = true
 rfd.workspace = true
 winit.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification.workspace = true
+
 [lints]
 workspace = true

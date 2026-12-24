@@ -344,6 +344,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
     }
+    if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
+        out.system_notices = on;
+    }
     if let Some(theme) = get("theme") {
         out.theme = theme;
     }
@@ -440,8 +443,11 @@ impl Coordinator {
                 if !std::mem::take(&mut self.show_found) {
                     return;
                 }
+                if let Some(sets) = &found {
+                    self.events.send(Event::DuplicatesFound(sets.len()));
+                }
                 match found {
-                    Some(sets) if sets.is_empty() => self.problem("No duplicates found"),
+                    Some(sets) if sets.is_empty() => {}
                     Some(sets) => {
                         self.duplicates = Some(Arc::new(sets));
                         self.changed_by_user();
@@ -599,6 +605,7 @@ impl Coordinator {
             ("criteria", layout_name(&new.criteria)),
             ("theme", new.theme.clone()),
             ("motion", new.motion.to_string()),
+            ("system_notices", new.system_notices.to_string()),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.

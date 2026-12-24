@@ -46,6 +46,9 @@ pub struct Preferences {
     pub theme: String,
     /// The photo cloud moves slowly when seen from a distance.
     pub motion: bool,
+    /// Also tells the operating system what happened while no window is in
+    /// front.
+    pub system_notices: bool,
 }
 
 impl Default for Preferences {
@@ -55,6 +58,7 @@ impl Default for Preferences {
             criteria: vec![Criterion::Year, Criterion::Day],
             theme: "Midnight".into(),
             motion: true,
+            system_notices: false,
         }
     }
 }
@@ -108,6 +112,9 @@ pub enum Event {
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
     Located(PhotoId, PathBuf, bool),
+    /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
+    /// sent if the search was stopped.
+    DuplicatesFound(usize),
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
     /// Something the user should know, such as a full disk.

@@ -10,6 +10,7 @@ pub mod gesture;
 mod icons;
 mod menu;
 mod motion;
+mod notices;
 mod panel;
 mod photos;
 mod renderer;
@@ -21,6 +22,7 @@ mod viewer;
 pub mod widgets;
 
 pub use gesture::{Input, Key, PointerKind};
+pub use notices::{Kind, Notice, SystemNotice};
 pub use shared::Shared;
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};

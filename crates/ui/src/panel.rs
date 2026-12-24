@@ -184,6 +184,14 @@ impl Panel {
         }
         y += toggle.h + gap;
 
+        let toggle = Rect::new(left, y, width, 56.0 * s);
+        let note = "When Memories is in the background";
+        let on = preferences.system_notices;
+        if ui.toggle(26, toggle, "System notifications", note, on) {
+            set(&|new| new.system_notices = !on);
+        }
+        y += toggle.h + gap;
+
         heading(ui, &mut y, "Largest thumbnail");
         let max = preferences.settings.max_thumb;
         let sizes: Vec<ThumbSize> = ThumbSize::MAX.ladder().filter(|s| s.px() >= 128).collect();

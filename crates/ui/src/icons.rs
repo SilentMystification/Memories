@@ -15,6 +15,7 @@ pub enum Icon {
     Check,
     Plus,
     Minus,
+    Warning,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -84,5 +85,10 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             path(&[[0.0, -0.75], [0.0, 0.75]]);
         }
         Icon::Minus => path(&[[-0.75, 0.0], [0.75, 0.0]]),
+        Icon::Warning => {
+            path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);
+            path(&[[0.0, -0.25], [0.0, 0.25]]);
+            path(&[[0.0, 0.5], [0.0, 0.55]]);
+        }
     }
 }

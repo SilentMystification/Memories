@@ -1,5 +1,6 @@
 //! The windows: translates between the system and the viewer.
 
+use crate::system::SystemNotices;
 use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{block_on, wgpu, Gpu};
 use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
@@ -25,6 +26,8 @@ enum UserEvent {
     Wake,
     Fonts(Fonts),
     Folder(Option<FolderId>, PathBuf),
+    /// Something for the user to know.
+    Problem(String),
 }
 
 struct OpenWindow {
@@ -45,6 +48,7 @@ struct Running {
     /// Of every window, because the pipelines are made for it.
     format: wgpu::TextureFormat,
     shared: Shared,
+    system: SystemNotices,
     /// The main window is the first one.
     windows: Vec<OpenWindow>,
 }
@@ -147,7 +151,12 @@ impl App {
         let engine = Engine::start(data_dir, GpuImport::Real, waker);
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
         let shared = Shared::new(gpu.clone(), engine, format);
+        let proxy = self.proxy.clone();
+        let system = SystemNotices::start(move |text| {
+            let _ = proxy.send_event(UserEvent::Problem(text));
+        });
         let mut running = Running {
+            system,
             instance,
             gpu,
             format,
@@ -200,7 +209,7 @@ impl App {
                 }
                 Action::OpenWindow(view, title) => {
                     if let Err(error) = running.pop_out(event_loop, view, &title) {
-                        running.windows[0].viewer.show_message(error);
+                        running.shared.report_problem(&error);
                     }
                 }
                 Action::CloseWindow => running.close(id),
@@ -285,11 +294,22 @@ impl Running {
         open.window.request_redraw();
     }
 
-    fn draw(&mut self, id: WindowId, now: f64) {
-        use wgpu::CurrentSurfaceTexture as Current;
+    /// Takes the engine's news. Also called while no window can draw, or the
+    /// user would not hear of them.
+    fn poll(&mut self, now: f64) {
+        let active = self.windows.iter().any(|open| open.window.has_focus());
+        self.shared.set_active(active);
         let mut viewers: Vec<&mut Viewer> =
             self.windows.iter_mut().map(|w| &mut w.viewer).collect();
         self.shared.poll(now, &mut viewers);
+        for notice in self.shared.take_system_notices() {
+            self.system.show(notice);
+        }
+    }
+
+    fn draw(&mut self, id: WindowId, now: f64) {
+        use wgpu::CurrentSurfaceTexture as Current;
+        self.poll(now);
         let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
             return;
         };
@@ -340,11 +360,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+        let now = self.start.elapsed().as_secs_f64();
         let Some(running) = &mut self.running else {
             return;
         };
         match event {
-            UserEvent::Wake => {}
+            UserEvent::Wake => {
+                running.poll(now);
+                // Images on their way to the GPU would pile up without frames.
+                running.gpu.queue.submit([]);
+            }
+            UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),
         }
@@ -379,6 +405,8 @@ impl ApplicationHandler<UserEvent> for App {
                 running.draw(id, now);
                 return self.act(event_loop, id);
             }
+            // Notices waited for the user.
+            WindowEvent::Focused(true) => return open.window.request_redraw(),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
                 open.cursor = point(position);
@@ -435,6 +463,18 @@ impl ApplicationHandler<UserEvent> for App {
                 self.reload_shaders();
             }
             wake = Some(now + SHADER_CHECK);
+        }
+        if let Some(running) = &mut self.running {
+            let time = self.start.elapsed().as_secs_f64();
+            if running.shared.due().is_some_and(|due| due <= time) {
+                running.poll(time);
+                running.redraw_all();
+            }
+            if let Some(due) = running.shared.due() {
+                // A little later rather than again and again just before.
+                let at = now + Duration::from_secs_f64((due - time).max(0.0) + 0.01);
+                wake = Some(wake.map_or(at, |wake| wake.min(at)));
+            }
         }
         for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
             match open.next {
