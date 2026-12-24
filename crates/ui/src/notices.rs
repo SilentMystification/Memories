@@ -401,8 +401,13 @@ fn approach(value: &mut f32, goal: f32, step: f32, close: f32) {
 pub struct Activity {
     /// Reading files and making thumbnails, including short breaks.
     import: Option<Import>,
-    /// Photos in the library, once that is known.
-    photos: Option<usize>,
+    /// Photos in the library.
+    photos: usize,
+    /// Those the user knows about, once the library has been read. Not taken when
+    /// an import starts: news arrive in batches, and the first photos may come
+    /// together with the news of the start.
+    photos_told: Option<usize>,
+    thumbs_told: usize,
     folders: Arc<Vec<Folder>>,
     /// Folders that the user was told are not connected.
     offline: HashSet<FolderId>,
@@ -421,8 +426,6 @@ struct Import {
     asked: bool,
     /// Has a card.
     shown: bool,
-    photos_before: Option<usize>,
-    thumbs_before: Option<usize>,
 }
 
 impl Import {
@@ -432,8 +435,6 @@ impl Import {
             idle_since: None,
             asked,
             shown: false,
-            photos_before: None,
-            thumbs_before: None,
         }
     }
 }
@@ -443,7 +444,9 @@ impl Default for Activity {
         Self {
             // The engine looks at all folders when it starts.
             import: Some(Import::new(false)),
-            photos: None,
+            photos: 0,
+            photos_told: None,
+            thumbs_told: 0,
             folders: Default::default(),
             offline: HashSet::new(),
             checked: false,
@@ -470,8 +473,14 @@ impl Activity {
     }
 
     pub fn library(&mut self, snapshot: &Snapshot) {
-        self.photos = Some(snapshot.photos.len());
+        self.count(snapshot.photos.len());
         self.folders = snapshot.folders.clone();
+    }
+
+    fn count(&mut self, photos: usize) {
+        self.photos = photos;
+        // Fewer after a folder was removed.
+        self.photos_told = Some(self.photos_told.map_or(photos, |told| told.min(photos)));
     }
 
     pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
@@ -518,8 +527,6 @@ impl Activity {
             return;
         };
         let started = *import.started.get_or_insert(now);
-        let thumbs_before = *import.thumbs_before.get_or_insert(progress.thumbs_done);
-        import.photos_before = import.photos_before.or(self.photos);
         if busy {
             import.idle_since = None;
         } else {
@@ -529,7 +536,7 @@ impl Activity {
                 return;
             }
         }
-        let thumbs = progress.thumbs_done.saturating_sub(thumbs_before);
+        let thumbs = progress.thumbs_done.saturating_sub(self.thumbs_told);
         import.shown |= import.asked || (left > 0 && now - started >= NOTEWORTHY);
         if !import.shown {
             return;
@@ -555,11 +562,10 @@ impl Activity {
         let Some(import) = self.import.take() else {
             return;
         };
-        let before = import.photos_before.or(self.photos).unwrap_or(0);
-        let added = self.photos.unwrap_or(0).saturating_sub(before);
-        let thumbs = import
-            .thumbs_before
-            .is_some_and(|n| progress.thumbs_done > n);
+        let added = self.photos - self.photos_told.unwrap_or(self.photos);
+        self.photos_told = self.photos_told.map(|_| self.photos);
+        let thumbs = progress.thumbs_done > self.thumbs_told;
+        self.thumbs_told = progress.thumbs_done;
         let title = if added > 0 {
             format!("{} added", counted(added, "photo"))
         } else if import.asked {
@@ -624,7 +630,7 @@ mod tests {
     /// The app has started and found nothing new among ten photos.
     fn started() -> (Activity, Notices) {
         let (mut activity, mut notices) = (Activity::default(), Notices::default());
-        activity.photos = Some(10);
+        activity.count(10);
         activity.update(0.0, &IDLE, &mut notices);
         activity.update(SETTLE, &IDLE, &mut notices);
         assert!(titles(&notices).is_empty(), "starting is not news");
@@ -644,7 +650,7 @@ mod tests {
         assert!(titles(&notices).is_empty(), "may be over in a moment");
         activity.update(11.5, &reading, &mut notices);
         assert_eq!(titles(&notices), ["Adding photos"]);
-        activity.photos = Some(15);
+        activity.count(15);
         // A break between two kinds of work is not the end.
         activity.update(12.0, &IDLE, &mut notices);
         assert_eq!(activity.due(), Some(12.0 + SETTLE));
@@ -671,6 +677,28 @@ mod tests {
         assert_eq!(all[0].note, "1 file could not be read");
         // Only the result reaches the system, not each step.
         assert_eq!(notices.take_outbox(true).len(), 1);
+    }
+
+    #[test]
+    fn news_that_arrive_together_are_counted_as_well() {
+        let (mut activity, mut notices) = (Activity::default(), Notices::default());
+        // The first frame took so long that the import is already over.
+        activity.count(0);
+        activity.count(9);
+        let idle = Progress {
+            thumbs_done: 9,
+            ..IDLE
+        };
+        activity.update(0.0, &idle, &mut notices);
+        activity.update(SETTLE, &idle, &mut notices);
+        assert_eq!(titles(&notices), ["9 photos added"]);
+        // One folder is removed and another one added.
+        activity.count(2);
+        activity.asked(&mut notices);
+        activity.count(6);
+        activity.update(10.0, &idle, &mut notices);
+        activity.update(10.0 + SETTLE, &idle, &mut notices);
+        assert_eq!(titles(&notices), ["4 photos added"]);
     }
 
     #[test]
