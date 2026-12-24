@@ -803,6 +803,12 @@ fn damaged_files_give_way_to_the_next_best() {
     ui.until("the small one", |ui| ui.scene.photo_size(0) == (300, 200));
     assert_eq!(ui.scene.copies, [3]);
 
+    // Not even its header is left, which nobody has to open to find out.
+    fs::write(&middle, b"broken").unwrap();
+    ui.engine.rescan();
+    ui.until("the scan", |ui| ui.progress.failed > 0);
+    assert_eq!(ui.scene.photo_size(0), (300, 200));
+
     // The last one is gone too. What was seen before stays visible.
     let last = ui.scene.photo_id(0);
     fs::remove_file(photos.join("small.png")).unwrap();
@@ -840,6 +846,15 @@ fn a_repaired_file_is_the_best_again() {
     ui.engine.rescan();
     ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
     assert_eq!(trouble(&ui), None);
+
+    // A file without a readable header is noticed by the scan.
+    fs::write(&large, b"broken").unwrap();
+    ui.engine.rescan();
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::OtherDamaged));
+    fs::write(&large, &good).unwrap();
+    ui.engine.rescan();
+    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
 
     // Missing files are noticed when they are opened, too.
     fs::remove_file(&large).unwrap();

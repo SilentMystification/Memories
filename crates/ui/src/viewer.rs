@@ -199,6 +199,7 @@ impl Viewer {
                 place(*set.0)
             })
         };
+        let open_before = self.focused.map(|index| self.scene.photo_id(index));
         self.focused = self.focused.and_then(find);
         // The same for an open menu, or it would close during every import.
         let open = self.menu.as_ref().filter(|menu| menu.is_open());
@@ -233,6 +234,13 @@ impl Viewer {
             self.placed = true;
         } else if regrouped {
             self.open_photo(self.focused);
+        } else if let Some(index) = self.focused {
+            // Another file has taken its place, and is somewhere else. It shows
+            // the same, so the user should not notice the move.
+            if open_before != Some(self.scene.photo_id(index)) {
+                self.open_photo(Some(index));
+                self.camera.jump();
+            }
         }
     }
 

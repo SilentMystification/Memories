@@ -649,6 +649,12 @@ fn an_open_photo_that_breaks_is_replaced_and_marked() {
         open.is_some_and(|i| scene.photo_size(i) == (450, 300) && !scene.troubles.is_empty())
     });
     assert_eq!(test.viewer.scene().base.len(), 9);
+    // It is where the user is looking.
+    let [x, y] = test.viewer.photo_position(test.viewer.focused().unwrap());
+    assert!(
+        (x - 400.0).abs() < 1.0 && (y - 300.0).abs() < 1.0,
+        "{x} {y}"
+    );
     // A line around the photo says so, and no message.
     assert!(test.titles().is_empty(), "{:?}", test.titles());
 }

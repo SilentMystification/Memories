@@ -301,6 +301,7 @@ impl Context {
             return 0;
         };
         let mut photos = Vec::with_capacity(files.len());
+        let mut unreadable = Vec::new();
         let mut moved = 0;
         // Identical files must not all claim the same photo.
         let mut claimed = HashSet::new();
@@ -322,7 +323,10 @@ impl Context {
                     continue;
                 }
                 let read = || read_metadata(&root.join(&file.path)).ok();
-                photos.extend(self.guarded(read).map(|m| new_photo(file, m)));
+                match self.guarded(read) {
+                    Some(metadata) => photos.push(new_photo(file, metadata)),
+                    None => unreadable.push(file.path.as_str()),
+                }
             }
             let found = links.len();
             // Another job may have been faster. Those files get another look, in
@@ -331,10 +335,26 @@ impl Context {
             moved += found - pending.len();
         }
         let failed = files.len() - photos.len() - moved;
+        self.broken_since(folder, &unreadable);
         if let Err(error) = self.catalog.put_photos(folder, photos).wait() {
             self.event(Event::Problem(error.to_string()));
         }
         failed
+    }
+
+    /// Files whose headers cannot be read never become photos, but some may have
+    /// been good before.
+    fn broken_since(&self, folder: FolderId, paths: &[&str]) {
+        if paths.is_empty() {
+            return;
+        }
+        let known = self.catalog.files(folder).unwrap_or_default();
+        let broken = known.iter().filter(|f| paths.contains(&f.path.as_str()));
+        // It may only have been locked for a moment. Then it is good.
+        let broken: Vec<PhotoId> = broken.map(|file| file.id).collect();
+        if self.check(&broken, &|| false) {
+            self.done(Command::DamageFound);
+        }
     }
 
     /// Recognizes the RAW file of a photo that was moved away from it. Returns
