@@ -59,6 +59,19 @@ impl Gpu {
         gpus
     }
 
+    /// The GPU to draw a window with.
+    pub fn for_surface(
+        instance: &wgpu::Instance,
+        surface: &wgpu::Surface,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(surface),
+            ..Default::default()
+        }))?;
+        Ok(Self::open(adapter)?)
+    }
+
     /// Runs shaders on the CPU, for example lavapipe. Fine for correctness
     /// tests, meaningless for speed.
     pub fn is_software(&self) -> bool {
@@ -105,4 +118,9 @@ impl Gpu {
             .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
             .collect()
     }
+}
+
+/// Waits for one of `wgpu`'s asynchronous calls.
+pub fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    pollster::block_on(future)
 }

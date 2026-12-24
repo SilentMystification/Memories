@@ -1,0 +1,288 @@
+//! The settings panel that slides in from the right.
+
+use crate::icons::Icon;
+use crate::theme::{alpha, THEMES};
+use crate::widgets::{Id, Widgets, TARGET};
+use crate::Rect;
+use memories_engine::{
+    Criterion, FolderId, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
+};
+
+/// Logical pixels.
+const WIDTH: f32 = 400.0;
+const PADDING: f32 = 20.0;
+const GAP: f32 = 8.0;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Change {
+    Close,
+    Preferences(Preferences),
+    AddFolder,
+    Rescan,
+    EnableFolder(FolderId, bool),
+    ForgetFolder(FolderId),
+}
+
+#[derive(Default)]
+pub struct Panel {
+    pub open: bool,
+    /// 0 is hidden, 1 fully visible.
+    shown: f32,
+    scroll: f32,
+    /// Highest useful value of `scroll`.
+    overflow: f32,
+    /// Folder whose removal waits for a second tap.
+    confirm: Option<FolderId>,
+}
+
+/// Identifiers. Folders count up from here, two per folder.
+const FOLDERS: Id = 1000;
+
+impl Panel {
+    /// Returns whether it is still moving.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        let goal = self.open as u32 as f32;
+        let step = 1.0 - (-seconds / 0.06).exp() as f32;
+        self.shown += (goal - self.shown) * step;
+        if (goal - self.shown).abs() < 0.003 {
+            self.shown = goal;
+        }
+        if !self.open {
+            self.confirm = None;
+        }
+        self.shown != goal
+    }
+
+    pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
+        let width = (WIDTH * scale).min(w);
+        Rect::new(w - width * self.shown, 0.0, width, h)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.shown > 0.0
+    }
+
+    pub fn scroll_by(&mut self, pixels: f32) {
+        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+    }
+
+    /// Scrolls so that the control with the keyboard focus is visible.
+    pub fn reveal(&mut self, target: Rect, window: [f32; 2], scale: f32) {
+        let top = (TARGET + 2.0 * GAP) * scale;
+        if target.y < top {
+            self.scroll_by(target.y - top);
+        } else if target.y + target.h > window[1] {
+            self.scroll_by(target.y + target.h - window[1] + GAP * scale);
+        }
+    }
+
+    pub fn draw(
+        &mut self,
+        ui: &mut Widgets,
+        window: [f32; 2],
+        preferences: &Preferences,
+        snapshot: &Snapshot,
+        progress: &Progress,
+        gpu: &str,
+    ) -> Option<Change> {
+        let s = ui.scale;
+        let panel = self.rect(window, s);
+        ui.surface(panel, 0.0);
+        let mut change = None;
+        let (left, width) = (panel.x + PADDING * s, panel.w - 2.0 * PADDING * s);
+        let target = TARGET * s;
+        let gap = GAP * s;
+
+        ui.label("Settings", left, gap + target / 2.0, width, 20.0, 1.0);
+        let close = Rect::new(left + width - target, gap, target, target);
+        if ui.icon_button(1, close, Icon::Close) {
+            change = Some(Change::Close);
+        }
+
+        let top = target + 2.0 * gap;
+        ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
+        self.scroll = self.scroll.clamp(0.0, self.overflow);
+        let mut y = top - self.scroll;
+        let heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
+            *y += 14.0 * s;
+            ui.label(text, left, *y + 10.0 * s, width, 13.0, 0.7);
+            *y += 28.0 * s;
+        };
+        let mut set = |edit: &dyn Fn(&mut Preferences)| {
+            let mut new = preferences.clone();
+            edit(&mut new);
+            change = Some(Change::Preferences(new));
+        };
+
+        heading(ui, &mut y, "Group photos by, in the order you tap");
+        let columns = 3;
+        let cell = (width - gap * (columns - 1) as f32) / columns as f32;
+        for (i, criterion) in Criterion::ALL.into_iter().enumerate() {
+            let rect = Rect::new(
+                left + (i % columns) as f32 * (cell + gap),
+                y + (i / columns) as f32 * (target + gap),
+                cell,
+                target,
+            );
+            let position = preferences.criteria.iter().position(|c| *c == criterion);
+            let name = criterion_name(criterion);
+            let label = match position {
+                Some(n) => format!("{}  {name}", n + 1),
+                None => name.to_owned(),
+            };
+            if ui.button(10 + i as Id, rect, None, &label, position.is_some()) {
+                set(&|new| match position {
+                    Some(n) => drop(new.criteria.remove(n)),
+                    None if new.criteria.len() < MAX_LEVELS => new.criteria.push(criterion),
+                    None => {}
+                });
+            }
+        }
+        y += Criterion::ALL.len().div_ceil(columns) as f32 * (target + gap);
+
+        heading(ui, &mut y, "Background");
+        let cell = (width - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
+        for (i, theme) in THEMES.iter().enumerate() {
+            let rect = Rect::new(left + i as f32 * (cell + gap), y, cell, target);
+            let (clicked, _) = ui.target(20 + i as Id, rect);
+            let chosen = theme.name == preferences.theme;
+            let (line, color) = if chosen {
+                (3.0 * s, ui.theme.accent)
+            } else {
+                (s.max(1.0), alpha(ui.theme.ink, 0.3))
+            };
+            ui.shapes
+                .bordered(rect, 12.0 * s, theme.outside, line, color);
+            ui.shapes
+                .circle(rect.center(), 11.0 * s, theme.inside, 0.0, theme.inside);
+            if clicked {
+                set(&|new| new.theme = theme.name.to_owned());
+            }
+        }
+        y += target + gap;
+
+        heading(ui, &mut y, "Largest thumbnail");
+        let max = preferences.settings.max_thumb;
+        let sizes: Vec<ThumbSize> = ThumbSize::MAX.ladder().filter(|s| s.px() >= 128).collect();
+        let current = sizes.iter().position(|size| *size == max).unwrap_or(0);
+        let minus = Rect::new(left, y, target, target);
+        let plus = Rect::new(left + width - target, y, target, target);
+        let text = format!("{} px", max.px());
+        let middle = left + (width - ui.text.width(&text, 16.0 * s)) / 2.0;
+        ui.label(&text, middle, y + target / 2.0, width, 16.0, 1.0);
+        if ui.icon_button(30, minus, Icon::Minus) && current > 0 {
+            set(&|new| new.settings.max_thumb = sizes[current - 1]);
+        }
+        if ui.icon_button(31, plus, Icon::Plus) && current + 1 < sizes.len() {
+            set(&|new| new.settings.max_thumb = sizes[current + 1]);
+        }
+        y += target + gap;
+
+        heading(ui, &mut y, "Folders");
+        for (i, folder) in snapshot.folders.iter().enumerate() {
+            let id = FOLDERS + 2 * i as Id;
+            let row = 56.0 * s;
+            let toggle = Rect::new(left, y, width - target - gap, row);
+            let name = folder.path.file_name();
+            let name = name.map_or_else(
+                || folder.path.display().to_string(),
+                |name| name.to_string_lossy().into_owned(),
+            );
+            let note = if folder.offline {
+                "Not connected".to_owned()
+            } else {
+                folder.path.display().to_string()
+            };
+            if ui.toggle(id, toggle, &name, &note, folder.enabled) {
+                change = Some(Change::EnableFolder(folder.id, !folder.enabled));
+            }
+            let remove = Rect::new(
+                left + width - target,
+                y + (row - target) / 2.0,
+                target,
+                target,
+            );
+            if ui.icon_button(id + 1, remove, Icon::Close) {
+                self.confirm = Some(folder.id);
+            }
+            y += row + gap;
+            if self.confirm == Some(folder.id) {
+                ui.label(
+                    "Remove from Memories? Files stay on disk.",
+                    left,
+                    y + 8.0 * s,
+                    width,
+                    13.0,
+                    0.85,
+                );
+                y += 24.0 * s;
+                let half = (width - gap) / 2.0;
+                let yes = Rect::new(left, y, half, target);
+                let no = Rect::new(left + half + gap, y, half, target);
+                if ui.button(40, yes, None, "Remove", true) {
+                    self.confirm = None;
+                    change = Some(Change::ForgetFolder(folder.id));
+                }
+                if ui.button(41, no, None, "Keep", false) {
+                    self.confirm = None;
+                }
+                y += target + gap;
+            }
+        }
+        let half = (width - gap) / 2.0;
+        let add = Rect::new(left, y, half, target);
+        if ui.button(50, add, Some(Icon::AddFolder), "Add folder", false) {
+            change = Some(Change::AddFolder);
+        }
+        let rescan = Rect::new(left + half + gap, y, half, target);
+        if ui.button(51, rescan, Some(Icon::Rescan), "Rescan", false) {
+            change = Some(Change::Rescan);
+        }
+        y += target + gap;
+
+        heading(ui, &mut y, "Library");
+        let mut lines = vec![format!("{} photos", snapshot.photos.len())];
+        lines.extend(progress_text(progress));
+        if progress.failed > 0 {
+            lines.push(format!("{} could not be read", progress.failed));
+        }
+        if progress.lone_raw > 0 {
+            lines.push(format!(
+                "{} RAW files without a JPEG are not shown",
+                progress.lone_raw
+            ));
+        }
+        lines.push(format!("Drawn by {gpu}"));
+        for line in lines {
+            ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
+            y += 24.0 * s;
+        }
+        y += 2.0 * gap;
+        self.overflow = (y + self.scroll - window[1]).max(0.0);
+        ui.clip(None);
+        change
+    }
+}
+
+fn criterion_name(criterion: Criterion) -> &'static str {
+    match criterion {
+        Criterion::Device => "Device",
+        Criterion::Folder => "Folder",
+        Criterion::Year => "Year",
+        Criterion::Month => "Month",
+        Criterion::Day => "Day",
+    }
+}
+
+/// What is going on in the background, if anything.
+pub fn progress_text(progress: &Progress) -> Option<String> {
+    if progress.files_left > 0 {
+        Some(format!("Reading {} files", progress.files_left))
+    } else if progress.folders_scanning > 0 {
+        Some("Looking for photos".into())
+    } else if progress.thumbs_left > 0 {
+        Some(format!("Making {} thumbnails", progress.thumbs_left))
+    } else {
+        None
+    }
+}

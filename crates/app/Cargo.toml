@@ -1,0 +1,21 @@
+[package]
+name = "memories-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "memories"
+
+[[bin]]
+name = "memories"
+path = "src/main.rs"
+
+[dependencies]
+memories-engine.workspace = true
+memories-gpu.workspace = true
+memories-ui.workspace = true
+png.workspace = true
+rfd.workspace = true
+winit.workspace = true
+
+[lints]
+workspace = true

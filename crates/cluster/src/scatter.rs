@@ -4,7 +4,7 @@ use crate::{Placed, Sorted};
 use memories_core::PhotoId;
 
 /// Jitter radius. Two neighbors can approach each other by twice this.
-const JITTER: f64 = 0.08;
+const JITTER: f64 = 0.04;
 /// On a spiral with radius `sqrt(n + 0.5)`, no two points are closer than 1.546.
 const SPACING: f64 = (1.0 + 2.0 * JITTER) / 1.546;
 /// Free ring around the photos of a group.

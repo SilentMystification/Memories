@@ -1,0 +1,64 @@
+//! The user interface, drawn entirely by the GPU.
+//!
+//! Touch and mouse with keyboard are equal: every action works with either,
+//! nothing needs hovering, and everything tappable is at least
+//! [`widgets::TARGET`] in size. This crate knows nothing about windows; see the
+//! `app` crate for that.
+
+pub mod camera;
+pub mod gesture;
+mod icons;
+mod panel;
+mod photos;
+mod renderer;
+mod shape;
+mod text;
+pub mod theme;
+mod viewer;
+pub mod widgets;
+
+pub use gesture::{Input, Key, PointerKind};
+pub use text::Fonts;
+pub use viewer::{Action, Viewer};
+
+/// Position in physical pixels from the top left.
+pub type Point = [f32; 2];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Rect {
+    pub fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self { x, y, w, h }
+    }
+
+    pub fn contains(&self, [x, y]: Point) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+
+    pub fn center(&self) -> Point {
+        [self.x + self.w / 2.0, self.y + self.h / 2.0]
+    }
+
+    /// Smaller by `by` on every side.
+    pub fn inset(&self, by: f32) -> Self {
+        Self::new(
+            self.x + by,
+            self.y + by,
+            (self.w - 2.0 * by).max(0.0),
+            (self.h - 2.0 * by).max(0.0),
+        )
+    }
+}

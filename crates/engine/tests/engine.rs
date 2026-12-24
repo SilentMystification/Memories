@@ -43,7 +43,9 @@ struct Ui {
 impl Ui {
     fn start(data: &Path) -> Self {
         let (sender, woken) = channel();
-        let waker = Arc::new(move || drop(sender.send(())));
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
         Self {
             engine: Engine::start(data.to_owned(), waker),
             woken,

@@ -120,6 +120,36 @@ pub fn pack(circles: &mut [Circle]) {
     }
 }
 
+/// A circle around all others, close to the smallest possible, by the method of
+/// Badoiu and Clarkson: step towards the farthest circle, ever less.
+pub fn enclose(circles: &[Circle]) -> Circle {
+    let reach = |x: f64, y: f64, c: &Circle| (c.x - x).hypot(c.y - y) + c.r;
+    let farthest = |x: f64, y: f64| {
+        circles
+            .iter()
+            .max_by(|a, b| reach(x, y, a).total_cmp(&reach(x, y, b)))
+    };
+    let (mut x, mut y) = circles.first().map_or((0.0, 0.0), |c| (c.x, c.y));
+    let mut best = Circle { x, y, r: f64::MAX };
+    for step in 1..=200 {
+        let Some(far) = farthest(x, y) else {
+            return Circle { r: 0.0, ..best };
+        };
+        let r = reach(x, y, far);
+        if r < best.r {
+            best = Circle { x, y, r };
+        }
+        // Towards the far side of that circle, not just its center.
+        let distance = (far.x - x).hypot(far.y - y);
+        if distance > 0.0 {
+            let share = r / distance / (step + 1) as f64;
+            x += (far.x - x) * share;
+            y += (far.y - y) * share;
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,5 +206,24 @@ mod tests {
         let reach = circles.iter().map(|c| c.x.hypot(c.y) + 1.0);
         let reach = reach.fold(0.0, f64::max);
         assert!(1000.0 / (reach * reach) > 0.7, "radius {reach}");
+    }
+
+    #[test]
+    fn enclosing_circles_are_tight() {
+        let at = |x, y, r| Circle { x, y, r };
+        let two = enclose(&[at(0.0, 0.0, 1.0), at(10.0, 0.0, 3.0)]);
+        assert!(
+            (two.r - 7.0).abs() < 0.1 && (two.x - 6.0).abs() < 0.1,
+            "{two:?}"
+        );
+        let one = enclose(&[at(4.0, 5.0, 2.0)]);
+        assert!((one.x, one.y, one.r) == (4.0, 5.0, 2.0));
+        for seed in 0..30 {
+            let circles = packed(1 + seed as usize * 7, seed);
+            let around = enclose(&circles);
+            for c in &circles {
+                assert!((c.x - around.x).hypot(c.y - around.y) + c.r <= around.r * (1.0 + 1e-9));
+            }
+        }
     }
 }

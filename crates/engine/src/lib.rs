@@ -11,7 +11,7 @@ mod work;
 
 pub use memories_catalog::{Folder, Snapshot};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
-pub use memories_core::{FolderId, PhotoId, Settings, ThumbSize};
+pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Scene};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};

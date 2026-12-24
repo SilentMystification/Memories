@@ -199,15 +199,16 @@ fn build(
             })
             .collect();
         pack::pack(&mut circles);
+        let around = pack::enclose(&circles);
         for (&child, circle) in children.iter().zip(&circles) {
-            out.groups[child as usize].x = circle.x;
-            out.groups[child as usize].y = circle.y;
+            out.groups[child as usize].x = circle.x - around.x;
+            out.groups[child as usize].y = circle.y - around.y;
         }
-        let reach = circles
-            .iter()
-            .map(|c| c.x.hypot(c.y) + c.r)
-            .fold(0.0, f64::max);
-        round_up(reach)
+        if children.is_empty() {
+            0.0
+        } else {
+            round_up(around.r)
+        }
     };
     let last_photo = out.photos.len() as u32;
     if last_photo == first_photo {

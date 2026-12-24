@@ -16,17 +16,22 @@ memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
+memories-ui = { path = "crates/ui" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
 crc32fast = "1"
+fontdb = "0.24"
 jpeg-encoder = "0.6"
 notify = "9"
 png = "0.18"
 pollster = "1"
 kamadak-exif = "0.6"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 rusqlite = { version = "0.44", features = ["bundled"] }
+swash = "0.2"
 tempfile = "3"
 wgpu = "31"
+winit = "0.30"
 zune-jpeg = "0.5"
 
 [workspace.lints.rust]

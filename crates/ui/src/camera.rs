@@ -1,0 +1,280 @@
+//! Where the view is on the canvas, with smooth movement.
+
+use crate::Point;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct View {
+    /// Canvas position at the center of the window, in photo units.
+    pub x: f64,
+    pub y: f64,
+    /// Pixels per photo unit.
+    pub zoom: f64,
+}
+
+#[derive(Clone, Debug)]
+pub struct Camera {
+    /// What is drawn now.
+    pub view: View,
+    target: View,
+    /// Canvas and window position kept together while zooming.
+    anchor: Option<([f64; 2], Point)>,
+    /// Pixels per second, after a flick.
+    fling: [f64; 2],
+    /// Radius of everything there is, from the origin.
+    pub extent: f64,
+    size: [f32; 2],
+}
+
+/// Seconds for the remaining distance to shrink to a third.
+const SMOOTHNESS: f64 = 0.075;
+const FLING_SMOOTHNESS: f64 = 0.32;
+
+impl Camera {
+    pub fn new(size: [f32; 2]) -> Self {
+        let view = View {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        };
+        Self {
+            view,
+            target: view,
+            anchor: None,
+            fling: [0.0; 2],
+            extent: 1.0,
+            size,
+        }
+    }
+
+    pub fn resize(&mut self, size: [f32; 2]) {
+        self.size = size;
+    }
+
+    fn center(&self) -> [f64; 2] {
+        [self.size[0] as f64 / 2.0, self.size[1] as f64 / 2.0]
+    }
+
+    pub fn to_canvas(&self, at: Point) -> [f64; 2] {
+        let [cx, cy] = self.center();
+        [
+            self.view.x + (at[0] as f64 - cx) / self.view.zoom,
+            self.view.y + (at[1] as f64 - cy) / self.view.zoom,
+        ]
+    }
+
+    pub fn to_window(&self, x: f64, y: f64) -> Point {
+        let [cx, cy] = self.center();
+        [
+            (cx + (x - self.view.x) * self.view.zoom) as f32,
+            (cy + (y - self.view.y) * self.view.zoom) as f32,
+        ]
+    }
+
+    fn limits(&self) -> (f64, f64) {
+        let shortest = self.size[0].min(self.size[1]).max(1.0) as f64;
+        let all = shortest / (2.2 * self.extent.max(0.5));
+        // Closest: a photo four times as large as the window.
+        (all * 0.6, (shortest * 5.0).max(all * 2.0))
+    }
+
+    /// Follows a finger or a dragged mouse exactly.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.settle();
+        self.view.x -= dx as f64 / self.view.zoom;
+        self.view.y -= dy as f64 / self.view.zoom;
+        self.keep_in_reach();
+        self.target = self.view;
+    }
+
+    /// Lets the canvas glide on, in pixels per second.
+    pub fn fling(&mut self, vx: f32, vy: f32) {
+        self.fling = [vx as f64, vy as f64];
+    }
+
+    /// Zooms at once around a window position. For pinching.
+    pub fn zoom_now(&mut self, at: Point, factor: f32) {
+        self.settle();
+        let before = self.to_canvas(at);
+        let (low, high) = self.limits();
+        self.view.zoom = (self.view.zoom * factor as f64).clamp(low, high);
+        self.hold(before, at);
+        self.target = self.view;
+    }
+
+    /// Zooms smoothly around a window position. For wheels, keys and buttons.
+    pub fn zoom_to(&mut self, at: Point, factor: f32) {
+        let (low, high) = self.limits();
+        self.fling = [0.0; 2];
+        self.anchor = Some((self.to_canvas(at), at));
+        self.target.zoom = (self.target.zoom * factor as f64).clamp(low, high);
+    }
+
+    /// Glides by a distance in pixels.
+    pub fn glide(&mut self, dx: f32, dy: f32) {
+        self.anchor = None;
+        self.target.x += dx as f64 / self.target.zoom;
+        self.target.y += dy as f64 / self.target.zoom;
+    }
+
+    /// Flies to a rectangle around `x`, `y`, so that it fills most of the window.
+    pub fn fly_to(&mut self, x: f64, y: f64, width: f64, height: f64) {
+        self.anchor = None;
+        self.fling = [0.0; 2];
+        let zoom = (self.size[0] as f64 / width).min(self.size[1] as f64 / height) * 0.9;
+        self.target = View { x, y, zoom };
+    }
+
+    pub fn show_all(&mut self) {
+        let size = self.extent * 2.0;
+        self.fly_to(0.0, 0.0, size, size);
+    }
+
+    /// Ends any movement where it is. For a finger that touches the canvas.
+    pub fn settle(&mut self) {
+        self.target = self.view;
+        self.anchor = None;
+        self.fling = [0.0; 2];
+    }
+
+    pub fn jump(&mut self) {
+        self.view = self.target;
+        self.anchor = None;
+    }
+
+    pub fn target(&self) -> View {
+        self.target
+    }
+
+    /// Advances time. Returns whether the view is still moving.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        let before = self.view;
+        if self.fling != [0.0; 2] {
+            self.view.x -= self.fling[0] * seconds / self.view.zoom;
+            self.view.y -= self.fling[1] * seconds / self.view.zoom;
+            let slower = (-seconds / FLING_SMOOTHNESS).exp();
+            self.fling = self.fling.map(|v| v * slower);
+            if self.fling[0].hypot(self.fling[1]) < 8.0 {
+                self.fling = [0.0; 2];
+            }
+            self.keep_in_reach();
+            self.target = self.view;
+            return true;
+        }
+        let step = 1.0 - (-seconds / SMOOTHNESS).exp();
+        // Interpolating the logarithm makes zooming feel even.
+        let ratio = self.target.zoom / self.view.zoom;
+        self.view.zoom *= ratio.powf(step);
+        if let Some((canvas, at)) = self.anchor {
+            self.hold(canvas, at);
+            (self.target.x, self.target.y) = (self.view.x, self.view.y);
+        } else {
+            // Move in step with the zoom, so that a flight heads for its goal.
+            let share = if (ratio - 1.0).abs() > 1e-3 {
+                let left = 1.0 / before.zoom - 1.0 / self.target.zoom;
+                (1.0 / before.zoom - 1.0 / self.view.zoom) / left
+            } else {
+                step
+            };
+            self.view.x += (self.target.x - self.view.x) * share;
+            self.view.y += (self.target.y - self.view.y) * share;
+        }
+        self.keep_in_reach();
+        let far = (self.target.x - self.view.x).hypot(self.target.y - self.view.y) * self.view.zoom;
+        if (self.target.zoom / self.view.zoom - 1.0).abs() < 5e-4 && far < 0.2 {
+            self.view.zoom = self.target.zoom;
+            if self.anchor.take().is_none() {
+                self.view = self.target;
+            }
+            self.target = self.view;
+        }
+        self.view != before
+    }
+
+    /// Moves the view so that `canvas` appears at the window position `at`.
+    fn hold(&mut self, canvas: [f64; 2], at: Point) {
+        let now = self.to_canvas(at);
+        self.view.x += canvas[0] - now[0];
+        self.view.y += canvas[1] - now[1];
+    }
+
+    /// The canvas can be pushed around, but not lost.
+    fn keep_in_reach(&mut self) {
+        let distance = self.view.x.hypot(self.view.y);
+        if distance > self.extent {
+            let scale = self.extent / distance;
+            self.view.x *= scale;
+            self.view.y *= scale;
+            if self.fling == [0.0; 2] && self.anchor.is_none() {
+                (self.target.x, self.target.y) = (self.view.x, self.view.y);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn camera() -> Camera {
+        let mut camera = Camera::new([1000.0, 800.0]);
+        camera.extent = 500.0;
+        camera.show_all();
+        camera.jump();
+        camera
+    }
+
+    fn finish(camera: &mut Camera) {
+        for _ in 0..2000 {
+            if !camera.update(1.0 / 120.0) {
+                return;
+            }
+        }
+        panic!("never came to rest");
+    }
+
+    #[test]
+    fn zooming_keeps_the_point_under_the_cursor() {
+        let mut camera = camera();
+        let at = [700.0, 300.0];
+        let before = camera.to_canvas(at);
+        for _ in 0..12 {
+            camera.zoom_to(at, 1.5);
+            for _ in 0..3 {
+                camera.update(1.0 / 60.0);
+                let now = camera.to_window(before[0], before[1]);
+                assert!((now[0] - at[0]).hypot(now[1] - at[1]) < 0.05, "{now:?}");
+            }
+        }
+        finish(&mut camera);
+        let now = camera.to_window(before[0], before[1]);
+        assert!((now[0] - at[0]).hypot(now[1] - at[1]) < 0.5, "{now:?}");
+        camera.zoom_now(at, 0.5);
+        let now = camera.to_window(before[0], before[1]);
+        assert!((now[0] - at[0]).hypot(now[1] - at[1]) < 0.5, "{now:?}");
+    }
+
+    #[test]
+    fn flying_arrives() {
+        let mut camera = camera();
+        camera.fly_to(120.0, -80.0, 0.8, 0.5);
+        finish(&mut camera);
+        assert_eq!((camera.view.x, camera.view.y), (120.0, -80.0));
+        assert_eq!(camera.view.zoom, 1000.0 / 0.8 * 0.9);
+        camera.show_all();
+        finish(&mut camera);
+        assert_eq!((camera.view.x, camera.view.y), (0.0, 0.0));
+    }
+
+    #[test]
+    fn stays_within_limits() {
+        let mut camera = camera();
+        camera.pan(1e9, 0.0);
+        assert!(camera.view.x.hypot(camera.view.y) <= 500.001);
+        camera.zoom_now([0.0, 0.0], 1e-9);
+        assert!(camera.view.zoom > 0.1);
+        camera.zoom_now([0.0, 0.0], 1e12);
+        assert!(camera.view.zoom <= 4000.0);
+        camera.fling(5000.0, 100.0);
+        finish(&mut camera);
+    }
+}
