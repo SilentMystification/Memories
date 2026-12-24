@@ -47,7 +47,12 @@ adb shell true
 
 # Synthetic photos, where a camera would put them.
 cargo run --quiet -p memories-testkit --example make_library -- /tmp/phone-photos 60
-adb push /tmp/phone-photos /sdcard/DCIM/Camera > /dev/null
+# The storage can be ready some seconds later than the phone says it is.
+for attempt in $(seq 15); do
+  adb push /tmp/phone-photos /sdcard/DCIM/ > /dev/null && break
+  [ "$attempt" -lt 15 ] || { echo "the storage is not ready"; exit 1; }
+  sleep 2
+done
 adb shell "content call --uri content://media --method scan_volume --arg external_primary" > /dev/null
 adb install "$apk"
 start() { adb shell am start -n app.memories/android.app.NativeActivity; }
