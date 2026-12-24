@@ -379,7 +379,7 @@ fn finds_identical_and_converted_copies() {
     ui.engine.add_folder(photos.clone());
     ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
     ui.until("the import", |ui| {
-        ui.scene.base.len() == 7 && ui.progress.is_idle()
+        ui.scene.base.len() == 6 && ui.progress.is_idle()
     });
     ui.engine.find_duplicates();
     ui.until("duplicates", |ui| ui.scene.duplicates);
@@ -398,7 +398,7 @@ fn finds_identical_and_converted_copies() {
 
     ui.engine.show_all_photos();
     ui.until("all photos", |ui| !ui.scene.duplicates);
-    assert_eq!(ui.scene.base.len(), 7, "identical files are shown once");
+    assert_eq!(ui.scene.base.len(), 6, "every picture is shown once");
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 
@@ -628,4 +628,81 @@ fn identical_files_are_shown_once() {
     ui.until("the next copy", |ui| {
         ui.scene.copies.iter().sum::<u32>() == 5 && ui.scene.base.len() == 4
     });
+}
+
+#[test]
+fn the_best_version_of_a_picture_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..4 {
+        write_photo(&photos.join(format!("{i}.jpg")), 40 + i, 1 + i as u32);
+    }
+    let decode = |name: &str| {
+        let file = fs::read(photos.join(name)).unwrap();
+        memories_codec::image::decode(&file).unwrap()
+    };
+    // Photo 1 as a larger picture that lost its date, as after editing, and
+    // photo 2 as a smaller one.
+    let small = decode("1.jpg");
+    let mut large = memories_codec::image::Image::new(small.width * 2, small.height * 2);
+    for (i, pixel) in large.rgb.chunks_mut(3).enumerate() {
+        let (x, y) = (
+            i as u32 % (small.width * 2) / 2,
+            i as u32 / (small.width * 2) / 2,
+        );
+        let at = ((y * small.width + x) * 3) as usize;
+        pixel.copy_from_slice(&small.rgb[at..at + 3]);
+    }
+    let save = |name: &str, image: &memories_codec::image::Image| {
+        let file = fs::File::create(photos.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(file, image.width, image.height);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&image.rgb).unwrap();
+        writer.finish().unwrap();
+    };
+    save("large.png", &large);
+    save("small.png", &decode("2.jpg").shrunk(150, 100));
+
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 6);
+    // Without being asked.
+    ui.until("one of each", |ui| ui.scene.base.len() == 4);
+    let mut shown = Vec::new();
+    for index in 0..4 {
+        let copies = ui.scene.copies_of(index);
+        assert_eq!(copies.len() as u32, ui.scene.copies[index]);
+        assert_eq!(copies[0], ui.scene.photo_id(index));
+        if copies.len() == 2 {
+            assert!(!ui.scene.is_identical(index));
+            shown.push(ui.scene.photo_size(index));
+            ui.engine.locate(copies[0]);
+        }
+    }
+    shown.sort_unstable();
+    assert_eq!(shown, [(300, 200), (600, 400)]);
+    ui.until("the paths", |ui| ui.located.len() == 2);
+    let mut names: Vec<_> = ui
+        .located
+        .values()
+        .map(|p| p.file_name().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["2.jpg", "large.png"]);
+    // The large one took the date of its copy, so no group is without one.
+    assert!(!ui
+        .scene
+        .labels
+        .iter()
+        .any(|label| label.contains("Unknown")));
+
+    // Without the best version the other one is back.
+    fs::remove_file(photos.join("large.png")).unwrap();
+    ui.engine.rescan();
+    ui.until("the smaller one", |ui| {
+        ui.scene.base.len() == 4 && ui.scene.copies.iter().sum::<u32>() == 5
+    });
+    assert!((0..4).all(|index| ui.scene.photo_size(index) == (300, 200)));
+    assert_eq!(ui.problems, Vec::<String>::new());
 }

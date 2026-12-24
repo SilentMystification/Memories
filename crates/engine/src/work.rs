@@ -2,7 +2,7 @@
 
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once};
-use crate::duplicates;
+use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
@@ -132,7 +132,17 @@ impl Context {
             Work::Duplicates(snapshot) => {
                 let progress = |left| self.done(Command::Comparing(left));
                 let search = || duplicates::find(snapshot, &self.reader, &progress, &cancelled);
-                self.done(Command::DuplicatesFound(self.guarded(search)));
+                let found = self.guarded(search).map(|found| {
+                    let photos = |set: &DuplicateSet| set.photos.clone();
+                    let pictures = found.sets.iter().map(photos).collect();
+                    let stored = self.catalog.set_fingerprints(found.prints).wait();
+                    let stored = stored.and_then(|()| self.catalog.set_pictures(pictures).wait());
+                    if let Err(error) = stored {
+                        self.event(Event::Problem(error.to_string()));
+                    }
+                    found.sets
+                });
+                self.done(Command::DuplicatesFound(found));
             }
             Work::HashRaw(after) => {
                 let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
@@ -639,7 +649,14 @@ pub(crate) fn store(
         let item = &job.item;
         (item.photo, item.source_key, item.hash)
     });
-    if let Err(error) = catalog.set_hashes(hashes.collect()).wait() {
+    let prints = jobs.iter().map(|job| {
+        let item = &job.item;
+        let sizes = sizes(item.size, item.max);
+        (item.photo, duplicates::fingerprint(&sizes, &item.levels))
+    });
+    let hashed = catalog.set_hashes(hashes.collect());
+    let described = catalog.set_fingerprints(prints.collect());
+    if let Err(error) = hashed.wait().and(described.wait()) {
         let events = events.lock().unwrap_or_else(PoisonError::into_inner);
         events.send(Event::Problem(error.to_string()));
     }

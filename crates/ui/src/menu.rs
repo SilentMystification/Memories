@@ -23,7 +23,7 @@ pub enum Choice {
     Photo(usize),
     PhotoWindow(usize),
     Details(usize),
-    /// All files identical to that of a photo.
+    /// All files that show the same picture.
     Copies(usize),
     Group(u32),
     GroupWindow(u32),
@@ -75,7 +75,12 @@ impl Menu {
             ]);
             let copies = scene.copies.get(index).copied().unwrap_or(1);
             if copies > 1 {
-                let label = format!("Show {copies} identical files");
+                let kind = if scene.is_identical(index) {
+                    "identical files"
+                } else {
+                    "versions"
+                };
+                let label = format!("Show {copies} {kind}");
                 entries.push((label, Choice::Copies(index)));
             }
         }

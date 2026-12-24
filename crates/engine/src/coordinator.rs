@@ -28,6 +28,8 @@ const METADATA_BATCH: usize = 64;
 const PARALLEL_READS: usize = 16;
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
+/// Shortest time between two searches for copies that nobody asked for.
+const SEARCH_INTERVAL: Duration = Duration::from_secs(20);
 /// Time between layouts during an import that only makes thumbnails.
 const HASH_INTERVAL: Duration = Duration::from_secs(10);
 /// Shortest time between progress reports and between tiny image updates.
@@ -117,6 +119,11 @@ struct Coordinator {
     /// Shown in windows of their own.
     views: Vec<(ViewId, Arc<View>)>,
     searching: bool,
+    /// The user asked for the result, so show it.
+    show_found: bool,
+    /// Photos have changed since the last search for copies.
+    search_due: bool,
+    last_search: Option<Instant>,
     layout_running: bool,
     layout_needed: bool,
     /// New hashes can reveal identical files, which are shown once.
@@ -252,6 +259,9 @@ pub(crate) fn run(
         duplicates: None,
         views: Vec::new(),
         searching: false,
+        show_found: false,
+        search_due: false,
+        last_search: None,
         layout_running: false,
         layout_needed: true,
         hashes_new: false,
@@ -369,6 +379,9 @@ impl Coordinator {
         if self.layout_needed && !self.layout_running {
             deadlines.extend(self.last_layout.map(|at| at + LAYOUT_INTERVAL));
         }
+        if self.search_due && !self.searching {
+            deadlines.extend(self.last_search.map(|at| at + SEARCH_INTERVAL));
+        }
         if self.tiny_changed || self.progress != self.reported {
             deadlines.push(self.last_report + REPORT_INTERVAL);
         }
@@ -404,16 +417,29 @@ impl Coordinator {
             }
             Command::Rescan => self.rescan(),
             Command::FindDuplicates => {
+                self.show_found = true;
+                // One that runs already may have missed the latest photos.
+                self.search_due |= self.searching;
                 if !self.searching {
-                    let work = Work::Duplicates(self.catalog.snapshot());
-                    self.searching = self.submit(work, Priority::Import, 0).is_some();
-                    self.progress.comparing = self.searching as usize;
+                    self.search(Priority::Import);
+                }
+                self.progress.comparing = 1;
+            }
+            Command::Comparing(left) => {
+                if self.show_found {
+                    self.progress.comparing = left.max(1);
                 }
             }
-            Command::Comparing(left) => self.progress.comparing = left,
             Command::DuplicatesFound(found) => {
                 self.searching = false;
+                if self.show_found && self.search_due {
+                    return self.search(Priority::Import);
+                }
                 self.progress.comparing = 0;
+                self.layout_needed = true;
+                if !std::mem::take(&mut self.show_found) {
+                    return;
+                }
                 match found {
                     Some(sets) if sets.is_empty() => self.problem("No duplicates found"),
                     Some(sets) => {
@@ -476,6 +502,7 @@ impl Coordinator {
                 self.making.remove(&photo);
                 self.progress.thumbs_done += 1;
                 self.hashes_new = true;
+                self.search_due = true;
                 let photos = &self.scene.snapshot.photos;
                 if let Some(slot) = photos.position(photo) {
                     self.tiny.set(slot, photo, &self.reader);
@@ -675,6 +702,12 @@ impl Coordinator {
             self.hashing_raw = submitted.is_some();
         }
 
+        // Quietly, so that every picture is shown once and at its best.
+        let rested = |at: Instant| at.elapsed() >= SEARCH_INTERVAL;
+        if idle && self.search_due && !self.searching && self.last_search.is_none_or(rested) {
+            self.search(Priority::Maintenance);
+        }
+
         let long_ago = self
             .last_layout
             .is_none_or(|at| at.elapsed() >= HASH_INTERVAL);
@@ -711,6 +744,14 @@ impl Coordinator {
                 self.events.send(Event::Progress(self.progress));
             }
         }
+    }
+
+    /// Looks for copies of the same picture.
+    fn search(&mut self, priority: Priority) {
+        let work = Work::Duplicates(self.catalog.snapshot());
+        self.searching = self.submit(work, priority, 0).is_some();
+        self.search_due = false;
+        self.last_search = Some(Instant::now());
     }
 
     fn start_layout(&mut self) {

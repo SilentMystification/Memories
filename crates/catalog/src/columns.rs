@@ -38,6 +38,11 @@ pub struct Columns {
     /// Content hash of the file, or 0 while it is unknown. Identical files have
     /// the same.
     pub content: Vec<u128>,
+    pub file_size: Vec<u64>,
+    /// Describes the picture for finding converted copies, or 0 if unknown.
+    pub fingerprint: Vec<u128>,
+    /// The first photo of the set of copies this one belongs to, or 0.
+    pub picture: Vec<u64>,
     /// The file was gone at the last scan.
     pub missing: Vec<bool>,
 }
@@ -51,6 +56,9 @@ pub(crate) struct Row {
     pub height: u32,
     pub source_key: u64,
     pub content: u128,
+    pub file_size: u64,
+    pub fingerprint: u128,
+    pub picture: u64,
     pub missing: bool,
 }
 
@@ -78,6 +86,9 @@ impl Columns {
                 self.height[i] = row.height;
                 self.source_key[i] = row.source_key;
                 self.content[i] = row.content;
+                self.file_size[i] = row.file_size;
+                self.fingerprint[i] = row.fingerprint;
+                self.picture[i] = row.picture;
                 self.missing[i] = row.missing;
             }
             None => {
@@ -90,6 +101,9 @@ impl Columns {
                 self.height.push(row.height);
                 self.source_key.push(row.source_key);
                 self.content.push(row.content);
+                self.file_size.push(row.file_size);
+                self.fingerprint.push(row.fingerprint);
+                self.picture.push(row.picture);
                 self.missing.push(row.missing);
             }
         }
@@ -109,6 +123,9 @@ impl Columns {
         filter(&mut self.height, &keep);
         filter(&mut self.source_key, &keep);
         filter(&mut self.content, &keep);
+        filter(&mut self.file_size, &keep);
+        filter(&mut self.fingerprint, &keep);
+        filter(&mut self.picture, &keep);
         filter(&mut self.missing, &keep);
     }
 }

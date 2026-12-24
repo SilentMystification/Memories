@@ -423,7 +423,7 @@ impl Viewer {
             }
             Choice::Copies(index) => {
                 let view = View {
-                    title: "Identical files".into(),
+                    title: "Versions".into(),
                     photos: self.scene.copies_of(index),
                     criteria: Vec::new(),
                 };
@@ -516,7 +516,12 @@ impl Viewer {
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
         let copies = self.scene.copies[index];
         if copies > 1 {
-            parts.push(format!("{copies} identical files"));
+            let kind = if self.scene.is_identical(index) {
+                "identical files"
+            } else {
+                "versions, this is the largest"
+            };
+            parts.push(format!("{copies} {kind}"));
         }
         parts.join(" · ")
     }
@@ -734,7 +739,7 @@ impl Viewer {
         );
     }
 
-    /// How many identical files there are, in the corner of a photo.
+    /// How many files show the same picture, in the corner of a photo.
     fn draw_copies(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let s = self.scale;

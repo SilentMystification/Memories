@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 3;
+const FORMAT: i64 = 4;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -43,6 +43,10 @@ CREATE TABLE photo (
     source_key INTEGER NOT NULL,
     -- Of the whole file. Unknown until its thumbnails are made.
     hash BLOB,
+    -- Describes the picture. Similar ones are candidates for copies.
+    fingerprint BLOB,
+    -- The first photo of its set of copies.
+    picture INTEGER,
     missing INTEGER NOT NULL DEFAULT 0,
     UNIQUE (folder, path)
 ) STRICT;
@@ -166,8 +170,13 @@ impl Catalog {
             1 => {
                 add_hashes(&db)?;
                 add_raw_files(&db)?;
+                add_pictures(&db)?;
             }
-            2 => add_raw_files(&db)?,
+            2 => {
+                add_raw_files(&db)?;
+                add_pictures(&db)?;
+            }
+            3 => add_pictures(&db)?,
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
@@ -374,6 +383,55 @@ impl Catalog {
                 ],
             )?;
             Ok(())
+        })
+    }
+
+    /// Stores descriptions of pictures, for finding copies.
+    pub fn set_fingerprints(&self, prints: Vec<(PhotoId, u128)>) -> Reply<()> {
+        self.command(move |w| {
+            let sql = "UPDATE photo SET fingerprint = ?1 WHERE id = ?2";
+            let mut update = w.db.prepare_cached(sql)?;
+            for (photo, print) in &prints {
+                update.execute(params![print.to_le_bytes(), photo.0 as i64])?;
+            }
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for (photo, print) in prints {
+                if let Some(i) = columns.position(photo) {
+                    columns.fingerprint[i] = print;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Remembers which photos are copies of the same picture, instead of all
+    /// sets known before. Returns whether anything is different now.
+    pub fn set_pictures(&self, sets: Vec<Vec<PhotoId>>) -> Reply<bool> {
+        self.command(move |w| {
+            let mut pictures = HashMap::new();
+            for set in &sets {
+                let first = set.first().map_or(0, |photo| photo.0);
+                pictures.extend(set.iter().map(|photo| (*photo, first)));
+            }
+            let columns = &w.state.photos;
+            let changed: Vec<(usize, u64)> = (0..columns.len())
+                .map(|i| (i, pictures.get(&columns.id[i]).copied().unwrap_or(0)))
+                .filter(|&(i, picture)| columns.picture[i] != picture)
+                .collect();
+            if changed.is_empty() {
+                return Ok(false);
+            }
+            let sql = "UPDATE photo SET picture = ?1 WHERE id = ?2";
+            let mut update = w.db.prepare_cached(sql)?;
+            for &(i, picture) in &changed {
+                let value = (picture != 0).then_some(picture as i64);
+                update.execute(params![value, columns.id[i].0 as i64])?;
+            }
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for (i, picture) in changed {
+                columns.picture[i] = picture;
+            }
+            Ok(true)
         })
     }
 
@@ -691,7 +749,7 @@ impl Writer {
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
                 height = excluded.height, source_key = excluded.source_key,
-                hash = NULL, missing = 0
+                hash = NULL, fingerprint = NULL, picture = NULL, missing = 0
              RETURNING id",
         )?;
         for photo in photos {
@@ -736,6 +794,9 @@ impl Writer {
                 height: photo.height,
                 source_key,
                 content: 0,
+                file_size: photo.file_size,
+                fingerprint: 0,
+                picture: 0,
                 missing: false,
             });
         }
@@ -769,6 +830,18 @@ fn add_raw_files(db: &Connection) -> Result<(), Error> {
          UPDATE photo SET raw_path = NULL;
          CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
          PRAGMA user_version = 3;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Upgrades format 3, which did not remember copies.
+fn add_pictures(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN fingerprint BLOB;
+         ALTER TABLE photo ADD COLUMN picture INTEGER;
+         PRAGMA user_version = 4;
          COMMIT;",
     )?;
     Ok(())
@@ -859,7 +932,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         .collect::<Result<_, _>>()?;
     let mut photos = Columns::default();
     let mut select = db.prepare(
-        "SELECT id, folder, taken, device, width, height, source_key, hash, missing
+        "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
+                file_size, fingerprint, picture
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -876,6 +950,11 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .get::<_, Option<ContentHash>>(7)?
                 .map_or(0, u128::from_le_bytes),
             missing: r.get(8)?,
+            file_size: r.get::<_, i64>(9)? as u64,
+            fingerprint: r
+                .get::<_, Option<ContentHash>>(10)?
+                .map_or(0, u128::from_le_bytes),
+            picture: r.get::<_, Option<i64>>(11)?.unwrap_or(0) as u64,
         });
     }
     Ok(Snapshot {

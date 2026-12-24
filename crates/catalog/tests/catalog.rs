@@ -235,6 +235,39 @@ fn raw_files_can_move_to_another_folder() {
 }
 
 #[test]
+fn remembers_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, ["a", "b", "c", "d"].map(photo).to_vec());
+    let ids = ids.wait().unwrap();
+    let print = u128::MAX - 5;
+    catalog
+        .set_fingerprints(vec![(ids[1], print)])
+        .wait()
+        .unwrap();
+    let first = vec![vec![ids[0], ids[2]]];
+    assert!(catalog.set_pictures(first.clone()).wait().unwrap());
+    assert!(!catalog.set_pictures(first).wait().unwrap(), "nothing new");
+    // A new search replaces the sets of the last one.
+    let second = vec![vec![ids[1], ids[2], ids[3]]];
+    assert!(catalog.set_pictures(second).wait().unwrap());
+    let photos = catalog.snapshot().photos;
+    assert_eq!(photos.picture, [0, ids[1].0, ids[1].0, ids[1].0]);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, photos);
+    assert_eq!(photos.fingerprint, [0, print, 0, 0]);
+    // A file with new contents has to be compared again.
+    let mut changed = photo("b");
+    changed.modified = 77;
+    catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!((photos.picture[1], photos.fingerprint[1]), (0, 0));
+}
+
+#[test]
 fn upgrades_the_first_format() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
@@ -251,6 +284,8 @@ fn upgrades_the_first_format() {
          ALTER TABLE photo DROP COLUMN raw_size;
          ALTER TABLE photo DROP COLUMN raw_modified;
          ALTER TABLE photo DROP COLUMN raw_hash;
+         ALTER TABLE photo DROP COLUMN fingerprint;
+         ALTER TABLE photo DROP COLUMN picture;
          ALTER TABLE photo DROP COLUMN hash;
          ALTER TABLE photo DROP COLUMN source_key;
          PRAGMA user_version = 1;",

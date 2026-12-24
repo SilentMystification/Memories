@@ -78,11 +78,11 @@ Import speed was the same with and without direct access, because decoding on th
 
 **RAW.** The app shows the largest preview JPEG inside the file and does not develop sensor data. It reads the lists that TIFF-based formats and Fujifilm have, and searches the file if they name nothing large, as in Canon CR3. A RAW file next to a photo of the same name belongs to it and is not shown separately.
 
-**Identical files.** Files with the same content hash are shown once, with their number in the corner. The oldest one in a connected folder stands for all. The menu opens all of them in a window.
+**One photo per picture.** Files that show the same picture appear once, with their number in the corner; the menu opens all of them in a window. The version shown has the most pixels. Of equally large ones, one with a date is preferred, then one in a connected folder, then the larger file, then the oldest in the catalog. If it lost its date or camera, it takes those of a copy, so it is grouped correctly. Identical files are known as soon as their thumbnails are made. Converted ones are searched for quietly when nothing else is to be done, and the result is stored.
 
 **HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. The hardware decoder of macOS is not used, because CI showed that it gives different pixels. Only the still picture is shown, without the gain map for HDR screens.
 
-**Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The search uses only stored hashes and thumbnails, so it reads no originals. Results are shown as one group per picture; nothing is deleted.
+**Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The fingerprint is stored when the thumbnails are made, so a search reads only the thumbnails of candidates, and no originals. "Find duplicates" shows all versions, one group per picture; nothing is deleted.
 
 **Builds.** Work happens on branches. CI attaches builds for Windows, macOS and Linux to every pull request, and a merge into `main` publishes them as a GitHub release. The Rust version is pinned in `rust-toolchain.toml`.
 

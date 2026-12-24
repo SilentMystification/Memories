@@ -1,8 +1,9 @@
 use crate::{DuplicateSet, ViewId};
-use memories_catalog::Snapshot;
+use memories_catalog::{Snapshot, NO_DATE, NO_DEVICE};
 use memories_cluster::{layout, Criterion, Layout, Photos};
 use memories_core::{PhotoId, ThumbSize};
 use memories_thumbdb::Reader;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -35,9 +36,11 @@ pub struct Scene {
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
     pub base: Vec<BasePhoto>,
-    /// Same order as `layout.photos`: how many identical files there are of each.
-    /// Only one of them is shown.
+    /// Same order as `layout.photos`: how many files show the same picture. Only
+    /// the best of them is shown.
     pub copies: Vec<u32>,
+    /// All files of the pictures that have several, by the photo shown.
+    pub versions: HashMap<PhotoId, Vec<PhotoId>>,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -49,16 +52,19 @@ impl Scene {
         self.snapshot.photos.id[self.layout.photos[index].row as usize]
     }
 
-    /// All files identical to that of a photo, including itself.
+    /// All files that show the same picture as a photo, the best one first.
     pub fn copies_of(&self, index: usize) -> Vec<PhotoId> {
+        let photo = self.photo_id(index);
+        self.versions.get(&photo).cloned().unwrap_or(vec![photo])
+    }
+
+    /// The copies of a photo are identical files, not converted ones.
+    pub fn is_identical(&self, index: usize) -> bool {
         let photos = &self.snapshot.photos;
-        let own = self.layout.photos[index].row as usize;
-        let content = photos.content[own];
-        if content == 0 {
-            return vec![photos.id[own]];
-        }
-        let same = (0..photos.len()).filter(|&row| photos.content[row] == content);
-        same.map(|row| photos.id[row]).collect()
+        let content = |photo: PhotoId| Some(photos.content[photos.position(photo)?]);
+        let copies = self.copies_of(index);
+        let first = content(copies[0]);
+        copies.iter().all(|photo| content(*photo) == first)
     }
 
     /// Pixels of the photo at an index into `base`.
@@ -107,15 +113,16 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         views,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
-    let photos = Arc::clone(&snapshot.photos);
     let shown = snapshot.shown();
+    let (once, versions) = without_copies(&snapshot, &shown);
+    let snapshot = with_borrowed_facts(snapshot, &versions);
+    let photos = Arc::clone(&snapshot.photos);
     let input = Photos {
         id: &photos.id,
         taken: &photos.taken,
         device: &photos.device,
         folder: &photos.folder,
     };
-    let (once, copies) = without_copies(&snapshot, &shown);
     let layout = match duplicates {
         None => layout(input, &once, &criteria, slots),
         Some(sets) => duplicate_layout(input, &shown, sets),
@@ -143,7 +150,7 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         .collect();
     Built {
         scene: assemble(snapshot, criteria, layout, duplicates, "All photos", epoch)
-            .with_copies(if all { HashMap::new() } else { copies }),
+            .with_versions(if all { HashMap::new() } else { versions }),
         views,
         missing,
     }
@@ -182,39 +189,101 @@ fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Sc
     assemble(snapshot.clone(), criteria, layout, None, &view.title, epoch)
 }
 
-/// Leaves one of each set of identical files: the oldest in the catalog, if
-/// possible in a folder that is connected. Also gives the number of files for
-/// each row that has several.
-fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, u32>) {
+/// Leaves one photo of each picture that has several files, and gives all rows
+/// of those pictures by the one that is left, the best first.
+///
+/// The best has the most pixels. Of equally large ones, one with a date is
+/// better, then one in a connected folder, then the larger file, because it was
+/// compressed less, and then the oldest in the catalog.
+fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, Vec<u32>>) {
     let photos = &snapshot.photos;
-    let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
-    let is_offline = |row: u32| {
-        let folder = photos.folder[row as usize];
-        offline.iter().any(|f| f.id == folder)
-    };
-    let mut known: Vec<(u128, bool, u32)> = shown
-        .iter()
-        .map(|&row| (photos.content[row as usize], is_offline(row), row))
-        .filter(|(content, ..)| *content != 0)
-        .collect();
-    known.sort_unstable();
-    let mut counts = HashMap::new();
-    let mut hidden = HashSet::new();
-    for same in known.chunk_by(|a, b| a.0 == b.0) {
-        if same.len() > 1 {
-            counts.insert(same[0].2, same.len() as u32);
-            hidden.extend(same[1..].iter().map(|(.., row)| *row));
+    // Identical files belong together before any search. If one of them is part
+    // of a set already, the others are as well.
+    let mut of_content: HashMap<u128, u64> = HashMap::new();
+    for &row in shown {
+        let (content, picture) = (photos.content[row as usize], photos.picture[row as usize]);
+        if content != 0 && picture != 0 {
+            of_content.insert(content, picture);
         }
     }
+    let key = |row: u32| {
+        let (content, picture) = (photos.content[row as usize], photos.picture[row as usize]);
+        let picture = Some(picture).filter(|picture| *picture != 0);
+        // Photo IDs are far below the values of hashes, so the two do not mix.
+        match picture.or_else(|| of_content.get(&content).copied()) {
+            Some(picture) => picture.into(),
+            None => content,
+        }
+    };
+    let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
+    let mut known: Vec<(u128, u32)> = shown
+        .iter()
+        .map(|&row| (key(row), row))
+        .filter(|(key, _)| *key != 0)
+        .collect();
+    known.sort_unstable();
+    let mut versions = HashMap::new();
+    let mut hidden = HashSet::new();
+    for same in known
+        .chunk_by(|a, b| a.0 == b.0)
+        .filter(|same| same.len() > 1)
+    {
+        let mut rows: Vec<u32> = same.iter().map(|(_, row)| *row).collect();
+        rows.sort_by_key(|&row| {
+            let i = row as usize;
+            let pixels = photos.width[i] as u64 * photos.height[i] as u64;
+            (
+                Reverse(pixels),
+                photos.taken[i] == NO_DATE,
+                offline.iter().any(|f| f.id == photos.folder[i]),
+                Reverse(photos.file_size[i]),
+                row,
+            )
+        });
+        hidden.extend(rows[1..].iter().copied());
+        versions.insert(rows[0], rows);
+    }
     let once = shown.iter().filter(|row| !hidden.contains(row));
-    (once.copied().collect(), counts)
+    (once.copied().collect(), versions)
+}
+
+/// The best version of a picture may have lost its date or camera. A copy that
+/// still has them tells where the picture belongs.
+fn with_borrowed_facts(mut snapshot: Snapshot, versions: &HashMap<u32, Vec<u32>>) -> Snapshot {
+    let photos = Arc::clone(&snapshot.photos);
+    for (&best, rows) in versions {
+        let best = best as usize;
+        let rows = || rows.iter().map(|&row| row as usize);
+        if photos.taken[best] == NO_DATE {
+            let known = rows().map(|row| photos.taken[row]).find(|t| *t != NO_DATE);
+            if let Some(taken) = known {
+                Arc::make_mut(&mut snapshot.photos).taken[best] = taken;
+            }
+        }
+        if photos.device[best] == NO_DEVICE {
+            let known = rows()
+                .map(|row| photos.device[row])
+                .find(|d| *d != NO_DEVICE);
+            if let Some(device) = known {
+                Arc::make_mut(&mut snapshot.photos).device[best] = device;
+            }
+        }
+    }
+    snapshot
 }
 
 impl Scene {
-    fn with_copies(mut self, counts: HashMap<u32, u32>) -> Self {
+    fn with_versions(mut self, versions: HashMap<u32, Vec<u32>>) -> Self {
         for (copies, placed) in self.copies.iter_mut().zip(&self.layout.photos) {
-            *copies = counts.get(&placed.row).copied().unwrap_or(1);
+            *copies = versions
+                .get(&placed.row)
+                .map_or(1, |rows| rows.len() as u32);
         }
+        let id = |row: u32| self.snapshot.photos.id[row as usize];
+        self.versions = versions
+            .into_iter()
+            .map(|(best, rows)| (id(best), rows.into_iter().map(id).collect()))
+            .collect();
         self
     }
 }
@@ -269,6 +338,7 @@ fn assemble(
 
     Scene {
         copies: vec![1; layout.photos.len()],
+        versions: HashMap::new(),
         snapshot,
         criteria,
         layout,
@@ -289,10 +359,14 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Lay
             }
         }
     }
+    // Hidden folders can leave a single one, which is no duplicate then.
+    let mut counts = vec![0u32; sets.len() + 1];
+    let count_at = |row: u32| (set_of[row as usize] as usize).min(sets.len());
+    shown.iter().for_each(|&row| counts[count_at(row)] += 1);
     let rows: Vec<u32> = shown
         .iter()
         .copied()
-        .filter(|&row| set_of[row as usize] != u32::MAX)
+        .filter(|&row| count_at(row) < sets.len() && counts[count_at(row)] > 1)
         .collect();
     // Grouping by device does what is needed, with sets in place of devices.
     let photos = Photos {
@@ -325,4 +399,71 @@ fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
         }
         .into()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memories_catalog::Columns;
+    use memories_core::FolderId;
+    use memories_testkit::Rng;
+
+    fn library(count: usize) -> Snapshot {
+        let mut rng = Rng(2);
+        let photos = Columns {
+            id: (1..=count as u64).map(PhotoId).collect(),
+            folder: vec![FolderId(1); count],
+            taken: vec![5; count],
+            device: vec![1; count],
+            width: vec![6000; count],
+            height: vec![4000; count],
+            source_key: vec![0; count],
+            content: (0..count)
+                .map(|_| (rng.next_u64() as u128) << 64 | 1)
+                .collect(),
+            file_size: vec![1000; count],
+            fingerprint: vec![0; count],
+            picture: vec![0; count],
+            missing: vec![false; count],
+        };
+        Snapshot {
+            photos: Arc::new(photos),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn chooses_the_best_version() {
+        let mut snapshot = library(7);
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.picture = vec![1, 1, 1, 0, 0, 1, 0];
+        photos.width = vec![3000, 6000, 6000, 100, 100, 6000, 100];
+        photos.taken[1] = NO_DATE;
+        photos.file_size[5] = 2000;
+        // Row 6 is identical to row 0, but came after the last search.
+        photos.content[6] = photos.content[0];
+        let (once, versions) = without_copies(&snapshot, &[0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(once, [3, 4, 5]);
+        // Largest file of the dated ones, then the undated one, then smaller ones.
+        assert_eq!(versions[&5], [5, 2, 1, 0, 6]);
+        // Hidden ones do not count.
+        let (once, versions) = without_copies(&snapshot, &[0, 3]);
+        assert_eq!((once, versions.len()), (vec![0, 3], 0));
+    }
+
+    /// Run with: cargo test --release -p memories-engine -- --ignored --nocapture
+    #[test]
+    #[ignore = "measurement"]
+    fn measure_a_million_photos() {
+        let mut snapshot = library(1_000_000);
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        for (i, picture) in photos.picture[..100_000].iter_mut().enumerate() {
+            *picture = (i as u64 / 2) * 2 + 1;
+        }
+        let shown: Vec<u32> = (0..1_000_000).collect();
+        let start = std::time::Instant::now();
+        let (once, versions) = without_copies(&snapshot, &shown);
+        println!("choosing versions: {:?}", start.elapsed());
+        assert_eq!((once.len(), versions.len()), (950_000, 50_000));
+    }
 }
