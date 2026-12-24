@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 memories-core = { path = "crates/core" }
 memories-catalog = { path = "crates/catalog" }
+memories-cluster = { path = "crates/cluster" }
 memories-codec = { path = "crates/codec" }
 memories-scheduler = { path = "crates/scheduler" }
 memories-thumbdb = { path = "crates/thumbdb" }

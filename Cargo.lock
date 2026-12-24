@@ -143,6 +143,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "memories-cluster"
+version = "0.1.0"
+dependencies = [
+ "memories-core",
+ "memories-testkit",
+]
+
+[[package]]
 name = "memories-codec"
 version = "0.1.0"
 dependencies = [
