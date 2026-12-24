@@ -12,11 +12,12 @@ use swash::{CacheKey, FontRef};
 pub const ATLAS: u32 = 1024;
 
 /// Preferred interface fonts of each system, then common ones.
-const FAMILIES: [&str; 9] = [
+const FAMILIES: [&str; 10] = [
     "Segoe UI",
     "SF Pro Text",
     "Helvetica Neue",
     "Inter",
+    "Roboto",
     "Noto Sans",
     "Ubuntu",
     "Liberation Sans",
@@ -60,6 +61,9 @@ impl Fonts {
     pub fn load() -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
+        if cfg!(target_os = "android") {
+            db.load_fonts_dir("/system/fonts");
+        }
         fn find(db: &fontdb::Database, family: fontdb::Family) -> Option<fontdb::ID> {
             db.query(&fontdb::Query {
                 families: &[family],

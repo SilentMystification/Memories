@@ -21,6 +21,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
+| Android, iOS | Built by CI, with tabs instead of windows. Never run on a real phone. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
@@ -58,6 +59,8 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
 ## Missing
+- iOS reads only its own folder in the Files app, not the library of the Photos app. That needs Apple's PhotoKit, because those photos are not files.
+- On phones: system notifications, the system's keyboard (names are typed on keys of the app, without accents), choosing other folders, and compressed textures for GPUs without BC1.
 - System notifications appear under the name of PowerShell on Windows and of the Script Editor on macOS, because the app is not installed there. Their titles start with "Memories:". Clicking one does not open the app.
 - Thumbnails made before color profiles were supported are not made again. Delete the `thumbs` folder in the data directory to redo them; photos and their positions are kept.
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.

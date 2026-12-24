@@ -51,7 +51,18 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the open photo to a group | menu | menu | G |
+| Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
 | Show everything | button | button | Home |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
 | Reach any control | | | Tab, Enter |
+
+## Phones
+`memories --one-window` behaves like the app on a phone, in a window on a computer.
+
+- Android: `packaging/android/build.sh memories.apk` needs the Android SDK and NDK. `adb logcat -s Memories` shows errors.
+- iPhone and iPad: `packaging/ios/build.sh memories.ipa` needs a Mac with Xcode. The result is not signed, so sign it with your own Apple account to install it.
+
+`packaging/*/try.sh` starts the app in an emulator with synthetic photos and takes pictures of the screen. CI does this for every pull request and keeps the pictures as artifacts.
+
+For Android builds that can replace each other, make a key once with `keytool -genkeypair` and set `ANDROID_KEYSTORE` and `ANDROID_KEYSTORE_PASSWORD`. Without them, every build has another key, and Android only installs it after the old one was removed, together with its library.

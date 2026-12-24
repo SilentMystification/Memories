@@ -3,7 +3,7 @@
 use crate::camera::{Camera, Frame};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
-use crate::menu::{Choice, Menu};
+use crate::menu::{ease, Choice, Menu};
 use crate::motion::{Motion, Turn};
 use crate::panel::{Change, Panel};
 use crate::photos::{group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Look};
@@ -37,6 +37,12 @@ const ADD_FOLDER: u64 = 901;
 const SHOW_ALL: u64 = 902;
 const FIRST_FOLDER: u64 = 903;
 const LEAVE_DUPLICATES: u64 = 904;
+/// Tabs count up from here.
+const TABS: u64 = 4000;
+const CLOSE_TAB: u64 = 3999;
+/// Height of the bar with the tabs, and least width of one, in logical pixels.
+const TAB_BAR: f32 = 60.0;
+const TAB_WIDTH: f32 = 120.0;
 
 /// What only the window system can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,6 +52,12 @@ pub enum Action {
     PickFolder(Option<FolderId>),
     /// Open a window with this title and give it [`Viewer::with_id`].
     OpenWindow(ViewId, String),
+    /// The same, but as a tab of this window. It becomes the one in front.
+    OpenTab(ViewId, String),
+    /// By position, as in [`Viewer::set_tabs`].
+    SelectTab(usize),
+    CloseTab(usize),
+    /// The tab in front, or the window if it is the only one.
     CloseWindow,
     ToggleFullscreen,
 }
@@ -76,6 +88,11 @@ pub struct Viewer {
 
     size: [f32; 2],
     scale: f32,
+    /// Parts of the window that the system covers: left, top, right, bottom.
+    insets: [f32; 4],
+    /// The system can open more than one window.
+    windows: bool,
+    tabs: Tabs,
     now: f64,
     /// Nothing was moving in the last frame, so none followed it at once.
     paused: bool,
@@ -108,6 +125,15 @@ pub struct Viewer {
     actions: Vec<Action>,
 }
 
+#[derive(Default)]
+struct Tabs {
+    titles: Vec<String>,
+    active: usize,
+    open: bool,
+    /// 0 is hidden, 1 completely visible.
+    shown: f32,
+}
+
 impl Viewer {
     /// The main window, showing the whole library.
     pub fn new(shared: &Shared, size: [f32; 2], scale: f32) -> Self {
@@ -122,6 +148,9 @@ impl Viewer {
             shapes: Shapes::default(),
             size,
             scale,
+            insets: [0.0; 4],
+            windows: true,
+            tabs: Tabs::default(),
             now: 0.0,
             paused: true,
             camera: Camera::new(size),
@@ -158,6 +187,34 @@ impl Viewer {
         self.scale = scale;
         self.gestures.scale = scale;
         self.camera.resize(size);
+    }
+
+    /// Keeps controls away from the edges, where a phone has its camera and the
+    /// system its bars. Photos are still drawn there.
+    pub fn set_insets(&mut self, insets: [f32; 4]) {
+        self.insets = insets;
+        self.panel.insets = insets;
+    }
+
+    /// Whether the menu offers new windows besides new tabs.
+    pub fn allow_windows(&mut self, allowed: bool) {
+        self.windows = allowed;
+    }
+
+    /// The names of all tabs of the window, and which of them this one is.
+    pub fn set_tabs(&mut self, titles: &[&str], active: usize) {
+        let tabs = &mut self.tabs;
+        tabs.open = titles.len() > 1;
+        // The bar keeps its contents while it disappears.
+        if tabs.open && (tabs.active != active || tabs.titles != titles) {
+            tabs.titles = titles.iter().map(|title| title.to_string()).collect();
+            tabs.active = active;
+        }
+    }
+
+    /// A new tab does not make its bar appear again.
+    pub fn follow(&mut self, other: &Viewer) {
+        self.tabs.shown = other.tabs.shown;
     }
 
     pub fn show_message(&mut self, text: String) {
@@ -448,7 +505,7 @@ impl Viewer {
         let photo = photo_at(&self.scene, &self.motion, canvas);
         // A group of everything would only repeat this window.
         let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
-        self.menu = Menu::new(at, &self.scene, photo, group);
+        self.menu = Menu::new(at, &self.scene, photo, group, self.windows);
         self.interaction.focus = None;
     }
 
@@ -551,6 +608,7 @@ impl Viewer {
     }
 
     fn choose(&mut self, shared: &mut Shared, choice: Choice) {
+        let window = matches!(choice, Choice::PhotoWindow(_) | Choice::GroupWindow(_));
         match choice {
             Choice::AssignPhoto(index) => self.pick_for_photo(index),
             Choice::AssignGroup(index) => {
@@ -572,13 +630,13 @@ impl Viewer {
             Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
             Choice::Color(index, color) => self.set_color(shared, index, color),
             Choice::Photo(index) => self.open_photo(Some(index)),
-            Choice::PhotoWindow(index) => {
+            Choice::PhotoWindow(index) | Choice::PhotoTab(index) => {
                 let view = View {
                     title: self.photo_text(index),
                     photos: vec![self.scene.photo_id(index)],
                     criteria: Vec::new(),
                 };
-                self.open_window(shared, view);
+                self.open_view(shared, view, window);
             }
             Choice::Details(index) => {
                 self.show_message(self.photo_text(index));
@@ -592,13 +650,13 @@ impl Viewer {
                     photos: self.scene.copies_of(index),
                     criteria: Vec::new(),
                 };
-                self.open_window(shared, view);
+                self.open_view(shared, view, window);
             }
             Choice::Group(index) => {
                 self.focused = None;
                 self.show_group(index);
             }
-            Choice::GroupWindow(index) => {
+            Choice::GroupWindow(index) | Choice::GroupTab(index) => {
                 let group = &self.scene.layout.groups[index as usize];
                 let photos = self.scene.photos_in(index);
                 // What is grouped inside stays grouped.
@@ -608,15 +666,19 @@ impl Viewer {
                     photos,
                     criteria: inner.copied().collect(),
                 };
-                self.open_window(shared, view);
+                self.open_view(shared, view, window);
             }
         }
     }
 
-    fn open_window(&mut self, shared: &mut Shared, view: View) {
+    fn open_view(&mut self, shared: &mut Shared, view: View, window: bool) {
         let id = shared.new_view();
         let title = view.title.clone();
-        self.actions.push(Action::OpenWindow(id, title));
+        self.actions.push(if window {
+            Action::OpenWindow(id, title)
+        } else {
+            Action::OpenTab(id, title)
+        });
         shared.engine.open_view(id, view);
     }
 
@@ -737,7 +799,14 @@ impl Viewer {
                     self.pick_for_photo(index);
                 }
             }
-            Key::Digit(1..) | Key::Backspace => {}
+            Key::NextTab(backwards) if self.tabs.open => {
+                let count = self.tabs.titles.len();
+                let step = if backwards { count - 1 } else { 1 };
+                let next = (self.tabs.active + step) % count;
+                self.actions.push(Action::SelectTab(next));
+            }
+            Key::CloseTab if !self.is_main() => self.actions.push(Action::CloseWindow),
+            Key::Digit(1..) | Key::Backspace | Key::NextTab(_) | Key::CloseTab => {}
             Key::Home | Key::Digit(0) => {
                 self.focused = None;
                 self.camera.show_all();
@@ -813,6 +882,10 @@ impl Viewer {
         }
         self.picker.take_if(|picker| picker.is_gone());
         busy |= self.gestures.is_waiting();
+        let goal = self.tabs.open as u32 as f32;
+        let step = (seconds / 0.2) as f32;
+        self.tabs.shown += (goal - self.tabs.shown).clamp(-step, step);
+        busy |= self.tabs.shown != goal;
         // Nothing moves away while the user aims, reads or watches a flight.
         // The cursor of the picker blinks.
         let waiting = now - self.last_input < CALM || self.picker.is_some();
@@ -1050,6 +1123,9 @@ impl Viewer {
                 dots + between + stars + 10.0 * s,
                 20.0 * s,
             );
+            if pill.w > photo.width * zoom - 5.0 * s {
+                continue;
+            }
             self.shapes
                 .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
             let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
@@ -1129,12 +1205,24 @@ impl Viewer {
         let (margin, target) = (12.0 * s, TARGET * s);
         let mut pick = false;
         let mut silence = Vec::new();
-        let place = |n: f32| Rect::new(margin + n * (target + 8.0 * s), margin, target, target);
+        let [left, top, right, below] = self.insets;
+        let bar = ease(self.tabs.shown) * TAB_BAR * s;
+        let bottom = below + bar;
+        let place = |n: f32| {
+            let x = left + margin + n * (target + 8.0 * s);
+            Rect::new(x, top + margin, target, target)
+        };
         let main = self.id == MAIN_VIEW;
         if main {
             pick |= ui.icon_button(ADD_FOLDER, place(0.0), Icon::AddFolder);
         }
-        if ui.icon_button(SHOW_ALL, place(main as u32 as f32), Icon::ShowAll) {
+        if bar > 0.0 {
+            let area = Rect::new(0.0, h - bottom, w, bottom);
+            let action = self.tabs.draw(&mut ui, area, [left, right]);
+            self.actions.extend(action);
+        }
+        let show_all = place(main as u32 as f32);
+        if ui.icon_button(SHOW_ALL, show_all, Icon::ShowAll) {
             self.focused = None;
             self.camera.show_all();
         }
@@ -1157,9 +1245,9 @@ impl Viewer {
         if self.scene.duplicates {
             let sets = self.scene.layout.groups.len().saturating_sub(1);
             let label = format!("{sets} duplicated   ·   Show all photos");
-            let left = place(2.0).x;
-            let width = (260.0 * s).min(w - left - target - 2.0 * margin);
-            let rect = Rect::new(left, margin, width, target);
+            let x = place(2.0).x;
+            let width = (260.0 * s).min(w - right - x - target - 2.0 * margin);
+            let rect = Rect::new(x, top + margin, width, target);
             ui.surface(rect, 14.0);
             if ui.button(LEAVE_DUPLICATES, rect, None, &label, false) {
                 shared.engine.show_all_photos();
@@ -1174,10 +1262,10 @@ impl Viewer {
             let width = ui
                 .text
                 .width(&text, 14.0 * s)
-                .min(w - 2.0 * (margin + padding));
+                .min(w - left - right - 2.0 * (margin + padding));
             let rect = Rect::new(
                 (w - width) / 2.0 - padding,
-                h - margin - 40.0 * s,
+                h - bottom - margin - 40.0 * s,
                 width + 2.0 * padding,
                 40.0 * s,
             );
@@ -1192,7 +1280,7 @@ impl Viewer {
             );
         }
 
-        let gear = Rect::new(w - margin - target, margin, target, target);
+        let gear = Rect::new(w - right - margin - target, top + margin, target, target);
         // Turns slowly, like the cloud.
         let angle = (self.clock * 0.15 % std::f64::consts::TAU) as f32;
         if main && !self.panel.open && ui.turning_button(SETTINGS, gear, Icon::Settings, angle) {
@@ -1200,11 +1288,12 @@ impl Viewer {
         }
         if main {
             // Below the gear, and beside the settings while there is room.
-            let right = self.panel.rect([w, h], s).x - margin;
-            let top = margin + target + 8.0 * s;
-            let bottom = h - 2.0 * margin - 40.0 * s;
-            let area = Rect::new(margin, top, right - margin, bottom - top);
-            shared.notices.draw_line(&mut ui, w);
+            let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
+            let first = top + margin + target + 8.0 * s;
+            let last = h - bottom - 2.0 * margin - 40.0 * s;
+            let start = left + margin;
+            let area = Rect::new(start, first, end - start, last - first);
+            shared.notices.draw_line(&mut ui, top, w);
             silence = shared.notices.draw(&mut ui, area);
         }
         let change = if self.panel.is_visible() {
@@ -1219,13 +1308,14 @@ impl Viewer {
         } else {
             None
         };
+        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
         let choice = self
             .menu
             .as_mut()
-            .and_then(|menu| menu.draw(&mut ui, [w, h]));
+            .and_then(|menu| menu.draw(&mut ui, inside));
         let known = &self.scene.snapshot.fields;
         let picker = self.picker.as_mut();
-        let answer = picker.and_then(|picker| picker.draw(&mut ui, [w, h], known));
+        let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
         ui.finish();
         if let Some(answer) = answer {
             self.answer(shared, answer);
@@ -1285,6 +1375,54 @@ impl Viewer {
     #[doc(hidden)]
     pub fn target_rect(&self, id: u64) -> Option<Rect> {
         self.interaction.rect_of(id)
+    }
+}
+
+impl Tabs {
+    /// `sides` is what the system covers to the left and right.
+    fn draw(&self, ui: &mut Widgets, area: Rect, sides: [f32; 2]) -> Option<Action> {
+        let s = ui.scale;
+        let (gap, row) = (6.0 * s, TARGET * s);
+        ui.inert = !self.open;
+        ui.surface(area, 0.0);
+        let inside = area.w - sides[0] - sides[1] - gap;
+        // As many as fit, always with the one in front.
+        let count = self.titles.len().max(1);
+        let fitting = ((inside / (TAB_WIDTH * s)) as usize).clamp(1, count);
+        let first = (self.active + 1).saturating_sub(fitting);
+        let step = (inside / fitting as f32).min(260.0 * s);
+        let mut action = None;
+        for (i, title) in self.titles.iter().enumerate().skip(first).take(fitting) {
+            let x = sides[0] + gap + (i - first) as f32 * step;
+            let rect = Rect::new(x, area.y + gap, step - gap, row);
+            let front = i == self.active;
+            let (clicked, reaction) = ui.target(TABS + i as u64, rect);
+            let (shape, highlight) = ui.alive(rect, reaction);
+            let fill = if front { 0.16 } else { 0.05 };
+            let color = alpha(ui.theme.ink, fill + highlight);
+            ui.shapes.rounded(shape, 12.0 * s, color);
+            // The library is always there.
+            let closes = front && i > 0;
+            let room = if closes {
+                rect.w - row
+            } else {
+                rect.w - 12.0 * s
+            };
+            let opacity = if front { 1.0 } else { 0.75 };
+            let (x, y) = (rect.x + 12.0 * s, rect.center()[1]);
+            ui.label(title, x, y, room - 12.0 * s, 14.0, opacity);
+            if clicked && !front {
+                action = Some(Action::SelectTab(i));
+            }
+            if closes {
+                let close = Rect::new(rect.x + rect.w - row, rect.y, row, row);
+                if ui.plain_button(CLOSE_TAB, close, Icon::Close) {
+                    action = Some(Action::CloseTab(i));
+                }
+            }
+        }
+        ui.inert = false;
+        action
     }
 }
 

@@ -31,6 +31,8 @@ pub enum Change {
 #[derive(Default)]
 pub struct Panel {
     pub open: bool,
+    /// Parts of the window that the system covers: left, top, right, bottom.
+    pub insets: [f32; 4],
     /// 0 is hidden, 1 fully visible.
     shown: f32,
     scroll: f32,
@@ -69,7 +71,7 @@ impl Panel {
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
-        let width = (WIDTH * scale).min(w);
+        let width = (WIDTH * scale + self.insets[2]).min(w);
         Rect::new(w - width * self.shown, 0.0, width, h)
     }
 
@@ -83,7 +85,7 @@ impl Panel {
 
     /// Scrolls so that the control with the keyboard focus is visible.
     pub fn reveal(&mut self, target: Rect, window: [f32; 2], scale: f32) {
-        let top = (TARGET + 2.0 * GAP) * scale;
+        let top = self.insets[1] + (TARGET + 2.0 * GAP) * scale;
         if target.y < top {
             self.scroll_by(target.y - top);
         } else if target.y + target.h > window[1] {
@@ -104,17 +106,20 @@ impl Panel {
         let panel = self.rect(window, s);
         ui.surface(panel, 0.0);
         let mut change = None;
-        let (left, width) = (panel.x + PADDING * s, panel.w - 2.0 * PADDING * s);
+        let [_, above, beside, below] = self.insets;
+        let left = panel.x + PADDING * s;
+        let width = panel.w - 2.0 * PADDING * s - beside;
         let target = TARGET * s;
         let gap = GAP * s;
 
-        ui.label("Settings", left, gap + target / 2.0, width, 20.0, 1.0);
-        let close = Rect::new(left + width - target, gap, target, target);
+        let middle = above + gap + target / 2.0;
+        ui.label("Settings", left, middle, width, 20.0, 1.0);
+        let close = Rect::new(left + width - target, above + gap, target, target);
         if ui.icon_button(1, close, Icon::Close) {
             change = Some(Change::Close);
         }
 
-        let top = target + 2.0 * gap;
+        let top = above + target + 2.0 * gap;
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
         self.scroll = self.scroll.clamp(0.0, self.overflow);
         let mut y = top - self.scroll;
@@ -188,13 +193,16 @@ impl Panel {
         }
         y += toggle.h + gap;
 
-        let toggle = Rect::new(left, y, width, 56.0 * s);
-        let note = "When Memories is in the background";
-        let on = preferences.system_notices;
-        if ui.toggle(26, toggle, "System notifications", note, on) {
-            set(&|new| new.system_notices = !on);
+        // Phones have no way to show them yet.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            let toggle = Rect::new(left, y, width, 56.0 * s);
+            let note = "When Memories is in the background";
+            let on = preferences.system_notices;
+            if ui.toggle(26, toggle, "System notifications", note, on) {
+                set(&|new| new.system_notices = !on);
+            }
+            y += toggle.h + gap;
         }
-        y += toggle.h + gap;
 
         let silenced = preferences.silenced.len();
         if silenced > 0 {
@@ -326,7 +334,7 @@ impl Panel {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;
         }
-        y += 2.0 * gap;
+        y += 2.0 * gap + below;
         self.overflow = (y + self.scroll - window[1]).max(0.0);
         ui.clip(None);
         change

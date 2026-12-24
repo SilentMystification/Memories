@@ -936,6 +936,7 @@ dependencies = [
 name = "memories-app"
 version = "0.1.0"
 dependencies = [
+ "jni",
  "memories-engine",
  "memories-gpu",
  "memories-ui",

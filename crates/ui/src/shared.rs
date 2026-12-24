@@ -8,7 +8,7 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Engine, Event, FolderId, Preferences, Progress, Scene, ViewId, Want, MAIN_VIEW,
+    Engine, Event, Folder, FolderId, Preferences, Progress, Scene, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use std::collections::BTreeMap;
@@ -42,7 +42,10 @@ pub struct Shared {
 impl Shared {
     /// `format` is the format of the textures passed to [`Viewer::frame`].
     pub fn new(gpu: Gpu, engine: Engine, format: wgpu::TextureFormat) -> Self {
-        engine.set_largest_original(gpu.device.limits().max_texture_dimension_2d);
+        // A phone has not enough memory for the largest photos.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            engine.set_largest_original(gpu.device.limits().max_texture_dimension_2d);
+        }
         Self {
             renderer: Renderer::new(&gpu, format),
             photos: Photos::new(&gpu),
@@ -100,6 +103,15 @@ impl Shared {
     /// What the user is being told, oldest first.
     pub fn notices(&self) -> impl Iterator<Item = &Notice> {
         self.notices.iter()
+    }
+
+    /// What is in the library is known.
+    pub fn is_ready(&self) -> bool {
+        self.library.epoch > 0
+    }
+
+    pub fn folders(&self) -> &[Folder] {
+        &self.library.snapshot.folders
     }
 
     /// When to call [`Shared::poll`] again even if the engine has no news.
@@ -214,7 +226,12 @@ impl Shared {
         self.activity.update(now, &self.progress, &mut self.notices);
     }
 
-    /// Call when a window has closed.
+    /// Call for tabs that are not in front. They need no images.
+    pub fn hide(&mut self, window: &Viewer) {
+        self.wants_changed |= self.wants.remove(&window.id()).is_some();
+    }
+
+    /// Call when a window or tab has closed.
     pub fn close(&mut self, window: &Viewer) {
         if window.id() != MAIN_VIEW {
             self.engine.close_view(window.id());

@@ -418,22 +418,22 @@ impl Notices {
         })
     }
 
-    /// Draws the thin line along the top of a window of this width.
-    pub fn draw_line(&self, ui: &mut Widgets, width: f32) {
+    /// Draws the thin line along the top of a window of this width, at `y`.
+    pub fn draw_line(&self, ui: &mut Widgets, y: f32, width: f32) {
         let opacity = self.line.shown[0];
         if opacity == 0.0 {
             return;
         }
         let height = 3.0 * ui.scale;
         let (color, back) = (ui.theme.accent, ui.theme.ink);
-        let all = Rect::new(0.0, 0.0, width, height);
+        let all = Rect::new(0.0, y, width, height);
         ui.shapes.rounded(all, 0.0, alpha(back, 0.12 * opacity));
         let part = match self.line.goal {
-            Some(_) => Rect::new(0.0, 0.0, width * self.line.done.clamp(0.0, 1.0), height),
+            Some(_) => Rect::new(0.0, y, width * self.line.done.clamp(0.0, 1.0), height),
             // Wanders from one side to the other.
             None => {
                 let place = 0.5 - 0.5 * self.angle.cos();
-                Rect::new(0.8 * width * place, 0.0, 0.2 * width, height)
+                Rect::new(0.8 * width * place, y, 0.2 * width, height)
             }
         };
         ui.shapes.rounded(part, 0.0, alpha(color, 0.9 * opacity));
@@ -527,14 +527,7 @@ impl Notices {
 
             let target = TARGET * s;
             let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
-            let (clicked, reaction) = ui.target(card.id, close);
-            let (_, highlight) = ui.alive(close, reaction);
-            let round = close.inset(6.0 * s);
-            ui.shapes
-                .rounded(round, 10.0 * s, alpha(theme.ink, highlight));
-            let ink = alpha(theme.ink, 0.8);
-            icons::draw(ui.shapes, Icon::Close, close.center(), 7.0 * s, 0.0, ink);
-            if clicked {
+            if ui.plain_button(card.id, close, Icon::Close) {
                 closed = Some(card.id);
             }
             // Those below move up while it disappears.

@@ -30,7 +30,12 @@ const IN_USE: f64 = 0.25;
 const UPLOAD_BUDGET: usize = 8 << 20;
 /// Limits for decoded originals on the GPU.
 const MAX_ORIGINALS: usize = 12;
-const ORIGINAL_BYTES: u64 = 512 << 20;
+const ORIGINAL_BYTES: u64 = if cfg!(any(target_os = "android", target_os = "ios")) {
+    // Phones end apps that take too much.
+    160 << 20
+} else {
+    512 << 20
+};
 /// Bytes of originals copied to the GPU per frame.
 const ORIGINAL_BUDGET: usize = 24 << 20;
 const LAYERS: u32 = 3;

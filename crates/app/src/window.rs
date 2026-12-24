@@ -1,14 +1,15 @@
 //! The windows: translates between the system and the viewer.
 
+use crate::platform;
 use crate::system::SystemNotices;
 use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
-use memories_gpu::{block_on, wgpu, Gpu};
+use memories_gpu::{wgpu, Gpu};
 use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, NamedKey};
@@ -32,15 +33,32 @@ enum UserEvent {
 
 struct OpenWindow {
     window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
+    /// Phones take it away while another app is in front.
+    surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
-    viewer: Viewer,
+    /// There is always at least one.
+    tabs: Vec<Tab>,
+    /// The tab in front.
+    active: usize,
     cursor: Point,
     shift: bool,
+    /// Control, or Command on a Mac.
+    control: bool,
     /// The system was told that text is wanted.
     typing: bool,
     /// When to draw again if nothing happens before.
     next: Option<Instant>,
+}
+
+struct Tab {
+    title: String,
+    viewer: Viewer,
+}
+
+impl OpenWindow {
+    fn viewer(&mut self) -> &mut Viewer {
+        &mut self.tabs[self.active].viewer
+    }
 }
 
 /// What exists once the first window is open.
@@ -51,8 +69,18 @@ struct Running {
     format: wgpu::TextureFormat,
     shared: Shared,
     system: SystemNotices,
+    one_window: bool,
+    /// Photos of the phone: not looked for yet, or waiting for the permission.
+    phone: Phone,
     /// The main window is the first one.
     windows: Vec<OpenWindow>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Phone {
+    New,
+    Asked,
+    Done,
 }
 
 struct App {
@@ -60,21 +88,27 @@ struct App {
     /// Taken when the first window opens.
     data_dir: Option<PathBuf>,
     folders: Vec<PathBuf>,
+    one_window: bool,
     start: Instant,
     running: Option<Running>,
     shaders: Option<SystemTime>,
     error: Option<String>,
 }
 
-pub fn run(data_dir: PathBuf, folders: Vec<PathBuf>) -> Result<(), String> {
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
-        .map_err(|error| error.to_string())?;
+pub fn run(data_dir: PathBuf, folders: Vec<PathBuf>, one_window: bool) -> Result<(), String> {
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid as _;
+        builder.with_android_app(platform::app().ok_or("no activity")?.clone());
+    }
+    let event_loop = builder.build().map_err(|error| error.to_string())?;
     let proxy = event_loop.create_proxy();
     let mut app = App {
         proxy: proxy.clone(),
         data_dir: Some(data_dir),
         folders,
+        one_window: one_window || platform::ONE_WINDOW,
         start: Instant::now(),
         running: None,
         shaders: shaders_modified(),
@@ -107,10 +141,7 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 fn create_window(event_loop: &ActiveEventLoop, title: &str) -> Result<Arc<Window>, String> {
-    let attributes = Window::default_attributes()
-        .with_title(title)
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(320.0, 320.0));
+    let attributes = platform::window_attributes().with_title(title);
     Ok(Arc::new(
         event_loop.create_window(attributes).map_err(text)?,
     ))
@@ -122,7 +153,7 @@ fn configure(
     surface: &wgpu::Surface,
     window: &Window,
 ) -> Result<(wgpu::SurfaceConfiguration, wgpu::TextureFormat), String> {
-    let size = window.inner_size();
+    let size = platform::drawable_size(window);
     let mut config = surface
         .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
         .ok_or("this GPU cannot draw to the window")?;
@@ -159,13 +190,15 @@ impl App {
         });
         let mut running = Running {
             system,
+            one_window: self.one_window,
+            phone: Phone::New,
             instance,
             gpu,
             format,
             shared,
             windows: Vec::new(),
         };
-        running.add(window, surface, config, MAIN_VIEW);
+        running.add(window, surface, config, MAIN_VIEW, "Library");
         Ok(running)
     }
 
@@ -173,7 +206,7 @@ impl App {
         if let Some(running) = &mut self.running {
             let message = running.shared.reload_shaders();
             if let Some(main) = running.windows.first_mut() {
-                main.viewer.show_message(message.into());
+                main.viewer().show_message(message.into());
             }
             running.redraw_all();
         }
@@ -188,7 +221,7 @@ impl App {
             return;
         };
         let window = open.window.clone();
-        for action in open.viewer.take_actions() {
+        for action in open.viewer().take_actions() {
             match action {
                 Action::ToggleFullscreen => {
                     let full = window.fullscreen().is_some();
@@ -196,48 +229,78 @@ impl App {
                     window.set_fullscreen(new);
                 }
                 Action::PickFolder(target) => {
-                    // Created here, as macOS requires, but awaited elsewhere.
-                    let dialog = rfd::AsyncFileDialog::new()
-                        .set_title("Choose a photo folder")
-                        .set_parent(&window)
-                        .pick_folder();
                     let proxy = self.proxy.clone();
-                    std::thread::spawn(move || {
-                        if let Some(folder) = block_on(dialog) {
-                            let path = folder.path().to_owned();
-                            let _ = proxy.send_event(UserEvent::Folder(target, path));
-                        }
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Folder(target, path));
                     });
+                    running.phone = Phone::New;
+                    running.find_phone_photos(true);
                 }
                 Action::OpenWindow(view, title) => {
                     if let Err(error) = running.pop_out(event_loop, view, &title) {
                         running.shared.report_problem(&error);
                     }
                 }
-                Action::CloseWindow => running.close(id),
+                Action::OpenTab(view, title) => running.add_tab(id, view, title),
+                Action::SelectTab(tab) => {
+                    if let Some(open) = running.window(id) {
+                        open.active = tab.min(open.tabs.len() - 1);
+                        open.window.request_redraw();
+                    }
+                }
+                Action::CloseTab(tab) => running.close_tab(id, tab),
+                Action::CloseWindow => match running.window(id).map(|w| (w.tabs.len(), w.active)) {
+                    Some((2.., tab)) => running.close_tab(id, tab),
+                    _ => running.close(id),
+                },
             }
         }
     }
 }
 
 impl Running {
+    /// Makes the windows ready to be drawn to again.
+    fn restore(&mut self) -> Result<(), String> {
+        for open in self
+            .windows
+            .iter_mut()
+            .filter(|open| open.surface.is_none())
+        {
+            let surface = self.instance.create_surface(open.window.clone());
+            let surface = surface.map_err(text)?;
+            let (config, format) = configure(&self.gpu, &surface, &open.window)?;
+            if format != self.format {
+                return Err("the window came back with another color format".into());
+            }
+            (open.surface, open.config) = (Some(surface), config);
+            open.window.request_redraw();
+        }
+        Ok(())
+    }
+
     fn add(
         &mut self,
         window: Arc<Window>,
         surface: wgpu::Surface<'static>,
         config: wgpu::SurfaceConfiguration,
         view: ViewId,
+        title: &str,
     ) {
         let size = [config.width as f32, config.height as f32];
         let scale = window.scale_factor() as f32;
         window.request_redraw();
+        let mut viewer = Viewer::with_id(&self.shared, view, size, scale);
+        viewer.allow_windows(!self.one_window);
+        let title = title.to_owned();
         self.windows.push(OpenWindow {
-            viewer: Viewer::with_id(&self.shared, view, size, scale),
+            tabs: vec![Tab { title, viewer }],
+            active: 0,
             window,
-            surface,
+            surface: Some(surface),
             config,
             cursor: [0.0; 2],
             shift: false,
+            control: false,
             typing: false,
             next: None,
         });
@@ -255,7 +318,7 @@ impl Running {
         if format != self.format {
             return Err("the new window needs another color format".into());
         }
-        self.add(window, surface, config, view);
+        self.add(window, surface, config, view, title);
         Ok(())
     }
 
@@ -263,10 +326,69 @@ impl Running {
         self.windows.iter_mut().find(|open| open.window.id() == id)
     }
 
+    fn add_tab(&mut self, id: WindowId, view: ViewId, title: String) {
+        let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
+            return;
+        };
+        let size = [open.config.width as f32, open.config.height as f32];
+        let scale = open.window.scale_factor() as f32;
+        let mut viewer = Viewer::with_id(&self.shared, view, size, scale);
+        viewer.allow_windows(!self.one_window);
+        viewer.follow(open.viewer());
+        // Beside the one it came from.
+        open.active += 1;
+        open.tabs.insert(open.active, Tab { title, viewer });
+        open.window.request_redraw();
+    }
+
+    fn close_tab(&mut self, id: WindowId, tab: usize) {
+        let Some(open) = self.window(id) else { return };
+        // The library stays.
+        if open.tabs.len() < 2 || open.tabs[tab].viewer.id() == MAIN_VIEW {
+            return;
+        }
+        let closed = open.tabs.remove(tab);
+        if open.active >= tab {
+            open.active = open.active.saturating_sub(1);
+        }
+        open.viewer().follow(&closed.viewer);
+        open.window.request_redraw();
+        self.shared.close(&closed.viewer);
+    }
+
+    /// Adds the folders that a phone keeps its photos in, once they are allowed
+    /// to be read. Does nothing on computers.
+    fn find_phone_photos(&mut self, wanted: bool) {
+        let ready = match self.phone {
+            Phone::New => platform::ask_for_photos(),
+            Phone::Asked => platform::may_read_photos(),
+            Phone::Done => return,
+        };
+        self.phone = if ready { Phone::Done } else { Phone::Asked };
+        if !ready {
+            return;
+        }
+        let known = self.shared.folders().to_vec();
+        for folder in platform::photo_folders() {
+            if known.iter().any(|other| other.path == folder) {
+                continue;
+            }
+            // An update of the app can give its own folder another path.
+            let old = known
+                .iter()
+                .find(|other| other.path.file_name() == folder.file_name() && !other.path.exists());
+            if old.is_some() || known.is_empty() || wanted {
+                self.shared.folder_picked(old.map(|old| old.id), folder);
+            }
+        }
+    }
+
     fn close(&mut self, id: WindowId) {
         if let Some(i) = self.windows.iter().position(|w| w.window.id() == id) {
             let closed = self.windows.remove(i);
-            self.shared.close(&closed.viewer);
+            for tab in &closed.tabs {
+                self.shared.close(&tab.viewer);
+            }
         }
     }
 
@@ -278,21 +400,25 @@ impl Running {
 
     fn input(&mut self, id: WindowId, input: Input) {
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
-            open.viewer.input(&mut self.shared, input);
+            open.viewer().input(&mut self.shared, input);
             open.window.request_redraw();
         }
     }
 
-    fn resize(&mut self, id: WindowId, size: PhysicalSize<u32>) {
+    fn resize(&mut self, id: WindowId) {
         let device = self.gpu.device.clone();
         let Some(open) = self.window(id) else { return };
+        let size = platform::drawable_size(&open.window);
         if size.width > 0 && size.height > 0 {
             (open.config.width, open.config.height) = (size.width, size.height);
-            open.surface.configure(&device, &open.config);
-            open.viewer.resize(
-                [size.width as f32, size.height as f32],
-                open.window.scale_factor() as f32,
-            );
+            if let Some(surface) = &open.surface {
+                surface.configure(&device, &open.config);
+            }
+            let size = [size.width as f32, size.height as f32];
+            let scale = open.window.scale_factor() as f32;
+            for tab in &mut open.tabs {
+                tab.viewer.resize(size, scale);
+            }
         }
         open.window.request_redraw();
     }
@@ -302,11 +428,15 @@ impl Running {
     fn poll(&mut self, now: f64) {
         let active = self.windows.iter().any(|open| open.window.has_focus());
         self.shared.set_active(active);
-        let mut viewers: Vec<&mut Viewer> =
-            self.windows.iter_mut().map(|w| &mut w.viewer).collect();
+        let tabs = self.windows.iter_mut().flat_map(|w| &mut w.tabs);
+        let mut viewers: Vec<&mut Viewer> = tabs.map(|tab| &mut tab.viewer).collect();
         self.shared.poll(now, &mut viewers);
         for notice in self.shared.take_system_notices() {
             self.system.show(notice);
+        }
+        // The first news say which folders are known.
+        if self.phone == Phone::New && self.shared.is_ready() {
+            self.find_phone_photos(false);
         }
     }
 
@@ -316,12 +446,26 @@ impl Running {
         let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
             return;
         };
-        let texture = match open.surface.get_current_texture() {
+        let Some(surface) = &open.surface else { return };
+        // Known only after the window has appeared, and different when a phone
+        // is turned.
+        let insets = platform::insets(&open.window);
+        let titles: Vec<String> = open.tabs.iter().map(|tab| tab.title.clone()).collect();
+        let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
+        for (i, tab) in open.tabs.iter().enumerate() {
+            if i != open.active {
+                self.shared.hide(&tab.viewer);
+            }
+        }
+        let viewer = &mut open.tabs[open.active].viewer;
+        viewer.set_insets(insets);
+        viewer.set_tabs(&titles, open.active);
+        let texture = match surface.get_current_texture() {
             Current::Success(texture) | Current::Suboptimal(texture) => texture,
             // Minimized or covered. An event follows when that changes.
             Current::Occluded => return,
             Current::Outdated | Current::Lost => {
-                open.surface.configure(&self.gpu.device, &open.config);
+                surface.configure(&self.gpu.device, &open.config);
                 return open.window.request_redraw();
             }
             _ => return open.window.request_redraw(),
@@ -330,9 +474,9 @@ impl Running {
             format: Some(self.format),
             ..Default::default()
         });
-        let next = open.viewer.frame(&mut self.shared, &view, now);
+        let next = viewer.frame(&mut self.shared, &view, now);
         // Lets the system compose letters, and show its keyboard if it has one.
-        let typing = open.viewer.wants_text();
+        let typing = viewer.wants_text() && !platform::ONE_WINDOW;
         if typing != open.typing {
             open.window.set_ime_allowed(typing);
             open.typing = typing;
@@ -356,7 +500,11 @@ fn point(position: PhysicalPosition<f64>) -> Point {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.running.is_some() {
+        if let Some(running) = &mut self.running {
+            if let Err(error) = running.restore() {
+                self.error = Some(error);
+                event_loop.exit();
+            }
             return;
         }
         match self.open(event_loop) {
@@ -365,6 +513,13 @@ impl ApplicationHandler<UserEvent> for App {
                 self.error = Some(error);
                 event_loop.exit();
             }
+        }
+    }
+
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        // Android destroys what is behind them.
+        for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
+            open.surface = None;
         }
     }
 
@@ -396,26 +551,32 @@ impl ApplicationHandler<UserEvent> for App {
             return;
         };
         let (mouse, cursor) = (PointerKind::Mouse, open.cursor);
+        let typing = open.viewer().wants_text();
         let input = match event {
             WindowEvent::CloseRequested => {
-                if open.viewer.id() == MAIN_VIEW {
+                if open.tabs[0].viewer.id() == MAIN_VIEW {
                     event_loop.exit();
                 } else {
                     running.close(id);
                 }
                 return;
             }
-            WindowEvent::Resized(size) => return running.resize(id, size),
-            WindowEvent::ScaleFactorChanged { .. } => {
-                let size = open.window.inner_size();
-                return running.resize(id, size);
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                return running.resize(id);
             }
             WindowEvent::RedrawRequested => {
                 running.draw(id, now);
                 return self.act(event_loop, id);
             }
             // Notices waited for the user.
-            WindowEvent::Focused(true) => return open.window.request_redraw(),
+            WindowEvent::Focused(true) => {
+                open.window.request_redraw();
+                // The question about the permission has been answered.
+                if running.phone == Phone::Asked {
+                    running.find_phone_photos(false);
+                }
+                return;
+            }
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
                 open.cursor = point(position);
@@ -448,18 +609,25 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => {
-                open.shift = modifiers.state().shift_key();
+                let state = modifiers.state();
+                open.shift = state.shift_key();
+                open.control = state.control_key() || state.super_key();
                 return;
             }
-            WindowEvent::Ime(Ime::Commit(text)) if open.viewer.wants_text() => Input::Text(text),
+            WindowEvent::Ime(Ime::Commit(text)) if open.viewer().wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 // While a name is typed, letters are letters.
-                let typed = event.text.as_ref().filter(|_| open.viewer.wants_text());
+                let typed = event.text.as_ref().filter(|_| typing);
                 let letters = typed.filter(|text| !text.chars().any(char::is_control));
                 if let Some(text) = letters {
                     return running.input(id, Input::Text(text.to_string()));
                 }
-                match key(&event.logical_key, open.shift) {
+                let found = if open.control {
+                    tab_key(&event.logical_key, open.shift)
+                } else {
+                    key(&event.logical_key, open.shift)
+                };
+                match found {
                     Some(key) => Input::Key(key),
                     None => return,
                 }
@@ -503,6 +671,15 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
+    }
+}
+
+/// Together with Control or Command.
+fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
+    match key {
+        WinitKey::Named(NamedKey::Tab) => Some(Key::NextTab(shift)),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("w") => Some(Key::CloseTab),
+        _ => None,
     }
 }
 

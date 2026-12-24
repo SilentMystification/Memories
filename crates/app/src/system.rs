@@ -41,7 +41,14 @@ fn show(notice: &SystemNotice) -> Result<(), String> {
         .map_err(|error| error.to_string())
 }
 
-#[cfg(not(windows))]
+/// They need a part written in Java or Swift there, which does not exist yet.
+/// The settings do not offer them.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn show(_: &SystemNotice) -> Result<(), String> {
+    Err("not on this system".into())
+}
+
+#[cfg(not(any(windows, target_os = "android", target_os = "ios")))]
 fn show(notice: &SystemNotice) -> Result<(), String> {
     let mut command = command(notice);
     let name = command.get_program().to_string_lossy().into_owned();
@@ -78,7 +85,10 @@ fn command(notice: &SystemNotice) -> std::process::Command {
     command
 }
 
-#[cfg(all(unix, not(target_os = "macos")))]
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "android", target_os = "ios"))
+))]
 fn command(notice: &SystemNotice) -> std::process::Command {
     let mut command = std::process::Command::new("notify-send");
     command.args(["--app-name=Memories", "--icon=image-x-generic", "--"]);
@@ -88,7 +98,7 @@ fn command(notice: &SystemNotice) -> std::process::Command {
     command
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, unix, not(any(target_os = "android", target_os = "ios"))))]
 mod tests {
     use super::*;
 

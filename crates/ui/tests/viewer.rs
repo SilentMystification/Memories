@@ -902,3 +902,92 @@ fn photos_get_stars_and_colors() {
     test.until("only the color", |t| mark(t) == Some((0, Some(1))));
     assert_eq!(test.viewer.focused(), Some(open));
 }
+
+const PHOTO_TAB: u64 = 908;
+const GROUP_TAB: u64 = 909;
+const TABS: u64 = 4000;
+const CLOSE_TAB: u64 = 3999;
+
+#[test]
+fn views_open_as_tabs_with_a_bar_to_switch() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(2);
+    // A phone has no other windows.
+    test.viewer.allow_windows(false);
+    test.menu(Touch, at);
+    assert!(test.viewer.target_rect(MENU_PHOTO_WINDOW).is_none());
+    assert!(test.viewer.target_rect(GROUP_TAB).is_some());
+    let entry = test.center(PHOTO_TAB);
+    test.input(Input::Down(Touch, 7, entry));
+    test.input(Input::Up(Touch, 7, entry));
+    test.frame();
+    let actions = test.viewer.take_actions();
+    let [Action::OpenTab(id, title)] = &actions[..] else {
+        panic!("expected a new tab, not {actions:?}");
+    };
+    let mut tab = Viewer::with_id(&test.shared, *id, SIZE.map(|side| side as f32), 1.0);
+    let titles = ["Library", title];
+    test.viewer.set_tabs(&titles, 0);
+    tab.set_tabs(&titles, 1);
+    test.windows.push(tab);
+    test.until("the photo", |t| t.windows[0].scene().base.len() == 1);
+    test.rest();
+
+    // The library cannot be closed, and says nothing about it.
+    assert!(test.viewer.target_rect(CLOSE_TAB).is_none());
+    test.tap_control(Touch, TABS + 1);
+    assert_eq!(test.viewer.take_actions(), [Action::SelectTab(1)]);
+    test.input(Input::Key(Key::NextTab(false)));
+    assert_eq!(test.viewer.take_actions(), [Action::SelectTab(1)]);
+    let close = test.windows[0].target_rect(CLOSE_TAB).unwrap();
+    assert!(close.w >= 48.0 && close.h >= 48.0);
+    for input in [
+        Input::Down(Touch, 7, close.center()),
+        Input::Up(Touch, 7, close.center()),
+    ] {
+        test.windows[0].input(&mut test.shared, input);
+    }
+    test.frame();
+    assert_eq!(test.windows[0].take_actions(), [Action::CloseTab(1)]);
+
+    // With the last tab the bar goes, too.
+    test.viewer.set_tabs(&["Library"], 0);
+    test.rest();
+    assert!(test.viewer.target_rect(TABS).is_none());
+}
+
+#[test]
+fn controls_stay_clear_of_what_a_phone_covers() {
+    let Some(mut test) = Test::new() else { return };
+    let insets = [30.0, 90.0, 20.0, 40.0];
+    test.viewer.set_insets(insets);
+    test.viewer
+        .set_tabs(&["Library", "Rome", "Oslo", "Paris"], 2);
+    test.shared.report_problem("The disk is full");
+    test.rest();
+    let [w, h] = SIZE.map(|side| side as f32);
+    let check = |test: &Test, ids: &[u64]| {
+        for id in ids {
+            let rect = test.viewer.target_rect(*id);
+            let r = rect.unwrap_or_else(|| panic!("control {id} is not there"));
+            let inside = r.x >= insets[0] && r.y >= insets[1];
+            let inside = inside && r.x + r.w <= w - insets[2] && r.y + r.h <= h - insets[3];
+            assert!(inside, "{id}: {r:?}");
+        }
+    };
+    check(
+        &test,
+        &[900, 901, 902, TABS, TABS + 2, CLOSE_TAB, NOTICES + 2],
+    );
+    let free = |at: &Point| at[0] < 380.0 && (200.0..420.0).contains(&at[1]);
+    let mut places = (0..9).map(|i| test.viewer.photo_position(i));
+    let at = places.find(free).expect("a photo beside all controls");
+    test.menu(Touch, at);
+    check(&test, &[MENU_PHOTO, GROUP_TAB, ASSIGN_GROUP]);
+    test.tap_control(Touch, ASSIGN_PHOTO);
+    check(&test, &[PICKER_KEYS, PICKER_KEYS + 38]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.tap_control(Touch, SETTINGS);
+    check(&test, &[CLOSE, 25]);
+}

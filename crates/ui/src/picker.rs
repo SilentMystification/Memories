@@ -242,7 +242,8 @@ impl Picker {
     }
 
     /// Returns what was chosen by tapping.
-    pub fn draw(&mut self, ui: &mut Widgets, [w, h]: [f32; 2], known: &Fields) -> Option<Answer> {
+    pub fn draw(&mut self, ui: &mut Widgets, inside: Rect, known: &Fields) -> Option<Answer> {
+        let Rect { w, h, .. } = inside;
         let s = ui.scale;
         let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
         let width = (WIDTH * s).min(w - 2.0 * padding);
@@ -268,8 +269,8 @@ impl Picker {
         };
         let height = top + visible as f32 * (row + gap) + keys + padding - gap;
         let area = Rect::new(
-            (w - width) / 2.0,
-            ((h - height) * 0.3).max(0.0),
+            inside.x + (w - width) / 2.0,
+            inside.y + ((h - height) * 0.3).max(0.0),
             width,
             height,
         );

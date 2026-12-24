@@ -15,6 +15,8 @@ pub struct Menu {
     entries: Vec<Entry>,
     /// Asked once whether this value should really be deleted.
     sure: Option<u32>,
+    /// Offers new windows besides new tabs.
+    windows: bool,
     /// 0 is hidden, 1 completely open.
     shown: f32,
     closing: bool,
@@ -33,11 +35,13 @@ enum Entry {
 pub enum Choice {
     Photo(usize),
     PhotoWindow(usize),
+    PhotoTab(usize),
     Details(usize),
     /// All files that show the same picture.
     Copies(usize),
     Group(u32),
     GroupWindow(u32),
+    GroupTab(u32),
     /// Give a value to a photo, or to all photos of a group.
     AssignPhoto(usize),
     AssignGroup(u32),
@@ -61,6 +65,8 @@ const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
 const DELETE: Id = 919;
+const PHOTO_TAB: Id = 908;
+const GROUP_TAB: Id = 909;
 /// One for each level of groups.
 const UNASSIGN: Id = 920;
 const STARS: Id = 930;
@@ -81,14 +87,21 @@ pub fn ease(t: f32) -> f32 {
 
 impl Menu {
     /// For the photo and the group at a place. `None` if there is neither.
-    pub fn new(at: Point, scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Option<Self> {
-        let entries = Self::entries(scene, photo, group);
+    pub fn new(
+        at: Point,
+        scene: &Scene,
+        photo: Option<usize>,
+        group: Option<u32>,
+        windows: bool,
+    ) -> Option<Self> {
+        let entries = Self::entries(scene, photo, group, windows);
         (!entries.is_empty()).then_some(Self {
             at,
             photo,
             group,
             entries,
             sure: None,
+            windows,
             shown: 0.0,
             closing: false,
         })
@@ -96,19 +109,27 @@ impl Menu {
 
     /// The library has changed, and the photo and group have new indices.
     pub fn renew(&mut self, scene: &Scene, photo: Option<usize>, group: Option<u32>) {
-        self.entries = Self::entries(scene, photo, group);
+        self.entries = Self::entries(scene, photo, group, self.windows);
         (self.photo, self.group) = (photo, group);
     }
 
-    fn entries(scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Vec<Entry> {
+    fn entries(
+        scene: &Scene,
+        photo: Option<usize>,
+        group: Option<u32>,
+        windows: bool,
+    ) -> Vec<Entry> {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
         if let Some(index) = photo {
             add(PHOTO, "Open photo", Choice::Photo(index));
-            let choice = Choice::PhotoWindow(index);
-            add(PHOTO_WINDOW, "Photo in new window", choice);
+            add(PHOTO_TAB, "Photo in new tab", Choice::PhotoTab(index));
+            if windows {
+                let choice = Choice::PhotoWindow(index);
+                add(PHOTO_WINDOW, "Photo in new window", choice);
+            }
             add(DETAILS, "Photo details", Choice::Details(index));
             let copies = scene.copies.get(index).copied().unwrap_or(1);
             if copies > 1 {
@@ -142,8 +163,12 @@ impl Menu {
             };
             let name = &scene.labels[index as usize];
             add(GROUP, format!("Show {name}"), Choice::Group(index));
-            let choice = Choice::GroupWindow(index);
-            add(GROUP_WINDOW, format!("{name} in new window"), choice);
+            let choice = Choice::GroupTab(index);
+            add(GROUP_TAB, format!("{name} in new tab"), choice);
+            if windows {
+                let choice = Choice::GroupWindow(index);
+                add(GROUP_WINDOW, format!("{name} in new window"), choice);
+            }
             let choice = Choice::AssignGroup(index);
             add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
             if let Some(value) = own_value(scene, index) {
@@ -184,7 +209,8 @@ impl Menu {
 
     /// Returns what was chosen. Entries can be chosen from the first moment, at
     /// the place where they will be.
-    pub fn draw(&mut self, ui: &mut Widgets, [w, h]: [f32; 2]) -> Option<Choice> {
+    pub fn draw(&mut self, ui: &mut Widgets, inside: Rect) -> Option<Choice> {
+        let Rect { w, h, .. } = inside;
         let s = ui.scale;
         let (gap, row) = (GAP * s, TARGET * s);
         let count = self.entries.len();
@@ -197,8 +223,8 @@ impl Menu {
         let height = lines as f32 * (row + gap) + gap;
         // Beside the pointer, but always completely inside the window.
         let area = Rect::new(
-            self.at[0].min(w - width).max(0.0),
-            self.at[1].min(h - height).max(0.0),
+            self.at[0].min(inside.x + w - width).max(inside.x),
+            self.at[1].min(inside.y + h - height).max(inside.y),
             width,
             height,
         );
@@ -346,8 +372,8 @@ mod tests {
     #[test]
     fn opens_and_closes_in_small_steps() {
         let scene = Scene::default();
-        assert!(Menu::new([0.0; 2], &scene, None, None).is_none());
-        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None).unwrap();
+        assert!(Menu::new([0.0; 2], &scene, None, None, true).is_none());
+        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None, true).unwrap();
         let run = |menu: &mut Menu| {
             let mut frames = 0;
             let mut last = ease(menu.shown);
@@ -372,7 +398,7 @@ mod tests {
         assert!(menu.is_gone());
 
         // Closed half way: it turns around from where it is.
-        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None).unwrap();
+        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None, true).unwrap();
         menu.update(0.1);
         let half = menu.shown;
         menu.close();

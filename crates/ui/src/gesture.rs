@@ -32,6 +32,9 @@ pub enum Key {
     Backspace,
     /// Adds the open photo to a group.
     AddToGroup,
+    /// `true` goes backwards.
+    NextTab(bool),
+    CloseTab,
     /// Stars from 0 to 5, then colors from 6.
     Digit(u8),
 }

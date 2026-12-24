@@ -221,6 +221,18 @@ impl<'a> Widgets<'a> {
         self.turning_button(id, rect, icon, 0.0)
     }
 
+    /// An icon without a surface of its own, for use on one.
+    pub fn plain_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
+        let s = self.scale;
+        let (clicked, reaction) = self.target(id, rect);
+        let (_, highlight) = self.alive(rect, reaction);
+        let back = alpha(self.theme.ink, highlight);
+        self.shapes.rounded(rect.inset(6.0 * s), 10.0 * s, back);
+        let ink = alpha(self.theme.ink, 0.8);
+        icons::draw(self.shapes, icon, rect.center(), 7.0 * s, 0.0, ink);
+        clicked
+    }
+
     /// An icon button whose icon is turned by an angle.
     pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
         let (clicked, reaction) = self.target(id, rect);
