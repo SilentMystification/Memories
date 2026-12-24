@@ -120,14 +120,21 @@ fn run() -> Result<(), String> {
             arguments.size.unwrap_or([1280, 800]),
             &arguments.keys,
         ),
-        None => window::run(data_dir, arguments.folders, arguments.one_window),
+        None => {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            platform::keep_log(&data_dir);
+            window::run(data_dir, arguments.folders, arguments.one_window)
+        }
     }
 }
 
 /// Runs the app. Ends the process if that fails.
 pub fn main() {
     if let Err(message) = run() {
-        eprintln!("{message}");
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        platform::explain(&message);
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        platform::log(&message);
         std::process::exit(1);
     }
 }

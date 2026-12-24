@@ -1,5 +1,7 @@
 # Development
 
+To set up a machine first, see `building.md`.
+
 ## Quick changes
 `cargo run -p memories-app` rebuilds only the crates that changed. On the 4-core cloud machine that took 3 s after an edit in `ui` and 1 s after one in `cluster`. The dev profile optimizes our code lightly, dependencies fully, and keeps only line numbers for debugging.
 

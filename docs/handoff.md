@@ -3,7 +3,7 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## Try it first
-`cargo run --release -p memories-app`, then choose a folder. See `docs/development.md` for controls and tools.
+`cargo run --release -p memories-app`, then choose a folder. `docs/building.md` starts from an empty machine and ends with a list for the first test on a real GPU. `docs/development.md` has controls and tools.
 
 ## Done
 | Part | State |

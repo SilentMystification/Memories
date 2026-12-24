@@ -40,5 +40,8 @@ objc2-ui-kit.workspace = true
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification.workspace = true
 
+[dev-dependencies]
+tempfile.workspace = true
+
 [lints]
 workspace = true

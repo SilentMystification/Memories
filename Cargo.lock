@@ -952,6 +952,7 @@ dependencies = [
  "png",
  "rfd",
  "tauri-winrt-notification",
+ "tempfile",
  "winit",
 ]
 

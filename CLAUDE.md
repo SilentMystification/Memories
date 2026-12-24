@@ -3,6 +3,7 @@
 GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/architecture.md` before changing a crate boundary.
 
 ## Commands
+- New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 - Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`
 - Test one crate: `cargo test -p memories-core`
