@@ -1,6 +1,7 @@
 //! Thumbnails from the GPU must look like those from the CPU.
 
 use memories_codec::bc1;
+use memories_codec::color::Profile;
 use memories_codec::image::{self, Image};
 use memories_codec::jpeg::gpu::{Failure, Options};
 use memories_codec::jpeg::thumbnail::{Photo, Thumbnailer};
@@ -14,11 +15,16 @@ struct Input {
     header: Header,
     scan: Scan,
     orientation: u16,
+    profile: Option<Profile>,
     sizes: Vec<(u32, u32)>,
     expected: Vec<Vec<u8>>,
 }
 
 fn input(spec: &JpegSpec, orientation: u16, max: u32) -> Input {
+    with_profile(spec, orientation, max, None)
+}
+
+fn with_profile(spec: &JpegSpec, orientation: u16, max: u32, profile: Option<Profile>) -> Input {
     let file = jpeg(spec);
     let header = Header::parse(&file).unwrap();
     let scan = Scan::new(&header, &file).unwrap();
@@ -34,10 +40,11 @@ fn input(spec: &JpegSpec, orientation: u16, max: u32) -> Input {
             "{}x{} {:?} orientation {orientation}",
             spec.width, spec.height, spec.sampling
         ),
-        expected: image::thumbnails(&decoded, &sizes),
+        expected: image::thumbnails(&decoded, &sizes, profile.as_ref()),
         header,
         scan,
         orientation,
+        profile,
         sizes,
     }
 }
@@ -53,6 +60,7 @@ fn photo(input: &Input) -> Photo<'_> {
         header: &input.header,
         scan: &input.scan,
         orientation: input.orientation,
+        profile: input.profile.as_ref(),
         sizes: &input.sizes,
     }
 }
@@ -88,6 +96,16 @@ fn matches_the_cpu() {
         };
         inputs.push(input(&spec, orientation, 128));
     }
+    // Another color space, beside photos without one.
+    let spec = JpegSpec {
+        width: 800,
+        height: 600,
+        ..Default::default()
+    };
+    let plain = input(&spec, 1, 256);
+    let adobe = with_profile(&spec, 1, 256, Profile::adobe_rgb());
+    assert_ne!(plain.expected, adobe.expected);
+    inputs.extend([adobe, plain]);
     let photos: Vec<Photo> = inputs.iter().map(photo).collect();
     let pending = thumbnailer.submit(&gpu, &photos, Options::default());
     let results = pending.unwrap().wait(&gpu).unwrap();
@@ -122,6 +140,7 @@ fn a_damaged_photo_does_not_affect_others() {
         header: &header,
         scan: &scan,
         orientation: 1,
+        profile: None,
         sizes: &good.sizes,
     };
     let alone = thumbnailer.submit(&gpu, &[photo(&good)], Options::default());

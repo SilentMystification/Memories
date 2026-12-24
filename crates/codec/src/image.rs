@@ -1,5 +1,6 @@
 //! Decoding on the CPU, orientation and resizing.
 
+use crate::color::Profile;
 use std::sync::LazyLock;
 use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
 
@@ -68,7 +69,7 @@ pub fn dimensions(head: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Decodes a JPEG or PNG file. Embedded color profiles are not applied yet.
+/// Decodes a JPEG or PNG file, in its own color space. See [`Profile`].
 pub fn decode(file: &[u8]) -> Result<Image, Error> {
     let (width, height) = match dimensions(file) {
         Some(size) => size,
@@ -165,6 +166,11 @@ static SRGB: LazyLock<Vec<u8>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+/// From linear light of 16 bits to an sRGB value.
+pub(crate) fn to_srgb(linear: u16) -> u8 {
+    SRGB[linear as usize >> 4]
+}
 
 impl Image {
     pub fn new(width: u32, height: u32) -> Self {
@@ -300,14 +306,19 @@ fn spans(from: u32, to: u32) -> Vec<Span> {
 }
 
 /// BC1 thumbnails for each of `sizes`, which must be ordered smallest first.
-pub fn thumbnails(image: &Image, sizes: &[(u32, u32)]) -> Vec<Vec<u8>> {
+/// `profile` is the color space of the image, unless that is sRGB.
+pub fn thumbnails(image: &Image, sizes: &[(u32, u32)], profile: Option<&Profile>) -> Vec<Vec<u8>> {
     let mut source = None;
     let mut out: Vec<Vec<u8>> = sizes
         .iter()
         .rev()
         .map(|&(width, height)| {
             // Each size is made from the next larger one.
-            let next = source.as_ref().unwrap_or(image).shrunk(width, height);
+            let mut next = source.as_ref().unwrap_or(image).shrunk(width, height);
+            // Once, on the first and largest one: it has far fewer pixels.
+            if let Some(profile) = profile.filter(|_| source.is_none()) {
+                profile.apply(&mut next);
+            }
             let bytes = crate::bc1::encode(&next);
             source = Some(next);
             bytes
@@ -432,7 +443,7 @@ mod tests {
             height: 200,
             rgb: rgb_pixels(300, 200, 3),
         };
-        let thumbs = thumbnails(&image, &[(8, 5), (16, 11), (64, 43)]);
+        let thumbs = thumbnails(&image, &[(8, 5), (16, 11), (64, 43)], None);
         let lengths: Vec<_> = thumbs.iter().map(Vec::len).collect();
         assert_eq!(lengths, [2 * 2 * 8, 4 * 3 * 8, 16 * 11 * 8]);
     }

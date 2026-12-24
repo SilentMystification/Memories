@@ -189,7 +189,7 @@ fn measure_thumbnails_of_a_24_megapixel_photo() {
         let start = std::time::Instant::now();
         let image = memories_codec::image::decode(&file).unwrap();
         let decoded = start.elapsed();
-        let thumbs = memories_codec::image::thumbnails(&image, &sizes);
+        let thumbs = memories_codec::image::thumbnails(&image, &sizes, None);
         println!(
             "decode {decoded:?}, resize and compress {:?}",
             start.elapsed() - decoded

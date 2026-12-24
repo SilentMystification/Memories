@@ -8,6 +8,7 @@ use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
 use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
 use memories_cluster::layout_name;
+use memories_codec::color::Profile;
 use memories_codec::image;
 use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -365,7 +366,7 @@ impl Context {
             return None;
         }
         let file = read_cached(&self.catalog.photo_path(photo).ok()?).ok()?;
-        let (decoded, _) = decode(&file)?;
+        let (decoded, profile, _) = decode(&file)?;
         if stop() {
             return None;
         }
@@ -375,10 +376,13 @@ impl Context {
         while longest / (divisor * 2) >= px || longest / divisor > MAX_ORIGINAL {
             divisor *= 2;
         }
-        let reduced = decoded.shrunk(
+        let mut reduced = decoded.shrunk(
             (decoded.width / divisor).max(1),
             (decoded.height / divisor).max(1),
         );
+        if let Some(profile) = profile {
+            profile.apply(&mut reduced);
+        }
         let pixels = reduced.rgb.as_chunks::<3>().0.iter();
         Some(Original {
             photo,
@@ -433,6 +437,7 @@ fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
             header,
             scan,
             orientation: metadata.orientation,
+            profile: profile(file, &metadata),
             sizes: sizes(size, target.max),
         },
     })
@@ -440,14 +445,14 @@ fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
 
 /// Makes thumbnails on the CPU.
 fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
-    let (decoded, hash) = decode(file)?;
+    let (decoded, profile, hash) = decode(file)?;
     let size = (decoded.width, decoded.height);
     Some(Store {
         photo: target.photo,
         source_key: target.source_key,
         size,
         max: target.max,
-        levels: image::thumbnails(&decoded, &sizes(size, target.max)),
+        levels: image::thumbnails(&decoded, &sizes(size, target.max), profile.as_ref()),
         hash,
     })
 }
@@ -466,8 +471,8 @@ impl GpuLane {
         let photos: Vec<&Prepared> = jobs.iter().map(|job| &job.item.prepared).collect();
         let cpu = |photo: &Prepared| {
             let file = read_once(&self.catalog.photo_path(photo.photo).ok()?)?;
-            let (decoded, _) = decode(&file)?;
-            Some(image::thumbnails(&decoded, &photo.sizes))
+            let (decoded, profile, _) = decode(&file)?;
+            Some(image::thumbnails(&decoded, &photo.sizes, profile.as_ref()))
         };
         let report = |text| {
             let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -502,11 +507,17 @@ impl GpuLane {
     }
 }
 
-/// Decodes a photo file, upright, and hashes it.
-fn decode(file: &[u8]) -> Option<(image::Image, ContentHash)> {
-    let orientation = Metadata::parse(file).map_or(1, |m| m.orientation);
-    let image = image::decode(file).ok()?.oriented(orientation);
-    Some((image, content_hash(file)))
+/// The color space of a photo, unless it is sRGB.
+fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
+    let marked = || metadata.adobe_rgb.then(Profile::adobe_rgb).flatten();
+    Profile::embedded(file).or_else(marked)
+}
+
+/// Decodes a photo file, upright but in its own color space, and hashes it.
+fn decode(file: &[u8]) -> Option<(image::Image, Option<Profile>, ContentHash)> {
+    let metadata = Metadata::parse(file)?;
+    let image = image::decode(file).ok()?.oriented(metadata.orientation);
+    Some((image, profile(file, &metadata), content_hash(file)))
 }
 
 /// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the

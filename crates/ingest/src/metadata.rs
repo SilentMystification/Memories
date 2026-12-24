@@ -19,6 +19,8 @@ pub struct Metadata {
     /// Seconds since 1970 in the camera's local time.
     pub taken: Option<i64>,
     pub device: Option<String>,
+    /// Marked as Adobe RGB. Cameras often do not embed a profile then.
+    pub adobe_rgb: bool,
 }
 
 /// Reads the start of a photo file. Fails if it is not a photo we know.
@@ -47,6 +49,7 @@ impl Metadata {
             orientation: 1,
             taken: None,
             device: None,
+            adobe_rgb: false,
         };
         // Missing or damaged EXIF is common and leaves these fields unknown.
         let Ok(exif) = exif::Reader::new().read_from_container(&mut io::Cursor::new(head)) else {
@@ -63,6 +66,8 @@ impl Metadata {
             .into_iter()
             .find_map(|tag| seconds(ascii(field(tag)?)?));
         out.device = device_name(field(Tag::Make), field(Tag::Model));
+        let index = field(Tag::InteroperabilityIndex).and_then(ascii);
+        out.adobe_rgb = index.is_some_and(|name| name.starts_with(b"R03"));
         Some(out)
     }
 }
@@ -146,12 +151,40 @@ mod tests {
             orientation: 6,
             taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
             device: Some("NIKON D750".into()),
+            adobe_rgb: false,
         };
         assert_eq!(Metadata::parse(&file), Some(expected));
         let file = photo("Canon", "EOS R5", "0000:00:00 00:00:00", 1);
         let result = Metadata::parse(&file).unwrap();
         assert_eq!(result.device.as_deref(), Some("Canon EOS R5"));
         assert_eq!(result.taken, None);
+    }
+
+    /// Three directories, each pointing to the next, as cameras write them.
+    #[test]
+    fn recognizes_adobe_rgb_without_a_profile() {
+        for (name, expected) in [(b"R03\0", true), (b"R98\0", false)] {
+            let mut exif = b"Exif\0\0II*\0\x08\0\0\0".to_vec();
+            // Position, tag, type, count and value of the only entry of each.
+            let pointer = |to: u32| to.to_le_bytes();
+            for (tag, kind, count, value) in [
+                (0x8769u16, 4u16, 1u32, pointer(26)),
+                (0xA005, 4, 1, pointer(44)),
+                (0x0001, 2, 4, *name),
+            ] {
+                exif.extend(1u16.to_le_bytes());
+                exif.extend(tag.to_le_bytes());
+                exif.extend(kind.to_le_bytes());
+                exif.extend(count.to_le_bytes());
+                exif.extend(value);
+                exif.extend(0u32.to_le_bytes());
+            }
+            let mut file = vec![0xFF, 0xD8, 0xFF, 0xE1];
+            file.extend((exif.len() as u16 + 2).to_be_bytes());
+            file.extend(exif);
+            file.extend(&jpeg(&JpegSpec::default())[2..]);
+            assert_eq!(Metadata::parse(&file).unwrap().adobe_rgb, expected);
+        }
     }
 
     #[test]

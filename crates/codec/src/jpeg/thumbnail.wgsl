@@ -26,10 +26,19 @@ struct Job {
     orientation: u32,
     // `shrink`: exact size of the picture within the source.
     extent: vec2f,
+    // `convert`: a color profile, or NO_PROFILE. Three curves of 256 values,
+    // then a matrix by rows.
+    profile: u32,
+    padding_a: u32,
+    padding_b: u32,
+    padding_c: u32,
 }
+
+const NO_PROFILE = 0xFFFFFFFFu;
 
 @group(0) @binding(0) var<uniform> job: Job;
 @group(0) @binding(1) var<storage, read> coefficients: array<u32>;
+// Quantization tables and color profiles.
 @group(0) @binding(2) var<storage, read> quantization: array<f32>;
 // Samples of one component, 0 to 255.
 @group(0) @binding(3) var<storage, read_write> planes: array<f32>;
@@ -108,6 +117,24 @@ fn to_srgb(c: vec3f) -> vec3f {
     return select(high, c * 12.92, c <= vec3f(0.0031308));
 }
 
+// A curve of the profile, between its 256 values.
+fn curve(channel: u32, value: f32) -> f32 {
+    let place = value * 255.0;
+    let low = min(u32(place), 254u);
+    let at = job.profile + channel * 256u + low;
+    return mix(quantization[at], quantization[at + 1u], place - f32(low));
+}
+
+fn from_profile(c: vec3f) -> vec3f {
+    let light = vec3f(curve(0u, c.r), curve(1u, c.g), curve(2u, c.b));
+    let m = job.profile + 768u;
+    return vec3f(
+        dot(light, vec3f(quantization[m], quantization[m + 1u], quantization[m + 2u])),
+        dot(light, vec3f(quantization[m + 3u], quantization[m + 4u], quantization[m + 5u])),
+        dot(light, vec3f(quantization[m + 6u], quantization[m + 7u], quantization[m + 8u])),
+    );
+}
+
 // Chroma at a position in its plane, interpolated.
 fn chroma_at(plane: u32, at: vec2f) -> f32 {
     let last = vec2f(job.chroma_size - 1u);
@@ -147,7 +174,13 @@ fn convert(@builtin(global_invocation_id) id: vec3u) {
         let cr = chroma_at(job.chroma.y, place) - 128.0;
         color += vec3f(1.402 * cr, -0.344136 * cb - 0.714136 * cr, 1.772 * cb);
     }
-    let linear = to_linear(clamp(color / 255.0, vec3f(), vec3f(1.0)));
+    color = clamp(color / 255.0, vec3f(), vec3f(1.0));
+    var linear = vec3f();
+    if job.profile == NO_PROFILE {
+        linear = to_linear(color);
+    } else {
+        linear = clamp(from_profile(color), vec3f(), vec3f(1.0));
+    }
     let out = job.output + (id.y * size.x + id.x) * 3u;
     pixels[out] = linear.r;
     pixels[out + 1u] = linear.g;

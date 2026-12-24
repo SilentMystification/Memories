@@ -3,6 +3,7 @@
 use super::entropy::Scan;
 use super::gpu::{EntropyDecoder, Failure, File, Options, TooLarge};
 use super::Header;
+use crate::color::Profile;
 use memories_gpu::{storage_buffer, wgpu, Compute, Gpu};
 use wgpu::util::DeviceExt as _;
 
@@ -12,6 +13,8 @@ pub struct Photo<'a> {
     pub scan: &'a Scan,
     /// EXIF orientation, 1 to 8.
     pub orientation: u16,
+    /// Color space, unless it is sRGB.
+    pub profile: Option<&'a Profile>,
     /// Upright sizes, smallest first, none larger than the photo.
     pub sizes: &'a [(u32, u32)],
 }
@@ -43,10 +46,11 @@ struct Job {
     components: u32,
     orientation: u32,
     extent: [f32; 2],
+    profile: u32,
 }
 
 impl Job {
-    fn words(&self) -> [u32; 24] {
+    fn words(&self) -> [u32; 28] {
         let [a, b] = [self.source_size, self.target_size];
         let [c, d] = [self.sampling, self.block_size];
         let scale = self.chroma_scale.map(f32::to_bits);
@@ -76,9 +80,16 @@ impl Job {
             self.orientation,
             extent[0],
             extent[1],
+            self.profile,
+            0,
+            0,
+            0,
         ]
     }
 }
+
+/// As in thumbnail.wgsl.
+const NO_PROFILE: u32 = u32::MAX;
 
 #[derive(Clone, Copy)]
 enum Step {
@@ -224,14 +235,17 @@ impl Thumbnailer {
             let job = wgpu::BufferBinding {
                 buffer: &jobs,
                 offset: (i * stride) as u64,
-                size: wgpu::BufferSize::new(96),
+                size: wgpu::BufferSize::new(4 * 28),
             };
             let (compute, buffers): (_, &[(u32, &wgpu::Buffer)]) = match step {
                 Step::Planes => (
                     &self.planes,
                     &[(1, &batch.coefficients), (2, &quantization), (3, &planes)],
                 ),
-                Step::Convert => (&self.convert, &[(3, &planes), (4, &pixels)]),
+                Step::Convert => (
+                    &self.convert,
+                    &[(2, &quantization), (3, &planes), (4, &pixels)],
+                ),
                 Step::Shrink => (&self.shrink, &[(4, &pixels)]),
                 Step::Compress => (&self.compress, &[(4, &pixels), (5, &blocks)]),
             };
@@ -346,6 +360,7 @@ impl Plan {
             target_size: size,
             components: planes.len() as u32,
             orientation: photo.orientation.into(),
+            profile: NO_PROFILE,
             ..Default::default()
         };
         if let [_, cb, cr] = planes[..] {
@@ -355,6 +370,11 @@ impl Plan {
             job.chroma = [cb.0, cr.0];
             job.chroma_size = cb.1;
             job.chroma_scale = [cb.2[0] / density[0], cb.2[1] / density[1]];
+        }
+        if let Some(profile) = photo.profile {
+            job.profile = self.quantization.len() as u32;
+            self.quantization.extend(profile.curves.iter().flatten());
+            self.quantization.extend(profile.matrix.iter().flatten());
         }
         let tiles = |[w, h]: [u32; 2]| [w.div_ceil(8), h.div_ceil(8)];
         self.steps.push((Step::Convert, job, tiles(size)));

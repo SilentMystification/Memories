@@ -40,7 +40,7 @@ Photos are decoded at 1/8, 1/4, 1/2 or full size, whichever just covers the larg
 
 **Trusting a GPU.** For the first batch on each GPU, the CPU makes some of the same thumbnails. The GPU is used only if they look alike and it is faster than all CPU cores together. Anything it cannot handle, such as progressive or damaged files, goes to the CPU. Imports use their own `wgpu` device, so their submissions never hold a lock that drawing needs. With two GPUs, each takes whole batches.
 
-EXIF orientation is applied, and embedded color profiles are converted to sRGB.
+EXIF orientation is applied, and color profiles are converted to sRGB: embedded ones made of curves and a matrix, which covers Display P3, Adobe RGB and ProPhoto, and Adobe RGB that a camera marked only in EXIF.
 
 **ThumbDB.** Append-only pack files plus an index, written in large sequential blocks. Thumbnails are stored GPU-compressed (BC1), so viewing needs no decode step.
 

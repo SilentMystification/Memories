@@ -50,7 +50,7 @@ fn main() {
     let start = Instant::now();
     for (file, sizes) in files.iter().zip(&sizes) {
         let decoded = image::decode(file).expect("a readable photo");
-        std::hint::black_box(image::thumbnails(&decoded, sizes));
+        std::hint::black_box(image::thumbnails(&decoded, sizes, None));
     }
     let core = files.len() as f64 / start.elapsed().as_secs_f64();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
@@ -77,6 +77,7 @@ fn main() {
             header: &parsed[i].0,
             scan: &parsed[i].1,
             orientation: 1,
+            profile: None,
             sizes: &sizes[i],
         })
         .collect();

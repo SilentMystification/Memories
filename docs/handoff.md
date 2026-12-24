@@ -50,11 +50,13 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
 ## Missing
+- Thumbnails made before color profiles were supported are not made again. Delete the `thumbs` folder in the data directory to redo them; photos and their positions are kept.
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
 - GPU decoding of originals for viewing, and of progressive files.
 - Choosing any set of photos for a new window. A photo or a whole group can be opened in one.
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
-- Color profiles: wide-gamut photos look slightly dull.
+- Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
+- Color profiles based on lookup tables, and CMYK.
 - RAW files without a JPEG are counted but not shown. HEIC is not supported.
 - RAW files are not hashed. They follow their JPEG by name.
 - Photos imported but not yet turned into thumbnails have no hash, so they are not recognized if they move before that.

@@ -7,6 +7,7 @@
 //! Imports use their own device on each GPU, apart from the one that draws the
 //! window, so submitting work never makes drawing wait for a lock.
 
+use memories_codec::color::Profile;
 use memories_codec::jpeg::gpu::Options;
 use memories_codec::jpeg::thumbnail::{Photo, Thumbnailer};
 use memories_codec::jpeg::{entropy::Scan, Header};
@@ -49,6 +50,7 @@ pub(crate) struct Prepared {
     pub header: Header,
     pub scan: Scan,
     pub orientation: u16,
+    pub profile: Option<Profile>,
     pub sizes: Vec<(u32, u32)>,
 }
 
@@ -272,6 +274,7 @@ impl Importer {
                 header: &p.header,
                 scan: &p.scan,
                 orientation: p.orientation,
+                profile: p.profile.as_ref(),
                 sizes: &p.sizes,
             })
             .collect();
