@@ -20,6 +20,8 @@ pub enum Change {
     AddFolder,
     Rescan,
     EnableFolder(FolderId, bool),
+    /// Ask where the folder is now.
+    FindFolder(FolderId),
     ForgetFolder(FolderId),
 }
 
@@ -35,7 +37,7 @@ pub struct Panel {
     confirm: Option<FolderId>,
 }
 
-/// Identifiers. Folders count up from here, two per folder.
+/// Identifiers. Folders count up from here, three per folder.
 const FOLDERS: Id = 1000;
 
 impl Panel {
@@ -180,7 +182,7 @@ impl Panel {
 
         heading(ui, &mut y, "Folders");
         for (i, folder) in snapshot.folders.iter().enumerate() {
-            let id = FOLDERS + 2 * i as Id;
+            let id = FOLDERS + 3 * i as Id;
             let row = 56.0 * s;
             let toggle = Rect::new(left, y, width - target - gap, row);
             let name = folder.path.file_name();
@@ -206,6 +208,13 @@ impl Panel {
                 self.confirm = Some(folder.id);
             }
             y += row + gap;
+            if folder.offline {
+                let find = Rect::new(left, y, width, target);
+                if ui.button(id + 2, find, None, "Find folder", false) {
+                    change = Some(Change::FindFolder(folder.id));
+                }
+                y += target + gap;
+            }
             if self.confirm == Some(folder.id) {
                 ui.label(
                     "Remove from Memories? Files stay on disk.",

@@ -28,6 +28,7 @@ const WATCH_DELAY: Duration = Duration::from_secs(3);
 
 pub(crate) enum Command {
     AddFolder(PathBuf),
+    MoveFolder(FolderId, PathBuf),
     RemoveFolder(FolderId),
     EnableFolder(FolderId, bool),
     Rescan,
@@ -132,10 +133,11 @@ pub(crate) fn run(
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let store = {
         let (db, commands) = (Mutex::new(db), Mutex::new(commands.clone()));
+        let catalog = catalog.clone();
         let events = Mutex::new(events.clone());
         let config = LaneConfig::new("store", 1, cores * 2).batches(64, u64::MAX);
         scheduler.add_lane(config, move |jobs| {
-            work::store(&db, jobs, &commands, &events)
+            work::store(&db, &catalog, jobs, &commands, &events)
         })
     };
     let reads = {
@@ -309,6 +311,12 @@ impl Coordinator {
                 }
                 Err(error) => self.problem(error),
             },
+            Command::MoveFolder(folder, path) => {
+                let result = self.catalog.move_folder(folder, path).wait();
+                self.failed.clear();
+                self.scan_at.insert(folder, Instant::now());
+                self.after(result);
+            }
             Command::RemoveFolder(folder) => {
                 self.files.retain(|(owner, _)| *owner != folder);
                 self.scan_at.remove(&folder);

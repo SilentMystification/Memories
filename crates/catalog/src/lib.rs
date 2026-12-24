@@ -9,7 +9,7 @@ mod columns;
 mod writer;
 
 pub use columns::{Columns, Device, Folder, Snapshot, NO_DATE, NO_DEVICE};
-pub use writer::{Catalog, FileRecord, NewPhoto, Reply};
+pub use writer::{Catalog, ContentHash, FileRecord, Known, NewPhoto, Relink, Reply};
 
 #[derive(Clone, Debug)]
 pub enum Error {

@@ -3,7 +3,7 @@
 use crate::coordinator::Command;
 use crate::scene::{self, Built};
 use crate::{Event, Original, Waker};
-use memories_catalog::{Catalog, Error, NewPhoto, Snapshot};
+use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
 use memories_cluster::{layout_name, Criterion};
 use memories_codec::image;
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -11,6 +11,7 @@ use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata};
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashSet;
 use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -63,6 +64,7 @@ pub(crate) struct Store {
     size: (u32, u32),
     max: ThumbSize,
     levels: Vec<Vec<u8>>,
+    hash: ContentHash,
 }
 
 /// What jobs need. Shared by all workers.
@@ -193,10 +195,13 @@ impl Context {
                 .wait()?;
         }
         if !changes.gone.is_empty() {
-            self.catalog.set_missing(changes.gone, true).wait()?;
+            self.catalog
+                .set_missing(folder, changes.gone, true)
+                .wait()?;
         }
         if !changes.returned.is_empty() {
-            self.catalog.set_missing(changes.returned, false).wait()?;
+            let returned = changes.returned;
+            self.catalog.set_missing(folder, returned, false).wait()?;
         }
         if !changes.offline {
             let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
@@ -220,24 +225,100 @@ impl Context {
             return 0;
         };
         let mut photos = Vec::with_capacity(files.len());
-        for file in files {
-            if cancelled() {
-                return 0;
+        let mut moved = 0;
+        // Identical files must not all claim the same photo.
+        let mut claimed = HashSet::new();
+        let mut pending: Vec<&FoundFile> = files.iter().collect();
+        while !pending.is_empty() {
+            let mut links = Vec::new();
+            for file in std::mem::take(&mut pending) {
+                if cancelled() {
+                    return 0;
+                }
+                if let Some(known) = self.recognize(&snapshot, folder, &root, file, &claimed) {
+                    claimed.insert(known.id);
+                    links.push((file, known));
+                    continue;
+                }
+                let read = || read_metadata(&root.join(&file.path)).ok();
+                photos.extend(self.guarded(read).map(|m| new_photo(file, m)));
             }
-            let read = || read_metadata(&root.join(&file.path)).ok();
-            if let Some(metadata) = self.guarded(read) {
-                photos.push(new_photo(file, metadata));
-            }
+            let found = links.len();
+            // Another job may have been faster. Those files get another look, in
+            // which the photos claimed so far no longer count.
+            pending = self.relink(folder, links);
+            moved += found - pending.len();
         }
-        let failed = files.len() - photos.len();
+        let failed = files.len() - photos.len() - moved;
         if let Err(error) = self.catalog.put_photos(folder, photos).wait() {
             self.event(Event::Problem(error.to_string()));
         }
         failed
     }
 
+    /// The photo whose file this is, if it was moved, renamed or only touched.
+    /// Reads the file only if a photo of the same size is a candidate.
+    fn recognize(
+        &self,
+        snapshot: &Snapshot,
+        folder: FolderId,
+        root: &Path,
+        file: &FoundFile,
+        claimed: &HashSet<PhotoId>,
+    ) -> Option<Known> {
+        let mut candidates = self.catalog.same_size(file.file_size).ok()?;
+        candidates.retain(|known| {
+            if claimed.contains(&known.id) {
+                return false;
+            }
+            if (known.folder, &known.path) == (folder, &file.path) {
+                return true;
+            }
+            // A photo that can still be reached was copied, not moved.
+            let old = snapshot
+                .folder(known.folder)
+                .map(|f| f.path.join(&known.path));
+            old.is_some_and(|old| !matches!(old.try_exists(), Ok(true)))
+        });
+        if candidates.is_empty() {
+            return None;
+        }
+        let hash = content_hash(&read_file(&root.join(&file.path))?);
+        candidates.into_iter().find(|known| known.hash == hash)
+    }
+
+    /// Returns the files that did not get the photo they were recognized as.
+    fn relink<'a>(
+        &self,
+        folder: FolderId,
+        moved: Vec<(&'a FoundFile, Known)>,
+    ) -> Vec<&'a FoundFile> {
+        if moved.is_empty() {
+            return Vec::new();
+        }
+        let links = moved.iter().map(|(file, known)| Relink {
+            known: known.clone(),
+            folder,
+            path: file.path.clone(),
+            raw_path: file.raw_path.clone(),
+            modified: file.modified,
+        });
+        let done = match self.catalog.relink(links.collect()).wait() {
+            Ok(done) => done,
+            Err(error) => {
+                self.event(Event::Problem(error.to_string()));
+                vec![false; moved.len()]
+            }
+        };
+        let pairs = moved.into_iter().zip(done);
+        pairs
+            .filter(|(_, done)| !done)
+            .map(|((file, _), _)| file)
+            .collect()
+    }
+
     fn thumbnail(&self, photo: PhotoId, source_key: u64, max: ThumbSize) -> Option<Store> {
-        let decoded = self.decode(photo)?;
+        let (decoded, hash) = self.decode(photo)?;
         let size = (decoded.width, decoded.height);
         let sizes: Vec<_> = stored_sizes(size.0, size.1, max)
             .map(|s| s.fit(size.0, size.1))
@@ -248,6 +329,7 @@ impl Context {
             size,
             max,
             levels: image::thumbnails(&decoded, &sizes),
+            hash,
         })
     }
 
@@ -255,7 +337,7 @@ impl Context {
         if stop() {
             return None;
         }
-        let decoded = self.decode(photo)?;
+        let (decoded, _) = self.decode(photo)?;
         if stop() {
             return None;
         }
@@ -279,12 +361,20 @@ impl Context {
         })
     }
 
-    /// Reads and decodes a photo file, upright.
-    fn decode(&self, photo: PhotoId) -> Option<image::Image> {
+    /// Reads and decodes a photo file, upright, and hashes it.
+    fn decode(&self, photo: PhotoId) -> Option<(image::Image, ContentHash)> {
         let file = read_file(&self.catalog.photo_path(photo).ok()?)?;
         let orientation = Metadata::parse(&file).map_or(1, |m| m.orientation);
-        Some(image::decode(&file).ok()?.oriented(orientation))
+        let image = image::decode(&file).ok()?.oriented(orientation);
+        Some((image, content_hash(&file)))
     }
+}
+
+/// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the
+/// catalog, so it must never change.
+fn content_hash(file: &[u8]) -> ContentHash {
+    let hash = blake3::hash(file);
+    std::array::from_fn(|i| hash.as_bytes()[i])
 }
 
 fn read_file(path: &Path) -> Option<Vec<u8>> {
@@ -314,12 +404,23 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
 /// Handler of the storage lane, which has one worker.
 pub(crate) fn store(
     db: &Mutex<ThumbDb>,
+    catalog: &Catalog,
     jobs: Vec<Job<Store>>,
     commands: &Mutex<Sender<Command>>,
     events: &Mutex<Events>,
 ) {
     let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
     let photos: Vec<PhotoId> = jobs.iter().map(|job| job.item.photo).collect();
+    // Hashes first: a photo with thumbnails is not read again, so stopping in
+    // between must not leave it without a hash.
+    let hashes = jobs.iter().map(|job| {
+        let item = &job.item;
+        (item.photo, item.source_key, item.hash)
+    });
+    if let Err(error) = catalog.set_hashes(hashes.collect()).wait() {
+        let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+        events.send(Event::Problem(error.to_string()));
+    }
     let mut result = Ok(());
     for job in &jobs {
         let item = &job.item;

@@ -11,7 +11,7 @@ use crate::text::{Fonts, Text};
 use crate::theme::{alpha, by_name, Theme};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, Engine, Event, Preferences, Progress, Scene, Want};
+use memories_engine::{Criterion, Engine, Event, FolderId, Preferences, Progress, Scene, Want};
 use memories_gpu::{wgpu, Gpu};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -30,7 +30,9 @@ const FIRST_FOLDER: u64 = 903;
 /// What only the window system can do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
-    PickFolder,
+    /// Ask for a folder and pass it to [`Viewer::folder_picked`]. With an ID, it
+    /// is the new location of that folder.
+    PickFolder(Option<FolderId>),
     ToggleFullscreen,
 }
 
@@ -125,8 +127,11 @@ impl Viewer {
         self.camera.resize(size);
     }
 
-    pub fn add_folder(&self, path: PathBuf) {
-        self.engine.add_folder(path);
+    pub fn folder_picked(&self, folder: Option<FolderId>, path: PathBuf) {
+        match folder {
+            Some(folder) => self.engine.move_folder(folder, path),
+            None => self.engine.add_folder(path),
+        }
     }
 
     pub fn show_message(&mut self, text: String) {
@@ -464,7 +469,7 @@ impl Viewer {
                 }
             }
             Key::Settings => self.panel.open = !self.panel.open,
-            Key::AddFolder => self.actions.push(Action::PickFolder),
+            Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => self.engine.rescan(),
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
         }
@@ -715,10 +720,11 @@ impl Viewer {
             Some(Change::AddFolder) => pick = true,
             Some(Change::Rescan) => self.engine.rescan(),
             Some(Change::EnableFolder(id, on)) => self.engine.set_folder_enabled(id, on),
+            Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
             Some(Change::ForgetFolder(id)) => self.engine.remove_folder(id),
         }
         if pick {
-            self.actions.push(Action::PickFolder);
+            self.actions.push(Action::PickFolder(None));
         }
     }
 

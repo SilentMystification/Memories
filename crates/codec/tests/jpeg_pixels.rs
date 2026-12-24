@@ -172,3 +172,28 @@ fn pixels_match_an_independent_decoder() {
         }
     }
 }
+
+/// Run with: cargo test --release -p memories-codec --test jpeg_pixels -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_thumbnails_of_a_24_megapixel_photo() {
+    let file = jpeg(&JpegSpec {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    });
+    println!("file: {} MB", file.len() >> 20);
+    let max = memories_core::ThumbSize::DEFAULT_MAX;
+    let sizes: Vec<_> = max.ladder().map(|s| s.fit(6000, 4000)).collect();
+    for _ in 0..3 {
+        let start = std::time::Instant::now();
+        let image = memories_codec::image::decode(&file).unwrap();
+        let decoded = start.elapsed();
+        let thumbs = memories_codec::image::thumbnails(&image, &sizes);
+        println!(
+            "decode {decoded:?}, resize and compress {:?}",
+            start.elapsed() - decoded
+        );
+        assert_eq!(thumbs.len(), 7);
+    }
+}

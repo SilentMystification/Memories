@@ -1,4 +1,4 @@
-use memories_catalog::{Catalog, Error, NewPhoto, NO_DATE, NO_DEVICE};
+use memories_catalog::{Catalog, Error, NewPhoto, Relink, NO_DATE, NO_DEVICE};
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
 use std::time::Instant;
@@ -57,7 +57,9 @@ fn updating_a_file_keeps_its_id() {
     let folder = catalog.add_folder("/p".into()).wait().unwrap();
     let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
     let ids = ids.wait().unwrap();
-    catalog.set_missing(vec![ids[0]], true).wait().unwrap();
+    let files = catalog.files(folder).unwrap();
+    let gone = vec![files[0].clone()];
+    catalog.set_missing(folder, gone, true).wait().unwrap();
     let old = catalog.snapshot();
     assert_eq!(old.shown(), [1]);
     let mut changed = photo("a");
@@ -124,6 +126,49 @@ fn a_failed_command_changes_nothing() {
         catalog.photo_path(PhotoId(99)),
         Err(Error::NotFound)
     ));
+}
+
+#[test]
+fn moved_files_keep_their_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    let ids = catalog.put_photos(a, vec![photo("1"), photo("2")]);
+    let ids = ids.wait().unwrap();
+    assert_eq!(catalog.same_size(1000).unwrap(), [], "no hash yet");
+    let key = catalog.snapshot().photos.source_key[0];
+    let hashes = vec![(ids[0], key, [7; 16]), (ids[1], key + 1, [8; 16])];
+    catalog.set_hashes(hashes).wait().unwrap();
+    // The second hash belongs to another version of the file.
+    let known = catalog.same_size(1000).unwrap();
+    assert_eq!(known.len(), 1);
+    let stale = catalog.files(a).unwrap();
+
+    let link = |path: &str| Relink {
+        known: known[0].clone(),
+        folder: b,
+        path: path.into(),
+        raw_path: None,
+        modified: 99,
+    };
+    // Two copies were found. Only one can be the moved photo.
+    let done = catalog.relink(vec![link("x/new"), link("y/new")]).wait();
+    assert_eq!(done.unwrap(), [true, false]);
+    // A scan that started before the move does not hide the photo again.
+    catalog.set_missing(a, stale, true).wait().unwrap();
+    let after = catalog.snapshot().photos;
+    assert_eq!((after.folder[0], after.missing[0]), (b, false));
+    assert_eq!(after.source_key[0], key, "thumbnails stay valid");
+    assert!(after.missing[1]);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, after);
+
+    // Changed contents need a new hash.
+    catalog.put_photos(b, vec![photo("x/new")]).wait().unwrap();
+    assert_eq!(catalog.same_size(1000).unwrap(), []);
 }
 
 #[test]

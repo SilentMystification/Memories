@@ -73,8 +73,8 @@ fn reports_only_changes() {
     let changes = compare(scan(dir.path(), &|| false), &records);
     let updated: Vec<_> = changes.updated.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(updated, ["c.jpg", "new.jpg"]);
-    assert_eq!(changes.gone, [PhotoId(1)]);
-    assert_eq!(changes.returned, [PhotoId(3)]);
+    assert_eq!(changes.gone, records[1..2]);
+    assert_eq!(changes.returned, records[3..]);
     assert!(!changes.offline);
 }
 
@@ -109,5 +109,5 @@ fn unreadable_directories_keep_their_photos() {
     };
     let records = known(&[file("a.jpg"), file("locked/b.jpg"), file("locked2/c.jpg")]);
     result.files = vec![file("a.jpg")];
-    assert_eq!(compare(result, &records).gone, [PhotoId(2)]);
+    assert_eq!(compare(result, &records).gone, records[2..]);
 }

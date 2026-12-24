@@ -272,6 +272,8 @@ impl Photos {
         self.epoch = scene.epoch;
         self.base.write(gpu, bytes_of(&scene.base));
         self.base_group = None;
+        // Files may be back, or in another place.
+        self.unreadable.clear();
         for lines in std::mem::take(&mut self.tiny_pending) {
             self.add_tiny(gpu, lines);
         }

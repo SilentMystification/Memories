@@ -1,5 +1,4 @@
 use memories_catalog::FileRecord;
-use memories_core::PhotoId;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
@@ -110,9 +109,9 @@ pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
 pub struct Changes {
     /// New or modified. Their metadata must be read.
     pub updated: Vec<FoundFile>,
-    pub gone: Vec<PhotoId>,
+    pub gone: Vec<FileRecord>,
     /// Listed as missing, but back again unchanged.
-    pub returned: Vec<PhotoId>,
+    pub returned: Vec<FileRecord>,
     /// The drive seems to be disconnected. Nothing else is reported then.
     pub offline: bool,
 }
@@ -138,7 +137,7 @@ pub fn compare(scan: Scan, known: &[FileRecord]) -> Changes {
                     && old.raw_path == file.raw_path =>
             {
                 if old.missing {
-                    out.returned.push(old.id);
+                    out.returned.push(old.clone());
                 }
             }
             _ => out.updated.push(file),
@@ -151,10 +150,10 @@ pub fn compare(scan: Scan, known: &[FileRecord]) -> Changes {
         })
     };
     out.gone = known
-        .values()
+        .into_values()
         .filter(|file| !file.missing && !unknown(&file.path))
-        .map(|file| file.id)
+        .cloned()
         .collect();
-    out.gone.sort_unstable();
+    out.gone.sort_unstable_by_key(|file| file.id);
     out
 }

@@ -19,6 +19,7 @@ memories-scheduler = { path = "crates/scheduler" }
 memories-ui = { path = "crates/ui" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
+blake3 = { version = "1", default-features = false }
 crc32fast = "1"
 fontdb = "0.24"
 jpeg-encoder = "0.6"

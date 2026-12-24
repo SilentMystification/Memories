@@ -1,6 +1,6 @@
 //! The window: translates between the system and the viewer.
 
-use memories_engine::Engine;
+use memories_engine::{Engine, FolderId};
 use memories_gpu::{block_on, wgpu, Gpu};
 use memories_ui::{Action, Fonts, Input, Key, Point, PointerKind, Viewer};
 use std::path::PathBuf;
@@ -22,7 +22,7 @@ enum UserEvent {
     /// The engine has news.
     Wake,
     Fonts(Fonts),
-    Folder(PathBuf),
+    Folder(Option<FolderId>, PathBuf),
 }
 
 struct Surface {
@@ -150,7 +150,7 @@ impl App {
                     let new = (!full).then_some(Fullscreen::Borderless(None));
                     open.window.set_fullscreen(new);
                 }
-                Action::PickFolder => {
+                Action::PickFolder(target) => {
                     // Created here, as macOS requires, but awaited elsewhere.
                     let dialog = rfd::AsyncFileDialog::new()
                         .set_title("Choose a photo folder")
@@ -160,7 +160,7 @@ impl App {
                     std::thread::spawn(move || {
                         if let Some(folder) = block_on(dialog) {
                             let path = folder.path().to_owned();
-                            let _ = proxy.send_event(UserEvent::Folder(path));
+                            let _ = proxy.send_event(UserEvent::Folder(target, path));
                         }
                     });
                 }
@@ -230,7 +230,7 @@ impl ApplicationHandler<UserEvent> for App {
         match event {
             UserEvent::Wake => {}
             UserEvent::Fonts(fonts) => open.viewer.set_fonts(fonts),
-            UserEvent::Folder(path) => open.viewer.add_folder(path),
+            UserEvent::Folder(folder, path) => open.viewer.folder_picked(folder, path),
         }
         open.window.request_redraw();
     }

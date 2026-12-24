@@ -153,6 +153,12 @@ impl Engine {
         self.send(Command::AddFolder(path));
     }
 
+    /// Tells where a folder is now, after it was moved or renamed. Its photos
+    /// are recognized there even if the structure inside changed as well.
+    pub fn move_folder(&self, folder: FolderId, path: PathBuf) {
+        self.send(Command::MoveFolder(folder, path));
+    }
+
     /// Forgets a folder. Its files are not touched.
     pub fn remove_folder(&self, folder: FolderId) {
         self.send(Command::RemoveFolder(folder));

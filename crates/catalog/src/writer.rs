@@ -33,9 +33,15 @@ CREATE TABLE photo (
     device INTEGER REFERENCES device(id),
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
+    -- Identifies the version of the file that thumbnails were made from.
+    source_key INTEGER NOT NULL,
+    -- Of the whole file. Unknown until its thumbnails are made.
+    hash BLOB,
     missing INTEGER NOT NULL DEFAULT 0,
     UNIQUE (folder, path)
 ) STRICT;
+-- For recognizing moved files.
+CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;
 CREATE TABLE slot (
     layout TEXT NOT NULL,
     photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
@@ -63,6 +69,28 @@ pub struct NewPhoto {
     pub device: Option<String>,
     pub width: u32,
     pub height: u32,
+}
+
+/// Hash of a whole photo file.
+pub type ContentHash = [u8; 16];
+
+/// A photo that a file with the same size might be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Known {
+    pub id: PhotoId,
+    pub folder: FolderId,
+    pub path: String,
+    pub hash: ContentHash,
+}
+
+/// A photo whose file was found in another place, or with another date.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relink {
+    pub known: Known,
+    pub folder: FolderId,
+    pub path: String,
+    pub raw_path: Option<String>,
+    pub modified: i64,
 }
 
 /// What the catalog knows about a file, for change detection.
@@ -185,6 +213,23 @@ impl Catalog {
         self.command(move |w| w.set_folder("offline", folder, offline))
     }
 
+    /// Tells where a folder is now. Its photos keep their relative paths.
+    pub fn move_folder(&self, folder: FolderId, path: PathBuf) -> Reply<()> {
+        self.command(move |w| {
+            let text = unicode(&path)?;
+            let sql = "UPDATE folder SET path = ?1, offline = 0 WHERE id = ?2";
+            if w.db.execute(sql, params![text, folder.0])? == 0 {
+                return Err(Error::NotFound);
+            }
+            for f in Arc::make_mut(&mut w.state.folders) {
+                if f.id == folder {
+                    (f.path, f.offline) = (path.clone(), false);
+                }
+            }
+            Ok(())
+        })
+    }
+
     /// Forgets a folder and its photos. Does not touch the files.
     pub fn remove_folder(&self, folder: FolderId) -> Reply<()> {
         self.command(move |w| {
@@ -200,18 +245,79 @@ impl Catalog {
         self.command(move |w| w.put_photos(folder, &photos))
     }
 
-    pub fn set_missing(&self, photos: Vec<PhotoId>, missing: bool) -> Reply<()> {
+    /// Marks files of a folder as missing or present. Photos that have moved
+    /// since `files` was read are left alone.
+    pub fn set_missing(
+        &self,
+        folder: FolderId,
+        files: Vec<FileRecord>,
+        missing: bool,
+    ) -> Reply<()> {
         self.command(move |w| {
-            let mut update =
-                w.db.prepare_cached("UPDATE photo SET missing = ?1 WHERE id = ?2")?;
-            for photo in &photos {
-                update.execute(params![missing, photo.0 as i64])?;
+            let mut update = w.db.prepare_cached(
+                "UPDATE photo SET missing = ?1 WHERE id = ?2 AND folder = ?3 AND path = ?4",
+            )?;
+            let mut changed = Vec::new();
+            for file in &files {
+                let values = params![missing, file.id.0 as i64, folder.0, file.path];
+                if update.execute(values)? > 0 {
+                    changed.push(file.id);
+                }
             }
             let columns = Arc::make_mut(&mut w.state.photos);
-            for photo in photos {
+            for photo in changed {
                 if let Some(i) = columns.position(photo) {
                     columns.missing[i] = missing;
                 }
+            }
+            Ok(())
+        })
+    }
+
+    /// Points photos to where their files are now. They keep their ID, position
+    /// and thumbnails. Returns for each whether it was done; false means that
+    /// the photo or the new place was taken in the meantime.
+    pub fn relink(&self, links: Vec<Relink>) -> Reply<Vec<bool>> {
+        self.command(move |w| {
+            let mut update = w.db.prepare_cached(
+                "UPDATE OR IGNORE photo
+                 SET folder = ?1, path = ?2, raw_path = ?3, modified = ?4, missing = 0
+                 WHERE id = ?5 AND folder = ?6 AND path = ?7 AND hash = ?8",
+            )?;
+            let mut done = Vec::with_capacity(links.len());
+            for link in &links {
+                let known = &link.known;
+                let changed = update.execute(params![
+                    link.folder.0,
+                    link.path,
+                    link.raw_path,
+                    link.modified,
+                    known.id.0 as i64,
+                    known.folder.0,
+                    known.path,
+                    known.hash
+                ])?;
+                done.push(changed > 0);
+            }
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for (link, _) in links.iter().zip(&done).filter(|(_, done)| **done) {
+                if let Some(i) = columns.position(link.known.id) {
+                    columns.folder[i] = link.folder;
+                    columns.missing[i] = false;
+                }
+            }
+            Ok(done)
+        })
+    }
+
+    /// Stores hashes of photo files, unless the file has changed since then.
+    pub fn set_hashes(&self, hashes: Vec<(PhotoId, u64, ContentHash)>) -> Reply<()> {
+        self.command(move |w| {
+            let mut update = w
+                .db
+                .prepare_cached("UPDATE photo SET hash = ?1 WHERE id = ?2 AND source_key = ?3")?;
+            for (photo, source_key, hash) in hashes {
+                update.execute(params![hash, photo.0 as i64, source_key as i64])?;
             }
             Ok(())
         })
@@ -267,6 +373,25 @@ impl Catalog {
                 })
                 .optional()?;
             Ok(value)
+        })
+    }
+
+    /// Photos of any folder whose file has this size and a known hash.
+    pub fn same_size(&self, file_size: u64) -> Result<Vec<Known>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT id, folder, path, hash FROM photo
+                 WHERE file_size = ?1 AND hash IS NOT NULL",
+            )?;
+            let rows = select.query_map([file_size as i64], |r| {
+                Ok(Known {
+                    id: PhotoId(r.get::<_, i64>(0)? as u64),
+                    folder: FolderId(r.get(1)?),
+                    path: r.get(2)?,
+                    hash: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
         })
     }
 
@@ -368,9 +493,7 @@ impl Writer {
         if let Some(known) = self.state.folders.iter().find(|f| f.path == path) {
             return Ok(known.id);
         }
-        let text = path
-            .to_str()
-            .ok_or_else(|| Error::Database("folder path is not valid Unicode".into()))?;
+        let text = unicode(&path)?;
         self.db
             .execute("INSERT INTO folder (path) VALUES (?1)", [text])?;
         let id = FolderId(self.db.last_insert_rowid() as u32);
@@ -413,13 +536,14 @@ impl Writer {
             .db
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
         let mut insert = self.db.prepare_cached(
-            "INSERT INTO photo (folder, path, raw_path, file_size, modified, taken, device, width, height)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO photo (folder, path, raw_path, file_size, modified, taken, device, width, height, source_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (folder, path) DO UPDATE SET
                 raw_path = excluded.raw_path, file_size = excluded.file_size,
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
-                height = excluded.height, missing = 0
+                height = excluded.height, source_key = excluded.source_key,
+                hash = NULL, missing = 0
              RETURNING id",
         )?;
         for photo in photos {
@@ -439,6 +563,7 @@ impl Writer {
                     }
                 }),
             };
+            let source_key = source_key(photo.file_size, photo.modified);
             let id: i64 = insert.query_row(
                 params![
                     folder.0,
@@ -449,7 +574,8 @@ impl Writer {
                     photo.taken,
                     device,
                     photo.width,
-                    photo.height
+                    photo.height,
+                    source_key as i64
                 ],
                 |r| r.get(0),
             )?;
@@ -460,7 +586,7 @@ impl Writer {
                 device: device.unwrap_or(NO_DEVICE),
                 width: photo.width,
                 height: photo.height,
-                source_key: source_key(photo.file_size, photo.modified),
+                source_key,
                 missing: false,
             });
         }
@@ -480,6 +606,11 @@ fn source_key(file_size: u64, modified: i64) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
         (hash ^ byte as u64).wrapping_mul(0x0100_0000_01B3)
     })
+}
+
+fn unicode(path: &Path) -> Result<&str, Error> {
+    let error = || Error::Database("folder path is not valid Unicode".into());
+    path.to_str().ok_or_else(error)
 }
 
 fn load(db: &Connection) -> Result<Snapshot, Error> {
@@ -505,7 +636,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         .collect::<Result<_, _>>()?;
     let mut photos = Columns::default();
     let mut select = db.prepare(
-        "SELECT id, folder, taken, device, width, height, file_size, modified, missing
+        "SELECT id, folder, taken, device, width, height, source_key, missing
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -517,8 +648,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             device: r.get::<_, Option<u32>>(3)?.unwrap_or(NO_DEVICE),
             width: r.get(4)?,
             height: r.get(5)?,
-            source_key: source_key(r.get::<_, i64>(6)? as u64, r.get(7)?),
-            missing: r.get(8)?,
+            source_key: r.get::<_, i64>(6)? as u64,
+            missing: r.get(7)?,
         });
     }
     Ok(Snapshot {

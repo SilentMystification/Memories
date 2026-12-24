@@ -215,6 +215,74 @@ fn follows_changes_on_disk() {
     assert!(ui.scene.base.is_empty() && ui.scene.epoch > epoch);
 }
 
+/// Photos are recognized by their contents wherever they turn up.
+#[test]
+fn finds_photos_again_after_everything_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..8 {
+        write_photo(
+            &photos.join(format!("old/{}/{i}.jpg", i % 2)),
+            i,
+            1 + i as u32 % 2,
+        );
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    let before = ui.scene.clone();
+
+    // Another structure and other names. One is also copied.
+    for i in 0..8 {
+        let from = photos.join(format!("old/{}/{i}.jpg", i % 2));
+        let to = photos.join(format!("sorted/{}/deep/holiday {i}.JPG", i / 3));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(from, to).unwrap();
+    }
+    fs::copy(
+        photos.join("sorted/0/deep/holiday 1.JPG"),
+        photos.join("sorted/copy.jpg"),
+    )
+    .unwrap();
+    ui.engine.rescan();
+    ui.until("the move", |ui| {
+        ui.scene.base.len() == 9 && ui.progress.is_idle() && ui.progress.thumbs_done == 9
+    });
+    let known = &ui.scene.snapshot.photos;
+    assert_eq!(known.len(), 9, "eight moved photos and one real copy");
+    assert_eq!(known.id[..8], before.snapshot.photos.id[..]);
+    assert!(!known.missing.contains(&true));
+
+    // The root gets a new name, and the user says where it is.
+    let elsewhere = dir.path().join("elsewhere");
+    fs::rename(&photos, &elsewhere).unwrap();
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.move_folder(folder, elsewhere.clone());
+    let photos = elsewhere;
+    ui.until("the remapped folder", |ui| {
+        ui.scene.snapshot.folders[0].path == photos && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.base.len(), 9);
+
+    // It gets another name and is simply added again.
+    let renamed = dir.path().join("renamed");
+    fs::rename(&photos, &renamed).unwrap();
+    ui.engine.add_folder(renamed);
+    ui.until("the new root", |ui| {
+        let snapshot = &ui.scene.snapshot;
+        let new = snapshot.folders.get(1).map(|f| f.id);
+        ui.progress.is_idle() && snapshot.photos.folder.iter().all(|f| Some(*f) == new)
+    });
+    assert_eq!(ui.scene.snapshot.photos.len(), 9);
+    assert_eq!(ui.progress.thumbs_done, 9, "no thumbnail was made again");
+    // Originals open from the new place.
+    let photo = ui.scene.snapshot.photos.id[3];
+    ui.engine.want(vec![want(photo, Source::Original(300))]);
+    ui.until("original", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
 #[test]
 fn a_second_instance_is_refused() {
     let dir = tempfile::tempdir().unwrap();
