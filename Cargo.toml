@@ -11,8 +11,11 @@ license = "MIT"
 memories-core = { path = "crates/core" }
 memories-codec = { path = "crates/codec" }
 memories-scheduler = { path = "crates/scheduler" }
+memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
+crc32fast = "1"
 jpeg-encoder = "0.6"
+tempfile = "3"
 zune-jpeg = "0.5"
 
 [workspace.lints.rust]
