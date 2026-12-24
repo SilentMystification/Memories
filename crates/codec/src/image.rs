@@ -65,6 +65,9 @@ pub fn heic_decoder<T: ZByteReaderTrait>(file: T) -> Result<HeifDecoder<T>, Erro
         .set_max_width(1 << 16)
         .set_max_height(1 << 16)
         .set_num_threads(1)
+        // On by default on macOS, where it gave a visibly different picture for
+        // the file in tests/data. The decoder in Rust was checked with libheif.
+        .hvec_set_use_videotoolbox(false)
         .set_hevc_max_mdat_size(1 << 30);
     let mut decoder = HeifDecoder::new_with_options(file, options);
     let result = decoder.decode_headers();
@@ -505,7 +508,8 @@ mod tests {
         assert_eq!((image.width, image.height), (240, 320));
         let difference = image.rgb.iter().zip(&original.rgb);
         let total: u32 = difference.map(|(a, b)| a.abs_diff(*b) as u32).sum();
-        assert!(total / (image.rgb.len() as u32) < 8);
+        let mean = total / image.rgb.len() as u32;
+        assert!(mean < 8, "differs by {mean}");
 
         let mut rng = Rng(23);
         for _ in 0..150 {

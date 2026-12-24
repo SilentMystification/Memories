@@ -183,19 +183,33 @@ impl Viewer {
     }
 
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
-        // Its entries refer to the old scene.
-        self.close_menu();
         let regrouped =
             scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
         // Keep the photo that was opened, wherever it is now.
-        let focused = self.focused.map(|index| self.scene.photo_id(index));
-        self.focused = focused.and_then(|photo| {
+        let find = |index: usize| {
+            let photo = self.scene.photo_id(index);
             let row = scene.snapshot.photos.position(photo)? as u32;
             scene.layout.photos.iter().position(|p| p.row == row)
+        };
+        self.focused = self.focused.and_then(find);
+        // The same for an open menu, or it would close during every import.
+        let open = self.menu.as_ref().filter(|menu| menu.is_open());
+        let subject = open.map(|menu| {
+            let group = menu.group.and_then(|group| self.motion.name(group));
+            (menu.photo.map(find), menu.group.map(|_| group))
         });
         self.base.set_scene(&shared.gpu, &scene);
         self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
         self.motion.set_scene(&scene);
+        if let Some((photo, group)) = subject {
+            let group = group.map(|name| name.and_then(|name| self.motion.find(name)));
+            // Gone, or in another place because of a new grouping.
+            if regrouped || photo == Some(None) || group == Some(None) {
+                self.close_menu();
+            } else if let Some(menu) = &mut self.menu {
+                menu.renew(&scene, photo.flatten(), group.flatten());
+            }
+        }
         self.scene = scene;
         if self.scene.base.is_empty() {
             self.placed = false;

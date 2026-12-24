@@ -8,6 +8,9 @@ use memories_engine::Scene;
 
 pub struct Menu {
     at: Point,
+    /// Indices into the scene that the entries were made for.
+    pub photo: Option<usize>,
+    pub group: Option<u32>,
     entries: Vec<(String, Choice)>,
     /// 0 is hidden, 1 completely open.
     shown: f32,
@@ -45,6 +48,24 @@ pub fn ease(t: f32) -> f32 {
 impl Menu {
     /// For the photo and the group at a place. `None` if there is neither.
     pub fn new(at: Point, scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Option<Self> {
+        let entries = Self::entries(scene, photo, group);
+        (!entries.is_empty()).then_some(Self {
+            at,
+            photo,
+            group,
+            entries,
+            shown: 0.0,
+            closing: false,
+        })
+    }
+
+    /// The library has changed, and the photo and group have new indices.
+    pub fn renew(&mut self, scene: &Scene, photo: Option<usize>, group: Option<u32>) {
+        self.entries = Self::entries(scene, photo, group);
+        (self.photo, self.group) = (photo, group);
+    }
+
+    fn entries(scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Vec<(String, Choice)> {
         let mut entries = Vec::new();
         if let Some(index) = photo {
             entries.extend([
@@ -65,12 +86,7 @@ impl Menu {
                 (format!("{name} in new window"), Choice::GroupWindow(index)),
             ]);
         }
-        (!entries.is_empty()).then_some(Self {
-            at,
-            entries,
-            shown: 0.0,
-            closing: false,
-        })
+        entries
     }
 
     pub fn close(&mut self) {

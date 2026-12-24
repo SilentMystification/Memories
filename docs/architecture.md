@@ -80,7 +80,7 @@ Import speed was the same with and without direct access, because decoding on th
 
 **Identical files.** Files with the same content hash are shown once, with their number in the corner. The oldest one in a connected folder stands for all. The menu opens all of them in a window.
 
-**HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. Only the still picture is shown, without the gain map for HDR screens.
+**HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. The hardware decoder of macOS is not used, because CI showed that it gives different pixels. Only the still picture is shown, without the gain map for HDR screens.
 
 **Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The search uses only stored hashes and thumbnails, so it reads no originals. Results are shown as one group per picture; nothing is deleted.
 

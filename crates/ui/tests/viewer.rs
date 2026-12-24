@@ -17,6 +17,7 @@ const MOTION: u64 = 25;
 const RESCAN: u64 = 51;
 
 struct Test {
+    photos: std::path::PathBuf,
     shared: Shared,
     viewer: Viewer,
     /// Opened from the menu.
@@ -62,12 +63,13 @@ impl Test {
             texture_binding_view_dimension: None,
         });
         let engine = Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}));
-        engine.add_folder(photos);
+        engine.add_folder(photos.clone());
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
         shared.set_fonts(Fonts::load());
         let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
+            photos,
             shared,
             viewer,
             windows: Vec::new(),
@@ -457,4 +459,44 @@ fn animations_take_equally_long_at_every_frame_rate() {
     for zoom in &views {
         assert!((zoom / target - 1.0).abs() < 0.12, "{views:?}");
     }
+}
+
+#[test]
+fn an_open_menu_survives_changes_of_the_library() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(5);
+    let at = test.viewer.photo_position(5);
+    test.input(Input::Secondary(at));
+    test.rest();
+    // Older than all others, so every index changes.
+    let older = jpeg(&JpegSpec {
+        seed: 50,
+        ..Default::default()
+    });
+    std::fs::write(test.photos.join("older.jpg"), older).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the new photo", |t| t.viewer.scene().base.len() == 10);
+    let entry = test.center(MENU_PHOTO);
+    test.input(Input::Down(Mouse, 7, entry));
+    test.input(Input::Up(Mouse, 7, entry));
+    test.frame();
+    let opened = test.viewer.focused().expect("the menu still works");
+    assert_eq!(test.viewer.scene().photo_id(opened), photo);
+
+    // If the photo itself disappears, so does the menu.
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Secondary(test.viewer.photo_position(opened)));
+    test.rest();
+    assert!(test.viewer.target_rect(MENU_PHOTO).is_some());
+    for entry in std::fs::read_dir(&test.photos).unwrap() {
+        let path = entry.unwrap().path();
+        if !path.ends_with("older.jpg") {
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+    test.input(Input::Key(Key::Rescan));
+    test.until("the change", |t| t.viewer.scene().base.len() == 1);
+    test.rest();
+    assert!(test.viewer.target_rect(MENU_PHOTO).is_none());
 }

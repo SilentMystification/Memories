@@ -164,6 +164,16 @@ impl Motion {
         found
     }
 
+    /// Identity of a group, which stays the same when the scene is replaced.
+    pub fn name(&self, group: u32) -> Option<u64> {
+        self.names.get(group as usize).copied()
+    }
+
+    pub fn find(&self, name: u64) -> Option<u32> {
+        let found = self.names.iter().position(|other| *other == name)?;
+        Some(found as u32)
+    }
+
     /// Current canvas position of a photo.
     pub fn photo(&self, scene: &Scene, index: usize) -> [f64; 2] {
         let photo = &scene.base[index];
