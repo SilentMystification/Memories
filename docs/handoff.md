@@ -22,7 +22,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
 | Android, iOS | Built by CI, with tabs instead of windows. Both show photos on emulated phones. Never run on a real one. |
-| Adding photos | Drop files and folders onto a window, or use "Import photos": show, copy or move them. Tested on Linux with files; **dropping itself was not tried with a real mouse on any system**. Under Wayland the window library does not support it. |
+| Adding photos | Drop files and folders onto a window, or use "Import photos": show, copy or move them. Dragging two files with a simulated mouse and copying them worked under X11. On Windows only copying was tried, under Wine; **dropping was not tried on Windows and macOS**. Under Wayland the window library does not support it. |
 | Welcome screen | Shown until there is a folder. **The text in `crates/ui/src/welcome.txt` is a placeholder for the user to write.** |
 | Docker build | `packaging/docker/build.sh` made the Windows and Linux programs here. `build.cmd` for Windows was not run. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
@@ -34,7 +34,7 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - `cargo test --workspace`
 - The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
 - System notifications: under Xvfb, `notify-send` delivered them to a stand-in D-Bus service, only while another window was in front.
-- Windows, from Linux with MinGW, commit `7c7b24f`: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and the release build. That program ran under Wine 9 with Vulkan (lavapipe): it opened its window, imported 60 synthetic photos and showed them, wrote `log.txt`, and explained a wrong option in a message. Direct3D 12 was not part of this. The MSVC build in `building.md` was last done by CI, for `e2511fc`.
+- Windows, from Linux with MinGW, commit `7c7b24f`: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and the release build. That program ran under Wine 9 with Vulkan (lavapipe): it opened its window, imported 60 synthetic photos and showed them, wrote `log.txt`, and explained a wrong option in a message. Wine needs fonts in `C:\Windows\Fonts`, or there is no text. Direct3D 12 was not part of this. The MSVC build in `building.md` was last done by CI, for `e2511fc`.
 - The Linux steps of `building.md` from a fresh clone, on a machine that had the tools already. The installation commands for Windows and macOS were not tried.
 
 CI for `cf2e0af`: lint, the tests on Windows and macOS, the builds and both phone trials passed. The Linux tests crashed in the Vulkan loader, which is solved, see "Decisions to know about".

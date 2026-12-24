@@ -158,6 +158,14 @@ impl Test {
         self.rest();
     }
 
+    /// The notice on the screen, by the button that closes it. Its number depends on
+    /// how many there were before, which differs between slow and fast machines.
+    fn card(&self) -> u64 {
+        let mut ids = (NOTICES..NOTICES + 20).rev();
+        let found = ids.find(|id| self.viewer.target_rect(*id).is_some());
+        found.unwrap_or_else(|| panic!("no notice is visible: {:?}", self.titles()))
+    }
+
     fn center(&self, id: u64) -> Point {
         let rect = self.viewer.target_rect(id);
         rect.unwrap_or_else(|| panic!("control {id} is not there"))
@@ -526,13 +534,13 @@ fn an_open_menu_survives_changes_of_the_library() {
 fn notices_can_be_closed_with_fingers_mouse_and_keys() {
     let Some(mut test) = Test::new() else { return };
     let before = test.viewer.view();
-    // The import had the first card.
-    for (id, kind) in [(2, Some(Touch)), (3, Some(Mouse)), (4, None)] {
+    for (id, kind) in [(1, Some(Touch)), (2, Some(Mouse)), (3, None)] {
         test.shared.report_problem(&format!("Problem {id}"));
         test.rest();
         assert_eq!(test.titles(), ["Something went wrong"]);
         // A tap on the card itself does not reach the photos behind it.
-        let [x, y] = test.center(NOTICES + id);
+        let card = test.card();
+        let [x, y] = test.center(card);
         test.tap(Touch, [x - 150.0, y]);
         assert_eq!(test.titles().len(), 1);
         match kind {
@@ -547,7 +555,7 @@ fn notices_can_be_closed_with_fingers_mouse_and_keys() {
             }
         }
         assert!(test.titles().is_empty(), "{kind:?}");
-        assert!(test.viewer.target_rect(NOTICES + id).is_none());
+        assert!(test.viewer.target_rect(card).is_none());
     }
     assert_eq!(test.viewer.view(), before);
 }
@@ -560,7 +568,7 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     assert_eq!(test.titles(), ["Looking for photos"], "answers at once");
     test.step = 0.2;
     test.until("result", |t| t.titles() == ["No new photos found"]);
-    let [x, y] = test.center(NOTICES + 2);
+    let [x, y] = test.center(test.card());
     let wait = |test: &mut Test| {
         (0..100).for_each(|_| {
             test.frame();
@@ -604,7 +612,7 @@ fn a_notice_can_be_silenced_and_brought_back() {
     let Some(mut test) = Test::new() else { return };
     test.shared.report_problem("The disk is full");
     test.rest();
-    test.tap_control(Touch, NOTICES + 2 + SILENCE);
+    test.tap_control(Touch, test.card() + SILENCE);
     assert!(test.titles().is_empty());
     assert_eq!(test.shared.preferences().silenced, ["The disk is full"]);
     test.shared.report_problem("The disk is full");
@@ -995,7 +1003,7 @@ fn controls_stay_clear_of_what_a_phone_covers() {
     };
     check(
         &test,
-        &[900, 901, 902, TABS, TABS + 2, CLOSE_TAB, NOTICES + 2],
+        &[900, 901, 902, TABS, TABS + 2, CLOSE_TAB, test.card()],
     );
     let free = |at: &Point| at[0] < 380.0 && (200.0..420.0).contains(&at[1]);
     let mut places = (0..9).map(|i| test.viewer.photo_position(i));
