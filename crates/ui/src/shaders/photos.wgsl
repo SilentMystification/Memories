@@ -41,6 +41,16 @@ struct Varying {
 
 const SLOTS_PER_LINE = 512u;
 
+// A thin line just inside the edge of a photo sets it apart from the background
+// and from its neighbors. It fades out where photos are only a few pixels large,
+// and costs no more than a few instructions.
+fn outlined(color: vec3f, from_edge: f32, half_size: vec2f) -> vec3f {
+    let shortest = 2.0 * min(half_size.x, half_size.y) / globals.scale;
+    let width = clamp(shortest * 0.02, 1.0, 2.0) * globals.scale;
+    let visible = smoothstep(7.0, 24.0, shortest) * globals.outline.a;
+    return mix(color, globals.outline.rgb, visible * clamp(width + 0.5 - from_edge, 0.0, 1.0));
+}
+
 @vertex
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let photo = base[i * globals.stride];
@@ -70,7 +80,9 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
 
 @fragment
 fn base_fragment(in: Varying) -> @location(0) vec4f {
-    return vec4f(textureSample(images, smooth_sampler, in.uv, in.layer).rgb, 1.0);
+    let color = textureSample(images, smooth_sampler, in.uv, in.layer).rgb;
+    let inside = in.half_size - abs(in.from_center);
+    return vec4f(outlined(color, min(inside.x, inside.y), in.half_size), 1.0);
 }
 
 @vertex
@@ -94,5 +106,6 @@ fn photo_fragment(in: Varying) -> @location(0) vec4f {
     let radius = min(min(in.half_size.x, in.half_size.y) * 0.04, 6.0);
     let edge = rounded_box(in.from_center, in.half_size, radius);
     let color = textureSample(images, smooth_sampler, in.uv, in.layer).rgb;
-    return vec4f(color, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
+    let shown = outlined(color, -edge, in.half_size);
+    return vec4f(shown, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
 }

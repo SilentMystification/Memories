@@ -731,6 +731,13 @@ const PICKER_KEYS: u64 = 3100;
 const GROUP_BY_GROUP: u64 = 100 + fields::GROUP as u64;
 
 impl Test {
+    /// Until no card can cover a photo any more.
+    fn quiet(&mut self) {
+        let step = std::mem::replace(&mut self.step, 0.2);
+        self.until("quiet", |t| t.titles().is_empty());
+        self.step = step;
+    }
+
     /// How a menu is opened with a finger or a mouse.
     fn menu(&mut self, kind: PointerKind, at: Point) {
         match kind {
@@ -847,11 +854,15 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
             .unwrap();
         t.viewer.photo_position(index)
     };
+    test.quiet();
+    test.rest();
     test.menu(Touch, place(&test, "Oslo"));
     test.tap_control(Touch, UNASSIGN);
     test.until("without Oslo", |t| {
         t.groups().iter().all(|(name, _)| name != "Oslo")
     });
+    test.rest();
+    test.quiet();
     test.rest();
     test.menu(Touch, place(&test, "Trips"));
     test.tap_control(Touch, DELETE);

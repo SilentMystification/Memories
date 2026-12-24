@@ -197,6 +197,12 @@ fn slots_are_kept_per_layout() {
     day.sort_unstable();
     assert_eq!(day, [(ids[0], 0, 2), (ids[0], 7, 5), (ids[1], 0, 4)]);
     assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 0, 9)]);
+    assert!(catalog.places("day").unwrap().is_empty());
+    for data in [vec![1, 2], vec![3]] {
+        let saved = catalog.save_places("day".into(), data.clone());
+        saved.wait().unwrap();
+        assert_eq!(catalog.places("day").unwrap(), data);
+    }
 }
 
 #[test]
@@ -393,7 +399,8 @@ fn upgrades_the_first_format() {
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP TABLE member;
+        "DROP TABLE place;
+         DROP TABLE member;
          DROP TABLE value;
          DROP TABLE field;
          DROP TABLE slot;

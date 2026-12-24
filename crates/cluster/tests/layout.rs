@@ -1,4 +1,6 @@
-use memories_cluster::{layout, layout_name, Criterion, Field, Layout, Photos, Slot, NO_KEY};
+use memories_cluster::{
+    layout, layout_name, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY,
+};
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
 use std::collections::{HashMap, HashSet};
@@ -28,7 +30,7 @@ impl Library {
 
     fn layout(&self, count: usize, criteria: &[Criterion], saved: &[Slot]) -> Layout {
         let shown: Vec<u32> = (0..count as u32).collect();
-        layout(self.photos(count), &shown, criteria, saved)
+        layout(self.photos(count), &shown, criteria, saved, &Places::new())
     }
 
     fn photos(&self, count: usize) -> Photos<'_> {
@@ -172,26 +174,74 @@ fn adding_and_hiding_photos_moves_no_saved_slot() {
     saved.extend(new.new_slots);
     saved.sort_unstable();
     let some: Vec<u32> = (0..12_000).filter(|i| i % 3 != 0).collect();
-    let hidden = layout(library.photos(12_000), &some, &criteria, &saved);
+    let hidden = layout(
+        library.photos(12_000),
+        &some,
+        &criteria,
+        &saved,
+        &Places::new(),
+    );
     check(&hidden, 8_000);
     assert!(hidden.new_slots.is_empty());
     assert_kept(&old_offsets, &offsets(&library, &hidden));
 }
 
-/// A few new photos should leave nearly all of the canvas where it was.
+/// How far photos moved, sorted, relative to the size of the library.
+fn movement(old: &Layout, new: &Layout) -> Vec<f64> {
+    let before: HashMap<u32, (f32, f32)> = old.photos.iter().map(|p| (p.row, (p.x, p.y))).collect();
+    let moved = new.photos.iter().filter_map(|p| {
+        let (x, y) = before.get(&p.row)?;
+        Some((p.x - x).hypot(p.y - y) as f64 / old.groups[0].radius)
+    });
+    let mut moved: Vec<f64> = moved.collect();
+    moved.sort_by(f64::total_cmp);
+    moved
+}
+
+/// The user finds photos again by where they are, whatever is added. Without the
+/// saved places, half of them would move by more than 50%.
 #[test]
-fn a_small_addition_barely_moves_the_canvas() {
-    let library = Library::new(30_000);
-    let old = library.layout(29_990, &[Day], &[]);
-    let mut saved = old.new_slots.clone();
-    saved.sort_unstable();
-    let new = library.layout(30_000, &[Day], &saved);
-    let position: HashMap<u32, (f32, f32)> =
-        old.photos.iter().map(|p| (p.row, (p.x, p.y))).collect();
-    let still = |p: &&memories_cluster::Placed| position.get(&p.row) == Some(&(p.x, p.y));
-    let still = new.photos.iter().filter(still).count();
-    println!("{still} of 29990 photos kept their absolute position");
-    assert_eq!(new.new_slots.len(), 10);
+fn everything_stays_about_where_it_is() {
+    const COUNT: usize = 30_000;
+    const NEW: usize = 600;
+    let mut library = Library::new(COUNT);
+    // The last ones are from days all over the years, many of them new ones.
+    for i in COUNT - NEW..COUNT {
+        let day = library.taken[i * 7 % (COUNT - NEW)] + (i as i64 % 5) * 86_400;
+        library.taken[i] = day;
+    }
+    let shown: Vec<u32> = (0..COUNT as u32).collect();
+    for criteria in [&[Day][..], &[Year, Day], &[Device, Year, Day]] {
+        let mut saved = Vec::new();
+        let mut places = Places::new();
+        let mut last: Option<Layout> = None;
+        let first = COUNT - NEW;
+        // Several times, as over some weeks.
+        for count in [first, first, first + 200, first + 400, COUNT] {
+            let photos = library.photos(count);
+            let new = layout(photos, &shown[..count], criteria, &saved, &places);
+            check(&new, count);
+            saved.extend(&new.new_slots);
+            saved.sort_unstable();
+            places.extend(new.places());
+            if let Some(last) = &last {
+                let moved = movement(last, &new);
+                let share = |part: f64| moved[((moved.len() - 1) as f64 * part) as usize];
+                println!(
+                    "{}: half moved less than {:.2}%, 9 of 10 less than {:.2}%, all {:.1}%",
+                    layout_name(criteria),
+                    share(0.5) * 100.0,
+                    share(0.9) * 100.0,
+                    share(1.0) * 100.0
+                );
+                if last.photos.len() == count {
+                    assert!(share(1.0) < 1e-5, "nothing was added");
+                }
+                assert!(share(0.5) < 0.08 && share(0.9) < 0.2, "not recognizable");
+            }
+            last = Some(new);
+        }
+    }
 }
 
 #[test]
@@ -226,7 +276,7 @@ fn unknown_values_form_their_own_group() {
 fn an_empty_library_has_no_groups() {
     let library = Library::new(5);
     assert!(library.layout(0, &[Day], &[]).groups.is_empty());
-    let hidden = layout(library.photos(5), &[], &[Day], &[]);
+    let hidden = layout(library.photos(5), &[], &[Day], &[], &Places::new());
     assert!(hidden.groups.is_empty() && hidden.photos.is_empty());
     assert_eq!(layout_name(&[Device, Day]), "device/day");
 }
@@ -366,7 +416,9 @@ fn measure_a_million_photos() {
         let mut saved = first.new_slots.clone();
         saved.sort_unstable();
         let start = Instant::now();
-        let again = library.layout(COUNT, criteria, &saved);
+        let places = first.places().collect();
+        let shown: Vec<u32> = (0..COUNT as u32).collect();
+        let again = layout(library.photos(COUNT), &shown, criteria, &saved, &places);
         println!(
             "{:15} first {fresh:?}, with saved slots {:?}, {} groups, radius {:.0}",
             layout_name(criteria),
@@ -374,7 +426,10 @@ fn measure_a_million_photos() {
             again.groups.len(),
             again.groups[0].radius
         );
-        assert_eq!(first.photos, again.photos);
+        let places =
+            |layout: &Layout| -> Vec<_> { layout.photos.iter().map(|p| (p.x, p.y)).collect() };
+        let mut pairs = places(&first).into_iter().zip(places(&again));
+        assert!(pairs.all(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) < 0.1));
     }
     check(&library.layout(COUNT, &[Device, Day], &[]), COUNT);
 }

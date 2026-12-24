@@ -4,10 +4,10 @@ use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
 use crate::tiny::TinyAtlas;
-use crate::work::{self, Context, Events, GpuLane, Slots, Watched, Work};
-use crate::{Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
+use crate::work::{self, Context, Events, GpuLane, Kept, Watched, Work};
+use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::{Catalog, Condition};
-use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
+use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
@@ -71,7 +71,7 @@ pub(crate) enum Command {
     LayoutReady {
         scene: Arc<Scene>,
         views: Vec<(ViewId, Arc<Scene>)>,
-        slots: Slots,
+        kept: Kept,
         missing: Vec<PhotoId>,
         unchecked: Vec<PhotoId>,
     },
@@ -128,7 +128,7 @@ struct Coordinator {
     importers: Arc<Importers>,
 
     scene: Arc<Scene>,
-    slots: HashMap<String, Slots>,
+    kept: HashMap<String, Kept>,
     epoch: u32,
     /// Shown instead of all photos.
     duplicates: Option<Arc<Vec<DuplicateSet>>>,
@@ -186,6 +186,7 @@ pub(crate) fn run(
     inbox: Receiver<Command>,
     events: Events,
     max_original: Arc<AtomicU32>,
+    album: Option<Arc<dyn Album>>,
 ) {
     let opened = open(&data_dir);
     let (catalog, db) = match opened {
@@ -252,6 +253,7 @@ pub(crate) fn run(
         events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
         max_original,
+        album,
     });
     let headers = {
         let context = context.clone();
@@ -280,7 +282,7 @@ pub(crate) fn run(
         import_limit: cores * 2,
         importers,
         scene: Default::default(),
-        slots: HashMap::new(),
+        kept: HashMap::new(),
         epoch: 1,
         duplicates: None,
         views: Vec::new(),
@@ -575,11 +577,11 @@ impl Coordinator {
             Command::LayoutReady {
                 scene,
                 views,
-                slots,
+                kept,
                 missing,
                 unchecked,
             } => {
-                self.layout_ready(scene, slots, missing);
+                self.layout_ready(scene, kept, missing);
                 // Photos the user has opened may be waiting as well.
                 let known: HashSet<PhotoId> = unchecked.iter().copied().collect();
                 self.to_check.retain(|photo| !known.contains(photo));
@@ -723,9 +725,11 @@ impl Coordinator {
         }
     }
 
-    fn layout_ready(&mut self, scene: Arc<Scene>, slots: Slots, missing: Vec<PhotoId>) {
+    fn layout_ready(&mut self, scene: Arc<Scene>, kept: Kept, missing: Vec<PhotoId>) {
         self.layout_running = false;
         let name = layout_name(&scene.criteria);
+        let (slots, places) = kept;
+        let places = self.keep_places(&name, &scene, places);
         let new = scene.layout.new_slots.clone();
         let slots = if new.is_empty() {
             slots
@@ -740,7 +744,7 @@ impl Coordinator {
             self.catalog.save_slots(name.clone(), new);
             Arc::new(all)
         };
-        self.slots.insert(name, slots);
+        self.kept.insert(name, (slots, places));
 
         self.missing = missing
             .into_iter()
@@ -750,6 +754,25 @@ impl Coordinator {
             .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
         self.scene = scene.clone();
         self.events.send(Event::Scene(MAIN_VIEW, scene));
+    }
+
+    /// Remembers where the groups are now. Those that are not shown keep the
+    /// place they had, for when they come back.
+    fn keep_places(&self, name: &str, scene: &Scene, old: Arc<Places>) -> Arc<Places> {
+        let known = |(group, place): &(u64, [f32; 3])| old.get(group) == Some(place);
+        // Duplicates are shown in another layout.
+        if scene.duplicates || scene.layout.places().all(|group| known(&group)) {
+            return old;
+        }
+        let groups = scene.layout.groups.len();
+        let mut all = Arc::unwrap_or_clone(old);
+        if all.len() > 3 * groups + 10_000 {
+            all.clear();
+        }
+        all.extend(scene.layout.places());
+        self.catalog
+            .save_places(name.to_owned(), work::pack_places(&all));
+        Arc::new(all)
     }
 
     fn send_tiny(&mut self) {
@@ -895,7 +918,7 @@ impl Coordinator {
         };
         let criteria = self.preferences.criteria.iter().filter(exists);
         let criteria: Vec<Criterion> = criteria.copied().collect();
-        let slots = self.slots.get(&layout_name(&criteria)).cloned();
+        let kept = self.kept.get(&layout_name(&criteria)).cloned();
         let request = Request {
             snapshot,
             criteria,
@@ -904,7 +927,7 @@ impl Coordinator {
             duplicates: self.duplicates.clone(),
             views: self.views.clone(),
         };
-        let work = Work::Layout { request, slots };
+        let work = Work::Layout { request, kept };
         if self.submit(work, Priority::Visible, 0).is_some() {
             self.layout_running = true;
             self.layout_needed = false;

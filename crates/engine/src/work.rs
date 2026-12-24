@@ -1,5 +1,6 @@
 //! Jobs that run on scheduler workers.
 
+use crate::album::{self, Album, AlbumPhoto};
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once};
 use crate::duplicates::{self, DuplicateSet};
@@ -10,17 +11,17 @@ use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
     Snapshot,
 };
-use memories_cluster::{layout_name, Slot};
+use memories_cluster::{layout_name, Places, Slot};
 use memories_codec::color::Profile;
 use memories_codec::image::{self, Health};
-use memories_codec::jpeg::{entropy::Scan, Header};
+use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
-use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata};
+use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata, Scan};
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
@@ -49,13 +50,17 @@ pub(crate) type Watched = Arc<Mutex<Option<RecommendedWatcher>>>;
 /// Sorted.
 pub(crate) type Slots = Arc<Vec<Slot>>;
 
+/// What a layout has to keep: where photos are in their groups, and where those
+/// groups are.
+pub(crate) type Kept = (Slots, Arc<Places>);
+
 pub(crate) enum Work {
     Scan(FolderId),
     Metadata(FolderId, Vec<FoundFile>),
     Layout {
         request: Request,
         /// `None` reads them from the catalog.
-        slots: Option<Slots>,
+        kept: Option<Kept>,
     },
     Duplicates(Snapshot),
     /// Looks for damage in these files.
@@ -100,6 +105,7 @@ pub(crate) struct Context {
     pub watcher: Watched,
     /// Longest side of a decoded original.
     pub max_original: Arc<AtomicU32>,
+    pub album: Option<Arc<dyn Album>>,
 }
 
 impl Context {
@@ -123,26 +129,28 @@ impl Context {
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
             }
-            Work::Layout { request, slots } => {
-                let slots = slots.clone().unwrap_or_else(|| {
-                    let saved = self.catalog.slots(&layout_name(&request.criteria));
+            Work::Layout { request, kept } => {
+                let kept = kept.clone().unwrap_or_else(|| {
+                    let name = layout_name(&request.criteria);
+                    let saved = self.catalog.slots(&name);
                     let saved = saved.unwrap_or_default().into_iter();
                     let mut slots: Vec<Slot> = saved
                         .map(|(photo, place, slot)| Slot { photo, place, slot })
                         .collect();
                     slots.sort_unstable();
-                    Arc::new(slots)
+                    let places = self.catalog.places(&name).unwrap_or_default();
+                    (Arc::new(slots), Arc::new(unpack_places(&places)))
                 });
                 let Built {
                     scene,
                     views,
                     missing,
                     unchecked,
-                } = scene::build(request.clone(), &slots, &self.reader);
+                } = scene::build(request.clone(), (&kept.0, &kept.1), &self.reader);
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
                     views,
-                    slots,
+                    kept,
                     missing,
                     unchecked,
                 });
@@ -188,7 +196,12 @@ impl Context {
                     max: *max,
                 };
                 let made = self.guarded(|| {
-                    let file = read_once(&self.catalog.photo_path(*photo).ok()?)?;
+                    let path = self.catalog.photo_path(*photo).ok()?;
+                    if let Some((album, id)) = album::find(&self.album, &path) {
+                        let store = self.album_thumbnail(target, album, &id)?;
+                        return Some(Made::Finished(store));
+                    }
+                    let file = read_once(&path)?;
                     if self.became_damaged(*photo, &file) {
                         return None;
                     }
@@ -269,7 +282,12 @@ impl Context {
         let snapshot = self.catalog.snapshot();
         let entry = snapshot.folder(folder).ok_or(Error::NotFound)?;
         let known = self.catalog.files(folder)?;
-        let found = scan(&entry.path, cancelled);
+        let album = self.album.as_ref().filter(|a| a.root() == entry.path);
+        let listed = album.map(|album| album.list().unwrap_or_default());
+        let found = match &listed {
+            Some(photos) => album_scan(photos),
+            None => scan(&entry.path, cancelled),
+        };
         if cancelled() {
             return Ok(Default::default());
         }
@@ -289,6 +307,10 @@ impl Context {
             let returned = changes.returned;
             self.catalog.set_missing(folder, returned, false).wait()?;
         }
+        if let Some(photos) = listed {
+            self.put_album(folder, &photos, &changes.updated)?;
+            return Ok(Default::default());
+        }
         if !changes.offline {
             let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(watcher) = watcher.as_mut() {
@@ -297,6 +319,82 @@ impl Context {
             }
         }
         Ok(changes.updated)
+    }
+
+    /// The list says all there is to know, so no file has to be read.
+    fn put_album(
+        &self,
+        folder: FolderId,
+        photos: &[AlbumPhoto],
+        updated: &[FoundFile],
+    ) -> Result<(), Error> {
+        let known: HashMap<&str, &AlbumPhoto> = photos
+            .iter()
+            .map(|photo| (photo.id.as_str(), photo))
+            .collect();
+        for chunk in updated.chunks(1000) {
+            let new = chunk.iter().filter_map(|file| {
+                let photo = known.get(file.path.as_str())?;
+                Some(NewPhoto {
+                    path: file.path.clone(),
+                    raw: None,
+                    file_size: file.file_size,
+                    modified: file.modified,
+                    taken: photo.taken,
+                    device: None,
+                    width: photo.width,
+                    height: photo.height,
+                })
+            });
+            self.catalog.put_photos(folder, new.collect()).wait()?;
+        }
+        Ok(())
+    }
+
+    fn album_thumbnail(&self, target: Target, album: &dyn Album, id: &str) -> Option<Store> {
+        let photos = self.catalog.snapshot().photos;
+        let row = photos.position(target.photo)?;
+        let image = album.image(id, target.max.px(), false)?;
+        let mut size = (photos.width[row], photos.height[row]);
+        let largest = sizes(size, target.max).last().copied()?;
+        if image.width < largest.0 || image.height < largest.1 {
+            // Only a small version is on the device.
+            size = (image.width, image.height);
+        }
+        // There is no file. This stands for the photo in its present state.
+        let name = format!("{id} {}", target.source_key);
+        Some(Store {
+            photo: target.photo,
+            source_key: target.source_key,
+            size,
+            max: target.max,
+            levels: image::thumbnails(&image, &sizes(size, target.max), None),
+            hash: content_hash(name.as_bytes()),
+        })
+    }
+
+    fn album_original(
+        &self,
+        photo: PhotoId,
+        (album, id): (&dyn Album, String),
+        px: u32,
+    ) -> Option<Original> {
+        let photos = self.catalog.snapshot().photos;
+        let row = photos.position(photo)?;
+        let whole = photos.width[row].max(photos.height[row]);
+        let most = self.max_original.load(Relaxed);
+        let wanted = px.min(whole).min(most);
+        let image = self.guarded(|| album.image(&id, wanted, true))?;
+        let longest = image.width.max(image.height);
+        Some(Original {
+            photo,
+            width: image.width,
+            height: image.height,
+            rgba: rgba(&image),
+            substitute: false,
+            // One smaller than asked for is all there is.
+            full: longest >= whole.min(most) || longest < wanted,
+        })
     }
 
     /// Returns how many files could not be read.
@@ -499,6 +597,20 @@ impl Context {
                 return None;
             }
             let path = self.catalog.photo_path(candidate).ok();
+            let in_album = path.as_deref().and_then(|p| album::find(&self.album, p));
+            if let Some(found) = in_album {
+                // It may be a download that failed, which says nothing about it.
+                match self.album_original(candidate, found, px) {
+                    None => continue,
+                    Some(original) => {
+                        return Some(Original {
+                            photo,
+                            substitute: candidate != photo,
+                            ..original
+                        });
+                    }
+                }
+            }
             match path.and_then(|path| read(&path)) {
                 None => self.done(Command::FileGone(candidate)),
                 Some(file) => {
@@ -642,15 +754,65 @@ impl Context {
             profile.apply(&mut reduced);
         }
         let whole = decoded.size.0.max(decoded.size.1);
-        let pixels = reduced.rgb.as_chunks::<3>().0.iter();
         Some(Original {
             photo,
             width: reduced.width,
             height: reduced.height,
-            rgba: pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            rgba: rgba(&reduced),
             substitute: false,
             full: longest / divisor >= whole || longest / divisor * 2 > most,
         })
+    }
+}
+
+/// Twenty bytes for each group: its name, then position and radius.
+pub(crate) fn pack_places(places: &Places) -> Vec<u8> {
+    let group = |(name, place): (&u64, &[f32; 3])| {
+        let place = place.iter().flat_map(|v| v.to_le_bytes());
+        name.to_le_bytes()
+            .into_iter()
+            .chain(place)
+            .collect::<Vec<u8>>()
+    };
+    places.iter().flat_map(group).collect()
+}
+
+fn unpack_places(data: &[u8]) -> Places {
+    let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let groups = data.as_chunks::<20>().0.iter().map(|b| {
+        let (name, place) = b.split_at(8);
+        let name = name.iter().rev().fold(0, |n, &b| n << 8 | b as u64);
+        (
+            name,
+            [number(place), number(&place[4..]), number(&place[8..])],
+        )
+    });
+    // Whatever happened to the file, nothing must end up at no place at all.
+    groups
+        .filter(|(_, place)| place.iter().all(|v| v.is_finite()) && place[2] > 0.0)
+        .collect()
+}
+
+fn rgba(image: &image::Image) -> Vec<u8> {
+    let pixels = image.rgb.as_chunks::<3>().0.iter();
+    pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect()
+}
+
+/// An album in the form that a folder is compared in.
+fn album_scan(photos: &[AlbumPhoto]) -> Scan {
+    let files = photos.iter().map(|photo| FoundFile {
+        path: photo.id.clone(),
+        raw: None,
+        // Unknown. This much is enough to notice changes.
+        file_size: photo.width as u64 * photo.height as u64,
+        modified: photo.modified,
+        is_raw: false,
+    });
+    let mut files: Vec<FoundFile> = files.collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Scan {
+        files,
+        unreadable: Vec::new(),
     }
 }
 
@@ -686,7 +848,7 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
     let picture = picture(file)?;
     let header = Header::parse(picture).ok()?;
-    let scan = Scan::new(&header, picture).ok()?;
+    let scan = entropy::Scan::new(&header, picture).ok()?;
     let metadata = Metadata::parse(file)?;
     let size = (metadata.width, metadata.height);
     Some(GpuJob {

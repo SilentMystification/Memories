@@ -1,6 +1,6 @@
 use crate::{DuplicateSet, ViewId};
 use memories_catalog::{fields, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE};
-use memories_cluster::{layout, Criterion, Field, Layout, Photos, Slot};
+use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_thumbdb::Reader;
 use std::cmp::Reverse;
@@ -151,7 +151,11 @@ pub(crate) struct Request {
     pub views: Vec<(ViewId, Arc<View>)>,
 }
 
-pub(crate) fn build(request: Request, slots: &[Slot], reader: &Reader) -> Built {
+pub(crate) fn build(
+    request: Request,
+    (slots, places): (&[Slot], &Places),
+    reader: &Reader,
+) -> Built {
     let Request {
         snapshot,
         criteria,
@@ -175,7 +179,7 @@ pub(crate) fn build(request: Request, slots: &[Slot], reader: &Reader) -> Built 
         folder: &photos.folder,
     };
     let layout = match duplicates {
-        None => layout(input, &once, &criteria, slots),
+        None => layout(input, &once, &criteria, slots, places),
         Some(sets) => duplicate_layout(input, &shown, sets),
     };
     let all = duplicates.is_some();
@@ -357,7 +361,7 @@ fn view_scene(
         folder: &folder,
     };
     let all: Vec<u32> = (0..rows.len() as u32).collect();
-    let mut layout = layout(input, &all, &view.criteria, &[]);
+    let mut layout = layout(input, &all, &view.criteria, &[], &Places::new());
     layout.new_slots.clear();
     for placed in &mut layout.photos {
         placed.row = rows[placed.row as usize];
@@ -601,7 +605,7 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Lay
         device: &set_of,
         ..photos
     };
-    let mut layout = layout(photos, &rows, &[Criterion::Device], &[]);
+    let mut layout = layout(photos, &rows, &[Criterion::Device], &[], &Places::new());
     layout.new_slots.clear();
     layout
 }

@@ -102,6 +102,7 @@ jobs:
           path: memories-android.apk
           if-no-files-found: error
       # Starts it on an emulated phone and takes pictures of it.
+      - run: sudo apt-get install -y imagemagick > /dev/null
       - run: packaging/android/try.sh memories-android.apk pictures
       - if: always()
         uses: actions/upload-artifact@v4

@@ -67,13 +67,7 @@ impl Motion {
             .zip(self.phases.iter().copied())
             .collect();
         let groups = &scene.layout.groups;
-        self.names.clear();
-        for group in groups {
-            let parent = self.names.get(group.parent as usize).copied();
-            let mut name = parent.unwrap_or(17) ^ group.key as u64;
-            name = name.wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            self.names.push(name ^ name >> 29);
-        }
+        self.names = groups.iter().map(|group| group.name).collect();
         let phase = |name| old.get(name).copied().unwrap_or(0.0);
         self.phases = self.names.iter().map(phase).collect();
         self.place(scene);
@@ -192,6 +186,7 @@ mod tests {
             parent,
             depth,
             key,
+            name: key as u64 * 2 + depth as u64,
             x,
             y: 0.0,
             radius,

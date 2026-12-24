@@ -84,6 +84,11 @@ impl Shared {
         self.engine.rescan();
     }
 
+    /// Looks for changes in all folders, without telling that it does.
+    pub fn look_again(&self) {
+        self.engine.rescan();
+    }
+
     /// Tells the user about something that went wrong outside the engine.
     pub fn report_problem(&mut self, text: &str) {
         self.notices.problem(text);

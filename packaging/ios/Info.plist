@@ -40,6 +40,8 @@
         <string>UIInterfaceOrientationLandscapeLeft</string>
         <string>UIInterfaceOrientationLandscapeRight</string>
     </array>
+    <key>NSPhotoLibraryUsageDescription</key>
+    <string>Memories shows your photos. It never changes or deletes them.</string>
     <!-- The Files app shows the folder that photos are read from. -->
     <key>UIFileSharingEnabled</key>
     <true/>

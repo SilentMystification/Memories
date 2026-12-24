@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 6;
+const FORMAT: i64 = 7;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -65,6 +65,11 @@ CREATE TABLE slot (
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX slot_photo ON slot(photo);
 CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+";
+
+/// Where groups are in each layout. Only the engine knows the form of the data.
+const PLACES: &str = "
+CREATE TABLE place (layout TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
 ";
 
 /// Longest time commands are gathered into one transaction, so progress stays
@@ -180,7 +185,7 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} PRAGMA user_version = {FORMAT}; COMMIT;",
+                "BEGIN; {SCHEMA} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
                 fields::SCHEMA
             ))?,
             1..FORMAT => {
@@ -190,6 +195,7 @@ impl Catalog {
                     add_pictures,
                     add_conditions,
                     add_fields,
+                    add_places,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -525,6 +531,24 @@ impl Catalog {
                 insert.execute(params![layout, photo.0 as i64, place as i64, slot])?;
             }
             Ok(())
+        })
+    }
+
+    /// Saves where the groups of a layout are, in a form of the caller's choice.
+    pub fn save_places(&self, layout: String, data: Vec<u8>) -> Reply<()> {
+        self.command(move |w| {
+            let sql = "INSERT OR REPLACE INTO place (layout, data) VALUES (?1, ?2)";
+            w.db.prepare_cached(sql)?.execute(params![layout, data])?;
+            Ok(())
+        })
+    }
+
+    /// Empty if nothing was saved. Reads the disk.
+    pub fn places(&self, layout: &str) -> Result<Vec<u8>, Error> {
+        self.query(|db| {
+            let sql = "SELECT data FROM place WHERE layout = ?1";
+            let found = db.query_row(sql, [layout], |r| r.get(0)).optional()?;
+            Ok(found.unwrap_or_default())
         })
     }
 
@@ -954,6 +978,12 @@ fn add_fields(db: &Connection) -> Result<(), Error> {
          COMMIT;",
         fields::SCHEMA
     ))?;
+    Ok(())
+}
+
+/// Upgrades format 6, in which groups could end up anywhere.
+fn add_places(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!("BEGIN; {PLACES} PRAGMA user_version = 7; COMMIT;"))?;
     Ok(())
 }
 

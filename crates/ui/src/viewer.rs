@@ -956,9 +956,11 @@ impl Viewer {
         let view = self.camera.view;
         let globals = Globals {
             size: self.size,
-            padding: [0.0; 2],
+            scale: self.scale,
+            padding: 0.0,
             outside: theme.outside,
             inside: theme.inside,
+            outline: theme.outline(),
             zoom: view.zoom as f32,
             stride: plan.stride,
             enlarge: plan.enlarge,

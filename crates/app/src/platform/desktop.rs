@@ -1,7 +1,9 @@
 //! Windows, macOS and Linux.
 
+use memories_engine::Album;
 use memories_gpu::block_on;
 use std::path::PathBuf;
+use std::sync::Arc;
 use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::window::{Window, WindowAttributes};
 
@@ -50,4 +52,9 @@ pub fn ask_for_photos() -> bool {
 
 pub fn may_read_photos() -> bool {
     true
+}
+
+/// Photos that are not files.
+pub fn album() -> Option<Arc<dyn Album>> {
+    None
 }

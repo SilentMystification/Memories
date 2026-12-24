@@ -4,6 +4,7 @@
 //! all of them are safe on the UI thread. One coordinator thread owns the state
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
+mod album;
 mod coordinator;
 mod disk;
 mod duplicates;
@@ -12,6 +13,7 @@ mod scene;
 mod tiny;
 mod work;
 
+pub use album::{Album, AlbumPhoto};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
@@ -159,6 +161,17 @@ impl Engine {
     /// Opens or creates the library stored in `data_dir`. Returns at once;
     /// failures arrive as [`Event::Fatal`].
     pub fn start(data_dir: PathBuf, gpus: GpuImport, waker: Waker) -> Self {
+        Self::with_album(data_dir, gpus, None, waker)
+    }
+
+    /// Also gives access to photos that are not files. Add the album's root like
+    /// a folder to see them.
+    pub fn with_album(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        waker: Waker,
+    ) -> Self {
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
@@ -168,7 +181,7 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 let events = work::Events { sender, waker };
-                coordinator::run(data_dir, gpus, own, inbox, events, shared)
+                coordinator::run(data_dir, gpus, own, inbox, events, shared, album)
             })
             .expect("the OS can start a thread");
         Self {

@@ -1,6 +1,7 @@
+use memories_codec::image::Image;
 use memories_engine::{
-    fields, Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source,
-    ThumbSize, Trouble, View, Want, MAIN_VIEW,
+    fields, Album, AlbumPhoto, Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress,
+    Scene, Source, ThumbSize, Trouble, View, Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -8,8 +9,9 @@ use memories_testkit::raw;
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn write_photo(path: &Path, seed: u64, day: u32) {
@@ -68,8 +70,12 @@ impl Ui {
         let waker = Arc::new(move || {
             let _ = sender.send(());
         });
+        Self::with_engine(Engine::start(data.to_owned(), gpus, waker), woken)
+    }
+
+    fn with_engine(engine: Engine, woken: Receiver<()>) -> Self {
         Self {
-            engine: Engine::start(data.to_owned(), gpus, waker),
+            engine,
             woken,
             scene: Default::default(),
             progress: Progress::default(),
@@ -1031,4 +1037,166 @@ fn groups_of_the_user_work_like_all_others() {
     ui.engine.remove_value(anna);
     ui.until("one criterion", |ui| ui.scene.criteria.len() == 1);
     assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Photos that exist only as pixels.
+#[derive(Default)]
+struct FakeAlbum {
+    allowed: AtomicBool,
+    photos: Mutex<Vec<AlbumPhoto>>,
+    /// Longest sides asked for as originals.
+    originals: Mutex<Vec<u32>>,
+}
+
+impl Album for FakeAlbum {
+    fn root(&self) -> &Path {
+        Path::new("Photos library")
+    }
+
+    fn list(&self) -> Option<Vec<AlbumPhoto>> {
+        let allowed = self.allowed.load(Relaxed);
+        allowed.then(|| self.photos.lock().unwrap().clone())
+    }
+
+    fn image(&self, id: &str, longest: u32, original: bool) -> Option<Image> {
+        let photos = self.photos.lock().unwrap();
+        let photo = photos.iter().find(|photo| photo.id == id)?;
+        if original {
+            self.originals.lock().unwrap().push(longest);
+        }
+        // Of the second, only a tiny version is on the device.
+        let longest = if id.starts_with("b") && !original {
+            100
+        } else {
+            longest
+        };
+        let scale = longest as f32 / photo.width.max(photo.height) as f32;
+        let side = |side: u32| ((side as f32 * scale) as u32).max(1);
+        let mut image = Image::new(side(photo.width), side(photo.height));
+        image.rgb.fill(id.as_bytes()[0]);
+        Some(image)
+    }
+}
+
+#[test]
+fn an_album_without_files_works_like_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = |id: &str, day: i64| AlbumPhoto {
+        id: id.into(),
+        modified: 1,
+        taken: Some(day * 86_400),
+        width: 4000,
+        height: 3000,
+    };
+    let album = Arc::new(FakeAlbum::default());
+    *album.photos.lock().unwrap() = vec![photo("a/L0/001", 1), photo("b/L0/001", 2)];
+    let (sender, woken) = channel();
+    let waker = Arc::new(move || {
+        let _ = sender.send(());
+    });
+    let engine = Engine::with_album(
+        dir.path().join("data"),
+        GpuImport::Off,
+        Some(album.clone()),
+        waker,
+    );
+    let mut ui = Ui::with_engine(engine, woken);
+    ui.engine.add_folder(album.root().to_owned());
+    ui.until("the folder", |ui| ui.scene.snapshot.folders.len() == 1);
+    assert_eq!(ui.scene.base.len(), 0, "not allowed yet");
+    album.allowed.store(true, Relaxed);
+    ui.engine.rescan();
+    ui.until("both photos", |ui| {
+        ui.scene.base.len() == 2 && ui.progress.thumbs_done == 2 && ui.progress.is_idle()
+    });
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let size = ThumbSize::new(256).unwrap();
+    let small = ThumbSize::new(64).unwrap();
+    ui.engine.want(vec![
+        want(ids[0], Source::Thumb(size)),
+        want(ids[1], Source::Thumb(small)),
+    ]);
+    ui.until("thumbnails", |ui| ui.thumbs.len() == 2);
+    assert_eq!(
+        (ui.thumbs[&ids[0]].width, ui.thumbs[&ids[0]].height),
+        (256, 192)
+    );
+    ui.engine.want(vec![want(ids[1], Source::Original(1000))]);
+    ui.until("the original", |ui| !ui.originals.is_empty());
+    let original = &ui.originals[0];
+    assert_eq!(
+        (original.width, original.height, original.full),
+        (1000, 750, false)
+    );
+    assert_eq!(*album.originals.lock().unwrap(), [1000], "only when opened");
+
+    // Edited, deleted and new ones. Nothing else is made again.
+    let made = ui.progress.thumbs_done;
+    {
+        let mut photos = album.photos.lock().unwrap();
+        photos[0].modified = 2;
+        photos[1] = photo("c/L0/001", 3);
+    }
+    ui.engine.rescan();
+    ui.until("the changes", |ui| {
+        let photos = &ui.scene.snapshot.photos;
+        photos.missing == [false, true, false] && ui.progress.thumbs_done == made + 2
+    });
+    ui.engine.rescan();
+    ui.until("quiet", |ui| ui.progress.is_idle());
+
+    // Without permission, photos stay as those of a disconnected drive do.
+    album.allowed.store(false, Relaxed);
+    ui.engine.rescan();
+    ui.until("no access", |ui| ui.scene.snapshot.folders[0].offline);
+    assert_eq!(ui.scene.base.len(), 2);
+    assert_eq!(ui.progress.thumbs_done, made + 2);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn groups_stay_where_the_user_remembers_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    // Every second day.
+    for i in 0..12 {
+        write_photo(&photos.join(format!("{i}.jpg")), 200 + i, 1 + 2 * i as u32);
+    }
+    let places = |ui: &Ui| -> HashMap<PhotoId, (f32, f32)> {
+        let scene = &ui.scene;
+        let photos = scene.layout.photos.iter().enumerate();
+        photos
+            .map(|(i, p)| (scene.photo_id(i), (p.x, p.y)))
+            .collect()
+    };
+    let moved = |old: &HashMap<PhotoId, (f32, f32)>, new: &HashMap<PhotoId, (f32, f32)>| {
+        let distance = old
+            .iter()
+            .map(|(id, (x, y))| (new[id].0 - x).hypot(new[id].1 - y));
+        distance.fold(0.0, f32::max)
+    };
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(12);
+    let before = places(&ui);
+    drop(ui);
+    // A photo from between the others, found after a restart.
+    write_photo(&photos.join("new.jpg"), 300, 2);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() >= 12);
+    ui.until_imported(13);
+    let after = places(&ui);
+    let radius = ui.scene.layout.groups[0].radius as f32;
+    assert!(
+        moved(&before, &after) < 0.25 * radius,
+        "{before:?} {after:?}"
+    );
+
+    // Hiding a folder and showing it again brings everything back.
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.set_folder_enabled(folder, false);
+    ui.until("nothing", |ui| ui.scene.base.is_empty());
+    ui.engine.set_folder_enabled(folder, true);
+    ui.until("all", |ui| ui.scene.base.len() == 13);
+    assert!(moved(&after, &places(&ui)) < 0.01 * radius);
 }

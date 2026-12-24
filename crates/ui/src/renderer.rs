@@ -11,9 +11,11 @@ use std::ops::Range;
 #[repr(C)]
 pub struct Globals {
     pub size: [f32; 2],
-    pub padding: [f32; 2],
+    pub scale: f32,
+    pub padding: f32,
     pub outside: [f32; 4],
     pub inside: [f32; 4],
+    pub outline: [f32; 4],
     pub zoom: f32,
     pub stride: u32,
     pub enlarge: f32,

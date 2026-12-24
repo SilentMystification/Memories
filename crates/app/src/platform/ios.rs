@@ -1,10 +1,14 @@
 //! iPhone and iPad.
 //!
-//! The app reads its own folder, which the Files app shows as "On My iPhone >
-//! Memories". The library of the Photos app is not made of files and is not
-//! read yet.
+//! The app reads the library of the Photos app, which is not made of files, and
+//! its own folder, which the Files app shows as "On My iPhone > Memories".
 
+#[path = "ios_photos.rs"]
+mod photos;
+
+use memories_engine::Album;
 use std::path::PathBuf;
+use std::sync::Arc;
 use winit::dpi::PhysicalSize;
 use winit::window::{Window, WindowAttributes};
 
@@ -38,15 +42,21 @@ pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 pub fn photo_folders() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    home.map(|home| home.join("Documents"))
+    let own = home.map(|home| home.join("Documents"));
+    [PathBuf::from(photos::ROOT)]
         .into_iter()
+        .chain(own)
         .collect()
 }
 
 pub fn ask_for_photos() -> bool {
-    true
+    photos::ask()
 }
 
 pub fn may_read_photos() -> bool {
-    true
+    photos::is_answered()
+}
+
+pub fn album() -> Option<Arc<dyn Album>> {
+    Some(Arc::new(photos::Library))
 }

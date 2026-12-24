@@ -2,7 +2,9 @@
 
 use jni::objects::{JObject, JString, JValue};
 use jni::{jni_sig, jni_str, Env, JavaVM};
+use memories_engine::Album;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::sync::OnceLock;
 use winit::dpi::PhysicalSize;
 use winit::platform::android::activity::AndroidApp;
@@ -148,4 +150,9 @@ fn with_activity<T>(
     result
         .map_err(|error: jni::errors::Error| log(&error.to_string()))
         .ok()
+}
+
+/// Photos that are not files.
+pub fn album() -> Option<Arc<dyn Album>> {
+    None
 }

@@ -26,6 +26,16 @@ rfd.workspace = true
 jni.workspace = true
 winit = { workspace = true, features = ["android-native-activity"] }
 
+[target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
+memories-codec.workspace = true
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-foundation.workspace = true
+objc2-photos.workspace = true
+objc2-ui-kit.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification.workspace = true
 

@@ -120,6 +120,19 @@ pub fn pack(circles: &mut [Circle]) {
     }
 }
 
+/// Like [`enclose`], but stays centered on the origin while that is nearly as
+/// good. Otherwise everything would shift a little every time.
+pub fn enclose_steadily(circles: &[Circle]) -> Circle {
+    let best = enclose(circles);
+    let reach = circles.iter().map(|c| c.x.hypot(c.y) + c.r);
+    let r = reach.fold(0.0, f64::max);
+    if r <= best.r * 1.1 {
+        Circle { x: 0.0, y: 0.0, r }
+    } else {
+        best
+    }
+}
+
 /// A circle around all others, close to the smallest possible, by the method of
 /// Badoiu and Clarkson: step towards the farthest circle, ever less.
 pub fn enclose(circles: &[Circle]) -> Circle {

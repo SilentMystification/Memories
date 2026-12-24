@@ -41,6 +41,22 @@ pub const LABELS: [Color; 5] = [
     rgb(0x9B5DE5),
 ];
 
+impl Theme {
+    /// The line around photos, in linear light. Light on dark backgrounds like the
+    /// border of a print, and a fine gray on light ones.
+    pub fn outline(&self) -> Color {
+        let linear = |c: f32| ((c + 0.055) / 1.055).powf(2.4);
+        let [r, g, b, _] = self.ink;
+        let light = r + g + b > 1.5;
+        [
+            linear(r),
+            linear(g),
+            linear(b),
+            if light { 0.8 } else { 0.45 },
+        ]
+    }
+}
+
 const LIGHT: Color = rgb(0xF2F3F5);
 
 pub const THEMES: [Theme; 5] = [

@@ -2,9 +2,11 @@
 
 struct Globals {
     size: vec2f,        // Window in pixels.
-    padding: vec2f,
+    scale: f32,         // Pixels per logical pixel.
+    padding: f32,
     outside: vec4f,     // Background colors, sRGB.
     inside: vec4f,
+    outline: vec4f,     // Around photos, linear, with its strength.
     zoom: f32,          // Pixels per photo unit.
     stride: u32,        // Base layer: draw every nth photo...
     enlarge: f32,       // ...this much larger.

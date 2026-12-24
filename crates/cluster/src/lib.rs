@@ -6,12 +6,14 @@
 mod criteria;
 mod pack;
 mod scatter;
+mod settle;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
 pub use scatter::photo_offset;
 
 use memories_core::{FolderId, PhotoId};
 use pack::Circle;
+use std::collections::HashMap;
 
 /// Deepest nesting supported.
 pub const MAX_LEVELS: usize = 4;
@@ -56,6 +58,10 @@ pub struct Slot {
     pub slot: u32,
 }
 
+/// Where groups were before, relative to the group around them, and their radius,
+/// by [`Group::name`].
+pub type Places = HashMap<u64, [f32; 3]>;
+
 /// A photo is shown at most this many times, however many values it has.
 const MOST_PLACES: usize = 64;
 
@@ -66,6 +72,8 @@ pub struct Group {
     pub depth: u8,
     /// Value of this level's criterion. See [`Criterion::label`].
     pub key: i64,
+    /// The same for this group in every layout with the same criteria.
+    pub name: u64,
     /// Absolute center.
     pub x: f64,
     pub y: f64,
@@ -110,6 +118,16 @@ impl Layout {
         })
     }
 
+    /// To pass to the next call, so that groups stay about where they are.
+    pub fn places(&self) -> impl Iterator<Item = (u64, [f32; 3])> + '_ {
+        let inside = self.groups.iter().skip(1);
+        inside.map(|group| {
+            let parent = &self.groups[group.parent as usize];
+            let place = [group.x - parent.x, group.y - parent.y, group.radius];
+            (group.name, place.map(|v| v as f32))
+        })
+    }
+
     /// Groups that directly hold photos.
     pub fn is_leaf(&self, group: u32) -> bool {
         self.groups[group as usize].end == group + 1
@@ -149,9 +167,16 @@ impl Sorted {
 /// that hiding and showing a folder changes nothing. `saved` holds the slots
 /// from earlier calls with the same criteria, sorted.
 ///
-/// A photo with a saved slot keeps its position within its group. Groups are
-/// placed in key order and sized in steps, so they rarely move either.
-pub fn layout(photos: Photos, shown: &[u32], criteria: &[Criterion], saved: &[Slot]) -> Layout {
+/// A photo with a saved slot keeps its position within its group. Groups are sized
+/// in steps and start from where they are in `places`, so they move only as far as
+/// others need that have grown.
+pub fn layout(
+    photos: Photos,
+    shown: &[u32],
+    criteria: &[Criterion],
+    saved: &[Slot],
+    places: &Places,
+) -> Layout {
     assert!(criteria.len() <= MAX_LEVELS);
     let count = photos.id.len();
     assert!(
@@ -214,25 +239,15 @@ pub fn layout(photos: Photos, shown: &[u32], criteria: &[Criterion], saved: &[Sl
     let mut out = Layout::default();
     out.photos.reserve(shown.len());
     if !sorted.is_empty() {
-        build(
-            &mut out,
-            &sorted,
-            criteria.len(),
-            0,
-            0,
-            NO_PARENT,
+        let known = Known {
             saved,
-            &mut seen,
-        );
-    }
-    // Until here, values were numbered in the order they are placed in.
-    for group in &mut out.groups {
-        let level = (group.depth as usize).checked_sub(1);
-        if let Some(Some((field, _))) = level.map(|level| fields[level]) {
-            if group.key != NO_KEY {
-                group.key = field.keys[group.key as usize];
-            }
-        }
+            places,
+            keys: fields
+                .iter()
+                .map(|f| Some(f.as_ref()?.0.keys.as_slice()))
+                .collect(),
+        };
+        build(&mut out, &sorted, &known, 0, 0, NO_PARENT, &mut seen);
     }
     if out.groups.is_empty() {
         return out;
@@ -256,25 +271,41 @@ pub fn layout(photos: Photos, shown: &[u32], criteria: &[Criterion], saved: &[Sl
     out
 }
 
+/// What is the same for all groups.
+struct Known<'a> {
+    saved: &'a [Slot],
+    places: &'a Places,
+    /// For each level by a field: the key of each value.
+    keys: Vec<Option<&'a [i64]>>,
+}
+
 /// Adds the group holding `members` and everything nested in it. Returns its
 /// index, or `None` if nothing in it is shown.
-#[allow(clippy::too_many_arguments)]
 fn build(
     out: &mut Layout,
     members: &[Sorted],
-    levels: usize,
+    known: &Known,
     depth: usize,
     key: i64,
     parent: u32,
-    saved: &[Slot],
     seen: &mut [u32],
 ) -> Option<u32> {
+    let levels = known.keys.len();
+    // Values of fields are numbered in the order they are placed in.
+    let values = depth.checked_sub(1).and_then(|level| known.keys[level]);
+    let key = match values {
+        Some(values) if key != NO_KEY => values[key as usize],
+        _ => key,
+    };
+    let around = out.groups.get(parent as usize).map_or(17, |g| g.name);
+    let name = (around ^ key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     let index = out.groups.len() as u32;
     let first_photo = out.photos.len() as u32;
     out.groups.push(Group {
         parent,
         depth: depth as u8,
         key,
+        name: name ^ name >> 29,
         x: 0.0,
         y: 0.0,
         radius: 0.0,
@@ -286,7 +317,7 @@ fn build(
         scatter::fill(
             members,
             members[0].place,
-            saved,
+            known.saved,
             &mut out.photos,
             &mut out.new_slots,
         )
@@ -294,16 +325,7 @@ fn build(
         let mut children = Vec::new();
         for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
             let key = group[0].keys[depth];
-            children.extend(build(
-                out,
-                group,
-                levels,
-                depth + 1,
-                key,
-                index,
-                saved,
-                seen,
-            ));
+            children.extend(build(out, group, known, depth + 1, key, index, seen));
         }
         let mut circles: Vec<Circle> = children
             .iter()
@@ -313,11 +335,22 @@ fn build(
                 r: out.groups[child as usize].radius * (1.0 + GROUP_MARGIN),
             })
             .collect();
-        pack::pack(&mut circles);
-        let around = pack::enclose(&circles);
+        let old: Vec<Option<Circle>> = children
+            .iter()
+            .map(|&child| {
+                let place = known.places.get(&out.groups[child as usize].name)?;
+                let [x, y, r] = place.map(f64::from);
+                let r = r * (1.0 + GROUP_MARGIN);
+                Some(Circle { x, y, r })
+            })
+            .collect();
+        settle::settle(&mut circles, &old);
+        let around = pack::enclose_steadily(&circles);
         for (&child, circle) in children.iter().zip(&circles) {
-            out.groups[child as usize].x = circle.x - around.x;
-            out.groups[child as usize].y = circle.y - around.y;
+            // As precise as it is saved, so that it is the same after a restart.
+            let group = &mut out.groups[child as usize];
+            group.x = (circle.x - around.x) as f32 as f64;
+            group.y = (circle.y - around.y) as f32 as f64;
         }
         if children.is_empty() {
             0.0

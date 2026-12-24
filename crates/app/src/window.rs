@@ -181,7 +181,7 @@ impl App {
             let _ = proxy.send_event(UserEvent::Wake);
         });
         let data_dir = self.data_dir.take().ok_or("the window was opened twice")?;
-        let engine = Engine::start(data_dir, GpuImport::Real, waker);
+        let engine = Engine::with_album(data_dir, GpuImport::Real, platform::album(), waker);
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
         let shared = Shared::new(gpu.clone(), engine, format);
         let proxy = self.proxy.clone();
@@ -574,6 +574,9 @@ impl ApplicationHandler<UserEvent> for App {
                 // The question about the permission has been answered.
                 if running.phone == Phone::Asked {
                     running.find_phone_photos(false);
+                } else if platform::ONE_WINDOW {
+                    // Photos were taken with another app, which nothing reports.
+                    running.shared.look_again();
                 }
                 return;
             }

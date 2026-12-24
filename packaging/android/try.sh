@@ -11,11 +11,19 @@ cd "$(dirname "$0")/../.."
 export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1):$PATH
 image="system-images;android-34;default;x86_64"
 sudo chmod 666 /dev/kvm || true
-yes | sdkmanager --install "$image" emulator platform-tools > /dev/null
+# `yes` fails when nobody listens any more.
+(set +o pipefail; yes | sdkmanager --install "$image" emulator platform-tools > /dev/null)
 echo no | avdmanager create avd --force --name phone --package "$image" --device pixel_6 > /dev/null
 emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   > "$pictures/emulator.txt" 2>&1 &
-trap 'adb logcat -d -t 3000 > "$pictures/log.txt" || true; adb emu kill || true' EXIT
+finish() {
+  adb logcat -d -t 3000 > "$pictures/log.txt" || true
+  adb emu kill || true
+  echo "--- messages of the app"
+  grep -E "Memories|app.memories|DEBUG|AndroidRuntime|libc  " "$pictures/log.txt" | tail -60 || true
+  packaging/print_pictures.sh "$pictures"
+}
+trap finish EXIT
 timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
 
 # Synthetic photos, where a camera would put them.
