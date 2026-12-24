@@ -33,10 +33,23 @@ impl Gpu {
         })
     }
 
+    /// Access to the graphics drivers.
+    ///
+    /// Development builds of wgpu give the driver a name for every object. The
+    /// Vulkan loader looks through a list for that without a lock, and crashes if
+    /// another thread opens or closes a GPU meanwhile. So there are no names unless
+    /// `WGPU_DEBUG=1` asks for them, for example to use RenderDoc.
+    pub fn instance() -> wgpu::Instance {
+        let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if std::env::var_os("WGPU_DEBUG").is_none() {
+            wanted.flags.remove(wgpu::InstanceFlags::DEBUG);
+        }
+        wgpu::Instance::new(wanted)
+    }
+
     /// Every distinct GPU, fastest kind first. Empty if there is none.
     pub fn all() -> Vec<Self> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Self::instance();
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
         adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
             wgpu::DeviceType::DiscreteGpu => 0,

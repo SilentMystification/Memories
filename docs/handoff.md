@@ -21,7 +21,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
-| Android, iOS | Built by CI, with tabs instead of windows. Android showed 60 photos on an emulator and survived switching apps. **iOS has not shown a photo yet**, only its controls and the question about access. Never run on a real phone. |
+| Android, iOS | Built by CI, with tabs instead of windows. Both show photos on emulated phones. Never run on a real one. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
@@ -34,10 +34,9 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - Windows, from Linux with MinGW, commit `7c7b24f`: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and the release build. That program ran under Wine 9 with Vulkan (lavapipe): it opened its window, imported 60 synthetic photos and showed them, wrote `log.txt`, and explained a wrong option in a message. Direct3D 12 was not part of this. The MSVC build in `building.md` was last done by CI, for `e2511fc`.
 - The Linux steps of `building.md` from a fresh clone, on a machine that had the tools already. The installation commands for Windows and macOS were not tried.
 
-CI, last complete state:
-- `e2511fc`: everything passed except one viewer test on Windows, which waited 30 s for an import. The test now leaves more time for the engine; Windows has not run it since.
-- `94e191b`: lint, the macOS tests and the Linux and macOS builds passed. The iOS trial failed, because the question of its first run stayed on the screen. The other jobs were cancelled by the next push.
-- `044d621` and later: GitHub started no job, because of the payments or the spending limit of the account. So these are not verified: the corrected iOS trial, the Windows test, and on Android that the menu stays open after a long press (a test on Linux covers it).
+CI for `cf2e0af`: lint, the tests on Windows and macOS, the builds and both phone trials passed. The Linux tests crashed in the Vulkan loader, which is solved, see "Decisions to know about".
+- Android: 60 photos on an emulator, it survives switching apps, and a long press opens the menu.
+- iOS simulator: 78 photos, of which 18 come from the Photos library; 12 copies are then hidden behind their best version. It survives switching apps. The access was granted by the script, so nobody has pressed "Allow" yet.
 
 ## Measured
 4 virtual cores of an Intel Xeon at 2.3 GHz, release build. Nothing here says anything about GPU speed.
@@ -60,7 +59,6 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
 - System notifications on Windows and macOS: the code compiles for both, but nobody has seen one.
 - Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
-- The viewer tests crashed once with a segmentation fault on the Ubuntu runner (commit b47a1ac), and in none of 6 repeated runs here. The software GPU driver is suspected, not proven.
 - The app with 1M photos. Only layout and catalog were measured at that size.
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
@@ -92,6 +90,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Converted copies are hidden behind the best version without being asked. If a burst shot is ever taken for a copy, it is hidden as well, until the marker is opened.
 
 ## Decisions to know about
+- GPU objects have no debug names unless `WGPU_DEBUG=1`. With names, the Vulkan loader of Ubuntu 26.04 crashed when several threads used GPUs: `crates/gpu/tests/threads.rs` failed 8 of 8 times with them and never without. Only development builds were affected.
 - Small and large thumbnails are in separate packs, so zoomed-out views read little.
 - One worker per lane is kept free of import work, so viewing stays responsive.
 - `ThumbDb` starts a new pack after a crash instead of cutting the old one.

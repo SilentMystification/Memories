@@ -2,7 +2,7 @@
 
 From an empty machine to a running app. For daily work afterwards, see `development.md`.
 
-The code is on the branch `cloud/m1-engine` until pull request #1 is merged. `main` holds only a README and the license. The repository is private at the time of writing, so sign in to GitHub first, for example with `gh auth login`.
+The code is on the branch `cloud/m1-engine` until pull request #1 is merged. `main` holds only a README and the license.
 
 Nothing has to be configured, and no keys are needed. The first build downloads the Rust version pinned in `rust-toolchain.toml` and the libraries pinned in `Cargo.lock`, so it needs the internet. SQLite is compiled from source, which is why a C compiler is needed.
 
