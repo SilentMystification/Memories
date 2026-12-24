@@ -37,11 +37,15 @@ xcrun simctl terminate "$phone" app.memories
 # Nobody can tap here, so the answer is written down. The tool gives it in an old
 # form, after which iOS asks for full access all the same.
 xcrun simctl privacy "$phone" grant photos app.memories
+# The question stays in front of everything, even without the app that asked.
+xcrun simctl shutdown "$phone"
 answers=~/Library/Developer/CoreSimulator/Devices/$phone/data/Library/TCC/TCC.db
 sqlite3 "$answers" "UPDATE access SET auth_value = 2, auth_version = 2
   WHERE service = 'kTCCServicePhotos' AND client = 'app.memories';
-  SELECT service, client, auth_value, auth_reason, auth_version FROM access;"
-xcrun simctl spawn "$phone" launchctl kickstart -k system/com.apple.tccd || true
+  SELECT service, client, auth_value, auth_version FROM access
+  WHERE client = 'app.memories';"
+xcrun simctl boot "$phone"
+xcrun simctl bootstatus "$phone"
 xcrun simctl launch --stdout="$pictures/out.txt" --stderr="$pictures/err.txt" "$phone" app.memories
 sleep 25
 xcrun simctl io "$phone" screenshot "$pictures/1-photos.png"
