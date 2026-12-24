@@ -11,6 +11,9 @@ cd "$(dirname "$0")/../.."
 export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1):$PATH
 # Nothing here takes longer, unless something hangs.
 adb() { timeout 90 adb "$@"; }
+# Newer tools create phones where the emulator does not look.
+export ANDROID_AVD_HOME=$HOME/.android/avd
+mkdir -p "$ANDROID_AVD_HOME"
 image="system-images;android-34;default;x86_64"
 # So that the log shows where time goes.
 PS4='+ $(date +%T) '
@@ -23,16 +26,24 @@ sudo chmod 666 /dev/kvm || true
 echo no | avdmanager create avd --force --name phone --package "$image" --device pixel_6 > /dev/null
 emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   > "$pictures/emulator.txt" 2>&1 &
+emulator=$!
 finish() {
   set +x
   adb logcat -d -t 3000 > "$pictures/log.txt" || true
   adb emu kill || true
+  echo "--- emulator"
+  tail -40 "$pictures/emulator.txt" || true
   echo "--- messages of the app"
   grep -E "Memories|app.memories|DEBUG|AndroidRuntime|libc  " "$pictures/log.txt" | tail -60 || true
   packaging/print_pictures.sh "$pictures"
 }
 trap finish EXIT
-command timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+for _ in $(seq 100); do
+  kill -0 "$emulator" || { echo "the emulator has ended"; exit 1; }
+  [ "$(adb shell getprop sys.boot_completed 2> /dev/null || true)" = 1 ] && break
+  sleep 3
+done
+adb shell true
 
 # Synthetic photos, where a camera would put them.
 cargo run --quiet -p memories-testkit --example make_library -- /tmp/phone-photos 60
