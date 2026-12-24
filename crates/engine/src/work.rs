@@ -2,12 +2,12 @@
 
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once};
-use crate::duplicates::{self, DuplicateSet};
+use crate::duplicates;
 use crate::gpu_import::{Importers, Prepared};
-use crate::scene::{self, Built};
+use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
 use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
-use memories_cluster::{layout_name, Criterion};
+use memories_cluster::layout_name;
 use memories_codec::image;
 use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -46,14 +46,9 @@ pub(crate) enum Work {
     Scan(FolderId),
     Metadata(FolderId, Vec<FoundFile>),
     Layout {
-        snapshot: Snapshot,
-        criteria: Vec<Criterion>,
+        request: Request,
         /// `None` reads them from the catalog.
         slots: Option<Slots>,
-        epoch: u32,
-        max: ThumbSize,
-        /// Shows only these.
-        duplicates: Option<Arc<Vec<DuplicateSet>>>,
     },
     Duplicates(Snapshot),
     Thumbnail {
@@ -113,29 +108,19 @@ impl Context {
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
             }
-            Work::Layout {
-                snapshot,
-                criteria,
-                slots,
-                epoch,
-                max,
-                duplicates,
-            } => {
+            Work::Layout { request, slots } => {
                 let slots = slots.clone().unwrap_or_else(|| {
-                    let saved = self.catalog.slots(&layout_name(criteria));
+                    let saved = self.catalog.slots(&layout_name(&request.criteria));
                     Arc::new(saved.unwrap_or_default())
                 });
-                let Built { scene, missing } = scene::build(
-                    snapshot.clone(),
-                    criteria.clone(),
-                    &slots,
-                    *epoch,
-                    *max,
-                    &self.reader,
-                    duplicates.as_deref().map(Vec::as_slice),
-                );
+                let Built {
+                    scene,
+                    views,
+                    missing,
+                } = scene::build(request.clone(), &slots, &self.reader);
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
+                    views,
                     slots,
                     missing,
                 });

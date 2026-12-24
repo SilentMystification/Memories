@@ -3,7 +3,7 @@
 use memories_engine::{Criterion, Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
-use memories_ui::{Fonts, Input, Key, Point, PointerKind, Viewer};
+use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use PointerKind::{Mouse, Touch};
@@ -13,10 +13,14 @@ const SETTINGS: u64 = 900;
 const CLOSE: u64 = 1;
 const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
+const MOTION: u64 = 25;
 const RESCAN: u64 = 51;
 
 struct Test {
+    shared: Shared,
     viewer: Viewer,
+    /// Opened from the menu.
+    windows: Vec<Viewer>,
     gpu: Gpu,
     texture: wgpu::Texture,
     now: f64,
@@ -58,33 +62,46 @@ impl Test {
         let engine = Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}));
         engine.add_folder(photos);
         let size = SIZE.map(|side| side as f32);
-        let mut viewer = Viewer::new(gpu.clone(), engine, texture.format(), size, 1.0);
-        viewer.set_fonts(Fonts::load());
+        let mut shared = Shared::new(gpu.clone(), engine, texture.format());
+        shared.set_fonts(Fonts::load());
+        let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
+            shared,
             viewer,
+            windows: Vec::new(),
             gpu,
             texture,
             now: 0.0,
             _dir: dir,
         };
-        test.until("import", |viewer| {
-            viewer.progress().thumbs_done == 9 && viewer.scene().base.len() == 9
+        test.until("import", |t| {
+            t.shared.progress().thumbs_done == 9 && t.viewer.scene().base.len() == 9
         });
         test.rest();
         Some(test)
     }
 
+    fn input(&mut self, input: Input) {
+        self.viewer.input(&mut self.shared, input);
+    }
+
     fn frame(&mut self) -> bool {
         self.now += 1.0 / 60.0;
         let view = self.texture.create_view(&Default::default());
-        let busy = self.viewer.frame(&view, self.now);
+        let mut all: Vec<&mut Viewer> = self.windows.iter_mut().collect();
+        all.push(&mut self.viewer);
+        self.shared.poll(self.now, &mut all);
+        let mut busy = false;
+        for viewer in all {
+            busy |= viewer.frame(&mut self.shared, &view, self.now) == Next::Now;
+        }
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         busy
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Viewer) -> bool) {
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
-        while !done(&self.viewer) {
+        while !done(self) {
             assert!(
                 start.elapsed() < Duration::from_secs(30),
                 "timed out: {what}"
@@ -108,9 +125,9 @@ impl Test {
     }
 
     fn tap(&mut self, kind: PointerKind, at: Point) {
-        self.viewer.input(Input::Down(kind, 7, at));
+        self.input(Input::Down(kind, 7, at));
         self.frame();
-        self.viewer.input(Input::Up(kind, 7, at));
+        self.input(Input::Up(kind, 7, at));
         self.frame();
         // Long enough that the next tap is not a double tap.
         self.now += 0.5;
@@ -136,12 +153,12 @@ fn everything_works_with_fingers_and_with_a_mouse() {
         // Settings open, change something and close.
         test.tap_control(kind, SETTINGS);
         test.tap_control(kind, GROUP_BY_DEVICE);
-        let grouped = |t: &Test| t.viewer.preferences().criteria.contains(&Criterion::Device);
+        let grouped = |t: &Test| t.shared.preferences().criteria.contains(&Criterion::Device);
         assert!(grouped(&test));
         test.tap_control(kind, GROUP_BY_DEVICE);
         assert!(!grouped(&test));
         test.tap_control(kind, THEME_PAPER);
-        assert_eq!(test.viewer.preferences().theme, "Paper");
+        assert_eq!(test.shared.preferences().theme, "Paper");
         test.tap_control(kind, CLOSE);
         assert!(test.viewer.target_rect(CLOSE).is_none());
 
@@ -158,7 +175,7 @@ fn everything_works_with_fingers_and_with_a_mouse() {
         assert!((x - 400.0).abs() < 1.0 && (y - 300.0).abs() < 1.0);
         test.tap(kind, [400.0, 300.0]);
         assert_eq!(test.viewer.focused(), None);
-        test.viewer.input(Input::Key(Key::Home));
+        test.input(Input::Key(Key::Home));
         test.rest();
     }
 }
@@ -167,45 +184,45 @@ fn everything_works_with_fingers_and_with_a_mouse() {
 fn fingers_pinch_and_drag() {
     let Some(mut test) = Test::new() else { return };
     let before = test.viewer.view();
-    test.viewer.input(Input::Down(Touch, 1, [300.0, 300.0]));
-    test.viewer.input(Input::Down(Touch, 2, [500.0, 300.0]));
-    test.viewer.input(Input::Move(Touch, 1, [200.0, 300.0]));
-    test.viewer.input(Input::Move(Touch, 2, [600.0, 300.0]));
+    test.input(Input::Down(Touch, 1, [300.0, 300.0]));
+    test.input(Input::Down(Touch, 2, [500.0, 300.0]));
+    test.input(Input::Move(Touch, 1, [200.0, 300.0]));
+    test.input(Input::Move(Touch, 2, [600.0, 300.0]));
     let zoomed = test.viewer.view();
     assert!((zoomed.zoom / before.zoom - 2.0).abs() < 0.01);
     assert!(
         (zoomed.x - before.x).abs() * zoomed.zoom < 1.0,
         "center stays"
     );
-    test.viewer.input(Input::Up(Touch, 1, [200.0, 300.0]));
-    test.viewer.input(Input::Up(Touch, 2, [600.0, 300.0]));
+    test.input(Input::Up(Touch, 1, [200.0, 300.0]));
+    test.input(Input::Up(Touch, 2, [600.0, 300.0]));
 
     let before = test.viewer.view();
-    test.viewer.input(Input::Down(Touch, 3, [400.0, 300.0]));
-    test.viewer.input(Input::Move(Touch, 3, [430.0, 300.0]));
+    test.input(Input::Down(Touch, 3, [400.0, 300.0]));
+    test.input(Input::Move(Touch, 3, [430.0, 300.0]));
     let moved = test.viewer.view();
     assert!(((before.x - moved.x) * moved.zoom - 30.0).abs() < 0.01);
-    test.viewer.input(Input::Cancel);
+    test.input(Input::Cancel);
 }
 
 #[test]
 fn sliding_over_a_control_does_not_press_it() {
     let Some(mut test) = Test::new() else { return };
     test.tap_control(Touch, SETTINGS);
-    let before = test.viewer.preferences().clone();
+    let before = test.shared.preferences().clone();
     let view = test.viewer.view();
     let [x, y] = test.center(THEME_PAPER);
     let scroll_from = test.center(RESCAN)[1];
-    test.viewer.input(Input::Down(Touch, 1, [x, y]));
-    test.viewer.input(Input::Move(Touch, 1, [x, y - 60.0]));
+    test.input(Input::Down(Touch, 1, [x, y]));
+    test.input(Input::Move(Touch, 1, [x, y - 60.0]));
     test.frame();
-    test.viewer.input(Input::Move(Touch, 1, [x, y]));
-    test.viewer.input(Input::Up(Touch, 1, [x, y]));
+    test.input(Input::Move(Touch, 1, [x, y]));
+    test.input(Input::Up(Touch, 1, [x, y]));
     test.rest();
-    assert_eq!(*test.viewer.preferences(), before);
+    assert_eq!(*test.shared.preferences(), before);
     assert_eq!(test.viewer.view(), view, "the canvas behind stays put");
     // The panel is taller than this window, so it scrolls.
-    test.viewer.input(Input::Wheel([x, y], -3.0));
+    test.input(Input::Wheel([x, y], -3.0));
     test.frame();
     assert!(test.center(RESCAN)[1] < scroll_from);
 }
@@ -213,7 +230,7 @@ fn sliding_over_a_control_does_not_press_it() {
 #[test]
 fn everything_works_with_keys() {
     let Some(mut test) = Test::new() else { return };
-    test.viewer.input(Input::Key(Key::Enter));
+    test.input(Input::Key(Key::Enter));
     test.rest();
     let first = test.viewer.focused().expect("Enter opens a photo");
     let (key, next) = if first < 8 {
@@ -221,19 +238,19 @@ fn everything_works_with_keys() {
     } else {
         (Key::Left, first - 1)
     };
-    test.viewer.input(Input::Key(key));
+    test.input(Input::Key(key));
     test.rest();
     assert_eq!(test.viewer.focused(), Some(next));
-    test.viewer.input(Input::Key(Key::Escape));
+    test.input(Input::Key(Key::Escape));
     test.rest();
     assert_eq!(test.viewer.focused(), None);
 
     // Tab reaches the settings button, and Enter presses it.
     for _ in 0..3 {
-        test.viewer.input(Input::Key(Key::Tab(false)));
+        test.input(Input::Key(Key::Tab(false)));
         test.frame();
     }
-    test.viewer.input(Input::Key(Key::Enter));
+    test.input(Input::Key(Key::Enter));
     test.rest();
     assert!(test.viewer.target_rect(CLOSE).is_some());
 }
@@ -241,7 +258,7 @@ fn everything_works_with_keys() {
 #[test]
 fn an_open_photo_is_visible() {
     let Some(mut test) = Test::new() else { return };
-    test.viewer.input(Input::Key(Key::Enter));
+    test.input(Input::Key(Key::Enter));
     test.rest();
     let row = SIZE[0] * 4;
     assert_eq!(row % 256, 128, "rows need padding to 256 bytes");
@@ -269,29 +286,137 @@ fn an_open_photo_is_visible() {
 }
 
 #[test]
-fn right_click_and_long_press_do_the_same() {
+fn the_cloud_drifts_only_when_nobody_is_busy_with_it() {
+    let Some(mut test) = Test::new() else { return };
+    // Groups of one day each would be needed to see groups move, but the photos
+    // of the only group here turn around its center.
+    let position = |t: &Test| t.viewer.photo_position(8);
+    let run = |t: &mut Test, seconds: f64| {
+        for _ in 0..(seconds * 60.0) as usize {
+            t.frame();
+        }
+    };
+    let distance = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // Nine photos fill this window, so look at them from further away.
+    test.input(Input::Wheel([400.0, 300.0], -20.0));
+    run(&mut test, 2.0);
+    let start = position(&test);
+    run(&mut test, 6.0);
+    assert!(distance(start, position(&test)) > 0.5, "nothing drifts");
+
+    // Moving the mouse is enough to hold everything still, also afterwards.
+    test.input(Input::Move(Mouse, 7, [100.0, 500.0]));
+    let held = position(&test);
+    run(&mut test, 2.0);
+    assert_eq!(position(&test), held);
+    run(&mut test, 5.0);
+    assert_ne!(position(&test), held, "it starts again");
+
+    // Settings and menus stop it for as long as they are open.
+    for control in [Input::Key(Key::Settings), Input::Secondary(position(&test))] {
+        test.input(control);
+        run(&mut test, 1.0);
+        let held = position(&test);
+        run(&mut test, 5.0);
+        assert_eq!(position(&test), held, "{control:?}");
+        test.input(Input::Key(Key::Escape));
+        // The panel takes a moment to slide away.
+        run(&mut test, 1.0);
+    }
+
+    // And it can be turned off.
+    test.input(Input::Key(Key::Settings));
+    run(&mut test, 0.5);
+    test.tap_control(Touch, MOTION);
+    assert!(!test.shared.preferences().motion);
+    test.input(Input::Key(Key::Settings));
+    run(&mut test, 3.0);
+    let held = position(&test);
+    run(&mut test, 5.0);
+    assert_eq!(position(&test), held);
+}
+
+/// Identifiers from menu.rs, for a photo inside a group.
+const MENU_PHOTO: u64 = 910;
+const MENU_PHOTO_WINDOW: u64 = 911;
+const MENU_DETAILS: u64 = 912;
+const MENU_GROUP_WINDOW: u64 = 914;
+
+#[test]
+fn right_click_and_long_press_open_the_same_menu() {
     let Some(mut test) = Test::new() else { return };
     let at = test.viewer.photo_position(2);
     let view = test.viewer.view();
-    test.viewer.input(Input::Secondary(at));
-    test.frame();
-    let clicked = test.viewer.message().map(str::to_owned);
-    assert!(clicked
-        .as_ref()
-        .is_some_and(|text| text.contains("900 × 600")));
+    let mut menus = Vec::new();
+    for touch in [false, true] {
+        if touch {
+            test.input(Input::Down(Touch, 1, at));
+            test.now += 0.6;
+            test.frame();
+            // Lifting the finger is neither a tap nor a choice.
+            test.input(Input::Up(Touch, 1, at));
+        } else {
+            test.input(Input::Secondary(at));
+        }
+        test.frame();
+        let entry = |id| test.viewer.target_rect(id).expect("a menu entry");
+        menus.push([MENU_PHOTO, MENU_DETAILS, MENU_GROUP_WINDOW].map(entry));
+        assert_eq!(test.viewer.focused(), None);
+        assert_eq!(test.viewer.view(), view);
+        // A tap beside the menu closes it and does nothing else.
+        test.tap(Touch, [400.0, 590.0]);
+        assert!(test.viewer.target_rect(MENU_PHOTO).is_none());
+        assert_eq!(test.viewer.view(), view);
+    }
+    assert_eq!(menus[0], menus[1]);
 
-    let path = |viewer: &Viewer| viewer.message().is_some_and(|text| text.contains(".jpg"));
-    test.until("the path", path);
-    let clicked = test.viewer.message().map(str::to_owned);
-
-    test.viewer.show_message(String::new());
-    test.viewer.input(Input::Down(Touch, 1, at));
-    test.now += 0.6;
-    test.until("the path again", path);
-    assert_eq!(test.viewer.message(), clicked.as_deref());
-    // Lifting the finger afterwards is not a tap.
-    test.viewer.input(Input::Up(Touch, 1, at));
+    test.input(Input::Secondary(at));
     test.frame();
-    assert_eq!(test.viewer.focused(), None);
-    assert_eq!(test.viewer.view(), view);
+    // Not `tap`, which waits until the message is gone.
+    let entry = test.center(MENU_DETAILS);
+    test.input(Input::Down(Touch, 7, entry));
+    test.input(Input::Up(Touch, 7, entry));
+    test.until("the path", |t| {
+        t.viewer.message().is_some_and(|text| text.contains(".jpg"))
+    });
+    assert!(test.viewer.message().unwrap().contains("900 × 600"));
+}
+
+#[test]
+fn photos_and_groups_open_in_windows_of_their_own() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(2);
+    let photo = test.viewer.scene().photo_id(2);
+    for (entry, count) in [(MENU_PHOTO_WINDOW, 1), (MENU_GROUP_WINDOW, 9)] {
+        test.input(Input::Secondary(at));
+        test.frame();
+        let position = test.center(entry);
+        test.input(Input::Down(Mouse, 7, position));
+        test.input(Input::Up(Mouse, 7, position));
+        test.frame();
+        let actions = test.viewer.take_actions();
+        let [Action::OpenWindow(id, title)] = &actions[..] else {
+            panic!("expected a new window, not {actions:?}");
+        };
+        assert!(!title.is_empty());
+        let size = SIZE.map(|side| side as f32);
+        let window = Viewer::with_id(&test.shared, *id, size, 1.0);
+        test.windows.push(window);
+        test.until("the window", |t| {
+            t.windows.last().unwrap().scene().base.len() == count
+        });
+    }
+    test.rest();
+    let single = &mut test.windows[0];
+    assert_eq!(single.scene().photo_id(0), photo);
+    // It fills the window at once, and has no controls of the library.
+    assert_eq!(single.focused(), Some(0));
+    assert!(single.target_rect(SETTINGS).is_none());
+    // Escape closes it, because there is nothing further out.
+    single.input(&mut test.shared, Input::Key(Key::Escape));
+    assert_eq!(single.take_actions(), [Action::CloseWindow]);
+    let closed = test.windows.remove(0);
+    test.shared.close(&closed);
+    test.rest();
+    assert_eq!(test.viewer.scene().base.len(), 9);
 }

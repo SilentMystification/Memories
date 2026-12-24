@@ -124,6 +124,22 @@ impl Camera {
         self.target = View { x, y, zoom };
     }
 
+    /// Moves along with something on the canvas, without the user noticing.
+    pub fn carry(&mut self, dx: f64, dy: f64) {
+        for view in [&mut self.view, &mut self.target] {
+            view.x += dx;
+            view.y += dy;
+        }
+        if let Some((canvas, _)) = &mut self.anchor {
+            canvas[0] += dx;
+            canvas[1] += dy;
+        }
+    }
+
+    pub fn shortest_side(&self) -> f64 {
+        self.size[0].min(self.size[1]) as f64
+    }
+
     pub fn show_all(&mut self) {
         let size = self.extent * 2.0;
         self.fly_to(0.0, 0.0, size, size);

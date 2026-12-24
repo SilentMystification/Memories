@@ -1,8 +1,8 @@
-//! The window: translates between the system and the viewer.
+//! The windows: translates between the system and the viewer.
 
-use memories_engine::{Engine, FolderId, GpuImport};
+use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{block_on, wgpu, Gpu};
-use memories_ui::{Action, Fonts, Input, Key, Point, PointerKind, Viewer};
+use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -15,6 +15,8 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 /// Identifies the mouse among pointers. Touch identifiers are kept apart.
 const MOUSE: u64 = u64::MAX;
+/// Between frames that show only slow movement.
+const SLOW_FRAME: Duration = Duration::from_millis(33);
 /// How often development builds look for edited shaders.
 const SHADER_CHECK: Duration = Duration::from_millis(500);
 
@@ -25,23 +27,35 @@ enum UserEvent {
     Folder(Option<FolderId>, PathBuf),
 }
 
-struct Surface {
+struct OpenWindow {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     config: wgpu::SurfaceConfiguration,
-    gpu: Gpu,
     viewer: Viewer,
+    cursor: Point,
+    shift: bool,
+    /// When to draw again if nothing happens before.
+    next: Option<Instant>,
+}
+
+/// What exists once the first window is open.
+struct Running {
+    instance: wgpu::Instance,
+    gpu: Gpu,
+    /// Of every window, because the pipelines are made for it.
+    format: wgpu::TextureFormat,
+    shared: Shared,
+    /// The main window is the first one.
+    windows: Vec<OpenWindow>,
 }
 
 struct App {
     proxy: EventLoopProxy<UserEvent>,
-    /// Taken when the window opens.
+    /// Taken when the first window opens.
     data_dir: Option<PathBuf>,
     folders: Vec<PathBuf>,
     start: Instant,
-    open: Option<Surface>,
-    cursor: Point,
-    shift: bool,
+    running: Option<Running>,
     shaders: Option<SystemTime>,
     error: Option<String>,
 }
@@ -56,9 +70,7 @@ pub fn run(data_dir: PathBuf, folders: Vec<PathBuf>) -> Result<(), String> {
         data_dir: Some(data_dir),
         folders,
         start: Instant::now(),
-        open: None,
-        cursor: [0.0; 2],
-        shift: false,
+        running: None,
         shaders: shaders_modified(),
         error: None,
     };
@@ -84,31 +96,48 @@ fn shaders_modified() -> Option<SystemTime> {
         .max()
 }
 
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn create_window(event_loop: &ActiveEventLoop, title: &str) -> Result<Arc<Window>, String> {
+    let attributes = Window::default_attributes()
+        .with_title(title)
+        .with_inner_size(LogicalSize::new(1280.0, 800.0))
+        .with_min_inner_size(LogicalSize::new(320.0, 320.0));
+    Ok(Arc::new(
+        event_loop.create_window(attributes).map_err(text)?,
+    ))
+}
+
+/// Prepares a window for drawing. Returns the format shaders write to.
+fn configure(
+    gpu: &Gpu,
+    surface: &wgpu::Surface,
+    window: &Window,
+) -> Result<(wgpu::SurfaceConfiguration, wgpu::TextureFormat), String> {
+    let size = window.inner_size();
+    let mut config = surface
+        .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
+        .ok_or("this GPU cannot draw to the window")?;
+    config.present_mode = wgpu::PresentMode::AutoVsync;
+    // Shaders write linear light. The view converts it if the window cannot.
+    let format = config.format.add_srgb_suffix();
+    if format != config.format {
+        config.view_formats.push(format);
+    }
+    surface.configure(&gpu.device, &config);
+    Ok((config, format))
+}
+
 impl App {
-    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Surface, String> {
-        let text = |error: &dyn std::fmt::Display| error.to_string();
-        let attributes = Window::default_attributes()
-            .with_title("Memories")
-            .with_inner_size(LogicalSize::new(1280.0, 800.0))
-            .with_min_inner_size(LogicalSize::new(320.0, 320.0));
-        let window = event_loop.create_window(attributes);
-        let window = Arc::new(window.map_err(|e| text(&e))?);
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
+        let window = create_window(event_loop, "Memories")?;
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let surface = instance.create_surface(window.clone());
-        let surface = surface.map_err(|e| text(&e))?;
-        let gpu = Gpu::for_surface(&instance, &surface).map_err(|e| text(&e))?;
-        let size = window.inner_size();
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size.width.max(1), size.height.max(1))
-            .ok_or("this GPU cannot draw to the window")?;
-        config.present_mode = wgpu::PresentMode::AutoVsync;
-        // Shaders write linear light. The view converts it if the window cannot.
-        let format = config.format.add_srgb_suffix();
-        if format != config.format {
-            config.view_formats.push(format);
-        }
-        surface.configure(&gpu.device, &config);
+        let surface = instance.create_surface(window.clone()).map_err(text)?;
+        let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
+        let (config, format) = configure(&gpu, &surface, &window)?;
 
         let proxy = self.proxy.clone();
         let waker = Arc::new(move || {
@@ -117,44 +146,49 @@ impl App {
         let data_dir = self.data_dir.take().ok_or("the window was opened twice")?;
         let engine = Engine::start(data_dir, GpuImport::Real, waker);
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
-        let viewer = Viewer::new(
-            gpu.clone(),
-            engine,
-            format,
-            [config.width as f32, config.height as f32],
-            window.scale_factor() as f32,
-        );
-        window.request_redraw();
-        Ok(Surface {
-            window,
-            surface,
-            config,
+        let shared = Shared::new(gpu.clone(), engine, format);
+        let mut running = Running {
+            instance,
             gpu,
-            viewer,
-        })
+            format,
+            shared,
+            windows: Vec::new(),
+        };
+        running.add(window, surface, config, MAIN_VIEW);
+        Ok(running)
     }
 
-    fn input(&mut self, input: Input) {
-        if let Some(open) = &mut self.open {
-            open.viewer.input(input);
-            open.window.request_redraw();
+    fn reload_shaders(&mut self) {
+        if let Some(running) = &mut self.running {
+            let message = running.shared.reload_shaders();
+            if let Some(main) = running.windows.first_mut() {
+                main.viewer.show_message(message.into());
+            }
+            running.redraw_all();
         }
     }
 
-    fn act(&mut self) {
-        let Some(open) = &mut self.open else { return };
+    /// Does what the viewer of a window asks for.
+    fn act(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(open) = running.window(id) else {
+            return;
+        };
+        let window = open.window.clone();
         for action in open.viewer.take_actions() {
             match action {
                 Action::ToggleFullscreen => {
-                    let full = open.window.fullscreen().is_some();
+                    let full = window.fullscreen().is_some();
                     let new = (!full).then_some(Fullscreen::Borderless(None));
-                    open.window.set_fullscreen(new);
+                    window.set_fullscreen(new);
                 }
                 Action::PickFolder(target) => {
                     // Created here, as macOS requires, but awaited elsewhere.
                     let dialog = rfd::AsyncFileDialog::new()
                         .set_title("Choose a photo folder")
-                        .set_parent(&open.window)
+                        .set_parent(&window)
                         .pick_folder();
                     let proxy = self.proxy.clone();
                     std::thread::spawn(move || {
@@ -164,46 +198,126 @@ impl App {
                         }
                     });
                 }
+                Action::OpenWindow(view, title) => {
+                    if let Err(error) = running.pop_out(event_loop, view, &title) {
+                        running.windows[0].viewer.show_message(error);
+                    }
+                }
+                Action::CloseWindow => running.close(id),
             }
         }
     }
 }
 
-impl Surface {
-    fn resize(&mut self, size: PhysicalSize<u32>) {
-        if size.width > 0 && size.height > 0 {
-            (self.config.width, self.config.height) = (size.width, size.height);
-            self.surface.configure(&self.gpu.device, &self.config);
-            self.viewer.resize(
-                [size.width as f32, size.height as f32],
-                self.window.scale_factor() as f32,
-            );
-        }
-        self.window.request_redraw();
+impl Running {
+    fn add(
+        &mut self,
+        window: Arc<Window>,
+        surface: wgpu::Surface<'static>,
+        config: wgpu::SurfaceConfiguration,
+        view: ViewId,
+    ) {
+        let size = [config.width as f32, config.height as f32];
+        let scale = window.scale_factor() as f32;
+        window.request_redraw();
+        self.windows.push(OpenWindow {
+            viewer: Viewer::with_id(&self.shared, view, size, scale),
+            window,
+            surface,
+            config,
+            cursor: [0.0; 2],
+            shift: false,
+            next: None,
+        });
     }
 
-    fn draw(&mut self, now: f64) {
+    fn pop_out(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        view: ViewId,
+        title: &str,
+    ) -> Result<(), String> {
+        let window = create_window(event_loop, title)?;
+        let surface = self.instance.create_surface(window.clone()).map_err(text)?;
+        let (config, format) = configure(&self.gpu, &surface, &window)?;
+        if format != self.format {
+            return Err("the new window needs another color format".into());
+        }
+        self.add(window, surface, config, view);
+        Ok(())
+    }
+
+    fn window(&mut self, id: WindowId) -> Option<&mut OpenWindow> {
+        self.windows.iter_mut().find(|open| open.window.id() == id)
+    }
+
+    fn close(&mut self, id: WindowId) {
+        if let Some(i) = self.windows.iter().position(|w| w.window.id() == id) {
+            let closed = self.windows.remove(i);
+            self.shared.close(&closed.viewer);
+        }
+    }
+
+    fn redraw_all(&self) {
+        self.windows
+            .iter()
+            .for_each(|open| open.window.request_redraw());
+    }
+
+    fn input(&mut self, id: WindowId, input: Input) {
+        if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
+            open.viewer.input(&mut self.shared, input);
+            open.window.request_redraw();
+        }
+    }
+
+    fn resize(&mut self, id: WindowId, size: PhysicalSize<u32>) {
+        let device = self.gpu.device.clone();
+        let Some(open) = self.window(id) else { return };
+        if size.width > 0 && size.height > 0 {
+            (open.config.width, open.config.height) = (size.width, size.height);
+            open.surface.configure(&device, &open.config);
+            open.viewer.resize(
+                [size.width as f32, size.height as f32],
+                open.window.scale_factor() as f32,
+            );
+        }
+        open.window.request_redraw();
+    }
+
+    fn draw(&mut self, id: WindowId, now: f64) {
         use wgpu::CurrentSurfaceTexture as Current;
-        let texture = match self.surface.get_current_texture() {
+        let mut viewers: Vec<&mut Viewer> =
+            self.windows.iter_mut().map(|w| &mut w.viewer).collect();
+        self.shared.poll(now, &mut viewers);
+        let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
+            return;
+        };
+        let texture = match open.surface.get_current_texture() {
             Current::Success(texture) | Current::Suboptimal(texture) => texture,
             // Minimized or covered. An event follows when that changes.
             Current::Occluded => return,
             Current::Outdated | Current::Lost => {
-                self.surface.configure(&self.gpu.device, &self.config);
-                return self.window.request_redraw();
+                open.surface.configure(&self.gpu.device, &open.config);
+                return open.window.request_redraw();
             }
-            _ => return self.window.request_redraw(),
+            _ => return open.window.request_redraw(),
         };
         let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(self.config.format.add_srgb_suffix()),
+            format: Some(self.format),
             ..Default::default()
         });
-        let busy = self.viewer.frame(&view, now);
-        self.window.pre_present_notify();
+        let next = open.viewer.frame(&mut self.shared, &view, now);
+        open.window.pre_present_notify();
         self.gpu.queue.present(texture);
-        if busy {
-            self.window.request_redraw();
-        }
+        open.next = match next {
+            Next::Now => {
+                open.window.request_redraw();
+                None
+            }
+            Next::Soon => Some(Instant::now() + SLOW_FRAME),
+            Next::OnChange => None,
+        };
     }
 }
 
@@ -213,11 +327,11 @@ fn point(position: PhysicalPosition<f64>) -> Point {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.open.is_some() {
+        if self.running.is_some() {
             return;
         }
         match self.open(event_loop) {
-            Ok(open) => self.open = Some(open),
+            Ok(running) => self.running = Some(running),
             Err(error) => {
                 self.error = Some(error);
                 event_loop.exit();
@@ -226,98 +340,113 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
-        let Some(open) = &mut self.open else { return };
+        let Some(running) = &mut self.running else {
+            return;
+        };
         match event {
             UserEvent::Wake => {}
-            UserEvent::Fonts(fonts) => open.viewer.set_fonts(fonts),
-            UserEvent::Folder(folder, path) => open.viewer.folder_picked(folder, path),
+            UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
+            UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),
         }
-        open.window.request_redraw();
+        // News can concern any window. Drawing one that has none is cheap.
+        running.redraw_all();
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => {
-                if let Some(open) = &mut self.open {
-                    open.resize(size);
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let now = self.start.elapsed().as_secs_f64();
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        let Some(open) = running.window(id) else {
+            return;
+        };
+        let (mouse, cursor) = (PointerKind::Mouse, open.cursor);
+        let input = match event {
+            WindowEvent::CloseRequested => {
+                if open.viewer.id() == MAIN_VIEW {
+                    event_loop.exit();
+                } else {
+                    running.close(id);
                 }
+                return;
             }
+            WindowEvent::Resized(size) => return running.resize(id, size),
             WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(open) = &mut self.open {
-                    open.resize(open.window.inner_size());
-                }
+                let size = open.window.inner_size();
+                return running.resize(id, size);
             }
             WindowEvent::RedrawRequested => {
-                let now = self.start.elapsed().as_secs_f64();
-                if let Some(open) = &mut self.open {
-                    open.draw(now);
-                }
-                self.act();
+                running.draw(id, now);
+                return self.act(event_loop, id);
             }
-            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => {
-                self.input(Input::Cancel)
-            }
+            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
-                self.cursor = point(position);
-                self.input(Input::Move(PointerKind::Mouse, MOUSE, self.cursor));
+                open.cursor = point(position);
+                Input::Move(mouse, MOUSE, open.cursor)
             }
             WindowEvent::MouseInput { state, button, .. } => {
-                let pressed = state == ElementState::Pressed;
-                match button {
-                    MouseButton::Left if pressed => {
-                        self.input(Input::Down(PointerKind::Mouse, MOUSE, self.cursor))
-                    }
-                    MouseButton::Left => {
-                        self.input(Input::Up(PointerKind::Mouse, MOUSE, self.cursor))
-                    }
-                    MouseButton::Right if pressed => self.input(Input::Secondary(self.cursor)),
-                    MouseButton::Back if pressed => self.input(Input::Key(Key::Escape)),
-                    _ => {}
+                match (button, state == ElementState::Pressed) {
+                    (MouseButton::Left, true) => Input::Down(mouse, MOUSE, cursor),
+                    (MouseButton::Left, false) => Input::Up(mouse, MOUSE, cursor),
+                    (MouseButton::Right, true) => Input::Secondary(cursor),
+                    (MouseButton::Back, true) => Input::Key(Key::Escape),
+                    _ => return,
                 }
             }
-            WindowEvent::MouseWheel { delta, .. } => self.input(match delta {
-                MouseScrollDelta::LineDelta(_, y) => Input::Wheel(self.cursor, y),
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                MouseScrollDelta::LineDelta(_, y) => Input::Wheel(cursor, y),
                 MouseScrollDelta::PixelDelta(d) => Input::Scroll(d.x as f32, d.y as f32),
-            }),
+            },
             WindowEvent::PinchGesture { delta, .. } if delta.is_finite() => {
-                self.input(Input::Magnify(self.cursor, (1.0 + delta as f32).max(0.1)))
+                Input::Magnify(cursor, (1.0 + delta as f32).max(0.1))
             }
             WindowEvent::Touch(touch) => {
                 let at = point(touch.location);
                 let kind = PointerKind::Touch;
-                self.input(match touch.phase {
+                match touch.phase {
                     TouchPhase::Started => Input::Down(kind, touch.id, at),
                     TouchPhase::Moved => Input::Move(kind, touch.id, at),
                     TouchPhase::Ended => Input::Up(kind, touch.id, at),
                     TouchPhase::Cancelled => Input::Cancel,
-                });
-            }
-            WindowEvent::ModifiersChanged(modifiers) => {
-                self.shift = modifiers.state().shift_key();
-            }
-            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
-                if let Some(key) = key(&event.logical_key, self.shift) {
-                    self.input(Input::Key(key));
                 }
             }
-            _ => {}
-        }
+            WindowEvent::ModifiersChanged(modifiers) => {
+                open.shift = modifiers.state().shift_key();
+                return;
+            }
+            WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                match key(&event.logical_key, open.shift) {
+                    Some(key) => Input::Key(key),
+                    None => return,
+                }
+            }
+            _ => return,
+        };
+        running.input(id, input);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        if self.shaders.is_none() {
-            return;
+        let now = Instant::now();
+        let mut wake: Option<Instant> = None;
+        if self.shaders.is_some() {
+            let modified = shaders_modified();
+            if modified > self.shaders {
+                self.shaders = modified;
+                self.reload_shaders();
+            }
+            wake = Some(now + SHADER_CHECK);
         }
-        let modified = shaders_modified();
-        if modified > self.shaders {
-            self.shaders = modified;
-            if let Some(open) = &mut self.open {
-                open.viewer.reload_shaders();
-                open.window.request_redraw();
+        for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
+            match open.next {
+                Some(at) if at <= now => {
+                    open.next = None;
+                    open.window.request_redraw();
+                }
+                Some(at) => wake = Some(wake.map_or(at, |wake| wake.min(at))),
+                None => {}
             }
         }
-        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + SHADER_CHECK));
+        event_loop.set_control_flow(wake.map_or(ControlFlow::Wait, ControlFlow::WaitUntil));
     }
 }
 
@@ -332,6 +461,8 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::Escape | NamedKey::BrowserBack => Key::Escape,
             NamedKey::Enter | NamedKey::Space => Key::Enter,
             NamedKey::Tab => Key::Tab(shift),
+            NamedKey::ContextMenu => Key::Menu,
+            NamedKey::F10 if shift => Key::Menu,
             NamedKey::F5 => Key::Rescan,
             NamedKey::F11 => Key::Fullscreen,
             _ => return None,
@@ -343,6 +474,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "," | "s" | "S" => Key::Settings,
             "o" | "O" => Key::AddFolder,
             "d" | "D" => Key::FindDuplicates,
+            "m" | "M" => Key::Menu,
             "f" | "F" => Key::Fullscreen,
             _ => return None,
         },

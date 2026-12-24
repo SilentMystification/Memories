@@ -11,7 +11,7 @@ use std::ops::Range;
 #[repr(C)]
 pub struct Globals {
     pub size: [f32; 2],
-    pub center: [f32; 2],
+    pub padding: [f32; 2],
     pub outside: [f32; 4],
     pub inside: [f32; 4],
     pub zoom: f32,
@@ -32,6 +32,15 @@ pub struct PhotoQuad {
     pub padding: [f32; 2],
 }
 
+/// Matches `Turn` in photos.wgsl.
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct TurnData {
+    /// Relative to the center of the view.
+    pub center: [f32; 2],
+    pub direction: [f32; 2],
+}
+
 /// Types made only of 32-bit numbers, without padding between them.
 ///
 /// # Safety
@@ -41,6 +50,7 @@ pub unsafe trait Plain: Copy {}
 unsafe impl Plain for Globals {}
 unsafe impl Plain for PhotoQuad {}
 unsafe impl Plain for Shape {}
+unsafe impl Plain for TurnData {}
 unsafe impl Plain for memories_engine::BasePhoto {}
 
 pub fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
@@ -136,6 +146,9 @@ pub struct Renderer {
     /// Storage buffer, image array and sampler.
     images_layout: wgpu::BindGroupLayout,
     ui_layout: wgpu::BindGroupLayout,
+    turns_layout: wgpu::BindGroupLayout,
+    turns: Growing,
+    turns_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
@@ -158,6 +171,8 @@ pub struct FrameData<'a> {
     pub shapes: &'a [Shape],
     /// The first shapes go below the photos, the rest above.
     pub shapes_below: u32,
+    /// One per group of the scene. Used by the base layer.
+    pub turns: &'a [TurnData],
     /// Bind group and instance ranges of the base layer.
     pub base: Option<(&'a wgpu::BindGroup, &'a [Range<u32>])>,
     pub draws: &'a [Draw<'a>],
@@ -215,6 +230,9 @@ impl Renderer {
                 texture(1, wgpu::TextureViewDimension::D2),
             ],
         );
+        let turns_layout = layout("turns", &[buffer(0, storage)]);
+        let turns = Growing::new(gpu, "turns");
+        let turns_group = turns_group(gpu, &turns_layout, &turns.buffer);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -256,7 +274,7 @@ impl Renderer {
             gpu,
             format,
             &Shaders::default(),
-            [&globals_layout, &images_layout, &ui_layout],
+            [&globals_layout, &images_layout, &ui_layout, &turns_layout],
         );
         Self {
             format,
@@ -264,6 +282,9 @@ impl Renderer {
             globals_layout,
             images_layout,
             ui_layout,
+            turns_layout,
+            turns,
+            turns_group,
             globals,
             globals_group,
             sampler,
@@ -279,7 +300,12 @@ impl Renderer {
     /// the compiler's message is returned.
     pub fn replace_shaders(&mut self, gpu: &Gpu, shaders: &Shaders) -> Result<(), String> {
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let layouts = [&self.globals_layout, &self.images_layout, &self.ui_layout];
+        let layouts = [
+            &self.globals_layout,
+            &self.images_layout,
+            &self.ui_layout,
+            &self.turns_layout,
+        ];
         let pipelines = pipelines(gpu, self.format, shaders, layouts);
         match memories_gpu::block_on(scope.pop()) {
             Some(error) => Err(error.to_string()),
@@ -345,6 +371,9 @@ impl Renderer {
         if self.shapes.write(gpu, bytes_of(frame.shapes)) {
             self.ui_group = ui_group(gpu, &self.ui_layout, &self.shapes.buffer, &self.glyphs);
         }
+        if self.turns.write(gpu, bytes_of(frame.turns)) {
+            self.turns_group = turns_group(gpu, &self.turns_layout, &self.turns.buffer);
+        }
         gpu.queue
             .write_buffer(&self.globals, 0, bytes_of(&[frame.globals]));
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -377,6 +406,7 @@ impl Renderer {
             if let Some((group, ranges)) = frame.base {
                 pass.set_pipeline(&self.pipelines.base);
                 pass.set_bind_group(1, group, &[]);
+                pass.set_bind_group(2, &self.turns_group, &[]);
                 for range in ranges {
                     pass.draw(0..4, range.clone());
                 }
@@ -390,6 +420,17 @@ impl Renderer {
         }
         gpu.queue.submit([encoder.finish()]);
     }
+}
+
+fn turns_group(gpu: &Gpu, layout: &wgpu::BindGroupLayout, turns: &wgpu::Buffer) -> wgpu::BindGroup {
+    gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("turns"),
+        layout,
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: turns.as_entire_binding(),
+        }],
+    })
 }
 
 fn ui_group(
@@ -420,7 +461,7 @@ fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     shaders: &Shaders,
-    [globals, images, ui]: [&wgpu::BindGroupLayout; 3],
+    [globals, images, ui, turns]: [&wgpu::BindGroupLayout; 4],
 ) -> Pipelines {
     let module = |label, source: &str| {
         gpu.device
@@ -431,10 +472,10 @@ fn pipelines(
     };
     let pipeline = |module: &wgpu::ShaderModule,
                     [vertex, fragment]: [&str; 2],
-                    group: Option<&wgpu::BindGroupLayout>,
+                    groups: &[&wgpu::BindGroupLayout],
                     topology| {
         let layouts: Vec<_> = std::iter::once(Some(globals))
-            .chain(group.map(Some))
+            .chain(groups.iter().copied().map(Some))
             .collect();
         let layout = gpu
             .device
@@ -479,20 +520,20 @@ fn pipelines(
     let photos = module("photos", &shaders.photos);
     let shapes = module("ui", &shaders.ui);
     Pipelines {
-        background: pipeline(&background, ["vertex", "fragment"], None, list),
+        background: pipeline(&background, ["vertex", "fragment"], &[], list),
         base: pipeline(
             &photos,
             ["base_vertex", "base_fragment"],
-            Some(images),
+            &[images, turns],
             strip,
         ),
         photo: pipeline(
             &photos,
             ["photo_vertex", "photo_fragment"],
-            Some(images),
+            &[images],
             strip,
         ),
-        ui: pipeline(&shapes, ["vertex", "fragment"], Some(ui), strip),
+        ui: pipeline(&shapes, ["vertex", "fragment"], &[ui], strip),
     }
 }
 

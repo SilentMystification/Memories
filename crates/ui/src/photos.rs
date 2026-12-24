@@ -2,6 +2,7 @@
 //! images are missing.
 
 use crate::camera::Camera;
+use crate::motion::Motion;
 use crate::renderer::{bytes_of, rgba_texture, Draw, Growing, PhotoQuad, Renderer};
 use crate::Point;
 use memories_codec::bc1;
@@ -22,6 +23,9 @@ const BASE_PX: f64 = 64.0;
 const SMALLEST_PX: f64 = 1.5;
 /// Seconds for a sharper image to replace a softer one.
 const FADE: f64 = 0.18;
+/// Seconds for which an image counts as still on screen. Several windows take
+/// turns drawing.
+const IN_USE: f64 = 0.25;
 /// Bytes uploaded per frame. More would delay the frame.
 const UPLOAD_BUDGET: usize = 8 << 20;
 /// Limits for decoded originals on the GPU.
@@ -115,7 +119,7 @@ struct Slot {
     index: u32,
     width: u32,
     height: u32,
-    last_used: u64,
+    last_used: f64,
     loaded: f64,
 }
 
@@ -154,18 +158,18 @@ impl Tier {
         ]
     }
 
-    /// Finds room, evicting images not used in this frame.
-    fn allocate(&mut self, frame: u64) -> Option<u32> {
+    /// Finds room, evicting images that no window has just drawn.
+    fn allocate(&mut self, now: f64) -> Option<u32> {
         if self.free.is_empty() {
-            let mut old: Vec<(u64, PhotoId)> = self
+            let mut old: Vec<(f64, PhotoId)> = self
                 .slots
                 .iter()
-                .filter(|(_, slot)| slot.last_used + 1 < frame)
+                .filter(|(_, slot)| now - slot.last_used > IN_USE)
                 .map(|(photo, slot)| (slot.last_used, *photo))
                 .collect();
             // Several at once, so that this search is rare.
             let count = (old.len() / 4).max(1).min(old.len());
-            old.sort_unstable();
+            old.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
             for (_, photo) in &old[..count] {
                 self.free
                     .extend(self.slots.remove(photo).map(|slot| slot.index));
@@ -193,28 +197,52 @@ struct Sharp {
     group: Option<(u32, wgpu::BindGroup)>,
     longest: u32,
     full: bool,
-    last_used: u64,
+    last_used: f64,
     loaded: f64,
 }
 
+/// The base layer of one window.
+pub struct Base {
+    buffer: Growing,
+    /// Made for this generation of the 8 px atlas.
+    group: Option<(u32, wgpu::BindGroup)>,
+}
+
+impl Base {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            buffer: Growing::new(gpu, "base layer"),
+            group: None,
+        }
+    }
+
+    pub fn set_scene(&mut self, gpu: &Gpu, scene: &Scene) {
+        if self.buffer.write(gpu, bytes_of(&scene.base)) {
+            self.group = None;
+        }
+    }
+}
+
+/// Images on the GPU, used by all windows.
 pub struct Photos {
     format: Format,
     tiers: HashMap<ThumbSize, Tier>,
     originals: HashMap<PhotoId, Sharp>,
     unreadable: HashSet<PhotoId>,
     pending: VecDeque<(PhotoId, Thumb)>,
-    base: Growing,
-    base_group: Option<wgpu::BindGroup>,
     tiny: wgpu::Texture,
+    tiny_group: Option<([u32; 2], wgpu::BindGroup)>,
+    /// Changes when `tiny` is replaced by a larger texture.
+    tiny_generation: u32,
     /// Kept until a scene with the same epoch arrives.
     tiny_pending: Vec<TinyLines>,
     epoch: u32,
-    frame: u64,
 }
 
 /// How the scene is looked at.
 pub struct Look<'a> {
     pub camera: &'a Camera,
+    pub motion: &'a Motion,
     pub size: [f32; 2],
     pub cursor: Point,
     /// Largest stored thumbnail.
@@ -259,19 +287,17 @@ impl Photos {
             originals: HashMap::new(),
             unreadable: HashSet::new(),
             pending: VecDeque::new(),
-            base: Growing::new(gpu, "base layer"),
-            base_group: None,
             tiny: atlas(gpu, "tiny", format, [TINY_LINE * 8; 2], 1),
+            tiny_group: None,
+            tiny_generation: 0,
             tiny_pending: Vec::new(),
             epoch: 0,
-            frame: 0,
         }
     }
 
-    pub fn set_scene(&mut self, gpu: &Gpu, scene: &Scene) {
-        self.epoch = scene.epoch;
-        self.base.write(gpu, bytes_of(&scene.base));
-        self.base_group = None;
+    /// Prepares for scenes with this [`Scene::epoch`].
+    pub fn set_epoch(&mut self, gpu: &Gpu, epoch: u32) {
+        self.epoch = epoch;
         // Files may be back, or in another place.
         self.unreadable.clear();
         for lines in std::mem::take(&mut self.tiny_pending) {
@@ -302,7 +328,7 @@ impl Photos {
             );
             gpu.queue.submit([encoder.finish()]);
             self.tiny = new;
-            self.base_group = None;
+            self.tiny_generation += 1;
         }
         for (i, bytes) in lines
             .bytes
@@ -331,7 +357,7 @@ impl Photos {
             group: None,
             longest: original.width.max(original.height),
             full: original.full,
-            last_used: self.frame,
+            last_used: now,
             loaded: now,
         };
         // A sharper version replaces the old one without fading again.
@@ -349,7 +375,7 @@ impl Photos {
                 .originals
                 .iter()
                 .filter(|(photo, _)| **photo != original.photo)
-                .min_by_key(|(_, sharp)| sharp.last_used)
+                .min_by(|(_, a), (_, b)| a.last_used.total_cmp(&b.last_used))
                 .map(|(photo, _)| *photo);
             let Some(oldest) = oldest else { break };
             self.originals.remove(&oldest);
@@ -374,7 +400,7 @@ impl Photos {
                 .or_insert_with(|| Tier::new(gpu, thumb.size, format));
             let index = match tier.slots.get(&photo) {
                 Some(slot) => slot.index,
-                None => match tier.allocate(self.frame) {
+                None => match tier.allocate(now) {
                     Some(index) => index,
                     // Everything is on screen. The softer image has to do.
                     None => continue,
@@ -389,7 +415,7 @@ impl Photos {
                     index,
                     width: thumb.width,
                     height: thumb.height,
-                    last_used: self.frame,
+                    last_used: now,
                     loaded: now,
                 },
             );
@@ -400,13 +426,13 @@ impl Photos {
     pub fn plan(&mut self, gpu: &Gpu, scene: &Scene, look: &Look) -> Plan {
         let Look {
             camera,
+            motion,
             size,
             cursor,
             max,
             still,
             now,
         } = *look;
-        self.frame += 1;
         self.upload_thumbs(gpu, now);
         let zoom = camera.view.zoom;
         let mut plan = Plan {
@@ -424,7 +450,7 @@ impl Photos {
         }
         let detail = typical >= DETAIL_PX;
         let margin = if detail { 0.25 } else { 0.0 };
-        let ranges = visible_leaves(scene, camera, size, margin);
+        let ranges = visible_leaves(scene, motion, camera, size, margin);
         if typical < BASE_PX {
             plan.base = ranges
                 .iter()
@@ -443,7 +469,8 @@ impl Photos {
         for index in ranges.into_iter().flatten() {
             let index = index as usize;
             let base = &scene.base[index];
-            let center = camera.to_window(base.x as f64, base.y as f64);
+            let [x, y] = motion.photo(scene, index);
+            let center = camera.to_window(x, y);
             let quad_size = [base.width * zoom as f32, base.height * zoom as f32];
             let outside = |scale: f32| {
                 (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
@@ -496,7 +523,7 @@ impl Photos {
                     plan.wants.push(want(Source::Original(px)));
                 }
                 if let Some(sharp) = sharp {
-                    sharp.last_used = self.frame;
+                    sharp.last_used = now;
                     let alpha = fade(sharp.loaded, now);
                     covered = alpha == 1.0;
                     plan.busy |= !covered;
@@ -522,7 +549,7 @@ impl Photos {
                 let Some(slot) = tier.slots.get_mut(&photo) else {
                     continue;
                 };
-                slot.last_used = self.frame;
+                slot.last_used = now;
                 let alpha = fade(slot.loaded, now);
                 let (uv, layer) = tier.quad(&tier.slots[&photo]);
                 let item = (Images::Tier(tier_size), quad(uv, layer, alpha));
@@ -566,7 +593,7 @@ impl Photos {
         gpu: &Gpu,
         renderer: &Renderer,
         plan: &Plan,
-        tiny: &'a mut Option<(u32, wgpu::BindGroup)>,
+        base: &'a mut Base,
     ) -> (Option<&'a wgpu::BindGroup>, Vec<Draw<'a>>) {
         let generation = renderer.generation;
         let refresh = |group: &mut Option<(u32, wgpu::BindGroup)>, texture: &wgpu::Texture| {
@@ -574,13 +601,20 @@ impl Photos {
                 *group = Some((generation, renderer.image_group(gpu, texture, None)));
             }
         };
-        if self.base_group.is_none() {
-            let group = renderer.image_group(gpu, &self.tiny, Some(&self.base.buffer));
-            self.base_group = Some(group);
-            // The texture may be new as well.
-            *tiny = None;
+        let atlas = self.tiny_generation;
+        if base.group.as_ref().is_none_or(|(made, _)| *made != atlas) {
+            let group = renderer.image_group(gpu, &self.tiny, Some(&base.buffer.buffer));
+            base.group = Some((atlas, group));
         }
-        refresh(tiny, &self.tiny);
+        let current = [generation, atlas];
+        if self
+            .tiny_group
+            .as_ref()
+            .is_none_or(|(made, _)| *made != current)
+        {
+            let group = renderer.image_group(gpu, &self.tiny, None);
+            self.tiny_group = Some((current, group));
+        }
         for (images, _) in &plan.batches {
             match images {
                 Images::Tiny => {}
@@ -596,13 +630,10 @@ impl Photos {
                 }
             }
         }
-        let group = |images: &Images| {
-            let group = match images {
-                Images::Tiny => &*tiny,
-                Images::Tier(size) => &self.tiers.get(size)?.group,
-                Images::Original(photo) => &self.originals.get(photo)?.group,
-            };
-            group.as_ref().map(|(_, group)| group)
+        let group = |images: &Images| match images {
+            Images::Tiny => self.tiny_group.as_ref().map(|(_, group)| group),
+            Images::Tier(size) => Some(&self.tiers.get(size)?.group.as_ref()?.1),
+            Images::Original(photo) => Some(&self.originals.get(photo)?.group.as_ref()?.1),
         };
         let draws = plan.batches.iter().filter_map(|(images, quads)| {
             Some(Draw {
@@ -610,7 +641,7 @@ impl Photos {
                 quads: quads.clone(),
             })
         });
-        (self.base_group.as_ref(), draws.collect())
+        (base.group.as_ref().map(|(_, group)| group), draws.collect())
     }
 }
 
@@ -647,6 +678,7 @@ fn tiny_uv(slot: u32, size: u32) -> [f32; 4] {
 /// center and radius in pixels. Returning false skips what is inside.
 pub fn visit_groups(
     scene: &Scene,
+    motion: &Motion,
     camera: &Camera,
     size: [f32; 2],
     margin: f64,
@@ -655,7 +687,7 @@ pub fn visit_groups(
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let center = camera.to_window(group.x, group.y);
+        let center = camera.to_window(motion.turns[index].x, motion.turns[index].y);
         let radius = (group.radius * camera.view.zoom) as f32;
         let [w, h] = size.map(|side| side * (0.5 + margin as f32));
         // Distance from the window to the center of the circle.
@@ -671,9 +703,15 @@ pub fn visit_groups(
 }
 
 /// Ranges of photos whose group is at least partly visible.
-fn visible_leaves(scene: &Scene, camera: &Camera, size: [f32; 2], margin: f64) -> Vec<Range<u32>> {
+fn visible_leaves(
+    scene: &Scene,
+    motion: &Motion,
+    camera: &Camera,
+    size: [f32; 2],
+    margin: f64,
+) -> Vec<Range<u32>> {
     let mut ranges: Vec<Range<u32>> = Vec::new();
-    visit_groups(scene, camera, size, margin, |index, _, _| {
+    visit_groups(scene, motion, camera, size, margin, |index, _, _| {
         if scene.layout.is_leaf(index) {
             let photos = scene.layout.groups[index as usize].photos.clone();
             match ranges.last_mut() {
@@ -687,17 +725,16 @@ fn visible_leaves(scene: &Scene, camera: &Camera, size: [f32; 2], margin: f64) -
 }
 
 /// The photo at a canvas position.
-pub fn photo_at(scene: &Scene, [x, y]: [f64; 2]) -> Option<usize> {
+pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
+        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
         if inside && scene.layout.is_leaf(index as u32) {
             let photos = group.photos.start as usize..group.photos.end as usize;
             return photos.into_iter().find(|&i| {
-                let p = &scene.base[i];
-                (p.x as f64 - x).abs() <= p.width as f64 / 2.0
-                    && (p.y as f64 - y).abs() <= p.height as f64 / 2.0
+                let ([px, py], p) = (motion.photo(scene, i), &scene.base[i]);
+                (px - x).abs() <= p.width as f64 / 2.0 && (py - y).abs() <= p.height as f64 / 2.0
             });
         }
         index = if inside {
@@ -710,20 +747,20 @@ pub fn photo_at(scene: &Scene, [x, y]: [f64; 2]) -> Option<usize> {
 }
 
 /// The photo closest to a canvas position.
-pub fn nearest_photo(scene: &Scene, [x, y]: [f64; 2]) -> Option<usize> {
+pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
     let distance = |i: &usize| {
-        let p = &scene.base[*i];
-        (p.x as f64 - x).hypot(p.y as f64 - y)
+        let [px, py] = motion.photo(scene, *i);
+        (px - x).hypot(py - y)
     };
     (0..scene.base.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
 }
 
 /// The innermost group at a canvas position.
-pub fn group_at(scene: &Scene, [x, y]: [f64; 2]) -> Option<u32> {
+pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32> {
     let groups = &scene.layout.groups;
     let (mut index, mut found) = (0, None);
     while let Some(group) = groups.get(index) {
-        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
+        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
         if inside {
             found = Some(index as u32);
         }

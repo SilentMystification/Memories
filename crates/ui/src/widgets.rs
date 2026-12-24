@@ -5,6 +5,7 @@ use crate::shape::Shapes;
 use crate::text::Text;
 use crate::theme::{alpha, mix, Color, Theme};
 use crate::{Point, Rect};
+use std::collections::HashMap;
 
 /// Smallest side of anything tappable, in logical pixels. About 9 mm on a
 /// touchscreen, as platform guidelines recommend.
@@ -26,11 +27,38 @@ pub struct Interaction {
     pub focus: Option<Id>,
     /// Controls of the last frame in drawing order.
     targets: Vec<(Id, Rect)>,
+    /// How far each control has reacted: 0 at rest, about 1 hovered, 2 pressed.
+    reactions: HashMap<Id, f32>,
     /// Areas that hide the canvas from the pointer.
     blockers: Vec<Rect>,
 }
 
 impl Interaction {
+    /// Lets controls react smoothly. Returns whether any still changes.
+    pub fn animate(&mut self, seconds: f64) -> bool {
+        let step = 1.0 - (-seconds / 0.05).exp() as f32;
+        let mut busy = false;
+        let reactions = &mut self.reactions;
+        for (id, rect) in &self.targets {
+            let goal = if self.pressed == Some(*id) {
+                2.0
+            } else if self.hover.is_some_and(|at| rect.contains(at)) {
+                1.0
+            } else {
+                0.0
+            };
+            // New controls start small and grow to their size.
+            let now = reactions.entry(*id).or_insert(-4.0);
+            *now += (goal - *now) * step;
+            if (goal - *now).abs() < 0.01 {
+                *now = goal;
+            }
+            busy |= *now != goal;
+        }
+        reactions.retain(|id, _| self.targets.iter().any(|(other, _)| other == id));
+        busy
+    }
+
     pub fn target_at(&self, at: Point) -> Option<Id> {
         let hit = |(_, rect): &&(Id, Rect)| rect.contains(at);
         self.targets.iter().rev().find(hit).map(|(id, _)| *id)
@@ -138,8 +166,8 @@ impl<'a> Widgets<'a> {
         );
     }
 
-    /// Makes an area tappable. Returns whether it was activated, and how
-    /// strongly to highlight it.
+    /// Makes an area tappable. Returns whether it was activated, and
+    /// its reaction, to pass to [`Widgets::alive`].
     pub fn target(&mut self, id: Id, rect: Rect) -> (bool, f32) {
         let smallest = TARGET * self.scale - 0.5;
         debug_assert!(rect.w >= smallest && rect.h >= smallest, "too small to tap");
@@ -157,22 +185,33 @@ impl<'a> Widgets<'a> {
             }
         };
         self.targets.push((id, visible));
-        let highlight = if self.interaction.pressed == Some(id) {
-            0.18
-        } else if self
-            .interaction
-            .hover
-            .is_some_and(|at| visible.contains(at))
-        {
-            0.08
+        let reaction = self.interaction.reactions.get(&id).copied();
+        (
+            self.interaction.clicked == Some(id),
+            reaction.unwrap_or(-4.0),
+        )
+    }
+
+    /// Where to draw a control, and how strongly to highlight it. It grows when
+    /// it appears or is hovered, and gives way under a finger.
+    pub fn alive(&self, rect: Rect, reaction: f32) -> (Rect, f32) {
+        let grow = if reaction > 1.0 {
+            2.0 - 4.0 * (reaction - 1.0)
         } else {
-            0.0
+            2.0 * reaction
         };
-        (self.interaction.clicked == Some(id), highlight)
+        let highlight = 0.09 * reaction.max(0.0);
+        (rect.inset(-grow * self.scale), highlight)
     }
 
     pub fn icon_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
-        let (clicked, highlight) = self.target(id, rect);
+        self.turning_button(id, rect, icon, 0.0)
+    }
+
+    /// An icon button whose icon is turned by an angle.
+    pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
         self.surface(rect, 14.0);
         self.shapes
             .rounded(rect, 14.0 * self.scale, alpha(self.theme.ink, highlight));
@@ -180,7 +219,8 @@ impl<'a> Widgets<'a> {
             self.shapes,
             icon,
             rect.center(),
-            11.0 * self.scale,
+            11.0 * self.scale + (rect.w - TARGET * self.scale) * 0.25,
+            angle,
             self.theme.ink,
         );
         clicked
@@ -195,7 +235,8 @@ impl<'a> Widgets<'a> {
         label: &str,
         main: bool,
     ) -> bool {
-        let (clicked, highlight) = self.target(id, rect);
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
         let theme = self.theme;
         let (fill, ink) = if main {
             (mix(theme.accent, theme.ink, highlight), theme.surface)
@@ -217,7 +258,7 @@ impl<'a> Widgets<'a> {
         let left = x - width / 2.0;
         if let Some(icon) = icon {
             let at = [left + 9.0 * self.scale, y];
-            icons::draw(self.shapes, icon, at, 8.0 * self.scale, ink);
+            icons::draw(self.shapes, icon, at, 8.0 * self.scale, 0.0, ink);
         }
         self.text
             .draw(self.shapes, &label, left + space, y, size, ink);
@@ -226,7 +267,8 @@ impl<'a> Widgets<'a> {
 
     /// A row with a label, a smaller note and a switch.
     pub fn toggle(&mut self, id: Id, rect: Rect, label: &str, note: &str, on: bool) -> bool {
-        let (clicked, highlight) = self.target(id, rect);
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
         self.shapes
             .rounded(rect, 12.0 * self.scale, alpha(self.theme.ink, highlight));
         let s = self.scale;

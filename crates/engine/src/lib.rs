@@ -18,7 +18,7 @@ pub use memories_catalog::{Folder, Snapshot};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
-pub use scene::{BasePhoto, Scene};
+pub use scene::{BasePhoto, Scene, View};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 
 use coordinator::Command;
@@ -26,6 +26,12 @@ use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
+
+/// Identifies what one window shows.
+pub type ViewId = u32;
+
+/// Shows the whole library.
+pub const MAIN_VIEW: ViewId = 0;
 
 /// Called whenever an event is waiting, from any thread.
 pub type Waker = Arc<dyn Fn() + Send + Sync>;
@@ -38,6 +44,8 @@ pub struct Preferences {
     pub criteria: Vec<Criterion>,
     /// Name of the background theme. Only the UI interprets it.
     pub theme: String,
+    /// The photo cloud moves slowly when seen from a distance.
+    pub motion: bool,
 }
 
 impl Default for Preferences {
@@ -46,6 +54,7 @@ impl Default for Preferences {
             settings: Settings::default(),
             criteria: vec![Criterion::Year, Criterion::Day],
             theme: "Midnight".into(),
+            motion: true,
         }
     }
 }
@@ -89,8 +98,9 @@ pub struct Original {
 pub enum Event {
     /// Sent once at the start.
     Preferences(Preferences),
-    /// New photos, groups or positions.
-    Scene(Arc<Scene>),
+    /// New photos, groups or positions, for [`MAIN_VIEW`] or one from
+    /// [`Engine::open_view`].
+    Scene(ViewId, Arc<Scene>),
     /// 8 px images for [`BasePhoto::slot`].
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
@@ -195,6 +205,17 @@ impl Engine {
     /// Goes back from duplicates to all photos.
     pub fn show_all_photos(&self) {
         self.send(Command::ShowAllPhotos);
+    }
+
+    /// Shows some photos apart from the others, as [`Event::Scene`] with this ID.
+    /// It follows changes of the library until it is closed.
+    pub fn open_view(&self, id: ViewId, view: View) {
+        debug_assert_ne!(id, MAIN_VIEW);
+        self.send(Command::OpenView(id, view));
+    }
+
+    pub fn close_view(&self, id: ViewId) {
+        self.send(Command::CloseView(id));
     }
 
     /// Asks where the file of a photo is.

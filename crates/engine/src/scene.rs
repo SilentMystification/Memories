@@ -1,4 +1,4 @@
-use crate::DuplicateSet;
+use crate::{DuplicateSet, ViewId};
 use memories_catalog::Snapshot;
 use memories_cluster::{layout, Criterion, Layout, Photos};
 use memories_core::{PhotoId, ThumbSize};
@@ -9,7 +9,7 @@ use std::sync::Arc;
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[repr(C)]
 pub struct BasePhoto {
-    /// Center, in photo units.
+    /// Center relative to that of its group, in photo units.
     pub x: f32,
     pub y: f32,
     /// Size. The diagonal is 1.
@@ -19,6 +19,9 @@ pub struct BasePhoto {
     pub slot: u32,
     /// Size of the 8 px image: width, then height in the next byte.
     pub tiny_size: u32,
+    /// Index of the group that directly holds the photo.
+    pub group: u32,
+    pub padding: u32,
 }
 
 /// Everything there is to draw. Never changes once published.
@@ -50,21 +53,44 @@ impl Scene {
     }
 }
 
+/// A choice of photos for a window of its own.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    /// Label of the outermost group.
+    pub title: String,
+    pub photos: Vec<PhotoId>,
+    pub criteria: Vec<Criterion>,
+}
+
 pub(crate) struct Built {
     pub scene: Scene,
+    pub views: Vec<(ViewId, Arc<Scene>)>,
     /// Photos whose thumbnails do not exist or are outdated.
     pub missing: Vec<PhotoId>,
 }
 
-pub(crate) fn build(
-    snapshot: Snapshot,
-    criteria: Vec<Criterion>,
-    slots: &[(PhotoId, u32)],
-    epoch: u32,
-    max: ThumbSize,
-    reader: &Reader,
-    duplicates: Option<&[DuplicateSet]>,
-) -> Built {
+/// What to build.
+#[derive(Clone)]
+pub(crate) struct Request {
+    pub snapshot: Snapshot,
+    pub criteria: Vec<Criterion>,
+    pub epoch: u32,
+    pub max: ThumbSize,
+    /// Shows only these.
+    pub duplicates: Option<Arc<Vec<DuplicateSet>>>,
+    pub views: Vec<(ViewId, Arc<View>)>,
+}
+
+pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader) -> Built {
+    let Request {
+        snapshot,
+        criteria,
+        epoch,
+        max,
+        duplicates,
+        views,
+    } = request;
+    let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let photos = Arc::clone(&snapshot.photos);
     let shown = snapshot.shown();
     let input = Photos {
@@ -77,39 +103,10 @@ pub(crate) fn build(
         None => layout(input, &shown, &criteria, slots),
         Some(sets) => duplicate_layout(input, &shown, sets),
     };
-    let labels = layout
-        .groups
+    let views = views
         .iter()
-        .map(|group| match group.depth.checked_sub(1) {
-            None if duplicates.is_some() => "Duplicates".into(),
-            Some(_) if duplicates.is_some() => {
-                let exact = duplicates.is_some_and(|sets| sets[group.key as usize].exact);
-                let kind = if exact { "Identical" } else { "Converted" };
-                kind.into()
-            }
-            None => "All photos".into(),
-            Some(level) => label(&snapshot, criteria[level as usize], group.key),
-        })
+        .map(|(id, view)| (*id, Arc::new(view_scene(&snapshot, &shown, view, epoch))))
         .collect();
-    let base = layout
-        .photos
-        .iter()
-        .map(|placed| {
-            let row = placed.row as usize;
-            let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
-            let diagonal = (w as f32).hypot(h as f32);
-            let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
-            BasePhoto {
-                x: placed.x,
-                y: placed.y,
-                width: w as f32 / diagonal,
-                height: h as f32 / diagonal,
-                slot: placed.row,
-                tiny_size: tiny_w | tiny_h << 8,
-            }
-        })
-        .collect();
-
     let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
     let missing = shown
         .iter()
@@ -127,16 +124,101 @@ pub(crate) fn build(
         .map(|row| photos.id[row])
         .collect();
     Built {
-        scene: Scene {
-            snapshot,
-            criteria,
-            layout,
-            labels,
-            base,
-            duplicates: duplicates.is_some(),
-            epoch,
-        },
+        scene: assemble(snapshot, criteria, layout, duplicates, "All photos", epoch),
+        views,
         missing,
+    }
+}
+
+/// Places only the photos of a view. Their positions are not saved.
+fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Scene {
+    let photos = &snapshot.photos;
+    let mut rows: Vec<u32> = view
+        .photos
+        .iter()
+        .filter_map(|photo| photos.position(*photo))
+        .map(|row| row as u32)
+        .filter(|row| shown.binary_search(row).is_ok())
+        .collect();
+    rows.sort_unstable();
+    rows.dedup();
+    fn pick<T: Copy>(column: &[T], rows: &[u32]) -> Vec<T> {
+        rows.iter().map(|&row| column[row as usize]).collect()
+    }
+    let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
+    let (device, folder) = (pick(&photos.device, &rows), pick(&photos.folder, &rows));
+    let input = Photos {
+        id: &id,
+        taken: &taken,
+        device: &device,
+        folder: &folder,
+    };
+    let all: Vec<u32> = (0..rows.len() as u32).collect();
+    let mut layout = layout(input, &all, &view.criteria, &[]);
+    layout.new_slots.clear();
+    for placed in &mut layout.photos {
+        placed.row = rows[placed.row as usize];
+    }
+    let criteria = view.criteria.clone();
+    assemble(snapshot.clone(), criteria, layout, None, &view.title, epoch)
+}
+
+fn assemble(
+    snapshot: Snapshot,
+    criteria: Vec<Criterion>,
+    layout: Layout,
+    duplicates: Option<&[DuplicateSet]>,
+    title: &str,
+    epoch: u32,
+) -> Scene {
+    let photos = Arc::clone(&snapshot.photos);
+    let labels = layout
+        .groups
+        .iter()
+        .map(|group| match group.depth.checked_sub(1) {
+            None if duplicates.is_some() => "Duplicates".into(),
+            Some(_) if duplicates.is_some() => {
+                let exact = duplicates.is_some_and(|sets| sets[group.key as usize].exact);
+                let kind = if exact { "Identical" } else { "Converted" };
+                kind.into()
+            }
+            None => title.into(),
+            Some(level) => label(&snapshot, criteria[level as usize], group.key),
+        })
+        .collect();
+    let leaves = (0..layout.groups.len()).filter(|&i| layout.is_leaf(i as u32));
+    let base = leaves
+        .flat_map(|i| {
+            let photos = layout.groups[i].photos.clone();
+            photos.map(move |photo| (i, photo as usize))
+        })
+        .map(|(i, photo)| {
+            let (group, placed) = (&layout.groups[i], &layout.photos[photo]);
+            let row = placed.row as usize;
+            let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
+            let diagonal = (w as f32).hypot(h as f32);
+            let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
+            BasePhoto {
+                x: (placed.x as f64 - group.x) as f32,
+                y: (placed.y as f64 - group.y) as f32,
+                width: w as f32 / diagonal,
+                height: h as f32 / diagonal,
+                slot: placed.row,
+                tiny_size: tiny_w | tiny_h << 8,
+                group: i as u32,
+                padding: 0,
+            }
+        })
+        .collect();
+
+    Scene {
+        snapshot,
+        criteria,
+        layout,
+        labels,
+        base,
+        duplicates: duplicates.is_some(),
+        epoch,
     }
 }
 

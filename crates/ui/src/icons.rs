@@ -1,4 +1,4 @@
-//! Icons as strokes. `r` is half the icon's size.
+//! Icons as strokes. `r` is half the icon's size, `angle` turns it clockwise.
 
 use crate::shape::Shapes;
 use crate::theme::Color;
@@ -17,11 +17,17 @@ pub enum Icon {
     Minus,
 }
 
-pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, color: Color) {
+pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
+    let (sin, cos) = angle.sin_cos();
     let width = (r * 0.2).max(1.2);
     let mut path = |points: &[[f32; 2]]| {
         for pair in points.windows(2) {
-            let at = |p: [f32; 2]| [center[0] + p[0] * r, center[1] + p[1] * r];
+            let at = |[x, y]: [f32; 2]| {
+                [
+                    center[0] + (x * cos - y * sin) * r,
+                    center[1] + (x * sin + y * cos) * r,
+                ]
+            };
             shapes.line(at(pair[0]), at(pair[1]), width, color);
         }
     };

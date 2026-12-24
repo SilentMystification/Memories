@@ -46,8 +46,8 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 | Zoom | pinch | wheel | + and - |
 | Open photo or group | tap | click | Enter |
 | Next photo | | | left, right |
-| Back out | tap the open photo | click it | Escape |
-| Photo details | long press | right click | |
+| Back out, or close an extra window | tap the open photo | click it | Escape |
+| Menu: open, new window, details | long press | right click | M or the menu key |
 | Show everything | button | button | Home or 0 |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |

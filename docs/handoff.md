@@ -52,7 +52,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 ## Missing
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
 - GPU decoding of originals for viewing, and of progressive files.
-- "Open in New Window". It belongs in a menu for right click and long press, which now show photo details.
+- Choosing any set of photos for a new window. A photo or a whole group can be opened in one.
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Color profiles: wide-gamut photos look slightly dull.
 - RAW files without a JPEG are counted but not shown. HEIC is not supported.

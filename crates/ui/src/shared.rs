@@ -1,0 +1,163 @@
+//! What all windows have in common: the engine, images on the GPU, fonts and
+//! settings.
+
+use crate::photos::Photos;
+use crate::renderer::{Renderer, Shaders};
+use crate::text::{Fonts, Text};
+use crate::theme::{by_name, Theme};
+use crate::viewer::Viewer;
+use memories_engine::{Engine, Event, FolderId, Preferences, Progress, ViewId, Want, MAIN_VIEW};
+use memories_gpu::{wgpu, Gpu};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Shortest time between two lists of wanted images, in seconds.
+const WANT_INTERVAL: f64 = 0.05;
+
+pub struct Shared {
+    pub(crate) gpu: Gpu,
+    pub(crate) engine: Engine,
+    pub(crate) renderer: Renderer,
+    pub(crate) photos: Photos,
+    pub(crate) text: Text,
+    pub(crate) preferences: Preferences,
+    pub(crate) progress: Progress,
+    pub(crate) fatal: Option<String>,
+    /// What makes thumbnails, if not simply the processor.
+    pub(crate) importer: Option<String>,
+    wants: BTreeMap<ViewId, Vec<Want>>,
+    wants_changed: bool,
+    wants_sent: f64,
+    last_view: ViewId,
+}
+
+impl Shared {
+    /// `format` is the format of the textures passed to [`Viewer::frame`].
+    pub fn new(gpu: Gpu, engine: Engine, format: wgpu::TextureFormat) -> Self {
+        Self {
+            renderer: Renderer::new(&gpu, format),
+            photos: Photos::new(&gpu),
+            gpu,
+            engine,
+            text: Text::default(),
+            preferences: Preferences::default(),
+            progress: Progress::default(),
+            fatal: None,
+            importer: None,
+            wants: BTreeMap::new(),
+            wants_changed: false,
+            wants_sent: f64::MIN,
+            last_view: MAIN_VIEW,
+        }
+    }
+
+    pub fn set_fonts(&mut self, fonts: Fonts) {
+        self.text.set_fonts(fonts);
+    }
+
+    /// Takes a folder chosen for [`crate::Action::PickFolder`].
+    pub fn folder_picked(&self, folder: Option<FolderId>, path: PathBuf) {
+        match folder {
+            Some(folder) => self.engine.move_folder(folder, path),
+            None => self.engine.add_folder(path),
+        }
+    }
+
+    /// Reloads shaders from the source directory, for development. Returns a
+    /// message for the user.
+    pub fn reload_shaders(&mut self) -> &'static str {
+        let result = Shaders::from_source_dir()
+            .map_err(|error| error.to_string())
+            .and_then(|shaders| self.renderer.replace_shaders(&self.gpu, &shaders));
+        match result {
+            Ok(()) => "Shaders reloaded",
+            Err(error) => {
+                eprintln!("{error}");
+                "Shader error, see the terminal"
+            }
+        }
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.progress
+    }
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
+    pub(crate) fn theme(&self) -> &'static Theme {
+        by_name(&self.preferences.theme)
+    }
+
+    pub(crate) fn new_view(&mut self) -> ViewId {
+        self.last_view += 1;
+        self.last_view
+    }
+
+    /// Takes the engine's news and passes them to the windows they concern.
+    /// Call before drawing. `now` is as for [`Viewer::frame`].
+    pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
+        while let Some(event) = self.engine.poll() {
+            match event {
+                Event::Preferences(preferences) => self.preferences = preferences,
+                Event::Scene(id, scene) => {
+                    self.photos.set_epoch(&self.gpu, scene.epoch);
+                    if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {
+                        window.set_scene(self, scene);
+                    }
+                }
+                Event::Tiny(lines) => self.photos.add_tiny(&self.gpu, lines),
+                Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
+                Event::Original(original) => self.photos.add_original(&self.gpu, original, now),
+                Event::Unreadable(photo) => self.photos.set_unreadable(photo),
+                Event::Progress(progress) => self.progress = progress,
+                Event::Located(photo, path) => {
+                    for window in windows.iter_mut() {
+                        window.located(photo, &path);
+                    }
+                }
+                Event::Importer(text) => self.importer = Some(text),
+                Event::Problem(text) => {
+                    if let Some(window) = windows.iter_mut().find(|w| w.id() == MAIN_VIEW) {
+                        window.show_message(text);
+                    }
+                }
+                Event::Fatal(text) => self.fatal = Some(text),
+            }
+        }
+    }
+
+    /// Call when a window has closed.
+    pub fn close(&mut self, window: &Viewer) {
+        if window.id() != MAIN_VIEW {
+            self.engine.close_view(window.id());
+        }
+        self.wants_changed |= self.wants.remove(&window.id()).is_some();
+        self.send_wants(f64::MAX);
+    }
+
+    /// Asks for the images one window needs, together with those of the others.
+    /// Returns whether another frame is needed to send them.
+    pub(crate) fn want(&mut self, window: ViewId, wants: &[Want], now: f64) -> bool {
+        if self.wants.get(&window).map_or(&[][..], Vec::as_slice) != wants {
+            self.wants.insert(window, wants.to_vec());
+            self.wants_changed = true;
+        }
+        self.send_wants(now)
+    }
+
+    fn send_wants(&mut self, now: f64) -> bool {
+        if self.wants_changed && now - self.wants_sent >= WANT_INTERVAL {
+            self.engine
+                .want(self.wants.values().flatten().copied().collect());
+            self.wants_changed = false;
+            self.wants_sent = if now == f64::MAX {
+                self.wants_sent
+            } else {
+                now
+            };
+        }
+        self.wants_changed
+    }
+}

@@ -1,25 +1,25 @@
-//! Ties everything together: events and input in, frames out.
+//! One window: input in, frames out.
 
 use crate::camera::Camera;
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
+use crate::menu::{Choice, Menu};
+use crate::motion::{Motion, Turn};
 use crate::panel::{progress_text, Change, Panel};
-use crate::photos::{group_at, nearest_photo, photo_at, visit_groups, Look, Photos};
-use crate::renderer::{FrameData, Globals, Renderer, Shaders};
+use crate::photos::{group_at, nearest_photo, photo_at, visit_groups, Base, Look};
+use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
-use crate::text::{Fonts, Text};
-use crate::theme::{alpha, by_name, Theme};
+use crate::shared::Shared;
+use crate::theme::alpha;
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{
-    Criterion, Engine, Event, FolderId, PhotoId, Preferences, Progress, Scene, Want,
-};
-use memories_gpu::{wgpu, Gpu};
-use std::path::PathBuf;
+use memories_engine::{Criterion, FolderId, PhotoId, Scene, View, ViewId, MAIN_VIEW};
+use memories_gpu::wgpu;
+use std::path::Path;
 use std::sync::Arc;
 
-/// Shortest time between two lists of wanted images, in seconds.
-const WANT_INTERVAL: f64 = 0.05;
+/// Seconds without input before the photo cloud starts to drift again.
+const CALM: f64 = 2.5;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 
@@ -31,12 +31,26 @@ const FIRST_FOLDER: u64 = 903;
 const LEAVE_DUPLICATES: u64 = 904;
 
 /// What only the window system can do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
-    /// Ask for a folder and pass it to [`Viewer::folder_picked`]. With an ID, it
+    /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
     /// is the new location of that folder.
     PickFolder(Option<FolderId>),
+    /// Open a window with this title and give it [`Viewer::with_id`].
+    OpenWindow(ViewId, String),
+    CloseWindow,
     ToggleFullscreen,
+}
+
+/// When a window has to be drawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Now,
+    /// Only slow movement: thirty times per second is smooth enough, and saves
+    /// energy.
+    Soon,
+    /// Not before something happens.
+    OnChange,
 }
 
 /// A pointer that went down on a control instead of the canvas.
@@ -48,18 +62,19 @@ struct UiPointer {
 }
 
 pub struct Viewer {
-    gpu: Gpu,
-    engine: Engine,
-    renderer: Renderer,
-    photos: Photos,
-    tiny_group: Option<(u32, wgpu::BindGroup)>,
-    text: Text,
+    id: ViewId,
+    base: Base,
     shapes: Shapes,
 
     size: [f32; 2],
     scale: f32,
     now: f64,
     camera: Camera,
+    motion: Motion,
+    /// When the user last did anything.
+    last_input: f64,
+    /// Seconds of movement, for icons.
+    clock: f64,
     gestures: Recognizer,
     interaction: Interaction,
     ui_pointer: Option<UiPointer>,
@@ -69,42 +84,35 @@ pub struct Viewer {
     scene: Arc<Scene>,
     /// The first scene with photos shows all of them; later ones do not move.
     placed: bool,
-    preferences: Preferences,
-    progress: Progress,
     /// Photo last flown to, as an index into the scene.
     focused: Option<usize>,
     message: Option<(String, f64)>,
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
-    fatal: Option<String>,
-    /// What makes thumbnails, if not simply the processor.
-    importer: Option<String>,
-    wants: Vec<Want>,
-    wants_sent: f64,
+    /// Opened by a right click or long press.
+    menu: Option<Menu>,
     actions: Vec<Action>,
 }
 
 impl Viewer {
-    /// `format` is the format of the textures passed to [`Viewer::frame`].
-    pub fn new(
-        gpu: Gpu,
-        engine: Engine,
-        format: wgpu::TextureFormat,
-        size: [f32; 2],
-        scale: f32,
-    ) -> Self {
+    /// The main window, showing the whole library.
+    pub fn new(shared: &Shared, size: [f32; 2], scale: f32) -> Self {
+        Self::with_id(shared, MAIN_VIEW, size, scale)
+    }
+
+    /// The window for an [`Action::OpenWindow`].
+    pub fn with_id(shared: &Shared, id: ViewId, size: [f32; 2], scale: f32) -> Self {
         Self {
-            renderer: Renderer::new(&gpu, format),
-            photos: Photos::new(&gpu),
-            gpu,
-            engine,
-            tiny_group: None,
-            text: Text::default(),
+            id,
+            base: Base::new(&shared.gpu),
             shapes: Shapes::default(),
             size,
             scale,
             now: 0.0,
             camera: Camera::new(size),
+            motion: Motion::default(),
+            last_input: f64::MIN,
+            clock: 0.0,
             gestures: Recognizer::new(scale),
             interaction: Interaction::default(),
             ui_pointer: None,
@@ -112,21 +120,20 @@ impl Viewer {
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
             placed: false,
-            preferences: Preferences::default(),
-            progress: Progress::default(),
             focused: None,
             message: None,
             asked: None,
-            fatal: None,
-            importer: None,
-            wants: Vec::new(),
-            wants_sent: f64::MIN,
+            menu: None,
             actions: Vec::new(),
         }
     }
 
-    pub fn set_fonts(&mut self, fonts: Fonts) {
-        self.text.set_fonts(fonts);
+    pub fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn is_main(&self) -> bool {
+        self.id == MAIN_VIEW
     }
 
     pub fn resize(&mut self, size: [f32; 2], scale: f32) {
@@ -136,31 +143,10 @@ impl Viewer {
         self.camera.resize(size);
     }
 
-    pub fn folder_picked(&self, folder: Option<FolderId>, path: PathBuf) {
-        match folder {
-            Some(folder) => self.engine.move_folder(folder, path),
-            None => self.engine.add_folder(path),
-        }
-    }
-
     pub fn show_message(&mut self, text: String) {
         // One line only.
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.message = Some((text, self.now + MESSAGE_TIME));
-    }
-
-    /// Reloads shaders from the source directory, for development.
-    pub fn reload_shaders(&mut self) {
-        let result = Shaders::from_source_dir()
-            .map_err(|error| error.to_string())
-            .and_then(|shaders| self.renderer.replace_shaders(&self.gpu, &shaders));
-        match result {
-            Ok(()) => self.show_message("Shaders reloaded".into()),
-            Err(error) => {
-                eprintln!("{error}");
-                self.show_message("Shader error, see the terminal".into());
-            }
-        }
     }
 
     pub fn take_actions(&mut self) -> Vec<Action> {
@@ -171,46 +157,23 @@ impl Viewer {
         &self.scene
     }
 
-    pub fn progress(&self) -> Progress {
-        self.progress
-    }
-
-    fn theme(&self) -> &'static Theme {
-        by_name(&self.preferences.theme)
-    }
-
-    fn handle_events(&mut self) {
-        while let Some(event) = self.engine.poll() {
-            match event {
-                Event::Preferences(preferences) => self.preferences = preferences,
-                Event::Scene(scene) => self.set_scene(scene),
-                Event::Tiny(lines) => self.photos.add_tiny(&self.gpu, lines),
-                Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
-                Event::Original(original) => {
-                    self.photos.add_original(&self.gpu, original, self.now)
-                }
-                Event::Unreadable(photo) => self.photos.set_unreadable(photo),
-                Event::Progress(progress) => self.progress = progress,
-                Event::Located(photo, path) => {
-                    // Only if the details of that photo are still wanted.
-                    if self.asked == Some(photo) {
-                        let details = self.message.take().map(|(text, _)| text);
-                        let path = path.display();
-                        self.show_message(match details {
-                            Some(text) => format!("{text} · {path}"),
-                            None => path.to_string(),
-                        });
-                        self.asked = None;
-                    }
-                }
-                Event::Importer(text) => self.importer = Some(text),
-                Event::Problem(text) => self.show_message(text),
-                Event::Fatal(text) => self.fatal = Some(text),
-            }
+    /// The path of a photo has arrived.
+    pub(crate) fn located(&mut self, photo: PhotoId, path: &Path) {
+        // Only if the details of that photo are still wanted.
+        if self.asked == Some(photo) {
+            let details = self.message.take().map(|(text, _)| text);
+            let path = path.display();
+            self.show_message(match details {
+                Some(text) => format!("{text} · {path}"),
+                None => path.to_string(),
+            });
+            self.asked = None;
         }
     }
 
-    fn set_scene(&mut self, scene: Arc<Scene>) {
+    pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
+        // Its entries refer to the old scene.
+        self.menu = None;
         let regrouped =
             scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
         // Keep the photo that was opened, wherever it is now.
@@ -219,13 +182,18 @@ impl Viewer {
             let row = scene.snapshot.photos.position(photo)? as u32;
             scene.layout.photos.iter().position(|p| p.row == row)
         });
-        self.photos.set_scene(&self.gpu, &scene);
+        self.base.set_scene(&shared.gpu, &scene);
         self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
+        self.motion.set_scene(&scene);
         self.scene = scene;
         if self.scene.base.is_empty() {
             self.placed = false;
         } else if !self.placed || (regrouped && self.focused.is_none()) {
-            self.camera.show_all();
+            if !self.is_main() && self.scene.base.len() == 1 {
+                self.open_photo(Some(0));
+            } else {
+                self.camera.show_all();
+            }
             if !self.placed {
                 self.camera.jump();
             }
@@ -235,7 +203,8 @@ impl Viewer {
         }
     }
 
-    pub fn input(&mut self, input: Input) {
+    pub fn input(&mut self, shared: &mut Shared, input: Input) {
+        self.last_input = self.now;
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
@@ -324,7 +293,7 @@ impl Viewer {
                     self.gesture(Gesture::LongPress(at));
                 }
             }
-            Input::Key(key) => self.key(key),
+            Input::Key(key) => self.key(shared, key),
         }
     }
 
@@ -335,11 +304,14 @@ impl Viewer {
     fn gesture(&mut self, gesture: Gesture) {
         match gesture {
             Gesture::Touch => self.camera.settle(),
+            Gesture::Pan(..) | Gesture::Zoom(..) if self.menu.is_some() => self.menu = None,
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
             Gesture::Tap(at) => {
-                if self.panel.open {
+                if self.menu.take().is_some() {
+                    // Tapping beside the menu only closes it.
+                } else if self.panel.open {
                     self.panel.open = false;
                 } else {
                     self.tap(at);
@@ -351,22 +323,14 @@ impl Viewer {
                     self.camera.zoom_to(at, 2.5);
                 }
             }
-            Gesture::LongPress(at) => {
-                let canvas = self.camera.to_canvas(at);
-                if let Some(index) = photo_at(&self.scene, canvas) {
-                    self.show_message(self.photo_text(index));
-                    let photo = self.scene.photo_id(index);
-                    self.asked = Some(photo);
-                    self.engine.locate(photo);
-                }
-            }
+            Gesture::LongPress(at) => self.open_menu(at),
         }
     }
 
     /// Opens what was tapped, or goes back out from an open photo.
     fn tap(&mut self, at: Point) {
         let canvas = self.camera.to_canvas(at);
-        let photo = photo_at(&self.scene, canvas);
+        let photo = photo_at(&self.scene, &self.motion, canvas);
         let large_enough = self.camera.view.zoom * 0.83 >= 24.0 * self.scale as f64;
         match photo {
             Some(index) if self.focused == Some(index) => self.go_out(),
@@ -374,7 +338,7 @@ impl Viewer {
             _ => {
                 self.focused = None;
                 // The innermost group that is not already as large as the window.
-                let mut group = group_at(&self.scene, canvas);
+                let mut group = group_at(&self.scene, &self.motion, canvas);
                 while let Some(index) = group {
                     let parent = self.scene.layout.groups[index as usize].parent;
                     let visible = |i: u32| {
@@ -394,21 +358,76 @@ impl Viewer {
         }
     }
 
+    /// For the photo and the innermost group at a place in the window.
+    fn open_menu(&mut self, at: Point) {
+        self.camera.settle();
+        let canvas = self.camera.to_canvas(at);
+        let photo = photo_at(&self.scene, &self.motion, canvas);
+        // A group of everything would only repeat this window.
+        let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
+        self.menu = (photo.is_some() || group.is_some()).then_some(Menu { at, photo, group });
+        self.interaction.focus = None;
+    }
+
+    fn choose(&mut self, shared: &mut Shared, choice: Choice) {
+        match choice {
+            Choice::Photo(index) => self.open_photo(Some(index)),
+            Choice::PhotoWindow(index) => {
+                let view = View {
+                    title: self.photo_text(index),
+                    photos: vec![self.scene.photo_id(index)],
+                    criteria: Vec::new(),
+                };
+                self.open_window(shared, view);
+            }
+            Choice::Details(index) => {
+                self.show_message(self.photo_text(index));
+                let photo = self.scene.photo_id(index);
+                self.asked = Some(photo);
+                shared.engine.locate(photo);
+            }
+            Choice::Group(index) => {
+                self.focused = None;
+                self.show_group(index);
+            }
+            Choice::GroupWindow(index) => {
+                let group = &self.scene.layout.groups[index as usize];
+                let photos = group
+                    .photos
+                    .clone()
+                    .map(|i| self.scene.photo_id(i as usize));
+                // What is grouped inside stays grouped.
+                let inner = self.scene.criteria.iter().skip(group.depth as usize);
+                let view = View {
+                    title: self.scene.labels[index as usize].clone(),
+                    photos: photos.collect(),
+                    criteria: inner.copied().collect(),
+                };
+                self.open_window(shared, view);
+            }
+        }
+    }
+
+    fn open_window(&mut self, shared: &mut Shared, view: View) {
+        let id = shared.new_view();
+        let title = view.title.clone();
+        self.actions.push(Action::OpenWindow(id, title));
+        shared.engine.open_view(id, view);
+    }
+
     fn show_group(&mut self, index: u32) {
         let group = &self.scene.layout.groups[index as usize];
-        let (x, y, size) = (group.x, group.y, group.radius * 2.1);
+        let turn = &self.motion.turns[index as usize];
+        let (x, y, size) = (turn.x, turn.y, group.radius * 2.1);
         self.camera.fly_to(x, y, size, size);
     }
 
     fn open_photo(&mut self, index: Option<usize>) {
         self.focused = index;
         if let Some(photo) = index.and_then(|i| self.scene.base.get(i)) {
-            self.camera.fly_to(
-                photo.x as f64,
-                photo.y as f64,
-                photo.width as f64,
-                photo.height as f64,
-            );
+            let [x, y] = self.motion.photo(&self.scene, index.unwrap_or(0));
+            self.camera
+                .fly_to(x, y, photo.width as f64, photo.height as f64);
         }
     }
 
@@ -416,13 +435,13 @@ impl Viewer {
     fn go_out(&mut self) {
         let target = self.camera.target();
         if self.focused.take().is_some() {
-            if let Some(group) = group_at(&self.scene, [target.x, target.y]) {
+            if let Some(group) = group_at(&self.scene, &self.motion, [target.x, target.y]) {
                 return self.show_group(group);
             }
         }
         // The smallest group around the view that is larger than the window.
         let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
-        let mut group = group_at(&self.scene, [target.x, target.y]);
+        let mut group = group_at(&self.scene, &self.motion, [target.x, target.y]);
         while let Some(index) = group {
             let entry = &self.scene.layout.groups[index as usize];
             if entry.radius * 2.0 > window * 1.05 {
@@ -431,6 +450,13 @@ impl Viewer {
             group = (index > 0).then_some(entry.parent);
         }
         self.camera.show_all();
+    }
+
+    /// There is nothing further out to go to.
+    fn shows_all(&self) -> bool {
+        let target = self.camera.target();
+        let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
+        self.scene.base.len() <= 1 || self.camera.extent * 2.0 <= window * 1.05
     }
 
     fn photo_text(&self, index: usize) -> String {
@@ -448,7 +474,7 @@ impl Viewer {
         parts.join(" · ")
     }
 
-    fn key(&mut self, key: Key) {
+    fn key(&mut self, shared: &mut Shared, key: Key) {
         let center = [self.size[0] / 2.0, self.size[1] / 2.0];
         let step = 0.25 * self.size[0].min(self.size[1]);
         match key {
@@ -473,14 +499,23 @@ impl Viewer {
                 self.focused = None;
                 self.camera.show_all();
             }
+            Key::Escape if self.menu.is_some() => self.menu = None,
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
             Key::Escape if self.panel.open => self.panel.open = false,
+            Key::Escape if !self.is_main() && self.shows_all() => {
+                self.actions.push(Action::CloseWindow);
+            }
             Key::Escape => self.go_out(),
+            Key::Menu => {
+                let at = self.focused.map(|index| self.photo_position(index));
+                self.open_menu(at.unwrap_or(center));
+            }
             Key::Enter => match self.interaction.focus {
                 Some(id) => self.interaction.clicked = Some(id),
                 // Opens the photo in the middle, for use without a pointer.
                 None => {
-                    let photo = nearest_photo(&self.scene, self.camera.to_canvas(center));
+                    let photo =
+                        nearest_photo(&self.scene, &self.motion, self.camera.to_canvas(center));
                     self.open_photo(photo);
                 }
             },
@@ -492,21 +527,22 @@ impl Viewer {
                     }
                 }
             }
+            // The rest concerns the whole library.
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            _ if !self.is_main() => {}
             Key::Settings => self.panel.open = !self.panel.open,
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
-            Key::Rescan => self.engine.rescan(),
-            Key::FindDuplicates => self.engine.find_duplicates(),
-            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Rescan => shared.engine.rescan(),
+            Key::FindDuplicates => shared.engine.find_duplicates(),
         }
     }
 
-    /// Draws one frame. `now` is in seconds and never decreases. Returns whether
-    /// another frame is needed even without new input or events.
-    pub fn frame(&mut self, target: &wgpu::TextureView, now: f64) -> bool {
+    /// Draws one frame. `now` is in seconds and never decreases. Returns when
+    /// the next one is needed without new input or events.
+    pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
         // After a pause the first step is short, so nothing jumps.
         let seconds = (now - self.now).clamp(0.0, 0.05);
         self.now = now;
-        self.handle_events();
         if let Some(gesture) = self.gestures.tick(now) {
             self.gesture(gesture);
         }
@@ -514,37 +550,49 @@ impl Viewer {
         let moving = busy;
         busy |= self.panel.update(seconds);
         busy |= self.gestures.is_waiting();
+        // Nothing moves away while the user aims, reads or watches a flight.
+        let waiting = now - self.last_input < CALM;
+        let held = moving
+            || !shared.preferences.motion
+            || now - self.last_input < CALM
+            || self.panel.open
+            || self.interaction.focus.is_some()
+            || self.menu.is_some()
+            || self.focused.is_some()
+            || self.gestures.is_active();
+        let drifting = self
+            .motion
+            .update(&self.scene, &mut self.camera, self.scale, seconds, held);
+        if shared.preferences.motion {
+            self.clock += seconds;
+        }
+        busy |= self.interaction.animate(seconds);
 
-        self.text.begin_frame();
+        shared.text.begin_frame();
         self.shapes.clear();
-        self.draw_groups();
+        self.draw_groups(shared);
         let shapes_below = self.shapes.list.len() as u32;
-        self.draw_labels();
-        self.draw_controls();
-        if self.text.changed {
-            self.renderer.upload_glyphs(&self.gpu, &self.text.pixels);
-            self.text.changed = false;
+        self.draw_labels(shared);
+        self.draw_controls(shared);
+        if shared.text.changed {
+            shared
+                .renderer
+                .upload_glyphs(&shared.gpu, &shared.text.pixels);
+            shared.text.changed = false;
         }
 
         let look = Look {
             camera: &self.camera,
+            motion: &self.motion,
             size: self.size,
             cursor: self.cursor,
-            max: self.preferences.settings.max_thumb,
+            max: shared.preferences.settings.max_thumb,
             still: !moving,
             now,
         };
-        let plan = self.photos.plan(&self.gpu, &self.scene, &look);
+        let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
         busy |= plan.busy;
-        if plan.wants != self.wants {
-            if now - self.wants_sent >= WANT_INTERVAL {
-                self.wants = plan.wants.clone();
-                self.wants_sent = now;
-                self.engine.want(plan.wants.clone());
-            } else {
-                busy = true;
-            }
-        }
+        busy |= shared.want(self.id, &plan.wants, now);
         if let Some((_, until)) = &self.message {
             if now >= *until {
                 self.message = None;
@@ -552,11 +600,11 @@ impl Viewer {
             busy = true;
         }
 
-        let theme = self.theme();
+        let theme = shared.theme();
         let view = self.camera.view;
         let globals = Globals {
             size: self.size,
-            center: [view.x as f32, view.y as f32],
+            padding: [0.0; 2],
             outside: theme.outside,
             inside: theme.inside,
             zoom: view.zoom as f32,
@@ -564,19 +612,31 @@ impl Viewer {
             enlarge: plan.enlarge,
             neutral: self.neutral(),
         };
-        self.renderer.upload_quads(&self.gpu, &plan.quads);
-        let mut renderer_draws =
-            self.photos
-                .draws(&self.gpu, &self.renderer, &plan, &mut self.tiny_group);
+        shared.renderer.upload_quads(&shared.gpu, &plan.quads);
+        let draws = shared
+            .photos
+            .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
+        let turn = |t: &Turn| TurnData {
+            center: [(t.x - view.x) as f32, (t.y - view.y) as f32],
+            direction: [t.cos as f32, t.sin as f32],
+        };
+        let turns: Vec<TurnData> = self.motion.turns.iter().map(turn).collect();
         let frame = FrameData {
             globals,
+            turns: &turns,
             shapes: &self.shapes.list,
             shapes_below,
-            base: renderer_draws.0.take().map(|group| (group, &plan.base[..])),
-            draws: &renderer_draws.1,
+            base: draws.0.map(|group| (group, &plan.base[..])),
+            draws: &draws.1,
         };
-        self.renderer.render(&self.gpu, target, &frame);
-        busy
+        shared.renderer.render(&shared.gpu, target, &frame);
+        if busy {
+            Next::Now
+        } else if drifting || waiting {
+            Next::Soon
+        } else {
+            Next::OnChange
+        }
     }
 
     /// 0 with many photos in view, 1 when one of them fills the window.
@@ -588,12 +648,13 @@ impl Viewer {
     }
 
     /// Soft discs behind each group.
-    fn draw_groups(&mut self) {
-        let ink = self.theme().ink;
+    fn draw_groups(&mut self, shared: &mut Shared) {
+        let ink = shared.theme().ink;
         let (scale, shapes) = (self.scale, &mut self.shapes);
         let largest = 2.0 * self.size[0].max(self.size[1]);
         visit_groups(
             &self.scene,
+            &self.motion,
             &self.camera,
             self.size,
             0.0,
@@ -613,19 +674,26 @@ impl Viewer {
         );
     }
 
-    fn draw_labels(&mut self) {
-        let theme = self.theme();
+    fn draw_labels(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
         let mut labels = Vec::new();
-        visit_groups(&self.scene, &self.camera, size, 0.0, |index, at, radius| {
-            if radius < 34.0 * s {
-                return false;
-            }
-            if index > 0 {
-                labels.push((index, at, radius));
-            }
-            true
-        });
+        visit_groups(
+            &self.scene,
+            &self.motion,
+            &self.camera,
+            size,
+            0.0,
+            |index, at, radius| {
+                if radius < 34.0 * s {
+                    return false;
+                }
+                if index > 0 {
+                    labels.push((index, at, radius));
+                }
+                true
+            },
+        );
         // Large groups first: they win where labels would overlap.
         labels.sort_by(|a, b| b.2.total_cmp(&a.2));
         let mut occupied: Vec<Rect> = Vec::new();
@@ -638,12 +706,12 @@ impl Viewer {
             }
             let count = group.photos.len();
             let text = format!("{}  {count}", self.scene.labels[index as usize]);
-            let width = self.text.width(&text, height);
+            let width = shared.text.width(&text, height);
             let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
             if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
                 continue;
             }
-            self.text.draw(
+            shared.text.draw(
                 &mut self.shapes,
                 &text,
                 rect.x,
@@ -655,14 +723,14 @@ impl Viewer {
         }
     }
 
-    fn draw_controls(&mut self) {
-        let theme = self.theme();
+    fn draw_controls(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
         let (s, [w, h]) = (self.scale, self.size);
         let photo_text = self.focused.map(|index| self.photo_text(index));
-        let failed = self.fatal.is_some();
+        let failed = shared.fatal.is_some();
         let mut ui = Widgets::new(
             &mut self.shapes,
-            &mut self.text,
+            &mut shared.text,
             &mut self.interaction,
             theme,
             s,
@@ -670,12 +738,15 @@ impl Viewer {
         let (margin, target) = (12.0 * s, TARGET * s);
         let mut pick = false;
         let place = |n: f32| Rect::new(margin + n * (target + 8.0 * s), margin, target, target);
-        pick |= ui.icon_button(ADD_FOLDER, place(0.0), Icon::AddFolder);
-        if ui.icon_button(SHOW_ALL, place(1.0), Icon::ShowAll) {
+        let main = self.id == MAIN_VIEW;
+        if main {
+            pick |= ui.icon_button(ADD_FOLDER, place(0.0), Icon::AddFolder);
+        }
+        if ui.icon_button(SHOW_ALL, place(main as u32 as f32), Icon::ShowAll) {
             self.focused = None;
             self.camera.show_all();
         }
-        if !failed && self.scene.snapshot.folders.is_empty() {
+        if main && !failed && self.scene.snapshot.folders.is_empty() {
             let size = [260.0 * s, 56.0 * s];
             let rect = Rect::new((w - size[0]) / 2.0, (h - size[1]) / 2.0, size[0], size[1]);
             pick |= ui.button(
@@ -699,14 +770,14 @@ impl Viewer {
             let rect = Rect::new(left, margin, width, target);
             ui.surface(rect, 14.0);
             if ui.button(LEAVE_DUPLICATES, rect, None, &label, false) {
-                self.engine.show_all_photos();
+                shared.engine.show_all_photos();
             }
         }
 
         // One line at the bottom: errors first, then messages, then the photo.
-        let status = progress_text(&self.progress);
+        let status = progress_text(&shared.progress).filter(|_| main);
         let message = self.message.as_ref().map(|(text, _)| text.clone());
-        let line = self.fatal.clone().or(message).or(photo_text).or(status);
+        let line = shared.fatal.clone().or(message).or(photo_text).or(status);
         if let Some(text) = line {
             let padding = 16.0 * s;
             let width = ui
@@ -731,38 +802,48 @@ impl Viewer {
         }
 
         let gear = Rect::new(w - margin - target, margin, target, target);
-        if !self.panel.open && ui.icon_button(SETTINGS, gear, Icon::Settings) {
+        // Turns slowly, like the cloud.
+        let angle = (self.clock * 0.15 % std::f64::consts::TAU) as f32;
+        if main && !self.panel.open && ui.turning_button(SETTINGS, gear, Icon::Settings, angle) {
             self.panel.open = true;
         }
         let change = if self.panel.is_visible() {
             self.panel.draw(
                 &mut ui,
                 [w, h],
-                &self.preferences,
+                &shared.preferences,
                 &self.scene.snapshot,
-                &self.progress,
-                [Some(&self.gpu.info.name), self.importer.as_ref()],
+                &shared.progress,
+                [Some(&shared.gpu.info.name), shared.importer.as_ref()],
             )
         } else {
             None
         };
+        let choice = self
+            .menu
+            .as_ref()
+            .and_then(|menu| menu.draw(&mut ui, [w, h], &self.scene));
         ui.finish();
+        if let Some(choice) = choice {
+            self.menu = None;
+            self.choose(shared, choice);
+        }
         match change {
             None => {}
             Some(Change::Close) => self.panel.open = false,
             Some(Change::Preferences(new)) => {
-                self.preferences = new.clone();
-                self.engine.set_preferences(new);
+                shared.preferences = new.clone();
+                shared.engine.set_preferences(new);
             }
             Some(Change::AddFolder) => pick = true,
-            Some(Change::Rescan) => self.engine.rescan(),
+            Some(Change::Rescan) => shared.engine.rescan(),
             Some(Change::FindDuplicates) => {
                 self.panel.open = false;
-                self.engine.find_duplicates();
+                shared.engine.find_duplicates();
             }
-            Some(Change::EnableFolder(id, on)) => self.engine.set_folder_enabled(id, on),
+            Some(Change::EnableFolder(id, on)) => shared.engine.set_folder_enabled(id, on),
             Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
-            Some(Change::ForgetFolder(id)) => self.engine.remove_folder(id),
+            Some(Change::ForgetFolder(id)) => shared.engine.remove_folder(id),
         }
         if pick {
             self.actions.push(Action::PickFolder(None));
@@ -778,8 +859,8 @@ impl Viewer {
     /// For tests: where a photo is in the window.
     #[doc(hidden)]
     pub fn photo_position(&self, index: usize) -> Point {
-        let photo = &self.scene.base[index];
-        self.camera.to_window(photo.x as f64, photo.y as f64)
+        let [x, y] = self.motion.photo(&self.scene, index);
+        self.camera.to_window(x, y)
     }
 
     #[doc(hidden)]
@@ -790,11 +871,6 @@ impl Viewer {
     #[doc(hidden)]
     pub fn focused(&self) -> Option<usize> {
         self.focused
-    }
-
-    #[doc(hidden)]
-    pub fn preferences(&self) -> &Preferences {
-        &self.preferences
     }
 
     /// For tests: every tappable area of the last frame.

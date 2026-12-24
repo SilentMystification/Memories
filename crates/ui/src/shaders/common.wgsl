@@ -2,7 +2,7 @@
 
 struct Globals {
     size: vec2f,        // Window in pixels.
-    center: vec2f,      // Canvas position at the center of the window.
+    padding: vec2f,
     outside: vec4f,     // Background colors, sRGB.
     inside: vec4f,
     zoom: f32,          // Pixels per photo unit.

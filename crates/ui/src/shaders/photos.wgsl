@@ -4,6 +4,14 @@ struct BasePhoto {
     size: vec2f,
     slot: u32,
     tiny_size: u32,
+    group: u32,
+    padding: u32,
+}
+
+// Where a group is now, and the cosine and sine of its angle.
+struct Turn {
+    center: vec2f,
+    direction: vec2f,
 }
 
 // One photo in the window, already in pixels.
@@ -20,6 +28,7 @@ struct Photo {
 @group(1) @binding(0) var<storage, read> photos: array<Photo>;
 @group(1) @binding(1) var images: texture_2d_array<f32>;
 @group(1) @binding(2) var smooth_sampler: sampler;
+@group(2) @binding(0) var<storage, read> turns: array<Turn>;
 
 struct Varying {
     @builtin(position) position: vec4f,
@@ -37,7 +46,12 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     let photo = base[i * globals.stride];
     let at = corner(v);
     let size = photo.size * globals.zoom * globals.enlarge;
-    let center = (photo.position - globals.center) * globals.zoom + globals.size * 0.5;
+    let turn = turns[photo.group];
+    let d = turn.direction;
+    let p = photo.position;
+    let turned = vec2f(p.x * d.x - p.y * d.y, p.x * d.y + p.y * d.x);
+    // Centers are relative to the view already, which keeps them precise.
+    let center = (turn.center + turned) * globals.zoom + globals.size * 0.5;
     let line = photo.slot / SLOTS_PER_LINE;
     let texels = vec2f(textureDimensions(images));
     let lines = u32(texels.y) / 8u;

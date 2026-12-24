@@ -1,6 +1,6 @@
 use memories_engine::{
     Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source, ThumbSize,
-    Want,
+    View, Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -47,6 +47,7 @@ struct Ui {
     preferences: Option<Preferences>,
     thumbs: HashMap<PhotoId, memories_engine::Thumb>,
     originals: Vec<memories_engine::Original>,
+    views: HashMap<u32, Arc<Scene>>,
     tiny_lines: usize,
     located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
@@ -71,6 +72,7 @@ impl Ui {
             preferences: None,
             thumbs: HashMap::new(),
             originals: Vec::new(),
+            views: HashMap::new(),
             tiny_lines: 0,
             located: HashMap::new(),
             problems: Vec::new(),
@@ -84,7 +86,8 @@ impl Ui {
             while let Some(event) = self.engine.poll() {
                 match event {
                     Event::Preferences(p) => self.preferences = Some(p),
-                    Event::Scene(scene) => self.scene = scene,
+                    Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
+                    Event::Scene(id, scene) => drop(self.views.insert(id, scene)),
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
@@ -197,6 +200,43 @@ fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     }
     out.sort();
     out
+}
+
+#[test]
+fn a_view_shows_its_photos_and_follows_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 2);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(6);
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let view = View {
+        title: "Chosen".into(),
+        photos: vec![ids[4], ids[1], ids[2]],
+        criteria: vec![Criterion::Day],
+    };
+    ui.engine.open_view(7, view);
+    ui.until("the view", |ui| ui.views.contains_key(&7));
+    let scene = ui.views[&7].clone();
+    let mut shown: Vec<PhotoId> = (0..3).map(|i| scene.photo_id(i)).collect();
+    shown.sort_unstable();
+    assert_eq!(shown, [ids[1], ids[2], ids[4]]);
+    assert_eq!(scene.labels, ["Chosen", "2024-06-01", "2024-06-02"]);
+    assert_eq!(ui.scene.base.len(), 6, "the main view is not affected");
+
+    fs::remove_file(photos.join("2.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until("the change", |ui| ui.views[&7].base.len() == 2);
+    ui.engine.close_view(7);
+    ui.until("the main view", |ui| ui.scene.base.len() == 5);
+    ui.views.clear();
+    fs::remove_file(photos.join("4.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until("another change", |ui| ui.scene.base.len() == 4);
+    assert!(ui.views.is_empty());
 }
 
 #[test]

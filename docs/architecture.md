@@ -86,6 +86,10 @@ Import speed was the same with and without direct access, because decoding on th
 
 **UI.** The render thread does no file, database or lock-waiting work; it reads immutable snapshots. Photos are drawn instanced, with visibility culling and per-zoom tiers.
 
+**Movement.** Seen from a distance, groups sway slowly around their resting position, at most 5 logical pixels per second at their rim. They only turn, which keeps all distances, so nothing can overlap. Movement must never get in the way: it stops during any input and 2.5 seconds beyond, during flights, up close, and while a photo, menu or the settings are open. The group in the middle of the window stays in place. Controls react to hover and press, but their tappable area never changes. While only this is going on, the app draws 30 frames per second. It can be turned off.
+
+**Windows.** Photos and groups open in windows of their own. The engine keeps one scene per window, so they follow changes of the library. All windows share one device, one set of images and one list of wanted images.
+
 **Navigation.** The whole window is one continuous pan/zoom canvas, from the entire library at a glance, through clouds and nested clusters, to a single photo. Zoom centers on the cursor. There are no separate pages for these levels. Controls float above the canvas and do not zoom. Touch and mouse with keyboard are equal: the same gestures come from fingers, mouse, trackpad and keys, a right click equals a long press, and tappable areas are at least 48 logical pixels. Photos and labels change level of detail with on-screen size, and a missing thumbnail shows the next smaller one, never a blank or a stall.
 
 **Assets.** Icons are vector shapes in code and gradients are shaders. Text is the exception: system fonts are loaded and rasterized at runtime. The app icon is the only bundled image.

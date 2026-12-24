@@ -2,10 +2,10 @@
 
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
-use crate::scene::Scene;
+use crate::scene::{Request, Scene, View};
 use crate::tiny::TinyAtlas;
 use crate::work::{self, Context, Events, GpuLane, Slots, Watched, Work};
-use crate::{Event, Preferences, Progress, Source, Want};
+use crate::{Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::Catalog;
 use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
@@ -41,6 +41,8 @@ pub(crate) enum Command {
     Rescan,
     FindDuplicates,
     ShowAllPhotos,
+    OpenView(ViewId, View),
+    CloseView(ViewId),
     Locate(PhotoId),
     SetPreferences(Preferences),
     Want(Vec<Want>),
@@ -56,6 +58,7 @@ pub(crate) enum Command {
     MetadataRead(usize, usize),
     LayoutReady {
         scene: Arc<Scene>,
+        views: Vec<(ViewId, Arc<Scene>)>,
         slots: Slots,
         missing: Vec<PhotoId>,
     },
@@ -108,6 +111,8 @@ struct Coordinator {
     epoch: u32,
     /// Shown instead of all photos.
     duplicates: Option<Arc<Vec<DuplicateSet>>>,
+    /// Shown in windows of their own.
+    views: Vec<(ViewId, Arc<View>)>,
     searching: bool,
     layout_running: bool,
     layout_needed: bool,
@@ -238,6 +243,7 @@ pub(crate) fn run(
         slots: HashMap::new(),
         epoch: 1,
         duplicates: None,
+        views: Vec::new(),
         searching: false,
         layout_running: false,
         layout_needed: true,
@@ -315,6 +321,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
         out.criteria = criteria.take(MAX_LEVELS).collect();
+    }
+    if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
+        out.motion = motion;
     }
     if let Some(theme) = get("theme") {
         out.theme = theme;
@@ -410,6 +419,11 @@ impl Coordinator {
                 self.duplicates = None;
                 self.changed_by_user();
             }
+            Command::OpenView(id, view) => {
+                self.views.push((id, Arc::new(view)));
+                self.changed_by_user();
+            }
+            Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Locate(photo) => {
                 if let Ok(path) = self.catalog.photo_path(photo) {
                     self.events.send(Event::Located(photo, path));
@@ -439,9 +453,16 @@ impl Coordinator {
             }
             Command::LayoutReady {
                 scene,
+                views,
                 slots,
                 missing,
-            } => self.layout_ready(scene, slots, missing),
+            } => {
+                self.layout_ready(scene, slots, missing);
+                for (id, scene) in views {
+                    self.events.send(Event::Scene(id, scene));
+                }
+                self.send_tiny();
+            }
             Command::ThumbStored(photo) => {
                 self.making.remove(&photo);
                 self.progress.thumbs_done += 1;
@@ -540,6 +561,7 @@ impl Coordinator {
             ("vram_percent", new.settings.vram_percent.to_string()),
             ("criteria", layout_name(&new.criteria)),
             ("theme", new.theme.clone()),
+            ("motion", new.motion.to_string()),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.
@@ -575,8 +597,7 @@ impl Coordinator {
         self.tiny
             .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
         self.scene = scene.clone();
-        self.events.send(Event::Scene(scene));
-        self.send_tiny();
+        self.events.send(Event::Scene(MAIN_VIEW, scene));
     }
 
     fn send_tiny(&mut self) {
@@ -682,14 +703,16 @@ impl Coordinator {
             self.epoch += 1;
         }
         let criteria = self.preferences.criteria.clone();
-        let work = Work::Layout {
+        let slots = self.slots.get(&layout_name(&criteria)).cloned();
+        let request = Request {
             snapshot,
-            slots: self.slots.get(&layout_name(&criteria)).cloned(),
             criteria,
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,
             duplicates: self.duplicates.clone(),
+            views: self.views.clone(),
         };
+        let work = Work::Layout { request, slots };
         if self.submit(work, Priority::Visible, 0).is_some() {
             self.layout_running = true;
             self.layout_needed = false;

@@ -147,7 +147,8 @@ impl Panel {
         let cell = (width - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
         for (i, theme) in THEMES.iter().enumerate() {
             let rect = Rect::new(left + i as f32 * (cell + gap), y, cell, target);
-            let (clicked, _) = ui.target(20 + i as Id, rect);
+            let (clicked, reaction) = ui.target(20 + i as Id, rect);
+            let (rect, _) = ui.alive(rect, reaction);
             let chosen = theme.name == preferences.theme;
             let (line, color) = if chosen {
                 (3.0 * s, ui.theme.accent)
@@ -163,6 +164,13 @@ impl Panel {
             }
         }
         y += target + gap;
+
+        let toggle = Rect::new(left, y, width, 56.0 * s);
+        let note = "The photo cloud drifts at a distance";
+        if ui.toggle(25, toggle, "Slow movement", note, preferences.motion) {
+            set(&|new| new.motion = !new.motion);
+        }
+        y += toggle.h + gap;
 
         heading(ui, &mut y, "Largest thumbnail");
         let max = preferences.settings.max_thumb;

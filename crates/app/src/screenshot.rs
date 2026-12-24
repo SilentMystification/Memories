@@ -2,7 +2,7 @@
 
 use memories_engine::{Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
-use memories_ui::{Fonts, Input, Key, Viewer};
+use memories_ui::{Fonts, Input, Key, Next, Shared, Viewer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,20 +40,23 @@ pub fn run(
     let engine = Engine::start(data_dir, GpuImport::Real, Arc::new(|| {}));
     folders.into_iter().for_each(|path| engine.add_folder(path));
     let size = [width as f32, height as f32];
-    let mut viewer = Viewer::new(gpu.clone(), engine, format, size, 1.0);
-    viewer.set_fonts(Fonts::load());
+    let mut shared = Shared::new(gpu.clone(), engine, format);
+    shared.set_fonts(Fonts::load());
+    let mut viewer = Viewer::new(&shared, size, 1.0);
 
     let start = Instant::now();
-    let settle = |viewer: &mut Viewer| -> Result<(), String> {
+    let settle = |shared: &mut Shared, viewer: &mut Viewer| -> Result<(), String> {
         // Work arrives from other threads, so be quiet for a while first.
         let mut quiet = 0;
         while quiet < 30 {
             if start.elapsed() > PATIENCE {
                 return Err("the library is still busy".into());
             }
-            let busy = viewer.frame(&view, start.elapsed().as_secs_f64());
+            let now = start.elapsed().as_secs_f64();
+            shared.poll(now, &mut [viewer]);
+            let busy = viewer.frame(shared, &view, now) == Next::Now;
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            quiet = if busy || !viewer.progress().is_idle() {
+            quiet = if busy || !shared.progress().is_idle() {
                 0
             } else {
                 quiet + 1
@@ -62,10 +65,10 @@ pub fn run(
         }
         Ok(())
     };
-    settle(&mut viewer)?;
+    settle(&mut shared, &mut viewer)?;
     for key in keys {
-        viewer.input(Input::Key(*key));
-        settle(&mut viewer)?;
+        viewer.input(&mut shared, Input::Key(*key));
+        settle(&mut shared, &mut viewer)?;
     }
 
     let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {

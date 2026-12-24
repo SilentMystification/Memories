@@ -21,6 +21,8 @@ pub enum Key {
     Enter,
     /// `true` with shift, which goes backwards.
     Tab(bool),
+    /// Opens the menu of the photo in the middle.
+    Menu,
     Settings,
     AddFolder,
     Rescan,

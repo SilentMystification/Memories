@@ -8,18 +8,22 @@
 pub mod camera;
 pub mod gesture;
 mod icons;
+mod menu;
+mod motion;
 mod panel;
 mod photos;
 mod renderer;
 mod shape;
+mod shared;
 mod text;
 pub mod theme;
 mod viewer;
 pub mod widgets;
 
 pub use gesture::{Input, Key, PointerKind};
+pub use shared::Shared;
 pub use text::Fonts;
-pub use viewer::{Action, Viewer};
+pub use viewer::{Action, Next, Viewer};
 
 /// Position in physical pixels from the top left.
 pub type Point = [f32; 2];
