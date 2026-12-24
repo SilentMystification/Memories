@@ -6,10 +6,12 @@ license.workspace = true
 
 [dependencies]
 memories-gpu.workspace = true
+png.workspace = true
+zune-jpeg.workspace = true
 
 [dev-dependencies]
+memories-core.workspace = true
 memories-testkit.workspace = true
-zune-jpeg.workspace = true
 
 [lints]
 workspace = true

@@ -1,0 +1,18 @@
+[package]
+name = "memories-ingest"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kamadak-exif.workspace = true
+memories-catalog.workspace = true
+memories-codec.workspace = true
+memories-core.workspace = true
+
+[dev-dependencies]
+memories-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

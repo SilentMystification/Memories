@@ -13,12 +13,15 @@ memories-catalog = { path = "crates/catalog" }
 memories-cluster = { path = "crates/cluster" }
 memories-codec = { path = "crates/codec" }
 memories-gpu = { path = "crates/gpu" }
+memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
 crc32fast = "1"
 jpeg-encoder = "0.6"
+png = "0.18"
 pollster = "1"
+kamadak-exif = "0.6"
 rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 wgpu = "31"
