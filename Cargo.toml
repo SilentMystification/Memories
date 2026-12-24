@@ -34,6 +34,7 @@ swash = "0.2"
 tempfile = "3"
 wgpu = "31"
 winit = "0.30"
+zune-heic = "0.5"
 zune-jpeg = "0.5"
 
 [workspace.lints.rust]

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-const PHOTOS: [&str; 3] = ["jpg", "jpeg", "png"];
+const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "heic", "heif", "hif"];
 const RAW: [&str; 14] = [
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
     "srw",

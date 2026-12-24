@@ -366,30 +366,32 @@ impl Context {
             return None;
         }
         let file = read_cached(&self.catalog.photo_path(photo).ok()?).ok()?;
-        let (decoded, profile, _) = decode(&file)?;
+        let decoded = decode(&file, px)?;
         if stop() {
             return None;
         }
-        let longest = decoded.width.max(decoded.height);
+        let image = decoded.image;
         // Halve as long as enough pixels remain.
+        let longest = image.width.max(image.height);
         let mut divisor = 1;
         while longest / (divisor * 2) >= px || longest / divisor > MAX_ORIGINAL {
             divisor *= 2;
         }
-        let mut reduced = decoded.shrunk(
-            (decoded.width / divisor).max(1),
-            (decoded.height / divisor).max(1),
+        let mut reduced = image.shrunk(
+            (image.width / divisor).max(1),
+            (image.height / divisor).max(1),
         );
-        if let Some(profile) = profile {
+        if let Some(profile) = decoded.profile {
             profile.apply(&mut reduced);
         }
+        let whole = decoded.size.0.max(decoded.size.1);
         let pixels = reduced.rgb.as_chunks::<3>().0.iter();
         Some(Original {
             photo,
             width: reduced.width,
             height: reduced.height,
             rgba: pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
-            full: divisor == 1 || longest / divisor * 2 > MAX_ORIGINAL,
+            full: longest / divisor >= whole || longest / divisor * 2 > MAX_ORIGINAL,
         })
     }
 }
@@ -445,15 +447,19 @@ fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
 
 /// Makes thumbnails on the CPU.
 fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
-    let (decoded, profile, hash) = decode(file)?;
-    let size = (decoded.width, decoded.height);
+    let decoded = decode(file, target.max.px())?;
+    let size = decoded.size;
     Some(Store {
         photo: target.photo,
         source_key: target.source_key,
         size,
         max: target.max,
-        levels: image::thumbnails(&decoded, &sizes(size, target.max), profile.as_ref()),
-        hash,
+        levels: image::thumbnails(
+            &decoded.image,
+            &sizes(size, target.max),
+            decoded.profile.as_ref(),
+        ),
+        hash: content_hash(file),
     })
 }
 
@@ -471,8 +477,10 @@ impl GpuLane {
         let photos: Vec<&Prepared> = jobs.iter().map(|job| &job.item.prepared).collect();
         let cpu = |photo: &Prepared| {
             let file = read_once(&self.catalog.photo_path(photo.photo).ok()?)?;
-            let (decoded, profile, _) = decode(&file)?;
-            Some(image::thumbnails(&decoded, &photo.sizes, profile.as_ref()))
+            let longest = photo.sizes.last().map_or(1, |(w, h)| *w.max(h));
+            let decoded = decode(&file, longest)?;
+            let profile = decoded.profile.as_ref();
+            Some(image::thumbnails(&decoded.image, &photo.sizes, profile))
         };
         let report = |text| {
             let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
@@ -513,11 +521,24 @@ fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
     Profile::embedded(file).or_else(marked)
 }
 
-/// Decodes a photo file, upright but in its own color space, and hashes it.
-fn decode(file: &[u8]) -> Option<(image::Image, Option<Profile>, ContentHash)> {
+/// A photo file decoded for a certain size.
+struct Decoded {
+    /// Upright, in the color space of the file. Can be smaller than the photo.
+    image: image::Image,
+    profile: Option<Profile>,
+    /// Size of the whole photo.
+    size: (u32, u32),
+}
+
+/// `longest` is how many pixels the longest side has to have.
+fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let metadata = Metadata::parse(file)?;
-    let image = image::decode(file).ok()?.oriented(metadata.orientation);
-    Some((image, profile(file, &metadata), content_hash(file)))
+    let image = image::decode_reduced(file, longest).ok()?;
+    Some(Decoded {
+        image: image.oriented(metadata.orientation),
+        profile: profile(file, &metadata),
+        size: (metadata.width, metadata.height),
+    })
 }
 
 /// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the

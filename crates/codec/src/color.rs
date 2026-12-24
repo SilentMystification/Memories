@@ -1,7 +1,8 @@
 //! Color profiles. Everything the app draws is sRGB, so photos in other color
 //! spaces are converted, or they would look dull.
 
-use crate::image::Image;
+use crate::image::{heic_decoder, is_heic, Image};
+use zune_jpeg::zune_core::bytestream::ZCursor;
 
 /// Larger profiles are not for cameras or screens.
 const MAX_PROFILE: usize = 4 << 20;
@@ -52,9 +53,13 @@ impl Profile {
         Self::new([&gamma, &gamma, &gamma], columns)
     }
 
-    /// The profile embedded in a JPEG or PNG file. `None` if there is none, if
+    /// The profile embedded in a JPEG, PNG or HEIC file. `None` if there is none, if
     /// it is sRGB anyway, or if it is of a kind that photos do not use.
     pub fn embedded(file: &[u8]) -> Option<Self> {
+        if is_heic(file) {
+            let decoder = heic_decoder(ZCursor::new(file)).ok()?;
+            return Self::parse(decoder.icc_data()?);
+        }
         Self::parse(&icc_of_jpeg(file).or_else(|| icc_of_png(file))?)
     }
 

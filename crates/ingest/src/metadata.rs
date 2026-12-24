@@ -1,7 +1,8 @@
 use exif::{In, Tag, Value};
-use memories_codec::image::dimensions;
+use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
+use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Nearly always enough for the headers.
@@ -28,18 +29,48 @@ pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
     let mut file = File::open(path)?;
     let mut head = Vec::new();
     file.by_ref().take(HEAD).read_to_end(&mut head)?;
+    let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "not a readable photo");
+    if is_heic(&head) {
+        // The metadata can be anywhere in the file, so let it be searched.
+        file.rewind()?;
+        return Metadata::of_heic(BufReader::new(file)).ok_or_else(unreadable);
+    }
     if dimensions(&head).is_none() && head.len() as u64 == HEAD {
         file.seek(SeekFrom::Start(HEAD))?;
         file.take(LARGE_HEAD - HEAD).read_to_end(&mut head)?;
     }
-    Metadata::parse(&head)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not a readable photo"))
+    Metadata::parse(&head).ok_or_else(unreadable)
 }
 
 impl Metadata {
-    /// From the start of a file, or all of it.
+    fn of_heic<T: ZByteReaderTrait>(file: T) -> Option<Self> {
+        let decoder = heic_decoder(file).ok()?;
+        let size = heic_size(&decoder)?;
+        let exif = decoder
+            .exif_data()
+            .and_then(|data| exif::Reader::new().read_raw(data.clone()).ok());
+        let mut out = Self::new(size, exif)?;
+        // The size is upright already. The orientation in EXIF repeats what the
+        // decoder has done.
+        if out.orientation >= 5 {
+            (out.width, out.height) = (out.height, out.width);
+        }
+        out.orientation = 1;
+        Some(out)
+    }
+
+    /// From the start of a file, or all of it. HEIC files have to be complete.
     pub fn parse(head: &[u8]) -> Option<Self> {
-        let (width, height) = dimensions(head)?;
+        if is_heic(head) {
+            return Self::of_heic(ZCursor::new(head));
+        }
+        let mut container = io::Cursor::new(head);
+        let exif = exif::Reader::new().read_from_container(&mut container);
+        Self::new(dimensions(head)?, exif.ok())
+    }
+
+    /// `size` is as stored.
+    fn new((width, height): (u32, u32), exif: Option<exif::Exif>) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -52,7 +83,7 @@ impl Metadata {
             adobe_rgb: false,
         };
         // Missing or damaged EXIF is common and leaves these fields unknown.
-        let Ok(exif) = exif::Reader::new().read_from_container(&mut io::Cursor::new(head)) else {
+        let Some(exif) = exif else {
             return Some(out);
         };
         let field = |tag| exif.get_field(tag, In::PRIMARY).map(|field| &field.value);
@@ -193,6 +224,26 @@ mod tests {
         assert_eq!((result.width, result.height), (640, 480));
         assert_eq!((result.taken, result.device), (None, None));
         assert_eq!(Metadata::parse(b"not a photo"), None);
+    }
+
+    #[test]
+    fn reads_heic() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../codec/tests/data/photo.heic"
+        );
+        let expected = Metadata {
+            width: 240,
+            height: 320,
+            // Turning is part of decoding.
+            orientation: 1,
+            taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
+            device: Some("Apple iPhone 15 Pro".into()),
+            adobe_rgb: false,
+        };
+        assert_eq!(read_metadata(Path::new(path)).unwrap(), expected);
+        let file = std::fs::read(path).unwrap();
+        assert_eq!(Metadata::parse(&file), Some(expected));
     }
 
     #[test]

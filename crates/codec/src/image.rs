@@ -2,7 +2,12 @@
 
 use crate::color::Profile;
 use std::sync::LazyLock;
-use zune_jpeg::zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions};
+use zune_heic::HeifDecoder;
+use zune_jpeg::zune_core::{
+    bytestream::{ZByteReaderTrait, ZCursor},
+    colorspace::ColorSpace,
+    options::{DecoderOptions, JpegScale},
+};
 
 /// Larger images are refused, so that a small damaged file cannot claim an
 /// enormous amount of memory.
@@ -43,10 +48,43 @@ fn message(error: impl std::fmt::Display) -> Error {
 const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const JPEG: &[u8] = &[0xFF, 0xD8];
 
+/// HEIF files with HEVC pictures, such as those of iPhones.
+pub fn is_heic(head: &[u8]) -> bool {
+    let brand = head.get(8..12).unwrap_or_default();
+    let brands: [&[u8]; 8] = [
+        b"heic", b"heix", b"heim", b"heis", b"hevc", b"hevx", b"mif1", b"msf1",
+    ];
+    head.get(4..8) == Some(b"ftyp") && brands.contains(&brand)
+}
+
+/// Opens a HEIC file and reads its headers. Also works with an open file, of
+/// which it then reads only the necessary parts.
+pub fn heic_decoder<T: ZByteReaderTrait>(file: T) -> Result<HeifDecoder<T>, Error> {
+    // One thread, because the caller works on several photos at once.
+    let options = DecoderOptions::default()
+        .set_max_width(1 << 16)
+        .set_max_height(1 << 16)
+        .set_num_threads(1)
+        .set_hevc_max_mdat_size(1 << 30);
+    let mut decoder = HeifDecoder::new_with_options(file, options);
+    let result = decoder.decode_headers();
+    result.map_err(|error| Error::Decode(format!("{error:?}")))?;
+    Ok(decoder)
+}
+
+/// Upright size of a HEIC image. Unlike in other formats, the rotation is part
+/// of decoding, and the EXIF orientation must be ignored.
+pub fn heic_size<T: ZByteReaderTrait>(decoder: &HeifDecoder<T>) -> Option<(u32, u32)> {
+    let size = (decoder.width()?, decoder.height()?);
+    Some((size.0.try_into().ok()?, size.1.try_into().ok()?))
+}
 /// Size as stored, before applying orientation. `head` may be just the start of
 /// the file; `None` then means that more of it is needed, or that it is damaged.
 pub fn dimensions(head: &[u8]) -> Option<(u32, u32)> {
     let size = |b: &[u8]| (!b.is_empty()).then(|| b.iter().fold(0, |n, &b| n << 8 | b as u32));
+    if is_heic(head) {
+        return heic_size(&heic_decoder(ZCursor::new(head)).ok()?);
+    }
     if head.starts_with(PNG) {
         return size(head.get(16..20)?).zip(size(head.get(20..24)?));
     }
@@ -69,11 +107,17 @@ pub fn dimensions(head: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
-/// Decodes a JPEG or PNG file, in its own color space. See [`Profile`].
+/// Decodes a JPEG, PNG or HEIC file, in its own color space. See [`Profile`].
 pub fn decode(file: &[u8]) -> Result<Image, Error> {
+    decode_reduced(file, u32::MAX)
+}
+
+/// Like [`decode`], but a JPEG may come out smaller, which is much faster. Its
+/// longest side has at least `longest` pixels, or all there are.
+pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
     let (width, height) = match dimensions(file) {
         Some(size) => size,
-        None if file.starts_with(JPEG) || file.starts_with(PNG) => {
+        None if file.starts_with(JPEG) || file.starts_with(PNG) || is_heic(file) => {
             return Err(message("damaged header"))
         }
         None => return Err(Error::UnknownFormat),
@@ -83,14 +127,26 @@ pub fn decode(file: &[u8]) -> Result<Image, Error> {
     }
     let image = if file.starts_with(PNG) {
         decode_png(file)?
+    } else if is_heic(file) {
+        decode_heic(file)?
     } else {
+        let scales = [
+            (8, JpegScale::Eighth),
+            (4, JpegScale::Quarter),
+            (2, JpegScale::Half),
+        ];
+        let enough = |(divisor, _): &(u32, _)| width.max(height) / divisor >= longest;
+        let scale = scales.into_iter().find(enough).map(|(_, scale)| scale);
         let options = DecoderOptions::default()
+            .jpeg_set_scale(scale)
             .jpeg_set_out_colorspace(ColorSpace::RGB)
             .set_max_width(1 << 16)
             .set_max_height(1 << 16);
         let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
         let rgb = decoder.decode().map_err(message)?;
-        let (width, height) = decoder.dimensions().ok_or_else(|| message("no size"))?;
+        let (width, height) = decoder
+            .output_dimensions()
+            .ok_or_else(|| message("no size"))?;
         Image {
             width: width as u32,
             height: height as u32,
@@ -104,6 +160,35 @@ pub fn decode(file: &[u8]) -> Result<Image, Error> {
     Ok(image)
 }
 
+fn decode_heic(file: &[u8]) -> Result<Image, Error> {
+    let mut decoder = heic_decoder(ZCursor::new(file))?;
+    let pixels = decoder
+        .decode()
+        .map_err(|e| Error::Decode(format!("{e:?}")))?;
+    let (width, height) = heic_size(&decoder).ok_or_else(|| message("no size"))?;
+    let color = decoder.colorspace().ok_or_else(|| message("no color"))?;
+    let rgb = match color {
+        ColorSpace::RGB => pixels,
+        ColorSpace::RGBA => over_white::<4>(&pixels),
+        ColorSpace::LumaA => over_white::<2>(&pixels),
+        ColorSpace::Luma => pixels.iter().flat_map(|&g| [g; 3]).collect(),
+        _ => return Err(message("unexpected colors")),
+    };
+    Ok(Image { width, height, rgb })
+}
+
+/// Transparent areas become white. The last of `N` channels is opacity.
+fn over_white<const N: usize>(pixels: &[u8]) -> Vec<u8> {
+    let over = |c: u8, a: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
+    let pixels = pixels.as_chunks::<N>().0.iter();
+    pixels
+        .flat_map(|p| {
+            let color = |c: usize| over(p[c.min(N - 2)], p[N - 1]);
+            [color(0), color(1), color(2)]
+        })
+        .collect()
+}
+
 fn decode_png(file: &[u8]) -> Result<Image, Error> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(file));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -112,23 +197,11 @@ fn decode_png(file: &[u8]) -> Result<Image, Error> {
     let mut pixels = vec![0; size];
     let info = reader.next_frame(&mut pixels).map_err(message)?;
     pixels.truncate(info.buffer_size());
-    // Transparent areas become white.
-    let over = |c: u8, a: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
     let rgb = match info.color_type {
         png::ColorType::Rgb => pixels,
-        png::ColorType::Rgba => pixels
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .flat_map(|p| [over(p[0], p[3]), over(p[1], p[3]), over(p[2], p[3])])
-            .collect(),
+        png::ColorType::Rgba => over_white::<4>(&pixels),
         png::ColorType::Grayscale => pixels.iter().flat_map(|&g| [g; 3]).collect(),
-        png::ColorType::GrayscaleAlpha => pixels
-            .as_chunks::<2>()
-            .0
-            .iter()
-            .flat_map(|p| [over(p[0], p[1]); 3])
-            .collect(),
+        png::ColorType::GrayscaleAlpha => over_white::<2>(&pixels),
         png::ColorType::Indexed => return Err(message("palette was not expanded")),
     };
     Ok(Image {
@@ -415,6 +488,57 @@ mod tests {
         writer.finish().unwrap();
         assert_eq!(dimensions(&file), Some((2, 1)));
         assert_eq!(decode(&file).unwrap().rgb, [10, 20, 30, 255, 255, 255]);
+    }
+
+    #[test]
+    fn decodes_heic() {
+        let file = include_bytes!("../tests/data/photo.heic");
+        // Stored on its side; the file says how to turn it.
+        assert_eq!(dimensions(file), Some((240, 320)));
+        let image = decode(file).unwrap();
+        let original = Image {
+            width: 320,
+            height: 240,
+            rgb: rgb_pixels(320, 240, 5),
+        }
+        .oriented(6);
+        assert_eq!((image.width, image.height), (240, 320));
+        let difference = image.rgb.iter().zip(&original.rgb);
+        let total: u32 = difference.map(|(a, b)| a.abs_diff(*b) as u32).sum();
+        assert!(total / (image.rgb.len() as u32) < 8);
+
+        let mut rng = Rng(23);
+        for _ in 0..150 {
+            let mut damaged = file.to_vec();
+            damaged.truncate(1 + rng.below(file.len() as u64) as usize);
+            for _ in 0..rng.below(4) {
+                let i = rng.below(damaged.len() as u64) as usize;
+                damaged[i] = rng.next_u64() as u8;
+            }
+            let _ = decode(&damaged);
+        }
+    }
+
+    #[test]
+    fn reduced_decoding_is_the_same_picture() {
+        let file = jpeg(&JpegSpec {
+            width: 1603,
+            height: 1101,
+            ..Default::default()
+        });
+        let full = decode(&file).unwrap();
+        for (longest, width) in [(100, 201), (300, 401), (801, 802), (1000, 1603)] {
+            let image = decode_reduced(&file, longest).unwrap();
+            assert_eq!(image.width, width, "for {longest}");
+            let [a, b] = [&image, &full].map(|i| i.shrunk(100, 69));
+            let total: u32 = a
+                .rgb
+                .iter()
+                .zip(&b.rgb)
+                .map(|(a, b)| a.abs_diff(*b) as u32)
+                .sum();
+            assert!(total / (a.rgb.len() as u32) < 3, "for {longest}");
+        }
     }
 
     #[test]
