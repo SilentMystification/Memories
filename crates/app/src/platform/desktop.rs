@@ -45,8 +45,9 @@ pub fn photo_folders() -> Vec<PathBuf> {
     Vec::new()
 }
 
-/// Asks for access to the photos. Returns whether it is there already.
-pub fn ask_for_photos() -> bool {
+/// Asks for access to the photos. Returns whether it is there already. If not,
+/// `answered` is called when the user has decided, on systems that tell.
+pub fn ask_for_photos(_: impl Fn() + Send + 'static) -> bool {
     true
 }
 

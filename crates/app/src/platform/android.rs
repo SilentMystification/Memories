@@ -90,7 +90,7 @@ pub fn photo_folders() -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn ask_for_photos() -> bool {
+pub fn ask_for_photos(_: impl Fn() + Send + 'static) -> bool {
     let allowed = may_read_photos();
     if !allowed {
         with_activity(|env, activity| {

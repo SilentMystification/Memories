@@ -28,8 +28,20 @@ mkdir -p "$folder"
 # Some for the library of the Photos app, too.
 cargo run --quiet -p memories-testkit --example make_library -- /tmp/library 12
 find /tmp/library -type f -name '*.jpg' -print0 | xargs -0 xcrun simctl addmedia "$phone"
-xcrun simctl privacy "$phone" grant photos app.memories
 cargo run --quiet -p memories-testkit --example make_library -- "$folder/Camera" 60
+# What a new user sees.
+xcrun simctl launch "$phone" app.memories
+sleep 8
+xcrun simctl io "$phone" screenshot "$pictures/0-question.png"
+xcrun simctl terminate "$phone" app.memories
+# Nobody can tap here, so the answer is written down. The tool gives it in an old
+# form, after which iOS asks for full access all the same.
+xcrun simctl privacy "$phone" grant photos app.memories
+answers=~/Library/Developer/CoreSimulator/Devices/$phone/data/Library/TCC/TCC.db
+sqlite3 "$answers" "UPDATE access SET auth_value = 2, auth_version = 2
+  WHERE service = 'kTCCServicePhotos' AND client = 'app.memories';
+  SELECT service, client, auth_value, auth_reason, auth_version FROM access;"
+xcrun simctl spawn "$phone" launchctl kickstart -k system/com.apple.tccd || true
 xcrun simctl launch --stdout="$pictures/out.txt" --stderr="$pictures/err.txt" "$phone" app.memories
 sleep 25
 xcrun simctl io "$phone" screenshot "$pictures/1-photos.png"
@@ -47,6 +59,13 @@ second=$(process)
 echo "process $first, then $second"
 if [ -z "$first" ] || [ "$first" = - ] || [ "$first" != "$second" ]; then
   echo "the app has ended"
+  exit 1
+fi
+# There are 60 in the folder. The others come from the Photos library.
+most=$(grep -oE '[0-9]+ photos$' "$pictures/err.txt" | cut -d' ' -f1 | sort -n | tail -1)
+echo "photos shown: ${most:-0}"
+if [ "${most:-0}" -le 60 ]; then
+  echo "photos are missing"
   exit 1
 fi
 cargo run --quiet -p memories-testkit --example check_picture -- "$pictures"/*.png

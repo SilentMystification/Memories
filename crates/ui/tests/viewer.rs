@@ -372,6 +372,8 @@ fn right_click_and_long_press_open_the_same_menu() {
             test.input(Input::Down(Touch, 1, at));
             test.now += 0.6;
             test.frame();
+            // A finger never rests completely.
+            test.input(Input::Move(Touch, 1, [at[0] + 1.0, at[1]]));
             // Lifting the finger is neither a tap nor a choice.
             test.input(Input::Up(Touch, 1, at));
         } else {

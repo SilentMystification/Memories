@@ -29,11 +29,13 @@ enum UserEvent {
     Folder(Option<FolderId>, PathBuf),
     /// Something for the user to know.
     Problem(String),
+    /// The user has decided whether this app may see the photos.
+    Answered,
 }
 
 struct OpenWindow {
     window: Arc<Window>,
-    /// Phones take it away while another app is in front.
+    /// Android takes it away while another app is in front.
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
     /// There is always at least one.
@@ -46,6 +48,8 @@ struct OpenWindow {
     control: bool,
     /// The system was told that text is wanted.
     typing: bool,
+    /// What was last written about its frames.
+    noted: Option<(&'static str, usize)>,
     /// When to draw again if nothing happens before.
     next: Option<Instant>,
 }
@@ -63,6 +67,9 @@ impl OpenWindow {
 
 /// What exists once the first window is open.
 struct Running {
+    proxy: EventLoopProxy<UserEvent>,
+    /// Another app is in front, on a phone. Drawing is not allowed then.
+    asleep: bool,
     instance: wgpu::Instance,
     gpu: Gpu,
     /// Of every window, because the pipelines are made for it.
@@ -215,6 +222,8 @@ impl App {
             let _ = proxy.send_event(UserEvent::Problem(text));
         });
         let mut running = Running {
+            proxy: self.proxy.clone(),
+            asleep: false,
             system,
             one_window: self.one_window,
             phone: Phone::New,
@@ -299,9 +308,20 @@ impl Running {
                 return Err("the window came back with another color format".into());
             }
             (open.surface, open.config) = (Some(surface), config);
-            open.window.request_redraw();
         }
+        self.redraw_all();
         Ok(())
+    }
+
+    /// The app is in front again.
+    fn came_back(&mut self) {
+        if self.phone == Phone::Asked {
+            // The question about the permission may have been answered.
+            self.find_phone_photos(false);
+        } else if platform::ONE_WINDOW {
+            // Photos were taken with another app, which nothing reports.
+            self.shared.look_again();
+        }
     }
 
     fn add(
@@ -328,6 +348,7 @@ impl Running {
             shift: false,
             control: false,
             typing: false,
+            noted: None,
             next: None,
         });
     }
@@ -386,7 +407,12 @@ impl Running {
     /// to be read. Does nothing on computers.
     fn find_phone_photos(&mut self, wanted: bool) {
         let ready = match self.phone {
-            Phone::New => platform::ask_for_photos(),
+            Phone::New => {
+                let proxy = self.proxy.clone();
+                platform::ask_for_photos(move || {
+                    let _ = proxy.send_event(UserEvent::Answered);
+                })
+            }
             Phone::Asked => platform::may_read_photos(),
             Phone::Done => return,
         };
@@ -425,8 +451,9 @@ impl Running {
             .for_each(|open| open.window.request_redraw());
     }
 
-    fn input(&mut self, id: WindowId, input: Input) {
+    fn input(&mut self, id: WindowId, input: Input, now: f64) {
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
+            open.viewer().set_input_time(now);
             open.viewer().input(&mut self.shared, input);
             open.window.request_redraw();
         }
@@ -470,6 +497,9 @@ impl Running {
     fn draw(&mut self, id: WindowId, now: f64) {
         use wgpu::CurrentSurfaceTexture as Current;
         self.poll(now);
+        if self.asleep {
+            return;
+        }
         let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
             return;
         };
@@ -488,18 +518,20 @@ impl Running {
         viewer.set_insets(insets);
         viewer.set_tabs(&titles, open.active);
         let current = surface.get_current_texture();
-        platform::note(|| {
-            let state = match &current {
-                Current::Success(_) => "ready",
-                Current::Suboptimal(_) => "suboptimal",
-                Current::Occluded => "occluded",
-                Current::Outdated => "outdated",
-                Current::Lost => "lost",
-                _ => "not available",
-            };
-            let photos = viewer.scene().base.len();
-            format!("frame at {now:.2} s: surface {state}, {photos} photos")
-        });
+        let state = match &current {
+            Current::Success(_) => "ready",
+            Current::Suboptimal(_) => "suboptimal",
+            Current::Occluded => "occluded",
+            Current::Outdated => "outdated",
+            Current::Lost => "lost",
+            _ => "not available",
+        };
+        let state = (state, viewer.scene().base.len());
+        if open.noted != Some(state) {
+            open.noted = Some(state);
+            let (surface, photos) = state;
+            platform::note(|| format!("frame at {now:.2} s: surface {surface}, {photos} photos"));
+        }
         let texture = match current {
             Current::Success(texture) | Current::Suboptimal(texture) => texture,
             // Minimized or covered. An event follows when that changes.
@@ -542,6 +574,11 @@ impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         platform::note(|| "resumed".into());
         if let Some(running) = &mut self.running {
+            running.asleep = false;
+            // Here the focus says nothing about other apps.
+            if cfg!(target_os = "ios") {
+                running.came_back();
+            }
             if let Err(error) = running.restore() {
                 self.fail(event_loop, error);
             }
@@ -556,10 +593,17 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        // Android destroys what is behind them.
         platform::note(|| "suspended".into());
-        for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
-            open.surface = None;
+        let Some(running) = &mut self.running else {
+            return;
+        };
+        running.asleep = true;
+        // Android destroys what is behind them. On iOS they stay, and every new one
+        // would add a layer to the window.
+        if cfg!(target_os = "android") {
+            for open in &mut running.windows {
+                open.surface = None;
+            }
         }
     }
 
@@ -577,6 +621,10 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),
+            UserEvent::Answered if running.phone == Phone::Asked => {
+                running.find_phone_photos(false);
+            }
+            UserEvent::Answered => {}
         }
         // News can concern any window. Drawing one that has none is cheap.
         running.redraw_all();
@@ -611,13 +659,7 @@ impl ApplicationHandler<UserEvent> for App {
             // Notices waited for the user.
             WindowEvent::Focused(true) => {
                 open.window.request_redraw();
-                // The question about the permission has been answered.
-                if running.phone == Phone::Asked {
-                    running.find_phone_photos(false);
-                } else if platform::ONE_WINDOW {
-                    // Photos were taken with another app, which nothing reports.
-                    running.shared.look_again();
-                }
+                running.came_back();
                 return;
             }
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
@@ -663,7 +705,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let typed = event.text.as_ref().filter(|_| typing);
                 let letters = typed.filter(|text| !text.chars().any(char::is_control));
                 if let Some(text) = letters {
-                    return running.input(id, Input::Text(text.to_string()));
+                    return running.input(id, Input::Text(text.to_string()), now);
                 }
                 let found = if open.control {
                     tab_key(&event.logical_key, open.shift)
@@ -677,7 +719,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             _ => return,
         };
-        running.input(id, input);
+        running.input(id, input, now);
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

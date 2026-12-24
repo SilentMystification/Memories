@@ -49,8 +49,8 @@ pub fn photo_folders() -> Vec<PathBuf> {
         .collect()
 }
 
-pub fn ask_for_photos() -> bool {
-    photos::ask()
+pub fn ask_for_photos(answered: impl Fn() + Send + 'static) -> bool {
+    photos::ask(answered)
 }
 
 pub fn may_read_photos() -> bool {

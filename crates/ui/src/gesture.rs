@@ -98,6 +98,9 @@ pub struct Recognizer {
     slop: f32,
     /// Moved too far, used two fingers, or already reported a long press.
     not_a_tap: bool,
+    /// Reported a long press. The finger does nothing more until it is lifted,
+    /// because it never rests completely.
+    held: bool,
     last_tap: Option<(f64, Point)>,
     /// Recent positions of the center of all pointers.
     trail: Vec<(f64, Point)>,
@@ -140,6 +143,7 @@ impl Recognizer {
             self.start = at;
             self.started = now;
             self.not_a_tap = false;
+            self.held = false;
             self.slop = self.scale.max(1.0)
                 * match kind {
                     PointerKind::Touch => SLOP_TOUCH,
@@ -147,6 +151,7 @@ impl Recognizer {
                 };
         } else {
             self.not_a_tap = true;
+            self.held = false;
         }
         self.pointers.push(Pointer { id, at });
         // The center jumps when a finger is added, which is not a movement.
@@ -168,6 +173,9 @@ impl Recognizer {
         // The first movement past the slop is reported from the start, so the
         // canvas stays under the finger.
         self.pointers[i].at = at;
+        if self.held {
+            return Vec::new();
+        }
         let (center, radius) = self.spread();
         self.trail.push((now, center));
         self.trail.retain(|(time, _)| now - time <= FLICK);
@@ -182,6 +190,11 @@ impl Recognizer {
     }
 
     pub fn up(&mut self, id: u64, at: Point, now: f64) -> Option<Gesture> {
+        // It was long enough, but no frame came in time to say so.
+        if let Some(late) = self.tick(now) {
+            self.pointers.retain(|p| p.id != id);
+            return Some(late);
+        }
         let i = self.pointers.iter().position(|p| p.id == id)?;
         self.pointers.remove(i);
         let trail = std::mem::take(&mut self.trail);
@@ -220,7 +233,7 @@ impl Recognizer {
         if !pressing || now - self.started < LONG_PRESS {
             return None;
         }
-        self.not_a_tap = true;
+        (self.not_a_tap, self.held) = (true, true);
         Some(Gesture::LongPress(self.start))
     }
 
@@ -251,6 +264,28 @@ mod tests {
             r.up(3, [104.0, 100.0], 0.35),
             Some(Gesture::Tap(_))
         ));
+    }
+
+    #[test]
+    fn nothing_follows_a_long_press() {
+        let mut r = Recognizer::new(1.0);
+        r.down(Touch, 1, [5.0, 5.0], 0.0);
+        assert!(r.tick(0.6).is_some());
+        assert_eq!(r.moved(1, [5.0, 5.0], 0.65), []);
+        assert_eq!(r.moved(1, [60.0, 5.0], 0.7), []);
+        assert_eq!(r.up(1, [80.0, 5.0], 0.71), None);
+        // The next one works as usual.
+        r.down(Touch, 1, [5.0, 5.0], 1.0);
+        assert_eq!(r.moved(1, [60.0, 5.0], 1.1).len(), 1);
+    }
+
+    #[test]
+    fn long_presses_do_not_need_a_frame() {
+        let mut r = Recognizer::new(1.0);
+        r.down(Touch, 1, [5.0, 5.0], 0.0);
+        let press = Some(Gesture::LongPress([5.0, 5.0]));
+        assert_eq!(r.up(1, [6.0, 5.0], 0.9), press);
+        assert!(!r.is_active());
     }
 
     #[test]

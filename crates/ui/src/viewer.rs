@@ -100,6 +100,8 @@ pub struct Viewer {
     motion: Motion,
     /// When the user last did anything.
     last_input: f64,
+    /// See [`Viewer::set_input_time`].
+    input_time: f64,
     /// Seconds of movement, for icons.
     clock: f64,
     gestures: Recognizer,
@@ -156,6 +158,7 @@ impl Viewer {
             camera: Camera::new(size),
             motion: Motion::default(),
             last_input: f64::MIN,
+            input_time: 0.0,
             clock: 0.0,
             gestures: Recognizer::new(scale),
             interaction: Interaction::default(),
@@ -325,8 +328,15 @@ impl Viewer {
         }
     }
 
+    /// When the next input happens, on the clock of [`Viewer::frame`]. Without it,
+    /// input counts as happening at the last frame, which can be long ago.
+    pub fn set_input_time(&mut self, now: f64) {
+        self.input_time = now;
+    }
+
     pub fn input(&mut self, shared: &mut Shared, input: Input) {
         self.last_input = self.now;
+        let time = self.now.max(self.input_time);
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
@@ -346,7 +356,7 @@ impl Viewer {
                     });
                     return;
                 }
-                let gesture = self.gestures.down(kind, id, at, self.now);
+                let gesture = self.gestures.down(kind, id, at, time);
                 self.gesture(gesture);
             }
             Input::Move(kind, id, at) => {
@@ -372,7 +382,7 @@ impl Viewer {
                     }
                     return;
                 }
-                for gesture in self.gestures.moved(id, at, self.now) {
+                for gesture in self.gestures.moved(id, at, time) {
                     self.gesture(gesture);
                 }
             }
@@ -383,7 +393,7 @@ impl Viewer {
                     if pressed.is_some() && self.interaction.target_at(at) == pressed {
                         self.interaction.clicked = pressed;
                     }
-                } else if let Some(gesture) = self.gestures.up(id, at, self.now) {
+                } else if let Some(gesture) = self.gestures.up(id, at, time) {
                     self.gesture(gesture);
                 }
                 if kind == PointerKind::Touch {

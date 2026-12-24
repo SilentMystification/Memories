@@ -39,14 +39,13 @@ pub fn is_answered() -> bool {
 }
 
 /// Shows the question of the system, once. Returns whether it was answered
-/// before.
-pub fn ask() -> bool {
+/// before. If not, `answered` is called when it is, on another thread.
+pub fn ask(answered: impl Fn() + Send + 'static) -> bool {
     if is_answered() {
         return true;
     }
-    // The app looks again when the question has gone away.
-    let handler = RcBlock::new(|_: PHAuthorizationStatus| {});
-    // SAFETY: the handler does nothing, on whatever thread that is.
+    let handler = RcBlock::new(move |_: PHAuthorizationStatus| answered());
+    // SAFETY: the handler may run on any thread, and what it owns is `Send`.
     unsafe { PHPhotoLibrary::requestAuthorizationForAccessLevel_handler(LEVEL, &handler) };
     false
 }
