@@ -451,7 +451,10 @@ fn a_gpu_makes_the_same_thumbnails() {
         ui.until("thumbnails", |ui| {
             ui.progress.thumbs_done >= 41 && ui.progress.is_idle()
         });
-        ui.until("scene", |ui| ui.scene.base.len() == 42);
+        // The damaged file is recognized as a copy soon after the import.
+        ui.until("scene", |ui| {
+            ui.scene.snapshot.photos.len() == 42 && ui.scene.base.len() == 41
+        });
         assert_eq!(
             ui.importer.len(),
             (gpus == GpuImport::Any) as usize,
