@@ -54,11 +54,14 @@ The longest side is a power of two. The user picks the maximum, from 8 up to the
 
 The 8 px size always stays in memory; larger sizes stream in as needed.
 
-**Originals when zoomed in.** Once a photo covers more screen pixels than its largest thumbnail, the original file is decoded and replaces it.
-- The largest thumbnail stays visible until the original is ready, then the two crossfade.
-- Decoding targets the on-screen size (1/4, 1/2 or full resolution), so a 24 MP photo is not fully decoded to fill 1000 pixels.
-- Only photos in view are decoded, nearest the cursor first. Requests are cancelled when photos leave the view, and fast zooming or panning does not start any.
-- Decoded originals live only in the RAM and VRAM caches and are never stored on disk.
+**Originals when zoomed in.** Once a photo covers more screen pixels than its largest thumbnail, the original file is decoded and replaces it. Decoding takes long, so it is chosen for where the camera is heading, not for what is on screen.
+- While the user zooms in or opens a photo, loading starts with the movement. The one or two photos nearest what is zoomed in on are asked for, and the one in the middle of it already from 0.6 of its thumbnail's size on.
+- A photo that is about to be large is decoded for the longest side of the window at least, because smaller decodes are hardly faster. A running load is not restarted when the zoom goes on; a sharper one follows it if needed.
+- Loads are cancelled when the view turns away or zooms back out. Panning and flinging start none; where they come to rest, the photos in view are loaded.
+- Once an opened photo is there, the ones before and after it are loaded at a lower priority, if there is room for them.
+- A JPEG is decoded straight to RGBA, and drawing applies the EXIF orientation. It is copied to the GPU over several frames and gets mipmaps there.
+- The original fades in over the thumbnail, which stays opaque until the original is, and both cover the same pixels. The fade takes 0.18 s from when the original is first drawn, also while the camera moves. A sharper original fades in over the softer one the same way.
+- Decoded originals live only in the cache on the GPU and are never stored on disk: up to 1 GiB on discrete GPUs, 512 MiB on others and 160 MiB on phones.
 - If the original is offline or unreadable, the largest thumbnail stays.
 
 **Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
@@ -90,7 +93,7 @@ Import speed was the same with and without direct access, because decoding on th
 
 **Groups of the user.** Groups, tags, stars and colors are all values of a field: "Rome" in Group, "Anna" in Person, "★★★" in Rating. A field is a criterion like year or folder, goes through the same layout, and can be nested with the others in any order. A photo with several values of a field appears in each of their groups, and counts once in the groups around them. Rating and Color allow one value per photo. Values belong to a picture, not to a file: assigning gives them to all its versions, and a picture has the values of all of them. The catalog keeps the photos of each value as a sorted list, so a change copies only the lists it touches. Slots are saved per photo and place, so a photo keeps its position in every group it is in. Photo files are never written; these values exist only in the catalog.
 
-**One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner. Originals are copied to the GPU over several frames and get mipmaps there.
+**One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner.
 
 **Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.
 

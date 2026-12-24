@@ -5,16 +5,19 @@
 //! cargo run --release -p memories-ui --example zoom_speed -- [FOLDER]
 //! ```
 //!
-//! The folder is only read. It is imported into a temporary directory, so keep it
-//! small. The first photos larger than their thumbnails are measured. Without a
-//! folder, synthetic photos of 24 and 60 megapixels are used.
+//! The folder is only read. It is imported into a temporary directory, so put
+//! only a few photos in it. The first ones larger than their thumbnails are
+//! measured, among small synthetic ones, so that they are small on screen at
+//! first. Without a folder, synthetic photos of 24 and 60 megapixels are measured.
+//! "needed" is when a photo outgrew its thumbnail, and "blurry" how long after
+//! that the original started to show.
 
 use memories_engine::{Engine, GpuImport, PhotoId};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{Input, PointerKind, Shared, Viewer};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -35,7 +38,7 @@ struct App {
 }
 
 impl App {
-    fn start(gpu: &Gpu, data: &Path, photos: &Path) -> Self {
+    fn start(gpu: &Gpu, data: &Path, folders: &[PathBuf]) -> Self {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -52,7 +55,9 @@ impl App {
             texture_binding_view_dimension: None,
         });
         let engine = Engine::start(data.to_path_buf(), GpuImport::Off, Arc::new(|| {}));
-        engine.add_folder(photos.to_path_buf());
+        for folder in folders {
+            engine.add_folder(folder.clone());
+        }
         let shared = Shared::new(gpu.clone(), engine, texture.format());
         let viewer = Viewer::new(&shared, SIZE.map(|side| side as f32), 1.0);
         Self {
@@ -178,7 +183,8 @@ fn measure(app: &mut App, index: usize, photo: PhotoId, command: Command) -> Tim
     }
 }
 
-fn make_photos(folder: &Path) {
+/// Photos of 24 and 60 megapixels, one of them on its side.
+fn make_large(folder: &Path) {
     let large: [(u16, u16, u16); 3] = [(6000, 4000, 1), (6000, 4000, 6), (9504, 6336, 1)];
     for (i, (width, height, orientation)) in large.into_iter().enumerate() {
         let file = jpeg(&JpegSpec {
@@ -195,6 +201,9 @@ fn make_photos(folder: &Path) {
         });
         std::fs::write(folder.join(format!("large-{i}.jpg")), file).expect("temporary files");
     }
+}
+
+fn make_fillers(folder: &Path) {
     for seed in 0..FILLERS {
         let file = jpeg(&JpegSpec {
             width: 300,
@@ -212,19 +221,23 @@ fn main() {
     };
     println!("{} ({:?})", gpu.info.name, gpu.info.backend);
     let temp = tempfile::tempdir().expect("a temporary directory");
+    println!("making photos ...");
+    let fillers = temp.path().join("fillers");
+    std::fs::create_dir(&fillers).expect("temporary files");
+    make_fillers(&fillers);
     let photos = match std::env::args_os().nth(1) {
         Some(folder) => folder.into(),
         None => {
             let folder = temp.path().join("photos");
             std::fs::create_dir(&folder).expect("temporary files");
-            println!("making photos ...");
-            make_photos(&folder);
+            make_large(&folder);
             folder
         }
     };
+    let folders = [photos, fillers];
     let data = temp.path().join("data");
     println!("importing ...");
-    App::start(&gpu, &data, &photos).imported();
+    App::start(&gpu, &data, &folders).imported();
 
     println!("\nms after the command, fastest of {RUNS} runs by the time it is opaque");
     println!("photo                command   needed    shown   opaque   at rest   blurry");
@@ -236,7 +249,7 @@ fn main() {
         for _ in 0..RUNS {
             for (kind, command) in [Command::Open, Command::Wheel].into_iter().enumerate() {
                 // A new start, so that nothing is left in memory from before.
-                let mut app = App::start(&gpu, &data, &photos);
+                let mut app = App::start(&gpu, &data, &folders);
                 app.imported();
                 app.frames(1.0);
                 let scene = app.viewer.scene();

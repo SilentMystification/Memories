@@ -249,7 +249,11 @@ impl Context {
                     None if stop() => {}
                     None => self.event(Event::Unreadable(*photo)),
                 }
-                self.done(Command::OriginalDone(*photo, *px));
+                // A cancelled load is off the list already. What is on it by now
+                // belongs to a newer one.
+                if !cancelled.load(Relaxed) {
+                    self.done(Command::OriginalDone(*photo, *px));
+                }
             }
         }
     }

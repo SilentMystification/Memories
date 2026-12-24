@@ -2,6 +2,29 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Faster originals: cloud/faster-originals
+Written 2026-12-25, after the first trial on the user's PC showed a long wait for the full resolution. `docs/architecture.md` describes what happens now.
+
+Measured on 4 cloud cores with lavapipe, a software GPU, synthetic JPEGs of 24 and 60 MP, best of 3 to 5. **This says nothing about a real GPU.** Milliseconds from the command until the original starts to show, with `zoom_speed`:
+
+| | Before | After |
+|---|---|---|
+| Opening a photo | 980 to 1040 | 210 to 400 |
+| Turning the wheel | 1380 to 1480 | 560 to 670 |
+
+The wheel turns a notch every 40 ms there, so the photo outgrows its thumbnail only after 510 to 600 ms; the original now shows 0 to 110 ms after that instead of 850 to 960 ms. The 0.18 s fade follows.
+
+One original on one thread, with `load_speed`: a 24 MP JPEG took 0.1 s to decode and 0.24 s more to convert and turn on its side; now 0.1 s altogether. At 60 MP it was 0.25 s and 0.6 s more; now 0.26 s.
+
+To do on a real PC: run both tools (see `docs/development.md`), and watch whether zooming stutters while a large original is copied to the GPU, which takes 24 MiB per frame.
+
+Not done:
+- Decoding one photo on several cores or on the GPU. It is what takes longest now. Restart markers are rare in camera files, so it needs a fast decoder of our own that guesses its way in, as `entropy.rs` does slowly.
+- A cache of decoded originals in RAM.
+- Larger or adaptive upload steps: a software GPU cannot show what costs a frame.
+
+Defaults that were chosen without asking: loading starts at 0.6 of the thumbnail's size; at most two photos while the view moves; a large photo is decoded for the window's longer side at least; neighbors of an open photo are loaded ahead; 1 GiB of originals on discrete GPUs; the fade stays linear and 0.18 s.
+
 ## Try it first
 `cargo run --release -p memories-app`, then choose a folder. `docs/building.md` starts from an empty machine and ends with a list for the first test on a real GPU. `docs/development.md` has controls and tools.
 
@@ -55,7 +78,7 @@ CI for `cf2e0af`: lint, the tests on Windows and macOS, the builds and both phon
 At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is why imports use the GPU. `gpu_speed` shows what yours can do.
 
 ## Not verified
-- **Any real GPU**, and any speed on one. Everything was drawn by lavapipe.
+- **Any real GPU**, and any speed on one. Everything was drawn by lavapipe. The user has since run a release build on Windows; the changes above were not tried there.
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
 - System notifications on Windows and macOS: the code compiles for both, but nobody has seen one.
 - Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
