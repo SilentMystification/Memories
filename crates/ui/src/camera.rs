@@ -22,8 +22,25 @@ pub struct Camera {
     fling: [f64; 2],
     /// Radius of everything there is, from the origin.
     pub extent: f64,
+    /// Around a single photo, if that is all there is to see.
+    pub frame: Option<Frame>,
     size: [f32; 2],
 }
+
+/// The middle of the window never leaves this rectangle. So at least half of
+/// the window shows it beside an edge, and a quarter at a corner, once it is
+/// larger than the window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Frame {
+    /// Center and size, in photo units.
+    pub center: [f64; 2],
+    pub size: [f64; 2],
+    /// Width in pixels of what is inside.
+    pub pixels: f64,
+}
+
+/// Window pixels per pixel of a photo at the closest.
+const MAGNIFIED: f64 = 8.0;
 
 /// Seconds for the remaining distance to shrink to a third.
 const SMOOTHNESS: f64 = 0.075;
@@ -42,6 +59,7 @@ impl Camera {
             anchor: None,
             fling: [0.0; 2],
             extent: 1.0,
+            frame: None,
             size,
         }
     }
@@ -71,6 +89,11 @@ impl Camera {
     }
 
     fn limits(&self) -> (f64, f64) {
+        if let Some(frame) = &self.frame {
+            let fit = self.fit(frame.size[0], frame.size[1]);
+            let closest = MAGNIFIED * frame.pixels / frame.size[0];
+            return (fit * 0.5, closest.max(fit * 4.0));
+        }
         let shortest = self.size[0].min(self.size[1]).max(1.0) as f64;
         let all = shortest / (2.2 * self.extent.max(0.5));
         // Closest: a photo four times as large as the window.
@@ -98,6 +121,7 @@ impl Camera {
         let (low, high) = self.limits();
         self.view.zoom = (self.view.zoom * factor as f64).clamp(low, high);
         self.hold(before, at);
+        self.keep_in_reach();
         self.target = self.view;
     }
 
@@ -114,14 +138,36 @@ impl Camera {
         self.anchor = None;
         self.target.x += dx as f64 / self.target.zoom;
         self.target.y += dy as f64 / self.target.zoom;
+        if let Some(frame) = self.frame {
+            frame.hold(&mut self.target);
+        }
     }
 
     /// Flies to a rectangle around `x`, `y`, so that it fills most of the window.
     pub fn fly_to(&mut self, x: f64, y: f64, width: f64, height: f64) {
         self.anchor = None;
         self.fling = [0.0; 2];
-        let zoom = (self.size[0] as f64 / width).min(self.size[1] as f64 / height) * 0.9;
+        let zoom = self.fit(width, height);
         self.target = View { x, y, zoom };
+    }
+
+    fn fit(&self, width: f64, height: f64) -> f64 {
+        (self.size[0] as f64 / width).min(self.size[1] as f64 / height) * 0.9
+    }
+
+    /// Between seeing the whole photo and seeing its pixels as they are.
+    pub fn toggle_detail(&mut self, at: Point) {
+        let Some(frame) = self.frame else { return };
+        let exact = frame.pixels / frame.size[0];
+        let fit = self.fit(frame.size[0], frame.size[1]);
+        // A photo smaller than the window is enlarged instead.
+        let close = if exact > fit * 1.1 { exact } else { fit * 2.5 };
+        if self.target.zoom < close * 0.99 {
+            self.zoom_to(at, (close / self.target.zoom) as f32);
+        } else {
+            let [x, y] = frame.center;
+            self.fly_to(x, y, frame.size[0], frame.size[1]);
+        }
     }
 
     /// Moves along with something on the canvas, without the user noticing.
@@ -218,6 +264,12 @@ impl Camera {
 
     /// The canvas can be pushed around, but not lost.
     fn keep_in_reach(&mut self) {
+        if let Some(frame) = self.frame {
+            if frame.hold(&mut self.view) && self.fling == [0.0; 2] && self.anchor.is_none() {
+                frame.hold(&mut self.target);
+            }
+            return;
+        }
         let distance = self.view.x.hypot(self.view.y);
         if distance > self.extent {
             let scale = self.extent / distance;
@@ -227,6 +279,19 @@ impl Camera {
                 (self.target.x, self.target.y) = (self.view.x, self.view.y);
             }
         }
+    }
+}
+
+impl Frame {
+    /// Returns whether the view had to be moved.
+    fn hold(&self, view: &mut View) -> bool {
+        let before = *view;
+        let keep = |value: f64, i: usize| {
+            let half = self.size[i] / 2.0;
+            value.clamp(self.center[i] - half, self.center[i] + half)
+        };
+        (view.x, view.y) = (keep(view.x, 0), keep(view.y, 1));
+        *view != before
     }
 }
 
@@ -321,6 +386,55 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_single_photo_never_leaves_the_window() {
+        let mut camera = Camera::new([1000.0, 800.0]);
+        let frame = Frame {
+            center: [3.0, -2.0],
+            size: [0.8, 0.6],
+            pixels: 8000.0,
+        };
+        camera.frame = Some(frame);
+        camera.fly_to(3.0, -2.0, 0.8, 0.6);
+        camera.jump();
+        camera.zoom_now([500.0, 400.0], 4.0);
+        // Share of the window that the photo covers.
+        let share = |camera: &Camera| {
+            let [left, top] = camera.to_window(3.0 - 0.4, -2.0 - 0.3);
+            let [right, bottom] = camera.to_window(3.0 + 0.4, -2.0 + 0.3);
+            let width = right.min(1000.0) - left.max(0.0);
+            let height = bottom.min(800.0) - top.max(0.0);
+            width.max(0.0) * height.max(0.0) / 800_000.0
+        };
+        assert!((share(&camera) - 1.0).abs() < 1e-3);
+        camera.pan(1e6, 0.0);
+        assert!((share(&camera) - 0.5).abs() < 1e-3, "beside an edge");
+        camera.pan(0.0, -1e6);
+        assert!((share(&camera) - 0.25).abs() < 1e-3, "at a corner");
+        // No other way out either.
+        camera.fling(-1e6, 1e6);
+        finish(&mut camera);
+        assert!(share(&camera) > 0.249);
+        (0..50).for_each(|_| camera.glide(500.0, 0.0));
+        finish(&mut camera);
+        assert!(share(&camera) > 0.249);
+        // As close as eight window pixels for each of its own.
+        camera.zoom_now([0.0, 0.0], 1e9);
+        assert!((camera.view.zoom - 80_000.0).abs() < 1.0);
+        assert!(share(&camera) > 0.249);
+        camera.zoom_to([999.0, 0.0], 1e-9);
+        finish(&mut camera);
+        assert!(share(&camera) > 0.1, "smaller than the window, but there");
+
+        // Double taps go to the pixels as they are, and back.
+        camera.toggle_detail([500.0, 400.0]);
+        finish(&mut camera);
+        assert!((camera.view.zoom - 10_000.0).abs() < 20.0);
+        camera.toggle_detail([500.0, 400.0]);
+        finish(&mut camera);
+        assert_eq!((camera.view.x, camera.view.y), (3.0, -2.0));
     }
 
     #[test]

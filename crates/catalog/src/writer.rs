@@ -96,6 +96,17 @@ pub struct NewPhoto {
 /// Hash of a whole photo file.
 pub type ContentHash = [u8; 16];
 
+/// What a look at a photo file has shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub photo: PhotoId,
+    /// Of the file that was looked at.
+    pub source_key: u64,
+    /// What was known when the look began.
+    pub before: Condition,
+    pub condition: Condition,
+}
+
 /// A photo that a file with the same size might be.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Known {
@@ -443,22 +454,25 @@ impl Catalog {
         })
     }
 
-    /// Remembers which files are damaged, unless they have changed since then.
-    pub fn set_conditions(&self, conditions: Vec<(PhotoId, u64, Condition)>) -> Reply<()> {
+    /// Remembers which files are damaged. Does nothing for files that changed in
+    /// the meantime, or about which something else was found out.
+    pub fn set_conditions(&self, found: Vec<Found>) -> Reply<()> {
         self.command(move |w| {
-            let sql = "UPDATE photo SET condition = ?1 WHERE id = ?2 AND source_key = ?3";
+            let sql = "UPDATE photo SET condition = ?1
+                       WHERE id = ?2 AND source_key = ?3 AND condition = ?4";
             let mut update = w.db.prepare_cached(sql)?;
-            let mut done = Vec::with_capacity(conditions.len());
-            for (photo, source_key, condition) in conditions {
-                let values = params![condition as i64, photo.0 as i64, source_key as i64];
+            let mut done = Vec::with_capacity(found.len());
+            for found in found {
+                let (id, key) = (found.photo.0 as i64, found.source_key as i64);
+                let values = params![found.condition as i64, id, key, found.before as i64];
                 if update.execute(values)? > 0 {
-                    done.push((photo, condition));
+                    done.push(found);
                 }
             }
             let columns = Arc::make_mut(&mut w.state.photos);
-            for (photo, condition) in done {
-                if let Some(i) = columns.position(photo) {
-                    columns.condition[i] = condition;
+            for found in done {
+                if let Some(i) = columns.position(found.photo) {
+                    columns.condition[i] = found.condition;
                 }
             }
             Ok(())

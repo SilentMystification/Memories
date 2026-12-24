@@ -2,7 +2,7 @@
 
 use crate::shape::Shape;
 use crate::text::ATLAS;
-use memories_gpu::wgpu::{self, util::DeviceExt as _};
+use memories_gpu::wgpu;
 use memories_gpu::Gpu;
 use std::ops::Range;
 
@@ -251,6 +251,8 @@ impl Renderer {
             label: Some("smooth"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            // Only originals have smaller versions of themselves.
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
         let glyphs = device.create_texture(&wgpu::TextureDescriptor {
@@ -537,26 +539,52 @@ fn pipelines(
     }
 }
 
-/// An RGBA texture with one layer, for a decoded photo.
-pub fn rgba_texture(gpu: &Gpu, width: u32, height: u32, rgba: &[u8]) -> wgpu::Texture {
-    gpu.device.create_texture_with_data(
-        &gpu.queue,
-        &wgpu::TextureDescriptor {
-            label: Some("original"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8UnormSrgb,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
+const ORIGINAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+/// An empty texture for a decoded photo, with room for smaller versions of it.
+pub fn original_texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("original"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
         },
-        wgpu::util::TextureDataOrder::LayerMajor,
-        rgba,
-    )
+        mip_level_count: width.max(height).ilog2() + 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: ORIGINAL,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+/// Makes the smaller versions, without which a large photo would flicker when it
+/// is shown small.
+pub struct Shrinker(wgpu::util::TextureBlitter);
+
+impl Shrinker {
+    pub fn new(gpu: &Gpu) -> Self {
+        let builder = wgpu::util::TextureBlitterBuilder::new(&gpu.device, ORIGINAL);
+        Self(builder.sample_type(wgpu::FilterMode::Linear).build())
+    }
+
+    pub fn run(&self, gpu: &Gpu, texture: &wgpu::Texture) {
+        let level = |n| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                base_mip_level: n,
+                mip_level_count: Some(1),
+                ..Default::default()
+            })
+        };
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        for n in 1..texture.mip_level_count() {
+            self.0
+                .copy(&gpu.device, &mut encoder, &level(n - 1), &level(n));
+        }
+        gpu.queue.submit([encoder.finish()]);
+    }
 }

@@ -7,7 +7,8 @@ use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
 use memories_catalog::{
-    Catalog, Condition, ContentHash, Error, Known, NewPhoto, RawFile, Relink, Snapshot,
+    Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
+    Snapshot,
 };
 use memories_cluster::layout_name;
 use memories_codec::color::Profile;
@@ -21,12 +22,13 @@ use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Longest side of a decoded original. All GPUs support this texture size.
-const MAX_ORIGINAL: u32 = 8192;
+/// Longest side of a decoded original, unless the UI can show more. All GPUs
+/// support this texture size.
+pub(crate) const MAX_ORIGINAL: u32 = 8192;
 
 #[derive(Clone)]
 pub(crate) struct Events {
@@ -95,6 +97,8 @@ pub(crate) struct Context {
     pub commands: Mutex<Sender<Command>>,
     pub events: Mutex<Events>,
     pub watcher: Watched,
+    /// Longest side of a decoded original.
+    pub max_original: Arc<AtomicU32>,
 }
 
 impl Context {
@@ -533,7 +537,7 @@ impl Context {
             // Unreadable ones are noticed by whoever tries to decode them.
             return false;
         }
-        if self.set_conditions(vec![(photo, Condition::Damaged)]) {
+        if self.set_conditions(&photos, vec![(photo, Condition::Damaged)]) {
             self.done(Command::DamageFound);
         }
         true
@@ -541,36 +545,49 @@ impl Context {
 
     /// Remembers it, so that another file takes the place of this one.
     fn found_unreadable(&self, photo: PhotoId) {
-        let found = vec![(photo, Condition::Unreadable)];
-        if self.set_conditions(found) {
-            self.done(Command::DamageFound);
+        // A check that began when the file was still good may be faster.
+        for _ in 0..3 {
+            let known = self.catalog.snapshot().photos;
+            let bad = |row: usize| known.condition[row] == Condition::Unreadable;
+            if known.position(photo).is_none_or(bad) {
+                return;
+            }
+            if self.set_conditions(&known, vec![(photo, Condition::Unreadable)]) {
+                self.done(Command::DamageFound);
+            }
         }
     }
 
-    /// Returns whether anything is different now.
-    fn set_conditions(&self, found: Vec<(PhotoId, Condition)>) -> bool {
-        let photos = self.catalog.snapshot().photos;
-        let changed = found.into_iter().filter_map(|(photo, condition)| {
-            let row = photos.position(photo)?;
-            let new = photos.condition[row] != condition;
-            new.then_some((photo, photos.source_key[row], condition))
+    /// `known` is from before the files were read. Returns whether that makes a
+    /// difference.
+    fn set_conditions(&self, known: &Columns, conditions: Vec<(PhotoId, Condition)>) -> bool {
+        let found = conditions.into_iter().filter_map(|(photo, condition)| {
+            let row = known.position(photo)?;
+            let before = known.condition[row];
+            (before != condition).then_some(Found {
+                photo,
+                source_key: known.source_key[row],
+                before,
+                condition,
+            })
         });
-        let changed: Vec<_> = changed.collect();
+        let found: Vec<Found> = found.collect();
+        if found.is_empty() {
+            return false;
+        }
         // Good and unknown ones are treated alike.
-        let matters = changed.iter().any(|(photo, _, condition)| {
-            let row = photos.position(*photo);
-            condition.is_bad() || row.is_some_and(|row| photos.condition[row].is_bad())
-        });
-        if !changed.is_empty() {
-            if let Err(error) = self.catalog.set_conditions(changed).wait() {
-                self.event(Event::Problem(error.to_string()));
-                return false;
-            }
+        let matters = found
+            .iter()
+            .any(|found| found.condition.is_bad() || found.before.is_bad());
+        if let Err(error) = self.catalog.set_conditions(found).wait() {
+            self.event(Event::Problem(error.to_string()));
+            return false;
         }
         matters
     }
 
     fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {
+        let known = self.catalog.snapshot().photos;
         let mut found = Vec::new();
         for &photo in photos {
             if cancelled() {
@@ -589,7 +606,7 @@ impl Context {
             };
             found.push((photo, condition));
         }
-        self.set_conditions(found)
+        self.set_conditions(&known, found)
     }
 
     fn original(
@@ -606,8 +623,9 @@ impl Context {
         let image = decoded.image;
         // Halve as long as enough pixels remain.
         let longest = image.width.max(image.height);
+        let most = self.max_original.load(Relaxed);
         let mut divisor = 1;
-        while longest / (divisor * 2) >= px || longest / divisor > MAX_ORIGINAL {
+        while longest / (divisor * 2) >= px || longest / divisor > most {
             divisor *= 2;
         }
         let mut reduced = image.shrunk(
@@ -625,7 +643,7 @@ impl Context {
             height: reduced.height,
             rgba: pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
             substitute: false,
-            full: longest / divisor >= whole || longest / divisor * 2 > MAX_ORIGINAL,
+            full: longest / divisor >= whole || longest / divisor * 2 > most,
         })
     }
 }

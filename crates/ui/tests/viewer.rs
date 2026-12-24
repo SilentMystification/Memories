@@ -658,3 +658,62 @@ fn an_open_photo_that_breaks_is_replaced_and_marked() {
     // A line around the photo says so, and no message.
     assert!(test.titles().is_empty(), "{:?}", test.titles());
 }
+
+#[test]
+fn a_window_for_one_photo_shows_all_its_pixels() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(2);
+    let photo = test.viewer.scene().photo_id(2);
+    test.input(Input::Secondary(at));
+    test.frame();
+    let entry = test.center(MENU_PHOTO_WINDOW);
+    test.input(Input::Down(Mouse, 7, entry));
+    test.input(Input::Up(Mouse, 7, entry));
+    test.frame();
+    let actions = test.viewer.take_actions();
+    let [Action::OpenWindow(id, _)] = &actions[..] else {
+        panic!("expected a new window, not {actions:?}");
+    };
+    let window = Viewer::with_id(&test.shared, *id, SIZE.map(|side| side as f32), 1.0);
+    test.windows.push(window);
+    // More than fit into the window.
+    test.until("all pixels", |t| t.shared.original_size(photo) == Some(900));
+    test.rest();
+    let input = |test: &mut Test, input| test.windows[0].input(&mut test.shared, input);
+    let place = |test: &Test| test.windows[0].photo_position(0);
+    assert_eq!(place(&test), [400.0, 300.0]);
+
+    // Tapping changes nothing. Dragging far away leaves a corner in the middle.
+    for (from, to) in [
+        ([500.0, 300.0], [500.0, 300.0]),
+        ([100.0, 100.0], [790.0, 590.0]),
+    ] {
+        for kind in [Touch, Mouse] {
+            input(&mut test, Input::Down(kind, 7, from));
+            input(&mut test, Input::Move(kind, 7, to));
+            input(&mut test, Input::Up(kind, 7, to));
+            test.now += 1.0;
+            test.rest();
+        }
+    }
+    let [x, y] = place(&test);
+    // The photo is 720 x 480 here.
+    assert!(
+        (x - 760.0).abs() < 1.0 && (y - 540.0).abs() < 1.0,
+        "{x} {y}"
+    );
+
+    // A double tap shows its pixels as they are, the next one all of it.
+    for zoom in [900.0, 720.0] {
+        for _ in 0..2 {
+            input(&mut test, Input::Down(Touch, 7, [400.0, 300.0]));
+            input(&mut test, Input::Up(Touch, 7, [400.0, 300.0]));
+            test.frame();
+        }
+        test.now += 1.0;
+        test.rest();
+        let width = test.windows[0].view().zoom * test.windows[0].scene().base[0].width as f64;
+        assert!((width - zoom).abs() < 1.0, "{width}");
+    }
+    assert_eq!(place(&test), [400.0, 300.0]);
+}

@@ -1,6 +1,6 @@
 //! One window: input in, frames out.
 
-use crate::camera::Camera;
+use crate::camera::{Camera, Frame};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
 use crate::menu::{Choice, Menu};
@@ -360,12 +360,19 @@ impl Viewer {
             }
             Gesture::DoubleTap(at) => {
                 // The first tap may have opened a photo already.
-                if self.focused.is_none() {
+                if self.is_single() {
+                    self.camera.toggle_detail(at);
+                } else if self.focused.is_none() {
                     self.camera.zoom_to(at, 2.5);
                 }
             }
             Gesture::LongPress(at) => self.open_menu(at),
         }
+    }
+
+    /// A window for one photo, which can be moved and enlarged freely.
+    fn is_single(&self) -> bool {
+        !self.is_main() && self.scene.base.len() == 1
     }
 
     /// Opens what was tapped, or goes back out from an open photo.
@@ -374,6 +381,8 @@ impl Viewer {
         let photo = photo_at(&self.scene, &self.motion, canvas);
         let large_enough = self.camera.view.zoom * 0.83 >= 24.0 * self.scale as f64;
         match photo {
+            // There is nowhere else to go.
+            _ if self.is_single() => {}
             Some(index) if self.focused == Some(index) => self.go_out(),
             Some(index) if large_enough => self.open_photo(Some(index)),
             _ => {
@@ -555,7 +564,7 @@ impl Viewer {
         let center = [self.size[0] / 2.0, self.size[1] / 2.0];
         let step = 0.25 * self.size[0].min(self.size[1]);
         match key {
-            Key::Left | Key::Right if self.focused.is_some() => {
+            Key::Left | Key::Right if self.focused.is_some() && !self.is_single() => {
                 let index = self.focused.unwrap_or(0);
                 let next = if key == Key::Left {
                     index.checked_sub(1)
@@ -630,6 +639,11 @@ impl Viewer {
         if let Some(gesture) = self.gestures.tick(now) {
             self.gesture(gesture);
         }
+        self.camera.frame = self.is_single().then(|| Frame {
+            center: self.motion.photo(&self.scene, 0),
+            size: [self.scene.base[0].width, self.scene.base[0].height].map(f64::from),
+            pixels: self.scene.photo_size(0).0 as f64,
+        });
         let mut busy = self.camera.update(seconds);
         let moving = busy;
         busy |= self.panel.update(seconds);
@@ -687,6 +701,7 @@ impl Viewer {
             size: self.size,
             cursor: self.cursor,
             max: shared.preferences.settings.max_thumb,
+            whole: self.is_single(),
             still: !moving,
             now,
         };
@@ -979,6 +994,7 @@ impl Viewer {
             let top = margin + target + 8.0 * s;
             let bottom = h - 2.0 * margin - 40.0 * s;
             let area = Rect::new(margin, top, right - margin, bottom - top);
+            shared.notices.draw_line(&mut ui, w);
             silence = shared.notices.draw(&mut ui, area);
         }
         let change = if self.panel.is_visible() {

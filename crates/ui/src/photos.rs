@@ -3,7 +3,7 @@
 
 use crate::camera::Camera;
 use crate::motion::Motion;
-use crate::renderer::{bytes_of, rgba_texture, Draw, Growing, PhotoQuad, Renderer};
+use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Renderer, Shrinker};
 use crate::Point;
 use memories_codec::bc1;
 use memories_engine::{
@@ -31,6 +31,8 @@ const UPLOAD_BUDGET: usize = 8 << 20;
 /// Limits for decoded originals on the GPU.
 const MAX_ORIGINALS: usize = 12;
 const ORIGINAL_BYTES: u64 = 512 << 20;
+/// Bytes of originals copied to the GPU per frame.
+const ORIGINAL_BUDGET: usize = 24 << 20;
 const LAYERS: u32 = 3;
 
 /// Whether the GPU can draw BC1 directly. If not, it is unpacked first.
@@ -203,6 +205,14 @@ struct Sharp {
     loaded: f64,
 }
 
+/// A decoded photo on its way to the GPU.
+struct Arriving {
+    original: Original,
+    texture: wgpu::Texture,
+    /// Copied so far.
+    rows: u32,
+}
+
 /// The base layer of one window.
 pub struct Base {
     buffer: Growing,
@@ -230,6 +240,8 @@ pub struct Photos {
     format: Format,
     tiers: HashMap<ThumbSize, Tier>,
     originals: HashMap<PhotoId, Sharp>,
+    arriving: VecDeque<Arriving>,
+    shrinker: Shrinker,
     unreadable: HashSet<PhotoId>,
     pending: VecDeque<(PhotoId, Thumb)>,
     tiny: wgpu::Texture,
@@ -249,6 +261,8 @@ pub struct Look<'a> {
     pub cursor: Point,
     /// Largest stored thumbnail.
     pub max: ThumbSize,
+    /// Load all pixels, even if fewer are needed now.
+    pub whole: bool,
     /// The view is not moving, so decoding originals is worthwhile.
     pub still: bool,
     pub now: f64,
@@ -287,6 +301,8 @@ impl Photos {
             format,
             tiers: HashMap::new(),
             originals: HashMap::new(),
+            arriving: VecDeque::new(),
+            shrinker: Shrinker::new(gpu),
             unreadable: HashSet::new(),
             pending: VecDeque::new(),
             tiny: atlas(gpu, "tiny", format, [TINY_LINE * 8; 2], 1),
@@ -353,22 +369,85 @@ impl Photos {
         self.pending.extend(thumbs);
     }
 
-    pub fn add_original(&mut self, gpu: &Gpu, original: Original, now: f64) {
+    pub fn add_original(&mut self, gpu: &Gpu, original: Original) {
+        // A sharper version makes one that is still on its way superfluous.
+        self.arriving.retain(|a| a.original.photo != original.photo);
+        self.arriving.push_back(Arriving {
+            texture: original_texture(gpu, original.width, original.height),
+            original,
+            rows: 0,
+        });
+    }
+
+    /// Copies a part of the next original. All at once would hold up the window,
+    /// as large ones have hundreds of megabytes.
+    fn upload_originals(&mut self, gpu: &Gpu, now: f64) {
+        let Some(next) = self.arriving.front_mut() else {
+            return;
+        };
+        let Original {
+            width,
+            height,
+            rgba,
+            ..
+        } = &next.original;
+        let row = *width as usize * 4;
+        let rows = (ORIGINAL_BUDGET / row).max(1) as u32;
+        let rows = rows.min(height - next.rows);
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &next.texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: next.rows,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba[next.rows as usize * row..][..rows as usize * row],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row as u32),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: *width,
+                height: rows,
+                depth_or_array_layers: 1,
+            },
+        );
+        next.rows += rows;
+        if next.rows < *height {
+            return;
+        }
+        if let Some(done) = self.arriving.pop_front() {
+            self.shrinker.run(gpu, &done.texture);
+            self.keep_original(done, now);
+        }
+    }
+
+    fn keep_original(
+        &mut self,
+        Arriving {
+            original, texture, ..
+        }: Arriving,
+        now: f64,
+    ) {
+        // A sharper version replaces the old one without fading again.
+        let old = self.originals.remove(&original.photo);
         let sharp = Sharp {
-            texture: rgba_texture(gpu, original.width, original.height, &original.rgba),
+            texture,
             group: None,
             longest: original.width.max(original.height),
             full: original.full,
             substitute: original.substitute,
             last_used: now,
-            loaded: now,
+            loaded: old.map_or(now, |old| old.loaded),
         };
-        // A sharper version replaces the old one without fading again.
-        let old = self.originals.remove(&original.photo);
-        let loaded = old.map_or(now, |old| old.loaded);
-        self.originals
-            .insert(original.photo, Sharp { loaded, ..sharp });
-        let bytes = |s: &Sharp| s.texture.width() as u64 * s.texture.height() as u64 * 4;
+        self.originals.insert(original.photo, sharp);
+        // The smaller versions add a third.
+        let bytes = |s: &Sharp| s.texture.width() as u64 * s.texture.height() as u64 * 16 / 3;
         loop {
             let total: u64 = self.originals.values().map(bytes).sum();
             if self.originals.len() <= MAX_ORIGINALS && total <= ORIGINAL_BYTES {
@@ -392,6 +471,11 @@ impl Photos {
 
     pub fn set_unreadable(&mut self, photo: PhotoId) {
         self.unreadable.insert(photo);
+    }
+
+    /// Longest side of the original on the GPU.
+    pub fn original_size(&self, photo: PhotoId) -> Option<u32> {
+        self.originals.get(&photo).map(|sharp| sharp.longest)
     }
 
     fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {
@@ -438,15 +522,17 @@ impl Photos {
             size,
             cursor,
             max,
+            whole,
             still,
             now,
         } = *look;
         self.upload_thumbs(gpu, now);
+        self.upload_originals(gpu, now);
         let zoom = camera.view.zoom;
         let mut plan = Plan {
             stride: 1,
             enlarge: 1.0,
-            busy: !self.pending.is_empty(),
+            busy: !self.pending.is_empty() || !self.arriving.is_empty(),
             ..Default::default()
         };
         // A typical photo is 0.83 long, for a diagonal of 1.
@@ -520,12 +606,19 @@ impl Photos {
                 padding: [0.0; 2],
             };
             let mut covered = false;
+            let wants_original = wants_original || whole;
             if wants_original || self.originals.contains_key(&photo) {
-                let needed = longest.max(1.0) as u32;
+                let all = pixels.0.max(pixels.1);
+                let needed = if whole { all } else { longest.max(1.0) as u32 };
                 let sharp = self.originals.get_mut(&photo);
                 let enough = sharp
                     .as_ref()
                     .is_some_and(|s| s.full || s.longest >= needed);
+                let arriving = self.arriving.iter().map(|a| &a.original);
+                let arriving = arriving
+                    .filter(|o| o.photo == photo)
+                    .any(|o| o.full || o.width.max(o.height) >= needed);
+                let enough = enough || arriving;
                 if wants_original && !enough && still && !self.unreadable.contains(&photo) {
                     let px = needed.next_power_of_two();
                     plan.wants.push(want(Source::Original(px)));

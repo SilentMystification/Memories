@@ -15,7 +15,7 @@ use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -180,6 +180,7 @@ pub(crate) fn run(
     commands: Sender<Command>,
     inbox: Receiver<Command>,
     events: Events,
+    max_original: Arc<AtomicU32>,
 ) {
     let opened = open(&data_dir);
     let (catalog, db) = match opened {
@@ -245,6 +246,7 @@ pub(crate) fn run(
         commands: Mutex::new(commands),
         events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
+        max_original,
     });
     let headers = {
         let context = context.clone();

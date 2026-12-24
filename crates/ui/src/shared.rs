@@ -42,6 +42,7 @@ pub struct Shared {
 impl Shared {
     /// `format` is the format of the textures passed to [`Viewer::frame`].
     pub fn new(gpu: Gpu, engine: Engine, format: wgpu::TextureFormat) -> Self {
+        engine.set_largest_original(gpu.device.limits().max_texture_dimension_2d);
         Self {
             renderer: Renderer::new(&gpu, format),
             photos: Photos::new(&gpu),
@@ -147,6 +148,12 @@ impl Shared {
         &self.preferences
     }
 
+    /// For tests: longest side of the original that is ready to be drawn.
+    #[doc(hidden)]
+    pub fn original_size(&self, photo: memories_engine::PhotoId) -> Option<u32> {
+        self.photos.original_size(photo)
+    }
+
     pub(crate) fn theme(&self) -> &'static Theme {
         by_name(&self.preferences.theme)
     }
@@ -183,7 +190,7 @@ impl Shared {
                 }
                 Event::Tiny(lines) => self.photos.add_tiny(&self.gpu, lines),
                 Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
-                Event::Original(original) => self.photos.add_original(&self.gpu, original, now),
+                Event::Original(original) => self.photos.add_original(&self.gpu, original),
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
                 Event::Located(photo, path, has_raw) => {

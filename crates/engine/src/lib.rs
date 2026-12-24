@@ -23,6 +23,7 @@ pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 
 use coordinator::Command;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -151,6 +152,7 @@ pub struct Engine {
     commands: Sender<Command>,
     events: Receiver<Event>,
     thread: Option<JoinHandle<()>>,
+    max_original: Arc<AtomicU32>,
 }
 
 impl Engine {
@@ -160,17 +162,27 @@ impl Engine {
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
+        let max_original = Arc::new(AtomicU32::new(work::MAX_ORIGINAL));
+        let shared = max_original.clone();
         let thread = std::thread::Builder::new()
             .name("engine".into())
             .spawn(move || {
-                coordinator::run(data_dir, gpus, own, inbox, work::Events { sender, waker })
+                let events = work::Events { sender, waker };
+                coordinator::run(data_dir, gpus, own, inbox, events, shared)
             })
             .expect("the OS can start a thread");
         Self {
             commands,
             events,
             thread: Some(thread),
+            max_original,
         }
+    }
+
+    /// Longest side in pixels of what [`Source::Original`] may give. Larger
+    /// photos are made smaller. 8192 if this is never called.
+    pub fn set_largest_original(&self, pixels: u32) {
+        self.max_original.store(pixels, Relaxed);
     }
 
     /// The next event, if one is waiting.

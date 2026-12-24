@@ -1,4 +1,6 @@
-use memories_catalog::{Catalog, Condition, Error, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE};
+use memories_catalog::{
+    Catalog, Condition, Error, Found, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE,
+};
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
 use std::time::Instant;
@@ -284,11 +286,20 @@ fn remembers_damage_until_the_file_changes() {
     let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
     let ids = ids.wait().unwrap();
     let key = catalog.snapshot().photos.source_key[0];
+    let found = |photo, source_key, condition| Found {
+        photo,
+        source_key,
+        before: Condition::Unknown,
+        condition,
+    };
     let conditions = vec![
-        (ids[0], key, Condition::Damaged),
-        (ids[1], key ^ 1, Condition::Unreadable),
+        found(ids[0], key, Condition::Damaged),
+        found(ids[1], key ^ 1, Condition::Unreadable),
     ];
     catalog.set_conditions(conditions).wait().unwrap();
+    // A look that began earlier and took longer does not count any more.
+    let late = vec![found(ids[0], key, Condition::Good)];
+    catalog.set_conditions(late).wait().unwrap();
     drop(catalog);
     let catalog = Catalog::open(&path).unwrap();
     let known = catalog.snapshot().photos.condition.clone();

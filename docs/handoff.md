@@ -51,6 +51,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
 - System notifications on Windows and macOS: the code compiles for both, but nobody has seen one.
 - Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
+- The viewer tests crashed once with a segmentation fault on the Ubuntu runner (commit b47a1ac), and in none of 6 repeated runs here. The software GPU driver is suspected, not proven.
 - The app with 1M photos. Only layout and catalog were measured at that size.
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 

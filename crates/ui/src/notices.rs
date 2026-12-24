@@ -8,7 +8,7 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{Folder, FolderId, Progress, Snapshot};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Logical pixels.
@@ -24,7 +24,8 @@ const NOTE_LINES: usize = 4;
 /// Seconds to appear, and to disappear.
 const OPENING: f64 = 0.24;
 const CLOSING: f64 = 0.16;
-/// Seconds that a result stays. Problems stay until they are closed.
+/// Seconds that progress and results stay. After that, a thin line at the edge of
+/// the window shows the progress. Problems stay until they are closed.
 const READING_TIME: f64 = 6.0;
 /// More different problems than this are not worth remembering.
 const MAX_PROBLEMS: usize = 100;
@@ -116,14 +117,17 @@ impl Card {
     }
 
     fn is_counting(&self) -> bool {
-        self.visible && !self.closing && self.notice.kind == Kind::Done
+        self.visible && !self.closing && self.notice.kind != Kind::Problem
     }
 }
 
 pub struct Notices {
     cards: Vec<Card>,
     last_id: Id,
-    /// Work whose card was closed by the user. Only its result is shown.
+    /// Work that is going on, and how much of it is done if that is known.
+    ongoing: HashMap<Topic, Option<f32>>,
+    line: Line,
+    /// Work whose card has closed. Only its result is shown.
     closed: HashSet<Topic>,
     outbox: Vec<SystemNotice>,
     /// Problems the user has seen. They are not repeated while the app runs.
@@ -138,11 +142,23 @@ pub struct Notices {
     angle: f32,
 }
 
+/// Rough progress, out of the way.
+#[derive(Default)]
+struct Line {
+    /// Opacity, now and wanted.
+    shown: [f32; 2],
+    /// How far it reaches, now and wanted. `None` if that is not known.
+    done: f32,
+    goal: Option<f32>,
+}
+
 impl Default for Notices {
     fn default() -> Self {
         Self {
             cards: Vec::new(),
             last_id: FIRST,
+            ongoing: HashMap::new(),
+            line: Line::default(),
             closed: HashSet::new(),
             outbox: Vec::new(),
             seen: HashSet::new(),
@@ -164,8 +180,18 @@ impl Notices {
         self.silenced.iter().any(|other| other == name)
     }
 
-    fn working(&mut self, topic: Topic, title: &str, note: String, done: Option<f32>) {
-        if !self.closed.contains(&topic) {
+    /// `name` is for work that the user did not ask for.
+    fn working(
+        &mut self,
+        topic: Topic,
+        title: &str,
+        note: String,
+        done: Option<f32>,
+        name: Option<&str>,
+    ) {
+        self.ongoing.insert(topic, done);
+        let silenced = name.is_some_and(|name| self.is_silenced(name));
+        if !silenced && !self.closed.contains(&topic) {
             self.show(topic, Kind::Working(done), title, note, &[]);
         }
     }
@@ -181,6 +207,7 @@ impl Notices {
         name: Option<&str>,
     ) {
         self.closed.remove(&topic);
+        self.ongoing.remove(&topic);
         if name.is_some_and(|name| self.is_silenced(name)) {
             return self.dismiss(topic);
         }
@@ -225,7 +252,11 @@ impl Notices {
         let names = names.to_vec();
         let same = |card: &&mut Card| card.topic == topic && !card.closing;
         if let Some(card) = self.cards.iter_mut().find(same) {
-            (card.notice, card.names, card.left) = (notice, names, READING_TIME);
+            // Progress alone does not keep a card open.
+            if !(card.is_working() && matches!(kind, Kind::Working(_))) {
+                card.left = READING_TIME;
+            }
+            (card.notice, card.names) = (notice, names);
             return;
         }
         self.last_id += 1;
@@ -247,6 +278,7 @@ impl Notices {
     /// Work ended without a result worth mentioning.
     fn dismiss(&mut self, topic: Topic) {
         self.closed.remove(&topic);
+        self.ongoing.remove(&topic);
         let same = |card: &&mut Card| card.topic == topic && card.is_working();
         self.cards
             .iter_mut()
@@ -316,6 +348,9 @@ impl Notices {
             if card.is_counting() && !held {
                 card.left -= seconds;
                 card.closing = card.left <= 0.0;
+                if card.closing && card.is_working() {
+                    self.closed.insert(card.topic);
+                }
             }
             let change = if card.closing {
                 -seconds / CLOSING
@@ -330,6 +365,23 @@ impl Notices {
         }
         self.cards
             .retain(|card| !(card.closing && card.shown == 0.0));
+        // Not while a card says the same.
+        let working = |card: &Card| card.is_working() && !card.closing && card.visible;
+        let wanted = !self.ongoing.is_empty() && !self.cards.iter().any(working);
+        let known: Vec<f32> = self.ongoing.values().flatten().copied().collect();
+        self.line.goal = match known.len() {
+            0 => None,
+            count => Some(known.iter().sum::<f32>() / count as f32),
+        };
+        self.line.shown[1] = wanted as u32 as f32;
+        let [shown, goal] = &mut self.line.shown;
+        if *shown == 0.0 {
+            self.line.done = self.line.goal.unwrap_or(0.0);
+        }
+        approach(shown, *goal, step, 0.01);
+        if let Some(goal) = self.line.goal {
+            approach(&mut self.line.done, goal, step, 0.002);
+        }
         if turning {
             let turn = std::f64::consts::TAU;
             self.angle = ((self.angle as f64 + seconds * 2.0) % turn) as f32;
@@ -338,7 +390,10 @@ impl Notices {
 
     /// The next frame is needed at once.
     pub fn is_moving(&self) -> bool {
-        self.cards.iter().any(|card| {
+        let line = &self.line;
+        let line = line.shown[0] != line.shown[1]
+            || line.shown[1] > 0.0 && line.goal.is_some_and(|goal| goal != line.done);
+        line || self.cards.iter().any(|card| {
             // What has no room does not move visibly.
             card.closing
                 || card.visible
@@ -350,9 +405,31 @@ impl Notices {
 
     /// Frames are needed for slow movement or to count the time.
     pub fn is_waiting(&self, turning: bool) -> bool {
-        self.cards.iter().any(|card| {
+        let line = self.line.shown[1] > 0.0 && self.line.goal.is_none() && turning;
+        line || self.cards.iter().any(|card| {
             card.is_counting() && self.active || card.visible && card.is_working() && turning
         })
+    }
+
+    /// Draws the thin line along the top of a window of this width.
+    pub fn draw_line(&self, ui: &mut Widgets, width: f32) {
+        let opacity = self.line.shown[0];
+        if opacity == 0.0 {
+            return;
+        }
+        let height = 3.0 * ui.scale;
+        let (color, back) = (ui.theme.accent, ui.theme.ink);
+        let all = Rect::new(0.0, 0.0, width, height);
+        ui.shapes.rounded(all, 0.0, alpha(back, 0.12 * opacity));
+        let part = match self.line.goal {
+            Some(_) => Rect::new(0.0, 0.0, width * self.line.done.clamp(0.0, 1.0), height),
+            // Wanders from one side to the other.
+            None => {
+                let place = 0.5 - 0.5 * self.angle.cos();
+                Rect::new(0.8 * width * place, 0.0, 0.2 * width, height)
+            }
+        };
+        ui.shapes.rounded(part, 0.0, alpha(color, 0.9 * opacity));
     }
 
     /// Draws the cards from the top right of `area` downwards. Returns the names
@@ -584,7 +661,8 @@ impl Activity {
             let note = known.then(|| format!("{} left", counted(left, "photo")));
             let done = known.then(|| 1.0 - left as f32 / self.comparing as f32);
             let title = "Looking for duplicates";
-            notices.working(Topic::Duplicates, title, note.unwrap_or_default(), done);
+            let note = note.unwrap_or_default();
+            notices.working(Topic::Duplicates, title, note, done, None);
         } else if std::mem::take(&mut self.comparing) > 0 {
             notices.dismiss(Topic::Duplicates);
         }
@@ -613,8 +691,7 @@ impl Activity {
             }
         }
         let thumbs = progress.thumbs_done.saturating_sub(self.thumbs_told);
-        let wanted = !notices.is_silenced(IMPORTS);
-        import.shown |= import.asked || (wanted && left > 0 && now - started >= NOTEWORTHY);
+        import.shown |= import.asked || (left > 0 && now - started >= NOTEWORTHY);
         if !import.shown {
             return;
         }
@@ -630,7 +707,8 @@ impl Activity {
         };
         // Keep the last text during short breaks.
         if busy || import.asked && thumbs == 0 {
-            notices.working(Topic::Import, title, note, done);
+            let name = (!import.asked).then_some(IMPORTS);
+            notices.working(Topic::Import, title, note, done, name);
         }
     }
 
@@ -888,6 +966,33 @@ mod tests {
         assert!(titles(&notices).is_empty());
         notices.problem("Something new");
         assert_eq!(titles(&notices), ["Something went wrong"]);
+    }
+
+    #[test]
+    fn progress_steps_aside_into_a_line() {
+        let mut notices = Notices::default();
+        let interaction = Interaction::default();
+        let run = |notices: &mut Notices, seconds: f64, done: f32| {
+            for _ in 0..(seconds * 20.0) as u32 {
+                notices.working(Topic::Import, "Work", String::new(), Some(done), None);
+                notices
+                    .cards
+                    .iter_mut()
+                    .for_each(|card| card.visible = true);
+                notices.update(0.05, &interaction, true);
+            }
+        };
+        run(&mut notices, 3.0, 0.2);
+        assert_eq!((titles(&notices).len(), notices.line.shown[1]), (1, 0.0));
+        run(&mut notices, 5.0, 0.6);
+        assert!(titles(&notices).is_empty(), "out of the way");
+        assert_eq!((notices.line.shown[0], notices.line.done), (1.0, 0.6));
+        notices.done(Topic::Import, "Done", String::new(), false, None);
+        assert_eq!(titles(&notices), ["Done"]);
+        for _ in 0..40 {
+            notices.update(0.05, &interaction, true);
+        }
+        assert_eq!(notices.line.shown[0], 0.0);
     }
 
     #[test]

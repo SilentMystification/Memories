@@ -45,6 +45,7 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 | Move | drag, flick | drag | arrows |
 | Zoom | pinch | wheel | + and - |
 | Open photo or group | tap | click | Enter |
+| In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape |
 | Menu: open, new window, details | long press | right click | M or the menu key |
