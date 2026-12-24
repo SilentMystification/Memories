@@ -33,10 +33,20 @@ impl Gpu {
         })
     }
 
+    /// Where GPUs and windows are looked for.
+    pub fn instance() -> wgpu::Instance {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+        if cfg!(target_abi = "sim") {
+            // Without this, wgpu tries out a feature that the simulator of an
+            // iPhone does not have, for which Metal ends the app.
+            descriptor.flags |= wgpu::InstanceFlags::STRICT_WEBGPU_COMPLIANCE;
+        }
+        wgpu::Instance::new(descriptor)
+    }
+
     /// Every distinct GPU, fastest kind first. Empty if there is none.
     pub fn all() -> Vec<Self> {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Self::instance();
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
         adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
             wgpu::DeviceType::DiscreteGpu => 0,

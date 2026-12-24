@@ -170,8 +170,7 @@ fn configure(
 impl App {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let window = create_window(event_loop, "Memories")?;
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+        let instance = Gpu::instance();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
         let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
         let (config, format) = configure(&gpu, &surface, &window)?;
