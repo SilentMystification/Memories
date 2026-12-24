@@ -1,0 +1,194 @@
+use memories_catalog::{Catalog, Error, NewPhoto, NO_DATE, NO_DEVICE};
+use memories_core::{FolderId, PhotoId};
+use memories_testkit::catalog::synthetic_catalog;
+use std::time::Instant;
+
+fn photo(path: &str) -> NewPhoto {
+    NewPhoto {
+        path: path.into(),
+        raw_path: None,
+        file_size: 1000,
+        modified: 5,
+        taken: Some(1_700_000_000),
+        device: Some("Camera One".into()),
+        width: 6000,
+        height: 4000,
+    }
+}
+
+#[test]
+fn survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/photos".into()).wait().unwrap();
+    assert_eq!(catalog.add_folder("/photos".into()).wait().unwrap(), folder);
+    let mut plain = photo("sub/b.jpg");
+    (plain.taken, plain.device) = (None, None);
+    let ids = catalog
+        .put_photos(folder, vec![photo("a.jpg"), plain])
+        .wait()
+        .unwrap();
+    catalog.save_setting("theme".into(), "ember".into());
+    let before = catalog.snapshot();
+    assert_eq!(before.photos.id, ids);
+    assert_eq!(before.photos.taken, [1_700_000_000, NO_DATE]);
+    assert_eq!(before.photos.device[1], NO_DEVICE);
+    assert_eq!(
+        before.device_name(before.photos.device[0]),
+        Some("Camera One")
+    );
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    let after = catalog.snapshot();
+    assert_eq!(after.photos, before.photos);
+    assert_eq!(after.folders, before.folders);
+    assert_eq!(after.devices, before.devices);
+    assert_eq!(catalog.setting("theme").unwrap().as_deref(), Some("ember"));
+    let file = catalog.photo_path(ids[1]).unwrap();
+    assert_eq!(file, std::path::Path::new("/photos").join("sub/b.jpg"));
+}
+
+#[test]
+fn updating_a_file_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    catalog.set_missing(vec![ids[0]], true).wait().unwrap();
+    let old = catalog.snapshot();
+    assert_eq!(old.shown(), [1]);
+    let mut changed = photo("a");
+    changed.modified = 6;
+    let again = catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    assert_eq!(again, [ids[0]]);
+    let new = catalog.snapshot();
+    assert_eq!(new.shown(), [0, 1]);
+    assert_ne!(new.photos.source_key[0], old.photos.source_key[0]);
+    assert!(new.version > old.version);
+    assert_eq!(catalog.files(folder).unwrap()[0].modified, 6);
+}
+
+#[test]
+fn folders_can_be_disabled_offline_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    catalog.put_photos(a, vec![photo("1")]).wait().unwrap();
+    let id = catalog.put_photos(b, vec![photo("1")]).wait().unwrap()[0];
+    catalog.set_folder_enabled(a, false).wait().unwrap();
+    catalog.set_folder_offline(b, true).wait().unwrap();
+    assert_eq!(
+        catalog.snapshot().shown(),
+        [1],
+        "offline photos stay visible"
+    );
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    let folders = catalog.snapshot().folders;
+    assert_eq!((folders[0].enabled, folders[0].offline), (false, false));
+    assert_eq!((folders[1].enabled, folders[1].offline), (true, true));
+    catalog
+        .save_slots("x".into(), vec![(id, 3)])
+        .wait()
+        .unwrap();
+    catalog.remove_folder(b).wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.len(), 1);
+    assert_eq!(catalog.slots("x").unwrap(), []);
+    // IDs are not reused, or old thumbnails would appear on new photos.
+    let next = catalog.put_photos(a, vec![photo("2")]).wait().unwrap()[0];
+    assert!(next > id);
+}
+
+#[test]
+fn a_failed_command_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let bad = catalog.put_photos(FolderId(99), vec![photo("x")]);
+    let good = catalog.put_photos(folder, vec![photo("y")]);
+    assert!(matches!(bad.wait(), Err(Error::Database(_))));
+    let good = good.wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.id, good);
+    assert_eq!(catalog.files(folder).unwrap().len(), 1);
+    assert!(matches!(
+        catalog.set_folder_enabled(FolderId(99), true).wait(),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        catalog.photo_path(PhotoId(99)),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn slots_are_kept_per_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    catalog.save_slots(
+        "day".into(),
+        vec![(ids[1], 4), (ids[0], 2), (PhotoId(99), 1)],
+    );
+    catalog
+        .save_slots("device".into(), vec![(ids[0], 9)])
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.slots("day").unwrap(), [(ids[0], 2), (ids[1], 4)]);
+    assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 9)]);
+}
+
+#[test]
+fn refuses_a_newer_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    drop(Catalog::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    drop(db);
+    assert!(matches!(Catalog::open(&path), Err(Error::NewerFormat(99))));
+}
+
+/// Run with: cargo test --release -p memories-catalog -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_a_million_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let photos: Vec<NewPhoto> = synthetic_catalog(1_000_000, 12, 1)
+        .iter()
+        .map(|p| NewPhoto {
+            path: format!("{}/IMG_{:07}.jpg", p.taken / 86_400, p.id),
+            taken: Some(p.taken),
+            device: Some(format!("Camera {}", p.device)),
+            width: p.width,
+            height: p.height,
+            ..photo("")
+        })
+        .collect();
+    let start = Instant::now();
+    let replies: Vec<_> = photos
+        .chunks(1000)
+        .map(|chunk| catalog.put_photos(folder, chunk.to_vec()))
+        .collect();
+    for reply in replies {
+        reply.wait().unwrap();
+    }
+    println!("insert: {:?}", start.elapsed());
+    drop(catalog);
+    let start = Instant::now();
+    let catalog = Catalog::open(&path).unwrap();
+    println!("load: {:?}", start.elapsed());
+    let start = Instant::now();
+    assert_eq!(catalog.snapshot().shown().len(), 1_000_000);
+    println!("shown: {:?}", start.elapsed());
+}

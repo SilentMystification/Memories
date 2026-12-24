@@ -1,0 +1,45 @@
+//! Photo metadata: SQLite on disk, compact columns in memory.
+//!
+//! One thread owns the writing connection. Every change is a command sent to it
+//! that returns a [`Reply`]. Commands that arrive together share one
+//! transaction. After each transaction a new immutable [`Snapshot`] is
+//! published; readers keep using the one they have.
+
+mod columns;
+mod writer;
+
+pub use columns::{Columns, Device, Folder, Snapshot, NO_DATE, NO_DEVICE};
+pub use writer::{Catalog, FileRecord, NewPhoto, Reply};
+
+#[derive(Clone, Debug)]
+pub enum Error {
+    /// Message from SQLite.
+    Database(String),
+    /// Written by a newer version of the program.
+    NewerFormat(i64),
+    NotFound,
+    /// The writer has stopped.
+    Closed,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Database(message) => write!(f, "catalog: {message}"),
+            Self::NewerFormat(v) => write!(f, "catalog has newer format {v}"),
+            Self::NotFound => write!(f, "not in the catalog"),
+            Self::Closed => write!(f, "catalog is closed"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+impl From<rusqlite::Error> for Error {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::QueryReturnedNoRows => Self::NotFound,
+            error => Self::Database(error.to_string()),
+        }
+    }
+}

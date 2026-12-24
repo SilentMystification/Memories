@@ -9,12 +9,14 @@ license = "MIT"
 
 [workspace.dependencies]
 memories-core = { path = "crates/core" }
+memories-catalog = { path = "crates/catalog" }
 memories-codec = { path = "crates/codec" }
 memories-scheduler = { path = "crates/scheduler" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
 crc32fast = "1"
 jpeg-encoder = "0.6"
+rusqlite = { version = "0.44", features = ["bundled"] }
 tempfile = "3"
 zune-jpeg = "0.5"
 

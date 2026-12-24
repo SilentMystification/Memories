@@ -1,0 +1,145 @@
+use memories_core::{FolderId, PhotoId};
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub const NO_DATE: i64 = i64::MIN;
+pub const NO_DEVICE: u32 = u32::MAX;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Folder {
+    pub id: FolderId,
+    pub path: PathBuf,
+    /// The user can hide a folder without forgetting it.
+    pub enabled: bool,
+    /// Its drive is not connected. Photos stay visible through their thumbnails.
+    pub offline: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    pub id: u32,
+    pub name: String,
+}
+
+/// One entry per photo in every column, sorted by photo ID.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Columns {
+    pub id: Vec<PhotoId>,
+    pub folder: Vec<FolderId>,
+    /// Camera-local seconds since 1970, or [`NO_DATE`].
+    pub taken: Vec<i64>,
+    /// [`Device::id`], or [`NO_DEVICE`].
+    pub device: Vec<u32>,
+    /// Size as displayed, after applying orientation.
+    pub width: Vec<u32>,
+    pub height: Vec<u32>,
+    /// Changes whenever the photo file changes.
+    pub source_key: Vec<u64>,
+    /// The file was gone at the last scan.
+    pub missing: Vec<bool>,
+}
+
+pub(crate) struct Row {
+    pub id: PhotoId,
+    pub folder: FolderId,
+    pub taken: i64,
+    pub device: u32,
+    pub width: u32,
+    pub height: u32,
+    pub source_key: u64,
+    pub missing: bool,
+}
+
+impl Columns {
+    pub fn len(&self) -> usize {
+        self.id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty()
+    }
+
+    pub fn position(&self, photo: PhotoId) -> Option<usize> {
+        self.id.binary_search(&photo).ok()
+    }
+
+    /// Replaces a photo or appends a new one, whose ID is always the highest.
+    pub(crate) fn put(&mut self, row: Row) {
+        match self.position(row.id) {
+            Some(i) => {
+                self.folder[i] = row.folder;
+                self.taken[i] = row.taken;
+                self.device[i] = row.device;
+                self.width[i] = row.width;
+                self.height[i] = row.height;
+                self.source_key[i] = row.source_key;
+                self.missing[i] = row.missing;
+            }
+            None => {
+                debug_assert!(self.id.last().is_none_or(|&last| last < row.id));
+                self.id.push(row.id);
+                self.folder.push(row.folder);
+                self.taken.push(row.taken);
+                self.device.push(row.device);
+                self.width.push(row.width);
+                self.height.push(row.height);
+                self.source_key.push(row.source_key);
+                self.missing.push(row.missing);
+            }
+        }
+    }
+
+    pub(crate) fn remove_folder(&mut self, folder: FolderId) {
+        let keep: Vec<bool> = self.folder.iter().map(|&f| f != folder).collect();
+        fn filter<T>(column: &mut Vec<T>, keep: &[bool]) {
+            let mut keep = keep.iter();
+            column.retain(|_| *keep.next().unwrap());
+        }
+        filter(&mut self.id, &keep);
+        filter(&mut self.folder, &keep);
+        filter(&mut self.taken, &keep);
+        filter(&mut self.device, &keep);
+        filter(&mut self.width, &keep);
+        filter(&mut self.height, &keep);
+        filter(&mut self.source_key, &keep);
+        filter(&mut self.missing, &keep);
+    }
+}
+
+/// The whole catalog at one moment. Cheap to clone.
+#[derive(Clone, Debug, Default)]
+pub struct Snapshot {
+    /// Increases with every published change.
+    pub version: u64,
+    pub folders: Arc<Vec<Folder>>,
+    pub devices: Arc<Vec<Device>>,
+    pub photos: Arc<Columns>,
+}
+
+impl Snapshot {
+    /// Positions of the photos to show: present, and in an enabled folder.
+    /// Photos in offline folders are included.
+    pub fn shown(&self) -> Vec<u32> {
+        let mut enabled: Vec<FolderId> = self
+            .folders
+            .iter()
+            .filter(|f| f.enabled)
+            .map(|f| f.id)
+            .collect();
+        enabled.sort_unstable();
+        let photos = &self.photos;
+        (0..photos.len())
+            .filter(|&i| !photos.missing[i] && enabled.binary_search(&photos.folder[i]).is_ok())
+            .map(|i| i as u32)
+            .collect()
+    }
+
+    pub fn folder(&self, id: FolderId) -> Option<&Folder> {
+        self.folders.iter().find(|f| f.id == id)
+    }
+
+    pub fn device_name(&self, id: u32) -> Option<&str> {
+        let i = self.devices.binary_search_by_key(&id, |d| d.id).ok()?;
+        Some(&self.devices[i].name)
+    }
+}
