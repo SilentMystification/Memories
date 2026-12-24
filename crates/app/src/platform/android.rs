@@ -156,3 +156,6 @@ fn with_activity<T>(
 pub fn album() -> Option<Arc<dyn Album>> {
     None
 }
+
+/// Call before looking for a GPU.
+pub fn prepare_gpu() {}

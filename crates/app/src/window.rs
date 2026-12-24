@@ -168,9 +168,23 @@ fn configure(
 }
 
 impl App {
+    /// Ends the app after something it cannot do without.
+    fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
+        if platform::ONE_WINDOW {
+            // iOS has no other way to end an app, and an empty screen would say
+            // nothing.
+            platform::log(&error);
+            std::process::exit(1);
+        }
+        self.error = Some(error);
+        event_loop.exit();
+    }
+
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
         let window = create_window(event_loop, "Memories")?;
-        let instance = Gpu::instance();
+        platform::prepare_gpu();
+        let instance =
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let surface = instance.create_surface(window.clone()).map_err(text)?;
         let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
         let (config, format) = configure(&gpu, &surface, &window)?;
@@ -529,16 +543,14 @@ impl ApplicationHandler<UserEvent> for App {
         platform::note(|| "resumed".into());
         if let Some(running) = &mut self.running {
             if let Err(error) = running.restore() {
-                self.error = Some(error);
-                event_loop.exit();
+                self.fail(event_loop, error);
             }
             return;
         }
         match self.open(event_loop) {
             Ok(running) => self.running = Some(running),
             Err(error) => {
-                self.error = Some(error);
-                event_loop.exit();
+                self.fail(event_loop, error);
             }
         }
     }

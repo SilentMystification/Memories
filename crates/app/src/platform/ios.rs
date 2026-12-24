@@ -64,3 +64,37 @@ pub fn album() -> Option<Arc<dyn Album>> {
 pub fn log(message: &str) {
     eprintln!("{message}");
 }
+
+/// Call before looking for a GPU.
+///
+/// wgpu tries out indirect command buffers when it starts. The simulator does not
+/// have them, and ends the app if they are asked for. Here it says that there is
+/// no memory for one, so that wgpu does without. Devices are not affected.
+pub fn prepare_gpu() {
+    #[cfg(target_abi = "sim")]
+    {
+        use objc2::runtime::{AnyObject, Imp, Sel};
+        extern "C-unwind" fn nothing(
+            _: *mut AnyObject,
+            _: Sel,
+            _: *mut AnyObject,
+            _: usize,
+            _: usize,
+        ) -> *mut AnyObject {
+            std::ptr::null_mut()
+        }
+        let Some(device) = objc2_metal::MTLCreateSystemDefaultDevice() else {
+            return;
+        };
+        let device: &AnyObject = device.as_ref();
+        let name = objc2::sel!(newIndirectCommandBufferWithDescriptor:maxCommandCount:options:);
+        if let Some(method) = device.class().instance_method(name) {
+            // SAFETY: the function has the arguments and the result of the method,
+            // which may return nil.
+            unsafe {
+                let nothing: Imp = std::mem::transmute(nothing as *const ());
+                method.set_implementation(nothing);
+            }
+        }
+    }
+}

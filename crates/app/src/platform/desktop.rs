@@ -62,3 +62,6 @@ pub fn album() -> Option<Arc<dyn Album>> {
 pub fn log(message: &str) {
     eprintln!("{message}");
 }
+
+/// Call before looking for a GPU.
+pub fn prepare_gpu() {}
