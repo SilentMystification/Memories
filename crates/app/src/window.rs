@@ -27,6 +27,10 @@ enum UserEvent {
     Wake,
     Fonts(Fonts),
     Folder(Option<FolderId>, PathBuf),
+    /// A folder to add in the way that the user chooses next.
+    Import(WindowId, PathBuf),
+    /// Where photos are copied to.
+    Library(PathBuf),
     /// Something for the user to know.
     Problem(String),
     /// The user has decided whether this app may see the photos.
@@ -48,6 +52,8 @@ struct OpenWindow {
     control: bool,
     /// The system was told that text is wanted.
     typing: bool,
+    /// Files that were dropped onto it. They arrive one by one.
+    dropped: Vec<PathBuf>,
     /// What was last written about its frames.
     noted: Option<(&'static str, usize)>,
     /// When to draw again if nothing happens before.
@@ -95,6 +101,8 @@ struct App {
     /// Taken when the first window opens.
     data_dir: Option<PathBuf>,
     folders: Vec<PathBuf>,
+    /// To add as if they were dropped onto the first window.
+    dropped: Vec<PathBuf>,
     one_window: bool,
     start: Instant,
     running: Option<Running>,
@@ -102,7 +110,12 @@ struct App {
     error: Option<String>,
 }
 
-pub fn run(data_dir: PathBuf, folders: Vec<PathBuf>, one_window: bool) -> Result<(), String> {
+pub fn run(
+    data_dir: PathBuf,
+    folders: Vec<PathBuf>,
+    dropped: Vec<PathBuf>,
+    one_window: bool,
+) -> Result<(), String> {
     let mut builder = EventLoop::<UserEvent>::with_user_event();
     #[cfg(target_os = "android")]
     {
@@ -115,6 +128,7 @@ pub fn run(data_dir: PathBuf, folders: Vec<PathBuf>, one_window: bool) -> Result
         proxy: proxy.clone(),
         data_dir: Some(data_dir),
         folders,
+        dropped,
         one_window: one_window || platform::ONE_WINDOW,
         start: Instant::now(),
         running: None,
@@ -215,7 +229,8 @@ impl App {
         let data_dir = self.data_dir.take().ok_or("the window was opened twice")?;
         let engine = Engine::with_album(data_dir, GpuImport::Real, platform::album(), waker);
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
-        let shared = Shared::new(gpu.clone(), engine, format);
+        let mut shared = Shared::new(gpu.clone(), engine, format);
+        shared.set_usual_library(platform::usual_library());
         let proxy = self.proxy.clone();
         let system = SystemNotices::start(move |text| {
             let _ = proxy.send_event(UserEvent::Problem(text));
@@ -233,6 +248,7 @@ impl App {
             windows: Vec::new(),
         };
         running.add(window, surface, config, MAIN_VIEW, "Library");
+        running.windows[0].dropped = std::mem::take(&mut self.dropped);
         Ok(running)
     }
 
@@ -269,6 +285,18 @@ impl App {
                     });
                     running.phone = Phone::New;
                     running.find_phone_photos(true);
+                }
+                Action::PickImport => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Import(id, path));
+                    });
+                }
+                Action::PickLibrary => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Library(path));
+                    });
                 }
                 Action::OpenWindow(view, title) => {
                     if let Err(error) = running.pop_out(event_loop, view, &title) {
@@ -347,6 +375,7 @@ impl Running {
             shift: false,
             control: false,
             typing: false,
+            dropped: Vec::new(),
             noted: None,
             next: None,
         });
@@ -620,6 +649,12 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),
+            UserEvent::Import(window, path) => {
+                if let Some(open) = running.window(window) {
+                    open.viewer().dropped(vec![path]);
+                }
+            }
+            UserEvent::Library(path) => running.shared.library_picked(path),
             UserEvent::Answered if running.phone == Phone::Asked => {
                 running.find_phone_photos(false);
             }
@@ -661,6 +696,13 @@ impl ApplicationHandler<UserEvent> for App {
                 running.came_back();
                 return;
             }
+            WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled => {
+                let hovering = matches!(event, WindowEvent::HoveredFile(_));
+                open.viewer().set_hovering(hovering);
+                return open.window.request_redraw();
+            }
+            // See `about_to_wait`, when all of them have arrived.
+            WindowEvent::DroppedFile(path) => return open.dropped.push(path),
             WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
                 open.cursor = point(position);
@@ -745,6 +787,12 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
+            if !open.dropped.is_empty() {
+                let paths = std::mem::take(&mut open.dropped);
+                open.viewer().dropped(paths);
+                open.window.focus_window();
+                open.window.request_redraw();
+            }
             match open.next {
                 Some(at) if at <= now => {
                     open.next = None;

@@ -10,13 +10,16 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 7;
+const FORMAT: i64 = 8;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     path TEXT NOT NULL UNIQUE,
     enabled INTEGER NOT NULL DEFAULT 1,
-    offline INTEGER NOT NULL DEFAULT 0
+    offline INTEGER NOT NULL DEFAULT 0,
+    -- Names of single files, separated by `/`, which no name can contain. NULL if
+    -- the whole folder belongs to the library.
+    only TEXT
 ) STRICT;
 CREATE TABLE device (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -196,6 +199,7 @@ impl Catalog {
                     add_conditions,
                     add_fields,
                     add_places,
+                    add_single_files,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -254,9 +258,16 @@ impl Catalog {
         Reply(receiver)
     }
 
-    /// Adds a folder, or returns the existing one with that path.
+    /// Adds a folder, or returns the existing one with that path. All of it
+    /// belongs to the library then.
     pub fn add_folder(&self, path: PathBuf) -> Reply<FolderId> {
-        self.command(move |w| w.add_folder(path))
+        self.command(move |w| w.add_folder(path, None))
+    }
+
+    /// Adds only these files of a folder, by their names. Changes nothing if the
+    /// whole folder is there already.
+    pub fn add_files(&self, folder: PathBuf, names: Vec<String>) -> Reply<FolderId> {
+        self.command(move |w| w.add_folder(folder, Some(names)))
     }
 
     pub fn set_folder_enabled(&self, folder: FolderId, enabled: bool) -> Reply<()> {
@@ -790,19 +801,41 @@ impl Writer {
         result
     }
 
-    fn add_folder(&mut self, path: PathBuf) -> Result<FolderId, Error> {
-        if let Some(known) = self.state.folders.iter().find(|f| f.path == path) {
-            return Ok(known.id);
+    fn add_folder(&mut self, path: PathBuf, names: Option<Vec<String>>) -> Result<FolderId, Error> {
+        let sorted = |mut names: Vec<String>| {
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        let folders = &self.state.folders;
+        if let Some(i) = folders.iter().position(|f| f.path == path) {
+            let (id, old) = (folders[i].id, folders[i].only.clone());
+            let only = match (old.clone(), names) {
+                (Some(old), Some(new)) => Some(sorted([old, new].concat())),
+                _ => None,
+            };
+            if only != old {
+                let text = only.as_ref().map(|names| names.join("/"));
+                self.db.execute(
+                    "UPDATE folder SET only = ?1 WHERE id = ?2",
+                    params![text, id.0],
+                )?;
+                Arc::make_mut(&mut self.state.folders)[i].only = only;
+            }
+            return Ok(id);
         }
-        let text = unicode(&path)?;
-        self.db
-            .execute("INSERT INTO folder (path) VALUES (?1)", [text])?;
+        let only = names.map(sorted);
+        self.db.execute(
+            "INSERT INTO folder (path, only) VALUES (?1, ?2)",
+            params![unicode(&path)?, only.as_ref().map(|names| names.join("/"))],
+        )?;
         let id = FolderId(self.db.last_insert_rowid() as u32);
         Arc::make_mut(&mut self.state.folders).push(Folder {
             id,
             path,
             enabled: true,
             offline: false,
+            only,
         });
         Ok(id)
     }
@@ -987,6 +1020,17 @@ fn add_places(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 7, in which a folder always belonged to the library as a whole.
+fn add_single_files(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE folder ADD COLUMN only TEXT;
+         PRAGMA user_version = 8;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1051,13 +1095,16 @@ fn add_hashes(db: &Connection) -> Result<(), Error> {
 
 fn load(db: &Connection) -> Result<Snapshot, Error> {
     let folders = db
-        .prepare("SELECT id, path, enabled, offline FROM folder ORDER BY id")?
+        .prepare("SELECT id, path, enabled, offline, only FROM folder ORDER BY id")?
         .query_map([], |r| {
             Ok(Folder {
                 id: FolderId(r.get(0)?),
                 path: r.get::<_, String>(1)?.into(),
                 enabled: r.get(2)?,
                 offline: r.get(3)?,
+                only: r
+                    .get::<_, Option<String>>(4)?
+                    .map(|names| names.split('/').map(str::to_owned).collect()),
             })
         })?
         .collect::<Result<_, _>>()?;

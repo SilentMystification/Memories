@@ -38,6 +38,11 @@ pub fn insets(window: &Window) -> [f32; 4] {
     .map(|side| side.max(0) as f32)
 }
 
+/// Nothing is copied on phones.
+pub fn usual_library() -> PathBuf {
+    PathBuf::new()
+}
+
 pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 pub fn photo_folders() -> Vec<PathBuf> {

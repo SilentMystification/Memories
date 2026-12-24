@@ -16,6 +16,9 @@ cargo run -p memories-app -- --data-dir /tmp/library /tmp/photos
 ```
 `--data-dir` keeps test data apart from your real library.
 
+## The welcome screen
+The text that new users see is in `crates/ui/src/welcome.txt`. It is a placeholder. Only that file has to be edited: the first line is the heading, the others are paragraphs. To see it, start with a new `--data-dir`.
+
 ## See the UI without a window
 ```
 cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys settings
@@ -58,6 +61,7 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | Stars, color of the open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the open photo to a group | menu | menu | G |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
+| Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |

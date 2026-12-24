@@ -32,9 +32,32 @@ pub struct Scan {
     pub unreadable: Vec<String>,
 }
 
+/// Whether the name is that of a photo or RAW file.
+pub fn is_photo(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let known = |e: &str| PHOTOS.contains(&e) || RAW.contains(&e);
+    // Hidden files include the "._" companions macOS writes.
+    !name.starts_with('.') && extension.is_some_and(|e| known(&e))
+}
+
 /// Lists all photos below `root`. Symbolic links to directories are not
 /// followed, because they can form loops. Stops early when `cancelled`.
 pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
+    list(root, true, cancelled)
+}
+
+/// Finds some files directly in `root`, by their names.
+pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -> Scan {
+    let mut out = list(root, false, cancelled);
+    let names: HashSet<&String> = names.iter().collect();
+    out.files.retain(|file| {
+        let raw = file.raw.as_ref().map(|raw| &raw.path);
+        names.contains(&file.path) || raw.is_some_and(|raw| names.contains(raw))
+    });
+    out
+}
+
+fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
     let mut out = Scan::default();
     let mut pending = vec![String::new()];
     while let Some(directory) = pending.pop() {
@@ -70,7 +93,9 @@ pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
                 continue;
             };
             if kind.is_dir() {
-                pending.push(path);
+                if deep {
+                    pending.push(path);
+                }
                 continue;
             }
             let Some((stem, extension)) = path.rsplit_once('.') else {

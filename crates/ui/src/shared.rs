@@ -8,12 +8,12 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Engine, Event, Folder, FolderId, PhotoId, Preferences, Progress, Scene, Source, ViewId, Want,
-    MAIN_VIEW,
+    Bring, Engine, Event, Folder, FolderId, PhotoId, Preferences, Progress, Scene, Source, ViewId,
+    Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use std::collections::{BTreeMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Shortest time between two lists of wanted images, in seconds.
@@ -40,6 +40,8 @@ pub struct Shared {
     /// Originals in the last list that was sent.
     originals_sent: HashSet<(PhotoId, Source)>,
     last_view: ViewId,
+    /// Where photos are copied to if the user has not chosen a place.
+    usual_library: PathBuf,
 }
 
 impl Shared {
@@ -67,6 +69,7 @@ impl Shared {
             wants_sent: f64::MIN,
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
+            usual_library: "Memories".into(),
         }
     }
 
@@ -81,6 +84,31 @@ impl Shared {
             Some(folder) => self.engine.move_folder(folder, path),
             None => self.engine.add_folder(path),
         }
+    }
+
+    /// Where photos are copied to unless the user chooses another place.
+    pub fn set_usual_library(&mut self, path: PathBuf) {
+        self.usual_library = path;
+    }
+
+    /// Takes a folder chosen for [`crate::Action::PickLibrary`].
+    pub fn library_picked(&mut self, path: PathBuf) {
+        let mut new = self.preferences.clone();
+        new.library = Some(path);
+        self.set_preferences(new);
+    }
+
+    pub(crate) fn library_folder(&self) -> &Path {
+        let chosen = self.preferences.library.as_ref();
+        chosen.unwrap_or(&self.usual_library)
+    }
+
+    pub(crate) fn bring(&mut self, paths: Vec<PathBuf>, how: Bring) {
+        if how == Bring::Reference {
+            self.activity.asked(&mut self.notices);
+        }
+        let library = self.library_folder().to_owned();
+        self.engine.bring(paths, how, library);
     }
 
     pub(crate) fn rescan(&mut self) {
@@ -247,6 +275,10 @@ impl Shared {
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),
+                Event::Brought(how, result) => {
+                    self.progress.bringing = [0; 2];
+                    self.activity.brought(how, &result, &mut self.notices);
+                }
                 Event::DuplicatesFound(count) => {
                     // Reported a moment later as well.
                     self.progress.comparing = 0;

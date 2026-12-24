@@ -1,5 +1,6 @@
 //! One window: input in, frames out.
 
+use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
@@ -14,6 +15,7 @@ use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
 use crate::shared::Shared;
 use crate::theme::{alpha, LABELS};
+use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
@@ -21,7 +23,7 @@ use memories_engine::{
 };
 use memories_gpu::wgpu;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Seconds without input before the photo cloud starts to drift again.
@@ -41,7 +43,6 @@ const MESSAGE_TIME: f64 = 8.0;
 const SETTINGS: u64 = 900;
 const ADD_FOLDER: u64 = 901;
 const SHOW_ALL: u64 = 902;
-const FIRST_FOLDER: u64 = 903;
 const LEAVE_DUPLICATES: u64 = 904;
 /// Tabs count up from here.
 const TABS: u64 = 4000;
@@ -56,6 +57,10 @@ pub enum Action {
     /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
     /// is the new location of that folder.
     PickFolder(Option<FolderId>),
+    /// Ask for a folder and pass it to [`Viewer::dropped`].
+    PickImport,
+    /// Ask for a folder and pass it to [`Shared::library_picked`].
+    PickLibrary,
     /// Open a window with this title and give it [`Viewer::with_id`].
     OpenWindow(ViewId, String),
     /// The same, but as a tab of this window. It becomes the one in front.
@@ -136,6 +141,11 @@ pub struct Viewer {
     menu: Option<Menu>,
     /// Asks for the name of a group. Stays until it has faded out.
     picker: Option<Picker>,
+    /// Asks what to do with new files. Stays until it has faded out.
+    arrival: Option<Arrival>,
+    /// Files are held over the window, and how far the sign of that is visible.
+    hovering: bool,
+    hover_shown: f32,
     /// The last thing used to point was a finger.
     touch: bool,
     actions: Vec<Action>,
@@ -190,6 +200,9 @@ impl Viewer {
             asked: None,
             menu: None,
             picker: None,
+            arrival: None,
+            hovering: false,
+            hover_shown: 0.0,
             touch: false,
             actions: Vec::new(),
         }
@@ -236,6 +249,26 @@ impl Viewer {
     /// A new tab does not make its bar appear again.
     pub fn follow(&mut self, other: &Viewer) {
         self.tabs.shown = other.tabs.shown;
+    }
+
+    /// The user holds files over the window, or does not any more.
+    pub fn set_hovering(&mut self, hovering: bool) {
+        self.hovering = hovering;
+    }
+
+    /// Asks what to do with these files and folders.
+    pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+        self.hovering = false;
+        if paths.is_empty() {
+            return;
+        }
+        self.close_menu();
+        self.close_picker();
+        self.panel.open = false;
+        match self.arrival.as_mut().filter(|arrival| arrival.is_open()) {
+            Some(arrival) => arrival.add(paths),
+            None => self.arrival = Some(Arrival::new(paths)),
+        }
     }
 
     pub fn show_message(&mut self, text: String) {
@@ -469,7 +502,7 @@ impl Viewer {
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
             Gesture::Tap(at) => {
-                if self.close_picker() || self.close_menu() {
+                if self.close_arrival() || self.close_picker() || self.close_menu() {
                     // Tapping beside the menu only closes it.
                 } else if self.panel.open {
                     self.panel.open = false;
@@ -485,7 +518,7 @@ impl Viewer {
                     self.camera.zoom_to(at, 2.5);
                 }
             }
-            Gesture::LongPress(_) if self.close_picker() => {}
+            Gesture::LongPress(_) if self.close_arrival() || self.close_picker() => {}
             Gesture::LongPress(at) => self.open_menu(at),
         }
     }
@@ -552,6 +585,15 @@ impl Viewer {
     /// Letters go to [`Input::Text`] now instead of being shortcuts.
     pub fn wants_text(&self) -> bool {
         self.picker.as_ref().is_some_and(Picker::is_open)
+    }
+
+    fn close_arrival(&mut self) -> bool {
+        let open = self.arrival.as_mut().filter(|arrival| arrival.is_open());
+        let found = open.is_some();
+        if let Some(arrival) = open {
+            arrival.close();
+        }
+        found
     }
 
     fn close_picker(&mut self) -> bool {
@@ -841,7 +883,7 @@ impl Viewer {
                 self.focused = None;
                 self.camera.show_all();
             }
-            Key::Escape if self.close_menu() => {}
+            Key::Escape if self.close_arrival() || self.close_menu() => {}
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
             Key::Escape if self.panel.open => self.panel.open = false,
             Key::Escape if !self.is_main() && self.shows_all() => {
@@ -912,6 +954,14 @@ impl Viewer {
             busy |= picker.update(seconds);
         }
         self.picker.take_if(|picker| picker.is_gone());
+        if let Some(arrival) = &mut self.arrival {
+            busy |= arrival.update(seconds);
+        }
+        self.arrival.take_if(|arrival| arrival.is_gone());
+        let goal = self.hovering as u32 as f32;
+        let step = (seconds / 0.15) as f32;
+        self.hover_shown += (goal - self.hover_shown).clamp(-step, step);
+        busy |= self.hover_shown != goal;
         busy |= self.gestures.is_waiting();
         let goal = self.tabs.open as u32 as f32;
         let step = (seconds / 0.2) as f32;
@@ -927,6 +977,8 @@ impl Viewer {
             || self.interaction.focus.is_some()
             || self.menu.is_some()
             || self.picker.is_some()
+            || self.arrival.is_some()
+            || self.hovering
             || self.focused.is_some()
             || self.gestures.is_active();
         let drifting = self
@@ -1260,6 +1312,9 @@ impl Viewer {
         let (s, [w, h]) = (self.scale, self.size);
         let photo_text = self.focused.map(|index| self.photo_text(index));
         let failed = shared.fatal.is_some();
+        // An empty library, not one that is still being read.
+        let empty = shared.is_ready() && shared.folders().is_empty();
+        let library = shared.library_folder().to_owned();
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -1291,20 +1346,18 @@ impl Viewer {
             self.focused = None;
             self.camera.show_all();
         }
-        if main && !failed && self.scene.snapshot.folders.is_empty() {
-            let size = [260.0 * s, 56.0 * s];
-            let rect = Rect::new((w - size[0]) / 2.0, (h - size[1]) / 2.0, size[0], size[1]);
-            pick |= ui.button(
-                FIRST_FOLDER,
-                rect,
-                Some(Icon::AddFolder),
-                "Choose a photo folder",
-                true,
-            );
-            let text = "Memories only reads your photos. It never changes them.";
-            let width = ui.text.width(text, 14.0 * s).min(w - 2.0 * margin);
-            let y = rect.y + rect.h + 28.0 * s;
-            ui.label(text, (w - width) / 2.0, y, width + 1.0, 14.0, 0.75);
+        // The question about new files needs the same place.
+        if main && !failed && empty && self.arrival.is_none() {
+            let first = top + 2.0 * margin + target;
+            let room = h - bottom - margin - first;
+            let area = Rect::new(left, first, w - left - right, room);
+            // Phones keep all photos in one place already.
+            let import = !cfg!(any(target_os = "android", target_os = "ios"));
+            match welcome::draw(&mut ui, area, import) {
+                None => {}
+                Some(Start::Folder) => pick = true,
+                Some(Start::Import) => self.actions.push(Action::PickImport),
+            }
         }
 
         if self.scene.duplicates {
@@ -1381,9 +1434,28 @@ impl Viewer {
         let known = &self.scene.snapshot.fields;
         let picker = self.picker.as_mut();
         let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+        let arrival = self.arrival.as_mut();
+        let arrived = arrival.and_then(|arrival| arrival.draw(&mut ui, inside, &library));
+        if self.hover_shown > 0.0 {
+            let line = 4.0 * s;
+            let color = alpha(theme.accent, 0.9 * self.hover_shown);
+            let frame = Rect::new(0.0, 0.0, w, h).inset(line);
+            let veil = alpha(theme.surface, 0.35 * self.hover_shown);
+            ui.shapes.bordered(frame, 16.0 * s, veil, line, color);
+            let text = "Drop to add to Memories";
+            let wide = ui.text.width(text, 20.0 * s);
+            let left = (w - wide) / 2.0;
+            let shown = self.hover_shown;
+            ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
+        }
         ui.finish();
         if let Some(answer) = answer {
             self.answer(shared, answer);
+        }
+        match arrived {
+            None => {}
+            Some(bring::Answer::Bring(paths, how)) => shared.bring(paths, how),
+            Some(bring::Answer::Place) => self.actions.push(Action::PickLibrary),
         }
         if !silence.is_empty() {
             shared.silence(silence);
@@ -1399,6 +1471,7 @@ impl Viewer {
                 shared.set_preferences(new);
             }
             Some(Change::AddFolder) => pick = true,
+            Some(Change::Import) => self.actions.push(Action::PickImport),
             Some(Change::Rescan) => shared.rescan(),
             Some(Change::FindDuplicates) => {
                 self.panel.open = false;

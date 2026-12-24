@@ -13,6 +13,7 @@ const PATIENCE: Duration = Duration::from_secs(600);
 pub fn run(
     data_dir: PathBuf,
     folders: Vec<PathBuf>,
+    dropped: Vec<PathBuf>,
     file: &Path,
     [width, height]: [u32; 2],
     keys: &[Key],
@@ -42,6 +43,7 @@ pub fn run(
     let size = [width as f32, height as f32];
     let mut shared = Shared::new(gpu.clone(), engine, format);
     shared.set_fonts(Fonts::load());
+    shared.set_usual_library(crate::platform::usual_library());
     let mut viewer = Viewer::new(&shared, size, 1.0);
 
     let start = Instant::now();
@@ -65,6 +67,8 @@ pub fn run(
         }
         Ok(())
     };
+    settle(&mut shared, &mut viewer)?;
+    viewer.dropped(dropped);
     settle(&mut shared, &mut viewer)?;
     for key in keys {
         viewer.input(&mut shared, Input::Key(*key));

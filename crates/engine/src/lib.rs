@@ -5,6 +5,7 @@
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
 mod album;
+mod bring;
 mod coordinator;
 mod disk;
 mod duplicates;
@@ -14,6 +15,7 @@ mod tiny;
 mod work;
 
 pub use album::{Album, AlbumPhoto};
+pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
@@ -54,6 +56,8 @@ pub struct Preferences {
     pub system_notices: bool,
     /// Notices the user does not want to see again. Only the UI interprets them.
     pub silenced: Vec<String>,
+    /// Where photos are copied or moved to, if the user has chosen a place.
+    pub library: Option<PathBuf>,
 }
 
 impl Default for Preferences {
@@ -65,6 +69,7 @@ impl Default for Preferences {
             motion: true,
             system_notices: false,
             silenced: Vec::new(),
+            library: None,
         }
     }
 }
@@ -73,6 +78,8 @@ impl Default for Preferences {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
     pub folders_scanning: usize,
+    /// Photos left to copy or move, and all of the running ones.
+    pub bringing: [usize; 2],
     /// Files whose metadata has not been read yet.
     pub files_left: usize,
     pub thumbs_left: usize,
@@ -86,7 +93,12 @@ pub struct Progress {
 
 impl Progress {
     pub fn is_idle(&self) -> bool {
-        self.folders_scanning + self.files_left + self.thumbs_left + self.comparing == 0
+        self.folders_scanning
+            + self.bringing[0]
+            + self.files_left
+            + self.thumbs_left
+            + self.comparing
+            == 0
     }
 }
 
@@ -124,6 +136,8 @@ pub enum Event {
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
     Located(PhotoId, PathBuf, bool),
+    /// Photos were copied or moved into the library.
+    Brought(Bring, Brought),
     /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
     /// sent if the search was stopped.
     DuplicatesFound(usize),
@@ -213,6 +227,12 @@ impl Engine {
 
     pub fn add_folder(&self, path: PathBuf) {
         self.send(Command::AddFolder(path));
+    }
+
+    /// Adds files and folders. Copies and moves them into the folder `into`, which
+    /// belongs to the library then.
+    pub fn bring(&self, paths: Vec<PathBuf>, how: Bring, into: PathBuf) {
+        self.send(Command::Bring(paths, how, into));
     }
 
     /// Tells where a folder is now, after it was moved or renamed. Its photos

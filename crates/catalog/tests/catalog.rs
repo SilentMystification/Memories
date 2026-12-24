@@ -399,7 +399,8 @@ fn upgrades_the_first_format() {
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP TABLE place;
+        "ALTER TABLE folder DROP COLUMN only;
+         DROP TABLE place;
          DROP TABLE member;
          DROP TABLE value;
          DROP TABLE field;
@@ -431,8 +432,32 @@ fn upgrades_the_first_format() {
         let catalog = Catalog::open(&path).unwrap();
         assert_eq!(catalog.snapshot().photos, before.photos);
         assert_eq!(catalog.snapshot().fields, empty);
+        assert_eq!(catalog.snapshot().folders, before.folders);
         assert_eq!(catalog.slots("day").unwrap(), [(photo, 0, 12)]);
     }
+}
+
+#[test]
+fn single_files_of_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let add = |list| catalog.add_files("/p".into(), names(list)).wait().unwrap();
+    let folder = add(&["b.jpg", "a.jpg"]);
+    assert_eq!(add(&["c.jpg", "a.jpg"]), folder);
+    let all = Some(names(&["a.jpg", "b.jpg", "c.jpg"]));
+    assert_eq!(catalog.snapshot().folders[0].only, all);
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().folders[0].only, all);
+    // The whole folder includes them, and stays whole.
+    assert_eq!(catalog.add_folder("/p".into()).wait().unwrap(), folder);
+    assert_eq!(catalog.snapshot().folders[0].only, None);
+    let reply = catalog.add_files("/p".into(), names(&["d.jpg"]));
+    assert_eq!(reply.wait().unwrap(), folder);
+    assert_eq!(catalog.snapshot().folders[0].only, None);
 }
 
 #[test]

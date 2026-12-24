@@ -5,6 +5,7 @@
 //! [`widgets::TARGET`] in size. This crate knows nothing about windows; see the
 //! `app` crate for that.
 
+mod bring;
 pub mod camera;
 pub mod gesture;
 mod icons;
@@ -21,6 +22,7 @@ mod shared;
 mod text;
 pub mod theme;
 mod viewer;
+mod welcome;
 pub mod widgets;
 
 pub use gesture::{Input, Key, PointerKind};

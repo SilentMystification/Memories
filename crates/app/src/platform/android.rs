@@ -24,7 +24,7 @@ fn android_main(app: AndroidApp) {
         std::process::exit(0);
     }
     let result = match data_dir {
-        Some(dir) => crate::window::run(dir.join("library"), Vec::new(), true),
+        Some(dir) => crate::window::run(dir.join("library"), Vec::new(), Vec::new(), true),
         None => Err("no place to keep the library".into()),
     };
     if let Err(message) = result {
@@ -77,6 +77,11 @@ pub fn insets(window: &Window) -> [f32; 4] {
         all.height as i32 - inside.bottom,
     ]
     .map(|side| side.max(0) as f32)
+}
+
+/// Nothing is copied on phones.
+pub fn usual_library() -> PathBuf {
+    PathBuf::new()
 }
 
 pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
