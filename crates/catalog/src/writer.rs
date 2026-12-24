@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 2;
+const FORMAT: i64 = 3;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -27,7 +27,12 @@ CREATE TABLE photo (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     folder INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
     path TEXT NOT NULL,
+    -- RAW file of the same shot. It can be in another folder.
     raw_path TEXT,
+    raw_folder INTEGER REFERENCES folder(id) ON DELETE SET NULL,
+    raw_size INTEGER,
+    raw_modified INTEGER,
+    raw_hash BLOB,
     file_size INTEGER NOT NULL,
     modified INTEGER NOT NULL,
     taken INTEGER,
@@ -43,6 +48,7 @@ CREATE TABLE photo (
 ) STRICT;
 -- For recognizing moved files.
 CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;
+CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
 CREATE TABLE slot (
     layout TEXT NOT NULL,
     photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
@@ -57,12 +63,21 @@ CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 /// visible during a large import.
 const GATHER: Duration = Duration::from_millis(100);
 
+/// A RAW file that belongs to a photo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RawFile {
+    /// Relative to its folder, with `/`.
+    pub path: String,
+    pub file_size: u64,
+    pub modified: i64,
+}
+
 /// A photo found by a scan. Paths are relative to the folder, with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewPhoto {
     pub path: String,
-    /// RAW file belonging to the same shot.
-    pub raw_path: Option<String>,
+    /// RAW file belonging to the same shot, in the same folder.
+    pub raw: Option<RawFile>,
     pub file_size: u64,
     /// Any value that changes when the file is modified.
     pub modified: i64,
@@ -90,7 +105,7 @@ pub struct Relink {
     pub known: Known,
     pub folder: FolderId,
     pub path: String,
-    pub raw_path: Option<String>,
+    pub raw: Option<RawFile>,
     pub modified: i64,
 }
 
@@ -99,7 +114,7 @@ pub struct Relink {
 pub struct FileRecord {
     pub id: PhotoId,
     pub path: String,
-    pub raw_path: Option<String>,
+    pub raw: Option<RawFile>,
     pub file_size: u64,
     pub modified: i64,
     pub missing: bool,
@@ -148,7 +163,11 @@ impl Catalog {
             0 => db.execute_batch(&format!(
                 "BEGIN; {SCHEMA} PRAGMA user_version = {FORMAT}; COMMIT;"
             ))?,
-            1 => add_hashes(&db)?,
+            1 => {
+                add_hashes(&db)?;
+                add_raw_files(&db)?;
+            }
+            2 => add_raw_files(&db)?,
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
@@ -283,8 +302,8 @@ impl Catalog {
         self.command(move |w| {
             let mut update = w.db.prepare_cached(
                 "UPDATE OR IGNORE photo
-                 SET folder = ?1, path = ?2, raw_path = ?3, modified = ?4, missing = 0
-                 WHERE id = ?5 AND folder = ?6 AND path = ?7 AND hash = ?8",
+                 SET folder = ?1, path = ?2, modified = ?3, missing = 0
+                 WHERE id = ?4 AND folder = ?5 AND path = ?6 AND hash = ?7",
             )?;
             let mut done = Vec::with_capacity(links.len());
             for link in &links {
@@ -292,13 +311,15 @@ impl Catalog {
                 let changed = update.execute(params![
                     link.folder.0,
                     link.path,
-                    link.raw_path,
                     link.modified,
                     known.id.0 as i64,
                     known.folder.0,
                     known.path,
                     known.hash
                 ])?;
+                if changed > 0 {
+                    set_raw(&w.db, known.id, link.folder, link.raw.as_ref())?;
+                }
                 done.push(changed > 0);
             }
             let columns = Arc::make_mut(&mut w.state.photos);
@@ -312,6 +333,50 @@ impl Catalog {
         })
     }
 
+    /// Finds RAW files again after they moved: each belongs to the photo given
+    /// with it. Returns for each whether that photo still was looking for it.
+    pub fn attach_raw(
+        &self,
+        files: Vec<(PhotoId, ContentHash, FolderId, RawFile)>,
+    ) -> Reply<Vec<bool>> {
+        self.command(move |w| {
+            let mut update = w.db.prepare_cached(
+                "UPDATE photo SET raw_folder = ?2, raw_path = ?3, raw_modified = ?4
+                 WHERE id = ?1 AND raw_hash = ?5",
+            )?;
+            let rows = files.iter().map(|(photo, hash, folder, raw)| {
+                update.execute(params![
+                    photo.0 as i64,
+                    folder.0,
+                    raw.path,
+                    raw.modified,
+                    hash
+                ])
+            });
+            Ok(rows
+                .map(|n| Ok(n? > 0))
+                .collect::<Result<_, rusqlite::Error>>()?)
+        })
+    }
+
+    /// Stores the hash of a photo's RAW file, unless that file is another now.
+    pub fn set_raw_hash(&self, photo: PhotoId, raw: RawFile, hash: ContentHash) -> Reply<()> {
+        self.command(move |w| {
+            w.db.execute(
+                "UPDATE photo SET raw_hash = ?1
+                 WHERE id = ?2 AND raw_path = ?3 AND raw_size = ?4 AND raw_modified = ?5",
+                params![
+                    hash,
+                    photo.0 as i64,
+                    raw.path,
+                    raw.file_size as i64,
+                    raw.modified
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Stores hashes of photo files, unless the file has changed since then.
     pub fn set_hashes(&self, hashes: Vec<(PhotoId, u64, ContentHash)>) -> Reply<()> {
         self.command(move |w| {
@@ -321,13 +386,13 @@ impl Catalog {
             let mut done = Vec::with_capacity(hashes.len());
             for (photo, source_key, hash) in hashes {
                 if update.execute(params![hash, photo.0 as i64, source_key as i64])? > 0 {
-                    done.push(photo);
+                    done.push((photo, hash));
                 }
             }
             let columns = Arc::make_mut(&mut w.state.photos);
-            for photo in done {
+            for (photo, hash) in done {
                 if let Some(i) = columns.position(photo) {
-                    columns.hashed[i] = true;
+                    columns.content[i] = u128::from_le_bytes(hash);
                 }
             }
             Ok(())
@@ -387,17 +452,6 @@ impl Catalog {
         })
     }
 
-    /// All known content hashes, sorted by photo. Reads the disk.
-    pub fn hashes(&self) -> Result<Vec<(PhotoId, ContentHash)>, Error> {
-        self.query(|db| {
-            let mut select =
-                db.prepare_cached("SELECT id, hash FROM photo WHERE hash IS NOT NULL ORDER BY id")?;
-            let rows =
-                select.query_map([], |r| Ok((PhotoId(r.get::<_, i64>(0)? as u64), r.get(1)?)))?;
-            Ok(rows.collect::<Result<_, _>>()?)
-        })
-    }
-
     /// Photos of any folder whose file has this size and a known hash.
     pub fn same_size(&self, file_size: u64) -> Result<Vec<Known>, Error> {
         self.query(|db| {
@@ -421,20 +475,92 @@ impl Catalog {
     pub fn files(&self, folder: FolderId) -> Result<Vec<FileRecord>, Error> {
         self.query(|db| {
             let mut select = db.prepare_cached(
-                "SELECT id, path, raw_path, file_size, modified, missing
+                "SELECT id, path, file_size, modified, missing,
+                        CASE WHEN raw_folder = folder THEN raw_path END, raw_size, raw_modified
                  FROM photo WHERE folder = ?1",
             )?;
             let rows = select.query_map([folder.0], |r| {
                 Ok(FileRecord {
                     id: PhotoId(r.get::<_, i64>(0)? as u64),
                     path: r.get(1)?,
-                    raw_path: r.get(2)?,
-                    file_size: r.get::<_, i64>(3)? as u64,
-                    modified: r.get(4)?,
-                    missing: r.get(5)?,
+                    file_size: r.get::<_, i64>(2)? as u64,
+                    modified: r.get(3)?,
+                    missing: r.get(4)?,
+                    raw: raw_file(r, 5)?,
                 })
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// RAW files in a folder that belong to photos which are not missing.
+    pub fn raw_files(&self, folder: FolderId) -> Result<Vec<(PhotoId, RawFile)>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT id, raw_path, raw_size, raw_modified FROM photo
+                 WHERE raw_folder = ?1 AND raw_path IS NOT NULL AND NOT missing",
+            )?;
+            let mut rows = select.query([folder.0])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let photo = PhotoId(r.get::<_, i64>(0)? as u64);
+                out.extend(raw_file(r, 1)?.map(|raw| (photo, raw)));
+            }
+            Ok(out)
+        })
+    }
+
+    /// Photos whose RAW file has this size, with its hash and where it was.
+    pub fn same_raw_size(&self, file_size: u64) -> Result<Vec<Known>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT id, IFNULL(raw_folder, 0), raw_path, raw_hash FROM photo
+                 WHERE raw_size = ?1 AND raw_hash IS NOT NULL AND NOT missing",
+            )?;
+            let rows = select.query_map([file_size as i64], |r| {
+                Ok(Known {
+                    id: PhotoId(r.get::<_, i64>(0)? as u64),
+                    folder: FolderId(r.get(1)?),
+                    path: r.get(2)?,
+                    hash: r.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// RAW files of photos that have no hash yet, with their full paths, in the
+    /// order of photos.
+    pub fn unhashed_raw_files(
+        &self,
+        after: PhotoId,
+        limit: u32,
+    ) -> Result<Vec<(PhotoId, PathBuf, RawFile)>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT photo.id, folder.path, raw_path, raw_size, raw_modified FROM photo
+                 JOIN folder ON folder.id = raw_folder
+                 WHERE raw_path IS NOT NULL AND raw_hash IS NULL
+                   AND NOT missing AND NOT folder.offline AND photo.id > ?2
+                 ORDER BY photo.id LIMIT ?1",
+            )?;
+            let mut rows = select.query(params![limit, after.0 as i64])?;
+            let mut out = Vec::new();
+            while let Some(r) = rows.next()? {
+                let root = PathBuf::from(r.get::<_, String>(1)?);
+                let photo = PhotoId(r.get::<_, i64>(0)? as u64);
+                out.extend(raw_file(r, 2)?.map(|raw| (photo, root.join(&raw.path), raw)));
+            }
+            Ok(out)
+        })
+    }
+
+    pub fn has_raw(&self, photo: PhotoId) -> Result<bool, Error> {
+        self.query(|db| {
+            let sql = "SELECT raw_path IS NOT NULL FROM photo WHERE id = ?1";
+            Ok(db
+                .prepare_cached(sql)?
+                .query_row([photo.0 as i64], |r| r.get(0))?)
         })
     }
 
@@ -558,10 +684,10 @@ impl Writer {
             .db
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
         let mut insert = self.db.prepare_cached(
-            "INSERT INTO photo (folder, path, raw_path, file_size, modified, taken, device, width, height, source_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+            "INSERT INTO photo (folder, path, file_size, modified, taken, device, width, height, source_key)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
              ON CONFLICT (folder, path) DO UPDATE SET
-                raw_path = excluded.raw_path, file_size = excluded.file_size,
+                file_size = excluded.file_size,
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
                 height = excluded.height, source_key = excluded.source_key,
@@ -590,7 +716,6 @@ impl Writer {
                 params![
                     folder.0,
                     photo.path,
-                    photo.raw_path,
                     photo.file_size as i64,
                     photo.modified,
                     photo.taken,
@@ -601,6 +726,7 @@ impl Writer {
                 ],
                 |r| r.get(0),
             )?;
+            set_raw(&self.db, PhotoId(id as u64), folder, photo.raw.as_ref())?;
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
@@ -609,7 +735,7 @@ impl Writer {
                 width: photo.width,
                 height: photo.height,
                 source_key,
-                hashed: false,
+                content: 0,
                 missing: false,
             });
         }
@@ -629,6 +755,60 @@ fn source_key(file_size: u64, modified: i64) -> u64 {
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
         (hash ^ byte as u64).wrapping_mul(0x0100_0000_01B3)
     })
+}
+
+/// Upgrades format 2, which only had the path of a RAW file.
+fn add_raw_files(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN raw_folder INTEGER REFERENCES folder(id) ON DELETE SET NULL;
+         ALTER TABLE photo ADD COLUMN raw_size INTEGER;
+         ALTER TABLE photo ADD COLUMN raw_modified INTEGER;
+         ALTER TABLE photo ADD COLUMN raw_hash BLOB;
+         -- The next scan finds them again, with all that is needed now.
+         UPDATE photo SET raw_path = NULL;
+         CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
+         PRAGMA user_version = 3;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// From three columns: path, size and date. `None` without a path.
+fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
+    let Some(path) = r.get(at)? else {
+        return Ok(None);
+    };
+    Ok(Some(RawFile {
+        path,
+        file_size: r.get::<_, i64>(at + 1)? as u64,
+        modified: r.get(at + 2)?,
+    }))
+}
+
+/// Stores the RAW file of a photo. A hash stays valid only for the same file.
+const SET_RAW: &str = "UPDATE photo SET
+    raw_hash = CASE WHEN raw_size = ?4 AND raw_modified = ?5 THEN raw_hash END,
+    raw_folder = ?2, raw_path = ?3, raw_size = ?4, raw_modified = ?5
+    WHERE id = ?1";
+
+fn set_raw(
+    db: &Connection,
+    photo: PhotoId,
+    folder: FolderId,
+    raw: Option<&RawFile>,
+) -> Result<(), Error> {
+    // Without one, the old stays: it may only have moved somewhere else.
+    if let Some(raw) = raw {
+        db.prepare_cached(SET_RAW)?.execute(params![
+            photo.0 as i64,
+            folder.0,
+            raw.path,
+            raw.file_size as i64,
+            raw.modified
+        ])?;
+    }
+    Ok(())
 }
 
 fn unicode(path: &Path) -> Result<&str, Error> {
@@ -679,7 +859,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         .collect::<Result<_, _>>()?;
     let mut photos = Columns::default();
     let mut select = db.prepare(
-        "SELECT id, folder, taken, device, width, height, source_key, hash IS NOT NULL, missing
+        "SELECT id, folder, taken, device, width, height, source_key, hash, missing
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -692,7 +872,9 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             width: r.get(4)?,
             height: r.get(5)?,
             source_key: r.get::<_, i64>(6)? as u64,
-            hashed: r.get(7)?,
+            content: r
+                .get::<_, Option<ContentHash>>(7)?
+                .map_or(0, u128::from_le_bytes),
             missing: r.get(8)?,
         });
     }

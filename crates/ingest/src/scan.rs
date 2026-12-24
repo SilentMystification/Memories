@@ -1,5 +1,6 @@
-use memories_catalog::FileRecord;
-use std::collections::HashMap;
+use memories_catalog::{FileRecord, RawFile};
+use memories_core::PhotoId;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -9,23 +10,23 @@ const RAW: [&str; 14] = [
     "srw",
 ];
 
-/// A photo file on disk. Paths are relative to the folder, with `/`.
+/// A photo file on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundFile {
     pub path: String,
     /// RAW file of the same name next to it, from the same shot.
-    pub raw_path: Option<String>,
+    pub raw: Option<RawFile>,
     pub file_size: u64,
     /// Nanoseconds since 1970.
     pub modified: i64,
+    /// It is a RAW file, shown through its preview.
+    pub is_raw: bool,
 }
 
 #[derive(Debug, Default)]
 pub struct Scan {
     /// Sorted by path.
     pub files: Vec<FoundFile>,
-    /// RAW files without a JPEG, which cannot be shown yet.
-    pub lone_raw: usize,
     /// Relative directories that could not be read. Photos in them are not
     /// assumed to be gone. An empty string is the folder itself.
     pub unreadable: Vec<String>,
@@ -76,32 +77,50 @@ pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
                 continue;
             };
             let extension = extension.to_ascii_lowercase();
-            if RAW.contains(&extension.as_str()) {
-                raw.insert(stem.to_lowercase(), path);
-            } else if PHOTOS.contains(&extension.as_str()) {
-                // Follows a link to a file.
-                if let Ok(info) = std::fs::metadata(entry.path()) {
-                    photos.push((stem.to_lowercase(), path, info));
-                }
+            let is_raw = RAW.contains(&extension.as_str());
+            if !is_raw && !PHOTOS.contains(&extension.as_str()) {
+                continue;
             }
-        }
-        for (stem, path, info) in photos {
-            let modified = info
-                .modified()
-                .ok()
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map_or(0, |time| time.as_nanos() as i64);
-            out.files.push(FoundFile {
-                raw_path: raw.remove(&stem),
+            // Follows a link to a file.
+            let Ok(info) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            let stem = stem.to_lowercase();
+            let file = RawFile {
                 path,
                 file_size: info.len(),
-                modified,
-            });
+                modified: modified(&info),
+            };
+            if is_raw {
+                raw.insert(stem, file);
+            } else {
+                photos.push((stem, file));
+            }
         }
-        out.lone_raw += raw.len();
+        let found = |file: RawFile, raw, is_raw| FoundFile {
+            path: file.path,
+            raw,
+            file_size: file.file_size,
+            modified: file.modified,
+            is_raw,
+        };
+        for (stem, file) in photos {
+            let own = raw.remove(&stem);
+            out.files.push(found(file, own, false));
+        }
+        let alone = raw.into_values().map(|file| found(file, None, true));
+        out.files.extend(alone);
     }
     out.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     out
+}
+
+/// Nanoseconds since 1970.
+fn modified(info: &std::fs::Metadata) -> i64 {
+    info.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_nanos() as i64)
 }
 
 /// What a scan means for the catalog.
@@ -116,7 +135,9 @@ pub struct Changes {
     pub offline: bool,
 }
 
-pub fn compare(scan: Scan, known: &[FileRecord]) -> Changes {
+/// `attached` are RAW files in this folder that belong to photos, wherever
+/// those are.
+pub fn compare(scan: Scan, known: &[FileRecord], attached: &[(PhotoId, RawFile)]) -> Changes {
     // A disconnected drive often leaves an empty directory at its mount point.
     let nothing_left = scan.files.is_empty() && known.iter().any(|file| !file.missing);
     if scan.unreadable.iter().any(String::is_empty) || nothing_left {
@@ -129,12 +150,34 @@ pub fn compare(scan: Scan, known: &[FileRecord]) -> Changes {
         .iter()
         .map(|file| (file.path.as_str(), file))
         .collect();
+    // A RAW file is shown by itself only if there is no photo of it.
+    let present: HashSet<&str> = scan.files.iter().map(|file| file.path.as_str()).collect();
+    let gone: HashSet<PhotoId> = known
+        .values()
+        .filter(|file| !present.contains(file.path.as_str()))
+        .map(|file| file.id)
+        .collect();
+    let attached: HashMap<&str, &RawFile> = attached
+        .iter()
+        .filter(|(photo, _)| !gone.contains(photo))
+        .map(|(_, raw)| (raw.path.as_str(), raw))
+        .collect();
+    let belongs = |file: &FoundFile| {
+        let raw = attached.get(file.path.as_str()).filter(|_| file.is_raw);
+        raw.is_some_and(|raw| (raw.file_size, raw.modified) == (file.file_size, file.modified))
+    };
+    let belongs: Vec<bool> = scan.files.iter().map(belongs).collect();
+    drop(present);
     let mut out = Changes::default();
-    for file in scan.files {
+    for (file, belongs) in scan.files.into_iter().zip(belongs) {
+        if belongs {
+            continue;
+        }
         match known.remove(file.path.as_str()) {
             Some(old)
                 if (old.file_size, old.modified) == (file.file_size, file.modified)
-                    && old.raw_path == file.raw_path =>
+                    // One that is not here any more may only have moved.
+                    && (file.raw.is_none() || old.raw == file.raw) =>
             {
                 if old.missing {
                     out.returned.push(old.clone());

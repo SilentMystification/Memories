@@ -35,8 +35,9 @@ pub struct Columns {
     pub height: Vec<u32>,
     /// Changes whenever the photo file changes.
     pub source_key: Vec<u64>,
-    /// The content hash is known.
-    pub hashed: Vec<bool>,
+    /// Content hash of the file, or 0 while it is unknown. Identical files have
+    /// the same.
+    pub content: Vec<u128>,
     /// The file was gone at the last scan.
     pub missing: Vec<bool>,
 }
@@ -49,7 +50,7 @@ pub(crate) struct Row {
     pub width: u32,
     pub height: u32,
     pub source_key: u64,
-    pub hashed: bool,
+    pub content: u128,
     pub missing: bool,
 }
 
@@ -76,7 +77,7 @@ impl Columns {
                 self.width[i] = row.width;
                 self.height[i] = row.height;
                 self.source_key[i] = row.source_key;
-                self.hashed[i] = row.hashed;
+                self.content[i] = row.content;
                 self.missing[i] = row.missing;
             }
             None => {
@@ -88,7 +89,7 @@ impl Columns {
                 self.width.push(row.width);
                 self.height.push(row.height);
                 self.source_key.push(row.source_key);
-                self.hashed.push(row.hashed);
+                self.content.push(row.content);
                 self.missing.push(row.missing);
             }
         }
@@ -107,7 +108,7 @@ impl Columns {
         filter(&mut self.width, &keep);
         filter(&mut self.height, &keep);
         filter(&mut self.source_key, &keep);
-        filter(&mut self.hashed, &keep);
+        filter(&mut self.content, &keep);
         filter(&mut self.missing, &keep);
     }
 }

@@ -45,7 +45,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 ## Not verified
 - **Any real GPU**, and any speed on one. Everything was drawn by lavapipe.
 - Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
-- Real photos. All tests use synthetic images.
+- Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
 - The app with 1M photos. Only layout and catalog were measured at that size.
 - Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
 
@@ -57,8 +57,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
 - Color profiles based on lookup tables, and CMYK.
-- RAW files without a JPEG are counted but not shown.
-- RAW files are not hashed. They follow their JPEG by name.
+- Developing RAW data. Only the preview inside a RAW file is shown.
 - Photos imported but not yet turned into thumbnails have no hash, so they are not recognized if they move before that.
 - Reclaiming space in ThumbDB after photos are removed or replaced.
 - Thumbnails on screen are not refreshed when the photo file changes, until they leave the cache.
@@ -77,9 +76,12 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - An empty folder that used to have photos counts as disconnected, not as everything deleted.
 - JPEGs with components named R, G, B go to the CPU decoder.
 
+## Decided by the user, 2026-12-24
+- The UI of this branch is the one to keep.
+- HEIC and lone RAW files are shown. Identical files appear once with a marker.
+- RAW files are recognized by content after they move.
+- The first grouping is year, then day.
+
 ## Questions for the user
-1. Your local session was to own `ui` and `app`. If it has started on them, which version should stay?
-2. Default grouping is year, then day. Would you prefer device, then day?
-3. Outside the duplicates view, every copy is shown. Should identical files be shown once?
-4. Should RAW files be hashed too? It means reading 25 to 50 MB more per photo, as low-priority work.
-5. Could you run `gpu_speed` and `disk_speed` on your machines? See `docs/development.md`. They decide the block size of the decoder, the number of parallel reads, and whether the second GPU helps.
+1. Could you run `gpu_speed` and `disk_speed` on your machines? See `docs/development.md`. They decide the block size of the decoder, the number of parallel reads, and whether the second GPU helps.
+2. Do RAW files of your cameras show the right preview, upright and with date and camera?

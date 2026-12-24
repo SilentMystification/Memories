@@ -1,4 +1,4 @@
-use memories_catalog::{Catalog, Error, NewPhoto, Relink, NO_DATE, NO_DEVICE};
+use memories_catalog::{Catalog, Error, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE};
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
 use std::time::Instant;
@@ -6,7 +6,7 @@ use std::time::Instant;
 fn photo(path: &str) -> NewPhoto {
     NewPhoto {
         path: path.into(),
-        raw_path: None,
+        raw: None,
         file_size: 1000,
         modified: 5,
         taken: Some(1_700_000_000),
@@ -150,7 +150,7 @@ fn moved_files_keep_their_photo() {
         known: known[0].clone(),
         folder: b,
         path: path.into(),
-        raw_path: None,
+        raw: None,
         modified: 99,
     };
     // Two copies were found. Only one can be the moved photo.
@@ -191,6 +191,50 @@ fn slots_are_kept_per_layout() {
 }
 
 #[test]
+fn raw_files_can_move_to_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    let raw = |path: &str, modified| RawFile {
+        path: path.into(),
+        file_size: 30_000,
+        modified,
+    };
+    let mut both = photo("1.jpg");
+    both.raw = Some(raw("1.nef", 3));
+    let id = catalog.put_photos(a, vec![both.clone()]).wait().unwrap()[0];
+    let waiting = catalog.unhashed_raw_files(PhotoId(0), 9).unwrap();
+    let expected = std::path::Path::new("/a").join("1.nef");
+    assert_eq!(waiting, [(id, expected, raw("1.nef", 3))]);
+    // The hash of an older version of the file is not taken.
+    catalog
+        .set_raw_hash(id, raw("1.nef", 2), [1; 16])
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.same_raw_size(30_000).unwrap(), []);
+    catalog
+        .set_raw_hash(id, raw("1.nef", 3), [9; 16])
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.unhashed_raw_files(PhotoId(0), 9).unwrap(), []);
+    assert_eq!(catalog.same_raw_size(30_000).unwrap()[0].id, id);
+
+    let moved = |hash| vec![(id, hash, b, raw("raw/1.nef", 4))];
+    assert_eq!(catalog.attach_raw(moved([8; 16])).wait().unwrap(), [false]);
+    assert_eq!(catalog.attach_raw(moved([9; 16])).wait().unwrap(), [true]);
+    assert_eq!(catalog.raw_files(a).unwrap(), []);
+    assert_eq!(catalog.raw_files(b).unwrap(), [(id, raw("raw/1.nef", 4))]);
+    // A scan of the photo's own folder finds no RAW file there, and forgets
+    // nothing because of that.
+    both.raw = None;
+    catalog.put_photos(a, vec![both]).wait().unwrap();
+    assert_eq!(catalog.raw_files(b).unwrap().len(), 1);
+    assert!(catalog.has_raw(id).unwrap());
+    assert_eq!(catalog.files(a).unwrap()[0].raw, None);
+}
+
+#[test]
 fn upgrades_the_first_format() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
@@ -202,6 +246,11 @@ fn upgrades_the_first_format() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "DROP INDEX photo_size;
+         DROP INDEX photo_raw;
+         ALTER TABLE photo DROP COLUMN raw_folder;
+         ALTER TABLE photo DROP COLUMN raw_size;
+         ALTER TABLE photo DROP COLUMN raw_modified;
+         ALTER TABLE photo DROP COLUMN raw_hash;
          ALTER TABLE photo DROP COLUMN hash;
          ALTER TABLE photo DROP COLUMN source_key;
          PRAGMA user_version = 1;",

@@ -6,11 +6,12 @@ use crate::duplicates;
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
-use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
+use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, RawFile, Relink, Snapshot};
 use memories_cluster::layout_name;
 use memories_codec::color::Profile;
 use memories_codec::image;
 use memories_codec::jpeg::{entropy::Scan, Header};
+use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata};
 use memories_scheduler::{Job, Lane, Task};
@@ -52,6 +53,8 @@ pub(crate) enum Work {
         slots: Option<Slots>,
     },
     Duplicates(Snapshot),
+    /// Hashes some RAW files of photos after this one.
+    HashRaw(PhotoId),
     Thumbnail {
         photo: PhotoId,
         source_key: u64,
@@ -128,21 +131,12 @@ impl Context {
             }
             Work::Duplicates(snapshot) => {
                 let progress = |left| self.done(Command::Comparing(left));
-                let search = || {
-                    let (catalog, reader) = (&self.catalog, &self.reader);
-                    Some(duplicates::find(
-                        snapshot, catalog, reader, &progress, &cancelled,
-                    ))
-                };
-                let found = match self.guarded(search) {
-                    Some(Ok(found)) => found,
-                    Some(Err(error)) => {
-                        self.event(Event::Problem(error.to_string()));
-                        None
-                    }
-                    None => None,
-                };
-                self.done(Command::DuplicatesFound(found));
+                let search = || duplicates::find(snapshot, &self.reader, &progress, &cancelled);
+                self.done(Command::DuplicatesFound(self.guarded(search)));
+            }
+            Work::HashRaw(after) => {
+                let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
+                self.done(Command::RawHashed(last));
             }
             Work::Thumbnail {
                 photo,
@@ -203,7 +197,7 @@ impl Context {
 
     fn scan(&self, folder: FolderId, cancelled: &dyn Fn() -> bool) {
         let result = self.try_scan(folder, cancelled);
-        let (files, lone_raw) = match result {
+        let files = match result {
             Ok(found) => found,
             // The folder was removed while its scan was waiting.
             Err(Error::NotFound) => Default::default(),
@@ -212,18 +206,14 @@ impl Context {
                 Default::default()
             }
         };
-        self.done(Command::Scanned {
-            folder,
-            files,
-            lone_raw,
-        });
+        self.done(Command::Scanned { folder, files });
     }
 
     fn try_scan(
         &self,
         folder: FolderId,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(Vec<FoundFile>, usize), Error> {
+    ) -> Result<Vec<FoundFile>, Error> {
         let snapshot = self.catalog.snapshot();
         let entry = snapshot.folder(folder).ok_or(Error::NotFound)?;
         let known = self.catalog.files(folder)?;
@@ -231,8 +221,8 @@ impl Context {
         if cancelled() {
             return Ok(Default::default());
         }
-        let lone_raw = found.lone_raw;
-        let changes = compare(found, &known);
+        let attached = self.catalog.raw_files(folder)?;
+        let changes = compare(found, &known, &attached);
         if changes.offline != entry.offline {
             self.catalog
                 .set_folder_offline(folder, changes.offline)
@@ -254,7 +244,7 @@ impl Context {
                 let _ = watcher.watch(&entry.path, RecursiveMode::Recursive);
             }
         }
-        Ok((changes.updated, lone_raw))
+        Ok(changes.updated)
     }
 
     /// Returns how many files could not be read.
@@ -279,6 +269,11 @@ impl Context {
                 if cancelled() {
                     return 0;
                 }
+                if file.is_raw && self.attach_raw(&snapshot, folder, &root, file) {
+                    // A photo has got its RAW file back.
+                    moved += 1;
+                    continue;
+                }
                 if let Some(known) = self.recognize(&snapshot, folder, &root, file, &claimed) {
                     claimed.insert(known.id);
                     links.push((file, known));
@@ -298,6 +293,63 @@ impl Context {
             self.event(Event::Problem(error.to_string()));
         }
         failed
+    }
+
+    /// Recognizes the RAW file of a photo that was moved away from it. Returns
+    /// false if this is not one.
+    fn attach_raw(
+        &self,
+        snapshot: &Snapshot,
+        folder: FolderId,
+        root: &Path,
+        file: &FoundFile,
+    ) -> bool {
+        let mut candidates = self
+            .catalog
+            .same_raw_size(file.file_size)
+            .unwrap_or_default();
+        candidates.retain(|known| {
+            let old = snapshot
+                .folder(known.folder)
+                .map(|f| f.path.join(&known.path));
+            !old.is_some_and(|old| matches!(old.try_exists(), Ok(true)))
+        });
+        if candidates.is_empty() {
+            return false;
+        }
+        let Some(bytes) = read_once(&root.join(&file.path)) else {
+            return false;
+        };
+        let hash = content_hash(&bytes);
+        let raw = RawFile {
+            path: file.path.clone(),
+            file_size: file.file_size,
+            modified: file.modified,
+        };
+        let same = candidates.iter().filter(|known| known.hash == hash);
+        let found: Vec<_> = same
+            .map(|known| (known.id, hash, folder, raw.clone()))
+            .collect();
+        let attached = self.catalog.attach_raw(found).wait().unwrap_or_default();
+        attached.contains(&true)
+    }
+
+    /// Returns the last photo it worked on, or `None` if there are no more.
+    fn hash_raw_files(&self, after: PhotoId, cancelled: &dyn Fn() -> bool) -> Option<PhotoId> {
+        const BATCH: u32 = 8;
+        let files = self.catalog.unhashed_raw_files(after, BATCH).ok()?;
+        let last = files.last()?.0;
+        for (photo, path, raw) in files {
+            if cancelled() {
+                return None;
+            }
+            // One that cannot be read is skipped until the next scan.
+            if let Some(bytes) = read_once(&path) {
+                let hash = content_hash(&bytes);
+                self.catalog.set_raw_hash(photo, raw, hash).wait().ok()?;
+            }
+        }
+        Some(last)
     }
 
     /// The photo whose file this is, if it was moved, renamed or only touched.
@@ -344,7 +396,7 @@ impl Context {
             known: known.clone(),
             folder,
             path: file.path.clone(),
-            raw_path: file.raw_path.clone(),
+            raw: file.raw.clone(),
             modified: file.modified,
         });
         let done = match self.catalog.relink(links.collect()).wait() {
@@ -426,8 +478,9 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 
 /// `None` if the GPU decoder does not support the file.
 fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
-    let header = Header::parse(file).ok()?;
-    let scan = Scan::new(&header, file).ok()?;
+    let picture = picture(file)?;
+    let header = Header::parse(picture).ok()?;
+    let scan = Scan::new(&header, picture).ok()?;
     let metadata = Metadata::parse(file)?;
     let size = (metadata.width, metadata.height);
     Some(GpuJob {
@@ -515,10 +568,19 @@ impl GpuLane {
     }
 }
 
+/// What can be shown of a file: itself, or the preview in a RAW file.
+fn picture(file: &[u8]) -> Option<&[u8]> {
+    if raw::is_raw(file) {
+        raw::preview(file)
+    } else {
+        Some(file)
+    }
+}
+
 /// The color space of a photo, unless it is sRGB.
 fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
     let marked = || metadata.adobe_rgb.then(Profile::adobe_rgb).flatten();
-    Profile::embedded(file).or_else(marked)
+    Profile::embedded(picture(file)?).or_else(marked)
 }
 
 /// A photo file decoded for a certain size.
@@ -533,7 +595,7 @@ struct Decoded {
 /// `longest` is how many pixels the longest side has to have.
 fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let metadata = Metadata::parse(file)?;
-    let image = image::decode_reduced(file, longest).ok()?;
+    let image = image::decode_reduced(picture(file)?, longest).ok()?;
     Some(Decoded {
         image: image.oriented(metadata.orientation),
         profile: profile(file, &metadata),
@@ -551,7 +613,7 @@ fn content_hash(file: &[u8]) -> ContentHash {
 fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
     NewPhoto {
         path: file.path.clone(),
-        raw_path: file.raw_path.clone(),
+        raw: file.raw.clone(),
         file_size: file.file_size,
         modified: file.modified,
         taken: metadata.taken,

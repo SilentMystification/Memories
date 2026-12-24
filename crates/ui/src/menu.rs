@@ -20,6 +20,8 @@ pub enum Choice {
     Photo(usize),
     PhotoWindow(usize),
     Details(usize),
+    /// All files identical to that of a photo.
+    Copies(usize),
     Group(u32),
     GroupWindow(u32),
 }
@@ -50,6 +52,11 @@ impl Menu {
                 ("Photo in new window".into(), Choice::PhotoWindow(index)),
                 ("Photo details".into(), Choice::Details(index)),
             ]);
+            let copies = scene.copies.get(index).copied().unwrap_or(1);
+            if copies > 1 {
+                let label = format!("Show {copies} identical files");
+                entries.push((label, Choice::Copies(index)));
+            }
         }
         if let Some(index) = group {
             let name = &scene.labels[index as usize];

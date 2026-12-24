@@ -288,12 +288,6 @@ impl Panel {
         if progress.failed > 0 {
             lines.push(format!("{} could not be read", progress.failed));
         }
-        if progress.lone_raw > 0 {
-            lines.push(format!(
-                "{} RAW files without a JPEG are not shown",
-                progress.lone_raw
-            ));
-        }
         lines.extend(gpu.map(|gpu| format!("Drawn by {gpu}")));
         lines.extend(importer.cloned());
         for line in lines {

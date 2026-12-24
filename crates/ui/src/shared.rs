@@ -112,9 +112,9 @@ impl Shared {
                 Event::Original(original) => self.photos.add_original(&self.gpu, original, now),
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
-                Event::Located(photo, path) => {
+                Event::Located(photo, path, has_raw) => {
                     for window in windows.iter_mut() {
-                        window.located(photo, &path);
+                        window.located(photo, &path, has_raw);
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),

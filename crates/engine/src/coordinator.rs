@@ -28,6 +28,8 @@ const METADATA_BATCH: usize = 64;
 const PARALLEL_READS: usize = 16;
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
+/// Time between layouts during an import that only makes thumbnails.
+const HASH_INTERVAL: Duration = Duration::from_secs(10);
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// Quiet time after a change on disk before the folder is scanned again.
@@ -52,8 +54,9 @@ pub(crate) enum Command {
     Scanned {
         folder: FolderId,
         files: Vec<FoundFile>,
-        lone_raw: usize,
     },
+    /// The last photo of which the RAW file was hashed. `None` after all.
+    RawHashed(Option<PhotoId>),
     /// Files in the job, and how many of them failed.
     MetadataRead(usize, usize),
     LayoutReady {
@@ -116,6 +119,8 @@ struct Coordinator {
     searching: bool,
     layout_running: bool,
     layout_needed: bool,
+    /// New hashes can reveal identical files, which are shown once.
+    hashes_new: bool,
     last_layout: Option<Instant>,
 
     tiny: TinyAtlas,
@@ -124,7 +129,9 @@ struct Coordinator {
     scanning: HashSet<FolderId>,
     /// Folders to scan at a given time.
     scan_at: HashMap<FolderId, Instant>,
-    lone_raw: HashMap<FolderId, usize>,
+    /// RAW files of photos after this one may need a hash. Done when idle.
+    raw_after: Option<PhotoId>,
+    hashing_raw: bool,
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
@@ -247,12 +254,14 @@ pub(crate) fn run(
         searching: false,
         layout_running: false,
         layout_needed: true,
+        hashes_new: false,
         last_layout: None,
         tiny: TinyAtlas::default(),
         tiny_changed: false,
         scanning: HashSet::new(),
         scan_at: HashMap::new(),
-        lone_raw: HashMap::new(),
+        raw_after: None,
+        hashing_raw: false,
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,
@@ -386,7 +395,6 @@ impl Coordinator {
                 self.stop_watching(folder);
                 self.files.retain(|(owner, _)| *owner != folder);
                 self.scan_at.remove(&folder);
-                self.lone_raw.remove(&folder);
                 let result = self.catalog.remove_folder(folder).wait();
                 self.after(result);
             }
@@ -426,19 +434,20 @@ impl Coordinator {
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Locate(photo) => {
                 if let Ok(path) = self.catalog.photo_path(photo) {
-                    self.events.send(Event::Located(photo, path));
+                    let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
+                    self.events.send(Event::Located(photo, path, has_raw));
                 }
             }
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Want(wants) => self.set_wanted(wants),
             Command::Quit => unreachable!("handled by the loop"),
-            Command::Scanned {
-                folder,
-                files,
-                lone_raw,
-            } => {
+            Command::RawHashed(last) => {
+                self.hashing_raw = false;
+                self.raw_after = last;
+            }
+            Command::Scanned { folder, files } => {
                 self.scanning.remove(&folder);
-                self.lone_raw.insert(folder, lone_raw);
+                self.raw_after = Some(PhotoId(0));
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
                 }
@@ -466,6 +475,7 @@ impl Coordinator {
             Command::ThumbStored(photo) => {
                 self.making.remove(&photo);
                 self.progress.thumbs_done += 1;
+                self.hashes_new = true;
                 let photos = &self.scene.snapshot.photos;
                 if let Some(slot) = photos.position(photo) {
                     self.tiny.set(slot, photo, &self.reader);
@@ -659,6 +669,19 @@ impl Coordinator {
             self.make(photo, Priority::Import, 1);
         }
 
+        let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
+        if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
+            let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
+            self.hashing_raw = submitted.is_some();
+        }
+
+        let long_ago = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= HASH_INTERVAL);
+        if self.hashes_new && (idle || long_ago) {
+            self.hashes_new = false;
+            self.layout_needed = true;
+        }
         let waited = self
             .last_layout
             .is_none_or(|at| at.elapsed() >= LAYOUT_INTERVAL);
@@ -675,7 +698,6 @@ impl Coordinator {
                 .sum::<usize>()
                 + self.files_in_jobs,
             thumbs_left: self.missing.len() + self.making.len(),
-            lone_raw: self.lone_raw.values().sum(),
             ..self.progress
         };
         if self.last_report.elapsed() >= REPORT_INTERVAL {

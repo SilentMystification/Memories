@@ -6,7 +6,7 @@ use crate::icons::Icon;
 use crate::menu::{Choice, Menu};
 use crate::motion::{Motion, Turn};
 use crate::panel::{progress_text, Change, Panel};
-use crate::photos::{group_at, nearest_photo, photo_at, visit_groups, Base, Look};
+use crate::photos::{group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Look};
 use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
 use crate::shared::Shared;
@@ -166,14 +166,17 @@ impl Viewer {
     }
 
     /// The path of a photo has arrived.
-    pub(crate) fn located(&mut self, photo: PhotoId, path: &Path) {
+    pub(crate) fn located(&mut self, photo: PhotoId, path: &Path, has_raw: bool) {
         // Only if the details of that photo are still wanted.
         if self.asked == Some(photo) {
             let details = self.message.take().map(|(text, _)| text);
-            let path = path.display();
+            let mut path = path.display().to_string();
+            if has_raw {
+                path += " · with RAW file";
+            }
             self.show_message(match details {
                 Some(text) => format!("{text} · {path}"),
-                None => path.to_string(),
+                None => path,
             });
             self.asked = None;
         }
@@ -404,6 +407,14 @@ impl Viewer {
                 self.asked = Some(photo);
                 shared.engine.locate(photo);
             }
+            Choice::Copies(index) => {
+                let view = View {
+                    title: "Identical files".into(),
+                    photos: self.scene.copies_of(index),
+                    criteria: Vec::new(),
+                };
+                self.open_window(shared, view);
+            }
             Choice::Group(index) => {
                 self.focused = None;
                 self.show_group(index);
@@ -489,6 +500,10 @@ impl Viewer {
         }
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
+        let copies = self.scene.copies[index];
+        if copies > 1 {
+            parts.push(format!("{copies} identical files"));
+        }
         parts.join(" · ")
     }
 
@@ -601,6 +616,7 @@ impl Viewer {
         self.shapes.clear();
         self.draw_groups(shared);
         let shapes_below = self.shapes.list.len() as u32;
+        self.draw_copies(shared);
         self.draw_labels(shared);
         self.draw_controls(shared);
         if shared.text.changed {
@@ -702,6 +718,42 @@ impl Viewer {
                 true
             },
         );
+    }
+
+    /// How many identical files there are, in the corner of a photo.
+    fn draw_copies(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        // Only where the number is readable and does not hide the photo.
+        if zoom * 0.83 < 70.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let copies = self.scene.copies[index];
+            if copies < 2 {
+                continue;
+            }
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let text = format!("×{copies}");
+            let size = 13.0 * s;
+            let width = shared.text.width(&text, size) + 14.0 * s;
+            let pill = Rect::new(
+                x + photo.width * zoom / 2.0 - width - 5.0 * s,
+                y - photo.height * zoom / 2.0 + 5.0 * s,
+                width,
+                22.0 * s,
+            );
+            let color = alpha(theme.surface, 0.8);
+            self.shapes.rounded(pill, 11.0 * s, color);
+            let at = pill.x + 7.0 * s;
+            let middle = pill.center()[1];
+            shared
+                .text
+                .draw(&mut self.shapes, &text, at, middle, size, theme.ink);
+        }
     }
 
     fn draw_labels(&mut self, shared: &mut Shared) {

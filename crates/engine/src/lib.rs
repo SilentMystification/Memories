@@ -72,8 +72,6 @@ pub struct Progress {
     pub comparing: usize,
     /// Photos that could not be read.
     pub failed: usize,
-    /// RAW files without a JPEG. They cannot be shown yet.
-    pub lone_raw: usize,
 }
 
 impl Progress {
@@ -108,8 +106,8 @@ pub enum Event {
     /// The wanted original cannot be read. Keep showing the thumbnail.
     Unreadable(PhotoId),
     Progress(Progress),
-    /// Answer to [`Engine::locate`].
-    Located(PhotoId, PathBuf),
+    /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
+    Located(PhotoId, PathBuf, bool),
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
     /// Something the user should know, such as a full disk.

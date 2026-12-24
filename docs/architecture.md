@@ -63,7 +63,7 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 
 **Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
 
-**Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. Paired RAW files follow their JPEG by name and are not hashed yet.
+**Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. RAW files of photos are hashed too, when nothing else is to be done, so one that is sorted into another folder finds its photo again.
 
 **Disk access.** Measured with `disk_speed` on the cloud machine's virtual drive, so repeat it on real ones:
 
@@ -75,6 +75,10 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 | Thumbnail packs | 1 GB/s with checksums, far more than decoding delivers | Large sequential writes, flushed once per commit |
 
 Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine then imported about 22 photos of 24 MP per second, which is 125 MB/s, and 32 since JPEGs are decoded at a reduced size. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
+
+**RAW.** The app shows the largest preview JPEG inside the file and does not develop sensor data. It reads the lists that TIFF-based formats and Fujifilm have, and searches the file if they name nothing large, as in Canon CR3. A RAW file next to a photo of the same name belongs to it and is not shown separately.
+
+**Identical files.** Files with the same content hash are shown once, with their number in the corner. The oldest one in a connected folder stands for all. The menu opens all of them in a window.
 
 **HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. Only the still picture is shown, without the gain map for HDR screens.
 

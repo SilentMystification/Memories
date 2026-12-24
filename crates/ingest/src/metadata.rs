@@ -1,5 +1,6 @@
 use exif::{In, Tag, Value};
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
+use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -35,6 +36,9 @@ pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
         file.rewind()?;
         return Metadata::of_heic(BufReader::new(file)).ok_or_else(unreadable);
     }
+    if raw::is_raw(&head) {
+        return Metadata::of_raw(&head, &mut file).ok_or_else(unreadable);
+    }
     if dimensions(&head).is_none() && head.len() as u64 == HEAD {
         file.seek(SeekFrom::Start(HEAD))?;
         file.take(LARGE_HEAD - HEAD).read_to_end(&mut head)?;
@@ -59,10 +63,51 @@ impl Metadata {
         Some(out)
     }
 
-    /// From the start of a file, or all of it. HEIC files have to be complete.
+    /// The size is that of the preview, which is what can be shown.
+    fn of_raw<T: Read + Seek>(head: &[u8], file: &mut T) -> Option<Self> {
+        let preview = raw::find_preview(file)?;
+        file.seek(SeekFrom::Start(preview.start)).ok()?;
+        let mut picture = Vec::new();
+        let size = LARGE_HEAD.min(preview.end - preview.start);
+        file.take(size).read_to_end(&mut picture).ok()?;
+
+        let container = if raw::is_cr3(head) {
+            // The box holds a small TIFF file.
+            let name = head.windows(4).position(|name| name == b"CMT1")?;
+            Some(head[name + 4..].to_vec())
+        } else if head.starts_with(b"II") || head.starts_with(b"MM") {
+            let mut tiff = head.to_vec();
+            // Some makers write another number, for the same structure.
+            let normal: [u8; 2] = if tiff[0] == b'I' { [42, 0] } else { [0, 42] };
+            tiff[2..4].copy_from_slice(&normal);
+            Some(tiff)
+        } else {
+            None
+        };
+        // Only the start of the file is there, so parts can be missing.
+        let mut reader = exif::Reader::new();
+        reader.continue_on_error(true);
+        let exif = container.and_then(|data| {
+            reader
+                .read_raw(data)
+                .or_else(|error| error.distill_partial_result(|_| {}))
+                .ok()
+        });
+        match exif {
+            Some(exif) => Self::new(dimensions(&picture)?, Some(exif)),
+            None => Self::parse(&picture),
+        }
+    }
+
+    /// From the start of a file, or all of it. HEIC and RAW files have to be
+    /// complete.
     pub fn parse(head: &[u8]) -> Option<Self> {
         if is_heic(head) {
             return Self::of_heic(ZCursor::new(head));
+        }
+        if raw::is_raw(head) {
+            let start = &head[..head.len().min(HEAD as usize)];
+            return Self::of_raw(start, &mut io::Cursor::new(head));
         }
         let mut container = io::Cursor::new(head);
         let exif = exif::Reader::new().read_from_container(&mut container);
@@ -158,6 +203,7 @@ mod tests {
     use super::*;
     use memories_testkit::exif::Exif;
     use memories_testkit::photo::{jpeg, JpegSpec};
+    use memories_testkit::raw::{file as raw_file, Layout};
 
     fn photo(make: &str, model: &str, taken: &str, orientation: u16) -> Vec<u8> {
         jpeg(&JpegSpec {
@@ -244,6 +290,29 @@ mod tests {
         assert_eq!(read_metadata(Path::new(path)).unwrap(), expected);
         let file = std::fs::read(path).unwrap();
         assert_eq!(Metadata::parse(&file), Some(expected));
+    }
+
+    #[test]
+    fn reads_raw_files() {
+        let large = jpeg(&JpegSpec {
+            width: 1200,
+            height: 800,
+            ..Default::default()
+        });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.raw");
+        for layout in Layout::ALL {
+            let file = raw_file(layout, &[], &large, 8);
+            std::fs::write(&path, &file).unwrap();
+            let result = read_metadata(&path).unwrap();
+            assert_eq!(Metadata::parse(&file), Some(result.clone()), "{layout:?}");
+            // Fujifilm keeps all of this inside the preview, which has none here.
+            let known = layout != Layout::Fujifilm;
+            let size = if known { (800, 1200) } else { (1200, 800) };
+            assert_eq!((result.width, result.height), size, "{layout:?}");
+            assert_eq!(result.device.is_some(), known, "{layout:?}");
+            assert_eq!(result.taken.is_some(), known, "{layout:?}");
+        }
     }
 
     #[test]

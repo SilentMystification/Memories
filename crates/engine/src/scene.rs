@@ -3,6 +3,7 @@ use memories_catalog::Snapshot;
 use memories_cluster::{layout, Criterion, Layout, Photos};
 use memories_core::{PhotoId, ThumbSize};
 use memories_thumbdb::Reader;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// What the base layer needs to draw a photo. Uploaded to the GPU as is.
@@ -34,6 +35,9 @@ pub struct Scene {
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
     pub base: Vec<BasePhoto>,
+    /// Same order as `layout.photos`: how many identical files there are of each.
+    /// Only one of them is shown.
+    pub copies: Vec<u32>,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -43,6 +47,18 @@ pub struct Scene {
 impl Scene {
     pub fn photo_id(&self, index: usize) -> PhotoId {
         self.snapshot.photos.id[self.layout.photos[index].row as usize]
+    }
+
+    /// All files identical to that of a photo, including itself.
+    pub fn copies_of(&self, index: usize) -> Vec<PhotoId> {
+        let photos = &self.snapshot.photos;
+        let own = self.layout.photos[index].row as usize;
+        let content = photos.content[own];
+        if content == 0 {
+            return vec![photos.id[own]];
+        }
+        let same = (0..photos.len()).filter(|&row| photos.content[row] == content);
+        same.map(|row| photos.id[row]).collect()
     }
 
     /// Pixels of the photo at an index into `base`.
@@ -99,10 +115,12 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         device: &photos.device,
         folder: &photos.folder,
     };
+    let (once, copies) = without_copies(&snapshot, &shown);
     let layout = match duplicates {
-        None => layout(input, &shown, &criteria, slots),
+        None => layout(input, &once, &criteria, slots),
         Some(sets) => duplicate_layout(input, &shown, sets),
     };
+    let all = duplicates.is_some();
     let views = views
         .iter()
         .map(|(id, view)| (*id, Arc::new(view_scene(&snapshot, &shown, view, epoch))))
@@ -116,7 +134,7 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
             None => true,
             Some(info) => {
                 // Making thumbnails is also what hashes a photo.
-                !photos.hashed[row]
+                photos.content[row] == 0
                     || info.source_key != photos.source_key[row]
                     || (info.max < max && info.width.max(info.height) > info.max.px())
             }
@@ -124,7 +142,8 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         .map(|row| photos.id[row])
         .collect();
     Built {
-        scene: assemble(snapshot, criteria, layout, duplicates, "All photos", epoch),
+        scene: assemble(snapshot, criteria, layout, duplicates, "All photos", epoch)
+            .with_copies(if all { HashMap::new() } else { copies }),
         views,
         missing,
     }
@@ -161,6 +180,43 @@ fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Sc
     }
     let criteria = view.criteria.clone();
     assemble(snapshot.clone(), criteria, layout, None, &view.title, epoch)
+}
+
+/// Leaves one of each set of identical files: the oldest in the catalog, if
+/// possible in a folder that is connected. Also gives the number of files for
+/// each row that has several.
+fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, u32>) {
+    let photos = &snapshot.photos;
+    let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
+    let is_offline = |row: u32| {
+        let folder = photos.folder[row as usize];
+        offline.iter().any(|f| f.id == folder)
+    };
+    let mut known: Vec<(u128, bool, u32)> = shown
+        .iter()
+        .map(|&row| (photos.content[row as usize], is_offline(row), row))
+        .filter(|(content, ..)| *content != 0)
+        .collect();
+    known.sort_unstable();
+    let mut counts = HashMap::new();
+    let mut hidden = HashSet::new();
+    for same in known.chunk_by(|a, b| a.0 == b.0) {
+        if same.len() > 1 {
+            counts.insert(same[0].2, same.len() as u32);
+            hidden.extend(same[1..].iter().map(|(.., row)| *row));
+        }
+    }
+    let once = shown.iter().filter(|row| !hidden.contains(row));
+    (once.copied().collect(), counts)
+}
+
+impl Scene {
+    fn with_copies(mut self, counts: HashMap<u32, u32>) -> Self {
+        for (copies, placed) in self.copies.iter_mut().zip(&self.layout.photos) {
+            *copies = counts.get(&placed.row).copied().unwrap_or(1);
+        }
+        self
+    }
 }
 
 fn assemble(
@@ -212,6 +268,7 @@ fn assemble(
         .collect();
 
     Scene {
+        copies: vec![1; layout.photos.len()],
         snapshot,
         criteria,
         layout,

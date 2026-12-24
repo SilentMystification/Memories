@@ -3,6 +3,7 @@
 pub mod catalog;
 pub mod exif;
 pub mod photo;
+pub mod raw;
 
 /// SplitMix64: small, fast and reproducible on every platform.
 pub struct Rng(pub u64);

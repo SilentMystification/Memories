@@ -703,7 +703,7 @@ pub fn visit_groups(
 }
 
 /// Ranges of photos whose group is at least partly visible.
-fn visible_leaves(
+pub fn visible_leaves(
     scene: &Scene,
     motion: &Motion,
     camera: &Camera,

@@ -1,6 +1,6 @@
 //! Searches the whole library for copies of the same picture.
 
-use memories_catalog::{Catalog, Snapshot, NO_DATE};
+use memories_catalog::{Snapshot, NO_DATE};
 use memories_codec::{bc1, image::Image};
 use memories_core::{PhotoId, ThumbSize};
 use memories_duplicates::{candidates, difference, is_same, same_shape, sets, Fingerprint};
@@ -26,19 +26,13 @@ fn unpack(thumb: &Thumb) -> Image {
 /// Calls `progress` with the number of photos left. `None` when cancelled.
 pub(crate) fn find(
     snapshot: &Snapshot,
-    catalog: &Catalog,
     reader: &Reader,
     progress: &dyn Fn(usize),
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<Vec<DuplicateSet>>, memories_catalog::Error> {
+) -> Option<Vec<DuplicateSet>> {
     let photos = &snapshot.photos;
     let rows = snapshot.shown();
-    let hashes = catalog.hashes()?;
-    let hash = |row: u32| {
-        let id = photos.id[row as usize];
-        let i = hashes.binary_search_by_key(&id, |h| h.0).ok()?;
-        Some(hashes[i].1)
-    };
+    let hash = |row: u32| Some(photos.content[row as usize]).filter(|hash| *hash != 0);
 
     // One photo stands for all its exact copies in the comparison of pixels.
     let mut pairs = Vec::new();
@@ -56,7 +50,7 @@ pub(crate) fn find(
     let mut prints = Vec::with_capacity(unique.len());
     for (n, batch) in unique.chunks(BATCH).enumerate() {
         if cancelled() {
-            return Ok(None);
+            return None;
         }
         progress(unique.len() - n * BATCH);
         let wanted: Vec<_> = batch
@@ -87,7 +81,7 @@ pub(crate) fn find(
     let large = ThumbSize::new(256).expect("a valid size");
     for batch in possible.chunks(BATCH / 2) {
         if cancelled() {
-            return Ok(None);
+            return None;
         }
         let wanted: Vec<_> = batch
             .iter()
@@ -118,5 +112,5 @@ pub(crate) fn find(
             photos: set.iter().map(|&row| photos.id[row as usize]).collect(),
         }
     });
-    Ok(Some(found.collect()))
+    Some(found.collect())
 }

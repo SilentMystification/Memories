@@ -14,7 +14,7 @@ fn known(files: &[FoundFile]) -> Vec<FileRecord> {
     let record = |(i, file): (usize, &FoundFile)| FileRecord {
         id: PhotoId(i as u64),
         path: file.path.clone(),
-        raw_path: file.raw_path.clone(),
+        raw: file.raw.clone(),
         file_size: file.file_size,
         modified: file.modified,
         missing: false,
@@ -42,17 +42,20 @@ fn finds_photos_and_pairs_raw_files() {
     let files: Vec<_> = result
         .files
         .iter()
-        .map(|f| (f.path.as_str(), f.raw_path.as_deref()))
+        .map(|f| (f.path.as_str(), f.raw.as_ref().map(|raw| raw.path.as_str())))
         .collect();
     assert_eq!(
         files,
         [
             ("a.png", None),
             ("b/IMG_2.JPG", Some("b/IMG_2.CR2")),
-            ("b/deep/er/c.jpeg", None)
+            ("b/IMG_3.cr3", None),
+            ("b/deep/er/c.jpeg", None),
+            ("c/IMG_2.nef", None)
         ]
     );
-    assert_eq!(result.lone_raw, 2);
+    let raw: Vec<bool> = result.files.iter().map(|f| f.is_raw).collect();
+    assert_eq!(raw, [false, false, true, false, true]);
     assert!(result.unreadable.is_empty());
 }
 
@@ -64,13 +67,13 @@ fn reports_only_changes() {
     }
     let first = scan(dir.path(), &|| false);
     let mut records = known(&first.files);
-    assert_eq!(compare(first, &records), Changes::default());
+    assert_eq!(compare(first, &records, &[]), Changes::default());
 
     fs::remove_file(dir.path().join("b.jpg")).unwrap();
     fs::write(dir.path().join("c.jpg"), b"longer").unwrap();
     records[3].missing = true;
     write(dir.path(), "new.jpg");
-    let changes = compare(scan(dir.path(), &|| false), &records);
+    let changes = compare(scan(dir.path(), &|| false), &records, &[]);
     let updated: Vec<_> = changes.updated.iter().map(|f| f.path.as_str()).collect();
     assert_eq!(updated, ["c.jpg", "new.jpg"]);
     assert_eq!(changes.gone, records[1..2]);
@@ -90,9 +93,9 @@ fn a_disconnected_drive_loses_nothing() {
     };
     // The mount point is left behind empty, then disappears as well.
     fs::remove_file(root.join("a.jpg")).unwrap();
-    assert_eq!(compare(scan(&root, &|| false), &records), offline);
+    assert_eq!(compare(scan(&root, &|| false), &records, &[]), offline);
     fs::remove_dir(&root).unwrap();
-    assert_eq!(compare(scan(&root, &|| false), &records), offline);
+    assert_eq!(compare(scan(&root, &|| false), &records, &[]), offline);
 }
 
 #[test]
@@ -103,11 +106,40 @@ fn unreadable_directories_keep_their_photos() {
     };
     let file = |path: &str| FoundFile {
         path: path.into(),
-        raw_path: None,
+        raw: None,
         file_size: 1,
         modified: 1,
+        is_raw: false,
     };
     let records = known(&[file("a.jpg"), file("locked/b.jpg"), file("locked2/c.jpg")]);
     result.files = vec![file("a.jpg")];
-    assert_eq!(compare(result, &records).gone, records[2..]);
+    assert_eq!(compare(result, &records, &[]).gone, records[2..]);
+}
+
+#[test]
+fn a_raw_file_is_a_photo_only_without_its_jpeg() {
+    let dir = tempfile::tempdir().unwrap();
+    for path in ["a.jpg", "a.nef", "raw/b.nef"] {
+        write(dir.path(), path);
+    }
+    let first = scan(dir.path(), &|| false);
+    assert_eq!(first.files.len(), 2);
+    let records = known(&first.files[..1]);
+    let own = first.files[0].raw.clone().unwrap();
+    // The other RAW file was recognized as that of photo 77 in another folder.
+    let other = memories_catalog::RawFile {
+        path: "raw/b.nef".into(),
+        file_size: first.files[1].file_size,
+        modified: first.files[1].modified,
+    };
+    let attached = [(PhotoId(0), own), (PhotoId(77), other)];
+    assert_eq!(compare(first, &records, &attached), Changes::default());
+    let alone = compare(scan(dir.path(), &|| false), &records, &attached[..1]);
+    assert_eq!(alone.updated[0].path, "raw/b.nef");
+
+    fs::remove_file(dir.path().join("a.jpg")).unwrap();
+    let changes = compare(scan(dir.path(), &|| false), &records, &attached);
+    let updated: Vec<_> = changes.updated.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(updated, ["a.nef"], "now it is all there is of the photo");
+    assert_eq!(changes.gone, records);
 }
