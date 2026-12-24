@@ -12,6 +12,7 @@ memories-core = { path = "crates/core" }
 memories-catalog = { path = "crates/catalog" }
 memories-cluster = { path = "crates/cluster" }
 memories-codec = { path = "crates/codec" }
+memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
@@ -19,6 +20,7 @@ memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
 crc32fast = "1"
 jpeg-encoder = "0.6"
+notify = "9"
 png = "0.18"
 pollster = "1"
 kamadak-exif = "0.6"

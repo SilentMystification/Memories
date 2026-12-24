@@ -1,0 +1,189 @@
+//! Everything the app does, without a user interface.
+//!
+//! [`Engine`] methods only send a message, and [`Engine::poll`] never waits, so
+//! all of them are safe on the UI thread. One coordinator thread owns the state
+//! and gives the work to a [`memories_scheduler::Scheduler`].
+
+mod coordinator;
+mod scene;
+mod tiny;
+mod work;
+
+pub use memories_catalog::{Folder, Snapshot};
+pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
+pub use memories_core::{FolderId, PhotoId, Settings, ThumbSize};
+pub use memories_thumbdb::Thumb;
+pub use scene::{BasePhoto, Scene};
+pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+
+use coordinator::Command;
+use std::path::PathBuf;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+/// Called whenever an event is waiting, from any thread.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Choices that are remembered between runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub settings: Settings,
+    /// What photos are grouped by, outermost first.
+    pub criteria: Vec<Criterion>,
+    /// Name of the background theme. Only the UI interprets it.
+    pub theme: String,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            criteria: vec![Criterion::Year, Criterion::Day],
+            theme: "Midnight".into(),
+        }
+    }
+}
+
+/// Background work, for display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub folders_scanning: usize,
+    /// Files whose metadata has not been read yet.
+    pub files_left: usize,
+    pub thumbs_left: usize,
+    /// Thumbnails made since the app started.
+    pub thumbs_done: usize,
+    /// Photos that could not be read.
+    pub failed: usize,
+    /// RAW files without a JPEG. They cannot be shown yet.
+    pub lone_raw: usize,
+}
+
+impl Progress {
+    pub fn is_idle(&self) -> bool {
+        self.folders_scanning + self.files_left + self.thumbs_left == 0
+    }
+}
+
+/// Pixels of a photo file, reduced to about the requested size.
+#[derive(Clone, Debug)]
+pub struct Original {
+    pub photo: PhotoId,
+    pub width: u32,
+    pub height: u32,
+    /// sRGB with an opaque fourth channel.
+    pub rgba: Vec<u8>,
+    /// Cannot get any sharper.
+    pub full: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// Sent once at the start.
+    Preferences(Preferences),
+    /// New photos, groups or positions.
+    Scene(Arc<Scene>),
+    /// 8 px images for [`BasePhoto::slot`].
+    Tiny(TinyLines),
+    Thumbs(Vec<(PhotoId, Thumb)>),
+    Original(Original),
+    /// The wanted original cannot be read. Keep showing the thumbnail.
+    Unreadable(PhotoId),
+    Progress(Progress),
+    /// Something the user should know, such as a full disk.
+    Problem(String),
+    /// The library cannot be opened. No more events follow.
+    Fatal(String),
+}
+
+/// One image the UI would like to draw but does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub photo: PhotoId,
+    pub source: Source,
+    /// Lower is loaded first, for example the distance to the cursor.
+    pub rank: u32,
+    /// Outside the window but close to it.
+    pub near: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    Thumb(ThumbSize),
+    /// The photo file, with its longest side at least this many pixels.
+    Original(u32),
+}
+
+pub struct Engine {
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Engine {
+    /// Opens or creates the library stored in `data_dir`. Returns at once;
+    /// failures arrive as [`Event::Fatal`].
+    pub fn start(data_dir: PathBuf, waker: Waker) -> Self {
+        let (commands, inbox) = channel();
+        let (sender, events) = channel();
+        let own = commands.clone();
+        let thread = std::thread::Builder::new()
+            .name("engine".into())
+            .spawn(move || coordinator::run(data_dir, own, inbox, work::Events { sender, waker }))
+            .expect("the OS can start a thread");
+        Self {
+            commands,
+            events,
+            thread: Some(thread),
+        }
+    }
+
+    /// The next event, if one is waiting.
+    pub fn poll(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    fn send(&self, command: Command) {
+        // Fails only after a fatal error, which was reported.
+        let _ = self.commands.send(command);
+    }
+
+    pub fn add_folder(&self, path: PathBuf) {
+        self.send(Command::AddFolder(path));
+    }
+
+    /// Forgets a folder. Its files are not touched.
+    pub fn remove_folder(&self, folder: FolderId) {
+        self.send(Command::RemoveFolder(folder));
+    }
+
+    pub fn set_folder_enabled(&self, folder: FolderId, enabled: bool) {
+        self.send(Command::EnableFolder(folder, enabled));
+    }
+
+    /// Looks for new, changed and deleted files in all folders.
+    pub fn rescan(&self) {
+        self.send(Command::Rescan);
+    }
+
+    pub fn set_preferences(&self, preferences: Preferences) {
+        self.send(Command::SetPreferences(preferences));
+    }
+
+    /// Replaces the list of wanted images. Loads that are no longer in it are
+    /// cancelled, so send the complete list whenever the view changes.
+    pub fn want(&self, wants: Vec<Want>) {
+        self.send(Command::Want(wants));
+    }
+}
+
+impl Drop for Engine {
+    /// Waits for running jobs, at most about as long as decoding one photo.
+    fn drop(&mut self) {
+        self.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

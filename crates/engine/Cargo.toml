@@ -1,0 +1,22 @@
+[package]
+name = "memories-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+memories-catalog.workspace = true
+memories-cluster.workspace = true
+memories-codec.workspace = true
+memories-core.workspace = true
+memories-ingest.workspace = true
+memories-scheduler.workspace = true
+memories-thumbdb.workspace = true
+notify.workspace = true
+
+[dev-dependencies]
+memories-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,669 @@
+//! The thread that owns the engine's state and decides what to do next.
+
+use crate::scene::Scene;
+use crate::tiny::TinyAtlas;
+use crate::work::{self, Context, Events, Slots, Work};
+use crate::{Event, Preferences, Progress, Source, Want};
+use memories_catalog::Catalog;
+use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
+use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
+use memories_ingest::FoundFile;
+use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
+use memories_thumbdb::{Options, Reader, ThumbDb};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Files whose metadata is read by one job and stored in one command.
+const METADATA_BATCH: usize = 200;
+/// Shortest time between two layouts while photos keep arriving.
+const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
+/// Shortest time between progress reports and between tiny image updates.
+const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Quiet time after a change on disk before the folder is scanned again.
+const WATCH_DELAY: Duration = Duration::from_secs(3);
+
+pub(crate) enum Command {
+    AddFolder(PathBuf),
+    RemoveFolder(FolderId),
+    EnableFolder(FolderId, bool),
+    Rescan,
+    SetPreferences(Preferences),
+    Want(Vec<Want>),
+    Quit,
+
+    // From jobs.
+    Scanned {
+        folder: FolderId,
+        files: Vec<FoundFile>,
+        lone_raw: usize,
+    },
+    /// Files in the job, and how many of them failed.
+    MetadataRead(usize, usize),
+    LayoutReady {
+        scene: Arc<Scene>,
+        slots: Slots,
+        missing: Vec<PhotoId>,
+    },
+    ThumbStored(PhotoId),
+    ThumbFailed(PhotoId),
+    /// Photo and size of a read, and whether it was there.
+    ThumbRead(PhotoId, ThumbSize, bool),
+    /// Photo and requested size.
+    OriginalDone(PhotoId, u32),
+    /// Files changed below these paths.
+    DiskChanged(Vec<PathBuf>),
+}
+
+struct Loading {
+    ticket: Ticket,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Loading {
+    fn cancel(&self) {
+        self.ticket.cancel();
+        if let Some(stop) = &self.stop {
+            stop.store(true, Relaxed);
+        }
+    }
+}
+
+struct Coordinator {
+    events: Events,
+    catalog: Arc<Catalog>,
+    reader: Reader,
+    work: Lane<Work>,
+    reads: Lane<(PhotoId, ThumbSize)>,
+    preferences: Preferences,
+    /// Import jobs submitted at a time. The rest waits here, not in the queue.
+    import_limit: usize,
+
+    scene: Arc<Scene>,
+    slots: HashMap<String, Slots>,
+    epoch: u32,
+    layout_running: bool,
+    layout_needed: bool,
+    last_layout: Option<Instant>,
+
+    tiny: TinyAtlas,
+    tiny_changed: bool,
+
+    scanning: HashSet<FolderId>,
+    /// Folders to scan at a given time.
+    scan_at: HashMap<FolderId, Instant>,
+    lone_raw: HashMap<FolderId, usize>,
+    files: VecDeque<(FolderId, Vec<FoundFile>)>,
+    file_jobs: usize,
+    files_in_jobs: usize,
+
+    missing: VecDeque<PhotoId>,
+    making: HashSet<PhotoId>,
+    failed: HashSet<PhotoId>,
+
+    wanted: HashMap<(PhotoId, Source), Want>,
+    loading: HashMap<(PhotoId, Source), Loading>,
+
+    progress: Progress,
+    reported: Progress,
+    last_report: Instant,
+}
+
+pub(crate) fn run(
+    data_dir: PathBuf,
+    commands: Sender<Command>,
+    inbox: Receiver<Command>,
+    events: Events,
+) {
+    let opened = open(&data_dir);
+    let (catalog, db) = match opened {
+        Ok(opened) => opened,
+        Err(message) => return events.send(Event::Fatal(message)),
+    };
+    let catalog = Arc::new(catalog);
+    let reader = db.reader();
+    let preferences = load_preferences(&catalog);
+    events.send(Event::Preferences(preferences.clone()));
+
+    let mut scheduler = Scheduler::new();
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let store = {
+        let (db, commands) = (Mutex::new(db), Mutex::new(commands.clone()));
+        let events = Mutex::new(events.clone());
+        let config = LaneConfig::new("store", 1, cores * 2).batches(64, u64::MAX);
+        scheduler.add_lane(config, move |jobs| {
+            work::store(&db, jobs, &commands, &events)
+        })
+    };
+    let reads = {
+        let (reader, commands) = (reader.clone(), Mutex::new(commands.clone()));
+        let events = Mutex::new(events.clone());
+        let config = LaneConfig::new("read", 2, 100_000).batches(128, u64::MAX);
+        scheduler.add_lane(config, move |jobs: Vec<Job<(PhotoId, ThumbSize)>>| {
+            read_thumbs(&reader, &jobs, &commands, &events)
+        })
+    };
+    let watcher = {
+        let commands = Mutex::new(commands.clone());
+        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // Our own reading must not trigger another scan.
+            let relevant = |event: &notify::Event| !event.kind.is_access();
+            if let Some(event) = event.ok().filter(relevant) {
+                let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = commands.send(Command::DiskChanged(event.paths));
+            }
+        })
+    };
+    let context = Context {
+        catalog: catalog.clone(),
+        reader: reader.clone(),
+        store,
+        commands: Mutex::new(commands),
+        events: Mutex::new(events.clone()),
+        watcher: Mutex::new(watcher.ok()),
+    };
+    // One more than the cores, because reading files leaves the CPU idle.
+    let work = scheduler.add_lane(
+        LaneConfig::new("work", cores + 1, 100_000),
+        move |jobs: Vec<Job<Work>>| jobs.into_iter().for_each(|job| context.run(job)),
+    );
+
+    Coordinator {
+        events,
+        catalog,
+        reader,
+        work,
+        reads,
+        preferences,
+        import_limit: cores * 2,
+        scene: Default::default(),
+        slots: HashMap::new(),
+        epoch: 1,
+        layout_running: false,
+        layout_needed: true,
+        last_layout: None,
+        tiny: TinyAtlas::default(),
+        tiny_changed: false,
+        scanning: HashSet::new(),
+        scan_at: HashMap::new(),
+        lone_raw: HashMap::new(),
+        files: VecDeque::new(),
+        file_jobs: 0,
+        files_in_jobs: 0,
+        missing: VecDeque::new(),
+        making: HashSet::new(),
+        failed: HashSet::new(),
+        wanted: HashMap::new(),
+        loading: HashMap::new(),
+        progress: Progress::default(),
+        reported: Progress::default(),
+        last_report: Instant::now(),
+    }
+    .run(&inbox);
+    // Workers stop here. The catalog finishes its writes when dropped.
+    drop(scheduler);
+}
+
+fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("Cannot create {}: {error}", data_dir.display()))?;
+    // The thumbnail database is locked first, so a second instance of the app
+    // stops before it touches the catalog.
+    let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
+        .map_err(|error| error.to_string())?;
+    let catalog = Catalog::open(&data_dir.join("catalog.db")).map_err(|error| error.to_string())?;
+    Ok((catalog, db))
+}
+
+fn read_thumbs(
+    reader: &Reader,
+    jobs: &[Job<(PhotoId, ThumbSize)>],
+    commands: &Mutex<Sender<Command>>,
+    events: &Mutex<Events>,
+) {
+    let wanted: Vec<_> = jobs.iter().map(|job| job.item).collect();
+    let mut found = Vec::new();
+    let mut done = Vec::new();
+    for ((photo, size), result) in wanted.iter().zip(reader.read_many(&wanted)) {
+        let thumb = result.ok().flatten();
+        done.push(Command::ThumbRead(*photo, *size, thumb.is_some()));
+        found.extend(thumb.map(|thumb| (*photo, thumb)));
+    }
+    if !found.is_empty() {
+        let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+        events.send(Event::Thumbs(found));
+    }
+    let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+    for command in done {
+        let _ = commands.send(command);
+    }
+}
+
+fn load_preferences(catalog: &Catalog) -> Preferences {
+    let mut out = Preferences::default();
+    let get = |name| catalog.setting(name).ok().flatten();
+    let number = |name| get(name).and_then(|value| value.parse::<u32>().ok());
+    if let Some(size) = number("max_thumb").and_then(ThumbSize::new) {
+        out.settings.max_thumb = size;
+    }
+    if let Some(percent) = number("ram_percent").filter(|n| (1..=90).contains(n)) {
+        out.settings.ram_percent = percent as u8;
+    }
+    if let Some(percent) = number("vram_percent").filter(|n| (1..=90).contains(n)) {
+        out.settings.vram_percent = percent as u8;
+    }
+    if let Some(names) = get("criteria") {
+        let criteria = names.split('/').filter_map(Criterion::from_name);
+        out.criteria = criteria.take(MAX_LEVELS).collect();
+    }
+    if let Some(theme) = get("theme") {
+        out.theme = theme;
+    }
+    out
+}
+
+impl Coordinator {
+    fn run(mut self, inbox: &Receiver<Command>) {
+        self.rescan();
+        loop {
+            self.schedule();
+            let command = match self.next_deadline() {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match command {
+                Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(command) => self.handle(command),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Take what else has arrived, so that work is planned once for all.
+            for command in inbox.try_iter().take(10_000) {
+                if matches!(command, Command::Quit) {
+                    return;
+                }
+                self.handle(command);
+            }
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
+        if self.layout_needed && !self.layout_running {
+            deadlines.extend(self.last_layout.map(|at| at + LAYOUT_INTERVAL));
+        }
+        if self.tiny_changed || self.progress != self.reported {
+            deadlines.push(self.last_report + REPORT_INTERVAL);
+        }
+        deadlines.into_iter().min()
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::AddFolder(path) => match self.catalog.add_folder(path).wait() {
+                Ok(folder) => {
+                    self.scan_at.insert(folder, Instant::now());
+                    self.changed_by_user();
+                }
+                Err(error) => self.problem(error),
+            },
+            Command::RemoveFolder(folder) => {
+                self.files.retain(|(owner, _)| *owner != folder);
+                self.scan_at.remove(&folder);
+                self.lone_raw.remove(&folder);
+                let result = self.catalog.remove_folder(folder).wait();
+                self.after(result);
+            }
+            Command::EnableFolder(folder, enabled) => {
+                let result = self.catalog.set_folder_enabled(folder, enabled).wait();
+                self.after(result);
+            }
+            Command::Rescan => self.rescan(),
+            Command::SetPreferences(preferences) => self.set_preferences(preferences),
+            Command::Want(wants) => self.set_wanted(wants),
+            Command::Quit => unreachable!("handled by the loop"),
+            Command::Scanned {
+                folder,
+                files,
+                lone_raw,
+            } => {
+                self.scanning.remove(&folder);
+                self.lone_raw.insert(folder, lone_raw);
+                for chunk in files.chunks(METADATA_BATCH) {
+                    self.files.push_back((folder, chunk.to_vec()));
+                }
+                // The scan may have marked photos as missing or returned.
+                self.layout_needed = true;
+            }
+            Command::MetadataRead(files, failed) => {
+                self.file_jobs -= 1;
+                self.files_in_jobs -= files;
+                self.progress.failed += failed;
+                self.layout_needed = true;
+            }
+            Command::LayoutReady {
+                scene,
+                slots,
+                missing,
+            } => self.layout_ready(scene, slots, missing),
+            Command::ThumbStored(photo) => {
+                self.making.remove(&photo);
+                self.progress.thumbs_done += 1;
+                let photos = &self.scene.snapshot.photos;
+                if let Some(slot) = photos.position(photo) {
+                    self.tiny.set(slot, photo, &self.reader);
+                    self.tiny_changed = true;
+                }
+                let waiting: Vec<Want> = self
+                    .wanted
+                    .values()
+                    .filter(|want| want.photo == photo)
+                    .copied()
+                    .collect();
+                waiting.into_iter().for_each(|want| self.load(want));
+            }
+            Command::ThumbFailed(photo) => {
+                self.making.remove(&photo);
+                self.failed.insert(photo);
+                self.progress.failed += 1;
+            }
+            Command::ThumbRead(photo, size, found) => {
+                let key = (photo, Source::Thumb(size));
+                self.loading.remove(&key);
+                if found {
+                    self.wanted.remove(&key);
+                } else if let Some(want) = self.wanted.get(&key) {
+                    // Damaged or not made yet. Make it, ahead of the import.
+                    let priority = priority(want);
+                    self.make(photo, priority, want.rank);
+                }
+            }
+            Command::OriginalDone(photo, px) => {
+                let key = (photo, Source::Original(px));
+                self.loading.remove(&key);
+                self.wanted.remove(&key);
+            }
+            Command::DiskChanged(paths) => {
+                let snapshot = self.catalog.snapshot();
+                for folder in snapshot.folders.iter() {
+                    if paths.iter().any(|path| path.starts_with(&folder.path)) {
+                        self.scan_at.insert(folder.id, Instant::now() + WATCH_DELAY);
+                    }
+                }
+            }
+        }
+    }
+
+    fn problem(&self, error: impl std::fmt::Display) {
+        self.events.send(Event::Problem(error.to_string()));
+    }
+
+    fn after(&mut self, result: Result<(), memories_catalog::Error>) {
+        match result {
+            Ok(()) => self.changed_by_user(),
+            Err(error) => self.problem(error),
+        }
+    }
+
+    /// Shows the result at once instead of waiting for the usual interval.
+    fn changed_by_user(&mut self) {
+        self.layout_needed = true;
+        self.last_layout = None;
+    }
+
+    fn rescan(&mut self) {
+        // Give files that failed another chance.
+        self.failed.clear();
+        self.progress.failed = 0;
+        for folder in self.catalog.snapshot().folders.iter() {
+            self.scan_at.insert(folder.id, Instant::now());
+        }
+        self.layout_needed = true;
+    }
+
+    fn set_preferences(&mut self, new: Preferences) {
+        let old = std::mem::replace(&mut self.preferences, new);
+        let new = &self.preferences;
+        let values = [
+            ("max_thumb", new.settings.max_thumb.px().to_string()),
+            ("ram_percent", new.settings.ram_percent.to_string()),
+            ("vram_percent", new.settings.vram_percent.to_string()),
+            ("criteria", layout_name(&new.criteria)),
+            ("theme", new.theme.clone()),
+        ];
+        for (name, value) in values {
+            // Not waited for. A lost preference is not worth a message.
+            self.catalog.save_setting(name.into(), value);
+        }
+        if (old.criteria != new.criteria) || (old.settings.max_thumb != new.settings.max_thumb) {
+            self.changed_by_user();
+        }
+    }
+
+    fn layout_ready(&mut self, scene: Arc<Scene>, slots: Slots, missing: Vec<PhotoId>) {
+        self.layout_running = false;
+        let name = layout_name(&scene.criteria);
+        let new = scene.layout.new_slots.clone();
+        let slots = if new.is_empty() {
+            slots
+        } else {
+            let mut all = Arc::unwrap_or_clone(slots);
+            // A photo that lost its slot to another one gets a second entry.
+            let replaced: HashSet<PhotoId> = new.iter().map(|s| s.0).collect();
+            all.retain(|slot| !replaced.contains(&slot.0));
+            all.extend(&new);
+            all.sort_unstable();
+            self.catalog.save_slots(name.clone(), new);
+            Arc::new(all)
+        };
+        self.slots.insert(name, slots);
+
+        self.missing = missing
+            .into_iter()
+            .filter(|photo| !self.making.contains(photo) && !self.failed.contains(photo))
+            .collect();
+        self.tiny
+            .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
+        self.scene = scene.clone();
+        self.events.send(Event::Scene(scene));
+        self.send_tiny();
+    }
+
+    fn send_tiny(&mut self) {
+        self.tiny_changed = false;
+        for lines in self.tiny.take_changes() {
+            self.events.send(Event::Tiny(lines));
+        }
+    }
+
+    /// Starts whatever can run now. Import work is submitted in small amounts,
+    /// so its order can still change and shutting down is quick.
+    fn schedule(&mut self) {
+        let now = Instant::now();
+        let due: Vec<FolderId> = self
+            .scan_at
+            .iter()
+            .filter(|(folder, at)| **at <= now && !self.scanning.contains(folder))
+            .map(|(folder, _)| *folder)
+            .collect();
+        for folder in due {
+            self.scan_at.remove(&folder);
+            if self
+                .submit(Work::Scan(folder), Priority::Import, 0)
+                .is_some()
+            {
+                self.scanning.insert(folder);
+            }
+        }
+        // A folder being scanned must not be due in the past, or this would spin.
+        for folder in &self.scanning {
+            if let Some(at) = self.scan_at.get_mut(folder) {
+                *at = (*at).max(now + WATCH_DELAY);
+            }
+        }
+
+        while self.file_jobs < self.import_limit {
+            let Some((folder, files)) = self.files.pop_front() else {
+                break;
+            };
+            // Metadata goes before thumbnails: it makes photos appear.
+            let count = files.len();
+            let work = Work::Metadata(folder, files);
+            if self.submit(work, Priority::Import, 0).is_some() {
+                self.file_jobs += 1;
+                self.files_in_jobs += count;
+            }
+        }
+        while self.making.len() < self.import_limit {
+            let Some(photo) = self.missing.pop_front() else {
+                break;
+            };
+            self.make(photo, Priority::Import, 1);
+        }
+
+        let waited = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= LAYOUT_INTERVAL);
+        if self.layout_needed && !self.layout_running && waited {
+            self.start_layout();
+        }
+
+        self.progress = Progress {
+            folders_scanning: self.scanning.len(),
+            files_left: self
+                .files
+                .iter()
+                .map(|(_, files)| files.len())
+                .sum::<usize>()
+                + self.files_in_jobs,
+            thumbs_left: self.missing.len() + self.making.len(),
+            lone_raw: self.lone_raw.values().sum(),
+            ..self.progress
+        };
+        if self.last_report.elapsed() >= REPORT_INTERVAL {
+            if self.tiny_changed {
+                self.last_report = now;
+                self.send_tiny();
+            }
+            if self.progress != self.reported {
+                self.last_report = now;
+                self.reported = self.progress;
+                self.events.send(Event::Progress(self.progress));
+            }
+        }
+    }
+
+    fn start_layout(&mut self) {
+        let snapshot = self.catalog.snapshot();
+        let (old, new) = (&self.scene.snapshot.photos.id, &snapshot.photos.id);
+        // Rows are only ever appended, except when a folder is removed.
+        let appended = match old.last() {
+            None => true,
+            Some(last) => new.get(old.len() - 1) == Some(last),
+        };
+        if !appended {
+            self.epoch += 1;
+        }
+        let criteria = self.preferences.criteria.clone();
+        let work = Work::Layout {
+            snapshot,
+            slots: self.slots.get(&layout_name(&criteria)).cloned(),
+            criteria,
+            epoch: self.epoch,
+            max: self.preferences.settings.max_thumb,
+        };
+        if self.submit(work, Priority::Visible, 0).is_some() {
+            self.layout_running = true;
+            self.layout_needed = false;
+            self.last_layout = Some(Instant::now());
+        }
+    }
+
+    fn submit(&self, work: Work, priority: Priority, rank: u32) -> Option<Ticket> {
+        // Everything submitted here is limited well below the capacity, so this
+        // fails only while shutting down.
+        let task = Task::new(priority, work).rank(rank);
+        self.work.submit(task).ok()
+    }
+
+    /// Makes a photo's thumbnails unless that is already happening.
+    fn make(&mut self, photo: PhotoId, priority: Priority, rank: u32) {
+        let photos = &self.scene.snapshot.photos;
+        let Some(row) = photos.position(photo) else {
+            return;
+        };
+        if self.making.contains(&photo) || self.failed.contains(&photo) {
+            return;
+        }
+        let max = self.preferences.settings.max_thumb;
+        let work = Work::Thumbnail(photo, photos.source_key[row], max);
+        if self.submit(work, priority, rank).is_some() {
+            self.making.insert(photo);
+            if priority > Priority::Import {
+                self.missing.retain(|other| *other != photo);
+            }
+        }
+    }
+
+    fn set_wanted(&mut self, wants: Vec<Want>) {
+        self.wanted = wants
+            .into_iter()
+            .map(|want| ((want.photo, want.source), want))
+            .collect();
+        self.loading.retain(|key, loading| {
+            let keep = self.wanted.contains_key(key);
+            if !keep {
+                loading.cancel();
+            }
+            keep
+        });
+        let wants: Vec<Want> = self.wanted.values().copied().collect();
+        wants.into_iter().for_each(|want| self.load(want));
+    }
+
+    fn load(&mut self, want: Want) {
+        let key = (want.photo, want.source);
+        if self.loading.contains_key(&key) {
+            return;
+        }
+        let loading = match want.source {
+            Source::Thumb(size) => {
+                if self.making.contains(&want.photo) {
+                    // Loaded when finished.
+                    return;
+                }
+                let task = Task::new(priority(&want), (want.photo, size)).rank(want.rank);
+                self.reads
+                    .submit(task)
+                    .ok()
+                    .map(|ticket| Loading { ticket, stop: None })
+            }
+            Source::Original(px) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                let work = Work::Original {
+                    photo: want.photo,
+                    px,
+                    cancelled: stop.clone(),
+                };
+                self.submit(work, priority(&want), want.rank)
+                    .map(|ticket| Loading {
+                        ticket,
+                        stop: Some(stop),
+                    })
+            }
+        };
+        if let Some(loading) = loading {
+            self.loading.insert(key, loading);
+        }
+    }
+}
+
+fn priority(want: &Want) -> Priority {
+    if want.near {
+        Priority::NearViewport
+    } else {
+        Priority::Visible
+    }
+}
