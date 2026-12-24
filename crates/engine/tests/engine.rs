@@ -300,6 +300,9 @@ fn photos_are_copied_and_moved_into_the_library() {
     write_photo(&desk.join("a.jpg"), 40, 2);
     write_photo(&desk.join("b.jpg"), 41, 2);
     ui.engine.add_folder(desk.clone());
+    // A photo is only recognized after a move once its thumbnails are made, and
+    // the last report of progress may be older than these two.
+    ui.until("their thumbnails", |ui| ui.progress.thumbs_done == 32);
     ui.until_imported(32);
     let scene = ui.scene.clone();
     let photos = &scene.snapshot.photos;
