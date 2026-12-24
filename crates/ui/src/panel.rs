@@ -20,6 +20,8 @@ pub enum Change {
     Close,
     Preferences(Preferences),
     AddFolder,
+    /// Copy or move photos into the library.
+    Import,
     Rescan,
     FindDuplicates,
     EnableFolder(FolderId, bool),
@@ -316,6 +318,14 @@ impl Panel {
             change = Some(Change::Rescan);
         }
         y += target + gap;
+        // Phones keep all photos in one place already.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            let import = Rect::new(left, y, width, target);
+            if ui.button(53, import, None, "Import photos into the library", false) {
+                change = Some(Change::Import);
+            }
+            y += target + gap;
+        }
         let find = Rect::new(left, y, width, target);
         if ui.button(52, find, None, "Find duplicates", false) {
             change = Some(Change::FindDuplicates);

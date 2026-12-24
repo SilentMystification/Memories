@@ -14,6 +14,9 @@ pub struct Folder {
     pub enabled: bool,
     /// Its drive is not connected. Photos stay visible through their thumbnails.
     pub offline: bool,
+    /// Names of the only files in it that belong to the library. `None` for all,
+    /// also those in the folders inside.
+    pub only: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

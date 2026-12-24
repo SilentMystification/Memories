@@ -1,7 +1,7 @@
 use memories_codec::image::Image;
 use memories_engine::{
-    fields, Album, AlbumPhoto, Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress,
-    Scene, Source, ThumbSize, Trouble, View, Want, MAIN_VIEW,
+    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, PhotoId,
+    Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -57,6 +57,7 @@ struct Ui {
     located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
     duplicates_found: Vec<usize>,
+    brought: Vec<(Bring, Brought)>,
     importer: Vec<String>,
 }
 
@@ -89,6 +90,7 @@ impl Ui {
             located: HashMap::new(),
             problems: Vec::new(),
             duplicates_found: Vec::new(),
+            brought: Vec::new(),
             importer: Vec::new(),
         }
     }
@@ -109,6 +111,7 @@ impl Ui {
                         self.located.insert(photo, path);
                         self.with_raw.extend(has_raw.then_some(photo));
                     }
+                    Event::Brought(how, result) => self.brought.push((how, result)),
                     Event::DuplicatesFound(count) => self.duplicates_found.push(count),
                     Event::Importer(text) => self.importer.push(text),
                     Event::Progress(progress) => self.progress = progress,
@@ -217,6 +220,99 @@ fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     }
     out.sort();
     out
+}
+
+#[test]
+fn single_files_and_folders_are_shown_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (some, trip) = (dir.path().join("some"), dir.path().join("trip"));
+    for i in 0..4 {
+        write_photo(&some.join(format!("{i}.jpg")), i, 1);
+    }
+    write_photo(&some.join("inside/5.jpg"), 5, 1);
+    write_photo(&trip.join("6.jpg"), 6, 1);
+    let before = listing(dir.path());
+    let mut ui = Ui::start(&dir.path().join("data"));
+    let into = dir.path().join("library");
+    let dropped = vec![some.join("1.jpg"), trip, some.join("2.jpg")];
+    ui.engine.bring(dropped, Bring::Reference, into.clone());
+    ui.until_imported(3);
+    assert!(!into.exists() && ui.brought.is_empty());
+    let photos = [some.clone(), dir.path().join("trip")].map(|path| listing(&path));
+    assert_eq!(photos.concat(), before);
+    // The others beside them are not taken, only what is new in the folder.
+    write_photo(&dir.path().join("trip/7.jpg"), 7, 1);
+    ui.engine.rescan();
+    ui.until_imported(4);
+    // Until the whole folder is added.
+    ui.engine.add_folder(some.clone());
+    ui.until_imported(7);
+    // One inside is part of it.
+    ui.engine.add_folder(some.join("inside"));
+    write_photo(&dir.path().join("trip/8.jpg"), 8, 1);
+    ui.engine.rescan();
+    ui.until_imported(8);
+    assert_eq!(ui.scene.snapshot.folders.len(), 2);
+    assert_eq!(ui.scene.snapshot.photos.len(), 8);
+
+    let nothing = vec![dir.path().join("data/catalog.db")];
+    ui.engine.bring(nothing, Bring::Reference, into);
+    ui.until("the answer", |ui| !ui.problems.is_empty());
+}
+
+#[test]
+fn photos_are_copied_and_moved_into_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, into) = (dir.path().join("card"), dir.path().join("library"));
+    for i in 0..30 {
+        write_photo(&from.join(format!("{i}.jpg")), i, 1);
+    }
+    let before = listing(&from);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine
+        .bring(vec![from.clone()], Bring::Copy, into.clone());
+    ui.until("copying", |ui| ui.brought.len() == 1);
+    ui.until_imported(30);
+    assert_eq!(ui.brought[0].0, Bring::Copy);
+    assert_eq!(ui.brought[0].1.photos, 30);
+    assert_eq!(listing(&from), before);
+    let bytes = |files: Vec<(std::path::PathBuf, Vec<u8>)>| -> Vec<Vec<u8>> {
+        files.into_iter().map(|(_, bytes)| bytes).collect()
+    };
+    assert_eq!(bytes(listing(&into.join("card"))), bytes(before));
+
+    // Photos that are shown already are the same ones after they have moved.
+    let desk = dir.path().join("desk");
+    write_photo(&desk.join("a.jpg"), 40, 2);
+    write_photo(&desk.join("b.jpg"), 41, 2);
+    ui.engine.add_folder(desk.clone());
+    ui.until_imported(32);
+    let scene = ui.scene.clone();
+    let photos = &scene.snapshot.photos;
+    let id = *photos.id.iter().max().unwrap();
+    ui.engine.assign(vec![id], "Group", "Desk");
+    let marked = |ui: &Ui| {
+        let values = &ui.scene.snapshot.fields.values;
+        values.iter().any(|v| v.name == "Desk")
+    };
+    ui.until("the group", marked);
+    let files = vec![desk.join("a.jpg"), desk.join("b.jpg")];
+    // One request follows the other, and the second finds nothing left.
+    ui.engine.bring(files, Bring::Move, into.clone());
+    ui.engine
+        .bring(vec![desk.clone()], Bring::Move, into.clone());
+    ui.until("moving", |ui| ui.brought.len() == 3);
+    assert_eq!((ui.brought[1].1.photos, ui.brought[2].1.photos), (2, 0));
+    assert!(listing(&desk).is_empty());
+    let inside = |ui: &Ui| {
+        ui.engine.locate(id);
+        let path = ui.located.get(&id);
+        path.is_some_and(|path| path.starts_with(dir.path().join("library")))
+    };
+    ui.until("the new place", inside);
+    ui.until_imported(32);
+    assert!(marked(&ui));
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
 #[test]

@@ -22,6 +22,9 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
 | Android, iOS | Built by CI, with tabs instead of windows. Both show photos on emulated phones. Never run on a real one. |
+| Adding photos | Drop files and folders onto a window, or use "Import photos": show, copy or move them. Tested on Linux with files; **dropping itself was not tried with a real mouse on any system**. Under Wayland the window library does not support it. |
+| Welcome screen | Shown until there is a folder. **The text in `crates/ui/src/welcome.txt` is a placeholder for the user to write.** |
+| Docker build | `packaging/docker/build.sh` made the Windows and Linux programs here. `build.cmd` for Windows was not run. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
@@ -102,6 +105,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - HEIC and lone RAW files are shown. Every picture appears once with a marker, in its version with the most pixels.
 - RAW files are recognized by content after they move.
 - The first grouping is year, then day.
+- Photos can be moved into the library, which removes the originals after a check. This is the only exception to the rule that photos are never changed.
 
 ## Questions for the user
 1. Could you run `gpu_speed` and `disk_speed` on your machines? See `docs/development.md`. They decide the block size of the decoder, the number of parallel reads, and whether the second GPU helps.

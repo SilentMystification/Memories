@@ -1009,3 +1009,114 @@ fn controls_stay_clear_of_what_a_phone_covers() {
     test.tap_control(Touch, SETTINGS);
     check(&test, &[CLOSE, 25]);
 }
+
+/// Identifiers from welcome.rs and bring.rs.
+const WELCOME_FOLDER: u64 = 903;
+const WELCOME_IMPORT: u64 = 905;
+const IMPORT: u64 = 53;
+const BRING_CLOSE: u64 = 3200;
+const REFERENCE: u64 = 3201;
+const COPY: u64 = 3202;
+const MOVE: u64 = 3203;
+const PLACE: u64 = 3204;
+
+#[test]
+fn a_new_user_is_welcomed_until_there_is_a_folder() {
+    let Some(mut test) = Test::new() else { return };
+    let gone = |t: &Test, id| t.viewer.target_rect(id).is_none();
+    assert!(gone(&test, WELCOME_FOLDER) && gone(&test, WELCOME_IMPORT));
+    let folder = test.shared.folders()[0].id;
+    test.tap_control(Touch, SETTINGS);
+    for id in [1001, 40] {
+        // The buttons are further down.
+        test.input(Input::Wheel([700.0, 300.0], -20.0));
+        test.rest();
+        test.tap_control(Touch, id);
+    }
+    test.until("no folder", |t| t.shared.folders().is_empty());
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert_eq!(test.viewer.scene().snapshot.folder(folder), None);
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, WELCOME_FOLDER);
+        test.tap_control(kind, WELCOME_IMPORT);
+        let wanted = [Action::PickFolder(None), Action::PickImport];
+        assert_eq!(test.viewer.take_actions(), wanted);
+    }
+    // On a phone there is less room.
+    for size in [[360.0, 640.0], [640.0, 360.0], [320.0, 320.0]] {
+        test.viewer.resize(size, 1.0);
+        test.rest();
+        for id in [WELCOME_FOLDER, WELCOME_IMPORT] {
+            let rect = test.viewer.target_rect(id).unwrap();
+            assert!(rect.x >= 0.0 && rect.x + rect.w <= size[0], "{size:?}");
+            assert!(rect.y >= 0.0 && rect.y + rect.h <= size[1], "{size:?}");
+        }
+    }
+}
+
+#[test]
+fn dropped_files_are_shown_copied_or_moved() {
+    let Some(mut test) = Test::new() else { return };
+    let library = test.photos.with_file_name("library");
+    let new = test.photos.with_file_name("new");
+    std::fs::create_dir(&new).unwrap();
+    let file = |i: u64| {
+        let path = new.join(format!("{i}.jpg"));
+        let seed = 60 + i;
+        let photo = jpeg(&JpegSpec {
+            seed,
+            ..Default::default()
+        });
+        std::fs::write(&path, photo).unwrap();
+        path
+    };
+    let files: Vec<_> = (0..4).map(file).collect();
+    test.shared.library_picked(library.clone());
+
+    // Nothing happens before the user has chosen.
+    test.viewer.set_hovering(true);
+    test.rest();
+    test.viewer.dropped(vec![files[0].clone()]);
+    test.rest();
+    test.tap(Touch, [10.0, 590.0]);
+    assert!(test.viewer.target_rect(REFERENCE).is_none(), "closed");
+    test.viewer.dropped(vec![files[0].clone()]);
+    test.rest();
+    test.tap_control(Mouse, BRING_CLOSE);
+    assert!(test.viewer.target_rect(REFERENCE).is_none(), "closed");
+    test.viewer.dropped(vec![files[0].clone()]);
+    test.rest();
+    test.tap_control(Touch, PLACE);
+    assert_eq!(test.viewer.take_actions(), [Action::PickLibrary]);
+    assert!(!library.exists());
+
+    test.tap_control(Touch, REFERENCE);
+    test.until("the first", |t| t.viewer.scene().base.len() == 10);
+    // Two at once, and one that arrives a moment later.
+    test.viewer.dropped(vec![files[1].clone()]);
+    test.rest();
+    test.viewer.dropped(vec![files[2].clone()]);
+    test.rest();
+    test.tap_control(Mouse, COPY);
+    let copied = "2 photos copied into the library";
+    test.until("copying", |t| t.titles().contains(&copied));
+    test.until("both", |t| t.viewer.scene().base.len() == 12);
+    assert!(files.iter().all(|file| file.exists()));
+    assert!(library.join("1.jpg").exists() && library.join("2.jpg").exists());
+
+    test.viewer.dropped(vec![files[3].clone()]);
+    test.rest();
+    test.tap_control(Touch, MOVE);
+    let moved = "1 photo moved into the library";
+    test.until("moving", |t| t.titles().contains(&moved));
+    test.until("the last", |t| t.viewer.scene().base.len() == 13);
+    assert!(!files[3].exists() && library.join("3.jpg").exists());
+
+    // The same without dropping anything, for fingers.
+    test.tap_control(Touch, SETTINGS);
+    test.input(Input::Wheel([700.0, 300.0], -20.0));
+    test.rest();
+    test.tap_control(Touch, IMPORT);
+    assert_eq!(test.viewer.take_actions(), [Action::PickImport]);
+}

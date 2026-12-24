@@ -1,6 +1,7 @@
 //! Jobs that run on scheduler workers.
 
 use crate::album::{self, Album, AlbumPhoto};
+use crate::bring::{self, Bring, Brought, Shot};
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once};
 use crate::duplicates::{self, DuplicateSet};
@@ -17,12 +18,12 @@ use memories_codec::image::{self, Health};
 use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
-use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata, Scan};
+use memories_ingest::{compare, read_metadata, scan, scan_files, FoundFile, Metadata, Scan};
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -57,6 +58,10 @@ pub(crate) type Kept = (Slots, Arc<Places>);
 pub(crate) enum Work {
     Scan(FolderId),
     Metadata(FolderId, Vec<FoundFile>),
+    /// Lists what has to be done to add these files and folders.
+    Plan(Vec<PathBuf>, Bring, PathBuf),
+    /// Copies these photos, or moves them.
+    Bring(Vec<Shot>, bool),
     Layout {
         request: Request,
         /// `None` reads them from the catalog.
@@ -128,6 +133,38 @@ impl Context {
             Work::Metadata(folder, files) => {
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
+            }
+            Work::Plan(paths, how, into) => {
+                if *how == Bring::Reference {
+                    let (folders, files) = bring::sort(paths);
+                    let nothing = folders.is_empty() && files.is_empty();
+                    for folder in folders {
+                        self.done(Command::AddFolder(folder));
+                    }
+                    for (folder, names) in files {
+                        self.done(Command::AddFiles(folder, names));
+                    }
+                    if nothing {
+                        self.event(Event::Problem(
+                            "There are no photos in what you added".into(),
+                        ));
+                    }
+                    let nothing = Brought::default();
+                    self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
+                } else {
+                    let (shots, result) = bring::plan(paths, into, &cancelled);
+                    self.done(Command::Planned(*how, into.clone(), shots, result));
+                }
+            }
+            Work::Bring(shots, remove) => {
+                let mut result = Brought::default();
+                for shot in shots {
+                    // What is left stays where it is.
+                    if !cancelled() {
+                        result.add(bring::bring(shot, *remove));
+                    }
+                }
+                self.done(Command::Brought(result));
             }
             Work::Layout { request, kept } => {
                 let kept = kept.clone().unwrap_or_else(|| {
@@ -286,7 +323,10 @@ impl Context {
         let listed = album.map(|album| album.list().unwrap_or_default());
         let found = match &listed {
             Some(photos) => album_scan(photos),
-            None => scan(&entry.path, cancelled),
+            None => match &entry.only {
+                Some(names) => scan_files(&entry.path, names, cancelled),
+                None => scan(&entry.path, cancelled),
+            },
         };
         if cancelled() {
             return Ok(Default::default());
@@ -315,7 +355,11 @@ impl Context {
             let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(watcher) = watcher.as_mut() {
                 // Watching is a convenience; some network drives do not support it.
-                let _ = watcher.watch(&entry.path, RecursiveMode::Recursive);
+                let mode = match entry.only {
+                    Some(_) => RecursiveMode::NonRecursive,
+                    None => RecursiveMode::Recursive,
+                };
+                let _ = watcher.watch(&entry.path, mode);
             }
         }
         Ok(changes.updated)

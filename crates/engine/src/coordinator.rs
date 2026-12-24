@@ -1,5 +1,6 @@
 //! The thread that owns the engine's state and decides what to do next.
 
+use crate::bring::{Bring, Brought, Shot};
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
@@ -26,6 +27,10 @@ const METADATA_BATCH: usize = 64;
 /// threads mostly wait, so their number does not depend on the processor. See
 /// "Disk access" in docs/architecture.md for the measurements.
 const PARALLEL_READS: usize = 16;
+/// Jobs that copy or move photos at the same time, and photos in each. More would
+/// only slow down drives with moving parts.
+const PARALLEL_COPIES: usize = 4;
+const SHOTS_IN_JOB: usize = 8;
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
 /// Shortest time between two searches for copies that nobody asked for.
@@ -41,6 +46,8 @@ const WATCH_DELAY: Duration = Duration::from_secs(3);
 
 pub(crate) enum Command {
     AddFolder(PathBuf),
+    AddFiles(PathBuf, Vec<String>),
+    Bring(Vec<PathBuf>, Bring, PathBuf),
     MoveFolder(FolderId, PathBuf),
     RemoveFolder(FolderId),
     EnableFolder(FolderId, bool),
@@ -60,6 +67,10 @@ pub(crate) enum Command {
     Quit,
 
     // From jobs.
+    /// What has to be copied or moved into this folder, and what is not a photo.
+    Planned(Bring, PathBuf, Vec<Shot>, Brought),
+    /// Some of it is done.
+    Brought(Brought),
     Scanned {
         folder: FolderId,
         files: Vec<FoundFile>,
@@ -113,6 +124,17 @@ impl Loading {
     }
 }
 
+/// Photos on their way into the library.
+struct Bringing {
+    how: Bring,
+    into: PathBuf,
+    waiting: VecDeque<Shot>,
+    /// Jobs that have not reported yet.
+    jobs: usize,
+    photos: usize,
+    result: Brought,
+}
+
 struct Coordinator {
     events: Events,
     catalog: Arc<Catalog>,
@@ -158,6 +180,10 @@ struct Coordinator {
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
+    /// Photos being copied or moved into the library, one request at a time.
+    bringing: Option<Bringing>,
+    to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf)>,
+    planning: bool,
 
     missing: VecDeque<PhotoId>,
     making: HashSet<PhotoId>,
@@ -303,6 +329,9 @@ pub(crate) fn run(
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,
+        bringing: None,
+        to_bring: VecDeque::new(),
+        planning: false,
         missing: VecDeque::new(),
         making: HashSet::new(),
         failed: HashSet::new(),
@@ -383,6 +412,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         let names = names.lines().map(str::to_owned);
         out.silenced = names.filter(|name| !name.is_empty()).collect();
     }
+    if let Some(path) = get("library").filter(|path| !path.is_empty()) {
+        out.library = Some(path.into());
+    }
     if let Some(theme) = get("theme") {
         out.theme = theme;
     }
@@ -429,13 +461,27 @@ impl Coordinator {
 
     fn handle(&mut self, command: Command) {
         match command {
-            Command::AddFolder(path) => match self.catalog.add_folder(path).wait() {
-                Ok(folder) => {
-                    self.scan_at.insert(folder, Instant::now());
-                    self.changed_by_user();
+            Command::AddFolder(path) => self.add(path, None),
+            Command::AddFiles(folder, names) => self.add(folder, Some(names)),
+            Command::Bring(paths, how, into) => {
+                self.to_bring.push_back((paths, how, into));
+            }
+            Command::Planned(how, into, shots, result) => {
+                self.bringing = Some(Bringing {
+                    how,
+                    into,
+                    jobs: 0,
+                    photos: shots.iter().map(Shot::photos).sum(),
+                    waiting: shots.into(),
+                    result,
+                });
+            }
+            Command::Brought(result) => {
+                if let Some(bringing) = &mut self.bringing {
+                    bringing.jobs -= 1;
+                    bringing.result.add(result);
                 }
-                Err(error) => self.problem(error),
-            },
+            }
             Command::MoveFolder(folder, path) => {
                 self.stop_watching(folder);
                 let result = self.catalog.move_folder(folder, path).wait();
@@ -715,6 +761,12 @@ impl Coordinator {
             ("motion", new.motion.to_string()),
             ("system_notices", new.system_notices.to_string()),
             ("silenced", new.silenced.join("\n")),
+            (
+                "library",
+                new.library
+                    .as_ref()
+                    .map_or(String::new(), |path| path.to_string_lossy().into()),
+            ),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.
@@ -808,6 +860,7 @@ impl Coordinator {
             }
         }
 
+        self.schedule_bringing();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
                 break;
@@ -870,6 +923,13 @@ impl Coordinator {
 
         self.progress = Progress {
             folders_scanning: self.scanning.len(),
+            bringing: match &self.bringing {
+                None => [self.planning as usize + self.to_bring.len(); 2],
+                Some(b) => {
+                    let done = b.result.photos + b.result.known + b.result.failed;
+                    [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
+                }
+            },
             files_left: self
                 .files
                 .iter()
@@ -889,6 +949,76 @@ impl Coordinator {
                 self.reported = self.progress;
                 self.events.send(Event::Progress(self.progress));
             }
+        }
+    }
+
+    /// Adds a folder, or some files directly in it.
+    fn add(&mut self, path: PathBuf, names: Option<Vec<String>>) {
+        // Every photo would be there twice if a folder around it is known.
+        let snapshot = self.catalog.snapshot();
+        let around = |f: &&memories_catalog::Folder| {
+            f.only.is_none() && f.enabled && path != f.path && path.starts_with(&f.path)
+        };
+        let known = snapshot.folders.iter().find(around).map(|f| f.id);
+        let folder = match (known, names) {
+            (Some(folder), _) => Ok(folder),
+            (None, None) => self.catalog.add_folder(path).wait(),
+            (None, Some(names)) => self.catalog.add_files(path, names).wait(),
+        };
+        match folder {
+            Ok(folder) => {
+                self.scan_at.insert(folder, Instant::now());
+                self.changed_by_user();
+            }
+            Err(error) => self.problem(error),
+        }
+    }
+
+    /// Copies and moves files. One request follows the other, so that all of them
+    /// see which names are taken.
+    fn schedule_bringing(&mut self) {
+        if self.bringing.is_none() && !self.planning {
+            let Some((paths, how, into)) = self.to_bring.pop_front() else {
+                return;
+            };
+            let work = Work::Plan(paths, how, into);
+            let task = Task::new(Priority::Import, work);
+            self.planning = self.headers.submit(task).is_ok();
+        }
+        let Some(bringing) = &mut self.bringing else {
+            return;
+        };
+        self.planning = false;
+        while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
+            let count = bringing.waiting.len().min(SHOTS_IN_JOB);
+            let shots = bringing.waiting.drain(..count).collect();
+            let work = Work::Bring(shots, bringing.how == Bring::Move);
+            let task = Task::new(Priority::Import, work);
+            if self.headers.submit(task).is_err() {
+                return;
+            }
+            bringing.jobs += 1;
+        }
+        if bringing.jobs > 0 {
+            return;
+        }
+        let Some(done) = self.bringing.take() else {
+            return;
+        };
+        if done.how != Bring::Reference && done.result.photos + done.result.known > 0 {
+            self.handle(Command::AddFolder(done.into));
+            // The places they came from have changed as well.
+            if done.how == Bring::Move {
+                for folder in self.catalog.snapshot().folders.iter() {
+                    self.scan_at.insert(folder.id, Instant::now());
+                }
+            }
+        }
+        if done.how != Bring::Reference || done.result.failed > 0 {
+            self.events.send(Event::Brought(done.how, done.result));
+        }
+        if !self.to_bring.is_empty() {
+            self.schedule_bringing();
         }
     }
 

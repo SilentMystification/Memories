@@ -318,6 +318,18 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// A wide button with a label and a smaller note.
+    pub fn choice(&mut self, id: Id, rect: Rect, label: &str, note: &str) -> bool {
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
+        let s = self.scale;
+        let fill = alpha(self.theme.ink, 0.08 + highlight);
+        self.shapes.rounded(rect, 12.0 * s, fill);
+        let width = rect.w - 28.0 * s;
+        self.two_lines(rect.x + 14.0 * s, rect.center()[1], width, label, note);
+        clicked
+    }
+
     pub fn two_lines(&mut self, x: f32, y: f32, width: f32, label: &str, note: &str) {
         let s = self.scale;
         let offset = if note.is_empty() { 0.0 } else { 10.0 * s };

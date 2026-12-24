@@ -7,7 +7,7 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{Folder, FolderId, Progress, Snapshot};
+use memories_engine::{Bring, Brought, Folder, FolderId, Progress, Snapshot};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -74,6 +74,8 @@ const FOLDERS: &str = "folders";
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Topic {
     Import,
+    /// Copying or moving photos into the library.
+    Bring,
     Duplicates,
     Folders,
     Problems,
@@ -569,6 +571,8 @@ pub struct Activity {
     checked: bool,
     /// Most photos left to compare in the running search for duplicates.
     comparing: usize,
+    /// Photos are being copied or moved.
+    bringing: bool,
 }
 
 struct Import {
@@ -604,6 +608,7 @@ impl Default for Activity {
             offline: HashSet::new(),
             checked: false,
             comparing: 0,
+            bringing: false,
         }
     }
 }
@@ -636,6 +641,39 @@ impl Activity {
         self.photos_told = Some(self.photos_told.map_or(photos, |told| told.min(photos)));
     }
 
+    pub fn brought(&mut self, how: Bring, result: &Brought, notices: &mut Notices) {
+        self.bringing = false;
+        let done = if how == Bring::Move {
+            "moved"
+        } else {
+            "copied"
+        };
+        if result.failed > 0 {
+            let error = result.error.as_deref().unwrap_or_default();
+            let what = counted(result.failed, "photo");
+            notices.problem(&format!("{what} could not be {done}: {error}"));
+        }
+        let mut notes = Vec::new();
+        let title = match (result.photos, result.known) {
+            (0, 0) if result.failed > 0 => return,
+            (0, 0) => "There are no photos in what you added".to_owned(),
+            (0, _) => "All photos are in the library already".to_owned(),
+            (new, known) => {
+                if known > 0 {
+                    notes.push(format!("{known} were there already"));
+                }
+                format!("{} {done} into the library", counted(new, "photo"))
+            }
+        };
+        match result.others {
+            0 => {}
+            1 => notes.push("1 other file left where it was".into()),
+            n => notes.push(format!("{n} other files left where they were")),
+        }
+        let note = notes.join(", ");
+        notices.done(Topic::Bring, &title, note, true, None);
+    }
+
     pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
         self.comparing = 0;
         let title = match count {
@@ -653,6 +691,21 @@ impl Activity {
 
     pub fn update(&mut self, now: f64, progress: &Progress, notices: &mut Notices) {
         self.update_import(now, progress, notices);
+        let [left, all] = progress.bringing;
+        if left > 0 {
+            self.bringing = true;
+            let done = 1.0 - left as f32 / all.max(1) as f32;
+            let note = format!("{} left", counted(left, "photo"));
+            notices.working(
+                Topic::Bring,
+                "Adding to the library",
+                note,
+                Some(done),
+                None,
+            );
+        } else if std::mem::take(&mut self.bringing) {
+            notices.dismiss(Topic::Bring);
+        }
         if progress.comparing > 0 {
             self.comparing = self.comparing.max(progress.comparing);
             let left = progress.comparing;
@@ -796,6 +849,7 @@ mod tests {
     use super::*;
 
     const IDLE: Progress = Progress {
+        bringing: [0; 2],
         folders_scanning: 0,
         files_left: 0,
         thumbs_left: 0,
@@ -928,6 +982,7 @@ mod tests {
     fn folders_are_reported_once_when_they_come_and_go() {
         let folder = |offline| {
             Arc::new(vec![Folder {
+                only: None,
                 id: FolderId(1),
                 path: "/media/Holiday".into(),
                 enabled: true,
@@ -1006,6 +1061,7 @@ mod tests {
             ..IDLE
         };
         activity.folders = Arc::new(vec![Folder {
+            only: None,
             id: FolderId(1),
             path: "/media/Holiday".into(),
             enabled: true,
@@ -1072,5 +1128,43 @@ mod tests {
             assert_eq!(notices.cards.len(), 1);
             assert_eq!(titles(&notices), ["Something went wrong"]);
         }
+    }
+
+    #[test]
+    fn what_was_copied_is_told_once_and_completely() {
+        let told = |result: Brought| {
+            let (mut activity, mut notices) = (Activity::default(), Notices::default());
+            let progress = Progress {
+                bringing: [3, 4],
+                ..IDLE
+            };
+            activity.update(0.0, &progress, &mut notices);
+            assert_eq!(notices.iter().next().unwrap().note, "3 photos left");
+            activity.brought(Bring::Move, &result, &mut notices);
+            activity.update(0.1, &IDLE, &mut notices);
+            let texts = notices.iter().map(|n| (n.title.clone(), n.note.clone()));
+            texts.collect::<Vec<_>>()
+        };
+        let all = told(Brought {
+            photos: 2,
+            known: 1,
+            others: 3,
+            ..Default::default()
+        });
+        let note = "1 were there already, 3 other files left where they were";
+        assert_eq!(
+            all,
+            [("2 photos moved into the library".into(), note.into())]
+        );
+        let failed = told(Brought {
+            failed: 1,
+            error: Some("a.jpg: full".into()),
+            ..Default::default()
+        });
+        assert!(failed.iter().any(|(title, note)| {
+            format!("{title} {note}").contains("1 photo could not be moved: a.jpg: full")
+        }));
+        let nothing = told(Brought::default());
+        assert_eq!(nothing[0].0, "There are no photos in what you added");
     }
 }

@@ -42,6 +42,14 @@ pub fn pick_folder(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static)
     });
 }
 
+/// Where photos are copied to unless the user chooses another place.
+pub fn usual_library() -> PathBuf {
+    let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    let pictures = std::env::var_os("XDG_PICTURES_DIR").map(PathBuf::from);
+    let home = std::env::var_os(home).map(|home| PathBuf::from(home).join("Pictures"));
+    pictures.or(home).unwrap_or_default().join("Memories")
+}
+
 /// Folders that belong into every library. The user chooses them here.
 pub fn photo_folders() -> Vec<PathBuf> {
     Vec::new()

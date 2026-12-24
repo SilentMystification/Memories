@@ -25,6 +25,16 @@ cargo run --release -p memories-app
 
 The program is `target\release\memories.exe`. It is one file and can be copied anywhere. It is not signed, so Windows warns when it was downloaded: "More info", then "Run anyway".
 
+## With Docker
+Builds the Windows and the Linux program on any computer with [Docker](https://docs.docker.com/get-docker/), without installing Rust or a compiler.
+
+- **Windows:** start Docker Desktop, then double-click `packaging\docker\build.cmd`.
+- **macOS and Linux:** `packaging/docker/build.sh`
+
+The results are `dist/windows/memories.exe` and `dist/linux/memories`. The first time took 3 minutes on 4 cores; later builds compile only what has changed. Docker cannot build the macOS and iOS apps, because Apple's tools run only on a Mac. On computers with an ARM processor the Linux program is for ARM as well, which was not tried.
+
+The Windows program is made with MinGW here, not with Microsoft's compiler as in CI. Behind a company proxy, see the comments in `packaging/docker/Dockerfile`.
+
 ## macOS
 ```
 xcode-select --install
@@ -98,6 +108,9 @@ Complete CI runs of pull request #1 keep builds for all systems at the bottom of
 | Linux | `~/.local/share/memories` |
 
 It holds the catalog, the thumbnails and `log.txt`. To start over, quit the app and delete the folder. Photos are never in it and are never changed, but **groups, tags, stars and colors exist only there**.
+
+## How long it takes
+Cargo compiles on all processors by itself, and nothing has to be set. On 4 cores a complete release build took under 2 minutes; its longest step, the final optimization, kept 3.6 of them busy. `cargo build --release -p memories-app --timings` writes a chart of what waited for what. To leave room for other programs, use `cargo build -j 4`.
 
 ## If something goes wrong
 - **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` has the reason for a crash, the GPU that was chosen and what the first frames did. Each start replaces it. Set `MEMORIES_LOG=1` to see the same in the terminal.

@@ -14,6 +14,7 @@ memories [OPTIONS] [FOLDER...]
 
 Folders given here are added to the library.
 
+  --drop PATH         Add a file or folder as if it was dropped onto the window
   --data-dir DIR      Keep the library somewhere else
   --one-window        Behave as on a phone, where there is only one window
   --screenshot FILE   Draw one PNG without a window, then quit
@@ -26,6 +27,7 @@ Folders given here are added to the library.
 #[derive(Debug, Default)]
 struct Arguments {
     folders: Vec<PathBuf>,
+    dropped: Vec<PathBuf>,
     data_dir: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     size: Option<[u32; 2]>,
@@ -60,6 +62,10 @@ fn parse(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argu
         match name.as_str() {
             "--help" | "-h" => return Err(HELP.into()),
             "--data-dir" => out.data_dir = Some(value()?.into()),
+            "--drop" => {
+                let path = std::path::absolute(value()?).map_err(|e| e.to_string())?;
+                out.dropped.push(path);
+            }
             "--screenshot" => out.screenshot = Some(value()?.into()),
             "--size" => {
                 let text = value()?.to_string_lossy().into_owned();
@@ -116,6 +122,7 @@ fn run() -> Result<(), String> {
         Some(file) => screenshot::run(
             data_dir,
             arguments.folders,
+            arguments.dropped,
             file,
             arguments.size.unwrap_or([1280, 800]),
             &arguments.keys,
@@ -123,7 +130,12 @@ fn run() -> Result<(), String> {
         None => {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             platform::keep_log(&data_dir);
-            window::run(data_dir, arguments.folders, arguments.one_window)
+            window::run(
+                data_dir,
+                arguments.folders,
+                arguments.dropped,
+                arguments.one_window,
+            )
         }
     }
 }
