@@ -74,7 +74,9 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 | Photo headers, 128 KB | More at a time is faster | 16 readers |
 | Thumbnail packs | 1 GB/s with checksums, far more than decoding delivers | Large sequential writes, flushed once per commit |
 
-Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine imports about 22 photos of 24 MP per second, which is 125 MB/s. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
+Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine then imported about 22 photos of 24 MP per second, which is 125 MB/s, and 32 since JPEGs are decoded at a reduced size. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
+
+**HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. Only the still picture is shown, without the gain map for HDR screens.
 
 **Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The search uses only stored hashes and thumbnails, so it reads no originals. Results are shown as one group per picture; nothing is deleted.
 

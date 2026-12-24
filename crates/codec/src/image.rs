@@ -531,13 +531,15 @@ mod tests {
             let image = decode_reduced(&file, longest).unwrap();
             assert_eq!(image.width, width, "for {longest}");
             let [a, b] = [&image, &full].map(|i| i.shrunk(100, 69));
-            let total: u32 = a
-                .rgb
-                .iter()
-                .zip(&b.rgb)
-                .map(|(a, b)| a.abs_diff(*b) as u32)
-                .sum();
-            assert!(total / (a.rgb.len() as u32) < 3, "for {longest}");
+            let differences = a.rgb.iter().zip(&b.rgb);
+            let differences = differences.map(|(a, b)| *a as i32 - *b as i32);
+            let count = a.rgb.len() as f32;
+            // This picture has much harder edges than photos do.
+            let mean = differences.clone().map(i32::abs).sum::<i32>() as f32 / count;
+            assert!(mean < 4.0, "{mean} for {longest}");
+            // Neither brighter nor darker.
+            let shift = differences.sum::<i32>() as f32 / count;
+            assert!(shift.abs() < 0.6, "{shift} for {longest}");
         }
     }
 

@@ -57,7 +57,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
 - Color profiles based on lookup tables, and CMYK.
-- RAW files without a JPEG are counted but not shown. HEIC is not supported.
+- RAW files without a JPEG are counted but not shown.
 - RAW files are not hashed. They follow their JPEG by name.
 - Photos imported but not yet turned into thumbnails have no hash, so they are not recognized if they move before that.
 - Reclaiming space in ThumbDB after photos are removed or replaced.
