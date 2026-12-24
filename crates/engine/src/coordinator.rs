@@ -3,7 +3,7 @@
 use crate::duplicates::DuplicateSet;
 use crate::scene::Scene;
 use crate::tiny::TinyAtlas;
-use crate::work::{self, Context, Events, Slots, Work};
+use crate::work::{self, Context, Events, Slots, Watched, Work};
 use crate::{Event, Preferences, Progress, Source, Want};
 use memories_catalog::Catalog;
 use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
@@ -11,6 +11,7 @@ use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
+use notify::Watcher as _;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -85,6 +86,7 @@ struct Coordinator {
     events: Events,
     catalog: Arc<Catalog>,
     reader: Reader,
+    watcher: Watched,
     work: Lane<Work>,
     reads: Lane<(PhotoId, ThumbSize)>,
     preferences: Preferences,
@@ -170,13 +172,14 @@ pub(crate) fn run(
             }
         })
     };
+    let watcher: Watched = Arc::new(Mutex::new(watcher.ok()));
     let context = Context {
         catalog: catalog.clone(),
         reader: reader.clone(),
         store,
         commands: Mutex::new(commands),
         events: Mutex::new(events.clone()),
-        watcher: Mutex::new(watcher.ok()),
+        watcher: watcher.clone(),
     };
     // One more than the cores, because reading files leaves the CPU idle.
     let work = scheduler.add_lane(
@@ -188,6 +191,7 @@ pub(crate) fn run(
         events,
         catalog,
         reader,
+        watcher,
         work,
         reads,
         preferences,
@@ -325,12 +329,14 @@ impl Coordinator {
                 Err(error) => self.problem(error),
             },
             Command::MoveFolder(folder, path) => {
+                self.stop_watching(folder);
                 let result = self.catalog.move_folder(folder, path).wait();
                 self.failed.clear();
                 self.scan_at.insert(folder, Instant::now());
                 self.after(result);
             }
             Command::RemoveFolder(folder) => {
+                self.stop_watching(folder);
                 self.files.retain(|(owner, _)| *owner != folder);
                 self.scan_at.remove(&folder);
                 self.lone_raw.remove(&folder);
@@ -443,6 +449,16 @@ impl Coordinator {
                     }
                 }
             }
+        }
+    }
+
+    /// Windows keeps a watched folder open, which would get in the user's way.
+    fn stop_watching(&self, folder: FolderId) {
+        let snapshot = self.catalog.snapshot();
+        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((watcher, folder)) = watcher.as_mut().zip(snapshot.folder(folder)) {
+            // Fails if it was never watched.
+            let _ = watcher.unwatch(&folder.path);
         }
     }
 

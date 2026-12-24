@@ -7,7 +7,7 @@ use crate::Error;
 use memories_core::{PhotoId, ThumbSize};
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{BufReader, ErrorKind, Read, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, PoisonError, RwLock};
 
@@ -315,7 +315,7 @@ impl ThumbDb {
             .and_then(|()| self.index.sync_data());
         if let Err(error) = written {
             // Part of a record would misalign all later ones.
-            self.broken = self.index.set_len(self.index_len).is_err();
+            self.broken = cut(&mut self.index, self.index_len).is_err();
             return Err(error.into());
         }
         self.index_len += bytes.len() as u64;
@@ -417,15 +417,27 @@ impl ThumbDb {
     }
 }
 
+/// Not in append mode: Windows does not let such files be shortened. Whoever
+/// opens or shortens the index leaves its position at the end.
+fn open_index(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new().read(true).write(true).open(path)
+}
+
+fn cut(file: &mut File, length: u64) -> std::io::Result<()> {
+    file.set_len(length)?;
+    file.seek(SeekFrom::Start(length))?;
+    Ok(())
+}
+
 fn load(dir: &Path) -> Result<Loaded, Error> {
     let path = dir.join("index");
-    let file = match OpenOptions::new().read(true).append(true).open(&path) {
+    let mut file = match open_index(&path) {
         Ok(file) => file,
         Err(error) if error.kind() == ErrorKind::NotFound => return rebuild(dir),
         Err(error) => return Err(error.into()),
     };
     let mut bytes = Vec::new();
-    BufReader::new(&file).read_to_end(&mut bytes)?;
+    file.read_to_end(&mut bytes)?;
     match read_file_header(&bytes, INDEX_MAGIC) {
         Some(version) if version > VERSION => return Err(Error::NewerFormat(version)),
         Some(_) => {}
@@ -448,7 +460,7 @@ fn load(dir: &Path) -> Result<Loaded, Error> {
     let index_len = (FILE_HEADER + good * INDEX_RECORD) as u64;
     recovery.index_tail_bytes = bytes.len() as u64 - index_len;
     if recovery.index_tail_bytes > 0 {
-        file.set_len(index_len)?;
+        cut(&mut file, index_len)?;
         file.sync_data()?;
     }
     Ok(Loaded {
@@ -539,12 +551,11 @@ fn rebuild(dir: &Path) -> Result<Loaded, Error> {
     drop(file);
     std::fs::rename(&temporary, dir.join("index"))?;
     sync_dir(dir)?;
+    let mut index = open_index(&dir.join("index"))?;
+    index.seek(SeekFrom::End(0))?;
     Ok(Loaded {
         records,
-        index: OpenOptions::new()
-            .read(true)
-            .append(true)
-            .open(dir.join("index"))?,
+        index,
         index_len: bytes.len() as u64,
         recovery: Recovery {
             rebuilt: had_packs,

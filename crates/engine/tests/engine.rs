@@ -27,6 +27,16 @@ fn write_photo(path: &Path, seed: u64, day: u32) {
     fs::write(path, file).unwrap();
 }
 
+/// Renames a folder as soon as no scan is reading it. Windows refuses before.
+/// If the engine kept folders open for longer, this would fail.
+fn rename(from: &Path, to: &Path) {
+    let start = Instant::now();
+    while let Err(error) = fs::rename(from, to) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Collects what a UI would remember.
 struct Ui {
     engine: Engine,
@@ -209,7 +219,7 @@ fn follows_changes_on_disk() {
     assert!(ui.scene.snapshot.photos.position(id).is_some());
 
     // The drive disappears: photos stay, marked offline.
-    fs::rename(&photos, dir.path().join("elsewhere")).unwrap();
+    rename(&photos, &dir.path().join("elsewhere"));
     ui.engine.rescan();
     ui.until("offline", |ui| ui.scene.snapshot.folders[0].offline);
     assert_eq!(ui.scene.base.len(), 3);
@@ -261,7 +271,7 @@ fn finds_photos_again_after_everything_moved() {
 
     // The root gets a new name, and the user says where it is.
     let elsewhere = dir.path().join("elsewhere");
-    fs::rename(&photos, &elsewhere).unwrap();
+    rename(&photos, &elsewhere);
     let folder = ui.scene.snapshot.folders[0].id;
     ui.engine.move_folder(folder, elsewhere.clone());
     let photos = elsewhere;
@@ -272,7 +282,7 @@ fn finds_photos_again_after_everything_moved() {
 
     // It gets another name and is simply added again.
     let renamed = dir.path().join("renamed");
-    fs::rename(&photos, &renamed).unwrap();
+    rename(&photos, &renamed);
     ui.engine.add_folder(renamed);
     ui.until("the new root", |ui| {
         let snapshot = &ui.scene.snapshot;

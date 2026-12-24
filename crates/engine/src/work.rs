@@ -37,6 +37,9 @@ impl Events {
     }
 }
 
+/// Reports changes in the folders. `None` if the system cannot do that.
+pub(crate) type Watched = Arc<Mutex<Option<RecommendedWatcher>>>;
+
 pub(crate) type Slots = Arc<Vec<(PhotoId, u32)>>;
 
 pub(crate) enum Work {
@@ -78,7 +81,7 @@ pub(crate) struct Context {
     pub store: Lane<Store>,
     pub commands: Mutex<Sender<Command>>,
     pub events: Mutex<Events>,
-    pub watcher: Mutex<Option<RecommendedWatcher>>,
+    pub watcher: Watched,
 }
 
 impl Context {
