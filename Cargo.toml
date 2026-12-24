@@ -10,6 +10,7 @@ license = "MIT"
 [workspace.dependencies]
 memories-core = { path = "crates/core" }
 memories-codec = { path = "crates/codec" }
+memories-scheduler = { path = "crates/scheduler" }
 memories-testkit = { path = "crates/testkit" }
 jpeg-encoder = "0.6"
 zune-jpeg = "0.5"

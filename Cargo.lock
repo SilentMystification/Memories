@@ -21,6 +21,13 @@ name = "memories-core"
 version = "0.1.0"
 
 [[package]]
+name = "memories-scheduler"
+version = "0.1.0"
+dependencies = [
+ "memories-core",
+]
+
+[[package]]
 name = "memories-testkit"
 version = "0.1.0"
 dependencies = [
