@@ -58,13 +58,15 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 
 **Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
 
+**Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. Paired RAW files follow their JPEG by name and are not hashed yet.
+
 **Clusters.** An ordered list of criteria (for example device, then day) produces nested groups by sorting columns. Clusters are packed as circles, with photos on a jittered spiral seeded by photo ID. Each photo's slot is saved, and new photos take free outer slots so existing ones do not move.
 
 **Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.
 
 **UI.** The render thread does no file, database or lock-waiting work; it reads immutable snapshots. Photos are drawn instanced, with visibility culling and per-zoom tiers.
 
-**Navigation.** The whole window is one continuous pan/zoom canvas, from the entire library at a glance, through clouds and nested clusters, to a single photo. Zoom centers on the cursor. There are no separate pages for these levels. Controls float above the canvas and do not zoom. Photos and labels change level of detail with on-screen size, and a missing thumbnail shows the next smaller one, never a blank or a stall.
+**Navigation.** The whole window is one continuous pan/zoom canvas, from the entire library at a glance, through clouds and nested clusters, to a single photo. Zoom centers on the cursor. There are no separate pages for these levels. Controls float above the canvas and do not zoom. Touch and mouse with keyboard are equal: the same gestures come from fingers, mouse, trackpad and keys, a right click equals a long press, and tappable areas are at least 48 logical pixels. Photos and labels change level of detail with on-screen size, and a missing thumbnail shows the next smaller one, never a blank or a stall.
 
 **Assets.** Icons are vector shapes in code and gradients are shaders. Text is the exception: system fonts are loaded and rasterized at runtime. The app icon is the only bundled image.
 

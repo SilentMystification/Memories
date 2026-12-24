@@ -1,0 +1,71 @@
+# Handoff: cloud/m1-engine
+
+Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
+
+## Try it first
+`cargo run --release -p memories-app`, then choose a folder. See `docs/development.md` for controls and tools.
+
+## Done
+| Part | State |
+|---|---|
+| Workspace | Passes fmt, clippy and tests. The untested code compiled as it was; formatting was the only failure. |
+| `codec` | Coefficients match zune-jpeg. CPU decoding, orientation, resizing in linear light, BC1. |
+| `scheduler` | Priorities, cancellation, batches, bounded queues. Submitting never waits for work. |
+| `thumbdb` | Append-only packs and index. Survives truncation at the tested points, damage and a lost index. |
+| `catalog` | SQLite with one writer thread; columns in memory. |
+| `cluster` | Nested groups, stable slots, no overlaps. |
+| `gpu`, GPU JPEG | **Draft.** Entropy decoding only, up to coefficients. The app does not use it yet. |
+| `ingest`, `engine` | Scan, EXIF, RAW+JPEG pairing, offline drives, folder watching, moved photos, thumbnails, originals. |
+| `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
+
+## Checks that passed
+Linux x86-64, Rust 1.97, Mesa lavapipe (a software GPU):
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
+- The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
+- `cargo check` of `thumbdb`, `gpu`, `codec` and `scheduler` for Windows and macOS targets. The app itself was not checked for them here.
+
+## Measured
+4 virtual cores of an Intel Xeon at 2.3 GHz, release build. Nothing here says anything about GPU speed.
+
+| What | Result |
+|---|---|
+| Layout of 1M photos | 0.15 to 0.24 s depending on grouping |
+| Loading a catalog of 1M photos | 0.23 s |
+| Inserting 1M photos into the catalog | 6.0 s |
+| Thumbnails of one 24 MP JPEG on one core | 0.14 s: decoding 0.10 s, resizing and BC1 0.05 s |
+| Synchronization passes, synthetic 4:2:0 at quality 95 | 18 with 1024-bit subsequences, 10 with 2048 |
+
+At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is the case for the GPU decoder.
+
+## Not verified
+- **Any real GPU**, and any speed on one. Everything was drawn by lavapipe.
+- Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
+- Real photos. All tests use synthetic images.
+- The app with 1M photos. Only layout and catalog were measured at that size.
+
+## Missing
+- GPU decoding after the coefficients (inverse DCT, color, resize, BC1), then using it for import, and the second GPU.
+- "Open in New Window". It belongs in a menu for right click and long press, which now show photo details.
+- The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
+- Color profiles: wide-gamut photos look slightly dull.
+- RAW files without a JPEG are counted but not shown. HEIC is not supported.
+- RAW files are not hashed. They follow their JPEG by name.
+- Photos imported but not yet turned into thumbnails have no hash, so they are not recognized if they move before that.
+- Reclaiming space in ThumbDB after photos are removed or replaced.
+- Thumbnails on screen are not refreshed when the photo file changes, until they leave the cache.
+
+## Decisions to know about
+- Small and large thumbnails are in separate packs, so zoomed-out views read little.
+- One worker per lane is kept free of import work, so viewing stays responsive.
+- `ThumbDb` starts a new pack after a crash instead of cutting the old one.
+- An empty folder that used to have photos counts as disconnected, not as everything deleted.
+- JPEGs with components named R, G, B go to the CPU decoder.
+
+## Questions for the user
+1. Your local session was to own `ui` and `app`. If it has started on them, which version should stay?
+2. Default grouping is year, then day. Would you prefer device, then day?
+3. If a photo exists twice, both copies are shown. Should identical files be shown once?
+4. Should RAW files be hashed too? It means reading 25 to 50 MB more per photo, as low-priority work.
+5. Could you run `sync_passes` on some of your own photos? It decides the settings of the GPU decoder.

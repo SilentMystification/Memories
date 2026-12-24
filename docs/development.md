@@ -1,0 +1,46 @@
+# Development
+
+## Quick changes
+`cargo run -p memories-app` rebuilds only the crates that changed. On the 4-core cloud machine that took 3 s after an edit in `ui` and 1 s after one in `cluster`. The dev profile optimizes our code lightly, dependencies fully, and keeps only line numbers for debugging.
+
+**Shaders reload while the app runs.** Save a file in `crates/ui/src/shaders` and a development build shows it within half a second. Errors go to the terminal and the old shader stays.
+
+To check on every save: `cargo install bacon`, then `bacon clippy` or `bacon test`.
+
+## Try it without your own photos
+```
+cargo run --release -p memories-testkit --example make_library -- /tmp/photos 1500
+cargo run -p memories-app -- --data-dir /tmp/library /tmp/photos
+```
+`--data-dir` keeps test data apart from your real library.
+
+## See the UI without a window
+```
+cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys settings
+```
+This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
+
+## GPU tests
+They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
+
+## Measurements
+```
+cargo test --release -p memories-cluster -- --ignored --nocapture
+cargo test --release -p memories-catalog -- --ignored --nocapture
+cargo test --release -p memories-codec -- --ignored --nocapture
+cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
+```
+
+## Controls
+| | Touch | Mouse | Keys |
+|---|---|---|---|
+| Move | drag, flick | drag | arrows |
+| Zoom | pinch | wheel | + and - |
+| Open photo or group | tap | click | Enter |
+| Next photo | | | left, right |
+| Back out | tap the open photo | click it | Escape |
+| Photo details | long press | right click | |
+| Show everything | button | button | Home or 0 |
+| Settings, add folder, rescan | buttons | buttons | S, O, F5 |
+| Full screen | | | F11 or F |
+| Reach any control | | | Tab, Enter |

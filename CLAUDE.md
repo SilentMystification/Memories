@@ -4,6 +4,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 
 ## Commands
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
+- Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`
 - Test one crate: `cargo test -p memories-core`
 
 ## Rules
@@ -12,6 +13,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - **Heavy work goes through the scheduler** with a `Priority`. Do not start your own thread pools.
 - **Keep one photo's GPU stages on one GPU.** Avoid reading results back to the CPU between stages.
 - **Treat photo files as untrusted input.** Malformed files return errors; they must not panic or allocate without limits.
+- **Touch and mouse with keyboard are equal.** No action may need hovering or a right click; a long press does the same as a right click. Tappable areas are at least 48 logical pixels.
 - **No bundled images or fonts** except the app icon. Icons are vector shapes in code.
 - New third-party dependencies need a reason in the PR description. Do not add UI toolkits.
 
