@@ -1,0 +1,84 @@
+# Architecture
+
+```
+UI (render thread) --commands--> Engine --> Scheduler --> CPU workers / I/O / GPU 0..n
+       ^                           |
+       +---- snapshots, events ----+--> Catalog (metadata) + ThumbDB (pixels)
+```
+
+Cargo workspace; each crate has one owner at a time, so agents can work in parallel:
+
+| Crate | Responsibility |
+|---|---|
+| `core` | IDs, shared types, traits, errors, settings |
+| `scheduler` | Priorities, cancellation, batching, backpressure |
+| `gpu` | Device discovery, memory budgets, compute batches |
+| `codec` | JPEG parser, GPU JPEG decoder, CPU fallback, RAW previews, HEIC |
+| `catalog` | Photo metadata, folders, inferred values |
+| `thumbdb` | Packed thumbnail storage |
+| `ingest` | Scan, EXIF, change detection, RAW+JPEG pairing |
+| `cluster` | Nested grouping and scatter layout |
+| `engine` | UI-independent API over everything above |
+| `ui` | Renderer, text, vector icons, widgets, photo canvas |
+| `app` | Executable, windows, native folder picker |
+| `testkit` | Synthetic libraries, image comparison, benchmarks |
+
+`engine` is the portable API the prompt asks about. It runs in-process, so it adds no serialization cost.
+
+**Scheduler.** Priority order: visible now, near the viewport, import, maintenance. Off-screen requests are cancelled. `wgpu` shares one queue per device between drawing and compute, so background GPU batches are kept to a few milliseconds.
+
+**Two GPUs.** One GPU renders. A second takes whole import batches, and every stage for a photo stays on one GPU. A short startup benchmark decides whether the second GPU is worth using. Single-GPU systems use the same path.
+
+**GPU JPEG decoder** (highest-risk component)
+1. CPU parses headers and packs many files into one upload.
+2. Shaders do parallel Huffman decoding (self-synchronizing subsequences, or restart markers when present), then DC prefix sum, dequantization, inverse DCT and color conversion.
+3. Thumbnails use a reduced-size inverse DCT, then resize and texture compression on the same GPU.
+4. Any validation failure sends that file to the CPU decoder. One bad file cannot fail its batch.
+
+EXIF orientation is applied, and embedded color profiles are converted to sRGB.
+
+**ThumbDB.** Append-only pack files plus an index, written in large sequential blocks. Thumbnails are stored GPU-compressed (BC1), so viewing needs no decode step.
+
+The longest side is a power of two. The user picks the maximum, from 8 up to the hard cap `ThumbSize::MAX` (currently 1024). The default is 512. Every smaller power of two down to 8 px is stored too. Photos are never upscaled.
+
+| Maximum | Per 3:2 photo, all sizes | 100k photos | 1M photos |
+|---|---|---|---|
+| 256 px | about 29 KB | 3 GB | 29 GB |
+| 512 px | about 117 KB | 12 GB | 117 GB |
+| 1024 px | about 465 KB | 47 GB | 465 GB |
+
+The 8 px size always stays in memory; larger sizes stream in as needed.
+
+**Originals when zoomed in.** Once a photo covers more screen pixels than its largest thumbnail, the original file is decoded and replaces it.
+- The largest thumbnail stays visible until the original is ready, then the two crossfade.
+- Decoding targets the on-screen size (1/4, 1/2 or full resolution), so a 24 MP photo is not fully decoded to fill 1000 pixels.
+- Only photos in view are decoded, nearest the cursor first. Requests are cancelled when photos leave the view, and fast zooming or panning does not start any.
+- Decoded originals live only in the RAM and VRAM caches and are never stored on disk.
+- If the original is offline or unreadable, the largest thumbnail stays.
+
+**Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
+
+**Clusters.** An ordered list of criteria (for example device, then day) produces nested groups by sorting columns. Clusters are packed as circles, with photos on a jittered spiral seeded by photo ID. Each photo's slot is saved, and new photos take free outer slots so existing ones do not move.
+
+**Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.
+
+**UI.** The render thread does no file, database or lock-waiting work; it reads immutable snapshots. Photos are drawn instanced, with visibility culling and per-zoom tiers.
+
+**Navigation.** The whole window is one continuous pan/zoom canvas, from the entire library at a glance, through clouds and nested clusters, to a single photo. Zoom centers on the cursor. There are no separate pages for these levels. Controls float above the canvas and do not zoom. Photos and labels change level of detail with on-screen size, and a missing thumbnail shows the next smaller one, never a blank or a stall.
+
+**Assets.** Icons are vector shapes in code and gradients are shaders. Text is the exception: system fonts are loaded and rasterized at runtime. The app icon is the only bundled image.
+
+**Background themes** (outside / inside), dithered in the shader because dark gradients show banding:
+
+| Theme | Outside | Inside |
+|---|---|---|
+| Paper | `#FFFFFF` | `#C9CCD1` |
+| Midnight | `#0A1230` | `#2A1745` |
+| Ember | `#2E0A12` | `#24123A` |
+| Deep sea | `#06181F` | `#123A42` |
+| Graphite | `#0E0F11` | `#2A2C30` |
+
+Neighboring hues at similar darkness blend cleanly and keep attention on the photos. Strong color affects how photos look, so the single-photo view fades to neutral.
+
+**Dependencies.** `winit`, `wgpu`, `fontdb`, `swash`, `rusqlite` (bundled), `zune-jpeg`, `png`, an EXIF parser, and `rfd` for the native folder picker. `rfd` goes slightly beyond "foundations", but avoids writing a file browser.
+
