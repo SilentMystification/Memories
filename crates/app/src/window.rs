@@ -174,6 +174,19 @@ impl App {
         let surface = instance.create_surface(window.clone()).map_err(text)?;
         let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
         let (config, format) = configure(&gpu, &surface, &window)?;
+        platform::note(|| {
+            format!(
+                "window {:?} in {:?}, scale {}, surface {}x{} {:?}, {} ({:?})",
+                window.inner_size(),
+                window.outer_size(),
+                window.scale_factor(),
+                config.width,
+                config.height,
+                config.format,
+                gpu.info.name,
+                gpu.info.backend
+            )
+        });
 
         let proxy = self.proxy.clone();
         let waker = Arc::new(move || {
@@ -364,6 +377,7 @@ impl Running {
             Phone::Done => return,
         };
         self.phone = if ready { Phone::Done } else { Phone::Asked };
+        platform::note(|| format!("photos can be looked for: {ready}"));
         if !ready {
             return;
         }
@@ -459,7 +473,20 @@ impl Running {
         let viewer = &mut open.tabs[open.active].viewer;
         viewer.set_insets(insets);
         viewer.set_tabs(&titles, open.active);
-        let texture = match surface.get_current_texture() {
+        let current = surface.get_current_texture();
+        platform::note(|| {
+            let state = match &current {
+                Current::Success(_) => "ready",
+                Current::Suboptimal(_) => "suboptimal",
+                Current::Occluded => "occluded",
+                Current::Outdated => "outdated",
+                Current::Lost => "lost",
+                _ => "not available",
+            };
+            let photos = viewer.scene().base.len();
+            format!("frame at {now:.2} s: surface {state}, {photos} photos")
+        });
+        let texture = match current {
             Current::Success(texture) | Current::Suboptimal(texture) => texture,
             // Minimized or covered. An event follows when that changes.
             Current::Occluded => return,
@@ -499,6 +526,7 @@ fn point(position: PhysicalPosition<f64>) -> Point {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        platform::note(|| "resumed".into());
         if let Some(running) = &mut self.running {
             if let Err(error) = running.restore() {
                 self.error = Some(error);
@@ -517,6 +545,7 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         // Android destroys what is behind them.
+        platform::note(|| "suspended".into());
         for open in self.running.iter_mut().flat_map(|r| &mut r.windows) {
             open.surface = None;
         }

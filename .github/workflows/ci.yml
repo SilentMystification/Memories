@@ -107,6 +107,7 @@ jobs:
       # Starts it on an emulated phone and takes pictures of it.
       - run: sudo apt-get install -y imagemagick > /dev/null
       - run: packaging/android/try.sh memories-android.apk pictures
+        timeout-minutes: 15
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -130,6 +131,7 @@ jobs:
           if-no-files-found: error
       - run: packaging/ios/build.sh simulator/Memories.app simulator
       - run: packaging/ios/try.sh simulator/Memories.app pictures
+        timeout-minutes: 15
       - if: always()
         uses: actions/upload-artifact@v4
         with:

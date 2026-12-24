@@ -13,6 +13,8 @@ xcrun simctl bootstatus "$phone"
 finish() {
   echo "--- messages of the app"
   cat "$pictures/err.txt" || true
+  echo "--- threads"
+  head -c 12000 "$pictures/threads.txt" || true
   xcrun simctl spawn "$phone" log show --last 4m --style compact \
     --predicate 'process == "memories" AND messageType >= 16' | tail -30 || true
   find ~/Library/Logs/DiagnosticReports -name "memories*" -exec head -c 6000 {} \; || true
@@ -31,6 +33,8 @@ cargo run --quiet -p memories-testkit --example make_library -- "$folder/Camera"
 xcrun simctl launch --stdout="$pictures/out.txt" --stderr="$pictures/err.txt" "$phone" app.memories
 sleep 25
 xcrun simctl io "$phone" screenshot "$pictures/1-photos.png"
+# What all threads are doing.
+sample memories 1 -file "$pictures/threads.txt" > /dev/null || true
 # Another app in front, and back.
 xcrun simctl launch "$phone" com.apple.Preferences
 sleep 3
@@ -45,3 +49,4 @@ if [ -z "$first" ] || [ "$first" = - ] || [ "$first" != "$second" ]; then
   echo "the app has ended"
   exit 1
 fi
+cargo run --quiet -p memories-testkit --example check_picture -- "$pictures"/*.png

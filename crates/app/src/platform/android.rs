@@ -39,7 +39,7 @@ pub fn app() -> Option<&'static AndroidApp> {
 }
 
 /// Shown by `adb logcat -s Memories`.
-fn log(message: &str) {
+pub fn log(message: &str) {
     #[link(name = "log")]
     unsafe extern "C" {
         fn __android_log_write(

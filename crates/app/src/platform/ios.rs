@@ -60,3 +60,7 @@ pub fn may_read_photos() -> bool {
 pub fn album() -> Option<Arc<dyn Album>> {
     Some(Arc::new(photos::Library))
 }
+
+pub fn log(message: &str) {
+    eprintln!("{message}");
+}

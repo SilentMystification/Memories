@@ -9,7 +9,14 @@ mkdir -p "$2"
 pictures=$(realpath "$2")
 cd "$(dirname "$0")/../.."
 export PATH=$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | tail -1):$PATH
+# Nothing here takes longer, unless something hangs.
+adb() { timeout 90 adb "$@"; }
 image="system-images;android-34;default;x86_64"
+# So that the log shows where time goes.
+PS4='+ $(date +%T) '
+set -x
+# A server started later would keep the output of this script open.
+adb start-server > /dev/null 2>&1
 sudo chmod 666 /dev/kvm || true
 # `yes` fails when nobody listens any more.
 (set +o pipefail; yes | sdkmanager --install "$image" emulator platform-tools > /dev/null)
@@ -17,6 +24,7 @@ echo no | avdmanager create avd --force --name phone --package "$image" --device
 emulator -avd phone -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect \
   > "$pictures/emulator.txt" 2>&1 &
 finish() {
+  set +x
   adb logcat -d -t 3000 > "$pictures/log.txt" || true
   adb emu kill || true
   echo "--- messages of the app"
@@ -24,14 +32,14 @@ finish() {
   packaging/print_pictures.sh "$pictures"
 }
 trap finish EXIT
-timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
+command timeout 300 adb wait-for-device shell 'until [ "$(getprop sys.boot_completed)" = 1 ]; do sleep 2; done'
 
 # Synthetic photos, where a camera would put them.
 cargo run --quiet -p memories-testkit --example make_library -- /tmp/phone-photos 60
 adb push /tmp/phone-photos /sdcard/DCIM/Camera > /dev/null
 adb shell "content call --uri content://media --method scan_volume --arg external_primary" > /dev/null
 adb install "$apk"
-start() { adb shell am start -W -n app.memories/android.app.NativeActivity; }
+start() { adb shell am start -n app.memories/android.app.NativeActivity; }
 picture() { adb exec-out screencap -p > "$pictures/$1.png"; }
 running() { adb shell pidof app.memories > /dev/null || { echo "the app has ended ($1)"; exit 1; }; }
 start
@@ -56,3 +64,4 @@ adb shell input swipe $((${size%x*} / 2)) $((${size#*x} / 2)) $((${size%x*} / 2)
 sleep 2
 picture 4-menu
 running "after a long press"
+cargo run --quiet -p memories-testkit --example check_picture -- "$pictures"/[2-4]*.png
