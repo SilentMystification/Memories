@@ -483,6 +483,11 @@ impl Photos {
         self.originals.get(&photo).map(|sharp| sharp.longest)
     }
 
+    pub fn original_opacity(&self, photo: PhotoId, now: f64) -> Option<f32> {
+        let sharp = self.originals.get(&photo)?;
+        Some(fade(sharp.loaded, now))
+    }
+
     fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {
         let mut budget = UPLOAD_BUDGET;
         while budget > 0 {

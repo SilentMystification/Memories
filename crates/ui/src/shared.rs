@@ -171,6 +171,12 @@ impl Shared {
         self.photos.original_size(photo)
     }
 
+    /// For tests and measurements: how much of the original of a photo shows.
+    #[doc(hidden)]
+    pub fn original_opacity(&self, photo: memories_engine::PhotoId, now: f64) -> Option<f32> {
+        self.photos.original_opacity(photo, now)
+    }
+
     pub(crate) fn theme(&self) -> &'static Theme {
         by_name(&self.preferences.theme)
     }
