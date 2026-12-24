@@ -32,6 +32,15 @@ pub struct Theme {
     pub caution: Color,
 }
 
+/// For the values of the field "Color", in their order.
+pub const LABELS: [Color; 5] = [
+    rgb(0xE5484D),
+    rgb(0xF5C518),
+    rgb(0x46A758),
+    rgb(0x3E8BFF),
+    rgb(0x9B5DE5),
+];
+
 const LIGHT: Color = rgb(0xF2F3F5);
 
 pub const THEMES: [Theme; 5] = [

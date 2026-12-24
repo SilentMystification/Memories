@@ -16,6 +16,8 @@ pub enum Icon {
     Plus,
     Minus,
     Warning,
+    /// Removes the last letter.
+    Erase,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -85,6 +87,18 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             path(&[[0.0, -0.75], [0.0, 0.75]]);
         }
         Icon::Minus => path(&[[-0.75, 0.0], [0.75, 0.0]]),
+        Icon::Erase => {
+            path(&[
+                [-1.0, 0.0],
+                [-0.45, -0.6],
+                [1.0, -0.6],
+                [1.0, 0.6],
+                [-0.45, 0.6],
+                [-1.0, 0.0],
+            ]);
+            path(&[[0.0, -0.25], [0.5, 0.25]]);
+            path(&[[0.5, -0.25], [0.0, 0.25]]);
+        }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);
             path(&[[0.0, -0.25], [0.0, 0.25]]);

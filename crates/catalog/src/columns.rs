@@ -1,3 +1,4 @@
+use crate::fields::Fields;
 use memories_core::{FolderId, PhotoId};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -169,6 +170,7 @@ pub struct Snapshot {
     pub folders: Arc<Vec<Folder>>,
     pub devices: Arc<Vec<Device>>,
     pub photos: Arc<Columns>,
+    pub fields: Arc<Fields>,
 }
 
 impl Snapshot {

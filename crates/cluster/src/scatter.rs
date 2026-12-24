@@ -1,6 +1,6 @@
 //! Photos within one group: a sunflower spiral with a little jitter.
 
-use crate::{Placed, Sorted};
+use crate::{Placed, Slot, Sorted};
 use memories_core::PhotoId;
 
 /// Jitter radius. Two neighbors can approach each other by twice this.
@@ -30,15 +30,16 @@ pub fn photo_offset(photo: PhotoId, slot: u32) -> (f64, f64) {
 /// Photos without a saved slot, in order of time, take slots outside all others.
 pub(crate) fn fill(
     members: &[Sorted],
-    saved: &[(PhotoId, u32)],
+    place: u64,
+    saved: &[Slot],
     out: &mut Vec<Placed>,
-    new_slots: &mut Vec<(PhotoId, u32)>,
+    new_slots: &mut Vec<Slot>,
 ) -> f64 {
     let mut slots: Vec<Option<u32>> = members
         .iter()
         .map(|p| {
-            let i = saved.binary_search_by_key(&p.id, |s| s.0).ok()?;
-            Some(saved[i].1)
+            let found = saved.binary_search_by_key(&(p.id, place), |s| (s.photo, s.place));
+            Some(saved[found.ok()?].slot)
         })
         .collect();
     // A photo whose date changed arrives with a slot from its old group.
@@ -57,7 +58,11 @@ pub(crate) fn fill(
         let slot = slot.unwrap_or_else(|| {
             let slot = next;
             next = next.saturating_add(1);
-            new_slots.push((photo.id, slot));
+            new_slots.push(Slot {
+                photo: photo.id,
+                place,
+                slot,
+            });
             slot
         });
         if photo.shown {

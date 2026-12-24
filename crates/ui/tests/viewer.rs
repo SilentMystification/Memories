@@ -1,6 +1,6 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
-use memories_engine::{Criterion, Engine, GpuImport};
+use memories_engine::{fields, Criterion, Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
@@ -333,7 +333,7 @@ fn the_cloud_drifts_only_when_nobody_is_busy_with_it() {
 
     // Settings and menus stop it for as long as they are open.
     for control in [Input::Key(Key::Settings), Input::Secondary(position(&test))] {
-        test.input(control);
+        test.input(control.clone());
         run(&mut test, 1.0);
         let held = position(&test);
         run(&mut test, 5.0);
@@ -716,4 +716,189 @@ fn a_window_for_one_photo_shows_all_its_pixels() {
         assert!((width - zoom).abs() < 1.0, "{width}");
     }
     assert_eq!(place(&test), [400.0, 300.0]);
+}
+
+const ASSIGN_PHOTO: u64 = 916;
+const ASSIGN_GROUP: u64 = 917;
+const RENAME: u64 = 918;
+const DELETE: u64 = 919;
+const UNASSIGN: u64 = 920;
+const STARS: u64 = 930;
+const COLORS: u64 = 940;
+const PICKER_ROWS: u64 = 3010;
+const PICKER_KEYS: u64 = 3100;
+/// Groups made by the user, in "Group photos by".
+const GROUP_BY_GROUP: u64 = 100 + fields::GROUP as u64;
+
+impl Test {
+    /// How a menu is opened with a finger or a mouse.
+    fn menu(&mut self, kind: PointerKind, at: Point) {
+        match kind {
+            Mouse => self.input(Input::Secondary(at)),
+            Touch => {
+                self.input(Input::Down(Touch, 7, at));
+                self.now += 0.6;
+                self.frame();
+                self.input(Input::Up(Touch, 7, at));
+            }
+        }
+        self.rest();
+    }
+
+    /// Names and sizes of the groups directly inside everything.
+    fn groups(&self) -> Vec<(String, u32)> {
+        let scene = self.viewer.scene();
+        let groups = scene.layout.groups.iter().zip(&scene.labels);
+        let groups = groups.filter(|(group, _)| group.depth == 1);
+        groups.map(|(g, label)| (label.clone(), g.count)).collect()
+    }
+
+    fn values(&self, photo: memories_engine::PhotoId) -> Vec<String> {
+        let scene = self.viewer.scene();
+        let index = (0..scene.base.len()).find(|&i| scene.photo_id(i) == photo);
+        let values = scene.values(index.unwrap());
+        values.iter().map(|value| value.name.clone()).collect()
+    }
+}
+
+#[test]
+fn photos_are_put_into_groups_and_grouped_by_them() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let at = test.viewer.photo_position(2);
+
+    // With mouse and keyboard.
+    test.menu(Mouse, at);
+    test.tap_control(Mouse, ASSIGN_PHOTO);
+    assert!(test.viewer.wants_text());
+    test.input(Input::Text("Romf".into()));
+    test.input(Input::Key(Key::Backspace));
+    test.input(Input::Text("e".into()));
+    test.input(Input::Key(Key::Enter));
+    test.until("the group", |t| t.values(photo) == ["Rome"]);
+    assert!(!test.viewer.wants_text());
+    assert_eq!(test.titles(), ["Photo added to Rome"]);
+
+    // With fingers only, on the keys of the window.
+    let other = test.viewer.scene().photo_id(5);
+    test.menu(Touch, test.viewer.photo_position(5));
+    test.tap_control(Touch, ASSIGN_PHOTO);
+    for key in ["o", "s", "l", "o"] {
+        let n = key.as_bytes()[0] - b'a';
+        test.tap_control(Touch, PICKER_KEYS + n as u64);
+    }
+    test.tap_control(Touch, PICKER_ROWS);
+    test.until("the group", |t| t.values(other) == ["Oslo"]);
+    // The first letters are enough for one that exists.
+    test.menu(Touch, test.viewer.photo_position(5));
+    test.tap_control(Touch, ASSIGN_PHOTO);
+    test.tap_control(Touch, PICKER_KEYS + 17);
+    test.tap_control(Touch, PICKER_ROWS);
+    test.until("both", |t| t.values(other) == ["Rome", "Oslo"]);
+
+    // Grouped by them, one photo is in both.
+    test.step = 0.2;
+    test.until("quiet", |t| t.titles().is_empty());
+    test.step = 1.0 / 60.0;
+    test.tap_control(Touch, SETTINGS);
+    for criterion in [10 + 2, 10 + 4, GROUP_BY_GROUP] {
+        // Year and day are on at first.
+        test.tap_control(Touch, criterion);
+    }
+    test.tap_control(Touch, CLOSE);
+    let expected = |list: &[(&str, u32)]| -> Vec<(String, u32)> {
+        list.iter()
+            .map(|(name, n)| (name.to_string(), *n))
+            .collect()
+    };
+    let groups = expected(&[("Oslo", 1), ("Rome", 2), ("No group", 7)]);
+    test.until("the groups", |t| t.groups() == groups);
+    assert_eq!(test.viewer.scene().base.len(), 10);
+    test.rest();
+
+    // A group can be put into another one, like any other group.
+    let rome = |t: &Test, inside: memories_engine::PhotoId| {
+        let scene = t.viewer.scene();
+        let place = (0..scene.base.len()).find(|&i| {
+            let group = scene.base[i].group as usize;
+            scene.photo_id(i) == inside && scene.labels[group] == "Rome"
+        });
+        t.viewer.photo_position(place.unwrap())
+    };
+    test.menu(Mouse, rome(&test, photo));
+    test.tap_control(Mouse, ASSIGN_GROUP);
+    test.input(Input::Text("Trips".into()));
+    test.input(Input::Key(Key::Enter));
+    let groups = expected(&[("Oslo", 1), ("Rome", 2), ("Trips", 2), ("No group", 7)]);
+    test.until("the groups", |t| t.groups() == groups);
+    test.rest();
+
+    // Renaming, removing one photo, and deleting after a question.
+    test.menu(Mouse, rome(&test, photo));
+    test.tap_control(Mouse, RENAME);
+    test.input(Input::Text(" 2024".into()));
+    test.input(Input::Key(Key::Enter));
+    test.until("the name", |t| t.values(photo) == ["Rome 2024", "Trips"]);
+    test.rest();
+    let place = |t: &Test, label: &str| {
+        let scene = t.viewer.scene();
+        let index = (0..scene.base.len())
+            .find(|&i| scene.labels[scene.base[i].group as usize] == label)
+            .unwrap();
+        t.viewer.photo_position(index)
+    };
+    test.menu(Touch, place(&test, "Oslo"));
+    test.tap_control(Touch, UNASSIGN);
+    test.until("without Oslo", |t| {
+        t.groups().iter().all(|(name, _)| name != "Oslo")
+    });
+    test.rest();
+    test.menu(Touch, place(&test, "Trips"));
+    test.tap_control(Touch, DELETE);
+    assert_eq!(test.groups().len(), 3, "only asked so far");
+    test.tap_control(Touch, DELETE);
+    let groups = expected(&[("Rome 2024", 2), ("No group", 7)]);
+    test.until("the groups", |t| t.groups() == groups);
+}
+
+#[test]
+fn photos_get_stars_and_colors() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let mark = move |t: &Test| {
+        let mark = t.viewer.scene().marks.get(&photo).copied();
+        mark.map(|mark| (mark.stars, mark.color))
+    };
+    let at = test.viewer.photo_position(2);
+    for kind in [Touch, Mouse] {
+        test.menu(kind, at);
+        test.tap_control(kind, STARS + 3);
+        test.until("stars", |t| mark(t) == Some((4, None)));
+        test.menu(kind, at);
+        test.tap_control(kind, COLORS + 2);
+        test.until("a color", |t| mark(t) == Some((4, Some(2))));
+        // The same again takes it away.
+        test.menu(kind, at);
+        test.tap_control(kind, STARS + 3);
+        test.until("no stars", |t| mark(t) == Some((0, Some(2))));
+        test.menu(kind, at);
+        test.tap_control(kind, COLORS + 2);
+        test.until("nothing", |t| mark(t).is_none());
+    }
+    // The keys of Lightroom, for the open photo.
+    test.input(Input::Key(Key::Digit(3)));
+    test.input(Input::Key(Key::Enter));
+    let open = test.viewer.focused().unwrap();
+    let photo = test.viewer.scene().photo_id(open);
+    let mark = move |t: &Test| {
+        let mark = t.viewer.scene().marks.get(&photo).copied();
+        mark.map(|mark| (mark.stars, mark.color))
+    };
+    assert!(test.viewer.scene().marks.is_empty(), "no photo was open");
+    test.input(Input::Key(Key::Digit(5)));
+    test.input(Input::Key(Key::Digit(7)));
+    test.until("both", |t| mark(t) == Some((5, Some(1))));
+    test.input(Input::Key(Key::Digit(0)));
+    test.until("only the color", |t| mark(t) == Some((0, Some(1))));
+    assert_eq!(test.viewer.focused(), Some(open));
 }

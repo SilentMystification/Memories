@@ -29,7 +29,35 @@ pub struct Photos<'a> {
     /// `u32::MAX` when unknown.
     pub device: &'a [u32],
     pub folder: &'a [FolderId],
+    /// The fields among the criteria. Others are ignored, and photos have no
+    /// value in one that is not here.
+    pub fields: &'a [Field],
 }
+
+/// Values that the user has given to photos. A photo with several is in several
+/// groups.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Field {
+    /// As in [`Criterion::Field`].
+    pub id: u32,
+    /// [`Group::key`] of each value, in the order that groups are placed in.
+    pub keys: Vec<i64>,
+    /// Index of a photo and index into `keys`. Sorted, without repetitions.
+    pub members: Vec<(u32, u32)>,
+}
+
+/// Fixes where a photo sits within its group.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Slot {
+    pub photo: PhotoId,
+    /// Tells the groups of a photo apart that is in several. 0 without any
+    /// value in a field.
+    pub place: u64,
+    pub slot: u32,
+}
+
+/// A photo is shown at most this many times, however many values it has.
+const MOST_PLACES: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Group {
@@ -44,6 +72,8 @@ pub struct Group {
     pub radius: f64,
     /// Range in [`Layout::photos`], including nested groups.
     pub photos: std::ops::Range<u32>,
+    /// Different photos in that range. A photo can be in several nested groups.
+    pub count: u32,
     /// Index after the last nested group. Groups are stored parents first, so
     /// the children of group `g` start at `g + 1`, each followed by the group
     /// at its own `end`.
@@ -65,7 +95,7 @@ pub struct Layout {
     /// Shown photos. Those of one group are next to each other.
     pub photos: Vec<Placed>,
     /// Slots assigned by this call. Save them and pass them in next time.
-    pub new_slots: Vec<(PhotoId, u32)>,
+    pub new_slots: Vec<Slot>,
 }
 
 impl Layout {
@@ -86,28 +116,42 @@ impl Layout {
     }
 }
 
+#[derive(Clone, Copy)]
 struct Sorted {
     keys: [i64; MAX_LEVELS],
     taken: i64,
     id: PhotoId,
     row: u32,
+    /// See [`Slot::place`].
+    place: u64,
     shown: bool,
+}
+
+impl Sorted {
+    /// The same photo with a value at a level.
+    fn with(&self, level: usize, field: &Field, value: u32) -> Self {
+        let mut keys = self.keys;
+        keys[level] = value.into();
+        // Follows what the value is, not its order, which can change.
+        let mark = (field.keys[value as usize] as u64) << 3 | (level as u64 + 1);
+        let place = (self.place ^ mark).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        Self {
+            keys,
+            place: place ^ place >> 32,
+            ..*self
+        }
+    }
 }
 
 /// Groups and places photos. The same input always gives the same result.
 ///
 /// `shown` lists the rows to display, ascending. The others keep their slots so
 /// that hiding and showing a folder changes nothing. `saved` holds the slots
-/// from earlier calls with the same criteria, sorted by photo.
+/// from earlier calls with the same criteria, sorted.
 ///
 /// A photo with a saved slot keeps its position within its group. Groups are
 /// placed in key order and sized in steps, so they rarely move either.
-pub fn layout(
-    photos: Photos,
-    shown: &[u32],
-    criteria: &[Criterion],
-    saved: &[(PhotoId, u32)],
-) -> Layout {
+pub fn layout(photos: Photos, shown: &[u32], criteria: &[Criterion], saved: &[Slot]) -> Layout {
     assert!(criteria.len() <= MAX_LEVELS);
     let count = photos.id.len();
     assert!(
@@ -117,26 +161,79 @@ pub fn layout(
     for &row in shown {
         is_shown[row as usize] = true;
     }
-    let mut sorted: Vec<Sorted> = (0..count)
-        .map(|i| {
-            let mut keys = [0; MAX_LEVELS];
-            for (key, criterion) in keys.iter_mut().zip(criteria) {
-                *key = criterion.key(photos.taken[i], photos.device[i], photos.folder[i]);
-            }
-            Sorted {
-                keys,
-                taken: photos.taken[i],
-                id: photos.id[i],
-                row: i as u32,
-                shown: is_shown[i],
-            }
+    // For each level: the field it is about, and how far its members were read.
+    let mut fields: Vec<Option<(&Field, usize)>> = criteria
+        .iter()
+        .map(|criterion| match criterion {
+            Criterion::Field(id) => photos.fields.iter().find(|f| f.id == *id).map(|f| (f, 0)),
+            _ => None,
         })
         .collect();
+    let mut sorted: Vec<Sorted> = Vec::with_capacity(count);
+    for i in 0..count {
+        let mut keys = [0; MAX_LEVELS];
+        for (key, criterion) in keys.iter_mut().zip(criteria) {
+            *key = criterion.key(photos.taken[i], photos.device[i], photos.folder[i]);
+        }
+        let first = sorted.len();
+        sorted.push(Sorted {
+            keys,
+            taken: photos.taken[i],
+            id: photos.id[i],
+            row: i as u32,
+            place: 0,
+            shown: is_shown[i],
+        });
+        for (level, field) in fields.iter_mut().enumerate() {
+            let Some((field, read)) = field else { continue };
+            let start = *read;
+            while field.members.get(*read).is_some_and(|m| m.0 == i as u32) {
+                *read += 1;
+            }
+            let values = &field.members[start..*read];
+            // One entry for each combination of values.
+            for old in first..sorted.len() {
+                for &(_, value) in values.iter().skip(1) {
+                    if sorted.len() - first >= MOST_PLACES {
+                        break;
+                    }
+                    let entry = sorted[old].with(level, field, value);
+                    sorted.push(entry);
+                }
+                if let Some(&(_, value)) = values.first() {
+                    sorted[old] = sorted[old].with(level, field, value);
+                }
+            }
+        }
+    }
     sorted.sort_unstable_by_key(|p| (p.keys, p.taken, p.id));
 
+    // Only with fields can a group hold a photo twice.
+    let several = fields.iter().any(Option::is_some);
+    let mut seen = vec![0; if several { count } else { 0 }];
     let mut out = Layout::default();
     out.photos.reserve(shown.len());
-    build(&mut out, &sorted, criteria.len(), 0, 0, NO_PARENT, saved);
+    if !sorted.is_empty() {
+        build(
+            &mut out,
+            &sorted,
+            criteria.len(),
+            0,
+            0,
+            NO_PARENT,
+            saved,
+            &mut seen,
+        );
+    }
+    // Until here, values were numbered in the order they are placed in.
+    for group in &mut out.groups {
+        let level = (group.depth as usize).checked_sub(1);
+        if let Some(Some((field, _))) = level.map(|level| fields[level]) {
+            if group.key != NO_KEY {
+                group.key = field.keys[group.key as usize];
+            }
+        }
+    }
     if out.groups.is_empty() {
         return out;
     }
@@ -161,6 +258,7 @@ pub fn layout(
 
 /// Adds the group holding `members` and everything nested in it. Returns its
 /// index, or `None` if nothing in it is shown.
+#[allow(clippy::too_many_arguments)]
 fn build(
     out: &mut Layout,
     members: &[Sorted],
@@ -168,7 +266,8 @@ fn build(
     depth: usize,
     key: i64,
     parent: u32,
-    saved: &[(PhotoId, u32)],
+    saved: &[Slot],
+    seen: &mut [u32],
 ) -> Option<u32> {
     let index = out.groups.len() as u32;
     let first_photo = out.photos.len() as u32;
@@ -180,15 +279,31 @@ fn build(
         y: 0.0,
         radius: 0.0,
         photos: 0..0,
+        count: 0,
         end: 0,
     });
     let radius = if depth == levels {
-        scatter::fill(members, saved, &mut out.photos, &mut out.new_slots)
+        scatter::fill(
+            members,
+            members[0].place,
+            saved,
+            &mut out.photos,
+            &mut out.new_slots,
+        )
     } else {
         let mut children = Vec::new();
         for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
             let key = group[0].keys[depth];
-            children.extend(build(out, group, levels, depth + 1, key, index, saved));
+            children.extend(build(
+                out,
+                group,
+                levels,
+                depth + 1,
+                key,
+                index,
+                saved,
+                seen,
+            ));
         }
         let mut circles: Vec<Circle> = children
             .iter()
@@ -216,9 +331,21 @@ fn build(
         return None;
     }
     let end = out.groups.len() as u32;
+    let mut count = last_photo - first_photo;
+    if !seen.is_empty() && depth < levels {
+        // Each group leaves its own mark, so nothing has to be cleared.
+        let mark = index + 1;
+        count = 0;
+        for photo in &out.photos[first_photo as usize..] {
+            let seen = &mut seen[photo.row as usize];
+            count += (*seen != mark) as u32;
+            *seen = mark;
+        }
+    }
     let group = &mut out.groups[index as usize];
     group.radius = radius;
     group.photos = first_photo..last_photo;
+    group.count = count;
     group.end = end;
     Some(index)
 }

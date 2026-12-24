@@ -1,0 +1,493 @@
+//! Asks for the name of a group or tag, and suggests those that exist.
+
+use crate::icons::Icon;
+use crate::menu::ease;
+use crate::shape::Effect;
+use crate::theme::alpha;
+use crate::widgets::{Id, Widgets, TARGET};
+use crate::Rect;
+use memories_engine::{fields, Fields, PhotoId};
+
+/// Logical pixels.
+const WIDTH: f32 = 440.0;
+const PADDING: f32 = 12.0;
+const GAP: f32 = 6.0;
+const MOST_ROWS: usize = 6;
+/// Seconds to appear, and to disappear.
+const OPENING: f64 = 0.2;
+const CLOSING: f64 = 0.13;
+
+/// Identifiers of the controls.
+const CLOSE: Id = 3000;
+const FIELD: Id = 3001;
+const ROWS: Id = 3010;
+const KEYS: Id = 3100;
+/// Longest text that can be typed, in characters.
+const LONGEST: usize = 80;
+
+/// What the name is for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Purpose {
+    Assign(Vec<PhotoId>),
+    Rename(u32),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Assign {
+        photos: Vec<PhotoId>,
+        field: String,
+        value: String,
+    },
+    Rename(u32, String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Suggestion {
+    /// Empty for one that would be new.
+    label: String,
+    field: String,
+    value: String,
+    new: bool,
+}
+
+pub struct Picker {
+    purpose: Purpose,
+    title: String,
+    pub text: String,
+    suggestions: Vec<Suggestion>,
+    selected: usize,
+    /// Opened by a finger, so there may be no keyboard.
+    keyboard: bool,
+    shown: f32,
+    closing: bool,
+    /// Seconds since the last letter, for the blinking cursor.
+    idle: f64,
+}
+
+/// Splits `Person: Anna`. Anything else is the name of a group.
+pub fn parse(text: &str) -> Option<(String, String)> {
+    let text = text.trim();
+    let split = text.split_once(':').map(|(a, b)| (a.trim(), b.trim()));
+    // Not the time in "Dinner 18:30".
+    let field = |(name, value): &(&str, &str)| {
+        name.contains(char::is_alphabetic) && !name.contains(char::is_numeric) && !value.is_empty()
+    };
+    let (name, value) = split.filter(field).unwrap_or(("Group", text));
+    (!value.is_empty()).then(|| (name.to_owned(), value.to_owned()))
+}
+
+/// How well a name fits what was typed. Lower is better.
+fn fit(label: &str, value: &str, typed: &str) -> Option<u8> {
+    let (label, value) = (label.to_lowercase(), value.to_lowercase());
+    if value.starts_with(typed) || label.starts_with(typed) {
+        return Some(0);
+    }
+    let words = value.split(|c: char| !c.is_alphanumeric());
+    if words.into_iter().any(|word| word.starts_with(typed)) {
+        return Some(1);
+    }
+    label.contains(typed).then_some(2)
+}
+
+fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
+    let typed = text.trim().to_lowercase();
+    let mut found: Vec<(u8, Suggestion)> = Vec::new();
+    for field in &known.fields {
+        for value in known.values_of(field.id) {
+            let label = match field.id {
+                fields::GROUP => value.name.clone(),
+                _ => format!("{}: {}", field.name, value.name),
+            };
+            let Some(fit) = fit(&label, &value.name, &typed) else {
+                continue;
+            };
+            found.push((
+                fit,
+                Suggestion {
+                    label,
+                    field: field.name.clone(),
+                    value: value.name.clone(),
+                    new: false,
+                },
+            ));
+        }
+    }
+    // Groups come first, and otherwise the order stays.
+    found.sort_by_key(|(fit, _)| *fit);
+    let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
+    if let Some((field, value)) = parse(text) {
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        let exists = out
+            .iter()
+            .any(|s| same(&s.field, &field) && same(&s.value, &value));
+        let closed = known
+            .fields
+            .iter()
+            .any(|f| f.exclusive && same(&f.name, &field));
+        if !exists && !closed {
+            out.push(Suggestion {
+                label: String::new(),
+                field,
+                value,
+                new: true,
+            });
+        }
+    }
+    out
+}
+
+impl Picker {
+    pub fn new(purpose: Purpose, title: String, text: String, known: &Fields, touch: bool) -> Self {
+        let mut picker = Self {
+            purpose,
+            title,
+            text,
+            suggestions: Vec::new(),
+            selected: 0,
+            keyboard: touch,
+            shown: 0.0,
+            closing: false,
+            idle: 0.0,
+        };
+        picker.renew(known);
+        picker
+    }
+
+    /// The text or the known names have changed.
+    pub fn renew(&mut self, known: &Fields) {
+        self.suggestions = match self.purpose {
+            Purpose::Assign(_) => suggest(known, &self.text),
+            Purpose::Rename(_) => Vec::new(),
+        };
+        self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
+    }
+
+    pub fn close(&mut self) {
+        self.closing = true;
+    }
+
+    pub fn is_open(&self) -> bool {
+        !self.closing
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.closing && self.shown == 0.0
+    }
+
+    /// Returns whether it is still moving.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        let (goal, step) = if self.closing {
+            (0.0, -seconds / CLOSING)
+        } else {
+            (1.0, seconds / OPENING)
+        };
+        self.shown = (self.shown + step as f32).clamp(0.0, 1.0);
+        self.idle += seconds;
+        self.shown != goal
+    }
+
+    pub fn typed(&mut self, text: &str, known: &Fields) {
+        let letters = text.chars().filter(|c| !c.is_control());
+        self.text.extend(letters);
+        self.text = self.text.chars().take(LONGEST).collect();
+        self.edited(known);
+    }
+
+    pub fn erase(&mut self, known: &Fields) {
+        self.text.pop();
+        self.edited(known);
+    }
+
+    fn edited(&mut self, known: &Fields) {
+        (self.selected, self.idle) = (0, 0.0);
+        self.renew(known);
+    }
+
+    /// Moves the selection by one.
+    pub fn select(&mut self, down: bool) {
+        let count = self.suggestions.len().max(1);
+        let step = if down { 1 } else { count - 1 };
+        self.selected = (self.selected + step) % count;
+    }
+
+    /// Takes over the selected suggestion as text.
+    pub fn complete(&mut self, known: &Fields) {
+        if let Some(chosen) = self.suggestions.get(self.selected).filter(|s| !s.new) {
+            self.text.clone_from(&chosen.label);
+            self.edited(known);
+        }
+    }
+
+    /// What the Enter key stands for.
+    pub fn answer(&self) -> Option<Answer> {
+        self.answer_with(self.selected)
+    }
+
+    fn answer_with(&self, row: usize) -> Option<Answer> {
+        match &self.purpose {
+            Purpose::Assign(photos) => {
+                let chosen = self.suggestions.get(row)?;
+                Some(Answer::Assign {
+                    photos: photos.clone(),
+                    field: chosen.field.clone(),
+                    value: chosen.value.clone(),
+                })
+            }
+            Purpose::Rename(value) => {
+                let name = self.text.trim();
+                (!name.is_empty()).then(|| Answer::Rename(*value, name.to_owned()))
+            }
+        }
+    }
+
+    /// Returns what was chosen by tapping.
+    pub fn draw(&mut self, ui: &mut Widgets, [w, h]: [f32; 2], known: &Fields) -> Option<Answer> {
+        let s = ui.scale;
+        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
+        let width = (WIDTH * s).min(w - 2.0 * padding);
+        let inner = width - 2.0 * padding;
+        // Letters, digits, colon, space and erase.
+        let columns = ((inner + 4.0 * s) / (row + 4.0 * s)).floor().max(1.0) as usize;
+        let letters = "abcdefghijklmnopqrstuvwxyz0123456789:";
+        let key_rows = if self.keyboard {
+            (letters.len() + 2).div_ceil(columns)
+        } else {
+            0
+        };
+        let keys = key_rows as f32 * (row + 4.0 * s);
+        let top = padding + 2.0 * (row + gap);
+        let room = ((h - 2.0 * padding - top - keys) / (row + gap))
+            .floor()
+            .max(1.0) as usize;
+        let rename = matches!(self.purpose, Purpose::Rename(_));
+        let visible = if rename {
+            1
+        } else {
+            self.suggestions.len().min(room).min(MOST_ROWS)
+        };
+        let height = top + visible as f32 * (row + gap) + keys + padding - gap;
+        let area = Rect::new(
+            (w - width) / 2.0,
+            ((h - height) * 0.3).max(0.0),
+            width,
+            height,
+        );
+        ui.inert = self.closing;
+        let shown = ease(self.shown);
+        ui.shapes.effect(Effect {
+            origin: [area.x + width / 2.0, area.y],
+            scale: 0.9 + 0.1 * shown,
+            opacity: shown,
+        });
+        ui.surface(area, 16.0);
+        let left = area.x + padding;
+        let mut y = area.y + padding / 2.0;
+        ui.label(&self.title, left, y + row / 2.0, inner - row, 15.0, 0.85);
+        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
+        if ui.icon_button(CLOSE, close, Icon::Close) {
+            self.close();
+        }
+        y += row + gap;
+
+        let field = Rect::new(left, y, inner, row);
+        if ui.target(FIELD, field).0 {
+            // For those who have no other keyboard.
+            self.keyboard = !self.keyboard;
+        }
+        let theme = ui.theme;
+        ui.shapes.bordered(
+            field,
+            10.0 * s,
+            alpha(theme.ink, 0.06),
+            1.5 * s,
+            theme.accent,
+        );
+        let (size, middle) = (16.0 * s, y + row / 2.0);
+        let room = inner - 28.0 * s;
+        // The end stays visible, because that is where letters are added.
+        let mut shown_text = self.text.as_str();
+        while ui.text.width(shown_text, size) > room {
+            let mut rest = shown_text.chars();
+            rest.next();
+            shown_text = rest.as_str();
+        }
+        let end = ui.text.width(shown_text, size);
+        let text_x = left + 12.0 * s;
+        if shown_text.is_empty() {
+            let hint = if rename {
+                "New name"
+            } else {
+                "Name, or for example Person: Anna"
+            };
+            ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+        } else {
+            ui.text
+                .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
+        }
+        if self.idle % 1.0 < 0.55 {
+            let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
+            ui.shapes.rounded(line, s, theme.accent);
+        }
+        y += row + gap;
+
+        let mut answer = None;
+        // The selection is always among those that are visible.
+        let first = (self.selected + 1).saturating_sub(visible);
+        for i in 0..visible {
+            let rect = Rect::new(left, y, inner, row);
+            let id = ROWS + i as Id;
+            let clicked = if rename {
+                ui.button(id, rect, None, "Rename", true)
+            } else {
+                let suggestion = &self.suggestions[first + i];
+                let label = match suggestion {
+                    s if !s.new => s.label.clone(),
+                    s if s.field == "Group" => format!("Create “{}”", s.value),
+                    s => format!("Create “{}” in “{}”", s.value, s.field),
+                };
+                let icon = suggestion.new.then_some(Icon::Plus);
+                ui.button(id, rect, icon, &label, first + i == self.selected)
+            };
+            if clicked {
+                answer = self.answer_with(first + i);
+            }
+            y += row + gap;
+        }
+
+        if self.keyboard {
+            let step = row + 4.0 * s;
+            let wide = (inner + 4.0 * s) / columns as f32;
+            let place = |i: usize| {
+                let (column, line) = (i % columns, i / columns);
+                let x = left + column as f32 * wide;
+                Rect::new(x, y + line as f32 * step, wide - 4.0 * s, row)
+            };
+            // Names usually start with capital letters.
+            let capital = self.text.chars().last().is_none_or(char::is_whitespace);
+            let mut typed = None;
+            for (i, letter) in letters.chars().enumerate() {
+                let letter = if capital {
+                    letter.to_ascii_uppercase()
+                } else {
+                    letter
+                };
+                let label = letter.to_string();
+                if ui.button(KEYS + i as Id, place(i), None, &label, false) {
+                    typed = Some(label);
+                }
+            }
+            let count = letters.len();
+            if ui.button(KEYS + count as Id, place(count), None, "␣", false) {
+                typed = Some(" ".into());
+            }
+            let erase = place(count + 1);
+            if ui.icon_button(KEYS + count as Id + 1, erase, Icon::Erase) {
+                self.erase(known);
+            }
+            if let Some(text) = typed {
+                self.typed(&text, known);
+            }
+        }
+        ui.shapes.effect(Effect::NONE);
+        ui.inert = false;
+        answer
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memories_engine::{Field, Value};
+
+    fn known() -> Fields {
+        let field = |id, name: &str, exclusive| Field {
+            id,
+            name: name.into(),
+            exclusive,
+        };
+        let value = |id, field, name: &str| Value {
+            id,
+            field,
+            name: name.into(),
+            photos: Default::default(),
+        };
+        Fields {
+            fields: vec![
+                field(1, "Group", false),
+                field(3, "Color", true),
+                field(4, "Person", false),
+            ],
+            values: vec![
+                value(1, 1, "Trip to Rome"),
+                value(2, 1, "Romance"),
+                value(3, 3, "Red"),
+                value(4, 4, "Roman"),
+            ],
+        }
+    }
+
+    fn labels(text: &str) -> Vec<String> {
+        let found = suggest(&known(), text);
+        found
+            .into_iter()
+            .map(|s| {
+                if s.new {
+                    format!("+{}/{}", s.field, s.value)
+                } else {
+                    s.label
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tags_have_a_field_and_groups_do_not() {
+        let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
+        assert_eq!(parse(" Rome 2024 "), pair("Group", "Rome 2024"));
+        assert_eq!(parse("Person:  Anna B"), pair("Person", "Anna B"));
+        assert_eq!(parse("Dinner 18:30"), pair("Group", "Dinner 18:30"));
+        assert_eq!(parse("Person:"), pair("Group", "Person:"));
+        assert_eq!(parse("  "), None);
+    }
+
+    #[test]
+    fn suggests_the_best_matches_first() {
+        let all = ["Romance", "Trip to Rome", "Color: Red", "Person: Roman"];
+        assert_eq!(labels(""), all);
+        let expected = ["Romance", "Person: Roman", "Trip to Rome", "+Group/rom"];
+        assert_eq!(labels("rom"), expected);
+        // Case does not make a new one.
+        assert_eq!(labels("romance"), ["Romance"]);
+        assert_eq!(labels("person: r"), ["Person: Roman", "+person/r"]);
+        // Colors are as they are.
+        assert_eq!(labels("color: x"), [""; 0]);
+        assert_eq!(labels("City: Rome"), ["+City/Rome"]);
+    }
+
+    #[test]
+    fn typing_selecting_and_completing() {
+        let known = known();
+        let photos = vec![PhotoId(5)];
+        let purpose = Purpose::Assign(photos.clone());
+        let mut picker = Picker::new(purpose, "Add".into(), String::new(), &known, false);
+        picker.typed("ro\nx", &known);
+        picker.erase(&known);
+        assert_eq!(picker.text, "ro");
+        picker.select(true);
+        let assign = |field: &str, value: &str| {
+            Some(Answer::Assign {
+                photos: photos.clone(),
+                field: field.into(),
+                value: value.into(),
+            })
+        };
+        assert_eq!(picker.answer(), assign("Person", "Roman"));
+        picker.complete(&known);
+        assert_eq!(picker.text, "Person: Roman");
+        picker.typed("a", &known);
+        assert_eq!(picker.answer(), assign("Person", "Romana"));
+        picker.select(false);
+        assert_eq!(picker.answer(), assign("Person", "Romana"), "only one");
+    }
+}

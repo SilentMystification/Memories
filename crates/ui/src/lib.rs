@@ -13,6 +13,7 @@ mod motion;
 mod notices;
 mod panel;
 mod photos;
+mod picker;
 mod renderer;
 mod shape;
 mod shared;

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
+use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -37,6 +37,8 @@ struct OpenWindow {
     viewer: Viewer,
     cursor: Point,
     shift: bool,
+    /// The system was told that text is wanted.
+    typing: bool,
     /// When to draw again if nothing happens before.
     next: Option<Instant>,
 }
@@ -236,6 +238,7 @@ impl Running {
             config,
             cursor: [0.0; 2],
             shift: false,
+            typing: false,
             next: None,
         });
     }
@@ -328,6 +331,12 @@ impl Running {
             ..Default::default()
         });
         let next = open.viewer.frame(&mut self.shared, &view, now);
+        // Lets the system compose letters, and show its keyboard if it has one.
+        let typing = open.viewer.wants_text();
+        if typing != open.typing {
+            open.window.set_ime_allowed(typing);
+            open.typing = typing;
+        }
         open.window.pre_present_notify();
         self.gpu.queue.present(texture);
         open.next = match next {
@@ -442,7 +451,14 @@ impl ApplicationHandler<UserEvent> for App {
                 open.shift = modifiers.state().shift_key();
                 return;
             }
+            WindowEvent::Ime(Ime::Commit(text)) if open.viewer.wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
+                // While a name is typed, letters are letters.
+                let typed = event.text.as_ref().filter(|_| open.viewer.wants_text());
+                let letters = typed.filter(|text| !text.chars().any(char::is_control));
+                if let Some(text) = letters {
+                    return running.input(id, Input::Text(text.to_string()));
+                }
                 match key(&event.logical_key, open.shift) {
                     Some(key) => Input::Key(key),
                     None => return,
@@ -503,6 +519,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::Tab => Key::Tab(shift),
             NamedKey::ContextMenu => Key::Menu,
             NamedKey::F10 if shift => Key::Menu,
+            NamedKey::Backspace => Key::Backspace,
             NamedKey::F5 => Key::Rescan,
             NamedKey::F11 => Key::Fullscreen,
             _ => return None,
@@ -510,7 +527,10 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
         WinitKey::Character(text) => match text.as_str() {
             "+" | "=" => Key::Plus,
             "-" => Key::Minus,
-            "0" => Key::Home,
+            "g" | "G" => Key::AddToGroup,
+            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
+                Key::Digit(digit.as_bytes()[0] - b'0')
+            }
             "," | "s" | "S" => Key::Settings,
             "o" | "O" => Key::AddFolder,
             "d" | "D" => Key::FindDuplicates,

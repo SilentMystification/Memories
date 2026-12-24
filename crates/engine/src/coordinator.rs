@@ -50,6 +50,11 @@ pub(crate) enum Command {
     OpenView(ViewId, View),
     CloseView(ViewId),
     Locate(PhotoId),
+    Assign(Vec<PhotoId>, String, String),
+    Unassign(Vec<PhotoId>, u32),
+    Clear(Vec<PhotoId>, u32),
+    RenameValue(u32, String),
+    RemoveValue(u32),
     SetPreferences(Preferences),
     Want(Vec<Want>),
     Quit,
@@ -493,6 +498,29 @@ impl Coordinator {
                 self.changed_by_user();
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::Assign(photos, field, value) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.assign(photos, &field, &value).wait();
+                self.after(result.map(drop));
+            }
+            Command::Unassign(photos, value) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.unassign(photos, value).wait();
+                self.after(result);
+            }
+            Command::Clear(photos, field) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.clear(photos, field).wait();
+                self.after(result);
+            }
+            Command::RenameValue(value, name) => {
+                let result = self.catalog.rename_value(value, &name).wait();
+                self.after(result);
+            }
+            Command::RemoveValue(value) => {
+                let result = self.catalog.remove_value(value).wait();
+                self.after(result);
+            }
             Command::Locate(photo) => {
                 if let Ok(path) = self.catalog.photo_path(photo) {
                     let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
@@ -634,6 +662,16 @@ impl Coordinator {
         }
     }
 
+    /// Another file of a picture may be shown one day, and has to be in the same
+    /// groups then.
+    fn all_versions(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
+        let versions = &self.scene.versions;
+        let others = photos.iter().filter_map(|photo| versions.get(photo));
+        let others: Vec<PhotoId> = others.flatten().copied().collect();
+        photos.extend(others);
+        photos
+    }
+
     fn problem(&self, error: impl std::fmt::Display) {
         self.events.send(Event::Problem(error.to_string()));
     }
@@ -694,10 +732,11 @@ impl Coordinator {
         } else {
             let mut all = Arc::unwrap_or_clone(slots);
             // A photo that lost its slot to another one gets a second entry.
-            let replaced: HashSet<PhotoId> = new.iter().map(|s| s.0).collect();
-            all.retain(|slot| !replaced.contains(&slot.0));
+            let replaced: HashSet<_> = new.iter().map(|s| (s.photo, s.place)).collect();
+            all.retain(|slot| !replaced.contains(&(slot.photo, slot.place)));
             all.extend(&new);
             all.sort_unstable();
+            let new = new.iter().map(|s| (s.photo, s.place, s.slot)).collect();
             self.catalog.save_slots(name.clone(), new);
             Arc::new(all)
         };
@@ -849,7 +888,13 @@ impl Coordinator {
         if !appended {
             self.epoch += 1;
         }
-        let criteria = self.preferences.criteria.clone();
+        // A field may have gone with its last value.
+        let exists = |criterion: &&Criterion| match criterion {
+            Criterion::Field(id) => snapshot.fields.field(*id).is_some(),
+            _ => true,
+        };
+        let criteria = self.preferences.criteria.iter().filter(exists);
+        let criteria: Vec<Criterion> = criteria.copied().collect();
         let slots = self.slots.get(&layout_name(&criteria)).cloned();
         let request = Request {
             snapshot,

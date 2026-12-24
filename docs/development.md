@@ -49,7 +49,9 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape |
 | Menu: open, new window, details | long press | right click | M or the menu key |
-| Show everything | button | button | Home or 0 |
+| Stars, color of the open photo | menu | menu | 0 to 5, 6 to 9 |
+| Add the open photo to a group | menu | menu | G |
+| Show everything | button | button | Home |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
 | Reach any control | | | Tab, Enter |

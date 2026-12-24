@@ -7,13 +7,16 @@ use crate::menu::{Choice, Menu};
 use crate::motion::{Motion, Turn};
 use crate::panel::{Change, Panel};
 use crate::photos::{group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Look};
+use crate::picker::{Answer, Picker, Purpose};
 use crate::renderer::{FrameData, Globals, TurnData};
 use crate::shape::Shapes;
 use crate::shared::Shared;
-use crate::theme::alpha;
+use crate::theme::{alpha, LABELS};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, FolderId, PhotoId, Scene, Trouble, View, ViewId, MAIN_VIEW};
+use memories_engine::{
+    fields, Criterion, FolderId, PhotoId, Scene, Trouble, View, ViewId, MAIN_VIEW,
+};
 use memories_gpu::wgpu;
 use std::path::Path;
 use std::sync::Arc;
@@ -98,6 +101,10 @@ pub struct Viewer {
     asked: Option<PhotoId>,
     /// Opened by a right click or long press. Stays until it has faded out.
     menu: Option<Menu>,
+    /// Asks for the name of a group. Stays until it has faded out.
+    picker: Option<Picker>,
+    /// The last thing used to point was a finger.
+    touch: bool,
     actions: Vec<Action>,
 }
 
@@ -132,6 +139,8 @@ impl Viewer {
             message: None,
             asked: None,
             menu: None,
+            picker: None,
+            touch: false,
             actions: Vec::new(),
         }
     }
@@ -185,31 +194,43 @@ impl Viewer {
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
         let regrouped =
             scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
-        // Keep the photo that was opened, wherever it is now.
-        let find = |index: usize| {
-            let photo = self.scene.photo_id(index);
-            let place = |photo: PhotoId| {
-                let row = scene.snapshot.photos.position(photo)? as u32;
-                scene.layout.photos.iter().position(|p| p.row == row)
-            };
-            // Another file of the picture may have taken its place.
-            place(photo).or_else(|| {
-                let mut sets = scene.versions.iter();
-                let set = sets.find(|(_, files)| files.contains(&photo))?;
-                place(*set.0)
-            })
-        };
         let open_before = self.focused.map(|index| self.scene.photo_id(index));
-        self.focused = self.focused.and_then(find);
+        let spot = |index: usize| {
+            let group = self.scene.base.get(index)?.group;
+            Some((self.scene.photo_id(index), self.motion.name(group)))
+        };
+        let focused = self.focused.and_then(spot);
         // The same for an open menu, or it would close during every import.
         let open = self.menu.as_ref().filter(|menu| menu.is_open());
         let subject = open.map(|menu| {
             let group = menu.group.and_then(|group| self.motion.name(group));
-            (menu.photo.map(find), menu.group.map(|_| group))
+            (menu.photo.map(spot), menu.group.map(|_| group))
         });
         self.base.set_scene(&shared.gpu, &scene);
         self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
         self.motion.set_scene(&scene);
+        // Keep the photo that was opened, wherever it is now.
+        let find = |(photo, group): (PhotoId, Option<u64>)| {
+            let places = |photo: PhotoId| {
+                let row = scene.snapshot.photos.position(photo)? as u32;
+                let photos = scene.layout.photos.iter().enumerate();
+                let places = photos.filter(move |(_, p)| p.row == row).map(|(i, _)| i);
+                // A photo can be in several groups. Stay in the same one.
+                let same = |i: &usize| self.motion.name(scene.base[*i].group) == group;
+                places.clone().find(same).or(places.min())
+            };
+            // Another file of the picture may have taken its place.
+            places(photo).or_else(|| {
+                let mut sets = scene.versions.iter();
+                let set = sets.find(|(_, files)| files.contains(&photo))?;
+                places(*set.0)
+            })
+        };
+        self.focused = focused.and_then(find);
+        let subject = subject.map(|(photo, group)| {
+            let photo = photo.map(|spot| spot.and_then(find));
+            (photo, group)
+        });
         if let Some((photo, group)) = subject {
             let group = group.map(|name| name.and_then(|name| self.motion.find(name)));
             // Gone, or in another place because of a new grouping.
@@ -218,6 +239,9 @@ impl Viewer {
             } else if let Some(menu) = &mut self.menu {
                 menu.renew(&scene, photo.flatten(), group.flatten());
             }
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.renew(&scene.snapshot.fields);
         }
         self.scene = scene;
         if self.scene.base.is_empty() {
@@ -249,6 +273,7 @@ impl Viewer {
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
+                self.touch = kind == PointerKind::Touch;
                 self.interaction.focus = None;
                 self.interaction.hover = (kind == PointerKind::Mouse).then_some(at);
                 if self.ui_pointer.is_some() {
@@ -334,7 +359,14 @@ impl Viewer {
                     self.gesture(Gesture::LongPress(at));
                 }
             }
+            Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {}
             Input::Key(key) => self.key(shared, key),
+            Input::Text(text) => {
+                let known = &self.scene.snapshot.fields;
+                if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
+                    picker.typed(&text, known);
+                }
+            }
         }
     }
 
@@ -350,7 +382,7 @@ impl Viewer {
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
             Gesture::Tap(at) => {
-                if self.close_menu() {
+                if self.close_picker() || self.close_menu() {
                     // Tapping beside the menu only closes it.
                 } else if self.panel.open {
                     self.panel.open = false;
@@ -366,6 +398,7 @@ impl Viewer {
                     self.camera.zoom_to(at, 2.5);
                 }
             }
+            Gesture::LongPress(_) if self.close_picker() => {}
             Gesture::LongPress(at) => self.open_menu(at),
         }
     }
@@ -429,8 +462,115 @@ impl Viewer {
         found
     }
 
+    /// Letters go to [`Input::Text`] now instead of being shortcuts.
+    pub fn wants_text(&self) -> bool {
+        self.picker.as_ref().is_some_and(Picker::is_open)
+    }
+
+    fn close_picker(&mut self) -> bool {
+        let open = self.picker.as_mut().filter(|picker| picker.is_open());
+        let found = open.is_some();
+        if let Some(picker) = open {
+            picker.close();
+        }
+        found
+    }
+
+    /// Returns whether the picker uses this key.
+    fn picker_key(&mut self, shared: &mut Shared, key: Key) -> bool {
+        let known = &self.scene.snapshot.fields;
+        let Some(picker) = &mut self.picker else {
+            return false;
+        };
+        match key {
+            Key::Escape => picker.close(),
+            Key::Backspace => picker.erase(known),
+            Key::Up | Key::Down => picker.select(key == Key::Down),
+            Key::Tab(_) => picker.complete(known),
+            Key::Enter => {
+                if let Some(answer) = picker.answer() {
+                    self.answer(shared, answer);
+                }
+            }
+            // Would do something behind it.
+            _ => {}
+        }
+        true
+    }
+
+    fn answer(&mut self, shared: &mut Shared, answer: Answer) {
+        self.close_picker();
+        match answer {
+            Answer::Assign {
+                photos,
+                field,
+                value,
+            } => {
+                let what = match photos.len() {
+                    1 => "Photo".to_owned(),
+                    count => format!("{count} photos"),
+                };
+                shared.notices.confirm(&format!("{what} added to {value}"));
+                shared.engine.assign(photos, &field, &value);
+            }
+            Answer::Rename(value, name) => shared.engine.rename_value(value, &name),
+        }
+    }
+
+    fn pick(&mut self, purpose: Purpose, title: String, text: String) {
+        let known = &self.scene.snapshot.fields;
+        self.picker = Some(Picker::new(purpose, title, text, known, self.touch));
+        self.interaction.focus = None;
+    }
+
+    fn pick_for_photo(&mut self, index: usize) {
+        let photos = vec![self.scene.photo_id(index)];
+        let title = "Add photo to a group".into();
+        self.pick(Purpose::Assign(photos), title, String::new());
+    }
+
+    /// 0 takes the stars away.
+    fn set_stars(&mut self, shared: &Shared, index: usize, stars: u8) {
+        let photos = vec![self.scene.photo_id(index)];
+        match stars {
+            0 => shared.engine.clear(photos, fields::RATING),
+            _ => {
+                let value = "★".repeat(stars.min(5).into());
+                shared.engine.assign(photos, "Rating", &value);
+            }
+        }
+    }
+
+    fn set_color(&mut self, shared: &Shared, index: usize, color: Option<u8>) {
+        let photos = vec![self.scene.photo_id(index)];
+        let colors = self.scene.snapshot.fields.values_of(fields::COLOR);
+        match color.and_then(|n| colors.get(n as usize)) {
+            None => shared.engine.clear(photos, fields::COLOR),
+            Some(value) => shared.engine.assign(photos, "Color", &value.name),
+        }
+    }
+
     fn choose(&mut self, shared: &mut Shared, choice: Choice) {
         match choice {
+            Choice::AssignPhoto(index) => self.pick_for_photo(index),
+            Choice::AssignGroup(index) => {
+                let photos = self.scene.photos_in(index);
+                let name = &self.scene.labels[index as usize];
+                let title = format!("Add {} photos of {name} to a group", photos.len());
+                self.pick(Purpose::Assign(photos), title, String::new());
+            }
+            Choice::Unassign(index, value) => {
+                let photos = vec![self.scene.photo_id(index)];
+                shared.engine.unassign(photos, value);
+            }
+            Choice::Rename(value) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let name = known.map(|v| v.name.clone()).unwrap_or_default();
+                self.pick(Purpose::Rename(value), format!("Rename {name}"), name);
+            }
+            Choice::Delete(value) => shared.engine.remove_value(value),
+            Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
+            Choice::Color(index, color) => self.set_color(shared, index, color),
             Choice::Photo(index) => self.open_photo(Some(index)),
             Choice::PhotoWindow(index) => {
                 let view = View {
@@ -460,15 +600,12 @@ impl Viewer {
             }
             Choice::GroupWindow(index) => {
                 let group = &self.scene.layout.groups[index as usize];
-                let photos = group
-                    .photos
-                    .clone()
-                    .map(|i| self.scene.photo_id(i as usize));
+                let photos = self.scene.photos_in(index);
                 // What is grouped inside stays grouped.
                 let inner = self.scene.criteria.iter().skip(group.depth as usize);
                 let view = View {
                     title: self.scene.labels[index as usize].clone(),
-                    photos: photos.collect(),
+                    photos,
                     criteria: inner.copied().collect(),
                 };
                 self.open_window(shared, view);
@@ -539,6 +676,8 @@ impl Viewer {
         }
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
+        let values = self.scene.values(index);
+        parts.extend(values.iter().map(|value| value.name.clone()));
         let copies = self.scene.copies[index];
         if copies > 1 {
             let kind = if self.scene.is_identical(index) {
@@ -581,7 +720,25 @@ impl Viewer {
             Key::Down => self.camera.glide(0.0, step),
             Key::Plus => self.camera.zoom_to(center, 1.6),
             Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
-            Key::Home => {
+            Key::Digit(n) if self.focused.is_some() => {
+                let index = self.focused.unwrap_or(0);
+                match n.checked_sub(6) {
+                    None => self.set_stars(shared, index, n),
+                    // The same key again takes it away.
+                    Some(color) => {
+                        let mark = self.scene.marks.get(&self.scene.photo_id(index));
+                        let same = mark.is_some_and(|mark| mark.color == Some(color));
+                        self.set_color(shared, index, (!same).then_some(color));
+                    }
+                }
+            }
+            Key::AddToGroup => {
+                if let Some(index) = self.focused {
+                    self.pick_for_photo(index);
+                }
+            }
+            Key::Digit(1..) | Key::Backspace => {}
+            Key::Home | Key::Digit(0) => {
                 self.focused = None;
                 self.camera.show_all();
             }
@@ -651,15 +808,21 @@ impl Viewer {
             busy |= menu.update(seconds);
         }
         self.menu.take_if(|menu| menu.is_gone());
+        if let Some(picker) = &mut self.picker {
+            busy |= picker.update(seconds);
+        }
+        self.picker.take_if(|picker| picker.is_gone());
         busy |= self.gestures.is_waiting();
         // Nothing moves away while the user aims, reads or watches a flight.
-        let waiting = now - self.last_input < CALM;
+        // The cursor of the picker blinks.
+        let waiting = now - self.last_input < CALM || self.picker.is_some();
         let held = moving
             || !shared.preferences.motion
             || now - self.last_input < CALM
             || self.panel.open
             || self.interaction.focus.is_some()
             || self.menu.is_some()
+            || self.picker.is_some()
             || self.focused.is_some()
             || self.gestures.is_active();
         let drifting = self
@@ -680,6 +843,7 @@ impl Viewer {
         let shapes_below = self.shapes.list.len() as u32;
         self.draw_troubles(shared);
         self.draw_copies(shared);
+        self.draw_marks(shared);
         self.draw_labels(shared);
         self.draw_controls(shared);
         let mut waiting = waiting;
@@ -855,6 +1019,52 @@ impl Viewer {
         }
     }
 
+    /// Stars and color, in the lower left corner of a photo.
+    fn draw_marks(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if self.scene.marks.is_empty() || zoom * 0.83 < 70.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
+                continue;
+            };
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let (size, dot) = (11.0 * s, 14.0 * s);
+            let text = "★".repeat(mark.stars.into());
+            let stars = shared.text.width(&text, size);
+            let color = mark.color.and_then(|n| LABELS.get(n as usize));
+            let dots = if color.is_some() { dot } else { 0.0 };
+            let between = if color.is_some() && mark.stars > 0 {
+                3.0 * s
+            } else {
+                0.0
+            };
+            let pill = Rect::new(
+                x - photo.width * zoom / 2.0 + 5.0 * s,
+                y + photo.height * zoom / 2.0 - 25.0 * s,
+                dots + between + stars + 10.0 * s,
+                20.0 * s,
+            );
+            self.shapes
+                .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+            let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+            if let Some(color) = color {
+                let at = [left + dot / 2.0, middle];
+                self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
+            }
+            let left = left + dots + between;
+            let shapes = &mut self.shapes;
+            shared
+                .text
+                .draw(shapes, &text, left, middle, size, theme.ink);
+        }
+    }
+
     fn draw_labels(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
@@ -885,7 +1095,7 @@ impl Viewer {
             if y < 0.0 || y > size[1] {
                 continue;
             }
-            let count = group.photos.len();
+            let count = group.count;
             let text = format!("{}  {count}", self.scene.labels[index as usize]);
             let width = shared.text.width(&text, height);
             let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
@@ -1011,9 +1221,15 @@ impl Viewer {
         };
         let choice = self
             .menu
-            .as_ref()
+            .as_mut()
             .and_then(|menu| menu.draw(&mut ui, [w, h]));
+        let known = &self.scene.snapshot.fields;
+        let picker = self.picker.as_mut();
+        let answer = picker.and_then(|picker| picker.draw(&mut ui, [w, h], known));
         ui.finish();
+        if let Some(answer) = answer {
+            self.answer(shared, answer);
+        }
         if !silence.is_empty() {
             shared.silence(silence);
         }

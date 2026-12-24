@@ -195,6 +195,7 @@ mod tests {
             x,
             y: 0.0,
             radius,
+            count: 2,
             photos,
             end,
         };

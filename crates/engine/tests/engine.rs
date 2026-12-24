@@ -1,6 +1,6 @@
 use memories_engine::{
-    Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source, ThumbSize,
-    Trouble, View, Want, MAIN_VIEW,
+    fields, Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source,
+    ThumbSize, Trouble, View, Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -952,4 +952,83 @@ fn a_disconnected_drive_is_replaced_for_a_while() {
         best,
         "its thumbnail is still the best"
     );
+}
+
+#[test]
+fn groups_of_the_user_work_like_all_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), 60 + i, 1 + i as u32 % 2);
+    }
+    fs::copy(photos.join("2.jpg"), photos.join("copy.jpg")).unwrap();
+    let data = dir.path().join("data");
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| {
+        ui.scene.base.len() == 6 && ui.scene.copies.contains(&2) && ui.progress.is_idle()
+    });
+    let copied = ui.scene.copies.iter().position(|n| *n == 2).unwrap();
+    let copied = ui.scene.photo_id(copied);
+    let other = |ui: &Ui, n: usize| {
+        let ids = (0..ui.scene.base.len()).map(|i| ui.scene.photo_id(i));
+        ids.filter(|id| *id != copied).nth(n).unwrap()
+    };
+    let (a, b) = (other(&ui, 0), other(&ui, 1));
+    ui.engine.assign(vec![copied, a], "Group", "Rome");
+    ui.engine.assign(vec![a, b], "Group", "Best of");
+    ui.engine.assign(vec![copied], "Person", "Anna");
+    ui.engine.assign(vec![copied], "Rating", "★★★★");
+    ui.until("the values", |ui| {
+        ui.scene
+            .marks
+            .get(&copied)
+            .is_some_and(|mark| mark.stars == 4)
+    });
+    let fields = ui.scene.snapshot.fields.clone();
+    let person = fields
+        .fields
+        .iter()
+        .find(|f| f.name == "Person")
+        .unwrap()
+        .id;
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.criteria = vec![Criterion::Field(fields::GROUP), Criterion::Field(person)];
+    ui.engine.set_preferences(preferences.clone());
+    let sizes = |ui: &Ui, depth: u8| -> Vec<(String, u32)> {
+        let groups = ui.scene.layout.groups.iter().zip(&ui.scene.labels);
+        groups
+            .filter(|(group, _)| group.depth == depth)
+            .map(|(group, label)| (label.clone(), group.count))
+            .collect()
+    };
+    ui.until("groups", |ui| ui.scene.criteria == preferences.criteria);
+    let expected = [("Best of", 2), ("Rome", 2), ("No group", 3)];
+    let expected = expected.map(|(name, count)| (name.to_owned(), count));
+    assert_eq!(sizes(&ui, 1), expected);
+    assert_eq!(ui.scene.layout.groups[0].count, 6, "each photo counts once");
+    assert_eq!(ui.scene.base.len(), 7, "one is in two groups");
+    let inside: Vec<String> = sizes(&ui, 2).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(inside, ["No person", "Anna", "No person", "No person"]);
+
+    // The copy takes over when the file that was shown is gone.
+    ui.engine.locate(copied);
+    ui.until("the path", |ui| ui.located.contains_key(&copied));
+    fs::remove_file(&ui.located[&copied]).unwrap();
+    ui.engine.rescan();
+    ui.until("the copy", |ui| ui.scene.copies.iter().all(|n| *n == 1));
+    assert_eq!(sizes(&ui, 1), expected);
+    let index = (0..7).find(|&i| ui.scene.values(i).len() == 3).unwrap();
+    assert_ne!(ui.scene.photo_id(index), copied);
+
+    // Everything is still there after a restart.
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() == 7);
+    assert_eq!(sizes(&ui, 1), expected);
+    // Without its last value, a field is no longer there to group by.
+    let anna = fields.values.iter().find(|v| v.name == "Anna").unwrap().id;
+    ui.engine.remove_value(anna);
+    ui.until("one criterion", |ui| ui.scene.criteria.len() == 1);
+    assert_eq!(ui.problems, Vec::<String>::new());
 }

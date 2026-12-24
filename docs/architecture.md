@@ -88,6 +88,8 @@ Import speed was the same with and without direct access, because decoding on th
 
 **Clusters.** An ordered list of criteria (for example device, then day) produces nested groups by sorting columns. Clusters are packed as circles, with photos on a jittered spiral seeded by photo ID. Each photo's slot is saved, and new photos take free outer slots so existing ones do not move.
 
+**Groups of the user.** Groups, tags, stars and colors are all values of a field: "Rome" in Group, "Anna" in Person, "★★★" in Rating. A field is a criterion like year or folder, goes through the same layout, and can be nested with the others in any order. A photo with several values of a field appears in each of their groups, and counts once in the groups around them. Rating and Color allow one value per photo. Values belong to a picture, not to a file: assigning gives them to all its versions, and a picture has the values of all of them. The catalog keeps the photos of each value as a sorted list, so a change copies only the lists it touches. Slots are saved per photo and place, so a photo keeps its position in every group it is in. Photo files are never written; these values exist only in the catalog.
+
 **One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner. Originals are copied to the GPU over several frames and get mipmaps there.
 
 **Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.

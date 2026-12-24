@@ -1,5 +1,5 @@
 use memories_catalog::{
-    Catalog, Condition, Error, Found, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE,
+    fields, Catalog, Condition, Error, Found, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -98,7 +98,7 @@ fn folders_can_be_disabled_offline_or_removed() {
     assert_eq!((folders[0].enabled, folders[0].offline), (false, false));
     assert_eq!((folders[1].enabled, folders[1].offline), (true, true));
     catalog
-        .save_slots("x".into(), vec![(id, 3)])
+        .save_slots("x".into(), vec![(id, 0, 3)])
         .wait()
         .unwrap();
     catalog.remove_folder(b).wait().unwrap();
@@ -182,14 +182,21 @@ fn slots_are_kept_per_layout() {
     let ids = ids.wait().unwrap();
     catalog.save_slots(
         "day".into(),
-        vec![(ids[1], 4), (ids[0], 2), (PhotoId(99), 1)],
+        vec![
+            (ids[1], 0, 4),
+            (ids[0], 0, 2),
+            (ids[0], 7, 5),
+            (PhotoId(99), 0, 1),
+        ],
     );
     catalog
-        .save_slots("device".into(), vec![(ids[0], 9)])
+        .save_slots("device".into(), vec![(ids[0], 0, 9)])
         .wait()
         .unwrap();
-    assert_eq!(catalog.slots("day").unwrap(), [(ids[0], 2), (ids[1], 4)]);
-    assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 9)]);
+    let mut day = catalog.slots("day").unwrap();
+    day.sort_unstable();
+    assert_eq!(day, [(ids[0], 0, 2), (ids[0], 7, 5), (ids[1], 0, 4)]);
+    assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 0, 9)]);
 }
 
 #[test]
@@ -312,17 +319,93 @@ fn remembers_damage_until_the_file_changes() {
 }
 
 #[test]
+fn photos_get_values_in_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, ["a", "b", "c"].map(photo).to_vec());
+    let ids = ids.wait().unwrap();
+    let assign = |photos: &[PhotoId], field: &str, value: &str| {
+        let reply = catalog.assign(photos.to_vec(), field, value);
+        reply.wait().unwrap()
+    };
+    let photos_of = |value: u32| {
+        let fields = catalog.snapshot().fields;
+        fields.value(value).map(|v| v.photos.to_vec())
+    };
+    let rome = assign(&[ids[1], ids[0], ids[1]], "Group", " Rome ");
+    assert_eq!(
+        assign(&[ids[2]], "group", "ROME"),
+        rome,
+        "case does not matter"
+    );
+    assert_eq!(photos_of(rome).unwrap(), ids);
+    // Several groups at a time, but one rating.
+    let trips = assign(&[ids[0]], "Group", "Trips");
+    let three = assign(&ids, "Rating", "★★★");
+    let five = assign(&[ids[1]], "Rating", "★★★★★");
+    assert_eq!(photos_of(three).unwrap(), [ids[0], ids[2]]);
+    assert_eq!(photos_of(five).unwrap(), [ids[1]]);
+    catalog.clear(vec![ids[0]], fields::RATING).wait().unwrap();
+    assert_eq!(photos_of(three).unwrap(), [ids[2]]);
+    // A field of the user exists as long as it has values.
+    let anna = assign(&[ids[0]], "Person", "Anna");
+    let person = catalog.snapshot().fields.value(anna).unwrap().field;
+    let empty = catalog.assign(vec![ids[0]], "Person", "  ").wait();
+    assert!(matches!(empty, Err(Error::NotFound)));
+
+    catalog.unassign(vec![ids[2]], rome).wait().unwrap();
+    assert_eq!(photos_of(rome).unwrap(), [ids[0], ids[1]]);
+    let known = catalog.snapshot().fields;
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().fields, known);
+
+    catalog.rename_value(rome, "Italy").wait().unwrap();
+    assert_eq!(catalog.snapshot().fields.value(rome).unwrap().name, "Italy");
+    // Two with the same name become one.
+    catalog.rename_value(trips, "italy").wait().unwrap();
+    let fields = catalog.snapshot().fields;
+    assert_eq!(fields.value(trips), None);
+    assert_eq!(*fields.value(rome).unwrap().photos, [ids[0], ids[1]]);
+    catalog.remove_value(anna).wait().unwrap();
+    assert_eq!(catalog.snapshot().fields.field(person), None);
+    catalog.remove_value(rome).wait().unwrap();
+    let left = catalog.snapshot();
+    assert!(left.fields.field(fields::GROUP).is_some());
+    assert_eq!(left.photos.len(), 3);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().fields, left.fields);
+}
+
+#[test]
 fn upgrades_the_first_format() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
     let catalog = Catalog::open(&path).unwrap();
     let folder = catalog.add_folder("/p".into()).wait().unwrap();
     catalog.put_photos(folder, vec![photo("a")]).wait().unwrap();
-    let before = catalog.snapshot().photos;
+    let before = catalog.snapshot();
+    let photo = before.photos.id[0];
+    let empty = before.fields.clone();
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
-        "DROP INDEX photo_size;
+        "DROP TABLE member;
+         DROP TABLE value;
+         DROP TABLE field;
+         DROP TABLE slot;
+         CREATE TABLE slot (
+             layout TEXT NOT NULL,
+             photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+             slot INTEGER NOT NULL,
+             PRIMARY KEY (layout, photo)
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX slot_photo ON slot(photo);
+         INSERT INTO slot VALUES ('day', 1, 12);
+         DROP INDEX photo_size;
          DROP INDEX photo_raw;
          ALTER TABLE photo DROP COLUMN raw_folder;
          ALTER TABLE photo DROP COLUMN raw_size;
@@ -339,7 +422,9 @@ fn upgrades_the_first_format() {
     drop(db);
     for _ in 0..2 {
         let catalog = Catalog::open(&path).unwrap();
-        assert_eq!(catalog.snapshot().photos, before);
+        assert_eq!(catalog.snapshot().photos, before.photos);
+        assert_eq!(catalog.snapshot().fields, empty);
+        assert_eq!(catalog.slots("day").unwrap(), [(photo, 0, 12)]);
     }
 }
 
@@ -389,4 +474,15 @@ fn measure_a_million_photos() {
     let start = Instant::now();
     assert_eq!(catalog.snapshot().shown().len(), 1_000_000);
     println!("shown: {:?}", start.elapsed());
+
+    let ids = catalog.snapshot().photos.id.clone();
+    let start = Instant::now();
+    catalog.assign(ids.clone(), "Group", "All").wait().unwrap();
+    println!("1M photos into a group: {:?}", start.elapsed());
+    let start = Instant::now();
+    catalog
+        .assign(ids[..1].to_vec(), "Rating", "★")
+        .wait()
+        .unwrap();
+    println!("one more star: {:?}", start.elapsed());
 }

@@ -28,10 +28,16 @@ pub enum Key {
     Rescan,
     FindDuplicates,
     Fullscreen,
+    /// Removes the last letter.
+    Backspace,
+    /// Adds the open photo to a group.
+    AddToGroup,
+    /// Stars from 0 to 5, then colors from 6.
+    Digit(u8),
 }
 
 /// From the window system. Positions are physical pixels.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     Down(PointerKind, u64, Point),
     Move(PointerKind, u64, Point),
@@ -47,6 +53,8 @@ pub enum Input {
     /// Right mouse button. Does the same as a long press.
     Secondary(Point),
     Key(Key),
+    /// Letters, while [`crate::Viewer::wants_text`] is true.
+    Text(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

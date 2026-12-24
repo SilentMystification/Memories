@@ -2,19 +2,30 @@
 //! or the menu key.
 
 use crate::shape::Effect;
-use crate::widgets::{Widgets, TARGET};
+use crate::theme::{alpha, LABELS};
+use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::Scene;
+use memories_engine::{Criterion, Scene};
 
 pub struct Menu {
     at: Point,
     /// Indices into the scene that the entries were made for.
     pub photo: Option<usize>,
     pub group: Option<u32>,
-    entries: Vec<(String, Choice)>,
+    entries: Vec<Entry>,
+    /// Asked once whether this value should really be deleted.
+    sure: Option<u32>,
     /// 0 is hidden, 1 completely open.
     shown: f32,
     closing: bool,
+}
+
+/// A line of the menu.
+enum Entry {
+    Button(Id, String, Choice),
+    /// Of a photo, and how many it has.
+    Stars(usize, u8),
+    Colors(usize, Option<u8>),
 }
 
 /// Holds indices into the scene that the menu was opened for.
@@ -27,10 +38,33 @@ pub enum Choice {
     Copies(usize),
     Group(u32),
     GroupWindow(u32),
+    /// Give a value to a photo, or to all photos of a group.
+    AssignPhoto(usize),
+    AssignGroup(u32),
+    /// Take a value from a photo.
+    Unassign(usize, u32),
+    Rename(u32),
+    Delete(u32),
+    /// 0 takes them away.
+    Stars(usize, u8),
+    Color(usize, Option<u8>),
 }
 
-/// Identifier of the first entry.
-const FIRST: u64 = 910;
+/// Identifiers of the entries.
+const PHOTO: Id = 910;
+const PHOTO_WINDOW: Id = 911;
+const DETAILS: Id = 912;
+const GROUP: Id = 913;
+const GROUP_WINDOW: Id = 914;
+const COPIES: Id = 915;
+const ASSIGN_PHOTO: Id = 916;
+const ASSIGN_GROUP: Id = 917;
+const RENAME: Id = 918;
+const DELETE: Id = 919;
+/// One for each level of groups.
+const UNASSIGN: Id = 920;
+const STARS: Id = 930;
+const COLORS: Id = 940;
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
@@ -54,6 +88,7 @@ impl Menu {
             photo,
             group,
             entries,
+            sure: None,
             shown: 0.0,
             closing: false,
         })
@@ -65,14 +100,16 @@ impl Menu {
         (self.photo, self.group) = (photo, group);
     }
 
-    fn entries(scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Vec<(String, Choice)> {
+    fn entries(scene: &Scene, photo: Option<usize>, group: Option<u32>) -> Vec<Entry> {
         let mut entries = Vec::new();
+        let mut add = |id, label: &str, choice| {
+            entries.push(Entry::Button(id, label.to_owned(), choice));
+        };
         if let Some(index) = photo {
-            entries.extend([
-                ("Open photo".into(), Choice::Photo(index)),
-                ("Photo in new window".into(), Choice::PhotoWindow(index)),
-                ("Photo details".into(), Choice::Details(index)),
-            ]);
+            add(PHOTO, "Open photo", Choice::Photo(index));
+            let choice = Choice::PhotoWindow(index);
+            add(PHOTO_WINDOW, "Photo in new window", choice);
+            add(DETAILS, "Photo details", Choice::Details(index));
             let copies = scene.copies.get(index).copied().unwrap_or(1);
             if copies > 1 {
                 let kind = if scene.is_identical(index) {
@@ -81,15 +118,42 @@ impl Menu {
                     "versions"
                 };
                 let label = format!("Show {copies} {kind}");
-                entries.push((label, Choice::Copies(index)));
+                add(COPIES, &label, Choice::Copies(index));
+            }
+            let choice = Choice::AssignPhoto(index);
+            add(ASSIGN_PHOTO, "Add photo to group…", choice);
+            // Only the groups it is in here, which the user sees.
+            for (level, value) in values_around(scene, index).into_iter().enumerate() {
+                let name = scene.snapshot.fields.value(value).map(|v| v.name.as_str());
+                let label = format!("Remove from {}", name.unwrap_or_default());
+                let id = UNASSIGN + level as Id;
+                add(id, &label, Choice::Unassign(index, value));
+            }
+            if index < scene.layout.photos.len() {
+                let mark = scene.marks.get(&scene.photo_id(index));
+                let mark = mark.copied().unwrap_or_default();
+                entries.push(Entry::Stars(index, mark.stars));
+                entries.push(Entry::Colors(index, mark.color));
             }
         }
         if let Some(index) = group {
+            let mut add = |id, label: String, choice| {
+                entries.push(Entry::Button(id, label, choice));
+            };
             let name = &scene.labels[index as usize];
-            entries.extend([
-                (format!("Show {name}"), Choice::Group(index)),
-                (format!("{name} in new window"), Choice::GroupWindow(index)),
-            ]);
+            add(GROUP, format!("Show {name}"), Choice::Group(index));
+            let choice = Choice::GroupWindow(index);
+            add(GROUP_WINDOW, format!("{name} in new window"), choice);
+            let choice = Choice::AssignGroup(index);
+            add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            if let Some(value) = own_value(scene, index) {
+                add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
+                add(
+                    DELETE,
+                    format!("Delete group {name}"),
+                    Choice::Delete(value),
+                );
+            }
         }
         entries
     }
@@ -120,12 +184,17 @@ impl Menu {
 
     /// Returns what was chosen. Entries can be chosen from the first moment, at
     /// the place where they will be.
-    pub fn draw(&self, ui: &mut Widgets, [w, h]: [f32; 2]) -> Option<Choice> {
+    pub fn draw(&mut self, ui: &mut Widgets, [w, h]: [f32; 2]) -> Option<Choice> {
         let s = ui.scale;
         let (gap, row) = (GAP * s, TARGET * s);
-        let width = (WIDTH * s).min(w);
-        let count = self.entries.len() as f32;
-        let height = count * (row + gap) + gap;
+        let count = self.entries.len();
+        // Beside each other if they do not fit below each other.
+        let fitting = ((h - gap) / (row + gap)).floor().max(1.0) as usize;
+        let columns = count.div_ceil(fitting).max(1);
+        let lines = count.div_ceil(columns);
+        let width = (WIDTH * s * columns as f32).min(w);
+        let column = (width - gap) / columns as f32;
+        let height = lines as f32 * (row + gap) + gap;
         // Beside the pointer, but always completely inside the window.
         let area = Rect::new(
             self.at[0].min(w - width).max(0.0),
@@ -143,28 +212,131 @@ impl Menu {
         ui.shapes.effect(effect);
         ui.surface(area, 16.0);
         let mut chosen = None;
-        for (i, (label, choice)) in self.entries.iter().enumerate() {
+        for (i, entry) in self.entries.iter().enumerate() {
             // One entry after the other, all within the opening time.
             let delay = if self.closing {
                 0.0
             } else {
-                0.4 * i as f32 / count
+                0.4 * i as f32 / count as f32
             };
             let own = ease((self.shown - delay) / (1.0 - delay));
             ui.shapes.effect(Effect {
                 opacity: effect.opacity * own,
                 ..effect
             });
-            let y = area.y + gap + i as f32 * (row + gap);
-            let rect = Rect::new(area.x + gap, y, width - 2.0 * gap, row);
-            if ui.button(FIRST + i as u64, rect, None, label, false) {
-                chosen = Some(*choice);
+            let x = area.x + gap + (i / lines) as f32 * column;
+            let y = area.y + gap + (i % lines) as f32 * (row + gap);
+            let rect = Rect::new(x, y, column - gap, row);
+            match entry {
+                Entry::Button(id, label, choice) => {
+                    let asked =
+                        matches!(choice, Choice::Delete(value) if self.sure == Some(*value));
+                    let label = if asked {
+                        "Really? The photos stay"
+                    } else {
+                        label
+                    };
+                    if ui.button(*id, rect, None, label, asked) {
+                        chosen = Some(*choice);
+                    }
+                }
+                Entry::Stars(photo, stars) => {
+                    let chosen_star = marks(ui, STARS, rect, |ui, n, at| {
+                        let on = n < *stars as usize;
+                        let ink = ui.theme.ink;
+                        let color = if on {
+                            ui.theme.accent
+                        } else {
+                            alpha(ink, 0.25)
+                        };
+                        let size = 24.0 * s;
+                        let x = at[0] - size / 2.0;
+                        ui.text.draw(ui.shapes, "★", x, at[1], size, color);
+                    });
+                    // The same number again takes them away.
+                    let count = chosen_star.map(|n| n as u8 + 1);
+                    let count = count.map(|n| if n == *stars { 0 } else { n });
+                    chosen = chosen.or(count.map(|n| Choice::Stars(*photo, n)));
+                }
+                Entry::Colors(photo, color) => {
+                    let current = color.map(usize::from);
+                    let found = marks(ui, COLORS, rect, |ui, n, at| {
+                        let line = if current == Some(n) { 3.0 * s } else { 0.0 };
+                        let ink = ui.theme.ink;
+                        ui.shapes.circle(at, 12.0 * s, LABELS[n], line, ink);
+                    });
+                    let found = found.map(|n| (Some(n) != current).then_some(n as u8));
+                    chosen = chosen.or(found.map(|color| Choice::Color(*photo, color)));
+                }
             }
         }
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
+        if let Some(Choice::Delete(value)) = chosen {
+            if self.sure != Some(value) {
+                self.sure = Some(value);
+                return None;
+            }
+        }
         chosen
     }
+}
+
+/// Five small targets in a row. Returns the one that was tapped.
+fn marks(
+    ui: &mut Widgets,
+    first: Id,
+    rect: Rect,
+    draw: impl Fn(&mut Widgets, usize, Point),
+) -> Option<usize> {
+    let side = TARGET * ui.scale;
+    let step = (rect.w / 5.0).min(side * 1.2);
+    let left = rect.x + (rect.w - 5.0 * step) / 2.0;
+    let mut tapped = None;
+    for n in 0..5 {
+        let place = Rect::new(left + n as f32 * step, rect.y, step.max(side), side);
+        let (clicked, reaction) = ui.target(first + n as Id, place);
+        let (_, highlight) = ui.alive(place, reaction);
+        let ink = alpha(ui.theme.ink, highlight);
+        let back = Rect::new(place.x, place.y, step, side);
+        ui.shapes.rounded(back, 10.0 * ui.scale, ink);
+        draw(ui, n, back.center());
+        if clicked {
+            tapped = Some(n);
+        }
+    }
+    tapped
+}
+
+/// The value that a group stands for, if it was made by the user.
+fn own_value(scene: &Scene, group: u32) -> Option<u32> {
+    let value = value_of(scene, group)?;
+    let fields = &scene.snapshot.fields;
+    let field = fields.field(fields.value(value)?.field)?;
+    (!field.exclusive).then_some(value)
+}
+
+fn value_of(scene: &Scene, group: u32) -> Option<u32> {
+    let group = scene.layout.groups.get(group as usize)?;
+    let level = (group.depth as usize).checked_sub(1)?;
+    let Criterion::Field(_) = scene.criteria.get(level)? else {
+        return None;
+    };
+    let value = u32::try_from(group.key).ok()?;
+    scene.snapshot.fields.value(value).map(|value| value.id)
+}
+
+/// Values of the groups that a photo is shown in, the innermost first.
+fn values_around(scene: &Scene, photo: usize) -> Vec<u32> {
+    let mut out = Vec::new();
+    let mut group = scene.base.get(photo).map(|photo| photo.group);
+    // Duplicates are grouped by something else.
+    while let Some(index) = group.filter(|_| !scene.duplicates) {
+        out.extend(own_value(scene, index));
+        let parent = scene.layout.groups.get(index as usize).map(|g| g.parent);
+        group = parent.filter(|parent| (*parent as usize) < scene.layout.groups.len());
+    }
+    out
 }
 
 #[cfg(test)]

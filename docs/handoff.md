@@ -20,6 +20,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | Damaged and missing files | The next best version is shown and marked. |
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
+| Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
 
 ## Checks that passed
@@ -40,6 +41,7 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 | Loading a catalog of 1M photos | 0.23 s |
 | Inserting 1M photos into the catalog | 6.0 s |
 | Thumbnails of one 24 MP JPEG on one core | 0.14 s: decoding 0.10 s, resizing and BC1 0.05 s |
+| Layout of 1M photos by tags, several per photo | 0.3 to 0.7 s |
 | Choosing the version to show, 1M photos | 0.16 s |
 | Comparing 1M fingerprints for duplicates | 9.6 s, without reading thumbnails |
 | Synchronization passes, synthetic 4:2:0 at quality 95 | 18 with 1024-bit subsequences, 10 with 2048 |
@@ -60,7 +62,8 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Thumbnails made before color profiles were supported are not made again. Delete the `thumbs` folder in the data directory to redo them; photos and their positions are kept.
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
 - GPU decoding of originals for viewing, and of progressive files.
-- Choosing any set of photos for a new window. A photo or a whole group can be opened in one.
+- Selecting any set of photos. A photo or a whole group can be opened in a window or added to a group.
+- Stars and groups are only in the catalog. They are not read from or written to XMP, so Lightroom does not see them, and removing a folder from the library forgets them.
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
 - Color profiles based on lookup tables, and CMYK.

@@ -1,6 +1,6 @@
 use crate::{DuplicateSet, ViewId};
-use memories_catalog::{Columns, Condition, Folder, Snapshot, NO_DATE, NO_DEVICE};
-use memories_cluster::{layout, Criterion, Layout, Photos};
+use memories_catalog::{fields, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE};
+use memories_cluster::{layout, Criterion, Field, Layout, Photos, Slot};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_thumbdb::Reader;
 use std::cmp::Reverse;
@@ -24,6 +24,15 @@ pub struct BasePhoto {
     /// Index of the group that directly holds the photo.
     pub group: u32,
     pub padding: u32,
+}
+
+/// What the user thinks of a photo, at a glance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Mark {
+    /// 0 without a rating.
+    pub stars: u8,
+    /// Position among the values of [`memories_catalog::fields::COLOR`].
+    pub color: Option<u8>,
 }
 
 /// Why the user does not see the best that the library had of a picture.
@@ -56,6 +65,8 @@ pub struct Scene {
     /// All files of the pictures that have several, by the photo shown.
     pub versions: HashMap<PhotoId, Vec<PhotoId>>,
     pub troubles: HashMap<PhotoId, Trouble>,
+    /// Photos with stars or a color.
+    pub marks: Arc<HashMap<PhotoId, Mark>>,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -71,6 +82,25 @@ impl Scene {
     pub fn copies_of(&self, index: usize) -> Vec<PhotoId> {
         let photo = self.photo_id(index);
         self.versions.get(&photo).cloned().unwrap_or(vec![photo])
+    }
+
+    /// The groups, tags, stars and color of a photo.
+    pub fn values(&self, index: usize) -> Vec<&Value> {
+        let files = self.copies_of(index);
+        let has = |value: &&Value| {
+            let photos = &value.photos;
+            files.iter().any(|file| photos.binary_search(file).is_ok())
+        };
+        self.snapshot.fields.values.iter().filter(has).collect()
+    }
+
+    /// Every photo of a group, once.
+    pub fn photos_in(&self, group: u32) -> Vec<PhotoId> {
+        let photos = self.layout.groups[group as usize].photos.clone();
+        let mut photos: Vec<PhotoId> = photos.map(|i| self.photo_id(i as usize)).collect();
+        photos.sort_unstable();
+        photos.dedup();
+        photos
     }
 
     /// The copies of a photo are identical files, not converted ones.
@@ -121,7 +151,7 @@ pub(crate) struct Request {
     pub views: Vec<(ViewId, Arc<View>)>,
 }
 
-pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader) -> Built {
+pub(crate) fn build(request: Request, slots: &[Slot], reader: &Reader) -> Built {
     let Request {
         snapshot,
         criteria,
@@ -135,7 +165,10 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
     let (once, versions) = without_copies(&snapshot, &shown);
     let snapshot = with_borrowed_facts(snapshot, &versions);
     let photos = Arc::clone(&snapshot.photos);
+    let best = best_versions(&versions);
+    let fields = used_fields(&snapshot, &criteria, &best);
     let input = Photos {
+        fields: &fields,
         id: &photos.id,
         taken: &photos.taken,
         device: &photos.device,
@@ -146,9 +179,14 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         Some(sets) => duplicate_layout(input, &shown, sets),
     };
     let all = duplicates.is_some();
+    let marks = Arc::new(marks(&snapshot, &best));
     let views = views
         .iter()
-        .map(|(id, view)| (*id, Arc::new(view_scene(&snapshot, &shown, view, epoch))))
+        .map(|(id, view)| {
+            let mut scene = view_scene(&snapshot, &shown, &best, view, epoch);
+            scene.marks = marks.clone();
+            (*id, Arc::new(scene))
+        })
         .collect();
     let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
     let missing = shown
@@ -171,6 +209,7 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         .map(|row| photos.id[row])
         .collect();
     let mut scene = assemble(snapshot, criteria, layout, duplicates, "All photos", epoch);
+    scene.marks = marks;
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -203,8 +242,89 @@ fn unchecked<'a>(
     new.chain(bad).map(|&row| row as usize)
 }
 
+/// The version that is shown, for all others.
+fn best_versions(versions: &HashMap<u32, Vec<u32>>) -> HashMap<u32, u32> {
+    let sets = versions.iter();
+    sets.flat_map(|(best, rows)| rows[1..].iter().map(|row| (*row, *best)))
+        .collect()
+}
+
+fn marks(snapshot: &Snapshot, best: &HashMap<u32, u32>) -> HashMap<PhotoId, Mark> {
+    let criteria = [fields::RATING, fields::COLOR].map(Criterion::Field);
+    let mut out: HashMap<PhotoId, Mark> = HashMap::new();
+    for field in used_fields(snapshot, &criteria, best) {
+        for (row, value) in field.members {
+            let mark = out.entry(snapshot.photos.id[row as usize]).or_default();
+            if field.id == fields::RATING {
+                mark.stars = value as u8 + 1;
+            } else {
+                mark.color = Some(value as u8);
+            }
+        }
+    }
+    out
+}
+
+/// The fields among some criteria. A picture has the values of all its files.
+fn used_fields(
+    snapshot: &Snapshot,
+    criteria: &[Criterion],
+    best: &HashMap<u32, u32>,
+) -> Vec<Field> {
+    let used = criteria.iter().filter_map(|criterion| match criterion {
+        Criterion::Field(id) => snapshot.fields.field(*id),
+        _ => None,
+    });
+    used.map(|field| {
+        let values = snapshot.fields.values_of(field.id);
+        let mut members = Vec::new();
+        for (n, value) in values.iter().enumerate() {
+            let rows = rows_of(&snapshot.photos.id, &value.photos);
+            let shown = rows.map(|row| best.get(&row).copied().unwrap_or(row));
+            members.extend(shown.map(|row| (row, n as u32)));
+        }
+        members.sort_unstable();
+        members.dedup();
+        if field.exclusive {
+            // Files that turned out to be copies can have different ones.
+            members.reverse();
+            members.dedup_by_key(|(row, _)| *row);
+            members.reverse();
+        }
+        Field {
+            id: field.id,
+            keys: values.iter().map(|value| value.id.into()).collect(),
+            members,
+        }
+    })
+    .collect()
+}
+
+/// Positions of some photos among all. Both lists are sorted.
+fn rows_of<'a>(all: &'a [PhotoId], some: &'a [PhotoId]) -> impl Iterator<Item = u32> + 'a {
+    let mut from = 0;
+    some.iter().filter_map(move |photo| {
+        // Neighbors are often close together, so look near the last one first.
+        let mut step = 1;
+        while all.get(from + step).is_some_and(|other| other < photo) {
+            from += step;
+            step *= 2;
+        }
+        let end = (from + step + 1).min(all.len());
+        let found = all[from.min(end)..end].binary_search(photo);
+        from += found.unwrap_or_else(|next| next);
+        found.is_ok().then_some(from as u32)
+    })
+}
+
 /// Places only the photos of a view. Their positions are not saved.
-fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Scene {
+fn view_scene(
+    snapshot: &Snapshot,
+    shown: &[u32],
+    best: &HashMap<u32, u32>,
+    view: &View,
+    epoch: u32,
+) -> Scene {
     let photos = &snapshot.photos;
     let mut rows: Vec<u32> = view
         .photos
@@ -220,7 +340,17 @@ fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Sc
     }
     let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
     let (device, folder) = (pick(&photos.device, &rows), pick(&photos.folder, &rows));
+    let mut fields = used_fields(snapshot, &view.criteria, best);
+    for field in &mut fields {
+        // Both are sorted, so this keeps the order.
+        let members = field.members.iter().filter_map(|&(row, value)| {
+            let place = rows.binary_search(&row).ok()?;
+            Some((place as u32, value))
+        });
+        field.members = members.collect();
+    }
     let input = Photos {
+        fields: &fields,
         id: &id,
         taken: &taken,
         device: &device,
@@ -436,6 +566,7 @@ fn assemble(
         troubles: troubles.collect(),
         copies: vec![1; layout.photos.len()],
         versions: HashMap::new(),
+        marks: Default::default(),
         snapshot,
         criteria,
         layout,
@@ -477,6 +608,12 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Lay
 
 fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
     let name = match criterion {
+        Criterion::Field(_) => {
+            let value = u32::try_from(key)
+                .ok()
+                .and_then(|id| snapshot.fields.value(id));
+            value.map(|value| value.name.clone())
+        }
         Criterion::Device => snapshot.device_name(key as u32).map(str::to_owned),
         Criterion::Folder => snapshot
             .folders
@@ -492,6 +629,10 @@ fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
         match criterion {
             Criterion::Device => "Unknown device",
             Criterion::Folder => "Unknown folder",
+            Criterion::Field(id) => {
+                let field = snapshot.fields.field(id).map(|f| f.name.to_lowercase());
+                return format!("No {}", field.unwrap_or_default());
+            }
             _ => "Unknown date",
         }
         .into()

@@ -1,4 +1,5 @@
 use memories_core::FolderId;
+use std::borrow::Cow;
 
 /// Key of photos for which a criterion is unknown. Sorts last.
 pub const NO_KEY: i64 = i64::MAX;
@@ -11,9 +12,12 @@ pub enum Criterion {
     Year,
     Month,
     Day,
+    /// A field of the user, by its number in the catalog.
+    Field(u32),
 }
 
 impl Criterion {
+    /// Those that every library has.
     pub const ALL: [Self; 5] = [
         Self::Device,
         Self::Folder,
@@ -23,25 +27,32 @@ impl Criterion {
     ];
 
     /// Stable name, used in saved data.
-    pub fn name(self) -> &'static str {
-        match self {
+    pub fn name(self) -> Cow<'static, str> {
+        let name = match self {
             Self::Device => "device",
             Self::Folder => "folder",
             Self::Year => "year",
             Self::Month => "month",
             Self::Day => "day",
-        }
+            Self::Field(id) => return format!("field:{id}").into(),
+        };
+        name.into()
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|c| c.name() == name)
+        match name.strip_prefix("field:") {
+            Some(id) => id.parse().ok().map(Self::Field),
+            None => Self::ALL.into_iter().find(|c| c.name() == name),
+        }
     }
 
+    /// The key of a photo, except for fields, which can have several.
     pub(crate) fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
         match self {
             Self::Device if device == u32::MAX => NO_KEY,
             Self::Device => device.into(),
             Self::Folder => folder.0.into(),
+            Self::Field(_) => NO_KEY,
             _ if taken == i64::MIN => NO_KEY,
             _ => {
                 let day = taken.div_euclid(86_400);
@@ -56,13 +67,13 @@ impl Criterion {
     }
 
     /// Text for a date key, for example `2024-06-03`. `None` for unknown keys
-    /// and for devices and folders, whose names the catalog has.
+    /// and for devices, folders and fields, whose names the catalog has.
     pub fn date_label(self, key: i64) -> Option<String> {
         if key == NO_KEY {
             return None;
         }
         match self {
-            Self::Device | Self::Folder => None,
+            Self::Device | Self::Folder | Self::Field(_) => None,
             Self::Year => Some(format!("{key}")),
             Self::Month => Some(format!(
                 "{}-{:02}",
@@ -79,7 +90,7 @@ impl Criterion {
 
 /// Identifies an ordered list of criteria in saved data, such as `device/day`.
 pub fn layout_name(criteria: &[Criterion]) -> String {
-    let names: Vec<&str> = criteria.iter().map(|c| c.name()).collect();
+    let names: Vec<_> = criteria.iter().map(|c| c.name()).collect();
     names.join("/")
 }
 

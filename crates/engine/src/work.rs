@@ -10,7 +10,7 @@ use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
     Snapshot,
 };
-use memories_cluster::layout_name;
+use memories_cluster::{layout_name, Slot};
 use memories_codec::color::Profile;
 use memories_codec::image::{self, Health};
 use memories_codec::jpeg::{entropy::Scan, Header};
@@ -46,7 +46,8 @@ impl Events {
 /// Reports changes in the folders. `None` if the system cannot do that.
 pub(crate) type Watched = Arc<Mutex<Option<RecommendedWatcher>>>;
 
-pub(crate) type Slots = Arc<Vec<(PhotoId, u32)>>;
+/// Sorted.
+pub(crate) type Slots = Arc<Vec<Slot>>;
 
 pub(crate) enum Work {
     Scan(FolderId),
@@ -125,7 +126,12 @@ impl Context {
             Work::Layout { request, slots } => {
                 let slots = slots.clone().unwrap_or_else(|| {
                     let saved = self.catalog.slots(&layout_name(&request.criteria));
-                    Arc::new(saved.unwrap_or_default())
+                    let saved = saved.unwrap_or_default().into_iter();
+                    let mut slots: Vec<Slot> = saved
+                        .map(|(photo, place, slot)| Slot { photo, place, slot })
+                        .collect();
+                    slots.sort_unstable();
+                    Arc::new(slots)
                 });
                 let Built {
                     scene,

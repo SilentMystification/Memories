@@ -77,6 +77,8 @@ enum Topic {
     Duplicates,
     Folders,
     Problems,
+    /// What the user has just changed.
+    Change,
 }
 
 struct Card {
@@ -273,6 +275,11 @@ impl Notices {
             height: [0.0; 2],
             bar: 0.0,
         });
+    }
+
+    /// Confirms something that is not visible otherwise.
+    pub fn confirm(&mut self, title: &str) {
+        self.done(Topic::Change, title, String::new(), false, None);
     }
 
     /// Work ended without a result worth mentioning.

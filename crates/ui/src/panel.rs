@@ -132,7 +132,11 @@ impl Panel {
         heading(ui, &mut y, "Group photos by, in the order you tap");
         let columns = 3;
         let cell = (width - gap * (columns - 1) as f32) / columns as f32;
-        for (i, criterion) in Criterion::ALL.into_iter().enumerate() {
+        // Groups and tags of the user work like all others.
+        let fields = snapshot.fields.fields.iter();
+        let own = fields.map(|field| (100 + field.id as Id, Criterion::Field(field.id)));
+        let all: Vec<(Id, Criterion)> = (10..).zip(Criterion::ALL).chain(own).collect();
+        for (i, &(id, criterion)) in all.iter().enumerate() {
             let rect = Rect::new(
                 left + (i % columns) as f32 * (cell + gap),
                 y + (i / columns) as f32 * (target + gap),
@@ -140,12 +144,12 @@ impl Panel {
                 target,
             );
             let position = preferences.criteria.iter().position(|c| *c == criterion);
-            let name = criterion_name(criterion);
+            let name = criterion_name(criterion, snapshot);
             let label = match position {
                 Some(n) => format!("{}  {name}", n + 1),
                 None => name.to_owned(),
             };
-            if ui.button(10 + i as Id, rect, None, &label, position.is_some()) {
+            if ui.button(id, rect, None, &label, position.is_some()) {
                 set(&|new| match position {
                     Some(n) => drop(new.criteria.remove(n)),
                     None if new.criteria.len() < MAX_LEVELS => new.criteria.push(criterion),
@@ -153,7 +157,7 @@ impl Panel {
                 });
             }
         }
-        y += Criterion::ALL.len().div_ceil(columns) as f32 * (target + gap);
+        y += all.len().div_ceil(columns) as f32 * (target + gap);
 
         heading(ui, &mut y, "Background");
         let cell = (width - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
@@ -269,9 +273,15 @@ impl Panel {
                 });
                 ui.inert = self.confirm_closing;
                 let top = y;
-                let text = "Remove from Memories? Files stay on disk.";
-                ui.label(text, left, y + 8.0 * s, width, 13.0, 0.85);
-                y += 24.0 * s;
+                let lines = [
+                    "Remove from Memories? Files stay on disk.",
+                    "Groups and stars of its photos are forgotten.",
+                ];
+                for line in lines {
+                    ui.label(line, left, y + 8.0 * s, width, 13.0, 0.85);
+                    y += 18.0 * s;
+                }
+                y += 6.0 * s;
                 let half = (width - gap) / 2.0;
                 let yes = Rect::new(left, y, half, target);
                 let no = Rect::new(left + half + gap, y, half, target);
@@ -323,13 +333,14 @@ impl Panel {
     }
 }
 
-fn criterion_name(criterion: Criterion) -> &'static str {
+fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
     match criterion {
         Criterion::Device => "Device",
         Criterion::Folder => "Folder",
         Criterion::Year => "Year",
         Criterion::Month => "Month",
         Criterion::Day => "Day",
+        Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
     }
 }
 

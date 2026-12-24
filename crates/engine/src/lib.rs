@@ -14,11 +14,11 @@ mod work;
 
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
-pub use memories_catalog::{Folder, Snapshot};
+pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
-pub use scene::{BasePhoto, Scene, Trouble, View};
+pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 
 use coordinator::Command;
@@ -239,6 +239,32 @@ impl Engine {
 
     pub fn close_view(&self, id: ViewId) {
         self.send(Command::CloseView(id));
+    }
+
+    /// Gives photos a value in a field, for example a group, a tag or stars. Both
+    /// are created if they are new. All files of the same pictures get it.
+    pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+        self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Takes a value away again. See [`Value::id`].
+    pub fn unassign(&self, photos: Vec<PhotoId>, value: u32) {
+        self.send(Command::Unassign(photos, value));
+    }
+
+    /// Takes all values of a field away. See [`Field::id`].
+    pub fn clear(&self, photos: Vec<PhotoId>, field: u32) {
+        self.send(Command::Clear(photos, field));
+    }
+
+    /// Two values of a field with the same name become one.
+    pub fn rename_value(&self, value: u32, name: &str) {
+        self.send(Command::RenameValue(value, name.into()));
+    }
+
+    /// Forgets a value. The photos stay.
+    pub fn remove_value(&self, value: u32) {
+        self.send(Command::RemoveValue(value));
     }
 
     /// Asks where the file of a photo is.

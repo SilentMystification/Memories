@@ -1,5 +1,5 @@
 use crate::columns::{Columns, Condition, Device, Folder, Row, Snapshot, NO_DATE, NO_DEVICE};
-use crate::Error;
+use crate::{fields, Error};
 use memories_core::{FolderId, PhotoId};
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 5;
+const FORMAT: i64 = 6;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,8 +58,10 @@ CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
 CREATE TABLE slot (
     layout TEXT NOT NULL,
     photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+    -- Which of several groups, for a photo that is in more than one.
+    place INTEGER NOT NULL,
     slot INTEGER NOT NULL,
-    PRIMARY KEY (layout, photo)
+    PRIMARY KEY (layout, photo, place)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX slot_photo ON slot(photo);
 CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
@@ -160,9 +162,9 @@ pub struct Catalog {
     reader: Mutex<Connection>,
 }
 
-struct Writer {
-    db: Connection,
-    state: Snapshot,
+pub(crate) struct Writer {
+    pub db: Connection,
+    pub state: Snapshot,
     changed: bool,
 }
 
@@ -178,24 +180,21 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} PRAGMA user_version = {FORMAT}; COMMIT;"
+                "BEGIN; {SCHEMA} {} PRAGMA user_version = {FORMAT}; COMMIT;",
+                fields::SCHEMA
             ))?,
-            1 => {
-                add_hashes(&db)?;
-                add_raw_files(&db)?;
-                add_pictures(&db)?;
-                add_conditions(&db)?;
+            1..FORMAT => {
+                let steps = [
+                    add_hashes,
+                    add_raw_files,
+                    add_pictures,
+                    add_conditions,
+                    add_fields,
+                ];
+                for upgrade in &steps[format as usize - 1..] {
+                    upgrade(&db)?;
+                }
             }
-            2 => {
-                add_raw_files(&db)?;
-                add_pictures(&db)?;
-                add_conditions(&db)?;
-            }
-            3 => {
-                add_pictures(&db)?;
-                add_conditions(&db)?;
-            }
-            4 => add_conditions(&db)?,
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
@@ -231,7 +230,7 @@ impl Catalog {
             .clone()
     }
 
-    fn command<T: Send + 'static>(
+    pub(crate) fn command<T: Send + 'static>(
         &self,
         run: impl FnOnce(&mut Writer) -> Result<T, Error> + Send + 'static,
     ) -> Reply<T> {
@@ -515,15 +514,15 @@ impl Catalog {
 
     /// Saves where photos sit within their cluster. `layout` names the ordered
     /// criteria the positions belong to.
-    pub fn save_slots(&self, layout: String, slots: Vec<(PhotoId, u32)>) -> Reply<()> {
+    pub fn save_slots(&self, layout: String, slots: Vec<(PhotoId, u64, u32)>) -> Reply<()> {
         self.command(move |w| {
             // Photos removed in the meantime are skipped.
             let mut insert = w.db.prepare_cached(
-                "INSERT OR REPLACE INTO slot (layout, photo, slot)
-                 SELECT ?1, id, ?3 FROM photo WHERE id = ?2",
+                "INSERT OR REPLACE INTO slot (layout, photo, place, slot)
+                 SELECT ?1, id, ?3, ?4 FROM photo WHERE id = ?2",
             )?;
-            for (photo, slot) in slots {
-                insert.execute(params![layout, photo.0 as i64, slot])?;
+            for (photo, place, slot) in slots {
+                insert.execute(params![layout, photo.0 as i64, place as i64, slot])?;
             }
             Ok(())
         })
@@ -543,13 +542,14 @@ impl Catalog {
         run(&self.reader.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Saved slots, sorted by photo. Reads the disk.
-    pub fn slots(&self, layout: &str) -> Result<Vec<(PhotoId, u32)>, Error> {
+    /// Saved slots, not sorted. Reads the disk.
+    pub fn slots(&self, layout: &str) -> Result<Vec<(PhotoId, u64, u32)>, Error> {
         self.query(|db| {
             let mut select =
-                db.prepare_cached("SELECT photo, slot FROM slot WHERE layout = ?1 ORDER BY photo")?;
+                db.prepare_cached("SELECT photo, place, slot FROM slot WHERE layout = ?1")?;
             let rows = select.query_map([layout], |r| {
-                Ok((PhotoId(r.get::<_, i64>(0)? as u64), r.get(1)?))
+                let place = r.get::<_, i64>(1)? as u64;
+                Ok((PhotoId(r.get::<_, i64>(0)? as u64), place, r.get(2)?))
             })?;
             Ok(rows.collect::<Result<_, _>>()?)
         })
@@ -934,6 +934,29 @@ fn add_conditions(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 5, in which only the photos themselves said something.
+fn add_fields(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN;
+         {}
+         CREATE TABLE new_slot (
+             layout TEXT NOT NULL,
+             photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+             place INTEGER NOT NULL,
+             slot INTEGER NOT NULL,
+             PRIMARY KEY (layout, photo, place)
+         ) STRICT, WITHOUT ROWID;
+         INSERT INTO new_slot SELECT layout, photo, 0, slot FROM slot;
+         DROP TABLE slot;
+         ALTER TABLE new_slot RENAME TO slot;
+         CREATE INDEX slot_photo ON slot(photo);
+         PRAGMA user_version = 6;
+         COMMIT;",
+        fields::SCHEMA
+    ))?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1050,5 +1073,6 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         folders: Arc::new(folders),
         devices: Arc::new(devices),
         photos: Arc::new(photos),
+        fields: Arc::new(fields::load(db)?),
     })
 }

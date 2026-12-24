@@ -1,0 +1,351 @@
+//! What the user says about photos: groups, stars, colors and tags. All of them
+//! are values of a field, and all fields work the same.
+
+use crate::writer::{Catalog, Reply, Writer};
+use crate::Error;
+use memories_core::PhotoId;
+use rusqlite::{params, Connection, OptionalExtension};
+use std::sync::Arc;
+
+pub const SCHEMA: &str = "
+CREATE TABLE field (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    -- A photo has at most one value, and the values have an order of their own.
+    exclusive INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE value (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    field INTEGER NOT NULL REFERENCES field(id) ON DELETE CASCADE,
+    name TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE (field, name)
+) STRICT;
+CREATE TABLE member (
+    value INTEGER NOT NULL REFERENCES value(id) ON DELETE CASCADE,
+    photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+    PRIMARY KEY (value, photo)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX member_photo ON member(photo);
+INSERT INTO field (id, name, exclusive) VALUES (1, 'Group', 0), (2, 'Rating', 1), (3, 'Color', 1);
+INSERT INTO value (field, name) VALUES
+    (2, '★'), (2, '★★'), (2, '★★★'), (2, '★★★★'), (2, '★★★★★'),
+    (3, 'Red'), (3, 'Yellow'), (3, 'Green'), (3, 'Blue'), (3, 'Purple');
+";
+
+/// Fields that every library has.
+pub const GROUP: u32 = 1;
+pub const RATING: u32 = 2;
+pub const COLOR: u32 = 3;
+
+/// Longest name of a field or value, in characters.
+const LONGEST: usize = 80;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Field {
+    pub id: u32,
+    pub name: String,
+    /// A photo has at most one value.
+    pub exclusive: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Value {
+    pub id: u32,
+    pub field: u32,
+    pub name: String,
+    /// Sorted. Can include photos that no longer exist.
+    pub photos: Arc<Vec<PhotoId>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Fields {
+    pub fields: Vec<Field>,
+    /// Sorted by ID.
+    pub values: Vec<Value>,
+}
+
+impl Fields {
+    pub fn field(&self, id: u32) -> Option<&Field> {
+        self.fields.iter().find(|field| field.id == id)
+    }
+
+    pub fn value(&self, id: u32) -> Option<&Value> {
+        let i = self.values.binary_search_by_key(&id, |v| v.id).ok()?;
+        Some(&self.values[i])
+    }
+
+    /// Values of a field in the order they are shown in.
+    pub fn values_of(&self, field: u32) -> Vec<&Value> {
+        let mut values: Vec<&Value> = self.values.iter().filter(|v| v.field == field).collect();
+        if !self.field(field).is_some_and(|field| field.exclusive) {
+            values.sort_by_cached_key(|value| natural(&value.name));
+        }
+        values
+    }
+
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.values.iter_mut()
+    }
+}
+
+/// Sorts names as people do: without case, and numbers by their value.
+fn natural(name: &str) -> Vec<(u8, u64, String)> {
+    let lower = name.to_lowercase();
+    let mut out = Vec::new();
+    let mut rest = lower.as_str();
+    while let Some(first) = rest.chars().next() {
+        let digits = first.is_ascii_digit();
+        let end = rest.find(|c: char| c.is_ascii_digit() != digits);
+        let (part, next) = rest.split_at(end.unwrap_or(rest.len()));
+        out.push(match part.parse() {
+            Ok(number) if digits => (0, number, String::new()),
+            _ => (1, 0, part.to_owned()),
+        });
+        rest = next;
+    }
+    out
+}
+
+/// A name in the form it is stored in. `None` if nothing is left.
+fn cleaned(name: &str) -> Option<String> {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    let name: String = words.join(" ").chars().take(LONGEST).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn add(photos: &mut Arc<Vec<PhotoId>>, new: &[PhotoId]) {
+    let photos = Arc::make_mut(photos);
+    photos.extend(new);
+    photos.sort_unstable();
+    photos.dedup();
+}
+
+/// `gone` is sorted.
+fn remove(photos: &mut Arc<Vec<PhotoId>>, gone: &[PhotoId]) {
+    let affected = |photo: &PhotoId| gone.binary_search(photo).is_ok();
+    // Others are shared with published states, so they are not copied.
+    if photos.iter().any(affected) {
+        Arc::make_mut(photos).retain(|photo| !affected(photo));
+    }
+}
+
+impl Catalog {
+    /// Gives photos a value, which is created if it is new, as is its field.
+    /// Returns the value.
+    pub fn assign(&self, mut photos: Vec<PhotoId>, field: &str, value: &str) -> Reply<u32> {
+        let names = cleaned(field).zip(cleaned(value));
+        self.command(move |w| {
+            let (field, value) = names.ok_or(Error::NotFound)?;
+            photos.sort_unstable();
+            photos.dedup();
+            w.assign(&photos, field, value)
+        })
+    }
+
+    /// Takes a value away from photos.
+    pub fn unassign(&self, mut photos: Vec<PhotoId>, value: u32) -> Reply<()> {
+        self.command(move |w| {
+            photos.sort_unstable();
+            w.drop_members(&photos, &[value])?;
+            for known in Arc::make_mut(&mut w.state.fields).values_mut() {
+                if known.id == value {
+                    remove(&mut known.photos, &photos);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Takes all values of a field away from photos.
+    pub fn clear(&self, mut photos: Vec<PhotoId>, field: u32) -> Reply<()> {
+        self.command(move |w| {
+            photos.sort_unstable();
+            let values: Vec<u32> = w
+                .state
+                .fields
+                .values_of(field)
+                .iter()
+                .map(|v| v.id)
+                .collect();
+            w.drop_members(&photos, &values)?;
+            for known in Arc::make_mut(&mut w.state.fields).values_mut() {
+                if known.field == field {
+                    remove(&mut known.photos, &photos);
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Changes the name of a value. If the field has one with the new name, the
+    /// two become one.
+    pub fn rename_value(&self, value: u32, name: &str) -> Reply<()> {
+        let name = cleaned(name);
+        self.command(move |w| {
+            let name = name.ok_or(Error::NotFound)?;
+            let old = w.state.fields.value(value).ok_or(Error::NotFound)?.clone();
+            let sql = "SELECT id FROM value WHERE field = ?1 AND name = ?2 AND id != ?3";
+            let other: Option<u32> = w
+                .db
+                .query_row(sql, params![old.field, name, value], |r| r.get(0))
+                .optional()?;
+            let Some(other) = other else {
+                w.db.execute(
+                    "UPDATE value SET name = ?1 WHERE id = ?2",
+                    params![name, value],
+                )?;
+                let fields = Arc::make_mut(&mut w.state.fields);
+                if let Some(known) = fields.values_mut().find(|v| v.id == value) {
+                    known.name = name;
+                }
+                return Ok(());
+            };
+            w.db.execute(
+                "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, photo FROM member WHERE value = ?2",
+                params![other, value],
+            )?;
+            w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
+            let fields = Arc::make_mut(&mut w.state.fields);
+            fields.values.retain(|v| v.id != value);
+            if let Some(known) = fields.values_mut().find(|v| v.id == other) {
+                add(&mut known.photos, &old.photos);
+            }
+            Ok(())
+        })
+    }
+
+    /// Forgets a value. Its photos stay. A field of the user goes with its last
+    /// value.
+    pub fn remove_value(&self, value: u32) -> Reply<()> {
+        self.command(move |w| {
+            let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
+            w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
+            let last = w.state.fields.values_of(field).len() == 1 && field > COLOR;
+            if last {
+                w.db.execute("DELETE FROM field WHERE id = ?1", [field])?;
+            }
+            let fields = Arc::make_mut(&mut w.state.fields);
+            fields.values.retain(|v| v.id != value);
+            fields.fields.retain(|f| !last || f.id != field);
+            Ok(())
+        })
+    }
+}
+
+impl Writer {
+    fn drop_members(&self, photos: &[PhotoId], values: &[u32]) -> Result<(), Error> {
+        let sql = "DELETE FROM member WHERE value = ?1 AND photo = ?2";
+        let mut delete = self.db.prepare_cached(sql)?;
+        for value in values {
+            // Most photos do not have it.
+            let known = self.state.fields.value(*value);
+            let has =
+                |photo: &&PhotoId| known.is_some_and(|v| v.photos.binary_search(photo).is_ok());
+            for photo in photos.iter().filter(has) {
+                delete.execute(params![value, photo.0 as i64])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn assign(&mut self, photos: &[PhotoId], field: String, value: String) -> Result<u32, Error> {
+        let db = &self.db;
+        db.execute("INSERT OR IGNORE INTO field (name) VALUES (?1)", [&field])?;
+        let sql = "SELECT id, name, exclusive FROM field WHERE name = ?1";
+        let field = db.query_row(sql, [&field], |r| {
+            Ok(Field {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                exclusive: r.get(2)?,
+            })
+        })?;
+        let sql = "INSERT OR IGNORE INTO value (field, name) VALUES (?1, ?2)";
+        db.execute(sql, params![field.id, value])?;
+        let sql = "SELECT id, name FROM value WHERE field = ?1 AND name = ?2";
+        let (id, name): (u32, String) = db.query_row(sql, params![field.id, value], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?;
+        // At most one value of some fields.
+        let others: Vec<u32> = if field.exclusive {
+            let values = self.state.fields.values_of(field.id);
+            values.iter().map(|v| v.id).filter(|v| *v != id).collect()
+        } else {
+            Vec::new()
+        };
+        self.drop_members(photos, &others)?;
+        {
+            // Photos removed in the meantime are skipped.
+            let mut insert = self.db.prepare_cached(
+                "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, id FROM photo WHERE id = ?2",
+            )?;
+            for photo in photos {
+                insert.execute(params![id, photo.0 as i64])?;
+            }
+        }
+        let fields = Arc::make_mut(&mut self.state.fields);
+        if fields.field(field.id).is_none() {
+            fields.fields.push(field.clone());
+        }
+        if fields.value(id).is_none() {
+            // New IDs are the highest.
+            fields.values.push(Value {
+                id,
+                field: field.id,
+                name,
+                photos: Default::default(),
+            });
+        }
+        for known in fields.values_mut() {
+            if known.id == id {
+                add(&mut known.photos, photos);
+            } else if others.contains(&known.id) {
+                remove(&mut known.photos, photos);
+            }
+        }
+        Ok(id)
+    }
+}
+
+pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
+    let fields = db
+        .prepare("SELECT id, name, exclusive FROM field ORDER BY id")?
+        .query_map([], |r| {
+            Ok(Field {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                exclusive: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut values: Vec<Value> = db
+        .prepare("SELECT id, field, name FROM value ORDER BY id")?
+        .query_map([], |r| {
+            Ok(Value {
+                id: r.get(0)?,
+                field: r.get(1)?,
+                name: r.get(2)?,
+                photos: Default::default(),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    let mut select = db.prepare("SELECT photo FROM member WHERE value = ?1 ORDER BY photo")?;
+    for value in &mut values {
+        let photos = select.query_map([value.id], |r| Ok(PhotoId(r.get::<_, i64>(0)? as u64)))?;
+        value.photos = Arc::new(photos.collect::<Result<_, _>>()?);
+    }
+    Ok(Fields { fields, values })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_sort_naturally() {
+        let mut names = ["Trip 10", "trip 9", "Anna", "10", "9", "Trip"];
+        names.sort_by_key(|name| natural(name));
+        assert_eq!(names, ["9", "10", "Anna", "Trip", "trip 9", "Trip 10"]);
+        assert_eq!(cleaned("  a \n b "), Some("a b".into()));
+        assert_eq!(cleaned(" \t"), None);
+    }
+}

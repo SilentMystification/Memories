@@ -135,6 +135,34 @@ pub struct Text {
     full: bool,
 }
 
+/// Coverage of a five-pointed star in a square, and the side of that square.
+fn star(size: u32) -> (u32, Vec<u8>) {
+    const FINE: u32 = 4;
+    let inside = |x: f32, y: f32| {
+        // The angle within one of ten equal wedges, from a tip to a notch.
+        let wedge = std::f32::consts::PI / 5.0;
+        let angle = x.atan2(-y).rem_euclid(2.0 * wedge);
+        let angle = angle.min(2.0 * wedge - angle);
+        // Along the straight edge between the two.
+        let (tip, notch) = (0.5f32, 0.215f32);
+        let edge = tip * notch * wedge.sin();
+        let edge = edge / (notch * (wedge - angle).sin() + tip * angle.sin());
+        x.hypot(y) <= edge
+    };
+    let pixels = (0..size * size).map(|i| {
+        let (column, line) = (i % size, i / size);
+        let samples = (0..FINE * FINE).filter(|n| {
+            let at = |whole: u32, part: u32| {
+                (whole as f32 + (part as f32 + 0.5) / FINE as f32) / size as f32
+            };
+            let (x, y) = (at(column, n % FINE), at(line, n / FINE));
+            inside(x - 0.5, y - 0.54)
+        });
+        (samples.count() as u32 * 255 / (FINE * FINE)) as u8
+    });
+    (size, pixels.collect())
+}
+
 impl Text {
     pub fn set_fonts(&mut self, fonts: Fonts) {
         self.fonts = fonts;
@@ -161,6 +189,17 @@ impl Text {
         if let Some(glyph) = self.glyphs.get(&(c, size)) {
             return Some(*glyph);
         }
+        if c == '★' {
+            // Few fonts have it.
+            let (side, pixels) = star(size);
+            let glyph = Glyph {
+                advance: size as f32,
+                rect: Rect::default(),
+                atlas: [0.0; 4],
+            };
+            let corner = [0.0, -0.85 * size as f32];
+            return Some(self.keep(c, size, glyph, corner, [side, side], &pixels));
+        }
         let (font, id) = self.fonts.find(c)?;
         let font = self.fonts.0[font].as_ref();
         let advance = font.glyph_metrics(&[]).scale(size as f32).advance_width(id);
@@ -168,40 +207,52 @@ impl Text {
         let image = Render::new(&[Source::Outline])
             .format(Format::Alpha)
             .render(&mut scaler, id);
-        let mut glyph = Glyph {
+        let glyph = Glyph {
             advance,
             rect: Rect::default(),
             atlas: [0.0; 4],
         };
-        if let Some(image) = image.filter(|i| i.placement.width > 0) {
-            let (w, h) = (image.placement.width, image.placement.height);
-            if self.pen[0] + w + 1 > ATLAS {
-                self.pen = [1, self.pen[1] + self.row + 1];
-                self.row = 0;
-            }
-            if self.pen[1] + h + 1 > ATLAS || w + 2 > ATLAS {
-                // Start over next frame. This character is missing until then.
-                self.full = true;
-                return Some(glyph);
-            }
-            let [x, y] = self.pen;
-            for (i, line) in image.data.chunks_exact(w as usize).enumerate() {
-                let at = ((y + i as u32) * ATLAS + x) as usize;
-                self.pixels[at..at + w as usize].copy_from_slice(line);
-            }
-            self.pen[0] += w + 1;
-            self.row = self.row.max(h);
-            self.changed = true;
-            glyph.rect = Rect::new(
-                image.placement.left as f32,
-                -image.placement.top as f32,
-                w as f32,
-                h as f32,
-            );
-            glyph.atlas = [x as f32, y as f32, w as f32, h as f32];
+        let Some(image) = image.filter(|i| i.placement.width > 0) else {
+            self.glyphs.insert((c, size), glyph);
+            return Some(glyph);
+        };
+        let placement = image.placement;
+        let corner = [placement.left as f32, -placement.top as f32];
+        let sides = [placement.width, placement.height];
+        Some(self.keep(c, size, glyph, corner, sides, &image.data))
+    }
+
+    /// Copies a glyph into the atlas. `corner` is its top left from the pen.
+    fn keep(
+        &mut self,
+        c: char,
+        size: u32,
+        mut glyph: Glyph,
+        corner: [f32; 2],
+        [w, h]: [u32; 2],
+        data: &[u8],
+    ) -> Glyph {
+        if self.pen[0] + w + 1 > ATLAS {
+            self.pen = [1, self.pen[1] + self.row + 1];
+            self.row = 0;
         }
+        if self.pen[1] + h + 1 > ATLAS || w + 2 > ATLAS {
+            // Start over next frame. This character is missing until then.
+            self.full = true;
+            return glyph;
+        }
+        let [x, y] = self.pen;
+        for (i, line) in data.chunks_exact(w as usize).enumerate() {
+            let at = ((y + i as u32) * ATLAS + x) as usize;
+            self.pixels[at..at + w as usize].copy_from_slice(line);
+        }
+        self.pen[0] += w + 1;
+        self.row = self.row.max(h);
+        self.changed = true;
+        glyph.rect = Rect::new(corner[0], corner[1], w as f32, h as f32);
+        glyph.atlas = [x as f32, y as f32, w as f32, h as f32];
         self.glyphs.insert((c, size), glyph);
-        Some(glyph)
+        glyph
     }
 
     pub fn width(&mut self, text: &str, size: f32) -> f32 {
