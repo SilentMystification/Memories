@@ -722,6 +722,34 @@ impl Viewer {
         }
     }
 
+    /// For tests: center and zoom of the canvas.
+    #[doc(hidden)]
+    pub fn view(&self) -> crate::camera::View {
+        self.camera.view
+    }
+
+    /// For tests: where a photo is in the window.
+    #[doc(hidden)]
+    pub fn photo_position(&self, index: usize) -> Point {
+        let photo = &self.scene.base[index];
+        self.camera.to_window(photo.x as f64, photo.y as f64)
+    }
+
+    #[doc(hidden)]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    #[doc(hidden)]
+    pub fn focused(&self) -> Option<usize> {
+        self.focused
+    }
+
+    #[doc(hidden)]
+    pub fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
     /// For tests: every tappable area of the last frame.
     #[doc(hidden)]
     pub fn target_rect(&self, id: u64) -> Option<Rect> {
