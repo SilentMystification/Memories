@@ -24,9 +24,27 @@ const LINE: f32 = 2.0;
 
 const EVERYWHERE: [f32; 4] = [-1e9, -1e9, 1e9, 1e9];
 
+/// How shapes are changed while something appears or disappears.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Effect {
+    /// Stays in place while the rest is scaled around it.
+    pub origin: Point,
+    pub scale: f32,
+    pub opacity: f32,
+}
+
+impl Effect {
+    pub const NONE: Self = Self {
+        origin: [0.0; 2],
+        scale: 1.0,
+        opacity: 1.0,
+    };
+}
+
 pub struct Shapes {
     pub list: Vec<Shape>,
     clip: [f32; 4],
+    effect: Effect,
 }
 
 impl Default for Shapes {
@@ -34,6 +52,7 @@ impl Default for Shapes {
         Self {
             list: Vec::new(),
             clip: EVERYWHERE,
+            effect: Effect::NONE,
         }
     }
 }
@@ -42,6 +61,12 @@ impl Shapes {
     pub fn clear(&mut self) {
         self.list.clear();
         self.clip = EVERYWHERE;
+        self.effect = Effect::NONE;
+    }
+
+    /// Changes what is added from now on.
+    pub fn effect(&mut self, effect: Effect) {
+        self.effect = effect;
     }
 
     /// Limits what is added from now on.
@@ -50,6 +75,29 @@ impl Shapes {
     }
 
     fn add(&mut self, rect: [f32; 4], color: Color, extra: [f32; 4], params: [f32; 4]) {
+        let (mut rect, mut color, mut extra, mut params) = (rect, color, extra, params);
+        if self.effect != Effect::NONE {
+            let Effect {
+                origin: [x, y],
+                scale,
+                opacity,
+            } = self.effect;
+            let kind = params[0];
+            rect[0] = x + (rect[0] - x) * scale;
+            rect[1] = y + (rect[1] - y) * scale;
+            if kind == LINE {
+                rect[2] = x + (rect[2] - x) * scale;
+                rect[3] = y + (rect[3] - y) * scale;
+            } else {
+                rect[2] *= scale;
+                rect[3] *= scale;
+            }
+            params[1] *= scale;
+            color[3] *= opacity;
+            if kind == BOX {
+                extra[3] *= opacity;
+            }
+        }
         self.list.push(Shape {
             rect,
             color,
@@ -112,5 +160,33 @@ impl Shapes {
             atlas,
             [GLYPH, 0.0, 0.0, 1.0],
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn effects_scale_and_fade_only_what_follows() {
+        let mut shapes = Shapes::default();
+        let (rect, ink) = (Rect::new(20.0, 10.0, 40.0, 8.0), [1.0, 1.0, 1.0, 0.8]);
+        shapes.rounded(rect, 4.0, ink);
+        shapes.effect(Effect {
+            origin: [20.0, 0.0],
+            scale: 0.5,
+            opacity: 0.5,
+        });
+        shapes.rounded(rect, 4.0, ink);
+        shapes.line([20.0, 0.0], [40.0, 20.0], 2.0, ink);
+        shapes.effect(Effect::NONE);
+        shapes.rounded(rect, 4.0, ink);
+        let [plain, small, line, after] = &shapes.list[..] else {
+            panic!("four shapes");
+        };
+        assert_eq!(small.rect, [20.0, 5.0, 20.0, 4.0]);
+        assert_eq!((small.params[1], small.color[3]), (2.0, 0.4));
+        assert_eq!(line.rect, [20.0, 0.0, 30.0, 10.0]);
+        assert_eq!(plain, after);
     }
 }

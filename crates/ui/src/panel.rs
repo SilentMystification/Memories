@@ -1,6 +1,8 @@
 //! The settings panel that slides in from the right.
 
 use crate::icons::Icon;
+use crate::menu::ease;
+use crate::shape::Effect;
 use crate::theme::{alpha, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -36,6 +38,9 @@ pub struct Panel {
     overflow: f32,
     /// Folder whose removal waits for a second tap.
     confirm: Option<FolderId>,
+    /// 0 is hidden, 1 completely open.
+    confirm_shown: f32,
+    confirm_closing: bool,
 }
 
 /// Identifiers. Folders count up from here, three per folder.
@@ -50,10 +55,17 @@ impl Panel {
         if (goal - self.shown).abs() < 0.003 {
             self.shown = goal;
         }
-        if !self.open {
+        if self.shown == 0.0 {
             self.confirm = None;
         }
-        self.shown != goal
+        let goal_confirm = (self.confirm.is_some() && !self.confirm_closing) as u32 as f32;
+        let step = (seconds / 0.18) as f32;
+        let change = (goal_confirm - self.confirm_shown).clamp(-step, step);
+        self.confirm_shown += change;
+        if self.confirm_shown == 0.0 && self.confirm_closing {
+            self.confirm = None;
+        }
+        self.shown != goal || change != 0.0
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
@@ -215,6 +227,7 @@ impl Panel {
             );
             if ui.icon_button(id + 1, remove, Icon::Close) {
                 self.confirm = Some(folder.id);
+                (self.confirm_shown, self.confirm_closing) = (0.0, false);
             }
             y += row + gap;
             if folder.offline {
@@ -225,26 +238,32 @@ impl Panel {
                 y += target + gap;
             }
             if self.confirm == Some(folder.id) {
-                ui.label(
-                    "Remove from Memories? Files stay on disk.",
-                    left,
-                    y + 8.0 * s,
-                    width,
-                    13.0,
-                    0.85,
-                );
+                // What is below makes room while the question appears.
+                let open = ease(self.confirm_shown);
+                ui.shapes.effect(Effect {
+                    origin: [left + width, y],
+                    scale: 0.85 + 0.15 * open,
+                    opacity: open * open,
+                });
+                ui.inert = self.confirm_closing;
+                let top = y;
+                let text = "Remove from Memories? Files stay on disk.";
+                ui.label(text, left, y + 8.0 * s, width, 13.0, 0.85);
                 y += 24.0 * s;
                 let half = (width - gap) / 2.0;
                 let yes = Rect::new(left, y, half, target);
                 let no = Rect::new(left + half + gap, y, half, target);
                 if ui.button(40, yes, None, "Remove", true) {
-                    self.confirm = None;
+                    self.confirm_closing = true;
                     change = Some(Change::ForgetFolder(folder.id));
                 }
                 if ui.button(41, no, None, "Keep", false) {
-                    self.confirm = None;
+                    self.confirm_closing = true;
                 }
                 y += target + gap;
+                y = top + (y - top) * open;
+                ui.inert = false;
+                ui.shapes.effect(Effect::NONE);
             }
         }
         let half = (width - gap) / 2.0;

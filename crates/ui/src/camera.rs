@@ -165,9 +165,12 @@ impl Camera {
     pub fn update(&mut self, seconds: f64) -> bool {
         let before = self.view;
         if self.fling != [0.0; 2] {
-            self.view.x -= self.fling[0] * seconds / self.view.zoom;
-            self.view.y -= self.fling[1] * seconds / self.view.zoom;
+            // The exact distance for a speed that keeps falling, so that it does
+            // not depend on how many frames it is divided into.
             let slower = (-seconds / FLING_SMOOTHNESS).exp();
+            let glide = FLING_SMOOTHNESS * (1.0 - slower);
+            self.view.x -= self.fling[0] * glide / self.view.zoom;
+            self.view.y -= self.fling[1] * glide / self.view.zoom;
             self.fling = self.fling.map(|v| v * slower);
             if self.fling[0].hypot(self.fling[1]) < 8.0 {
                 self.fling = [0.0; 2];
@@ -279,6 +282,45 @@ mod tests {
         camera.show_all();
         finish(&mut camera);
         assert_eq!((camera.view.x, camera.view.y), (0.0, 0.0));
+    }
+
+    /// The view after some seconds, drawn at a given rate.
+    fn after(seconds: f64, rate: f64, start: impl Fn(&mut Camera)) -> View {
+        let mut camera = camera();
+        start(&mut camera);
+        for _ in 0..(seconds * rate).round() as u32 {
+            camera.update(1.0 / rate);
+        }
+        camera.view
+    }
+
+    #[test]
+    fn every_frame_rate_gives_the_same_movement() {
+        type Start = fn(&mut Camera);
+        let moves: [(&str, Start); 4] = [
+            ("fling", |c| c.fling(900.0, -400.0)),
+            ("flight", |c| c.fly_to(150.0, 90.0, 5.0, 4.0)),
+            ("zoom", |c| c.zoom_to([700.0, 200.0], 6.0)),
+            ("glide", |c| c.glide(300.0, 100.0)),
+        ];
+        for (name, start) in moves {
+            // While moving, not only at the end.
+            for seconds in [0.1, 0.2, 0.4] {
+                let expected = after(seconds, 1000.0, start);
+                for rate in [10.0, 30.0, 60.0, 144.0, 360.0] {
+                    if (seconds * rate) % 1.0 > 1e-9 {
+                        continue;
+                    }
+                    let view = after(seconds, rate, start);
+                    let away = (view.x - expected.x).hypot(view.y - expected.y) * view.zoom;
+                    let zoom = (view.zoom / expected.zoom - 1.0).abs();
+                    assert!(
+                        away < 1.0 && zoom < 0.002,
+                        "{name} at {rate}/s after {seconds} s: {away} px, zoom {zoom}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

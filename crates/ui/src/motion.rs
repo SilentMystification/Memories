@@ -263,6 +263,25 @@ mod tests {
     }
 
     #[test]
+    fn sways_equally_fast_at_every_frame_rate() {
+        let place = |rate: f64| {
+            let (scene, mut camera) = (scene(), camera());
+            let mut motion = Motion::default();
+            motion.set_scene(&scene);
+            for _ in 0..(6.0 * rate) as u32 {
+                motion.update(&scene, &mut camera, 1.0, 1.0 / rate, false);
+            }
+            motion.photo(&scene, 0)
+        };
+        let expected = place(1000.0);
+        for rate in [10.0, 30.0, 60.0, 144.0, 360.0] {
+            let [x, y] = place(rate);
+            let away = (x - expected[0]).hypot(y - expected[1]);
+            assert!(away < 0.03, "{away} at {rate} frames per second");
+        }
+    }
+
+    #[test]
     fn stands_still_up_close_and_while_held() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = Motion::default();

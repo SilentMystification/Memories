@@ -20,6 +20,11 @@ use std::sync::Arc;
 
 /// Seconds without input before the photo cloud starts to drift again.
 const CALM: f64 = 2.5;
+/// Seconds that the first frame after a pause moves things on.
+const FIRST_STEP: f64 = 1.0 / 60.0;
+/// Longest step, in seconds. Down to four frames per second, movement keeps its
+/// speed.
+const LONGEST_STEP: f64 = 0.25;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 
@@ -69,6 +74,8 @@ pub struct Viewer {
     size: [f32; 2],
     scale: f32,
     now: f64,
+    /// Nothing was moving in the last frame, so none followed it at once.
+    paused: bool,
     camera: Camera,
     motion: Motion,
     /// When the user last did anything.
@@ -89,7 +96,7 @@ pub struct Viewer {
     message: Option<(String, f64)>,
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
-    /// Opened by a right click or long press.
+    /// Opened by a right click or long press. Stays until it has faded out.
     menu: Option<Menu>,
     actions: Vec<Action>,
 }
@@ -109,6 +116,7 @@ impl Viewer {
             size,
             scale,
             now: 0.0,
+            paused: true,
             camera: Camera::new(size),
             motion: Motion::default(),
             last_input: f64::MIN,
@@ -173,7 +181,7 @@ impl Viewer {
 
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
         // Its entries refer to the old scene.
-        self.menu = None;
+        self.close_menu();
         let regrouped =
             scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
         // Keep the photo that was opened, wherever it is now.
@@ -304,12 +312,12 @@ impl Viewer {
     fn gesture(&mut self, gesture: Gesture) {
         match gesture {
             Gesture::Touch => self.camera.settle(),
-            Gesture::Pan(..) | Gesture::Zoom(..) if self.menu.is_some() => self.menu = None,
+            Gesture::Pan(..) | Gesture::Zoom(..) if self.close_menu() => {}
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
             Gesture::Tap(at) => {
-                if self.menu.take().is_some() {
+                if self.close_menu() {
                     // Tapping beside the menu only closes it.
                 } else if self.panel.open {
                     self.panel.open = false;
@@ -365,8 +373,18 @@ impl Viewer {
         let photo = photo_at(&self.scene, &self.motion, canvas);
         // A group of everything would only repeat this window.
         let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
-        self.menu = (photo.is_some() || group.is_some()).then_some(Menu { at, photo, group });
+        self.menu = Menu::new(at, &self.scene, photo, group);
         self.interaction.focus = None;
+    }
+
+    /// Returns whether a menu was open.
+    fn close_menu(&mut self) -> bool {
+        let open = self.menu.as_mut().filter(|menu| menu.is_open());
+        let found = open.is_some();
+        if let Some(menu) = open {
+            menu.close();
+        }
+        found
     }
 
     fn choose(&mut self, shared: &mut Shared, choice: Choice) {
@@ -499,7 +517,7 @@ impl Viewer {
                 self.focused = None;
                 self.camera.show_all();
             }
-            Key::Escape if self.menu.is_some() => self.menu = None,
+            Key::Escape if self.close_menu() => {}
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
             Key::Escape if self.panel.open => self.panel.open = false,
             Key::Escape if !self.is_main() && self.shows_all() => {
@@ -540,8 +558,15 @@ impl Viewer {
     /// Draws one frame. `now` is in seconds and never decreases. Returns when
     /// the next one is needed without new input or events.
     pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
-        // After a pause the first step is short, so nothing jumps.
-        let seconds = (now - self.now).clamp(0.0, 0.05);
+        // Everything moves by the time that has passed, so its speed does not
+        // depend on the frame rate. After a pause that time says nothing, and
+        // the limit is for when the whole computer was stuck.
+        let longest = if self.paused {
+            FIRST_STEP
+        } else {
+            LONGEST_STEP
+        };
+        let seconds = (now - self.now).clamp(0.0, longest);
         self.now = now;
         if let Some(gesture) = self.gestures.tick(now) {
             self.gesture(gesture);
@@ -549,6 +574,10 @@ impl Viewer {
         let mut busy = self.camera.update(seconds);
         let moving = busy;
         busy |= self.panel.update(seconds);
+        if let Some(menu) = &mut self.menu {
+            busy |= menu.update(seconds);
+        }
+        self.menu.take_if(|menu| menu.is_gone());
         busy |= self.gestures.is_waiting();
         // Nothing moves away while the user aims, reads or watches a flight.
         let waiting = now - self.last_input < CALM;
@@ -630,6 +659,7 @@ impl Viewer {
             draws: &draws.1,
         };
         shared.renderer.render(&shared.gpu, target, &frame);
+        self.paused = !busy && !drifting && !waiting;
         if busy {
             Next::Now
         } else if drifting || waiting {
@@ -822,10 +852,10 @@ impl Viewer {
         let choice = self
             .menu
             .as_ref()
-            .and_then(|menu| menu.draw(&mut ui, [w, h], &self.scene));
+            .and_then(|menu| menu.draw(&mut ui, [w, h]));
         ui.finish();
         if let Some(choice) = choice {
-            self.menu = None;
+            self.close_menu();
             self.choose(shared, choice);
         }
         match change {

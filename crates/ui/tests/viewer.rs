@@ -24,6 +24,8 @@ struct Test {
     gpu: Gpu,
     texture: wgpu::Texture,
     now: f64,
+    /// Seconds between frames.
+    step: f64,
     _dir: tempfile::TempDir,
 }
 
@@ -72,6 +74,7 @@ impl Test {
             gpu,
             texture,
             now: 0.0,
+            step: 1.0 / 60.0,
             _dir: dir,
         };
         test.until("import", |t| {
@@ -86,7 +89,7 @@ impl Test {
     }
 
     fn frame(&mut self) -> bool {
-        self.now += 1.0 / 60.0;
+        self.now += self.step;
         let view = self.texture.create_view(&Default::default());
         let mut all: Vec<&mut Viewer> = self.windows.iter_mut().collect();
         all.push(&mut self.viewer);
@@ -370,6 +373,18 @@ fn right_click_and_long_press_open_the_same_menu() {
     }
     assert_eq!(menus[0], menus[1]);
 
+    // It appears gradually, but can be used from its first frame.
+    test.input(Input::Secondary(at));
+    assert!(test.frame(), "it starts to open");
+    let entry = test.center(MENU_PHOTO);
+    test.input(Input::Down(Mouse, 7, entry));
+    test.input(Input::Up(Mouse, 7, entry));
+    test.frame();
+    assert_eq!(test.viewer.focused(), Some(2));
+    test.input(Input::Key(Key::Escape));
+    test.input(Input::Key(Key::Home));
+    test.rest();
+
     test.input(Input::Secondary(at));
     test.frame();
     // Not `tap`, which waits until the message is gone.
@@ -419,4 +434,27 @@ fn photos_and_groups_open_in_windows_of_their_own() {
     test.shared.close(&closed);
     test.rest();
     assert_eq!(test.viewer.scene().base.len(), 9);
+}
+
+#[test]
+fn animations_take_equally_long_at_every_frame_rate() {
+    let Some(mut test) = Test::new() else { return };
+    let mut views = Vec::new();
+    for rate in [8.0, 30.0, 144.0] {
+        test.step = 1.0 / rate;
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.input(Input::Key(Key::Enter));
+        // The first frame after a pause is shorter, so start counting there.
+        test.frame();
+        let start = test.now;
+        while test.now < start + 0.25 - 1e-9 {
+            test.frame();
+        }
+        views.push(test.viewer.view().zoom);
+    }
+    let target = views.iter().fold(0.0, |a: f64, b| a.max(*b));
+    for zoom in &views {
+        assert!((zoom / target - 1.0).abs() < 0.12, "{views:?}");
+    }
 }

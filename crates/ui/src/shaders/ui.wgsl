@@ -41,7 +41,9 @@ fn fragment(in: Varying) -> @location(0) vec4f {
     var color = shape.color;
     var coverage = 0.0;
     if shape.params.x == 1.0 {
-        let texel = vec2i(floor(in.at - shape.rect.xy) + shape.extra.xy);
+        // One to one, except while a menu grows or shrinks.
+        let inside = (in.at - shape.rect.xy) / shape.rect.zw * shape.extra.zw;
+        let texel = vec2i(floor(inside) + shape.extra.xy);
         coverage = textureLoad(glyphs, texel, 0).r;
     } else if shape.params.x == 2.0 {
         let along = shape.rect.zw - shape.rect.xy;

@@ -104,6 +104,8 @@ pub struct Widgets<'a> {
     /// Physical pixels per logical pixel.
     pub scale: f32,
     clip: Option<Rect>,
+    /// Only drawn: it is on its way out and does not react any more.
+    pub inert: bool,
     targets: Vec<(Id, Rect)>,
 }
 
@@ -123,6 +125,7 @@ impl<'a> Widgets<'a> {
             theme,
             scale,
             clip: None,
+            inert: false,
             targets: Vec::new(),
         }
     }
@@ -153,7 +156,9 @@ impl<'a> Widgets<'a> {
 
     /// Background of a group of controls. Keeps the pointer off the canvas.
     pub fn surface(&mut self, rect: Rect, radius: f32) {
-        self.interaction.blockers.push(rect);
+        if !self.inert {
+            self.interaction.blockers.push(rect);
+        }
         self.shapes
             .shadow(rect, radius * self.scale, 18.0 * self.scale);
         let border = alpha(self.theme.ink, 0.12);
@@ -171,6 +176,9 @@ impl<'a> Widgets<'a> {
     pub fn target(&mut self, id: Id, rect: Rect) -> (bool, f32) {
         let smallest = TARGET * self.scale - 0.5;
         debug_assert!(rect.w >= smallest && rect.h >= smallest, "too small to tap");
+        if self.inert {
+            return (false, 0.0);
+        }
         // Parts scrolled out of view cannot be tapped.
         let visible = match self.clip {
             None => rect,
