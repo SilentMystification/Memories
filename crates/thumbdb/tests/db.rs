@@ -310,3 +310,53 @@ fn readers_work_while_writing() {
         }
     });
 }
+
+/// Reads 128 px thumbnails of random photos, as zooming into a cloud does.
+/// Emptying the file cache needs root on Linux; elsewhere results are too good.
+///
+/// Run with: cargo test --release -p memories-thumbdb -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_parallel_reads() {
+    const PHOTOS: u64 = 20_000;
+    const READS: usize = 6_000;
+    let dir = tempfile::tempdir().unwrap();
+    let mut db = open(dir.path());
+    let (photo, max) = ((6000, 4000), size(512));
+    let images: Vec<Vec<u8>> = stored_sizes(photo.0, photo.1, max)
+        .map(|s| vec![7; level_len(photo.0, photo.1, s)])
+        .collect();
+    let slices: Vec<&[u8]> = images.iter().map(Vec::as_slice).collect();
+    let start = std::time::Instant::now();
+    for id in 0..PHOTOS {
+        db.put(PhotoId(id), 1, photo, max, &slices).unwrap();
+    }
+    db.commit().unwrap();
+    let bytes = PHOTOS as usize * images.iter().map(Vec::len).sum::<usize>();
+    let speed = bytes as f64 / 1e6 / start.elapsed().as_secs_f64();
+    println!("write: {speed:.0} MB/s");
+    drop(db);
+    let db = open(dir.path());
+    let mut rng = Rng(1);
+    for (threads, batch) in [(2, 128), (8, 32), (16, 16), (16, 64), (32, 8), (32, 32)] {
+        let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+        let wanted: Vec<_> = (0..READS)
+            .map(|_| (PhotoId(rng.below(PHOTOS)), size(128)))
+            .collect();
+        let queue = std::sync::Mutex::new(wanted.chunks(batch));
+        let start = std::time::Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..threads {
+                scope.spawn(|| loop {
+                    let Some(batch) = queue.lock().unwrap().next() else {
+                        break;
+                    };
+                    let results = db.reader().read_many(batch);
+                    assert!(results.iter().all(|r| matches!(r, Ok(Some(_)))));
+                });
+            }
+        });
+        let ms = start.elapsed().as_secs_f64() * 1e3;
+        println!("{threads:2} threads, batches of {batch:3}: {ms:6.1} ms, cold cache: {cold}");
+    }
+}

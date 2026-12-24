@@ -354,3 +354,62 @@ fn a_second_instance_is_refused() {
     second.until("refusal", |ui| !ui.problems.is_empty());
     assert!(second.problems[0].contains("another process"));
 }
+
+/// How fast a new folder appears, before any thumbnail is made.
+///
+/// Run with: cargo test --release -p memories-engine -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_reading_headers() {
+    const PHOTOS: usize = 16_000;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("0.jpg"), 1, 1);
+    let mut file = fs::read(photos.join("0.jpg")).unwrap();
+    // Data after the image is ignored, but makes the header read full size.
+    file.resize(200 << 10, 0);
+    for i in 0..PHOTOS {
+        let path = photos.join(format!("{}/{i}.jpg", i % 40));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Different sizes, or each would look like a moved copy of the others.
+        file.push(0);
+        fs::write(path, &file).unwrap();
+    }
+    let _ = std::process::Command::new("sync").status();
+    let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+    let mut ui = Ui::start(&data);
+    let start = Instant::now();
+    ui.engine.add_folder(photos);
+    ui.until("the scan", |ui| ui.progress.files_left > 0);
+    let scan = start.elapsed();
+    // Reported ten times per second, while layouts come twice per second.
+    ui.until("headers", |ui| ui.progress.files_left == 0);
+    let speed = PHOTOS as f64 / (start.elapsed() - scan).as_secs_f64();
+    println!("headers: scan {scan:?}, then {speed:.0} photos/s, cold cache: {cold}");
+}
+
+#[test]
+#[ignore = "measurement"]
+fn measure_importing_24_megapixel_photos() {
+    const PHOTOS: u64 = 80;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    let mut file = jpeg(&JpegSpec {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    });
+    for i in 0..PHOTOS {
+        file.push(0);
+        fs::write(photos.join(format!("{i}.jpg")), &file).unwrap();
+    }
+    let _ = std::process::Command::new("sync").status();
+    let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+    let mut ui = Ui::start(&data);
+    let start = Instant::now();
+    ui.engine.add_folder(photos);
+    ui.until("import", |ui| ui.progress.thumbs_done == PHOTOS as usize);
+    let speed = PHOTOS as f64 / start.elapsed().as_secs_f64();
+    println!("import: {speed:.1} photos/s, cold cache: {cold}");
+}

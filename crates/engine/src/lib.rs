@@ -5,6 +5,7 @@
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
 mod coordinator;
+mod disk;
 mod duplicates;
 mod scene;
 mod tiny;

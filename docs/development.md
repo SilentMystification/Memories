@@ -29,6 +29,9 @@ Every pull request has builds for Windows, macOS and Linux at the bottom of its 
 ## Measurements
 ```
 cargo test --release -p memories-cluster -- --ignored --nocapture
+cargo test --release -p memories-engine -- --ignored --nocapture --test-threads=1
+cargo test --release -p memories-thumbdb -- --ignored --nocapture
+cargo run --release -p memories-testkit --example disk_speed -- FOLDER_ON_THE_DRIVE
 cargo test --release -p memories-catalog -- --ignored --nocapture
 cargo test --release -p memories-codec -- --ignored --nocapture
 cargo test --release -p memories-duplicates -- --ignored --nocapture

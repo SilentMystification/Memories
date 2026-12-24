@@ -20,7 +20,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Files whose metadata is read by one job and stored in one command.
-const METADATA_BATCH: usize = 200;
+const METADATA_BATCH: usize = 64;
+/// Drives answer many small requests at once much faster than one by one. These
+/// threads mostly wait, so their number does not depend on the processor. See
+/// "Disk access" in docs/architecture.md for the measurements.
+const PARALLEL_READS: usize = 16;
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
 /// Shortest time between progress reports and between tiny image updates.
@@ -88,6 +92,8 @@ struct Coordinator {
     reader: Reader,
     watcher: Watched,
     work: Lane<Work>,
+    /// Only for [`Work::Metadata`].
+    headers: Lane<Work>,
     reads: Lane<(PhotoId, ThumbSize)>,
     preferences: Preferences,
     /// Import jobs submitted at a time. The rest waits here, not in the queue.
@@ -156,7 +162,7 @@ pub(crate) fn run(
     let reads = {
         let (reader, commands) = (reader.clone(), Mutex::new(commands.clone()));
         let events = Mutex::new(events.clone());
-        let config = LaneConfig::new("read", 2, 100_000).batches(128, u64::MAX);
+        let config = LaneConfig::new("read", PARALLEL_READS, 100_000).batches(16, u64::MAX);
         scheduler.add_lane(config, move |jobs: Vec<Job<(PhotoId, ThumbSize)>>| {
             read_thumbs(&reader, &jobs, &commands, &events)
         })
@@ -173,13 +179,22 @@ pub(crate) fn run(
         })
     };
     let watcher: Watched = Arc::new(Mutex::new(watcher.ok()));
-    let context = Context {
+    let context = Arc::new(Context {
         catalog: catalog.clone(),
         reader: reader.clone(),
         store,
         commands: Mutex::new(commands),
         events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
+    });
+    let headers = {
+        let context = context.clone();
+        let mut config = LaneConfig::new("headers", PARALLEL_READS, 1000);
+        // Nothing the user waits for runs here, so no worker is kept free.
+        config.background_workers = PARALLEL_READS;
+        scheduler.add_lane(config, move |jobs: Vec<Job<Work>>| {
+            jobs.into_iter().for_each(|job| context.run(job))
+        })
     };
     // One more than the cores, because reading files leaves the CPU idle.
     let work = scheduler.add_lane(
@@ -193,6 +208,7 @@ pub(crate) fn run(
         reader,
         watcher,
         work,
+        headers,
         reads,
         preferences,
         import_limit: cores * 2,
@@ -570,14 +586,18 @@ impl Coordinator {
             }
         }
 
-        while self.file_jobs < self.import_limit {
+        while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
                 break;
             };
             // Metadata goes before thumbnails: it makes photos appear.
             let count = files.len();
             let work = Work::Metadata(folder, files);
-            if self.submit(work, Priority::Import, 0).is_some() {
+            if self
+                .headers
+                .submit(Task::new(Priority::Import, work))
+                .is_ok()
+            {
                 self.file_jobs += 1;
                 self.files_in_jobs += count;
             }

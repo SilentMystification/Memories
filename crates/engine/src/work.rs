@@ -1,6 +1,7 @@
 //! Jobs that run on scheduler workers.
 
 use crate::coordinator::Command;
+use crate::disk::{read_cached, read_once};
 use crate::duplicates::{self, DuplicateSet};
 use crate::scene::{self, Built};
 use crate::{Event, Original, Waker};
@@ -13,14 +14,11 @@ use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::HashSet;
-use std::io::Read;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 
-/// Photo files larger than this are not opened.
-const MAX_FILE: u64 = 1 << 30;
 /// Longest side of a decoded original. All GPUs support this texture size.
 const MAX_ORIGINAL: u32 = 8192;
 
@@ -310,7 +308,7 @@ impl Context {
         if candidates.is_empty() {
             return None;
         }
-        let hash = content_hash(&read_file(&root.join(&file.path))?);
+        let hash = content_hash(&read_once(&root.join(&file.path))?);
         candidates.into_iter().find(|known| known.hash == hash)
     }
 
@@ -345,7 +343,8 @@ impl Context {
     }
 
     fn thumbnail(&self, photo: PhotoId, source_key: u64, max: ThumbSize) -> Option<Store> {
-        let (decoded, hash) = self.decode(photo)?;
+        let file = read_once(&self.catalog.photo_path(photo).ok()?)?;
+        let (decoded, hash) = decode(&file)?;
         let size = (decoded.width, decoded.height);
         let sizes: Vec<_> = stored_sizes(size.0, size.1, max)
             .map(|s| s.fit(size.0, size.1))
@@ -364,7 +363,8 @@ impl Context {
         if stop() {
             return None;
         }
-        let (decoded, _) = self.decode(photo)?;
+        let file = read_cached(&self.catalog.photo_path(photo).ok()?).ok()?;
+        let (decoded, _) = decode(&file)?;
         if stop() {
             return None;
         }
@@ -387,14 +387,13 @@ impl Context {
             full: divisor == 1 || longest / divisor * 2 > MAX_ORIGINAL,
         })
     }
+}
 
-    /// Reads and decodes a photo file, upright, and hashes it.
-    fn decode(&self, photo: PhotoId) -> Option<(image::Image, ContentHash)> {
-        let file = read_file(&self.catalog.photo_path(photo).ok()?)?;
-        let orientation = Metadata::parse(&file).map_or(1, |m| m.orientation);
-        let image = image::decode(&file).ok()?.oriented(orientation);
-        Some((image, content_hash(&file)))
-    }
+/// Decodes a photo file, upright, and hashes it.
+fn decode(file: &[u8]) -> Option<(image::Image, ContentHash)> {
+    let orientation = Metadata::parse(file).map_or(1, |m| m.orientation);
+    let image = image::decode(file).ok()?.oriented(orientation);
+    Some((image, content_hash(file)))
 }
 
 /// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the
@@ -402,17 +401,6 @@ impl Context {
 fn content_hash(file: &[u8]) -> ContentHash {
     let hash = blake3::hash(file);
     std::array::from_fn(|i| hash.as_bytes()[i])
-}
-
-fn read_file(path: &Path) -> Option<Vec<u8>> {
-    let file = std::fs::File::open(path).ok()?;
-    let length = file.metadata().ok()?.len();
-    if length > MAX_FILE {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(length as usize);
-    file.take(MAX_FILE).read_to_end(&mut bytes).ok()?;
-    Some(bytes)
 }
 
 fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {

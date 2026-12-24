@@ -61,6 +61,17 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 
 **Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. Paired RAW files follow their JPEG by name and are not hashed yet.
 
+**Disk access.** Measured with `disk_speed` on the cloud machine's virtual drive, so repeat it on real ones:
+
+| Pattern | Finding | What the app does |
+|---|---|---|
+| Whole photos, 5 MB | Direct access, which bypasses the system's file cache, is up to 65% faster | Direct for imports, with normal reads as a fallback |
+| Thumbnails, 4 KB | 16 at a time are 2.7 times as fast as 2. Direct access gains nothing | 16 readers, normal access |
+| Photo headers, 128 KB | More at a time is faster | 16 readers |
+| Thumbnail packs | 1 GB/s with checksums, far more than decoding delivers | Large sequential writes, flushed once per commit |
+
+Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine imports about 22 photos of 24 MP per second, which is 125 MB/s. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
+
 **Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The search uses only stored hashes and thumbnails, so it reads no originals. Results are shown as one group per picture; nothing is deleted.
 
 **Builds.** Work happens on branches. CI attaches builds for Windows, macOS and Linux to every pull request, and a merge into `main` publishes them as a GitHub release. The Rust version is pinned in `rust-toolchain.toml`.
