@@ -17,6 +17,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `gpu`, GPU JPEG | Complete, from compressed file to BC1, and used for imports after a trial on the user's own photos. Correct on software GPUs; never run on a real one. |
 | `ingest`, `engine` | Scan, EXIF, RAW+JPEG pairing, offline drives, folder watching, moved photos, thumbnails, originals. |
 | `duplicates` | Finds identical, resized, recompressed and converted copies. Settings, then "Find duplicates". |
+| Damaged and missing files | The next best version is shown and marked. |
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
 | `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
 | Notifications | Cards in the app; optionally those of the system, off by default. |
@@ -72,6 +73,8 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 - Cropped, rotated or edited copies are not found, by intention.
 - A copy whose capture time was changed is not found.
 - Two burst shots of the same second that differ only in tiny details could be taken for copies.
+- Damage check, 200 synthetic JPEGs each: 512 lost bytes were found every time, 30 changed bytes in 64%, one changed bit in 22%. No false alarm on 36 intact files of other programs. In progressive JPEGs only a missing end is found, and not always.
+- A larger file that was deleted on purpose is marked as missing at its smaller copies until its folder is removed from the library.
 - The view does not update by itself. Search again after adding photos.
 - Converted copies are hidden behind the best version without being asked. If a burst shot is ever taken for a copy, it is hidden as well, until the marker is opened.
 

@@ -15,9 +15,11 @@ const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
 const MOTION: u64 = 25;
 const SYSTEM_NOTICES: u64 = 26;
+const SHOW_HIDDEN: u64 = 27;
 const RESCAN: u64 = 51;
 /// The first card had the number after this one.
 const NOTICES: u64 = 1 << 40;
+const SILENCE: u64 = 1 << 32;
 
 struct Test {
     photos: std::path::PathBuf,
@@ -519,7 +521,7 @@ fn notices_can_be_closed_with_fingers_mouse_and_keys() {
     let before = test.viewer.view();
     // The import had the first card.
     for (id, kind) in [(2, Some(Touch)), (3, Some(Mouse)), (4, None)] {
-        test.shared.report_problem("The disk is full");
+        test.shared.report_problem(&format!("Problem {id}"));
         test.rest();
         assert_eq!(test.titles(), ["Something went wrong"]);
         // A tap on the card itself does not reach the photos behind it.
@@ -588,4 +590,65 @@ fn the_system_shows_notices_once_turned_on() {
     test.shared.report_problem("Three");
     let told = test.shared.take_system_notices();
     assert_eq!(told[0].note, "Three");
+}
+
+#[test]
+fn a_notice_can_be_silenced_and_brought_back() {
+    let Some(mut test) = Test::new() else { return };
+    test.shared.report_problem("The disk is full");
+    test.rest();
+    test.tap_control(Touch, NOTICES + 2 + SILENCE);
+    assert!(test.titles().is_empty());
+    assert_eq!(test.shared.preferences().silenced, ["The disk is full"]);
+    test.shared.report_problem("The disk is full");
+    assert!(test.titles().is_empty());
+
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, SHOW_HIDDEN);
+    assert!(test.shared.preferences().silenced.is_empty());
+    assert!(test.viewer.target_rect(SHOW_HIDDEN).is_none());
+}
+
+#[test]
+fn an_open_photo_that_breaks_is_replaced_and_marked() {
+    let Some(mut test) = Test::new() else { return };
+    // The same picture, larger.
+    let decoded = memories_codec::image::decode(&std::fs::read(test.photos.join("4.jpg")).unwrap());
+    let small = decoded.unwrap().shrunk(450, 300);
+    let file = std::fs::File::create(test.photos.join("small.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, small.width, small.height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&small.rgb).unwrap();
+    writer.finish().unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the copy", |t| t.viewer.scene().copies.contains(&2));
+    test.step = 0.2;
+    test.until("quiet", |t| t.titles().is_empty());
+    test.step = 1.0 / 60.0;
+    let copies = &test.viewer.scene().copies;
+    let index = copies.iter().position(|n| *n == 2).unwrap();
+    assert_eq!(test.viewer.scene().photo_size(index), (900, 600));
+    std::fs::write(test.photos.join("4.jpg"), b"\xff\xd8 broken").unwrap();
+    let at = test.viewer.photo_position(index);
+    test.input(Input::Move(Mouse, 7, at));
+    test.input(Input::Key(Key::Home));
+    // Open it the way the keyboard does, whatever is in the middle first.
+    test.input(Input::Key(Key::Enter));
+    while test.viewer.focused() != Some(index) {
+        let key = if test.viewer.focused() < Some(index) {
+            Key::Right
+        } else {
+            Key::Left
+        };
+        test.input(Input::Key(key));
+    }
+    test.until("the other file", |t| {
+        let scene = t.viewer.scene();
+        let open = t.viewer.focused();
+        open.is_some_and(|i| scene.photo_size(i) == (450, 300) && !scene.troubles.is_empty())
+    });
+    assert_eq!(test.viewer.scene().base.len(), 9);
+    // A line around the photo says so, and no message.
+    assert!(test.titles().is_empty(), "{:?}", test.titles());
 }

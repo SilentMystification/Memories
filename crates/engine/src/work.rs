@@ -6,10 +6,12 @@ use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
 use crate::{Event, Original, Waker};
-use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, RawFile, Relink, Snapshot};
+use memories_catalog::{
+    Catalog, Condition, ContentHash, Error, Known, NewPhoto, RawFile, Relink, Snapshot,
+};
 use memories_cluster::layout_name;
 use memories_codec::color::Profile;
-use memories_codec::image;
+use memories_codec::image::{self, Health};
 use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -53,6 +55,8 @@ pub(crate) enum Work {
         slots: Option<Slots>,
     },
     Duplicates(Snapshot),
+    /// Looks for damage in these files.
+    Check(Vec<PhotoId>),
     /// Hashes some RAW files of photos after this one.
     HashRaw(PhotoId),
     Thumbnail {
@@ -64,6 +68,8 @@ pub(crate) enum Work {
     },
     Original {
         photo: PhotoId,
+        /// Other files of the same picture, the best first.
+        others: Vec<PhotoId>,
         px: u32,
         cancelled: Arc<AtomicBool>,
     },
@@ -121,12 +127,14 @@ impl Context {
                     scene,
                     views,
                     missing,
+                    unchecked,
                 } = scene::build(request.clone(), &slots, &self.reader);
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
                     views,
                     slots,
                     missing,
+                    unchecked,
                 });
             }
             Work::Duplicates(snapshot) => {
@@ -140,9 +148,19 @@ impl Context {
                     if let Err(error) = stored {
                         self.event(Event::Problem(error.to_string()));
                     }
-                    found.sets
+                    if !found.suspects.is_empty() {
+                        self.done(Command::Suspects(found.suspects));
+                    }
+                    let present = found.sets.into_iter();
+                    present
+                        .filter_map(|set| set.present(&snapshot.photos))
+                        .collect()
                 });
                 self.done(Command::DuplicatesFound(found));
+            }
+            Work::Check(photos) => {
+                let changed = self.check(photos, &cancelled);
+                self.done(Command::Checked(changed));
             }
             Work::HashRaw(after) => {
                 let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
@@ -161,12 +179,25 @@ impl Context {
                 };
                 let made = self.guarded(|| {
                     let file = read_once(&self.catalog.photo_path(*photo).ok()?)?;
+                    if self.became_damaged(*photo, &file) {
+                        return None;
+                    }
                     if !cpu_only && self.importers.usable() {
                         if let Some(job) = prepare(target, &file) {
                             return Some(Made::Prepared(Box::new(job)));
                         }
                     }
-                    Some(Made::Finished(thumbnail(target, &file)?))
+                    let made = self.guarded(|| thumbnail(target, &file));
+                    if made.is_none() {
+                        self.found_unreadable(*photo);
+                    }
+                    let made = made.or_else(|| {
+                        // The RAW file of the same shot has a preview.
+                        let raw = read_once(&self.catalog.raw_path(*photo).ok()??)?;
+                        let hash = content_hash(&file);
+                        thumbnail(target, &raw).map(|store| Store { hash, ..store })
+                    });
+                    Some(Made::Finished(made?))
                 });
                 // Submitting fails only while shutting down.
                 match made {
@@ -184,11 +215,12 @@ impl Context {
             }
             Work::Original {
                 photo,
+                others,
                 px,
                 cancelled,
             } => {
                 let stop = || cancelled.load(Relaxed) || job.is_cancelled();
-                let original = self.guarded(|| self.original(*photo, *px, &stop));
+                let original = self.any_original(*photo, others, *px, &stop);
                 match original {
                     Some(original) => self.event(Event::Original(original)),
                     None if stop() => {}
@@ -423,12 +455,131 @@ impl Context {
             .collect()
     }
 
-    fn original(&self, photo: PhotoId, px: u32, stop: &dyn Fn() -> bool) -> Option<Original> {
-        if stop() {
-            return None;
+    /// Tries one file of a picture after the other until one can be shown.
+    fn any_original(
+        &self,
+        photo: PhotoId,
+        others: &[PhotoId],
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
+        let read = |path: &Path| read_cached(path).ok();
+        for &candidate in [photo].iter().chain(others) {
+            if stop() {
+                return None;
+            }
+            let path = self.catalog.photo_path(candidate).ok();
+            match path.and_then(|path| read(&path)) {
+                None => self.done(Command::FileGone(candidate)),
+                Some(file) => {
+                    let original = self.guarded(|| self.original(photo, &file, px, stop));
+                    if let Some(original) = original {
+                        let substitute = candidate != photo;
+                        return Some(Original {
+                            substitute,
+                            ..original
+                        });
+                    }
+                    if stop() {
+                        return None;
+                    }
+                    self.found_unreadable(candidate);
+                }
+            }
+            let raw = self.catalog.raw_path(candidate).ok().flatten();
+            let file = raw.and_then(|path| read(&path));
+            let original = file.and_then(|f| self.guarded(|| self.original(photo, &f, px, stop)));
+            if let Some(original) = original {
+                return Some(Original {
+                    substitute: true,
+                    ..original
+                });
+            }
         }
-        let file = read_cached(&self.catalog.photo_path(photo).ok()?).ok()?;
-        let decoded = decode(&file, px)?;
+        None
+    }
+
+    /// A photo that has copies was changed, and not for the better. It keeps the
+    /// thumbnails of when it was good, and stays known as the same picture.
+    fn became_damaged(&self, photo: PhotoId, file: &[u8]) -> bool {
+        let photos = self.catalog.snapshot().photos;
+        let changed = |row: &usize| photos.content[*row] == 0 && photos.picture[*row] != 0;
+        let known = photos.position(photo).filter(changed);
+        if known.is_none() || self.reader.info(photo).is_none() {
+            return false;
+        }
+        let health = self.guarded(|| Some(image::check(picture(file)?)));
+        if health != Some(Health::Damaged) {
+            // Unreadable ones are noticed by whoever tries to decode them.
+            return false;
+        }
+        if self.set_conditions(vec![(photo, Condition::Damaged)]) {
+            self.done(Command::DamageFound);
+        }
+        true
+    }
+
+    /// Remembers it, so that another file takes the place of this one.
+    fn found_unreadable(&self, photo: PhotoId) {
+        let found = vec![(photo, Condition::Unreadable)];
+        if self.set_conditions(found) {
+            self.done(Command::DamageFound);
+        }
+    }
+
+    /// Returns whether anything is different now.
+    fn set_conditions(&self, found: Vec<(PhotoId, Condition)>) -> bool {
+        let photos = self.catalog.snapshot().photos;
+        let changed = found.into_iter().filter_map(|(photo, condition)| {
+            let row = photos.position(photo)?;
+            let new = photos.condition[row] != condition;
+            new.then_some((photo, photos.source_key[row], condition))
+        });
+        let changed: Vec<_> = changed.collect();
+        // Good and unknown ones are treated alike.
+        let matters = changed.iter().any(|(photo, _, condition)| {
+            let row = photos.position(*photo);
+            condition.is_bad() || row.is_some_and(|row| photos.condition[row].is_bad())
+        });
+        if !changed.is_empty() {
+            if let Err(error) = self.catalog.set_conditions(changed).wait() {
+                self.event(Event::Problem(error.to_string()));
+                return false;
+            }
+        }
+        matters
+    }
+
+    fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {
+        let mut found = Vec::new();
+        for &photo in photos {
+            if cancelled() {
+                break;
+            }
+            let path = self.catalog.photo_path(photo).ok();
+            // One that is gone is noticed by the next scan.
+            let Some(file) = path.and_then(|path| read_once(&path)) else {
+                continue;
+            };
+            let health = self.guarded(|| Some(image::check(picture(&file)?)));
+            let condition = match health {
+                Some(Health::Good) => Condition::Good,
+                Some(Health::Damaged) => Condition::Damaged,
+                Some(Health::Unreadable) | None => Condition::Unreadable,
+            };
+            found.push((photo, condition));
+        }
+        self.set_conditions(found)
+    }
+
+    fn original(
+        &self,
+        photo: PhotoId,
+        file: &[u8],
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
+        let decoded = decode(file, px)?;
         if stop() {
             return None;
         }
@@ -453,6 +604,7 @@ impl Context {
             width: reduced.width,
             height: reduced.height,
             rgba: pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+            substitute: false,
             full: longest / divisor >= whole || longest / divisor * 2 > MAX_ORIGINAL,
         })
     }

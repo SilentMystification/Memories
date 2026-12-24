@@ -6,7 +6,7 @@ use crate::scene::{Request, Scene, View};
 use crate::tiny::TinyAtlas;
 use crate::work::{self, Context, Events, GpuLane, Slots, Watched, Work};
 use crate::{Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
-use memories_catalog::Catalog;
+use memories_catalog::{Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
@@ -32,6 +32,8 @@ const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
 const SEARCH_INTERVAL: Duration = Duration::from_secs(20);
 /// Time between layouts during an import that only makes thumbnails.
 const HASH_INTERVAL: Duration = Duration::from_secs(10);
+/// Files checked for damage at a time.
+const CHECK_BATCH: usize = 8;
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 /// Quiet time after a change on disk before the folder is scanned again.
@@ -66,7 +68,16 @@ pub(crate) enum Command {
         views: Vec<(ViewId, Arc<Scene>)>,
         slots: Slots,
         missing: Vec<PhotoId>,
+        unchecked: Vec<PhotoId>,
     },
+    /// A check for damage has ended, and changed what is known.
+    Checked(bool),
+    /// Photos that are copies of others if they are damaged.
+    Suspects(Vec<PhotoId>),
+    /// Outside of a check.
+    DamageFound,
+    /// The file of this photo could not be opened.
+    FileGone(PhotoId),
     /// Photos left to compare.
     Comparing(usize),
     /// `None` if the search failed or was cancelled.
@@ -146,6 +157,14 @@ struct Coordinator {
     missing: VecDeque<PhotoId>,
     making: HashSet<PhotoId>,
     failed: HashSet<PhotoId>,
+
+    /// Files that need a look for damage. Done when idle.
+    to_check: VecDeque<PhotoId>,
+    checking: bool,
+    /// Photos not to be checked, and not to be looked for, a second time before
+    /// the next full scan.
+    checked: HashSet<PhotoId>,
+    gone: HashSet<PhotoId>,
 
     wanted: HashMap<(PhotoId, Source), Want>,
     loading: HashMap<(PhotoId, Source), Loading>,
@@ -278,6 +297,10 @@ pub(crate) fn run(
         missing: VecDeque::new(),
         making: HashSet::new(),
         failed: HashSet::new(),
+        to_check: VecDeque::new(),
+        checking: false,
+        checked: HashSet::new(),
+        gone: HashSet::new(),
         wanted: HashMap::new(),
         loading: HashMap::new(),
         progress: Progress::default(),
@@ -346,6 +369,10 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     }
     if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
         out.system_notices = on;
+    }
+    if let Some(names) = get("silenced") {
+        let names = names.lines().map(str::to_owned);
+        out.silenced = names.filter(|name| !name.is_empty()).collect();
     }
     if let Some(theme) = get("theme") {
         out.theme = theme;
@@ -473,6 +500,29 @@ impl Coordinator {
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Want(wants) => self.set_wanted(wants),
             Command::Quit => unreachable!("handled by the loop"),
+            Command::Checked(changed) => {
+                self.checking = false;
+                self.layout_needed |= changed;
+                if changed {
+                    // Damage explains why a photo differs from its copies.
+                    (self.search_due, self.last_search) = (true, None);
+                }
+            }
+            Command::Suspects(photos) => {
+                let new = photos.into_iter().filter(|p| !self.checked.contains(p));
+                self.to_check.extend(new);
+            }
+            Command::DamageFound => self.layout_needed = true,
+            Command::FileGone(photo) => {
+                let snapshot = &self.scene.snapshot;
+                let row = snapshot.photos.position(photo);
+                let folder = row.and_then(|row| snapshot.folder(snapshot.photos.folder[row]));
+                let folder = folder.filter(|folder| !folder.offline).map(|f| f.id);
+                // Once only: the scan may find it where it cannot be read.
+                if let Some(folder) = folder.filter(|_| self.gone.insert(photo)) {
+                    self.scan_at.insert(folder, Instant::now());
+                }
+            }
             Command::RawHashed(last) => {
                 self.hashing_raw = false;
                 self.raw_after = last;
@@ -497,8 +547,15 @@ impl Coordinator {
                 views,
                 slots,
                 missing,
+                unchecked,
             } => {
                 self.layout_ready(scene, slots, missing);
+                // Photos the user has opened may be waiting as well.
+                let known: HashSet<PhotoId> = unchecked.iter().copied().collect();
+                self.to_check.retain(|photo| !known.contains(photo));
+                let new = unchecked.into_iter();
+                let new = new.filter(|photo| !self.checked.contains(photo));
+                self.to_check.extend(new);
                 for (id, scene) in views {
                     self.events.send(Event::Scene(id, scene));
                 }
@@ -546,6 +603,13 @@ impl Coordinator {
                 let key = (photo, Source::Original(px));
                 self.loading.remove(&key);
                 self.wanted.remove(&key);
+                // The user looks at it, so it is worth knowing.
+                let photos = &self.scene.snapshot.photos;
+                let row = photos.position(photo);
+                let unknown = row.is_some_and(|i| photos.condition[i] == Condition::Unknown);
+                if unknown && !self.checked.contains(&photo) {
+                    self.to_check.push_front(photo);
+                }
             }
             Command::DiskChanged(paths) => {
                 let snapshot = self.catalog.snapshot();
@@ -588,6 +652,8 @@ impl Coordinator {
     fn rescan(&mut self) {
         // Give files that failed another chance.
         self.failed.clear();
+        self.checked.clear();
+        self.gone.clear();
         self.progress.failed = 0;
         for folder in self.catalog.snapshot().folders.iter() {
             self.scan_at.insert(folder.id, Instant::now());
@@ -606,6 +672,7 @@ impl Coordinator {
             ("theme", new.theme.clone()),
             ("motion", new.motion.to_string()),
             ("system_notices", new.system_notices.to_string()),
+            ("silenced", new.silenced.join("\n")),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.
@@ -707,6 +774,14 @@ impl Coordinator {
         if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
             let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
             self.hashing_raw = submitted.is_some();
+        }
+
+        if idle && !self.checking && !self.to_check.is_empty() {
+            let count = self.to_check.len().min(CHECK_BATCH);
+            let photos: Vec<PhotoId> = self.to_check.drain(..count).collect();
+            self.checked.extend(&photos);
+            let submitted = self.submit(Work::Check(photos), Priority::Maintenance, 0);
+            self.checking = submitted.is_some();
         }
 
         // Quietly, so that every picture is shown once and at its best.
@@ -860,8 +935,11 @@ impl Coordinator {
             }
             Source::Original(px) => {
                 let stop = Arc::new(AtomicBool::new(false));
+                let others = self.scene.versions.get(&want.photo);
+                let others = others.map_or(&[][..], |all| &all[1..]);
                 let work = Work::Original {
                     photo: want.photo,
+                    others: others.to_vec(),
                     px,
                     cancelled: stop.clone(),
                 };

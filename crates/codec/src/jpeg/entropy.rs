@@ -206,6 +206,8 @@ pub struct Decoded {
     pub blocks: Vec<Block>,
     /// Passes needed until every subsequence agreed. Drives GPU cost.
     pub sync_passes: u32,
+    /// Most bits left over at the end of a segment.
+    pub unused_bits: u32,
 }
 
 /// Decodes all coefficients using subsequences of `subsequence_bits`.
@@ -232,9 +234,11 @@ pub fn decode(header: &Header, scan: &Scan, subsequence_bits: u32) -> Result<Dec
 
     let mut blocks = vec![[0; 64]; scan.block_count()];
     let mut sync_passes = 0;
+    let mut unused_bits = 0;
     for segment in &scan.segments {
         let output = &mut blocks[segment.first_block as usize..][..segment.blocks as usize];
-        let passes = decode_segment(scan, &tables, segment, subsequence_bits, output)?;
+        let (passes, unused) = decode_segment(scan, &tables, segment, subsequence_bits, output)?;
+        unused_bits = unused_bits.max(unused);
         sync_passes = sync_passes.max(passes);
 
         let mut dc = [0i16; 4];
@@ -247,7 +251,35 @@ pub fn decode(header: &Header, scan: &Scan, subsequence_bits: u32) -> Result<Dec
     Ok(Decoded {
         blocks,
         sync_passes,
+        unused_bits,
     })
+}
+
+/// Looks for damage that decoders pass over: invalid codes, and image data that
+/// holds more or less than the image. After a changed byte the codes often fall
+/// into step again, but rarely with the right number of blocks.
+///
+/// Damage that changes neither stays unnoticed.
+pub fn check(header: &Header, scan: &Scan) -> Result<(), Error> {
+    let decoded = decode(header, scan, u32::MAX)?;
+    // Rounding can exceed the range of 8-bit samples a little, not twice.
+    let count = header.blocks_per_mcu() as usize;
+    let quantizers = header.components.iter().flat_map(|c| {
+        let table = header.quant[c.quant as usize].as_ref();
+        let first = table.map_or(1, |table| table[0] as i32);
+        std::iter::repeat_n(first, (c.h * c.v) as usize)
+    });
+    let quantizers: Vec<i32> = quantizers.collect();
+    let brightness = |(i, block): (usize, &Block)| block[0] as i32 * quantizers[i % count];
+    let mut blocks = decoded.blocks.iter().enumerate().map(brightness);
+    if blocks.any(|value| value.abs() > 2 * 1024) {
+        return Err(Error::Malformed("impossible brightness"));
+    }
+    match decoded.unused_bits {
+        // Up to the next byte, and a stray byte of some encoders.
+        0..16 => Ok(()),
+        _ => Err(Error::Malformed("too much image data")),
+    }
 }
 
 fn decode_segment(
@@ -256,7 +288,7 @@ fn decode_segment(
     segment: &Segment,
     subsequence_bits: u32,
     output: &mut [Block],
-) -> Result<u32, Error> {
+) -> Result<(u32, u32), Error> {
     let length = segment.end_bit - segment.start_bit;
     let count = length.div_ceil(subsequence_bits) as usize;
     let start_of = |i: usize| segment.start_bit + i as u32 * subsequence_bits;
@@ -295,6 +327,7 @@ fn decode_segment(
     }
 
     let mut first_block = 0;
+    let mut last_bit = segment.start_bit;
     for i in 0..count {
         let mut state = starts[i];
         let mut block = first_block;
@@ -308,11 +341,12 @@ fn decode_segment(
             }
             block += symbol.block_done as usize;
             state = symbol.next;
+            last_bit = state.bit;
         }
         first_block += results[i].1 as usize;
     }
     if first_block < output.len() {
         return Err(Error::Malformed("missing blocks"));
     }
-    Ok(passes)
+    Ok((passes, segment.end_bit.saturating_sub(last_bit)))
 }

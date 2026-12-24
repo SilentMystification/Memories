@@ -13,7 +13,7 @@ use crate::shared::Shared;
 use crate::theme::alpha;
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, FolderId, PhotoId, Scene, View, ViewId, MAIN_VIEW};
+use memories_engine::{Criterion, FolderId, PhotoId, Scene, Trouble, View, ViewId, MAIN_VIEW};
 use memories_gpu::wgpu;
 use std::path::Path;
 use std::sync::Arc;
@@ -188,8 +188,16 @@ impl Viewer {
         // Keep the photo that was opened, wherever it is now.
         let find = |index: usize| {
             let photo = self.scene.photo_id(index);
-            let row = scene.snapshot.photos.position(photo)? as u32;
-            scene.layout.photos.iter().position(|p| p.row == row)
+            let place = |photo: PhotoId| {
+                let row = scene.snapshot.photos.position(photo)? as u32;
+                scene.layout.photos.iter().position(|p| p.row == row)
+            };
+            // Another file of the picture may have taken its place.
+            place(photo).or_else(|| {
+                let mut sets = scene.versions.iter();
+                let set = sets.find(|(_, files)| files.contains(&photo))?;
+                place(*set.0)
+            })
         };
         self.focused = self.focused.and_then(find);
         // The same for an open menu, or it would close during every import.
@@ -519,10 +527,19 @@ impl Viewer {
             let kind = if self.scene.is_identical(index) {
                 "identical files"
             } else {
-                "versions, this is the largest"
+                "versions, this is the best"
             };
             parts.push(format!("{copies} {kind}"));
         }
+        parts.extend(self.scene.troubles.get(&photos.id[row]).map(|trouble| {
+            let text = match trouble {
+                Trouble::Damaged => "this file is damaged",
+                Trouble::OtherDamaged => "shown instead of a damaged file",
+                Trouble::LargerMissing => "shown instead of a larger file that is missing",
+                Trouble::NotConnected => "the best file is not connected",
+            };
+            text.to_owned()
+        }));
         parts.join(" · ")
     }
 
@@ -639,6 +656,7 @@ impl Viewer {
         self.shapes.clear();
         self.draw_groups(shared);
         let shapes_below = self.shapes.list.len() as u32;
+        self.draw_troubles(shared);
         self.draw_copies(shared);
         self.draw_labels(shared);
         self.draw_controls(shared);
@@ -749,6 +767,35 @@ impl Viewer {
         );
     }
 
+    /// A thin line around photos that are not shown as they should be. The text
+    /// of an open photo tells why. There are no messages about it, because one
+    /// broken disk can concern thousands of photos.
+    fn draw_troubles(&mut self, shared: &mut Shared) {
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if self.scene.troubles.is_empty() || zoom * 0.83 < 24.0 * s {
+            return;
+        }
+        let color = alpha(shared.theme().caution, 0.8);
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let open = self.focused == Some(index);
+            match self.scene.troubles.get(&self.scene.photo_id(index)) {
+                None => continue,
+                // A card tells about the drive, and thumbnails are as good as ever.
+                Some(Trouble::NotConnected) if !open => continue,
+                Some(_) => {}
+            }
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let line = 2.0 * s;
+            let rect = Rect::new(x - w / 2.0, y - h / 2.0, w, h).inset(-line / 2.0);
+            self.shapes
+                .bordered(rect, 0.0, alpha(color, 0.0), line, color);
+        }
+    }
+
     /// How many files show the same picture, in the corner of a photo.
     fn draw_copies(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
@@ -848,6 +895,7 @@ impl Viewer {
         );
         let (margin, target) = (12.0 * s, TARGET * s);
         let mut pick = false;
+        let mut silence = Vec::new();
         let place = |n: f32| Rect::new(margin + n * (target + 8.0 * s), margin, target, target);
         let main = self.id == MAIN_VIEW;
         if main {
@@ -923,7 +971,7 @@ impl Viewer {
             let top = margin + target + 8.0 * s;
             let bottom = h - 2.0 * margin - 40.0 * s;
             let area = Rect::new(margin, top, right - margin, bottom - top);
-            shared.notices.draw(&mut ui, area);
+            silence = shared.notices.draw(&mut ui, area);
         }
         let change = if self.panel.is_visible() {
             self.panel.draw(
@@ -942,6 +990,9 @@ impl Viewer {
             .as_ref()
             .and_then(|menu| menu.draw(&mut ui, [w, h]));
         ui.finish();
+        if !silence.is_empty() {
+            shared.silence(silence);
+        }
         if let Some(choice) = choice {
             self.close_menu();
             self.choose(shared, choice);

@@ -1,6 +1,6 @@
 use memories_engine::{
     Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source, ThumbSize,
-    View, Want, MAIN_VIEW,
+    Trouble, View, Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -48,6 +48,7 @@ struct Ui {
     preferences: Option<Preferences>,
     thumbs: HashMap<PhotoId, memories_engine::Thumb>,
     originals: Vec<memories_engine::Original>,
+    unreadable: Vec<PhotoId>,
     views: HashMap<u32, Arc<Scene>>,
     tiny_lines: usize,
     with_raw: Vec<PhotoId>,
@@ -75,6 +76,7 @@ impl Ui {
             preferences: None,
             thumbs: HashMap::new(),
             originals: Vec::new(),
+            unreadable: Vec::new(),
             views: HashMap::new(),
             tiny_lines: 0,
             with_raw: Vec::new(),
@@ -96,7 +98,7 @@ impl Ui {
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
-                    Event::Unreadable(photo) => panic!("{photo:?} is readable"),
+                    Event::Unreadable(photo) => self.unreadable.push(photo),
                     Event::Located(photo, path, has_raw) => {
                         self.located.insert(photo, path);
                         self.with_raw.extend(has_raw.then_some(photo));
@@ -179,6 +181,7 @@ fn imports_shows_and_remembers() {
     preferences.criteria = vec![Criterion::Device];
     preferences.theme = "Ember".into();
     preferences.system_notices = true;
+    preferences.silenced = vec!["import".into(), "The disk is full".into()];
     ui.engine.set_preferences(preferences.clone());
     ui.until("grouping", |ui| ui.scene.criteria == [Criterion::Device]);
     assert_eq!(ui.scene.labels, ["All photos", "Test One", "Test Two"]);
@@ -718,4 +721,220 @@ fn the_best_version_of_a_picture_is_shown() {
     });
     assert!((0..4).all(|index| ui.scene.photo_size(index) == (300, 200)));
     assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Changes the contents, but not what a scan can see.
+fn damage(path: &Path, change: impl Fn(&mut Vec<u8>)) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = fs::read(path).unwrap();
+    change(&mut file);
+    fs::write(path, file).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+/// Pictures of 600 x 400 as PNG, 450 x 300 as JPEG and 300 x 200 as PNG, all of
+/// the same.
+fn three_versions(photos: &Path) {
+    fs::create_dir_all(photos).unwrap();
+    let file = jpeg(&JpegSpec {
+        width: 600,
+        height: 400,
+        seed: 77,
+        quality: 95,
+        ..Default::default()
+    });
+    let large = memories_codec::image::decode(&file).unwrap();
+    let save = |name: &str, width, height| {
+        let image = large.shrunk(width, height);
+        let file = fs::File::create(photos.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&image.rgb).unwrap();
+        writer.finish().unwrap();
+    };
+    save("large.png", 600, 400);
+    save("middle.png", 450, 300);
+    save("small.png", 300, 200);
+}
+
+fn trouble(ui: &Ui) -> Option<Trouble> {
+    ui.scene.troubles.get(&ui.scene.photo_id(0)).copied()
+}
+
+#[test]
+fn damaged_files_give_way_to_the_next_best() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    three_versions(&photos);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    assert_eq!(ui.scene.photo_size(0), (600, 400));
+    assert_eq!(trouble(&ui), None);
+
+    // Nobody knows about the damage until the photo is opened. The next best
+    // file is shown at once, and takes its place.
+    let break_png = |file: &mut Vec<u8>| {
+        let middle = file.len() / 2;
+        file[middle..middle + 40].fill(0x55);
+    };
+    let best = ui.scene.photo_id(0);
+    damage(&photos.join("large.png"), break_png);
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the substitute", |ui| !ui.originals.is_empty());
+    let shown = &ui.originals[0];
+    assert_eq!((shown.photo, shown.substitute), (best, true));
+    assert_eq!((shown.width, shown.height), (450, 300));
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::OtherDamaged));
+    assert_eq!(ui.scene.copies, [3], "all are still known");
+
+    // Damage that a scan notices. The file is still known as the same picture.
+    let middle = photos.join("middle.png");
+    let mut file = fs::read(&middle).unwrap();
+    break_png(&mut file);
+    file.push(0);
+    fs::write(&middle, file).unwrap();
+    ui.engine.rescan();
+    ui.until("the small one", |ui| ui.scene.photo_size(0) == (300, 200));
+    assert_eq!(ui.scene.copies, [3]);
+
+    // The last one is gone too. What was seen before stays visible.
+    let last = ui.scene.photo_id(0);
+    fs::remove_file(photos.join("small.png")).unwrap();
+    ui.originals.clear();
+    ui.engine.want(vec![want(last, Source::Original(300))]);
+    ui.until("nothing left", |ui| ui.unreadable.contains(&last));
+    ui.until("a damaged one", |ui| ui.scene.photo_size(0) == (600, 400));
+    assert_eq!(trouble(&ui), Some(Trouble::Damaged));
+    assert!(ui.originals.is_empty());
+    let shown = ui.scene.photo_id(0);
+    let thumb = want(shown, Source::Thumb(ThumbSize::new(256).unwrap()));
+    ui.engine.want(vec![thumb]);
+    ui.until("a thumbnail", |ui| ui.thumbs.contains_key(&shown));
+    assert_eq!(ui.problems, Vec::<String>::new(), "no messages about it");
+}
+
+#[test]
+fn a_repaired_file_is_the_best_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    three_versions(&photos);
+    let large = photos.join("large.png");
+    let good = fs::read(&large).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    let best = ui.scene.photo_id(0);
+    damage(&large, |file| file.truncate(file.len() / 2));
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    // Restored from a backup, with the date it had.
+    damage(&large, |file| file.clone_from(&good));
+    ui.engine.rescan();
+    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
+    assert_eq!(trouble(&ui), None);
+
+    // Missing files are noticed when they are opened, too.
+    fs::remove_file(&large).unwrap();
+    ui.engine.want(Vec::new());
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
+    // Another search does not forget what it was.
+    ui.engine.find_duplicates();
+    ui.until("the search", |ui| ui.scene.duplicates);
+    assert_eq!(ui.scene.base.len(), 2, "only files that exist");
+    ui.engine.show_all_photos();
+    ui.until("all photos", |ui| !ui.scene.duplicates);
+    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
+}
+
+#[test]
+fn damage_that_decoders_ignore_is_found_among_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 5, 1);
+    let mut file = fs::read(photos.join("a.jpg")).unwrap();
+    // Only the lowest rows. With more, it would hardly be the same picture.
+    let start = file.len() * 97 / 100;
+    file[start..start + 60].fill(0);
+    // The damaged one is older in the catalog, and otherwise just as good.
+    fs::rename(photos.join("a.jpg"), photos.join("b.jpg")).unwrap();
+    fs::write(photos.join("a.jpg"), file).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the good one", |ui| {
+        ui.scene.base.len() == 1 && trouble(ui) == Some(Trouble::OtherDamaged)
+    });
+    let shown = ui.scene.photo_id(0);
+    ui.engine.locate(shown);
+    ui.until("the path", |ui| ui.located.contains_key(&shown));
+    assert_eq!(ui.located[&shown], photos.join("b.jpg"));
+}
+
+#[test]
+fn a_copy_that_gets_damaged_is_still_known_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 5, 1);
+    fs::copy(photos.join("a.jpg"), photos.join("b.jpg")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.snapshot.photos.picture.iter().all(|p| *p != 0)
+    });
+    let shown = ui.scene.photo_id(0);
+    ui.engine.locate(shown);
+    ui.until("the path", |ui| ui.located.contains_key(&shown));
+    // Half of the picture is lost, so by its looks it is another one now.
+    let path = &ui.located[&shown];
+    let file = fs::read(path).unwrap();
+    fs::write(path, &file[..file.len() / 2]).unwrap();
+    ui.engine.rescan();
+    ui.until("the other one", |ui| {
+        ui.scene.photo_id(0) != shown && trouble(ui) == Some(Trouble::OtherDamaged)
+    });
+    assert_eq!((ui.scene.base.len(), ui.scene.copies[0]), (1, 2));
+}
+
+#[test]
+fn a_disconnected_drive_is_replaced_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, home) = (dir.path().join("drive"), dir.path().join("home"));
+    three_versions(&drive);
+    fs::create_dir(&home).unwrap();
+    fs::rename(drive.join("small.png"), home.join("small.png")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(drive.clone());
+    ui.engine.add_folder(home);
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    let best = ui.scene.photo_id(0);
+    let away = dir.path().join("away");
+    // Windows refuses while the folder is being read.
+    let start = Instant::now();
+    while let Err(error) = fs::rename(&drive, &away) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the substitute", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.originals[0].width, 300);
+    // Opening it is enough to notice.
+    ui.until("the reason", |ui| {
+        trouble(ui) == Some(Trouble::NotConnected)
+    });
+    assert_eq!(
+        ui.scene.photo_id(0),
+        best,
+        "its thumbnail is still the best"
+    );
 }

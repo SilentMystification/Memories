@@ -21,6 +21,32 @@ pub struct Device {
     pub name: String,
 }
 
+/// What is known about the state of a photo file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Condition {
+    #[default]
+    Unknown,
+    Good,
+    /// Shows something, but not all of the picture.
+    Damaged,
+    Unreadable,
+}
+
+impl Condition {
+    pub fn is_bad(self) -> bool {
+        self >= Self::Damaged
+    }
+
+    pub(crate) fn from_number(number: i64) -> Self {
+        match number {
+            1 => Self::Good,
+            2 => Self::Damaged,
+            3 => Self::Unreadable,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 /// One entry per photo in every column, sorted by photo ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Columns {
@@ -43,6 +69,7 @@ pub struct Columns {
     pub fingerprint: Vec<u128>,
     /// The first photo of the set of copies this one belongs to, or 0.
     pub picture: Vec<u64>,
+    pub condition: Vec<Condition>,
     /// The file was gone at the last scan.
     pub missing: Vec<bool>,
 }
@@ -59,6 +86,7 @@ pub(crate) struct Row {
     pub file_size: u64,
     pub fingerprint: u128,
     pub picture: u64,
+    pub condition: Condition,
     pub missing: bool,
 }
 
@@ -89,6 +117,7 @@ impl Columns {
                 self.file_size[i] = row.file_size;
                 self.fingerprint[i] = row.fingerprint;
                 self.picture[i] = row.picture;
+                self.condition[i] = row.condition;
                 self.missing[i] = row.missing;
             }
             None => {
@@ -104,6 +133,7 @@ impl Columns {
                 self.file_size.push(row.file_size);
                 self.fingerprint.push(row.fingerprint);
                 self.picture.push(row.picture);
+                self.condition.push(row.condition);
                 self.missing.push(row.missing);
             }
         }
@@ -126,6 +156,7 @@ impl Columns {
         filter(&mut self.file_size, &keep);
         filter(&mut self.fingerprint, &keep);
         filter(&mut self.picture, &keep);
+        filter(&mut self.condition, &keep);
         filter(&mut self.missing, &keep);
     }
 }

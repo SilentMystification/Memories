@@ -1,7 +1,7 @@
 use crate::{DuplicateSet, ViewId};
-use memories_catalog::{Snapshot, NO_DATE, NO_DEVICE};
+use memories_catalog::{Columns, Condition, Folder, Snapshot, NO_DATE, NO_DEVICE};
 use memories_cluster::{layout, Criterion, Layout, Photos};
-use memories_core::{PhotoId, ThumbSize};
+use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_thumbdb::Reader;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -26,6 +26,20 @@ pub struct BasePhoto {
     pub padding: u32,
 }
 
+/// Why the user does not see the best that the library had of a picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trouble {
+    /// The file shown is damaged, and there is no better one.
+    Damaged,
+    /// Shown instead of a damaged file.
+    OtherDamaged,
+    /// Shown instead of a larger file that is gone.
+    LargerMissing,
+    /// The best file is on a drive that is not connected. Opening the photo
+    /// shows another one.
+    NotConnected,
+}
+
 /// Everything there is to draw. Never changes once published.
 #[derive(Debug, Default)]
 pub struct Scene {
@@ -41,6 +55,7 @@ pub struct Scene {
     pub copies: Vec<u32>,
     /// All files of the pictures that have several, by the photo shown.
     pub versions: HashMap<PhotoId, Vec<PhotoId>>,
+    pub troubles: HashMap<PhotoId, Trouble>,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -89,6 +104,9 @@ pub(crate) struct Built {
     pub views: Vec<(ViewId, Arc<Scene>)>,
     /// Photos whose thumbnails do not exist or are outdated.
     pub missing: Vec<PhotoId>,
+    /// Files to look at for damage, because there are others to choose from or
+    /// because they were damaged before.
+    pub unchecked: Vec<PhotoId>,
 }
 
 /// What to build.
@@ -148,12 +166,41 @@ pub(crate) fn build(request: Request, slots: &[(PhotoId, u32)], reader: &Reader)
         })
         .map(|row| photos.id[row])
         .collect();
+    let unchecked = unchecked(&photos, &shown, &versions)
+        .filter(|&row| !offline.iter().any(|f| f.id == photos.folder[row]))
+        .map(|row| photos.id[row])
+        .collect();
+    let mut scene = assemble(snapshot, criteria, layout, duplicates, "All photos", epoch);
+    if !all {
+        scene.add_troubles(&versions);
+        scene = scene.with_versions(versions);
+    }
     Built {
-        scene: assemble(snapshot, criteria, layout, duplicates, "All photos", epoch)
-            .with_versions(if all { HashMap::new() } else { versions }),
+        scene,
         views,
         missing,
+        unchecked,
     }
+}
+
+fn unchecked<'a>(
+    photos: &'a Columns,
+    shown: &'a [u32],
+    versions: &'a HashMap<u32, Vec<u32>>,
+) -> impl Iterator<Item = usize> + 'a {
+    let content = |row: u32| photos.content[row as usize];
+    // Identical files are equally good, so there is nothing to choose.
+    let sets = versions
+        .values()
+        .filter(move |rows| rows.iter().any(|&row| content(row) != content(rows[0])));
+    let new = sets
+        .flatten()
+        .filter(|&&row| photos.condition[row as usize] == Condition::Unknown);
+    // A file can be repaired without looking any different from outside.
+    let bad = shown
+        .iter()
+        .filter(|&&row| photos.condition[row as usize].is_bad());
+    new.chain(bad).map(|&row| row as usize)
 }
 
 /// Places only the photos of a view. Their positions are not saved.
@@ -192,7 +239,8 @@ fn view_scene(snapshot: &Snapshot, shown: &[u32], view: &View, epoch: u32) -> Sc
 /// Leaves one photo of each picture that has several files, and gives all rows
 /// of those pictures by the one that is left, the best first.
 ///
-/// The best has the most pixels. Of equally large ones, one with a date is
+/// Damaged files come last, and those that cannot be read at all after them.
+/// Otherwise the best has the most pixels. Of equally large ones, one with a date is
 /// better, then one in a connected folder, then the larger file, because it was
 /// compressed less, and then the oldest in the catalog.
 fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, Vec<u32>>) {
@@ -233,6 +281,7 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
             let i = row as usize;
             let pixels = photos.width[i] as u64 * photos.height[i] as u64;
             (
+                photos.condition[i].max(Condition::Good),
                 Reverse(pixels),
                 photos.taken[i] == NO_DATE,
                 offline.iter().any(|f| f.id == photos.folder[i]),
@@ -273,6 +322,50 @@ fn with_borrowed_facts(mut snapshot: Snapshot, versions: &HashMap<u32, Vec<u32>>
 }
 
 impl Scene {
+    /// Finds photos that take the place of a better one. `versions` is by row.
+    fn add_troubles(&mut self, versions: &HashMap<u32, Vec<u32>>) {
+        let photos = &self.snapshot.photos;
+        let pixels = |row: usize| photos.width[row] as u64 * photos.height[row] as u64;
+        let folders = |wanted: &dyn Fn(&Folder) -> bool| -> HashSet<FolderId> {
+            let folders = self.snapshot.folders.iter();
+            folders.filter(|f| wanted(f)).map(|f| f.id).collect()
+        };
+        let enabled = folders(&|f| f.enabled);
+        let offline = folders(&|f| f.offline);
+        // Largest missing file of each picture.
+        let mut gone: HashMap<u64, u64> = HashMap::new();
+        for row in (0..photos.len()).filter(|&row| photos.missing[row]) {
+            if photos.picture[row] != 0 && enabled.contains(&photos.folder[row]) {
+                let largest = gone.entry(photos.picture[row]).or_default();
+                *largest = pixels(row).max(*largest);
+            }
+        }
+        for placed in &self.layout.photos {
+            let row = placed.row as usize;
+            if photos.condition[row].is_bad() {
+                continue;
+            }
+            let others = versions.get(&placed.row).map_or(&[][..], |rows| &rows[1..]);
+            let others = || others.iter().map(|&row| row as usize);
+            let bad = |other: usize| photos.condition[other].is_bad();
+            let connected = |other: usize| !offline.contains(&photos.folder[other]);
+            let larger_gone = || {
+                gone.get(&photos.picture[row])
+                    .is_some_and(|&n| n > pixels(row))
+            };
+            let trouble = if others().any(|other| bad(other) && pixels(other) >= pixels(row)) {
+                Trouble::OtherDamaged
+            } else if larger_gone() {
+                Trouble::LargerMissing
+            } else if !connected(row) && others().any(|other| connected(other) && !bad(other)) {
+                Trouble::NotConnected
+            } else {
+                continue;
+            };
+            self.troubles.insert(photos.id[row], trouble);
+        }
+    }
+
     fn with_versions(mut self, versions: HashMap<u32, Vec<u32>>) -> Self {
         for (copies, placed) in self.copies.iter_mut().zip(&self.layout.photos) {
             *copies = versions
@@ -336,7 +429,11 @@ fn assemble(
         })
         .collect();
 
+    let rows = layout.photos.iter().map(|placed| placed.row as usize);
+    let damaged = rows.filter(|&row| photos.condition[row].is_bad());
+    let troubles = damaged.map(|row| (photos.id[row], Trouble::Damaged));
     Scene {
+        troubles: troubles.collect(),
         copies: vec![1; layout.photos.len()],
         versions: HashMap::new(),
         snapshot,
@@ -404,8 +501,6 @@ fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_catalog::Columns;
-    use memories_core::FolderId;
     use memories_testkit::Rng;
 
     fn library(count: usize) -> Snapshot {
@@ -424,6 +519,7 @@ mod tests {
             file_size: vec![1000; count],
             fingerprint: vec![0; count],
             picture: vec![0; count],
+            condition: vec![Condition::Unknown; count],
             missing: vec![false; count],
         };
         Snapshot {
@@ -446,6 +542,14 @@ mod tests {
         assert_eq!(once, [3, 4, 5]);
         // Largest file of the dated ones, then the undated one, then smaller ones.
         assert_eq!(versions[&5], [5, 2, 1, 0, 6]);
+        // Damaged files are the last choice, but better than unreadable ones.
+        let mut worse = snapshot.clone();
+        let photos = Arc::make_mut(&mut worse.photos);
+        photos.condition[5] = Condition::Unreadable;
+        photos.condition[2] = Condition::Damaged;
+        photos.condition[1] = Condition::Good;
+        let (_, versions) = without_copies(&worse, &[0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(versions[&1], [1, 0, 6, 2, 5]);
         // Hidden ones do not count.
         let (once, versions) = without_copies(&snapshot, &[0, 3]);
         assert_eq!((once, versions.len()), (vec![0, 3], 0));

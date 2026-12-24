@@ -8,7 +8,7 @@
 mod columns;
 mod writer;
 
-pub use columns::{Columns, Device, Folder, Snapshot, NO_DATE, NO_DEVICE};
+pub use columns::{Columns, Condition, Device, Folder, Snapshot, NO_DATE, NO_DEVICE};
 pub use writer::{Catalog, ContentHash, FileRecord, Known, NewPhoto, RawFile, Relink, Reply};
 
 #[derive(Clone, Debug)]

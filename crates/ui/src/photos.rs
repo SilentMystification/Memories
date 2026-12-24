@@ -197,6 +197,8 @@ struct Sharp {
     group: Option<(u32, wgpu::BindGroup)>,
     longest: u32,
     full: bool,
+    /// See [`Original::substitute`].
+    substitute: bool,
     last_used: f64,
     loaded: f64,
 }
@@ -357,6 +359,7 @@ impl Photos {
             group: None,
             longest: original.width.max(original.height),
             full: original.full,
+            substitute: original.substitute,
             last_used: now,
             loaded: now,
         };
@@ -380,6 +383,11 @@ impl Photos {
             let Some(oldest) = oldest else { break };
             self.originals.remove(&oldest);
         }
+    }
+
+    /// Files shown in place of others are loaded again, in case those are back.
+    pub fn forget_substitutes(&mut self) {
+        self.originals.retain(|_, sharp| !sharp.substitute);
     }
 
     pub fn set_unreadable(&mut self, photo: PhotoId) {

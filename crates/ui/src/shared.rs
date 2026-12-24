@@ -7,10 +7,13 @@ use crate::renderer::{Renderer, Shaders};
 use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
-use memories_engine::{Engine, Event, FolderId, Preferences, Progress, ViewId, Want, MAIN_VIEW};
+use memories_engine::{
+    Engine, Event, FolderId, Preferences, Progress, Scene, ViewId, Want, MAIN_VIEW,
+};
 use memories_gpu::{wgpu, Gpu};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Shortest time between two lists of wanted images, in seconds.
 const WANT_INTERVAL: f64 = 0.05;
@@ -25,6 +28,8 @@ pub struct Shared {
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
     activity: Activity,
+    /// What the main window shows.
+    library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
     /// What makes thumbnails, if not simply the processor.
     pub(crate) importer: Option<String>,
@@ -47,6 +52,7 @@ impl Shared {
             progress: Progress::default(),
             notices: Notices::default(),
             activity: Activity::default(),
+            library: Default::default(),
             fatal: None,
             importer: None,
             wants: BTreeMap::new(),
@@ -100,10 +106,20 @@ impl Shared {
         self.activity.due()
     }
 
+    /// Does not show these notices any more.
+    pub(crate) fn silence(&mut self, names: Vec<String>) {
+        let mut new = self.preferences.clone();
+        new.silenced.extend(names);
+        new.silenced.sort();
+        new.silenced.dedup();
+        self.set_preferences(new);
+    }
+
     pub(crate) fn set_preferences(&mut self, new: Preferences) {
         if new.system_notices && !self.preferences.system_notices {
             self.notices.confirm_system();
         }
+        self.notices.silenced = new.silenced.clone();
         self.preferences = new.clone();
         self.engine.set_preferences(new);
     }
@@ -145,10 +161,20 @@ impl Shared {
     pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
         while let Some(event) = self.engine.poll() {
             match event {
-                Event::Preferences(preferences) => self.preferences = preferences,
+                Event::Preferences(preferences) => {
+                    self.notices.silenced = preferences.silenced.clone();
+                    self.preferences = preferences;
+                }
                 Event::Scene(id, scene) => {
                     self.photos.set_epoch(&self.gpu, scene.epoch);
                     if id == MAIN_VIEW {
+                        let old = std::mem::replace(&mut self.library, scene.clone());
+                        // The real files may be back.
+                        if old.snapshot.folders != scene.snapshot.folders
+                            || old.troubles != scene.troubles
+                        {
+                            self.photos.forget_substitutes();
+                        }
                         self.activity.library(&scene.snapshot);
                     }
                     if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {

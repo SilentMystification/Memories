@@ -26,10 +26,12 @@ const OPENING: f64 = 0.24;
 const CLOSING: f64 = 0.16;
 /// Seconds that a result stays. Problems stay until they are closed.
 const READING_TIME: f64 = 6.0;
-/// More cards than this push out the oldest.
-const MAX_CARDS: usize = 4;
+/// More different problems than this are not worth remembering.
+const MAX_PROBLEMS: usize = 100;
 /// Identifier of the first close button.
 const FIRST: Id = 1 << 40;
+/// Added to that for the button that silences a notice.
+const SILENCE: Id = 1 << 32;
 
 /// Seconds without work after which it has really finished: there are short
 /// breaks between reading files and making thumbnails.
@@ -62,19 +64,27 @@ pub struct SystemNotice {
     pub note: String,
 }
 
+/// Names of notices in [`memories_engine::Preferences::silenced`]. Problems go by
+/// their text.
+const IMPORTS: &str = "import";
+const FOLDERS: &str = "folders";
+
 /// There is one card per topic, whose text changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Topic {
     Import,
     Duplicates,
-    Folder(FolderId),
-    Problem,
+    Folders,
+    Problems,
 }
 
 struct Card {
     id: Id,
     topic: Topic,
     notice: Notice,
+    /// What to silence if the user does not want to see this again. Empty if it
+    /// only appears when asked for.
+    names: Vec<String>,
     /// 0 is hidden, 1 completely visible.
     shown: f32,
     closing: bool,
@@ -114,8 +124,14 @@ pub struct Notices {
     cards: Vec<Card>,
     last_id: Id,
     /// Work whose card was closed by the user. Only its result is shown.
-    muted: HashSet<Topic>,
+    closed: HashSet<Topic>,
     outbox: Vec<SystemNotice>,
+    /// Problems the user has seen. They are not repeated while the app runs.
+    seen: HashSet<String>,
+    /// The system has shown a problem since the app was last in front.
+    told: bool,
+    /// Names of notices that are not wanted.
+    pub silenced: Vec<String>,
     /// A window of the app is in front.
     pub active: bool,
     /// Angle of the icon for work.
@@ -127,8 +143,11 @@ impl Default for Notices {
         Self {
             cards: Vec::new(),
             last_id: FIRST,
-            muted: HashSet::new(),
+            closed: HashSet::new(),
             outbox: Vec::new(),
+            seen: HashSet::new(),
+            told: false,
+            silenced: Vec::new(),
             active: true,
             angle: 0.0,
         }
@@ -141,39 +160,72 @@ impl Notices {
         open.map(|card| &card.notice)
     }
 
+    fn is_silenced(&self, name: &str) -> bool {
+        self.silenced.iter().any(|other| other == name)
+    }
+
     fn working(&mut self, topic: Topic, title: &str, note: String, done: Option<f32>) {
-        if !self.muted.contains(&topic) {
-            self.show(topic, Kind::Working(done), title, note);
+        if !self.closed.contains(&topic) {
+            self.show(topic, Kind::Working(done), title, note, &[]);
         }
     }
 
     /// `important` if the user should know even while doing something else.
-    fn done(&mut self, topic: Topic, title: String, note: String, important: bool) {
-        self.muted.remove(&topic);
-        if important {
-            self.tell_system(&title, &note);
+    /// `name` is for notices that come without being asked for.
+    fn done(
+        &mut self,
+        topic: Topic,
+        title: &str,
+        note: String,
+        important: bool,
+        name: Option<&str>,
+    ) {
+        self.closed.remove(&topic);
+        if name.is_some_and(|name| self.is_silenced(name)) {
+            return self.dismiss(topic);
         }
-        self.show(topic, Kind::Done, &title, note);
+        if important {
+            self.tell_system(title, &note);
+        }
+        let names: Vec<String> = name.map(str::to_owned).into_iter().collect();
+        self.show(topic, Kind::Done, title, note, &names);
     }
 
+    /// All problems share a card, which shows the latest.
     pub fn problem(&mut self, text: &str) {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        // The same problem often concerns many photos.
-        let known = |card: &Card| !card.closing && card.notice.note == text;
-        if !self.cards.iter().any(known) {
-            let title = "Something went wrong";
-            self.tell_system(title, &text);
-            self.show(Topic::Problem, Kind::Problem, title, text);
+        if self.is_silenced(&text) || self.seen.contains(&text) {
+            return;
         }
+        let open = |card: &&Card| card.topic == Topic::Problems && !card.closing;
+        let mut names = match self.cards.iter().find(open) {
+            Some(card) => card.names.clone(),
+            None => Vec::new(),
+        };
+        // The same problem often concerns many photos.
+        if names.contains(&text) || names.len() >= MAX_PROBLEMS {
+            return;
+        }
+        names.push(text.clone());
+        let title = match names.len() {
+            1 => "Something went wrong".to_owned(),
+            count => format!("{count} things went wrong"),
+        };
+        self.told &= !self.active;
+        if !self.told {
+            self.tell_system(&title, &text);
+            self.told = !self.active;
+        }
+        self.show(Topic::Problems, Kind::Problem, &title, text, &names);
     }
 
-    fn show(&mut self, topic: Topic, kind: Kind, title: &str, note: String) {
+    fn show(&mut self, topic: Topic, kind: Kind, title: &str, note: String, names: &[String]) {
         let title = title.to_owned();
         let notice = Notice { kind, title, note };
+        let names = names.to_vec();
         let same = |card: &&mut Card| card.topic == topic && !card.closing;
-        let known = self.cards.iter_mut().find(same);
-        if let Some(card) = known.filter(|_| topic != Topic::Problem) {
-            (card.notice, card.left) = (notice, READING_TIME);
+        if let Some(card) = self.cards.iter_mut().find(same) {
+            (card.notice, card.names, card.left) = (notice, names, READING_TIME);
             return;
         }
         self.last_id += 1;
@@ -181,6 +233,7 @@ impl Notices {
             id: self.last_id,
             topic,
             notice,
+            names,
             shown: 0.0,
             closing: false,
             left: READING_TIME,
@@ -189,17 +242,11 @@ impl Notices {
             height: [0.0; 2],
             bar: 0.0,
         });
-        if self.iter().count() > MAX_CARDS {
-            let old = |card: &&mut Card| !card.closing && !card.is_working();
-            if let Some(card) = self.cards.iter_mut().find(old) {
-                card.closing = true;
-            }
-        }
     }
 
     /// Work ended without a result worth mentioning.
     fn dismiss(&mut self, topic: Topic) {
-        self.muted.remove(&topic);
+        self.closed.remove(&topic);
         let same = |card: &&mut Card| card.topic == topic && card.is_working();
         self.cards
             .iter_mut()
@@ -207,11 +254,21 @@ impl Notices {
             .for_each(|c| c.closing = true);
     }
 
+    fn close_topic(&mut self, topic: Topic) {
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|card| card.topic == topic) {
+            card.closing = true;
+        }
+    }
+
     fn close(&mut self, id: Id) {
         if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
             card.closing = true;
             if card.is_working() {
-                self.muted.insert(card.topic);
+                self.closed.insert(card.topic);
+            }
+            if card.topic == Topic::Problems {
+                self.seen.extend(card.names.iter().cloned());
             }
         }
     }
@@ -244,11 +301,14 @@ impl Notices {
 
     /// Moves everything on by the time that has passed.
     pub fn update(&mut self, seconds: f64, interaction: &Interaction, turning: bool) {
+        self.told &= !self.active;
         // Nothing disappears while the user reads or aims at it.
         let held = !self.active
             || self.cards.iter().any(|card| {
                 let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
-                let used = [interaction.pressed, interaction.focus].contains(&Some(card.id));
+                let used = [interaction.pressed, interaction.focus];
+                let own = [Some(card.id), Some(card.id + SILENCE)];
+                let used = used.iter().any(|id| own.contains(id));
                 hovered || used
             });
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
@@ -295,12 +355,14 @@ impl Notices {
         })
     }
 
-    /// Draws the cards from the top right of `area` downwards.
-    pub fn draw(&mut self, ui: &mut Widgets, area: Rect) {
+    /// Draws the cards from the top right of `area` downwards. Returns the names
+    /// of notices that the user does not want to see again.
+    pub fn draw(&mut self, ui: &mut Widgets, area: Rect) -> Vec<String> {
         let s = ui.scale;
         let width = (WIDTH * s).min(area.w);
         let mut y = area.y;
         let mut closed = None;
+        let mut silence = Vec::new();
         for card in &mut self.cards {
             let text_x = area.x + area.w - width + 44.0 * s;
             let text_width = width - (44.0 + TARGET) * s;
@@ -310,7 +372,12 @@ impl Notices {
                 .wrapped(note, 13.0 * s, text_width.max(1.0), NOTE_LINES);
             let bar = matches!(card.notice.kind, Kind::Working(Some(_)));
             let text = TITLE_LINE + lines.len() as f32 * NOTE_LINE;
-            let height = text + bar as u32 as f32 * 12.0 + 2.0 * PADDING;
+            let button = if card.names.is_empty() {
+                0.0
+            } else {
+                TARGET + GAP
+            };
+            let height = text + bar as u32 as f32 * 12.0 + button + 2.0 * PADDING;
             card.height[1] = (height.max(TARGET + 4.0) * s).round();
             if card.height[0] == 0.0 {
                 card.height[0] = card.height[1];
@@ -336,7 +403,7 @@ impl Notices {
                 Kind::Problem => (Icon::Warning, 0.0),
             };
             let title_y = rect.y + (PADDING + TITLE_LINE / 2.0) * s;
-            let title_y = if lines.is_empty() && !bar {
+            let title_y = if lines.is_empty() && !bar && card.names.is_empty() {
                 rect.center()[1]
             } else {
                 title_y
@@ -365,6 +432,14 @@ impl Notices {
                 ui.shapes.rounded(filled, 2.0 * s, theme.accent);
             }
             ui.shapes.clip(None);
+            if !card.names.is_empty() {
+                let y = rect.y + rect.h - (PADDING + TARGET) * s;
+                let button = Rect::new(text_x, y, text_width, TARGET * s);
+                if ui.button(card.id + SILENCE, button, None, "Don’t show again", false) {
+                    silence.clone_from(&card.names);
+                    closed = Some(card.id);
+                }
+            }
 
             let target = TARGET * s;
             let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
@@ -386,6 +461,7 @@ impl Notices {
         if let Some(id) = closed {
             self.close(id);
         }
+        silence
     }
 }
 
@@ -462,7 +538,7 @@ impl Activity {
         import.asked = true;
         // Counts again from now, as the engine may not have started yet.
         import.idle_since = None;
-        notices.muted.remove(&Topic::Import);
+        notices.closed.remove(&Topic::Import);
     }
 
     /// Something else is reported instead of an empty result.
@@ -486,10 +562,10 @@ impl Activity {
     pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
         self.comparing = 0;
         let title = match count {
-            0 => "No duplicates found".into(),
+            0 => "No duplicates found".to_owned(),
             _ => format!("{} with duplicates", counted(count, "picture")),
         };
-        notices.done(Topic::Duplicates, title, String::new(), true);
+        notices.done(Topic::Duplicates, &title, String::new(), true, None);
     }
 
     /// When the next update is due without news.
@@ -537,7 +613,8 @@ impl Activity {
             }
         }
         let thumbs = progress.thumbs_done.saturating_sub(self.thumbs_told);
-        import.shown |= import.asked || (left > 0 && now - started >= NOTEWORTHY);
+        let wanted = !notices.is_silenced(IMPORTS);
+        import.shown |= import.asked || (wanted && left > 0 && now - started >= NOTEWORTHY);
         if !import.shown {
             return;
         }
@@ -581,27 +658,53 @@ impl Activity {
         };
         let lasted = now - import.started.unwrap_or(now);
         let important = import.asked || lasted >= LONG;
-        notices.done(Topic::Import, title, note, important);
+        let name = (!import.asked).then_some(IMPORTS);
+        notices.done(Topic::Import, &title, note, important, name);
     }
 
     fn update_folders(&mut self, notices: &mut Notices) {
-        for folder in self.folders.iter() {
-            let name = folder.path.file_name().unwrap_or(folder.path.as_os_str());
-            let name = name.to_string_lossy();
-            let topic = Topic::Folder(folder.id);
-            if folder.offline && self.offline.insert(folder.id) {
-                let title = format!("“{name}” is not connected");
-                let note = "Its photos stay visible. If the folder was moved, find it again \
-                            in the settings.";
-                notices.tell_system(&title, note);
-                notices.show(topic, Kind::Problem, &title, note.into());
-            } else if !folder.offline && self.offline.remove(&folder.id) {
-                let title = format!("“{name}” is connected again");
-                notices.done(topic, title, String::new(), true);
-            }
+        let offline: HashSet<FolderId> = {
+            let folders = self.folders.iter().filter(|folder| folder.offline);
+            folders.map(|folder| folder.id).collect()
+        };
+        if offline == self.offline {
+            return;
         }
-        let exists = |id: &FolderId| self.folders.iter().any(|folder| folder.id == *id);
-        self.offline.retain(exists);
+        let new = offline.iter().any(|id| !self.offline.contains(id));
+        let old = std::mem::replace(&mut self.offline, offline);
+        let name = |ids: &HashSet<FolderId>| {
+            let folder = self.folders.iter().find(|folder| ids.contains(&folder.id));
+            let path = folder.map(|folder| &folder.path)?;
+            let name = path.file_name().unwrap_or(path.as_os_str());
+            Some(name.to_string_lossy().into_owned())
+        };
+        // One drive can hold many folders, so they share a card.
+        match self.offline.len() {
+            0 => {
+                let title = match name(&old) {
+                    // It was removed from the library.
+                    None => return notices.close_topic(Topic::Folders),
+                    Some(name) if old.len() == 1 => format!("“{name}” is connected again"),
+                    Some(_) => "All folders are connected again".into(),
+                };
+                let note = String::new();
+                notices.done(Topic::Folders, &title, note, true, Some(FOLDERS));
+            }
+            count if !notices.is_silenced(FOLDERS) => {
+                let title = match name(&self.offline) {
+                    Some(name) if count == 1 => format!("“{name}” is not connected"),
+                    _ => format!("{count} folders are not connected"),
+                };
+                let note = "Their photos stay visible. If a folder was moved, find it again \
+                            in the settings.";
+                if new {
+                    notices.tell_system(&title, note);
+                    let names = [FOLDERS.to_owned()];
+                    notices.show(Topic::Folders, Kind::Problem, &title, note.into(), &names);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -767,14 +870,56 @@ mod tests {
     }
 
     #[test]
-    fn many_problems_do_not_fill_the_window() {
-        let mut notices = Notices::default();
+    fn many_problems_share_a_card() {
+        let mut notices = Notices {
+            active: false,
+            ..Default::default()
+        };
         for i in 0..20 {
             notices.problem("The disk is full");
             notices.problem(&format!("Problem {i}"));
         }
-        assert_eq!(notices.iter().count(), MAX_CARDS);
+        assert_eq!(titles(&notices), ["21 things went wrong"]);
         assert_eq!(notices.iter().last().unwrap().note, "Problem 19");
+        assert_eq!(notices.take_outbox(true).len(), 1, "the system hears once");
+        // What the user has read and closed does not come back.
+        notices.close(notices.cards[0].id);
+        notices.problem("The disk is full");
+        assert!(titles(&notices).is_empty());
+        notices.problem("Something new");
+        assert_eq!(titles(&notices), ["Something went wrong"]);
+    }
+
+    #[test]
+    fn silenced_notices_stay_away() {
+        let (mut activity, mut notices) = started();
+        notices.silenced = vec![IMPORTS.into(), FOLDERS.into(), "Known".into()];
+        notices.active = false;
+        notices.problem("Known");
+        let reading = Progress {
+            files_left: 5,
+            ..IDLE
+        };
+        activity.folders = Arc::new(vec![Folder {
+            id: FolderId(1),
+            path: "/media/Holiday".into(),
+            enabled: true,
+            offline: true,
+        }]);
+        activity.update(10.0, &reading, &mut notices);
+        activity.count(15);
+        activity.update(30.0, &reading, &mut notices);
+        assert!(titles(&notices).is_empty());
+        activity.update(31.0, &IDLE, &mut notices);
+        activity.update(33.0, &IDLE, &mut notices);
+        assert!(titles(&notices).is_empty());
+        assert!(notices.take_outbox(true).is_empty());
+        // Whoever asks gets an answer.
+        activity.asked(&mut notices);
+        activity.update(40.0, &IDLE, &mut notices);
+        activity.update(42.0, &IDLE, &mut notices);
+        assert_eq!(titles(&notices), ["No new photos found"]);
+        assert!(notices.cards[0].names.is_empty(), "nothing to silence");
     }
 
     #[test]
@@ -785,8 +930,11 @@ mod tests {
         notices.active = false;
         notices.problem("Two");
         assert!(notices.take_outbox(false).is_empty());
+        notices.active = true;
+        notices.update(0.1, &Interaction::default(), false);
+        notices.active = false;
         notices.problem("Three");
-        notices.problem("Three");
+        notices.problem("Four");
         let told = notices.take_outbox(true);
         assert_eq!(told.len(), 1);
         assert_eq!(told[0].note, "Three");
@@ -796,7 +944,7 @@ mod tests {
     fn results_disappear_and_problems_stay() {
         for rate in [10, 60, 144] {
             let mut notices = Notices::default();
-            notices.done(Topic::Import, "Done".into(), String::new(), false);
+            notices.done(Topic::Import, "Done", String::new(), false, None);
             notices.problem("Broken");
             let interaction = Interaction::default();
             let step = 1.0 / rate as f64;

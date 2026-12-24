@@ -192,6 +192,20 @@ impl Panel {
         }
         y += toggle.h + gap;
 
+        let silenced = preferences.silenced.len();
+        if silenced > 0 {
+            let show = Rect::new(left, y, width, target);
+            let label = format!("Show {silenced} hidden notifications again");
+            let label = match silenced {
+                1 => "Show hidden notification again",
+                _ => &label,
+            };
+            if ui.button(27, show, None, label, false) {
+                set(&|new| new.silenced.clear());
+            }
+            y += target + gap;
+        }
+
         heading(ui, &mut y, "Largest thumbnail");
         let max = preferences.settings.max_thumb;
         let sizes: Vec<ThumbSize> = ThumbSize::MAX.ladder().filter(|s| s.px() >= 128).collect();

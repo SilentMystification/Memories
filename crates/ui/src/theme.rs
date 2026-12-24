@@ -28,6 +28,8 @@ pub struct Theme {
     /// Floating controls.
     pub surface: Color,
     pub accent: Color,
+    /// Thin lines around photos that something is wrong with.
+    pub caution: Color,
 }
 
 const LIGHT: Color = rgb(0xF2F3F5);
@@ -40,6 +42,7 @@ pub const THEMES: [Theme; 5] = [
         ink: LIGHT,
         surface: rgb(0x1B1D3C),
         accent: rgb(0x8EA2FF),
+        caution: rgb(0xF0B429),
     },
     Theme {
         name: "Ember",
@@ -48,6 +51,7 @@ pub const THEMES: [Theme; 5] = [
         ink: LIGHT,
         surface: rgb(0x38172A),
         accent: rgb(0xFF9A7A),
+        caution: rgb(0xF0B429),
     },
     Theme {
         name: "Deep sea",
@@ -56,6 +60,7 @@ pub const THEMES: [Theme; 5] = [
         ink: LIGHT,
         surface: rgb(0x12323B),
         accent: rgb(0x6FD6D0),
+        caution: rgb(0xF0B429),
     },
     Theme {
         name: "Graphite",
@@ -64,6 +69,7 @@ pub const THEMES: [Theme; 5] = [
         ink: LIGHT,
         surface: rgb(0x2B2D31),
         accent: rgb(0xB9C4D6),
+        caution: rgb(0xF0B429),
     },
     Theme {
         name: "Paper",
@@ -72,6 +78,7 @@ pub const THEMES: [Theme; 5] = [
         ink: rgb(0x1B1D21),
         surface: rgb(0xFFFFFF),
         accent: rgb(0x2B5FD9),
+        caution: rgb(0x8A4B00),
     },
 ];
 
@@ -106,6 +113,8 @@ mod tests {
                 let ratio = contrast(theme.ink, background);
                 assert!(ratio >= 7.0, "{}: {ratio}", theme.name);
             }
+            let ratio = contrast(theme.caution, theme.inside);
+            assert!(ratio >= 3.0, "{}: {ratio}", theme.name);
             // Accents mark state and fill buttons with inverted text.
             assert!(
                 contrast(theme.accent, theme.surface) >= 4.5,

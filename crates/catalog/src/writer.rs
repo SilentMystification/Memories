@@ -1,4 +1,4 @@
-use crate::columns::{Columns, Device, Folder, Row, Snapshot, NO_DATE, NO_DEVICE};
+use crate::columns::{Columns, Condition, Device, Folder, Row, Snapshot, NO_DATE, NO_DEVICE};
 use crate::Error;
 use memories_core::{FolderId, PhotoId};
 use rusqlite::functions::FunctionFlags;
@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 4;
+const FORMAT: i64 = 5;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -47,6 +47,8 @@ CREATE TABLE photo (
     fingerprint BLOB,
     -- The first photo of its set of copies.
     picture INTEGER,
+    -- 0 unknown, 1 good, 2 damaged, 3 unreadable.
+    condition INTEGER NOT NULL DEFAULT 0,
     missing INTEGER NOT NULL DEFAULT 0,
     UNIQUE (folder, path)
 ) STRICT;
@@ -171,12 +173,18 @@ impl Catalog {
                 add_hashes(&db)?;
                 add_raw_files(&db)?;
                 add_pictures(&db)?;
+                add_conditions(&db)?;
             }
             2 => {
                 add_raw_files(&db)?;
                 add_pictures(&db)?;
+                add_conditions(&db)?;
             }
-            3 => add_pictures(&db)?,
+            3 => {
+                add_pictures(&db)?;
+                add_conditions(&db)?;
+            }
+            4 => add_conditions(&db)?,
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
@@ -435,21 +443,55 @@ impl Catalog {
         })
     }
 
-    /// Stores hashes of photo files, unless the file has changed since then.
+    /// Remembers which files are damaged, unless they have changed since then.
+    pub fn set_conditions(&self, conditions: Vec<(PhotoId, u64, Condition)>) -> Reply<()> {
+        self.command(move |w| {
+            let sql = "UPDATE photo SET condition = ?1 WHERE id = ?2 AND source_key = ?3";
+            let mut update = w.db.prepare_cached(sql)?;
+            let mut done = Vec::with_capacity(conditions.len());
+            for (photo, source_key, condition) in conditions {
+                let values = params![condition as i64, photo.0 as i64, source_key as i64];
+                if update.execute(values)? > 0 {
+                    done.push((photo, condition));
+                }
+            }
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for (photo, condition) in done {
+                if let Some(i) = columns.position(photo) {
+                    columns.condition[i] = condition;
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// Stores hashes of photo files, unless the file has changed since then. A
+    /// new version of a file is no longer taken for a copy of what the old one
+    /// was.
     pub fn set_hashes(&self, hashes: Vec<(PhotoId, u64, ContentHash)>) -> Reply<()> {
         self.command(move |w| {
             let mut update = w
                 .db
                 .prepare_cached("UPDATE photo SET hash = ?1 WHERE id = ?2 AND source_key = ?3")?;
+            let mut forget =
+                w.db.prepare_cached("UPDATE photo SET picture = NULL WHERE id = ?1")?;
             let mut done = Vec::with_capacity(hashes.len());
             for (photo, source_key, hash) in hashes {
                 if update.execute(params![hash, photo.0 as i64, source_key as i64])? > 0 {
+                    let old = &w.state.photos;
+                    let row = old.position(photo);
+                    if row.is_some_and(|i| old.content[i] == 0 && old.picture[i] != 0) {
+                        forget.execute([photo.0 as i64])?;
+                    }
                     done.push((photo, hash));
                 }
             }
             let columns = Arc::make_mut(&mut w.state.photos);
             for (photo, hash) in done {
                 if let Some(i) = columns.position(photo) {
+                    if columns.content[i] == 0 {
+                        columns.picture[i] = 0;
+                    }
                     columns.content[i] = u128::from_le_bytes(hash);
                 }
             }
@@ -622,6 +664,21 @@ impl Catalog {
         })
     }
 
+    /// Full path of the RAW file of a photo, if it has one. Reads the disk.
+    pub fn raw_path(&self, photo: PhotoId) -> Result<Option<PathBuf>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT folder.path, raw_path FROM photo
+                 JOIN folder ON folder.id = raw_folder
+                 WHERE photo.id = ?1 AND raw_path IS NOT NULL",
+            )?;
+            let found = select.query_row([photo.0 as i64], |r| {
+                Ok(Path::new(&r.get::<_, String>(0)?).join(r.get::<_, String>(1)?))
+            });
+            Ok(found.optional()?)
+        })
+    }
+
     /// Full path of a photo file. Reads the disk.
     pub fn photo_path(&self, photo: PhotoId) -> Result<PathBuf, Error> {
         self.query(|db| {
@@ -749,7 +806,7 @@ impl Writer {
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
                 height = excluded.height, source_key = excluded.source_key,
-                hash = NULL, fingerprint = NULL, picture = NULL, missing = 0
+                hash = NULL, condition = 0, missing = 0
              RETURNING id",
         )?;
         for photo in photos {
@@ -785,6 +842,10 @@ impl Writer {
                 |r| r.get(0),
             )?;
             set_raw(&self.db, PhotoId(id as u64), folder, photo.raw.as_ref())?;
+            // Kept until the new contents are known: if they turn out to be
+            // damaged, the copies can still take their place.
+            let old = &self.state.photos;
+            let row = old.position(PhotoId(id as u64));
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
@@ -795,8 +856,9 @@ impl Writer {
                 source_key,
                 content: 0,
                 file_size: photo.file_size,
-                fingerprint: 0,
-                picture: 0,
+                fingerprint: row.map_or(0, |i| old.fingerprint[i]),
+                picture: row.map_or(0, |i| old.picture[i]),
+                condition: Condition::Unknown,
                 missing: false,
             });
         }
@@ -842,6 +904,17 @@ fn add_pictures(db: &Connection) -> Result<(), Error> {
          ALTER TABLE photo ADD COLUMN fingerprint BLOB;
          ALTER TABLE photo ADD COLUMN picture INTEGER;
          PRAGMA user_version = 4;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
+/// Upgrades format 4, which did not know about damaged files.
+fn add_conditions(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN condition INTEGER NOT NULL DEFAULT 0;
+         PRAGMA user_version = 5;
          COMMIT;",
     )?;
     Ok(())
@@ -933,7 +1006,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut photos = Columns::default();
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
-                file_size, fingerprint, picture
+                file_size, fingerprint, picture, condition
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -955,6 +1028,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .get::<_, Option<ContentHash>>(10)?
                 .map_or(0, u128::from_le_bytes),
             picture: r.get::<_, Option<i64>>(11)?.unwrap_or(0) as u64,
+            condition: Condition::from_number(r.get(12)?),
         });
     }
     Ok(Snapshot {

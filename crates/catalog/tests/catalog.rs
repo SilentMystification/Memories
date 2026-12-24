@@ -1,4 +1,4 @@
-use memories_catalog::{Catalog, Error, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE};
+use memories_catalog::{Catalog, Condition, Error, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE};
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
 use std::time::Instant;
@@ -259,12 +259,45 @@ fn remembers_copies() {
     let catalog = Catalog::open(&path).unwrap();
     assert_eq!(catalog.snapshot().photos, photos);
     assert_eq!(photos.fingerprint, [0, print, 0, 0]);
-    // A file with new contents has to be compared again.
+    // A file with new contents has to be compared again. Until they are known,
+    // or if they cannot be read, it is still the same picture.
     let mut changed = photo("b");
     changed.modified = 77;
     catalog.put_photos(folder, vec![changed]).wait().unwrap();
     let photos = catalog.snapshot().photos;
-    assert_eq!((photos.picture[1], photos.fingerprint[1]), (0, 0));
+    assert_eq!((photos.content[1], photos.picture[1]), (0, ids[1].0));
+    let hashes = vec![(ids[1], photos.source_key[1], [7; 16])];
+    catalog.set_hashes(hashes).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!(photos.picture[1], 0);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, photos);
+}
+
+#[test]
+fn remembers_damage_until_the_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    let key = catalog.snapshot().photos.source_key[0];
+    let conditions = vec![
+        (ids[0], key, Condition::Damaged),
+        (ids[1], key ^ 1, Condition::Unreadable),
+    ];
+    catalog.set_conditions(conditions).wait().unwrap();
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    let known = catalog.snapshot().photos.condition.clone();
+    // The second one was about an older version of the file.
+    assert_eq!(known, [Condition::Damaged, Condition::Unknown]);
+    let mut changed = photo("a");
+    changed.modified = 77;
+    catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.condition[0], Condition::Unknown);
 }
 
 #[test]
@@ -286,6 +319,7 @@ fn upgrades_the_first_format() {
          ALTER TABLE photo DROP COLUMN raw_hash;
          ALTER TABLE photo DROP COLUMN fingerprint;
          ALTER TABLE photo DROP COLUMN picture;
+         ALTER TABLE photo DROP COLUMN condition;
          ALTER TABLE photo DROP COLUMN hash;
          ALTER TABLE photo DROP COLUMN source_key;
          PRAGMA user_version = 1;",

@@ -1,6 +1,7 @@
 //! Decoding on the CPU, orientation and resizing.
 
 use crate::color::Profile;
+use crate::jpeg::{self, entropy, Header};
 use std::sync::LazyLock;
 use zune_heic::HeifDecoder;
 use zune_jpeg::zune_core::{
@@ -110,6 +111,52 @@ pub fn dimensions(head: &[u8]) -> Option<(u32, u32)> {
     }
 }
 
+/// What is known about the state of a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Health {
+    Good,
+    /// Shows something, but not all of the picture.
+    Damaged,
+    Unreadable,
+}
+
+/// Looks closer than decoding does, which passes over most damage. PNG files
+/// have checksums. In a JPEG, changed bytes are noticed in most cases, and in a
+/// progressive one only if the end is missing.
+pub fn check(file: &[u8]) -> Health {
+    if decode_reduced(file, 1).is_err() {
+        return Health::Unreadable;
+    }
+    if !file.starts_with(JPEG) {
+        return Health::Good;
+    }
+    let checked = Header::parse(file)
+        .and_then(|header| entropy::check(&header, &entropy::Scan::new(&header, file)?));
+    let good = match checked {
+        Ok(()) => true,
+        Err(jpeg::Error::Malformed(_)) => false,
+        // The other decoder is less thorough, but knows every kind.
+        Err(_) => {
+            let options = jpeg_options(Some(JpegScale::Eighth)).set_strict_mode(true);
+            let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
+            decoder.decode().is_ok()
+        }
+    };
+    if good {
+        Health::Good
+    } else {
+        Health::Damaged
+    }
+}
+
+fn jpeg_options(scale: Option<JpegScale>) -> DecoderOptions {
+    DecoderOptions::default()
+        .jpeg_set_scale(scale)
+        .jpeg_set_out_colorspace(ColorSpace::RGB)
+        .set_max_width(1 << 16)
+        .set_max_height(1 << 16)
+}
+
 /// Decodes a JPEG, PNG or HEIC file, in its own color space. See [`Profile`].
 pub fn decode(file: &[u8]) -> Result<Image, Error> {
     decode_reduced(file, u32::MAX)
@@ -140,11 +187,7 @@ pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
         ];
         let enough = |(divisor, _): &(u32, _)| width.max(height) / divisor >= longest;
         let scale = scales.into_iter().find(enough).map(|(_, scale)| scale);
-        let options = DecoderOptions::default()
-            .jpeg_set_scale(scale)
-            .jpeg_set_out_colorspace(ColorSpace::RGB)
-            .set_max_width(1 << 16)
-            .set_max_height(1 << 16);
+        let options = jpeg_options(scale);
         let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
         let rgb = decoder.decode().map_err(message)?;
         let (width, height) = decoder

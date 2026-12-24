@@ -1,9 +1,11 @@
 //! Searches the whole library for copies of the same picture.
 
-use memories_catalog::{Snapshot, NO_DATE};
+use memories_catalog::{Columns, Condition, Snapshot, NO_DATE};
 use memories_codec::{bc1, image::Image};
 use memories_core::{PhotoId, ThumbSize};
-use memories_duplicates::{candidates, difference, is_same, same_shape, sets, Fingerprint};
+use memories_duplicates::{
+    candidates, difference, is_same, is_same_but_for_a_spot, same_shape, sets, Fingerprint,
+};
 use memories_thumbdb::{Reader, Thumb};
 use std::collections::HashMap;
 
@@ -13,6 +15,16 @@ pub struct DuplicateSet {
     pub photos: Vec<PhotoId>,
     /// All files are identical. Otherwise some were resized or converted.
     pub exact: bool,
+}
+
+impl DuplicateSet {
+    /// Without files that are missing. `None` if there are no copies then.
+    pub fn present(mut self, photos: &Columns) -> Option<Self> {
+        let row = |photo: &PhotoId| photos.position(*photo);
+        self.photos
+            .retain(|photo| row(photo).is_some_and(|row| !photos.missing[row]));
+        (self.photos.len() > 1).then_some(self)
+    }
 }
 
 /// Thumbnails read at a time.
@@ -29,6 +41,8 @@ pub(crate) struct Found {
     pub sets: Vec<DuplicateSet>,
     /// Fingerprints that were not known before.
     pub prints: Vec<(PhotoId, u128)>,
+    /// Look like others but for a spot. If that is damage, they are copies.
+    pub suspects: Vec<PhotoId>,
 }
 
 /// The fingerprint of a photo from its thumbnails, which are ordered like
@@ -49,8 +63,9 @@ pub(crate) fn find(
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Found> {
     let photos = &snapshot.photos;
-    // Also in hidden folders, so that showing them needs no new search.
-    let rows = (0..photos.len() as u32).filter(|&row| !photos.missing[row as usize]);
+    // Also in hidden folders, so that showing them needs no new search, and
+    // missing files, so that it stays known what the others are copies of.
+    let rows = 0..photos.len() as u32;
     let hash = |row: u32| Some(photos.content[row as usize]).filter(|hash| *hash != 0);
 
     // One photo stands for all its exact copies in the comparison of pixels.
@@ -102,6 +117,7 @@ pub(crate) fn find(
         })
         .collect();
     let mut alike = Vec::new();
+    let mut suspects = Vec::new();
     let large = ThumbSize::new(256).expect("a valid size");
     for batch in possible.chunks(BATCH / 2) {
         if cancelled() {
@@ -116,8 +132,18 @@ pub(crate) fn find(
         for (pair, thumbs) in batch.iter().zip(thumbs.chunks(2)) {
             if let [Ok(Some(a)), Ok(Some(b))] = thumbs {
                 let difference = difference(&unpack(a), &unpack(b));
-                if is_same(difference) {
+                let conditions = [pair.0, pair.1].map(|row| photos.condition[row as usize]);
+                let damaged = conditions.iter().any(|condition| condition.is_bad());
+                // Damage in place keeps the size of the file, while the shots of a
+                // burst practically never have the same.
+                let size = |row: u32| photos.file_size[row as usize];
+                let similar = is_same_but_for_a_spot(difference) && size(pair.0) == size(pair.1);
+                if is_same(difference) || similar && damaged {
                     alike.push((difference.0, *pair));
+                } else if similar {
+                    let rows = [pair.0, pair.1].into_iter().zip(conditions);
+                    let unknown = rows.filter(|(_, c)| *c == Condition::Unknown);
+                    suspects.extend(unknown.map(|(row, _)| photos.id[row as usize]));
                 }
             }
         }
@@ -139,5 +165,6 @@ pub(crate) fn find(
     Some(Found {
         sets: found.collect(),
         prints: new,
+        suspects,
     })
 }

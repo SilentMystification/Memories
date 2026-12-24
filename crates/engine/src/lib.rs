@@ -18,7 +18,7 @@ pub use memories_catalog::{Folder, Snapshot};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
-pub use scene::{BasePhoto, Scene, View};
+pub use scene::{BasePhoto, Scene, Trouble, View};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 
 use coordinator::Command;
@@ -49,6 +49,8 @@ pub struct Preferences {
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
+    /// Notices the user does not want to see again. Only the UI interprets them.
+    pub silenced: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -59,6 +61,7 @@ impl Default for Preferences {
             theme: "Midnight".into(),
             motion: true,
             system_notices: false,
+            silenced: Vec::new(),
         }
     }
 }
@@ -94,6 +97,8 @@ pub struct Original {
     pub rgba: Vec<u8>,
     /// Cannot get any sharper.
     pub full: bool,
+    /// From another file of the same picture, because this one could not be read.
+    pub substitute: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -107,7 +112,8 @@ pub enum Event {
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
     Original(Original),
-    /// The wanted original cannot be read. Keep showing the thumbnail.
+    /// The wanted original cannot be read, and neither can any other file of the
+    /// same picture. Keep showing the thumbnail.
     Unreadable(PhotoId),
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.

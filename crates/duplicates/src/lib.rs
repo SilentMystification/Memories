@@ -120,6 +120,12 @@ pub fn is_same((mean, worst): (f32, f32)) -> bool {
     mean <= MEAN_LIMIT && worst <= CELL_LIMIT
 }
 
+/// Weaker than [`is_same`]: also true for shots of a burst. Damage is one of the
+/// possible reasons for the spot.
+pub fn is_same_but_for_a_spot((mean, _): (f32, f32)) -> bool {
+    mean <= MEAN_LIMIT
+}
+
 /// Mean and largest difference between averages of 4x4 pixels, of 255.
 pub fn difference(a: &Image, b: &Image) -> (f32, f32) {
     let (width, height) = (a.width.min(b.width), a.height.min(b.height));
