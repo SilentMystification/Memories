@@ -121,12 +121,17 @@ impl Test {
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         while !done(self) {
+            let frame = Instant::now();
             assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "timed out: {what}"
+                start.elapsed() < Duration::from_secs(120),
+                "timed out: {what}, with {} photos, {:?}",
+                self.viewer.scene().base.len(),
+                self.shared.progress()
             );
             self.frame();
-            std::thread::sleep(Duration::from_millis(2));
+            // Drawing in software takes all processors. Leave half of the time to
+            // the engine, which this waits for.
+            std::thread::sleep(frame.elapsed().max(Duration::from_millis(2)));
         }
     }
 
