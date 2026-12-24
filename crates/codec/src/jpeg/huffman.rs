@@ -43,6 +43,16 @@ impl HuffTable {
         let index = (bits16 >> (15 - i)) as i32 + self.offset[i];
         Some((i as u32 + 1, *self.values.get(index as usize)?))
     }
+
+    /// Appends the 96-word layout that entropy.wgsl reads.
+    pub(super) fn pack(&self, out: &mut Vec<u32>) {
+        out.extend(self.limit);
+        out.extend(self.offset.map(|offset| offset as u32));
+        let mut values = [0; 256];
+        values[..self.values.len()].copy_from_slice(&self.values);
+        let words = values.chunks_exact(4);
+        out.extend(words.map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+    }
 }
 
 #[cfg(test)]

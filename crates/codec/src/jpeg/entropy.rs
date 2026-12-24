@@ -18,15 +18,15 @@ pub type Block = [i16; 64];
 
 /// Compressed data with byte stuffing removed, split at restart markers.
 pub struct Scan {
-    bytes: Vec<u8>,
-    segments: Vec<Segment>,
+    pub(super) bytes: Vec<u8>,
+    pub(super) segments: Vec<Segment>,
 }
 
-struct Segment {
-    start_bit: u32,
-    end_bit: u32,
-    first_block: u32,
-    blocks: u32,
+pub(super) struct Segment {
+    pub start_bit: u32,
+    pub end_bit: u32,
+    pub first_block: u32,
+    pub blocks: u32,
 }
 
 /// Which tables each block of an MCU uses.
