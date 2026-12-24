@@ -1,6 +1,6 @@
 //! The shader must give exactly the coefficients of the CPU reference.
 
-use memories_codec::jpeg::gpu::{EntropyDecoder, Failure, Options};
+use memories_codec::jpeg::gpu::{Batch, EntropyDecoder, Failure, File, Options};
 use memories_codec::jpeg::{entropy, Header};
 use memories_gpu::Gpu;
 use memories_testkit::photo::{jpeg, JpegSpec, Sampling};
@@ -10,6 +10,24 @@ fn parse(file: &[u8]) -> Option<(Header, entropy::Scan)> {
     let header = Header::parse(file).ok()?;
     let scan = entropy::Scan::new(&header, file).ok()?;
     Some((header, scan))
+}
+
+fn run(
+    decoder: &EntropyDecoder,
+    gpu: &Gpu,
+    files: &[(Header, entropy::Scan)],
+    o: Options,
+) -> Batch {
+    let file = |(header, scan)| File {
+        header,
+        scan,
+        keep: 64,
+    };
+    let files: Vec<File> = files.iter().map(|(h, s)| file((h, s))).collect();
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    let batch = decoder.decode(gpu, &mut encoder, &files, o).unwrap();
+    gpu.queue.submit([encoder.finish()]);
+    batch
 }
 
 fn mixed_batch() -> Vec<(Header, entropy::Scan)> {
@@ -43,7 +61,6 @@ fn matches_the_cpu_reference() {
     let decoder = EntropyDecoder::new(&gpu);
     let files = mixed_batch();
     // Tables are numbered with 8 bits, which allows about 60 files at a time.
-    let batch: Vec<_> = files.iter().map(|(header, scan)| (header, scan)).collect();
     for subsequence_bits in [128, 1024, 4096] {
         let expected: Vec<_> = files
             .iter()
@@ -53,7 +70,7 @@ fn matches_the_cpu_reference() {
             subsequence_bits,
             sync_passes: expected.iter().map(|e| e.sync_passes).max().unwrap(),
         };
-        let results = decoder.decode(&gpu, &batch, options).unwrap().read(&gpu);
+        let results = run(&decoder, &gpu, &files, options).read(&gpu);
         assert_eq!(results.len(), files.len());
         for (i, (expected, result)) in expected.iter().zip(results).enumerate() {
             assert!(
@@ -85,12 +102,11 @@ fn one_bad_file_does_not_affect_its_batch() {
             file[i] = rng.next_u64() as u8;
             files.extend(parse(&file));
         }
-        let batch: Vec<_> = files.iter().map(|(header, scan)| (header, scan)).collect();
         let options = Options {
             subsequence_bits: 512,
             sync_passes: 64,
         };
-        let results = decoder.decode(&gpu, &batch, options).unwrap().read(&gpu);
+        let results = run(&decoder, &gpu, &files, options).read(&gpu);
         for ((header, scan), result) in files.iter().zip(results) {
             match entropy::decode(header, scan, 512) {
                 Ok(expected) => {
@@ -111,11 +127,11 @@ fn one_bad_file_does_not_affect_its_batch() {
 fn too_few_passes_are_reported() {
     let Some(gpu) = Gpu::for_test() else { return };
     let decoder = EntropyDecoder::new(&gpu);
-    let (header, scan) = parse(&jpeg(&JpegSpec::default())).unwrap();
+    let file = parse(&jpeg(&JpegSpec::default())).unwrap();
     let options = Options {
         subsequence_bits: 32,
         sync_passes: 1,
     };
-    let batch = decoder.decode(&gpu, &[(&header, &scan)], options).unwrap();
+    let batch = run(&decoder, &gpu, &[file], options);
     assert_eq!(batch.read(&gpu)[0], Err(Failure::NotSynchronized));
 }

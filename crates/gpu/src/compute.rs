@@ -41,13 +41,30 @@ impl Compute {
         buffers: &[(u32, &wgpu::Buffer)],
         workgroups: u32,
     ) {
-        let entries: Vec<_> = buffers
+        self.dispatch_with(gpu, encoder, None, buffers, [workgroups, 1]);
+    }
+
+    /// Like [`Compute::dispatch`], with a part of a buffer as binding 0 and
+    /// workgroups in two directions.
+    pub fn dispatch_with(
+        &self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        first: Option<wgpu::BufferBinding>,
+        buffers: &[(u32, &wgpu::Buffer)],
+        [x, y]: [u32; 2],
+    ) {
+        let first = first.map(|part| wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::Buffer(part),
+        });
+        let others = buffers
             .iter()
             .map(|&(binding, buffer)| wgpu::BindGroupEntry {
                 binding,
                 resource: buffer.as_entire_binding(),
-            })
-            .collect();
+            });
+        let entries: Vec<_> = first.into_iter().chain(others).collect();
         let bind_group = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &self.pipeline.get_bind_group_layout(0),
@@ -56,7 +73,7 @@ impl Compute {
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(workgroups, 1, 1);
+        pass.dispatch_workgroups(x, y, 1);
     }
 }
 

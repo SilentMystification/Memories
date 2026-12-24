@@ -3,11 +3,13 @@
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once};
 use crate::duplicates::{self, DuplicateSet};
+use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built};
 use crate::{Event, Original, Waker};
 use memories_catalog::{Catalog, ContentHash, Error, Known, NewPhoto, Relink, Snapshot};
 use memories_cluster::{layout_name, Criterion};
 use memories_codec::image;
+use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{compare, read_metadata, scan, FoundFile, Metadata};
 use memories_scheduler::{Job, Lane, Task};
@@ -54,7 +56,13 @@ pub(crate) enum Work {
         duplicates: Option<Arc<Vec<DuplicateSet>>>,
     },
     Duplicates(Snapshot),
-    Thumbnail(PhotoId, u64, ThumbSize),
+    Thumbnail {
+        photo: PhotoId,
+        source_key: u64,
+        max: ThumbSize,
+        /// A GPU could not do it.
+        cpu_only: bool,
+    },
     Original {
         photo: PhotoId,
         px: u32,
@@ -77,6 +85,8 @@ pub(crate) struct Context {
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
     pub store: Lane<Store>,
+    pub importers: Arc<Importers>,
+    pub gpus: Lane<GpuJob>,
     pub commands: Mutex<Sender<Command>>,
     pub events: Mutex<Events>,
     pub watcher: Watched,
@@ -148,12 +158,35 @@ impl Context {
                 };
                 self.done(Command::DuplicatesFound(found));
             }
-            Work::Thumbnail(photo, source_key, max) => {
-                let made = self.guarded(|| self.thumbnail(*photo, *source_key, *max));
+            Work::Thumbnail {
+                photo,
+                source_key,
+                max,
+                cpu_only,
+            } => {
+                let target = Target {
+                    photo: *photo,
+                    source_key: *source_key,
+                    max: *max,
+                };
+                let made = self.guarded(|| {
+                    let file = read_once(&self.catalog.photo_path(*photo).ok()?)?;
+                    if !cpu_only && self.importers.usable() {
+                        if let Some(job) = prepare(target, &file) {
+                            return Some(Made::Prepared(Box::new(job)));
+                        }
+                    }
+                    Some(Made::Finished(thumbnail(target, &file)?))
+                });
+                // Submitting fails only while shutting down.
                 match made {
-                    Some(store) => {
+                    Some(Made::Prepared(gpu_job)) => {
+                        let weight = gpu_job.prepared.scan.byte_len() as u64;
+                        let task = Task::new(job.priority, *gpu_job).weight(weight);
+                        let _ = self.gpus.submit_blocking(task);
+                    }
+                    Some(Made::Finished(store)) => {
                         let task = Task::new(job.priority, store);
-                        // Fails only while shutting down.
                         let _ = self.store.submit_blocking(task);
                     }
                     None => self.done(Command::ThumbFailed(*photo)),
@@ -342,23 +375,6 @@ impl Context {
             .collect()
     }
 
-    fn thumbnail(&self, photo: PhotoId, source_key: u64, max: ThumbSize) -> Option<Store> {
-        let file = read_once(&self.catalog.photo_path(photo).ok()?)?;
-        let (decoded, hash) = decode(&file)?;
-        let size = (decoded.width, decoded.height);
-        let sizes: Vec<_> = stored_sizes(size.0, size.1, max)
-            .map(|s| s.fit(size.0, size.1))
-            .collect();
-        Some(Store {
-            photo,
-            source_key,
-            size,
-            max,
-            levels: image::thumbnails(&decoded, &sizes),
-            hash,
-        })
-    }
-
     fn original(&self, photo: PhotoId, px: u32, stop: &dyn Fn() -> bool) -> Option<Original> {
         if stop() {
             return None;
@@ -386,6 +402,118 @@ impl Context {
             rgba: pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
             full: divisor == 1 || longest / divisor * 2 > MAX_ORIGINAL,
         })
+    }
+}
+
+/// Which thumbnails to make.
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    photo: PhotoId,
+    source_key: u64,
+    max: ThumbSize,
+}
+
+/// A photo waiting for a GPU.
+pub(crate) struct GpuJob {
+    target: Target,
+    size: (u32, u32),
+    hash: ContentHash,
+    prepared: Prepared,
+}
+
+/// What a worker did with a photo file.
+enum Made {
+    Prepared(Box<GpuJob>),
+    Finished(Store),
+}
+
+fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
+    stored_sizes(size.0, size.1, max)
+        .map(|s| s.fit(size.0, size.1))
+        .collect()
+}
+
+/// `None` if the GPU decoder does not support the file.
+fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
+    let header = Header::parse(file).ok()?;
+    let scan = Scan::new(&header, file).ok()?;
+    let metadata = Metadata::parse(file)?;
+    let size = (metadata.width, metadata.height);
+    Some(GpuJob {
+        target,
+        size,
+        hash: content_hash(file),
+        prepared: Prepared {
+            photo: target.photo,
+            header,
+            scan,
+            orientation: metadata.orientation,
+            sizes: sizes(size, target.max),
+        },
+    })
+}
+
+/// Makes thumbnails on the CPU.
+fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
+    let (decoded, hash) = decode(file)?;
+    let size = (decoded.width, decoded.height);
+    Some(Store {
+        photo: target.photo,
+        source_key: target.source_key,
+        size,
+        max: target.max,
+        levels: image::thumbnails(&decoded, &sizes(size, target.max)),
+        hash,
+    })
+}
+
+/// Handler of the GPU lane.
+pub(crate) struct GpuLane {
+    pub importers: Arc<Importers>,
+    pub catalog: Arc<Catalog>,
+    pub store: Lane<Store>,
+    pub commands: Mutex<Sender<Command>>,
+    pub events: Mutex<Events>,
+}
+
+impl GpuLane {
+    pub fn run(&self, jobs: Vec<Job<GpuJob>>) {
+        let photos: Vec<&Prepared> = jobs.iter().map(|job| &job.item.prepared).collect();
+        let cpu = |photo: &Prepared| {
+            let file = read_once(&self.catalog.photo_path(photo.photo).ok()?)?;
+            let (decoded, _) = decode(&file)?;
+            Some(image::thumbnails(&decoded, &photo.sizes))
+        };
+        let report = |text| {
+            let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+            events.send(Event::Importer(text));
+        };
+        let made = self.importers.run(&photos, &cpu, &report);
+        for (job, levels) in jobs.into_iter().zip(made) {
+            let priority = job.priority;
+            let GpuJob {
+                target, size, hash, ..
+            } = job.item;
+            match levels {
+                Some(levels) => {
+                    let store = Store {
+                        photo: target.photo,
+                        source_key: target.source_key,
+                        size,
+                        max: target.max,
+                        levels,
+                        hash,
+                    };
+                    let _ = self.store.submit_blocking(Task::new(priority, store));
+                }
+                None => {
+                    let commands = self.commands.lock();
+                    let _ = commands
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .send(Command::GpuDeclined(target.photo, priority));
+                }
+            }
+        }
     }
 }
 

@@ -15,6 +15,18 @@ pub enum Failure {
     Malformed,
     /// More synchronization passes would have been needed.
     NotSynchronized,
+    /// The GPU stopped working.
+    Lost,
+}
+
+impl Failure {
+    pub(super) fn from_status(status: u32) -> Result<(), Self> {
+        match status {
+            0 => Ok(()),
+            _ if status & 2 != 0 => Err(Self::NotSynchronized),
+            _ => Err(Self::Malformed),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -35,6 +47,16 @@ impl Default for Options {
     }
 }
 
+/// A file to decode.
+#[derive(Clone, Copy)]
+pub struct File<'a> {
+    pub header: &'a Header,
+    pub scan: &'a Scan,
+    /// Coefficients to keep per block, in zigzag order: even, at most 64. Small
+    /// images need only the first few.
+    pub keep: u32,
+}
+
 pub struct EntropyDecoder {
     guess: Compute,
     synchronize: Compute,
@@ -47,12 +69,12 @@ pub struct EntropyDecoder {
 
 /// Results of one batch, still on the GPU.
 pub struct Batch {
-    /// Two 16-bit coefficients per word, 64 per block, in zigzag order.
+    /// Two 16-bit coefficients per word, [`File::keep`] per block, in zigzag order.
     pub coefficients: wgpu::Buffer,
     /// One word per file. Zero means success.
     pub status: wgpu::Buffer,
-    /// Blocks of each file.
-    pub blocks: Vec<std::ops::Range<u32>>,
+    /// Words of each file in `coefficients`.
+    pub words: Vec<std::ops::Range<u32>>,
 }
 
 /// Everything the CPU prepares: one buffer to upload.
@@ -64,16 +86,19 @@ struct Input {
     subsequences: Vec<u32>,
     mcu_segments: Vec<u32>,
     data: Vec<u32>,
-    blocks: Vec<std::ops::Range<u32>>,
+    words: Vec<std::ops::Range<u32>>,
 }
 
 const WORKGROUP: u32 = 64;
 
 impl Input {
-    fn new(files: &[(&Header, &Scan)], subsequence_bits: u32) -> Option<Self> {
+    fn new(files: &[File], subsequence_bits: u32) -> Option<Self> {
         let mut input = Self::default();
-        let mut block_count = 0u32;
-        for (image, (header, scan)) in files.iter().enumerate() {
+        let mut word_count = 0u32;
+        for (image, file) in files.iter().enumerate() {
+            let File { header, scan, keep } = *file;
+            assert!(keep % 2 == 0 && (2..=64).contains(&keep));
+            let block_words = keep / 2;
             let first_table = input.tables.len() as u32 / 96;
             let mut slots = [[0; 4]; 2];
             for (class, tables) in [&header.dc, &header.ac].into_iter().enumerate() {
@@ -91,7 +116,9 @@ impl Input {
 
             let per_mcu = header.blocks_per_mcu();
             let start = input.images.len();
-            input.images.extend([input.data.len() as u32, per_mcu]);
+            input
+                .images
+                .extend([input.data.len() as u32, per_mcu, block_words]);
             for (component, c) in header.components.iter().enumerate() {
                 let info = slots[0][c.dc as usize]
                     | slots[1][c.ac as usize] << 8
@@ -100,9 +127,9 @@ impl Input {
                     .images
                     .extend(std::iter::repeat_n(info, (c.h * c.v).into()));
             }
-            input.images.resize(start + 12, 0);
+            input.images.resize(start + 13, 0);
 
-            let first_block = block_count;
+            let first_word = word_count;
             for segment in &scan.segments {
                 let index = input.segments.len() as u32 / 8;
                 let first = input.subsequences.len() as u32 / 3;
@@ -116,7 +143,7 @@ impl Input {
                 input.segments.extend([
                     image as u32,
                     segment.end_bit,
-                    first_block.checked_add(segment.first_block)?,
+                    first_word.checked_add(segment.first_block.checked_mul(block_words)?)?,
                     segment.blocks,
                     first,
                     count,
@@ -126,8 +153,9 @@ impl Input {
                 let mcus = (segment.blocks / per_mcu) as usize;
                 input.mcu_segments.extend(std::iter::repeat_n(index, mcus));
             }
-            block_count = block_count.checked_add(scan.block_count() as u32)?;
-            input.blocks.push(first_block..block_count);
+            let words = (scan.block_count() as u32).checked_mul(block_words)?;
+            word_count = word_count.checked_add(words)?;
+            input.words.push(first_word..word_count);
 
             let mut words = scan.bytes.chunks(4).map(|chunk| {
                 let mut word = [0xFF; 4];
@@ -159,18 +187,20 @@ impl EntropyDecoder {
         }
     }
 
-    /// Submits a batch without waiting for it.
+    /// Records the work for a batch. Later commands of the same encoder can use
+    /// the results.
     pub fn decode(
         &self,
         gpu: &Gpu,
-        files: &[(&Header, &Scan)],
+        encoder: &mut wgpu::CommandEncoder,
+        files: &[File],
         options: Options,
     ) -> Result<Batch, TooLarge> {
         assert!(options.subsequence_bits >= 32 && options.sync_passes > 0);
         let input = Input::new(files, options.subsequence_bits).ok_or(TooLarge)?;
         let subsequences = input.subsequences.len() as u32 / 3;
         let mcus = input.mcu_segments.len() as u32;
-        let blocks = input.blocks.last().map_or(0, |range| range.end);
+        let coefficient_words = input.words.last().map_or(0, |range| range.end);
 
         let mut words = input.tables;
         let mut offsets = Vec::new();
@@ -188,7 +218,7 @@ impl EntropyDecoder {
 
         let limits = gpu.device.limits();
         let largest = (words.len() as u64)
-            .max(blocks as u64 * 32)
+            .max(coefficient_words as u64)
             .max(subsequences as u64 * 2 + 2)
             .max(mcus as u64 * 4);
         let groups = subsequences.max(mcus).div_ceil(WORKGROUP);
@@ -222,15 +252,14 @@ impl EntropyDecoder {
         ];
         let counts = buffer("JPEG block counts", subsequences + 1);
         let dc = buffer("JPEG DC sums", mcus * 4);
-        let coefficients = buffer("JPEG coefficients", blocks * 32);
+        let coefficients = buffer("JPEG coefficients", coefficient_words);
         let status = buffer("JPEG status", files.len() as u32);
 
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let per_subsequence = subsequences.div_ceil(WORKGROUP);
         let per_mcu = mcus.div_ceil(WORKGROUP);
         self.guess.dispatch(
             gpu,
-            &mut encoder,
+            encoder,
             &[
                 (0, &params),
                 (1, &input_buffer),
@@ -243,7 +272,7 @@ impl EntropyDecoder {
         for _ in 0..options.sync_passes {
             self.synchronize.dispatch(
                 gpu,
-                &mut encoder,
+                encoder,
                 &[
                     (0, &params),
                     (1, &input_buffer),
@@ -256,10 +285,10 @@ impl EntropyDecoder {
             );
             ends.swap(0, 1);
         }
-        self.scan_counts.record(gpu, &mut encoder, &counts);
+        self.scan_counts.record(gpu, encoder, &counts);
         self.write.dispatch(
             gpu,
-            &mut encoder,
+            encoder,
             &[
                 (0, &params),
                 (1, &input_buffer),
@@ -277,36 +306,29 @@ impl EntropyDecoder {
             (6, &coefficients),
             (8, &dc),
         ];
-        self.sum_dc
-            .dispatch(gpu, &mut encoder, &dc_buffers, per_mcu);
-        self.scan_dc.record(gpu, &mut encoder, &dc);
-        self.apply_dc
-            .dispatch(gpu, &mut encoder, &dc_buffers, per_mcu);
-        gpu.queue.submit([encoder.finish()]);
+        self.sum_dc.dispatch(gpu, encoder, &dc_buffers, per_mcu);
+        self.scan_dc.record(gpu, encoder, &dc);
+        self.apply_dc.dispatch(gpu, encoder, &dc_buffers, per_mcu);
         Ok(Batch {
             coefficients,
             status,
-            blocks: input.blocks,
+            words: input.words,
         })
     }
 }
 
 impl Batch {
-    /// Copies all coefficients back. For tests: it stalls.
+    /// Copies all coefficients back. For tests: it stalls, and needs files with
+    /// all coefficients kept.
     pub fn read(&self, gpu: &Gpu) -> Vec<Result<Vec<Block>, Failure>> {
         let status = gpu.read_u32(&self.status);
         let words = gpu.read_u32(&self.coefficients);
-        self.blocks
+        self.words
             .iter()
             .zip(status)
             .map(|(range, status)| {
-                if status & 2 != 0 {
-                    return Err(Failure::NotSynchronized);
-                }
-                if status != 0 {
-                    return Err(Failure::Malformed);
-                }
-                let blocks = words[range.start as usize * 32..range.end as usize * 32]
+                Failure::from_status(status)?;
+                let blocks = words[range.start as usize..range.end as usize]
                     .as_chunks::<32>()
                     .0
                     .iter()

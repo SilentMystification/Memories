@@ -1,5 +1,6 @@
 use memories_engine::{
-    Criterion, Engine, Event, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Want,
+    Criterion, Engine, Event, GpuImport, PhotoId, Preferences, Progress, Scene, Source, ThumbSize,
+    Want,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -49,16 +50,21 @@ struct Ui {
     tiny_lines: usize,
     located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
+    importer: Vec<String>,
 }
 
 impl Ui {
     fn start(data: &Path) -> Self {
+        Self::with_gpus(data, GpuImport::Off)
+    }
+
+    fn with_gpus(data: &Path, gpus: GpuImport) -> Self {
         let (sender, woken) = channel();
         let waker = Arc::new(move || {
             let _ = sender.send(());
         });
         Self {
-            engine: Engine::start(data.to_owned(), waker),
+            engine: Engine::start(data.to_owned(), gpus, waker),
             woken,
             scene: Default::default(),
             progress: Progress::default(),
@@ -68,6 +74,7 @@ impl Ui {
             tiny_lines: 0,
             located: HashMap::new(),
             problems: Vec::new(),
+            importer: Vec::new(),
         }
     }
 
@@ -85,6 +92,7 @@ impl Ui {
                     Event::Located(photo, path) => {
                         self.located.insert(photo, path);
                     }
+                    Event::Importer(text) => self.importer.push(text),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
                 }
@@ -353,6 +361,59 @@ fn a_second_instance_is_refused() {
     let mut second = Ui::start(dir.path());
     second.until("refusal", |ui| !ui.problems.is_empty());
     assert!(second.problems[0].contains("another process"));
+}
+
+/// The same library, imported with and without a GPU.
+#[test]
+fn a_gpu_makes_the_same_thumbnails() {
+    if memories_gpu::Gpu::for_test().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..40 {
+        write_photo(&photos.join(format!("{i:02}.jpg")), i, 1);
+    }
+    // Progressive files are beyond the GPU decoder, damaged ones beyond any.
+    let progressive = jpeg(&JpegSpec {
+        progressive: true,
+        ..Default::default()
+    });
+    fs::write(photos.join("90.jpg"), progressive).unwrap();
+    let mut damaged = fs::read(photos.join("05.jpg")).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle..middle + 30].fill(0x55);
+    fs::write(photos.join("91.jpg"), damaged).unwrap();
+
+    let mut results = Vec::new();
+    for gpus in [GpuImport::Off, GpuImport::Any] {
+        let mut ui = Ui::with_gpus(&dir.path().join(format!("{gpus:?}")), gpus);
+        ui.engine.add_folder(photos.clone());
+        ui.until("thumbnails", |ui| {
+            ui.progress.thumbs_done >= 41 && ui.progress.is_idle()
+        });
+        ui.until("scene", |ui| ui.scene.base.len() == 42);
+        assert_eq!(
+            ui.importer.len(),
+            (gpus == GpuImport::Any) as usize,
+            "{:?}",
+            ui.importer
+        );
+        let ids = ui.scene.snapshot.photos.id.clone();
+        let size = ThumbSize::new(256).unwrap();
+        let wants = ids[..41].iter().map(|&id| want(id, Source::Thumb(size)));
+        ui.engine.want(wants.collect());
+        ui.until("images", |ui| ui.thumbs.len() == 41);
+        let thumbs = ids[..41].iter().map(|id| ui.thumbs[id].clone());
+        results.push(thumbs.collect::<Vec<_>>());
+    }
+    for (i, (cpu, gpu)) in results[0].iter().zip(&results[1]).enumerate() {
+        assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+        let decode =
+            |t: &memories_engine::Thumb| memories_codec::bc1::decode(&t.bc1, t.width, t.height);
+        let (mean, _) = memories_duplicates::difference(&decode(cpu), &decode(gpu));
+        assert!(mean < 3.0, "photo {i} differs by {mean}");
+    }
 }
 
 /// How fast a new folder appears, before any thumbnail is made.

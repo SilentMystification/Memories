@@ -36,6 +36,10 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 3. Thumbnails use a reduced-size inverse DCT, then resize and texture compression on the same GPU.
 4. Any validation failure sends that file to the CPU decoder. One bad file cannot fail its batch.
 
+Photos are decoded at 1/8, 1/4, 1/2 or full size, whichever just covers the largest thumbnail, and only the coefficients that size needs are kept. A 24 MP photo keeps 6 of 64 for 512 px.
+
+**Trusting a GPU.** For the first batch on each GPU, the CPU makes some of the same thumbnails. The GPU is used only if they look alike and it is faster than all CPU cores together. Anything it cannot handle, such as progressive or damaged files, goes to the CPU. Imports use their own `wgpu` device, so their submissions never hold a lock that drawing needs. With two GPUs, each takes whole batches.
+
 EXIF orientation is applied, and embedded color profiles are converted to sRGB.
 
 **ThumbDB.** Append-only pack files plus an index, written in large sequential blocks. Thumbnails are stored GPU-compressed (BC1), so viewing needs no decode step.

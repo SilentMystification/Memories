@@ -1,6 +1,6 @@
 //! The window: translates between the system and the viewer.
 
-use memories_engine::{Engine, FolderId};
+use memories_engine::{Engine, FolderId, GpuImport};
 use memories_gpu::{block_on, wgpu, Gpu};
 use memories_ui::{Action, Fonts, Input, Key, Point, PointerKind, Viewer};
 use std::path::PathBuf;
@@ -115,7 +115,7 @@ impl App {
             let _ = proxy.send_event(UserEvent::Wake);
         });
         let data_dir = self.data_dir.take().ok_or("the window was opened twice")?;
-        let engine = Engine::start(data_dir, waker);
+        let engine = Engine::start(data_dir, GpuImport::Real, waker);
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
         let viewer = Viewer::new(
             gpu.clone(),

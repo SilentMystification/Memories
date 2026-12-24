@@ -1,6 +1,6 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
-use memories_engine::{Criterion, Engine};
+use memories_engine::{Criterion, Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{Fonts, Input, Key, Point, PointerKind, Viewer};
@@ -55,7 +55,7 @@ impl Test {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let engine = Engine::start(dir.path().join("data"), Arc::new(|| {}));
+        let engine = Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}));
         engine.add_folder(photos);
         let size = SIZE.map(|side| side as f32);
         let mut viewer = Viewer::new(gpu.clone(), engine, texture.format(), size, 1.0);

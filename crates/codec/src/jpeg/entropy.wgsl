@@ -27,7 +27,8 @@ struct Params {
 @group(0) @binding(8) var<storage, read_write> dc: array<vec4i>;
 
 const TABLE_WORDS = 96u; // limit[16], offset[16], values[256] packed
-const IMAGE_WORDS = 12u; // data offset, blocks per MCU, tables of 10 blocks
+// Data offset, blocks per MCU, words kept per block, tables of 10 blocks.
+const IMAGE_WORDS = 13u;
 const SEGMENT_WORDS = 8u;
 const SUBSEQUENCE_WORDS = 3u;
 
@@ -38,7 +39,7 @@ const MISSING_BLOCKS = 4u;
 struct Segment {
     image: u32,
     end_bit: u32,
-    first_block: u32,
+    first_word: u32,
     blocks: u32,
     first_subsequence: u32,
     subsequences: u32,
@@ -50,6 +51,8 @@ struct Image {
     offset: u32,
     data: u32,
     blocks_per_mcu: u32,
+    // Two coefficients each. Higher frequencies are decoded but not stored.
+    block_words: u32,
 }
 
 struct Symbol {
@@ -71,12 +74,12 @@ fn load_segment(index: u32) -> Segment {
 
 fn load_image(index: u32) -> Image {
     let i = params.images + index * IMAGE_WORDS;
-    return Image(index, i, params.data + input[i], input[i + 1u]);
+    return Image(index, i, params.data + input[i], input[i + 1u], input[i + 2u]);
 }
 
 // DC table | AC table << 8 | component << 16
 fn block_info(image: Image, block: u32) -> u32 {
-    return input[image.offset + 2u + block];
+    return input[image.offset + 3u + block];
 }
 
 fn peek16(image: Image, bit: u32) -> u32 {
@@ -204,8 +207,8 @@ fn write(@builtin(global_invocation_id) id: vec3u) {
             atomicOr(&status[segment.image], BAD_CODE);
             return;
         }
-        if symbol.has_value {
-            let word = (segment.first_block + block) * 32u + symbol.position / 2u;
+        if symbol.has_value && symbol.position / 2u < image.block_words {
+            let word = segment.first_word + block * image.block_words + symbol.position / 2u;
             let half = (u32(symbol.value) & 0xFFFFu) << ((symbol.position & 1u) * 16u);
             atomicOr(&coefficients[word], half);
         }
@@ -229,11 +232,12 @@ fn sum_dc(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= params.mcu_count { return; }
     let segment = load_segment(input[params.mcu_segments + id.x]);
     let image = load_image(segment.image);
-    let first = segment.first_block + (id.x - segment.first_mcu) * image.blocks_per_mcu;
+    let mcu_words = image.blocks_per_mcu * image.block_words;
+    let first = segment.first_word + (id.x - segment.first_mcu) * mcu_words;
     var sum = vec4i();
     for (var b = 0u; b < image.blocks_per_mcu; b++) {
         let component = block_info(image, b) >> 16u;
-        sum += in_component(component, low_half(atomicLoad(&coefficients[(first + b) * 32u])));
+        sum += in_component(component, low_half(atomicLoad(&coefficients[first + b * image.block_words])));
     }
     dc[id.x] = sum;
 }
@@ -243,14 +247,15 @@ fn apply_dc(@builtin(global_invocation_id) id: vec3u) {
     if id.x >= params.mcu_count { return; }
     let segment = load_segment(input[params.mcu_segments + id.x]);
     let image = load_image(segment.image);
-    let first = segment.first_block + (id.x - segment.first_mcu) * image.blocks_per_mcu;
+    let mcu_words = image.blocks_per_mcu * image.block_words;
+    let first = segment.first_word + (id.x - segment.first_mcu) * mcu_words;
     var sum = dc[id.x] - dc[segment.first_mcu];
     for (var b = 0u; b < image.blocks_per_mcu; b++) {
         let component = block_info(image, b) >> 16u;
-        let word = atomicLoad(&coefficients[(first + b) * 32u]);
+        let word = atomicLoad(&coefficients[first + b * image.block_words]);
         sum += in_component(component, low_half(word));
         atomicStore(
-            &coefficients[(first + b) * 32u],
+            &coefficients[first + b * image.block_words],
             (word & 0xFFFF0000u) | (u32(sum[component]) & 0xFFFFu),
         );
     }

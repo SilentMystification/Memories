@@ -1,9 +1,10 @@
 //! The thread that owns the engine's state and decides what to do next.
 
 use crate::duplicates::DuplicateSet;
+use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::Scene;
 use crate::tiny::TinyAtlas;
-use crate::work::{self, Context, Events, Slots, Watched, Work};
+use crate::work::{self, Context, Events, GpuLane, Slots, Watched, Work};
 use crate::{Event, Preferences, Progress, Source, Want};
 use memories_catalog::Catalog;
 use memories_cluster::{layout_name, Criterion, MAX_LEVELS};
@@ -64,6 +65,8 @@ pub(crate) enum Command {
     DuplicatesFound(Option<Vec<DuplicateSet>>),
     ThumbStored(PhotoId),
     ThumbFailed(PhotoId),
+    /// A GPU could not make these thumbnails. The CPU has to.
+    GpuDeclined(PhotoId, Priority),
     /// Photo and size of a read, and whether it was there.
     ThumbRead(PhotoId, ThumbSize, bool),
     /// Photo and requested size.
@@ -98,6 +101,7 @@ struct Coordinator {
     preferences: Preferences,
     /// Import jobs submitted at a time. The rest waits here, not in the queue.
     import_limit: usize,
+    importers: Arc<Importers>,
 
     scene: Arc<Scene>,
     slots: HashMap<String, Slots>,
@@ -134,6 +138,7 @@ struct Coordinator {
 
 pub(crate) fn run(
     data_dir: PathBuf,
+    gpus: GpuImport,
     commands: Sender<Command>,
     inbox: Receiver<Command>,
     events: Events,
@@ -179,7 +184,23 @@ pub(crate) fn run(
         })
     };
     let watcher: Watched = Arc::new(Mutex::new(watcher.ok()));
+    let importers = Arc::new(Importers::new(gpus, cores));
+    let gpus = {
+        let handler = GpuLane {
+            importers: importers.clone(),
+            catalog: catalog.clone(),
+            store: store.clone(),
+            commands: Mutex::new(commands.clone()),
+            events: Mutex::new(events.clone()),
+        };
+        let mut config = LaneConfig::new("gpu", PARALLEL_BATCHES, BATCH_PHOTOS)
+            .batches(BATCH_PHOTOS, BATCH_BYTES);
+        config.background_workers = PARALLEL_BATCHES;
+        scheduler.add_lane(config, move |jobs| handler.run(jobs))
+    };
     let context = Arc::new(Context {
+        importers: importers.clone(),
+        gpus,
         catalog: catalog.clone(),
         reader: reader.clone(),
         store,
@@ -212,6 +233,7 @@ pub(crate) fn run(
         reads,
         preferences,
         import_limit: cores * 2,
+        importers,
         scene: Default::default(),
         slots: HashMap::new(),
         epoch: 1,
@@ -441,6 +463,10 @@ impl Coordinator {
                 self.failed.insert(photo);
                 self.progress.failed += 1;
             }
+            Command::GpuDeclined(photo, priority) => {
+                self.making.remove(&photo);
+                self.make_with(photo, priority, 0, true);
+            }
             Command::ThumbRead(photo, size, found) => {
                 let key = (photo, Source::Thumb(size));
                 self.loading.remove(&key);
@@ -602,7 +628,10 @@ impl Coordinator {
                 self.files_in_jobs += count;
             }
         }
-        while self.making.len() < self.import_limit {
+        // A GPU works on many photos at a time.
+        let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
+        let limit = self.import_limit + self.importers.usable() as usize * batches;
+        while self.making.len() < limit {
             let Some(photo) = self.missing.pop_front() else {
                 break;
             };
@@ -677,6 +706,10 @@ impl Coordinator {
 
     /// Makes a photo's thumbnails unless that is already happening.
     fn make(&mut self, photo: PhotoId, priority: Priority, rank: u32) {
+        self.make_with(photo, priority, rank, false);
+    }
+
+    fn make_with(&mut self, photo: PhotoId, priority: Priority, rank: u32, cpu_only: bool) {
         let photos = &self.scene.snapshot.photos;
         let Some(row) = photos.position(photo) else {
             return;
@@ -685,7 +718,12 @@ impl Coordinator {
             return;
         }
         let max = self.preferences.settings.max_thumb;
-        let work = Work::Thumbnail(photo, photos.source_key[row], max);
+        let work = Work::Thumbnail {
+            photo,
+            source_key: photos.source_key[row],
+            max,
+            cpu_only,
+        };
         if self.submit(work, priority, rank).is_some() {
             self.making.insert(photo);
             if priority > Priority::Import {

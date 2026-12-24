@@ -1,6 +1,6 @@
 //! Draws into a file instead of a window. For development and bug reports.
 
-use memories_engine::Engine;
+use memories_engine::{Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
 use memories_ui::{Fonts, Input, Key, Viewer};
 use std::path::{Path, PathBuf};
@@ -37,7 +37,7 @@ pub fn run(
         texture_binding_view_dimension: None,
     });
     let view = texture.create_view(&Default::default());
-    let engine = Engine::start(data_dir, Arc::new(|| {}));
+    let engine = Engine::start(data_dir, GpuImport::Real, Arc::new(|| {}));
     folders.into_iter().for_each(|path| engine.add_folder(path));
     let size = [width as f32, height as f32];
     let mut viewer = Viewer::new(gpu.clone(), engine, format, size, 1.0);

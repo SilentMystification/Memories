@@ -86,7 +86,7 @@ impl Panel {
         preferences: &Preferences,
         snapshot: &Snapshot,
         progress: &Progress,
-        gpu: &str,
+        [gpu, importer]: [Option<&String>; 2],
     ) -> Option<Change> {
         let s = ui.scale;
         let panel = self.rect(window, s);
@@ -267,7 +267,8 @@ impl Panel {
                 progress.lone_raw
             ));
         }
-        lines.push(format!("Drawn by {gpu}"));
+        lines.extend(gpu.map(|gpu| format!("Drawn by {gpu}")));
+        lines.extend(importer.cloned());
         for line in lines {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;

@@ -4,6 +4,7 @@ pub mod entropy;
 pub mod gpu;
 mod header;
 mod huffman;
+pub mod thumbnail;
 
 pub use header::{Component, Header};
 pub use huffman::HuffTable;

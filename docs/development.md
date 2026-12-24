@@ -31,6 +31,7 @@ Every pull request has builds for Windows, macOS and Linux at the bottom of its 
 cargo test --release -p memories-cluster -- --ignored --nocapture
 cargo test --release -p memories-engine -- --ignored --nocapture --test-threads=1
 cargo test --release -p memories-thumbdb -- --ignored --nocapture
+cargo run --release -p memories-codec --example gpu_speed -- PHOTOS/*.jpg
 cargo run --release -p memories-testkit --example disk_speed -- FOLDER_ON_THE_DRIVE
 cargo test --release -p memories-catalog -- --ignored --nocapture
 cargo test --release -p memories-codec -- --ignored --nocapture

@@ -77,6 +77,8 @@ pub struct Viewer {
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
     fatal: Option<String>,
+    /// What makes thumbnails, if not simply the processor.
+    importer: Option<String>,
     wants: Vec<Want>,
     wants_sent: f64,
     actions: Vec<Action>,
@@ -116,6 +118,7 @@ impl Viewer {
             message: None,
             asked: None,
             fatal: None,
+            importer: None,
             wants: Vec::new(),
             wants_sent: f64::MIN,
             actions: Vec::new(),
@@ -200,6 +203,7 @@ impl Viewer {
                         self.asked = None;
                     }
                 }
+                Event::Importer(text) => self.importer = Some(text),
                 Event::Problem(text) => self.show_message(text),
                 Event::Fatal(text) => self.fatal = Some(text),
             }
@@ -737,7 +741,7 @@ impl Viewer {
                 &self.preferences,
                 &self.scene.snapshot,
                 &self.progress,
-                &self.gpu.info.name,
+                [Some(&self.gpu.info.name), self.importer.as_ref()],
             )
         } else {
             None

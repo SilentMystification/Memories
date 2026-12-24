@@ -124,6 +124,11 @@ impl Scan {
         Ok(Self { bytes, segments })
     }
 
+    /// Size of the compressed data.
+    pub fn byte_len(&self) -> usize {
+        self.bytes.len()
+    }
+
     pub fn block_count(&self) -> usize {
         self.segments.iter().map(|s| s.blocks as usize).sum()
     }

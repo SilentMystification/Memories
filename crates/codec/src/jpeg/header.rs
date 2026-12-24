@@ -226,10 +226,16 @@ impl Header {
             .sum()
     }
 
+    /// Largest number of blocks per MCU of any component, in each direction.
+    pub fn max_sampling(&self) -> (u32, u32) {
+        let h = self.components.iter().map(|c| c.h).max().unwrap_or(1);
+        let v = self.components.iter().map(|c| c.v).max().unwrap_or(1);
+        (h.into(), v.into())
+    }
+
     /// Image size in MCUs.
     pub fn mcus(&self) -> (u32, u32) {
-        let h = self.components.iter().map(|c| c.h).max().unwrap_or(1) as u32;
-        let v = self.components.iter().map(|c| c.v).max().unwrap_or(1) as u32;
+        let (h, v) = self.max_sampling();
         (self.width.div_ceil(8 * h), self.height.div_ceil(8 * v))
     }
 }

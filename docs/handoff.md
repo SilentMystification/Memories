@@ -14,7 +14,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 | `thumbdb` | Append-only packs and index. Survives truncation at the tested points, damage and a lost index. |
 | `catalog` | SQLite with one writer thread; columns in memory. |
 | `cluster` | Nested groups, stable slots, no overlaps. |
-| `gpu`, GPU JPEG | **Draft.** Entropy decoding only, up to coefficients. The app does not use it yet. |
+| `gpu`, GPU JPEG | Complete, from compressed file to BC1, and used for imports after a trial on the user's own photos. Correct on software GPUs; never run on a real one. |
 | `ingest`, `engine` | Scan, EXIF, RAW+JPEG pairing, offline drives, folder watching, moved photos, thumbnails, originals. |
 | `duplicates` | Finds identical, resized, recompressed and converted copies. Settings, then "Find duplicates". |
 | CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
@@ -40,7 +40,7 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 | Comparing 1M fingerprints for duplicates | 9.6 s, without reading thumbnails |
 | Synchronization passes, synthetic 4:2:0 at quality 95 | 18 with 1024-bit subsequences, 10 with 2048 |
 
-At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is the case for the GPU decoder.
+At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is why imports use the GPU. `gpu_speed` shows what yours can do.
 
 ## Not verified
 - **Any real GPU**, and any speed on one. Everything was drawn by lavapipe.
@@ -51,7 +51,7 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 
 ## Missing
 - On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
-- GPU decoding after the coefficients (inverse DCT, color, resize, BC1), then using it for import, and the second GPU.
+- GPU decoding of originals for viewing, and of progressive files.
 - "Open in New Window". It belongs in a menu for right click and long press, which now show photo details.
 - The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
 - Color profiles: wide-gamut photos look slightly dull.
@@ -80,4 +80,4 @@ At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such co
 2. Default grouping is year, then day. Would you prefer device, then day?
 3. Outside the duplicates view, every copy is shown. Should identical files be shown once?
 4. Should RAW files be hashed too? It means reading 25 to 50 MB more per photo, as low-priority work.
-5. Could you run `sync_passes` on some of your own photos? It decides the settings of the GPU decoder.
+5. Could you run `gpu_speed` and `disk_speed` on your machines? See `docs/development.md`. They decide the block size of the decoder, the number of parallel reads, and whether the second GPU helps.

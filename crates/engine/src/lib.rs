@@ -7,11 +7,13 @@
 mod coordinator;
 mod disk;
 mod duplicates;
+mod gpu_import;
 mod scene;
 mod tiny;
 mod work;
 
 pub use duplicates::DuplicateSet;
+pub use gpu_import::GpuImport;
 pub use memories_catalog::{Folder, Snapshot};
 pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
@@ -98,6 +100,8 @@ pub enum Event {
     Progress(Progress),
     /// Answer to [`Engine::locate`].
     Located(PhotoId, PathBuf),
+    /// What makes thumbnails now, or why a GPU does not.
+    Importer(String),
     /// Something the user should know, such as a full disk.
     Problem(String),
     /// The library cannot be opened. No more events follow.
@@ -131,13 +135,15 @@ pub struct Engine {
 impl Engine {
     /// Opens or creates the library stored in `data_dir`. Returns at once;
     /// failures arrive as [`Event::Fatal`].
-    pub fn start(data_dir: PathBuf, waker: Waker) -> Self {
+    pub fn start(data_dir: PathBuf, gpus: GpuImport, waker: Waker) -> Self {
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
         let thread = std::thread::Builder::new()
             .name("engine".into())
-            .spawn(move || coordinator::run(data_dir, own, inbox, work::Events { sender, waker }))
+            .spawn(move || {
+                coordinator::run(data_dir, gpus, own, inbox, work::Events { sender, waker })
+            })
             .expect("the OS can start a thread");
         Self {
             commands,

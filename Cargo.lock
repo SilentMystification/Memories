@@ -996,6 +996,7 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-duplicates",
+ "memories-gpu",
  "memories-ingest",
  "memories-scheduler",
  "memories-testkit",
