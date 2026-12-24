@@ -1403,3 +1403,34 @@ fn originals_are_turned_as_their_orientation_says() {
         }
     }
 }
+
+#[test]
+fn the_neighbors_of_an_open_photo_are_made_ready() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(4);
+    for _ in 0..2 {
+        if test.viewer.focused().is_none() {
+            test.tap(Mouse, at);
+        }
+    }
+    let open = test.viewer.focused().expect("a photo is open");
+    assert!(open > 0 && open < 8, "{open}");
+    let ids: Vec<_> = (0..9).map(|i| test.viewer.scene().photo_id(i)).collect();
+    test.until("both neighbors", |t| {
+        let there = |i: usize| t.shared.original_size(ids[i]).is_some();
+        there(open - 1) && there(open) && there(open + 1)
+    });
+    // Going to one asks for nothing more of it, and it fades in as it comes.
+    test.input(Input::Key(Key::Right));
+    let mut alphas = Vec::new();
+    for _ in 0..60 {
+        test.unheard();
+        assert_eq!(test.asked(open + 1), [0; 0]);
+        let layers = test.viewer.layers(open + 1);
+        if let Some(&(Layer::Original, alpha)) = layers.last() {
+            alphas.push(alpha);
+        }
+    }
+    assert!(alphas.windows(2).all(|a| a[0] <= a[1]), "{alphas:?}");
+    assert_eq!(alphas.last(), Some(&1.0));
+}

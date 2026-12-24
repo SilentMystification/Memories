@@ -976,6 +976,7 @@ impl Viewer {
             goal: &goal,
             movement,
             asked: &self.loading,
+            focused: self.focused,
             now,
         };
         let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);

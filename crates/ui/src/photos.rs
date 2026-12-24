@@ -30,13 +30,23 @@ const IN_USE: f64 = 0.25;
 /// Bytes uploaded per frame. More would delay the frame.
 const UPLOAD_BUDGET: usize = 8 << 20;
 /// Limits for decoded originals on the GPU.
-const MAX_ORIGINALS: usize = 12;
-const ORIGINAL_BYTES: u64 = if cfg!(any(target_os = "android", target_os = "ios")) {
-    // Phones end apps that take too much.
-    160 << 20
-} else {
-    512 << 20
-};
+const MAX_ORIGINALS: usize = 32;
+/// Most originals that are loaded for one view.
+const MAX_REQUESTED: usize = 12;
+
+/// Bytes of originals to keep on a GPU of this kind.
+fn original_limit(kind: wgpu::DeviceType) -> u64 {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        // Phones end apps that take too much.
+        160 << 20
+    } else if kind == wgpu::DeviceType::DiscreteGpu {
+        // Room for a few photos of 60 megapixels with all their pixels.
+        1 << 30
+    } else {
+        // Shares its memory with everything else.
+        512 << 20
+    }
+}
 /// Bytes of originals copied to the GPU per frame.
 const ORIGINAL_BUDGET: usize = 24 << 20;
 const LAYERS: u32 = 3;
@@ -331,6 +341,8 @@ pub struct Look<'a> {
     pub movement: Movement,
     /// Originals asked for in the last frame, with their sizes.
     pub asked: &'a HashMap<PhotoId, u32>,
+    /// The photo that was opened, as an index into the scene.
+    pub focused: Option<usize>,
     pub now: f64,
 }
 
@@ -399,7 +411,7 @@ impl Photos {
             format,
             tiers: HashMap::new(),
             originals: HashMap::new(),
-            limit: ORIGINAL_BYTES,
+            limit: original_limit(gpu.info.device_type),
             arriving: VecDeque::new(),
             shrinker: Shrinker::new(gpu),
             unreadable: HashSet::new(),
@@ -707,13 +719,70 @@ impl Photos {
             });
         }
         let requests =
-            originals::choose(&mut candidates, movement, whole, size, asked, MAX_ORIGINALS);
+            originals::choose(&mut candidates, movement, whole, size, asked, MAX_REQUESTED);
         wants.extend(requests.into_iter().map(|request| Want {
             photo: request.photo,
             source: Source::Original(request.px),
             rank: request.rank,
             near: false,
         }));
+        if !matches!(movement, Movement::ZoomingOut | Movement::Panning) && !whole {
+            self.want_neighbors(scene, look, wants);
+        }
+    }
+
+    /// The photos before and after an open one, so that going to them is
+    /// immediate. Only once the open one is there, and only if there is room for
+    /// them: otherwise they would push each other out and be decoded again.
+    fn want_neighbors(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
+        let Some(open) = look.focused.filter(|&i| i < scene.base.len()) else {
+            return;
+        };
+        let base = &scene.base[open];
+        let [w, h] = look.size;
+        let longest = base.width.max(base.height) * look.goal.view.zoom as f32;
+        // Still open, and not left by zooming out.
+        if longest < w.min(h) / 2.0 || self.have(scene.photo_id(open)).is_none() {
+            return;
+        }
+        let px = (w.max(h) as u32).next_power_of_two();
+        let held = self.originals.values().map(Sharp::bytes).sum::<u64>();
+        let arriving = self.arriving.iter();
+        let mut used = held + arriving.map(|a| Texture::bytes(&a.texture)).sum::<u64>();
+        let neighbors = [open.checked_add(1), open.checked_sub(1)];
+        for index in neighbors.into_iter().flatten() {
+            if index >= scene.base.len() {
+                continue;
+            }
+            let photo = scene.photo_id(index);
+            let (width, height) = scene.photo_size(index);
+            let all = width.max(height);
+            if all <= stored_size(look.max, all).px()
+                || self.unreadable.contains(&photo)
+                || self.have(photo).is_some()
+                || wants
+                    .iter()
+                    .any(|want| want.photo == photo && matches!(want.source, Source::Original(_)))
+            {
+                continue;
+            }
+            // The smallest size that a JPEG is decoded to, which is enough.
+            let mut divisor = 1;
+            while divisor < 8 && all / (divisor * 2) >= px {
+                divisor *= 2;
+            }
+            let pixels = (width / divisor) as u64 * (height / divisor) as u64;
+            used += pixels * 16 / 3;
+            if used > self.limit {
+                break;
+            }
+            wants.push(Want {
+                photo,
+                source: Source::Original(look.asked.get(&photo).copied().unwrap_or(px)),
+                rank: MAX_REQUESTED as u32,
+                near: true,
+            });
+        }
     }
 
     fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {
