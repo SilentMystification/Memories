@@ -31,12 +31,13 @@ Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
 - `cargo test --workspace`
 - The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
 - System notifications: under Xvfb, `notify-send` delivered them to a stand-in D-Bus service, only while another window was in front.
-- `cargo check` of `thumbdb`, `gpu`, `codec` and `scheduler` for Windows and macOS targets. The app itself was not checked for them here.
+- Windows, from Linux with MinGW, commit `7c7b24f`: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and the release build. That program ran under Wine 9 with Vulkan (lavapipe): it opened its window, imported 60 synthetic photos and showed them, wrote `log.txt`, and explained a wrong option in a message. Direct3D 12 was not part of this. The MSVC build in `building.md` was last done by CI, for `e2511fc`.
+- The Linux steps of `building.md` from a fresh clone, on a machine that had the tools already. The installation commands for Windows and macOS were not tried.
 
 CI, last complete state:
 - `e2511fc`: everything passed except one viewer test on Windows, which waited 30 s for an import. The test now leaves more time for the engine; Windows has not run it since.
 - `94e191b`: lint, the macOS tests and the Linux and macOS builds passed. The iOS trial failed, because the question of its first run stayed on the screen. The other jobs were cancelled by the next push.
-- `044d621`: GitHub started no job, because of the payments or the spending limit of the account. So these are not verified: the corrected iOS trial, the Windows test, and on Android that the menu stays open after a long press (a test on Linux covers it).
+- `044d621` and later: GitHub started no job, because of the payments or the spending limit of the account. So these are not verified: the corrected iOS trial, the Windows test, and on Android that the menu stays open after a long press (a test on Linux covers it).
 
 ## Measured
 4 virtual cores of an Intel Xeon at 2.3 GHz, release build. Nothing here says anything about GPU speed.
