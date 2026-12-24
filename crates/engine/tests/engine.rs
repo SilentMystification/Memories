@@ -178,8 +178,9 @@ fn imports_shows_and_remembers() {
     });
     assert_eq!(ui.thumbs[&first].size, size);
     let original = &ui.originals[0];
-    // Photo 0 is stored on its side.
-    assert_eq!((original.width, original.height), (200, 300));
+    // Photo 0 is stored on its side, and turned when it is drawn.
+    assert_eq!((original.width, original.height), (300, 200));
+    assert_eq!(original.orientation, 6);
     assert!(original.full);
 
     // A list that was sent before the original was received still names it,
@@ -587,7 +588,10 @@ fn raw_files_are_shown_and_found_again() {
     let (single, both) = (known.id[row], known.id[1 - row]);
     ui.engine.want(vec![want(single, Source::Original(1200))]);
     ui.until("the preview", |ui| !ui.originals.is_empty());
-    assert_eq!(ui.originals[0].height, 1200);
+    // As stored, with the turn that drawing applies.
+    let preview = &ui.originals[0];
+    assert_eq!((preview.width, preview.height), (1200, 800));
+    assert!(preview.orientation == 8 && preview.full);
 
     // The RAW file of a pair is sorted into another folder. Give the engine a
     // moment, because it hashes such files only when it has nothing else to do.

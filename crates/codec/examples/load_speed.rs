@@ -1,5 +1,9 @@
 //! How long the steps of loading one original take, on one thread.
 //!
+//! "direct" is what the app does: decoding into the form that the GPU takes,
+//! which drawing then turns. The other columns are the steps that this replaced
+//! and, for "rgb", still what thumbnails start from.
+//!
 //! ```text
 //! cargo run --release -p memories-codec --example load_speed -- [PHOTO.jpg ...]
 //! ```
@@ -39,9 +43,10 @@ fn measure(name: &str, file: &[u8]) {
         "{name}: {width}x{height}, {:.1} MB",
         file.len() as f64 / 1e6
     );
-    println!("  size      decode    copy    RGBA  rotate by 6   (ms, best of {RUNS})");
+    println!("  size      direct     rgb    copy    RGBA  rotate by 6   (ms, best of {RUNS})");
     for (label, divisor) in [("full", 1), ("1/2", 2), ("1/4", 4)] {
         let longest = width.max(height) / divisor;
+        let (direct, _) = best(|| image::decode_rgba(file, longest));
         let (decode, decoded) = best(|| image::decode_reduced(file, longest));
         let Ok(decoded) = decoded else {
             return println!("  cannot be decoded");
@@ -52,7 +57,7 @@ fn measure(name: &str, file: &[u8]) {
         let (cloned, _) = best(|| decoded.clone());
         let (rotate, _) = best(|| decoded.clone().oriented(6));
         println!(
-            "  {label:<6}{decode:>10.0}{copy:>8.0}{convert:>8.0}{:>13.0}",
+            "  {label:<6}{direct:>10.0}{decode:>8.0}{copy:>8.0}{convert:>8.0}{:>13.0}",
             (rotate - cloned).max(0.0)
         );
     }

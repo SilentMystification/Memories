@@ -1338,3 +1338,68 @@ fn an_original_lines_up_with_its_thumbnail() {
         assert!(dx.abs() <= 1 && dy.abs() <= 1, "strip {i}: {dx} {dy}");
     }
 }
+
+#[test]
+fn originals_are_turned_as_their_orientation_says() {
+    let Some(mut test) = Test::new() else { return };
+    let index = 4;
+    let at = test.viewer.photo_position(index);
+    test.input(Input::Magnify(at, 600.0 / test.longest(index) as f32));
+    test.unheard();
+    let photo = test.viewer.scene().photo_id(index);
+    // Stored 3 by 2, each sixth of it with a brightness of its own.
+    const WIDTH: u32 = 300;
+    const HEIGHT: u32 = 200;
+    let value = |x: u32, y: u32| (40 + 35 * (x / 100 + 3 * (y / 100))) as u8;
+    let pixels = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
+    let rgba: Vec<u8> = pixels
+        .flat_map(|(x, y)| [value(x, y), value(x, y), value(x, y), 255])
+        .collect();
+    let grey = memories_codec::image::Image {
+        width: WIDTH,
+        height: HEIGHT,
+        rgb: rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+    };
+    for orientation in 1..=8 {
+        test.shared.give_original(Original {
+            photo,
+            // Each replaces the last one, which only a sharper one does.
+            width: WIDTH,
+            height: HEIGHT,
+            orientation,
+            rgba: rgba.clone(),
+            full: true,
+            substitute: true,
+        });
+        for _ in 0..30 {
+            test.unheard();
+        }
+        let green = test.green();
+        let upright = grey.clone().oriented(orientation);
+        // The place of the photo keeps its shape, so compare in shares of it.
+        let [cx, cy] = test.viewer.photo_position(index);
+        let width = test.longest(index) as f32;
+        let height = width * 2.0 / 3.0;
+        for (column, row) in (0..6).flat_map(|c| (0..6).map(move |r| (c, r))) {
+            let share = |i: u32| (2 * i + 1) as f32 / 12.0;
+            let x = (cx - width / 2.0 + share(column) * width) as i32;
+            let y = (cy - height / 2.0 + share(row) * height) as i32;
+            let from = (share(row) * upright.height as f32) as u32 * upright.width
+                + (share(column) * upright.width as f32) as u32;
+            let expected = upright.rgb[from as usize * 3] as i32;
+            // Away from the borders between the sixths.
+            let border = |i: u32, side: u32| {
+                let at = share(i) * side as f32;
+                (at % 100.0).min(100.0 - at % 100.0) < 6.0
+            };
+            if border(column, upright.width) || border(row, upright.height) {
+                continue;
+            }
+            let shown = green(x, y);
+            assert!(
+                (shown - expected).abs() <= 2,
+                "orientation {orientation} at {column},{row}: {shown} {expected}"
+            );
+        }
+    }
+}

@@ -22,6 +22,40 @@ pub struct Image {
     pub rgb: Vec<u8>,
 }
 
+/// 8-bit pixels, four bytes each, the fourth always opaque. As a GPU takes them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Rgba {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Rgba {
+    pub fn to_rgb(&self) -> Image {
+        let pixels = self.pixels.as_chunks::<4>().0.iter();
+        Image {
+            width: self.width,
+            height: self.height,
+            rgb: pixels.flat_map(|p| [p[0], p[1], p[2]]).collect(),
+        }
+    }
+}
+
+impl From<&Image> for Rgba {
+    fn from(image: &Image) -> Self {
+        let mut pixels = vec![255; image.rgb.len() / 3 * 4];
+        let from = image.rgb.as_chunks::<3>().0.iter();
+        for (out, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(from) {
+            out[..3].copy_from_slice(pixel);
+        }
+        Self {
+            width: image.width,
+            height: image.height,
+            pixels,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     UnknownFormat,
@@ -165,6 +199,44 @@ pub fn decode(file: &[u8]) -> Result<Image, Error> {
 /// Like [`decode`], but a JPEG may come out smaller, which is much faster. Its
 /// longest side has at least `longest` pixels, or all there are.
 pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
+    let size = checked_size(file)?;
+    let image = if file.starts_with(PNG) {
+        decode_png(file)?
+    } else if is_heic(file) {
+        decode_heic(file)?
+    } else {
+        let (width, height, rgb) = decode_jpeg(file, size, longest, ColorSpace::RGB)?;
+        Image { width, height, rgb }
+    };
+    let expected = image.width as usize * image.height as usize * 3;
+    if expected == 0 || image.rgb.len() != expected {
+        return Err(message("unexpected amount of pixels"));
+    }
+    Ok(image)
+}
+
+/// The same pixels as [`decode_reduced`], but ready for the GPU. A JPEG is
+/// decoded into this form at once, which saves converting it afterwards.
+pub fn decode_rgba(file: &[u8], longest: u32) -> Result<Rgba, Error> {
+    if file.starts_with(JPEG) {
+        let size = checked_size(file)?;
+        // Not every kind of JPEG comes out like this; those take the long way.
+        if let Ok((width, height, pixels)) = decode_jpeg(file, size, longest, ColorSpace::RGBA) {
+            let expected = width as usize * height as usize * 4;
+            if expected > 0 && pixels.len() == expected {
+                return Ok(Rgba {
+                    width,
+                    height,
+                    pixels,
+                });
+            }
+        }
+    }
+    Ok(Rgba::from(&decode_reduced(file, longest)?))
+}
+
+/// The stored size, unless it claims too much.
+fn checked_size(file: &[u8]) -> Result<(u32, u32), Error> {
     let (width, height) = match dimensions(file) {
         Some(size) => size,
         None if file.starts_with(JPEG) || file.starts_with(PNG) || is_heic(file) => {
@@ -175,35 +247,29 @@ pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
     if width as u64 * height as u64 > MAX_PIXELS {
         return Err(Error::TooLarge);
     }
-    let image = if file.starts_with(PNG) {
-        decode_png(file)?
-    } else if is_heic(file) {
-        decode_heic(file)?
-    } else {
-        let scales = [
-            (8, JpegScale::Eighth),
-            (4, JpegScale::Quarter),
-            (2, JpegScale::Half),
-        ];
-        let enough = |(divisor, _): &(u32, _)| width.max(height) / divisor >= longest;
-        let scale = scales.into_iter().find(enough).map(|(_, scale)| scale);
-        let options = jpeg_options(scale);
-        let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
-        let rgb = decoder.decode().map_err(message)?;
-        let (width, height) = decoder
-            .output_dimensions()
-            .ok_or_else(|| message("no size"))?;
-        Image {
-            width: width as u32,
-            height: height as u32,
-            rgb,
-        }
-    };
-    let expected = image.width as usize * image.height as usize * 3;
-    if expected == 0 || image.rgb.len() != expected {
-        return Err(message("unexpected amount of pixels"));
-    }
-    Ok(image)
+    Ok((width, height))
+}
+
+fn decode_jpeg(
+    file: &[u8],
+    (width, height): (u32, u32),
+    longest: u32,
+    colors: ColorSpace,
+) -> Result<(u32, u32, Vec<u8>), Error> {
+    let scales = [
+        (8, JpegScale::Eighth),
+        (4, JpegScale::Quarter),
+        (2, JpegScale::Half),
+    ];
+    let enough = |(divisor, _): &(u32, _)| width.max(height) / divisor >= longest;
+    let scale = scales.into_iter().find(enough).map(|(_, scale)| scale);
+    let options = jpeg_options(scale).jpeg_set_out_colorspace(colors);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(file), options);
+    let pixels = decoder.decode().map_err(message)?;
+    let (width, height) = decoder
+        .output_dimensions()
+        .ok_or_else(|| message("no size"))?;
+    Ok((width as u32, height as u32, pixels))
 }
 
 fn decode_heic(file: &[u8]) -> Result<Image, Error> {
@@ -591,6 +657,40 @@ mod tests {
     }
 
     #[test]
+    fn rgba_has_the_same_pixels() {
+        use memories_testkit::photo::Sampling;
+        let kinds = [
+            Sampling::S420,
+            Sampling::S422,
+            Sampling::S444,
+            Sampling::Gray,
+        ];
+        for (sampling, progressive) in kinds.iter().flat_map(|&s| [(s, false), (s, true)]) {
+            let file = jpeg(&JpegSpec {
+                width: 203,
+                height: 131,
+                sampling,
+                progressive,
+                ..Default::default()
+            });
+            for longest in [20, 50, 100, u32::MAX] {
+                let rgb = decode_reduced(&file, longest).unwrap();
+                let rgba = decode_rgba(&file, longest).unwrap();
+                assert_eq!(
+                    rgba,
+                    Rgba::from(&rgb),
+                    "{sampling:?} {progressive} {longest}"
+                );
+                assert_eq!(rgba.to_rgb(), rgb);
+            }
+        }
+        let heic = include_bytes!("../tests/data/photo.heic");
+        let rgba = decode_rgba(heic, u32::MAX).unwrap();
+        assert_eq!(rgba.to_rgb(), decode(heic).unwrap());
+        assert_eq!(decode_rgba(b"hello", 10), Err(Error::UnknownFormat));
+    }
+
+    #[test]
     fn damaged_files_return_errors() {
         assert_eq!(decode(b"hello"), Err(Error::UnknownFormat));
         assert!(decode(&[0xFF, 0xD8]).is_err());
@@ -605,7 +705,7 @@ mod tests {
             file.truncate(1 + rng.below(file.len() as u64) as usize);
             let i = rng.below(file.len() as u64) as usize;
             file[i] = rng.next_u64() as u8;
-            let _ = decode(&file);
+            assert_eq!(decode_rgba(&file, u32::MAX).is_ok(), decode(&file).is_ok());
         }
     }
 

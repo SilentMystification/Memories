@@ -13,7 +13,7 @@ use memories_catalog::{
 };
 use memories_cluster::{layout_name, Places, Slot};
 use memories_codec::color::Profile;
-use memories_codec::image::{self, Health};
+use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -391,7 +391,7 @@ impl Context {
             width: image.width,
             height: image.height,
             orientation: 1,
-            rgba: rgba(&image),
+            rgba: Rgba::from(&image).pixels,
             substitute: false,
             // One smaller than asked for is all there is.
             full: longest >= whole.min(most) || longest < wanted,
@@ -735,32 +735,43 @@ impl Context {
         px: u32,
         stop: &dyn Fn() -> bool,
     ) -> Option<Original> {
-        let decoded = decode(file, px)?;
+        let metadata = Metadata::parse(file)?;
+        let picture = picture(file)?;
+        let whole = metadata.width.max(metadata.height);
+        let most = self.max_original.load(Relaxed);
+        // A JPEG too large for the GPU is decoded at a size that is not, which
+        // is much faster than shrinking all of it.
+        let mut fitting = whole;
+        while fitting > most {
+            fitting = fitting.div_ceil(2);
+        }
+        let mut image = image::decode_rgba(picture, px.min(fitting)).ok()?;
         if stop() {
             return None;
         }
-        let image = decoded.image;
         // Halve as long as enough pixels remain.
         let longest = image.width.max(image.height);
-        let most = self.max_original.load(Relaxed);
         let mut divisor = 1;
         while longest / (divisor * 2) >= px || longest / divisor > most {
             divisor *= 2;
         }
-        let mut reduced = image.shrunk(
-            (image.width / divisor).max(1),
-            (image.height / divisor).max(1),
-        );
-        if let Some(profile) = decoded.profile {
-            profile.apply(&mut reduced);
+        if divisor > 1 {
+            let reduced = image.to_rgb().shrunk(
+                (image.width / divisor).max(1),
+                (image.height / divisor).max(1),
+            );
+            image = Rgba::from(&reduced);
         }
-        let whole = decoded.size.0.max(decoded.size.1);
+        if let Some(profile) = profile(file, &metadata) {
+            profile.apply_rgba(&mut image);
+        }
         Some(Original {
             photo,
-            width: reduced.width,
-            height: reduced.height,
-            orientation: 1,
-            rgba: rgba(&reduced),
+            width: image.width,
+            height: image.height,
+            // Drawing turns it, which costs nothing.
+            orientation: metadata.orientation.clamp(1, 8),
+            rgba: image.pixels,
             substitute: false,
             full: longest / divisor >= whole || longest / divisor * 2 > most,
         })
@@ -793,11 +804,6 @@ fn unpack_places(data: &[u8]) -> Places {
     groups
         .filter(|(_, place)| place.iter().all(|v| v.is_finite()) && place[2] > 0.0)
         .collect()
-}
-
-fn rgba(image: &image::Image) -> Vec<u8> {
-    let pixels = image.rgb.as_chunks::<3>().0.iter();
-    pixels.flat_map(|p| [p[0], p[1], p[2], 255]).collect()
 }
 
 /// An album in the form that a folder is compared in.
