@@ -478,9 +478,10 @@ fn a_gpu_makes_the_same_thumbnails() {
         ui.until("scene", |ui| {
             ui.scene.snapshot.photos.len() == 42 && ui.scene.base.len() == 41
         });
+        // Each GPU that imports says so, and there can be more than one.
         assert_eq!(
-            ui.importer.len(),
-            (gpus == GpuImport::Any) as usize,
+            ui.importer.is_empty(),
+            gpus == GpuImport::Off,
             "{:?}",
             ui.importer
         );

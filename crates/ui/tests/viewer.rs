@@ -542,7 +542,12 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     assert_eq!(test.titles(), ["Looking for photos"], "answers at once");
     test.step = 0.2;
     test.until("result", |t| t.titles() == ["No new photos found"]);
-    let [x, y] = test.center(NOTICES + 2);
+    // With quick frames the card about the search has gone already, and the
+    // result is a new one.
+    let card = (1..10)
+        .map(|n| NOTICES + n)
+        .find(|&id| test.viewer.target_rect(id).is_some());
+    let [x, y] = test.center(card.expect("the card of the result"));
     let wait = |test: &mut Test| {
         (0..100).for_each(|_| {
             test.frame();
