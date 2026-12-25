@@ -62,6 +62,7 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
 cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
 cargo run --release -p memories-ui --example frame_speed
+cargo run --release -p memories-ui --example large_library -- 1000000
 ```
 
 `load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
@@ -111,6 +112,8 @@ Not in it: the time that a GPU takes to draw. "frame: draw" is only the processo
 **Down to single functions.** `cargo build --profile profiling -p memories-app` is a release with the names of functions. Start `target/profiling/memories` with a sampler, such as `samply record` (all systems) or the Performance Profiler of Visual Studio.
 
 `frame_speed` times drawing on each GPU of the computer at three window sizes, to see how weak a one is enough. `MEMORIES_GPU=intel` leaves only GPUs with that in their name. With no GPU at all, on 4 cloud cores and 1,000 photos: 5 to 7 ms at 1280x720, 11 to 12 ms at 1920x1080, 43 to 45 ms at 3840x2160.
+
+`large_library` makes a library of any size and opens it twice, with the time, the longest frame and the memory of each step. `DETAILS=1` shows what took the time. `LIMITS=1` fails if something took much longer than usual on the cloud machine; it is meant for a million photos. A smaller check with limits runs with all tests: `cargo test -p memories-engine --test large -- --nocapture`.
 
 ## Which computers
 A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is not enough. Compressed textures (BC1) are used if there are any; without them thumbnails need eight times the memory. No old GPU was tried.

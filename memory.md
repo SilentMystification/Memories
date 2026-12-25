@@ -13,7 +13,8 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 ## 2026-12-25: log, backup, database
 - The user wants a central log with levels, different ones for the console and the file, no cost while it is off, and never in the way of the UI.
 - "we should also have a db backup mechanism to backup the state of the program."
-- The user doubts that SQLite is the best fit "for our graph based approach" in the long term, and wants "the overhead to be performant now and in the future after lots of iteration". Explicitly not looking for agreement. Suggested by the assistant, **not decided**: keep SQLite, but store things and typed links instead of text in `tagged`, and give the measurements with a million photos limits that are tested.
+- The user doubts that SQLite is the best fit "for our graph based approach" in the long term, and wants "the overhead to be performant now and in the future after lots of iteration". Explicitly not looking for agreement. **Decided ("do it"):** SQLite stays, with things and typed links instead of texts, and tested limits for the time.
+- "we should be sure we gracefully handle very large libraries. If we need a tiered caching structure to do it." The user had asked what happens "when the system doesn't have enough memory for al snapshots".
 
 ## 2026-12-25: Lightroom and old computers
 - The user has Lightroom Classic, but no catalog to test with "at the moment". On whether to import once or stay linked: "Give the option to choose".

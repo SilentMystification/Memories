@@ -3,7 +3,7 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## In progress: cloud/location-grouping
-Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 12 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
+Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 13 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
 
 **Done:**
 - All tests pass again. Causes of the failures of the day before:
@@ -24,11 +24,13 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - What a recording of an import of 1,500 small photos showed, on 4 cloud cores without a GPU: 80% of the time for a thumbnail goes into making its sizes, most of that into the compression (BC1), and only 11% into decoding. One attempt to speed up the compression gained nothing and was dropped. With a real GPU this runs on the GPU, except for HEIC, RAW previews and progressive files.
 
 - **Lightroom:** a catalog is imported once or stays linked, as the user chooses. See "Lightroom" in `docs/architecture.md`.
-- The catalog has format 12 now.
+- The catalog has format 13 now, a graph of things and links. See "The catalog is a graph" in `docs/architecture.md`. An upgrade of a library with 5 million photos took about 4 s, with the backup before it.
+- **Very large libraries:** a keyword for 1% of a million photos showed after 9 s, now 0.3 s. More than 4.2 million photos ended the program on GPUs with the usual limit for buffers. `crates/engine/tests/large.rs` has limits for how long changes may take with 200,000 photos.
 - **Backups:** one each day and before each change of the format, by hand, also into a second folder, and the way back. See "Backups" in `docs/architecture.md`.
 - **The log** is in one place, with levels for the console and the file. See "The log" in `docs/development.md`. It replaces the `log.txt` that was always written.
 
 **Not verified:**
+- Very large libraries on a real GPU, and with little memory on a real computer. Shortage was only pretended in tests.
 - Choosing a second folder or a file for backups with the dialog of the system.
 - The console on Windows (`crates/log/src/console.rs`), and the logs of Android and iOS. The code for Windows compiles, the others were not compiled.
 - **A real Lightroom catalog.** All tests use catalogs made by `crates/lightroom/src/sample.rs`, after a public description of older versions. The user has Lightroom Classic but no catalog at hand now. To try first: the numbers in the notice after the import, color labels, collections, and whether `-wal` files stay after Lightroom is closed, which would block the import.
@@ -45,7 +47,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - Speed on a real library.
 
 **Known limits:**
-- **Memory.** Asked by the user: what happens if there is not enough for all snapshots? The system swaps, then ends the program; saved data is safe. Measured with 1M photos, only the catalog: about 400 MB open (with the test itself), nothing more for snapshots after changes of groups, 137 MB for each one after photos were added, because `Columns` is copied as a whole. The layout and the index of the thumbnails were not measured. To do, in this order: a limit in bytes for the history of undo (200 states now), `Columns` in blocks that are shared, and giving memory back when there is little.
+- **Very large libraries:** see that section in `docs/architecture.md`. Not done: a start with millions of photos arranges all of them again (16 s for 5 million), although their places are saved. After the very first start, the places of all photos are saved, and changes wait for that: 42 s with 10 million photos, probably a few with 1 million. Facts about photos are not left on the disk, so the memory grows with the library. The percentages for RAM and VRAM in the settings are still not used.
 - Taking over what Lightroom says took 19 s for 1M photos and 2.3M values, once. The engine does nothing else during that: photos can be looked at, but new thumbnails wait. When nothing has changed it took 0.9 s.
 - Which places are only parts of a city comes from data of 2020, so newer ones count as towns. See "The table of places" in `docs/building.md`.
 - `draw_in` took 1 to 2 s for 330 groups in one level that were very loose, on a worker and not the UI. Usual cases took milliseconds.

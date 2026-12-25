@@ -130,7 +130,7 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 
 **One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner.
 
-**Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.
+**Memory.** See "Very large libraries".
 
 **UI.** The render thread does no file, database or lock-waiting work; it reads immutable snapshots. Photos are drawn instanced, with visibility culling and per-zoom tiers.
 
@@ -197,3 +197,38 @@ Only `catalog.db` is backed up: groups, stars, keywords, settings and where phot
 - **Where:** `backups` in the folder of the library, as `memories-2026-12-25-143205.db`. The user can choose a second folder, which gets a copy of each daily one.
 - **Kept:** the latest 5, the latest of each of 4 months, and the latest 3 of those before something risky. Only files with exactly such names are ever deleted.
 - **Going back:** the app closes the library, checks the file, backs up the present state, puts the file in its place and opens the library again. If the present catalog is damaged, it is kept as `catalog-damaged.db`. Numbers of photos are never used twice, or thumbnails would show up at the wrong ones.
+
+## The catalog is a graph
+Everything that is known besides photos is a row in `thing`: values (groups, keywords, stars, colors, flags), groups that are only on the screen, such as a day or the days of a camera, and saved searches. `link` says how one belongs to another; its `kind` is so far only "has this value". A new kind of thing or link needs no new table. `condition` holds what a group on the screen stands for. If a condition is about a value, that is a reference, so merging two values changes a number, and deleting one takes along what was about it.
+
+Photos stay in tables of their own, `photo` and `member`, because there are millions of them, and one table for everything would make each question slower.
+
+SQLite only stores this. Every question is answered in memory, from snapshots. `Fields` is the graph there: `Value::photos`, and `Value::things` with typed clauses, which the engine reads once per layout (`Spots`).
+
+Other databases were considered with the user. Neo4j is a server that every user would have to run. Embedded key-value stores leave links, cleaning up and upgrades to us. Only the crate `catalog` knows the tables, so this can be changed later.
+
+## Very large libraries
+What is known about photos is in memory in full, because everything on the screen depends on it. Pictures are not. From fast to slow:
+
+| Where | What | Limit |
+|---|---|---|
+| GPU | Originals that were opened last | 1 GB, or 512 MB if the GPU shares the memory of the computer. Less while there is little |
+| GPU | Thumbnails on and near the screen, one atlas per size | 24 MB per size |
+| GPU | 8 px images of all photos | 32 bytes per photo |
+| Memory | Facts about all photos, index of the thumbnails | about 450 bytes per photo, with the layout |
+| File cache of the system | Thumbnails and files that were read | the system decides |
+| Disk | Thumbnails, catalog, photos | |
+
+- **Snapshots share blocks.** A `Column` holds blocks of 65,536 values. A change copies one block of the columns that changed. With a million photos, five snapshots after five new photos took 684 MB before, and 0.4 MB now.
+- **Nothing is arranged again that cannot move.** A sum over everything that decides where photos go (`Sum` in `scene.rs`) tells whether the last arrangement still holds. Then the layout, and what the GPU has, are shared as well.
+- **No long frames.** A new scene with more than 400,000 photos, and the 8 px images, are copied to the GPU over several frames. The old scene stays until then. The engine frees the memory of old scenes.
+- **Buffers of the GPU have a limit,** often 128 MB, or 4.2 million photos. The base layer has several (`Pieces`).
+- **Little memory** (`memory.rs`): below about 1.5 GB free, undo keeps 8 MB instead of 64, a quarter of the thumbnails are made at a time and a quarter of the originals kept. Below 600 MB it is even less, and the user is told. macOS and iOS do not tell how much is free, so nothing happens there.
+
+Measured on 4 cloud cores with a GPU in software, the whole program:
+
+| Photos | First start | Later starts | A keyword for 1% | Memory |
+|---|---|---|---|---|
+| 1 million | 3 to 4.5 s | 3 s | 0.3 s | 0.6 to 0.8 GB |
+| 5 million | 16 s | 16 s | 1.4 s | 2.2 to 2.5 GB |
+| 10 million | 30 s | 32 s | 2.4 s | 4.1 to 5.1 GB |
