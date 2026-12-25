@@ -1,6 +1,8 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
-use memories_engine::{fields, Criterion, Engine, GpuImport, Original};
+use memories_engine::{
+    fields, Criterion, Engine, GpuImport, GpuLoad, Memory, Original, Stats, Transfer,
+};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer};
@@ -16,6 +18,7 @@ const THEME_PAPER: u64 = 24;
 const MOTION: u64 = 25;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;
+const OVERLAY: u64 = 28;
 const RESCAN: u64 = 51;
 /// The first card had the number after this one.
 const NOTICES: u64 = 1 << 40;
@@ -962,6 +965,157 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
     test.viewer.set_tabs(&["Library"], 0);
     test.rest();
     assert!(test.viewer.target_rect(TABS).is_none());
+}
+
+#[test]
+fn the_debug_overlay_measures_only_while_it_is_on() {
+    let Some(mut test) = Test::new() else { return };
+    // The photos drift otherwise, and so do the pixels around them.
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, MOTION);
+    test.tap_control(Mouse, CLOSE);
+    let plain = test.pixels();
+    assert_eq!(test.shared.measurements(), None);
+    assert_eq!(test.viewer.overlay_rect(), None);
+
+    test.input(Input::Key(Key::Debug));
+    assert!(test.shared.is_measuring());
+    test.until("two measurements", |t| !t.shared.is_measuring());
+    test.rest();
+    // In the lower left corner, but clear of the line with the photo's text.
+    let rect = test.viewer.overlay_rect().unwrap();
+    assert_eq!(rect.x, 12.0);
+    assert!(rect.y > 60.0 && rect.x + rect.w < 400.0, "{rect:?}");
+    assert_eq!(rect.y + rect.h, 600.0 - 12.0 - 40.0 - 12.0);
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    let pixel = |all: &[u32], x: f32, y: f32| all[y as usize * line + x as usize];
+    let with = test.pixels();
+    let [x, y] = rect.center();
+    for at in [[rect.x + 5.0, rect.y + 20.0], [x, rect.y + rect.h - 3.0]] {
+        let [before, after] = [&plain, &with].map(|all| pixel(all, at[0], at[1]));
+        assert_ne!(before, after, "nothing drawn at {at:?}");
+    }
+    assert_eq!(pixel(&plain, 790.0, 590.0), pixel(&with, 790.0, 590.0));
+
+    // It asks for no frames, and does not keep the pointer from the photos.
+    assert!(!test.frame());
+    let before = test.viewer.view();
+    test.input(Input::Wheel([x, y], 1.0));
+    test.rest();
+    assert!(test.viewer.view().zoom > before.zoom);
+    test.input(Input::Down(Mouse, 7, [x, y]));
+    test.input(Input::Move(Mouse, 7, [x + 40.0, y]));
+    assert_ne!(test.viewer.view().x, before.x);
+    test.input(Input::Up(Mouse, 7, [x + 40.0, y]));
+    test.rest();
+
+    // The same key turns it off, and then nothing is measured any more.
+    test.input(Input::Key(Key::Debug));
+    test.frame();
+    assert_eq!(test.shared.measurements(), None);
+    assert_eq!(test.viewer.overlay_rect(), None);
+
+    // The switch in the settings does the same, for those without a keyboard.
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SETTINGS);
+        // It is at the end of the panel, which is taller than the window.
+        test.input(Input::Wheel([700.0, 300.0], -100.0));
+        test.rest();
+        test.tap_control(kind, OVERLAY);
+        assert!(test.shared.measurements().is_some(), "{kind:?}");
+        test.tap_control(kind, OVERLAY);
+        assert_eq!(test.shared.measurements(), None);
+        test.tap_control(kind, CLOSE);
+    }
+}
+
+#[test]
+fn the_debug_overlay_draws_what_was_measured() {
+    let Some(mut test) = Test::new() else { return };
+    // Alone, so that nothing shines through.
+    test.input(Input::Wheel([400.0, 300.0], -40.0));
+    test.rest();
+    test.input(Input::Key(Key::Debug));
+    let gpu = |name: &str, load, memory_total| GpuLoad {
+        name: name.into(),
+        load,
+        memory_used: Some(1 << 30),
+        memory_total,
+    };
+    let stats = Stats {
+        threads: Some(59),
+        memory: Some(Memory {
+            total: 32 << 30,
+            available: 8 << 30,
+            app: 8 << 30,
+        }),
+        gpus: vec![
+            gpu(
+                "NVIDIA GeForce RTX 4070 Laptop GPU",
+                Some(0.5),
+                Some(8 << 30),
+            ),
+            gpu("Intel(R) Iris(R) Xe Graphics", None, None),
+        ],
+        disk: Some(Transfer {
+            read: 1.5e9,
+            write: 2e6,
+        }),
+        last_original: Some((123.4, 6000, 4000)),
+        ..Default::default()
+    };
+    // The engine measures as well, but its news are not taken in between.
+    test.shared.give_measurement(stats.clone(), test.now);
+    test.shared.give_measurement(stats, test.now + 1.0);
+    let view = test.texture.create_view(&Default::default());
+    test.viewer.frame(&mut test.shared, &view, test.now);
+    let rect = test.viewer.overlay_rect().unwrap();
+    let pixels = test.pixels();
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    let at = |x: f32, y: f32| pixels[(rect.y + y) as usize * line + (rect.x + x) as usize];
+    // The pie, from the top on: a quarter for the app, two for others, one free.
+    let slice = |turn: f32| {
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        at(39.0 + 15.0 * sin, 39.0 - 15.0 * cos)
+    };
+    // Its colors are those of the squares beside the names.
+    let near = |a: u32, b: u32| {
+        let pairs = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+        pairs.map(|(a, b)| a.abs_diff(b)).max().unwrap() <= 4
+    };
+    for (row, turns) in [&[0.03, 0.12, 0.22][..], &[0.28, 0.5, 0.72], &[0.78, 0.97]]
+        .iter()
+        .enumerate()
+    {
+        let legend = at(82.0, 21.0 + 18.0 * row as f32);
+        for turn in *turns {
+            assert!(near(slice(*turn), legend), "{row}: {turn}");
+        }
+    }
+    let colors = [0.12, 0.5, 0.9].map(slice);
+    assert!(!near(colors[0], colors[1]) && !near(colors[1], colors[2]));
+    // The bar of the first GPU is half full, and that of the second is empty.
+    let bar = 12.0 + 54.0 + 8.0 + 36.0 + 8.0 + 18.0 + 2.5;
+    assert!(near(at(100.0, bar), colors[0]), "filled");
+    assert!(!near(at(200.0, bar), colors[0]), "not filled");
+    assert!(!near(at(20.0, bar + 49.0), colors[0]), "not reported");
+}
+
+#[test]
+fn the_debug_overlay_fits_into_small_windows() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Debug));
+    test.until("two measurements", |t| !t.shared.is_measuring());
+    for size in [[320.0, 600.0], [800.0, 300.0], [200.0, 130.0]] {
+        test.viewer.resize(size, 1.0);
+        test.frame();
+        let rect = test.viewer.overlay_rect().unwrap();
+        assert!(rect.x + rect.w <= size[0], "{rect:?} in {size:?}");
+        assert!(
+            rect.y >= 0.0 && rect.y + rect.h <= size[1],
+            "{rect:?} in {size:?}"
+        );
+    }
 }
 
 #[test]

@@ -4,6 +4,7 @@
 use crate::camera::{Camera, Movement};
 use crate::motion::Motion;
 use crate::originals::{self, Candidate};
+use crate::overlay::Originals;
 use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Renderer, Shrinker};
 use crate::Point;
 use memories_codec::bc1;
@@ -644,6 +645,16 @@ impl Photos {
     }
 
     /// Longest side of the original on the GPU.
+    pub fn originals(&self) -> Originals {
+        let held = self.originals.values().map(Sharp::bytes);
+        let arriving = self.arriving.iter().map(|a| Texture::bytes(&a.texture));
+        Originals {
+            held: held.chain(arriving).sum(),
+            limit: self.limit,
+            arriving: self.arriving.len(),
+        }
+    }
+
     pub fn original_size(&self, photo: PhotoId) -> Option<u32> {
         self.originals.get(&photo).map(|sharp| sharp.longest)
     }

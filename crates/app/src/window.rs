@@ -829,6 +829,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::ContextMenu => Key::Menu,
             NamedKey::F10 if shift => Key::Menu,
             NamedKey::Backspace => Key::Backspace,
+            NamedKey::F3 => Key::Debug,
             NamedKey::F5 => Key::Rescan,
             NamedKey::F11 => Key::Fullscreen,
             _ => return None,

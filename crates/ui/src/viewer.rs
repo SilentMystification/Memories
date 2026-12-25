@@ -148,6 +148,8 @@ pub struct Viewer {
     hover_shown: f32,
     /// The last thing used to point was a finger.
     touch: bool,
+    /// Where the debug overlay was drawn in the last frame.
+    overlay: Option<Rect>,
     actions: Vec<Action>,
 }
 
@@ -204,6 +206,7 @@ impl Viewer {
             hovering: false,
             hover_shown: 0.0,
             touch: false,
+            overlay: None,
             actions: Vec::new(),
         }
     }
@@ -911,6 +914,7 @@ impl Viewer {
                     }
                 }
             }
+            Key::Debug => shared.set_overlay(!shared.overlay.is_on()),
             // The rest concerns the whole library.
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             _ if !self.is_main() => {}
@@ -924,6 +928,7 @@ impl Viewer {
     /// Draws one frame. `now` is in seconds and never decreases. Returns when
     /// the next one is needed without new input or events.
     pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
+        let started = shared.overlay.frame_started();
         // Everything moves by the time that has passed, so its speed does not
         // depend on the frame rate. After a pause that time says nothing, and
         // the limit is for when the whole computer was stuck.
@@ -1080,6 +1085,7 @@ impl Viewer {
         shared.renderer.render(&shared.gpu, target, &frame);
         self.drawn = plan;
         self.paused = !busy && !drifting && !waiting;
+        shared.overlay.frame_ended(started);
         if busy {
             Next::Now
         } else if drifting || waiting {
@@ -1414,6 +1420,18 @@ impl Viewer {
             shared.notices.draw_line(&mut ui, top, w);
             silence = shared.notices.draw(&mut ui, area);
         }
+        let on = shared.overlay.is_on();
+        self.overlay = on.then(|| {
+            // Above the line with the text of the photo, and below the buttons.
+            let first = top + margin + target + 8.0 * s;
+            let last = h - bottom - 2.0 * margin - 40.0 * s;
+            let start = left + margin;
+            let area = Rect::new(start, first, w - right - margin - start, last - first);
+            shared
+                .overlay
+                .draw(&mut ui, area, shared.photos.originals())
+        });
+        self.panel.overlay = on;
         let change = if self.panel.is_visible() {
             self.panel.draw(
                 &mut ui,
@@ -1479,6 +1497,7 @@ impl Viewer {
             }
             Some(Change::EnableFolder(id, on)) => shared.engine.set_folder_enabled(id, on),
             Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
+            Some(Change::Overlay(on)) => shared.set_overlay(on),
             Some(Change::ForgetFolder(id)) => shared.engine.remove_folder(id),
         }
         if pick {
@@ -1513,6 +1532,12 @@ impl Viewer {
     pub fn photo_position(&self, index: usize) -> Point {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.to_window(x, y)
+    }
+
+    /// For tests: where the debug overlay is.
+    #[doc(hidden)]
+    pub fn overlay_rect(&self) -> Option<Rect> {
+        self.overlay
     }
 
     #[doc(hidden)]

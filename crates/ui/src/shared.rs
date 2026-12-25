@@ -2,6 +2,7 @@
 //! settings.
 
 use crate::notices::{Activity, Notice, Notices, SystemNotice};
+use crate::overlay::Overlay;
 use crate::photos::Photos;
 use crate::renderer::{Renderer, Shaders};
 use crate::text::{Fonts, Text};
@@ -28,6 +29,7 @@ pub struct Shared {
     pub(crate) preferences: Preferences,
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
+    pub(crate) overlay: Overlay,
     activity: Activity,
     /// What the main window shows.
     library: Arc<Scene>,
@@ -60,6 +62,7 @@ impl Shared {
             preferences: Preferences::default(),
             progress: Progress::default(),
             notices: Notices::default(),
+            overlay: Overlay::default(),
             activity: Activity::default(),
             library: Default::default(),
             fatal: None,
@@ -218,6 +221,12 @@ impl Shared {
         self.photos.add_original(&self.gpu, original);
     }
 
+    /// For tests: a measurement as if the engine had made it.
+    #[doc(hidden)]
+    pub fn give_measurement(&mut self, stats: memories_engine::Stats, now: f64) {
+        self.overlay.take(Box::new(stats), now);
+    }
+
     /// For tests: longest side of the original that is ready to be drawn.
     #[doc(hidden)]
     pub fn original_size(&self, photo: memories_engine::PhotoId) -> Option<u32> {
@@ -228,6 +237,23 @@ impl Shared {
     #[doc(hidden)]
     pub fn original_opacity(&self, photo: memories_engine::PhotoId, now: f64) -> Option<f32> {
         self.photos.original_opacity(photo, now)
+    }
+
+    /// Shows or hides the debug overlay in all windows.
+    pub(crate) fn set_overlay(&mut self, on: bool) {
+        self.overlay.set(on);
+        self.engine.watch_stats(on);
+    }
+
+    /// The debug overlay is on, and does not know all of its numbers yet.
+    pub fn is_measuring(&self) -> bool {
+        self.overlay.is_on() && self.overlay.samples() < 2
+    }
+
+    /// For tests: measurements since the debug overlay was turned on, if it is.
+    #[doc(hidden)]
+    pub fn measurements(&self) -> Option<u32> {
+        self.overlay.is_on().then(|| self.overlay.samples())
     }
 
     pub(crate) fn theme(&self) -> &'static Theme {
@@ -289,6 +315,7 @@ impl Shared {
                     self.notices.problem(&text);
                 }
                 Event::Fatal(text) => self.fatal = Some(text),
+                Event::Stats(stats) => self.overlay.take(stats, now),
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);

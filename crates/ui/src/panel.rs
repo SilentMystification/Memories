@@ -28,6 +28,8 @@ pub enum Change {
     /// Ask where the folder is now.
     FindFolder(FolderId),
     ForgetFolder(FolderId),
+    /// Show or hide the debug overlay.
+    Overlay(bool),
 }
 
 #[derive(Default)]
@@ -35,6 +37,8 @@ pub struct Panel {
     pub open: bool,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
+    /// Whether the debug overlay is on. Not a preference: it ends with the app.
+    pub overlay: bool,
     /// 0 is hidden, 1 fully visible.
     shown: f32,
     scroll: f32,
@@ -344,7 +348,13 @@ impl Panel {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;
         }
-        y += 2.0 * gap + below;
+        y += gap;
+        let toggle = Rect::new(left, y, width, 56.0 * s);
+        let note = "Memory, threads, GPUs and disks";
+        if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
+            change = Some(Change::Overlay(!self.overlay));
+        }
+        y += toggle.h + 2.0 * gap + below;
         self.overflow = (y + self.scroll - window[1]).max(0.0);
         ui.clip(None);
         change

@@ -13,6 +13,7 @@ mod menu;
 mod motion;
 mod notices;
 mod originals;
+mod overlay;
 mod panel;
 mod photos;
 mod picker;
