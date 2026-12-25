@@ -1,6 +1,7 @@
 //! The thread that owns the engine's state and decides what to do next.
 
 use crate::bring::{Bring, Brought, Shot};
+use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
@@ -531,9 +532,7 @@ impl Coordinator {
                 self.after(result);
             }
             Command::RemoveFolder(folder) => {
-                self.stop_watching(folder);
-                self.files.retain(|(owner, _)| *owner != folder);
-                self.scan_at.remove(&folder);
+                self.stop_working_on(folder);
                 let result = self.catalog.remove_folder(folder).wait();
                 self.after(result);
             }
@@ -768,6 +767,43 @@ impl Coordinator {
         }
     }
 
+    fn stop_working_on(&mut self, folder: FolderId) {
+        self.stop_watching(folder);
+        self.files.retain(|(owner, _)| *owner != folder);
+        self.scan_at.remove(&folder);
+    }
+
+    /// Every photo of a folder would be there twice if one around it is known as
+    /// well, and would count as a copy of itself.
+    fn absorb_inner_folders(&mut self) {
+        let snapshot = self.catalog.snapshot();
+        let folders = &snapshot.folders;
+        let real: HashMap<FolderId, PathBuf> =
+            folders.iter().map(|f| (f.id, real_path(&f.path))).collect();
+        for inner in folders.iter().filter(|f| f.enabled && !f.offline) {
+            // The outermost one.
+            let around = folders
+                .iter()
+                .filter(|f| f.only.is_none() && f.enabled && !f.offline)
+                .filter(|f| f.id != inner.id && real[&inner.id].starts_with(&real[&f.id]))
+                // Of two names for one place, the first stays.
+                .filter(|f| real[&inner.id] != real[&f.id] || f.id < inner.id)
+                .min_by_key(|f| (real[&f.id].components().count(), f.id));
+            let Some(outer) = around else { continue };
+            let below = real[&inner.id].strip_prefix(&real[&outer.id]).ok();
+            let names = below.map(|below| below.iter().map(|name| name.to_str()));
+            let Some(names) = names.and_then(|names| names.collect::<Option<Vec<_>>>()) else {
+                continue;
+            };
+            let below: String = names.iter().map(|name| format!("{name}/")).collect();
+            self.stop_working_on(inner.id);
+            let absorb = self.catalog.absorb_folder(inner.id, outer.id, below);
+            let result = absorb.wait();
+            self.scan_at.insert(outer.id, Instant::now());
+            self.after(result);
+        }
+    }
+
     /// Windows keeps a watched folder open, which would get in the user's way.
     fn stop_watching(&self, folder: FolderId) {
         let snapshot = self.catalog.snapshot();
@@ -832,6 +868,7 @@ impl Coordinator {
         self.checked.clear();
         self.gone.clear();
         self.progress.failed = 0;
+        self.absorb_inner_folders();
         for folder in self.catalog.snapshot().folders.iter() {
             self.scan_at.insert(folder.id, Instant::now());
         }
@@ -1060,6 +1097,7 @@ impl Coordinator {
 
     /// Adds a folder, or some files directly in it.
     fn add(&mut self, path: PathBuf, names: Option<Vec<String>>) {
+        let path = self.as_known(path);
         // Every photo would be there twice if a folder around it is known.
         let snapshot = self.catalog.snapshot();
         let around = |f: &&memories_catalog::Folder| {
@@ -1075,10 +1113,29 @@ impl Coordinator {
             Ok(folder) => {
                 self.chosen.insert(folder);
                 self.scan_at.insert(folder, Instant::now());
+                self.absorb_inner_folders();
                 self.changed_by_user();
             }
             Err(error) => self.problem(error),
         }
+    }
+
+    /// The same place in the words of a folder that is known, because it can have
+    /// several names: through a link, or in other letters on Windows.
+    fn as_known(&self, path: PathBuf) -> PathBuf {
+        let real = real_path(&path);
+        let snapshot = self.catalog.snapshot();
+        let around = snapshot.folders.iter().filter(|f| !f.offline);
+        let around = around.filter_map(|folder| {
+            let rest = real.strip_prefix(real_path(&folder.path)).ok()?;
+            Some((rest.components().count(), folder.path.join(rest)))
+        });
+        let closest = around.min_by_key(|(steps, _)| *steps);
+        // Without a separator at the end.
+        closest
+            .map_or(path, |(_, path)| path)
+            .components()
+            .collect()
     }
 
     /// Copies and moves files. One request follows the other, so that all of them
@@ -1099,7 +1156,8 @@ impl Coordinator {
         while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
             let count = bringing.waiting.len().min(SHOTS_IN_JOB);
             let shots = bringing.waiting.drain(..count).collect();
-            let work = Work::Bring(shots, bringing.how == Bring::Move);
+            let remove = bringing.how == Bring::Move;
+            let work = Work::Bring(shots, remove, bringing.into.clone());
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_err() {
                 return;

@@ -3,7 +3,7 @@
 use crate::album::{self, Album, AlbumPhoto};
 use crate::bring::{self, Bring, Brought, Shot};
 use crate::coordinator::Command;
-use crate::disk::{read_cached, read_once};
+use crate::disk::{read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
@@ -70,7 +70,7 @@ pub(crate) enum Work {
     /// Lists what has to be done to add these files and folders.
     Plan(Vec<PathBuf>, Bring, PathBuf),
     /// Copies these photos, or moves them.
-    Bring(Vec<Shot>, bool),
+    Bring(Vec<Shot>, bool, PathBuf),
     Layout {
         request: Request,
         /// `None` reads them from the catalog.
@@ -122,6 +122,19 @@ pub(crate) struct Context {
     pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+}
+
+/// Photos of which only the size is known, because their thumbnails are not made
+/// yet.
+fn unhashed_sizes(snapshot: &Snapshot) -> HashMap<u64, Vec<PhotoId>> {
+    let photos = &snapshot.photos;
+    let mut out: HashMap<u64, Vec<PhotoId>> = HashMap::new();
+    for row in (0..photos.len()).filter(|&row| photos.content[row] == 0 && !photos.missing[row]) {
+        out.entry(photos.file_size[row])
+            .or_default()
+            .push(photos.id[row]);
+    }
+    out
 }
 
 /// Whether anything that was found is known, by name and size. A folder of which
@@ -184,12 +197,15 @@ impl Context {
                     self.done(Command::Planned(*how, into.clone(), shots, result));
                 }
             }
-            Work::Bring(shots, remove) => {
+            Work::Bring(shots, remove, into) => {
                 let mut result = Brought::default();
+                let snapshot = self.catalog.snapshot();
+                let recent = unhashed_sizes(&snapshot);
                 for shot in shots {
                     // What is left stays where it is.
                     if !cancelled() {
-                        result.add(bring::bring(shot, *remove));
+                        let known = self.in_library(shot, into, &snapshot, &recent);
+                        result.add(bring::bring(shot, *remove, &known));
                     }
                 }
                 self.done(Command::Brought(result));
@@ -435,6 +451,43 @@ impl Context {
             }
         }
         Ok(changes.updated)
+    }
+
+    /// Photos below a folder that may have the same contents as this shot.
+    fn in_library(
+        &self,
+        shot: &Shot,
+        into: &Path,
+        snapshot: &Snapshot,
+        recent: &HashMap<u64, Vec<PhotoId>>,
+    ) -> Vec<PathBuf> {
+        let mut out = Vec::new();
+        let into = real_path(into);
+        let inside = |path: &Path| real_path(path).starts_with(&into);
+        for file in shot.photo_files() {
+            let Ok(info) = file.metadata() else { continue };
+            let known = self.catalog.same_size(info.len()).unwrap_or_default();
+            let places = known.into_iter().filter_map(|known| {
+                let folder = snapshot.folder(known.folder).filter(|f| !f.offline)?;
+                let path = folder.path.join(&known.path);
+                Some((path, known.hash))
+            });
+            let places: Vec<(PathBuf, ContentHash)> = places.collect();
+            if !places.is_empty() {
+                // Some cameras write files that all have one size, so comparing with
+                // each of them would take too long.
+                let hash = read_cached(file).ok().map(|bytes| content_hash(&bytes));
+                let same = places
+                    .into_iter()
+                    .filter(|(_, other)| Some(other) == hash.as_ref());
+                out.extend(same.map(|(path, _)| path).filter(|path| inside(path)));
+            }
+            // Their hashes are not known yet. A few of one size are likely.
+            let recent = recent.get(&info.len()).into_iter().flatten().take(64);
+            let recent = recent.filter_map(|photo| self.catalog.photo_path(*photo).ok());
+            out.extend(recent.filter(|path| inside(path)));
+        }
+        out
     }
 
     /// Continues with a folder where its disk is now, unless that place belongs to

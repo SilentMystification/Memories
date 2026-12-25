@@ -3,7 +3,7 @@
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::ops::{Deref, Range};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Photo files larger than this are not opened.
 const MAX_FILE: u64 = 1 << 30;
@@ -39,6 +39,11 @@ pub(crate) fn read_cached(path: &Path) -> io::Result<FileBytes> {
     file.take(MAX_FILE).read_to_end(&mut memory)?;
     let file = 0..memory.len();
     Ok(FileBytes { memory, file })
+}
+
+/// Without links, and with the letters as on the disk. Unchanged if there is nothing.
+pub(crate) fn real_path(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_owned())
 }
 
 fn checked_length(file: &File) -> io::Result<usize> {

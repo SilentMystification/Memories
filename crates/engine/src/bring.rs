@@ -7,13 +7,16 @@
 //! - Nothing is ever replaced. A name that is taken gets a number.
 //! - An original is removed only after its copy was read back and is the same, or
 //!   if both names lead to the same file on the disk.
+//! - A photo that is in the library folder already, under whatever name, is not put
+//!   there again. That counts as its copy, after it was compared like one.
 //! - Files that are not photos stay where they are, except the settings that other
 //!   programs keep beside a photo under the same name.
 
 use memories_ingest::is_photo;
-use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
-use std::io::{self, ErrorKind, Read};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
@@ -62,13 +65,91 @@ pub(crate) struct Shot {
     directory: PathBuf,
     /// Common beginning of the names.
     stem: String,
+    /// Files that seem to be the same shot once more, from another folder.
+    twins: Vec<Shot>,
 }
 
 impl Shot {
     pub fn photos(&self) -> usize {
         let names = self.files.iter().filter_map(|file| name(file));
-        names.filter(|name| is_photo(name)).count()
+        let twins = self.twins.iter().map(Self::photos).sum::<usize>();
+        names.filter(|name| is_photo(name)).count() + twins
     }
+
+    /// Photos in it, for looking them up in the library.
+    pub fn photo_files(&self) -> impl Iterator<Item = &Path> {
+        let files = self.files.iter().map(PathBuf::as_path);
+        files.filter(|file| name(file).is_some_and(is_photo))
+    }
+
+    /// What a file is called after the common beginning, such as ".jpg".
+    fn end<'a>(&self, file: &'a Path) -> io::Result<&'a str> {
+        let end = name(file).and_then(|name| name.get(self.stem.len()..));
+        end.ok_or(ErrorKind::InvalidInput.into())
+    }
+
+    /// Equal for the same files, and hardly ever for others. Reads little of them,
+    /// so it is only good for a guess.
+    fn looks(&self) -> io::Result<Vec<(String, u64, [u8; 32])>> {
+        const PART: u64 = 1 << 16;
+        let mut out = Vec::new();
+        for path in &self.files {
+            let mut file = File::open(path)?;
+            let length = file.metadata()?.len();
+            let mut ends = Vec::new();
+            (&mut file).take(PART).read_to_end(&mut ends)?;
+            if length > PART {
+                file.seek(SeekFrom::End(-(PART as i64)))?;
+                file.take(PART).read_to_end(&mut ends)?;
+            }
+            out.push((
+                self.end(path)?.to_lowercase(),
+                length,
+                *blake3::hash(&ends).as_bytes(),
+            ));
+        }
+        out.sort_unstable();
+        Ok(out)
+    }
+
+    fn sizes(&self) -> Vec<u64> {
+        let sizes = self
+            .files
+            .iter()
+            .map(|file| file.metadata().map_or(0, |i| i.len()));
+        let mut sizes: Vec<u64> = sizes.collect();
+        sizes.sort_unstable();
+        sizes
+    }
+}
+
+/// Puts shots together that seem to be the same.
+fn find_twins(shots: Vec<Shot>, cancelled: &dyn Fn() -> bool) -> Vec<Shot> {
+    let sizes: Vec<Vec<u64>> = shots.iter().map(Shot::sizes).collect();
+    let mut count: HashMap<&[u64], usize> = HashMap::new();
+    for sizes in &sizes {
+        *count.entry(sizes).or_default() += 1;
+    }
+    let mut out: Vec<Shot> = Vec::with_capacity(shots.len());
+    let mut first = HashMap::new();
+    for (shot, sizes) in shots.into_iter().zip(&sizes) {
+        // Only files of the same size have to be read.
+        let looks = (count[sizes.as_slice()] > 1 && !cancelled())
+            .then(|| shot.looks().ok())
+            .flatten();
+        if let Some(looks) = looks {
+            match first.entry(looks) {
+                Entry::Occupied(entry) => {
+                    let first: &mut Shot = &mut out[*entry.get()];
+                    first.twins.push(shot);
+                    continue;
+                }
+                Entry::Vacant(entry) => drop(entry.insert(out.len())),
+            }
+        }
+        out.push(shot);
+    }
+    out
 }
 
 /// Settings that other programs keep beside a photo.
@@ -98,6 +179,23 @@ pub(crate) fn sort(paths: &[PathBuf]) -> (Vec<PathBuf>, BTreeMap<PathBuf, Vec<St
     (folders, files)
 }
 
+/// Leaves out what is listed twice, and what is inside a listed folder.
+fn different(paths: &[PathBuf]) -> Vec<&PathBuf> {
+    // The same place can have several names.
+    let real = |path: &PathBuf| path.canonicalize().unwrap_or_else(|_| path.clone());
+    let real: Vec<PathBuf> = paths.iter().map(real).collect();
+    let known: HashSet<&Path> = real.iter().map(PathBuf::as_path).collect();
+    let mut seen = HashSet::new();
+    let listed = paths.iter().zip(&real).filter(|(_, real)| {
+        let inside = real
+            .ancestors()
+            .skip(1)
+            .any(|around| known.contains(around));
+        !inside && seen.insert(real.as_path())
+    });
+    listed.map(|(path, _)| path).collect()
+}
+
 /// Lists what has to be copied into `into`. Folders keep their names and
 /// everything inside them its place.
 pub(crate) fn plan(
@@ -110,9 +208,17 @@ pub(crate) fn plan(
     let target = into.canonicalize().ok();
     let mut pending: Vec<(PathBuf, PathBuf)> = Vec::new();
     let mut single: BTreeMap<PathBuf, Vec<PathBuf>> = BTreeMap::new();
-    for path in paths {
+    for path in different(paths) {
         if path.is_dir() {
-            let below = path.file_name().map_or(into.into(), |name| into.join(name));
+            // With a dot at its beginning, the folder would be hidden, also from us.
+            let name = name(path).map(|name| name.trim_start_matches('.'));
+            let below = match name {
+                Some(name) if !name.is_empty() => into.join(name),
+                _ => path.file_name().map_or(into.into(), |name| {
+                    let name = name.to_string_lossy();
+                    into.join(name.trim_start_matches('.'))
+                }),
+            };
             pending.push((path.clone(), below));
         } else if let Some(parent) = path.parent() {
             single.entry(parent.into()).or_default().push(path.clone());
@@ -153,6 +259,7 @@ pub(crate) fn plan(
                 stem: stem(first.unwrap_or_default()).to_owned(),
                 directory: directory.to_owned(),
                 files,
+                twins: Vec::new(),
             });
         }
     };
@@ -198,15 +305,34 @@ pub(crate) fn plan(
         }
         take(files, &to, &mut result);
     }
-    (out, result)
+    (find_twins(out, cancelled), result)
 }
 
-/// Copies or moves the files of one shot.
-pub(crate) fn bring(shot: &Shot, remove: bool) -> Brought {
+/// Copies or moves the files of one shot. `known` are photos of the library folder
+/// that may be the same as one of them.
+pub(crate) fn bring(shot: &Shot, remove: bool, known: &[PathBuf]) -> Brought {
     let mut out = Brought::default();
-    match bring_files(shot, remove) {
-        Ok(true) => out.photos = shot.photos(),
-        Ok(false) => out.known = shot.photos(),
+    let alone = Shot {
+        twins: Vec::new(),
+        ..shot.clone()
+    };
+    let there = known.iter().find_map(|known| known_shot(shot, known));
+    let brought = match there {
+        Some(targets) => finish(shot, &targets, remove).map(|()| (false, targets)),
+        None => bring_files(shot, remove),
+    };
+    match brought {
+        Ok((new, targets)) => {
+            *(if new { &mut out.photos } else { &mut out.known }) = alone.photos();
+            for twin in &shot.twins {
+                // Now they are compared completely.
+                if is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
+                    out.known += twin.photos();
+                } else {
+                    out.add(bring(twin, remove, known));
+                }
+            }
+        }
         Err(error) => {
             out.failed = shot.photos();
             let file = shot.files.first().map(|file| file.display().to_string());
@@ -216,15 +342,59 @@ pub(crate) fn bring(shot: &Shot, remove: bool) -> Brought {
     out
 }
 
-/// Returns whether anything is new.
-fn bring_files(shot: &Shot, remove: bool) -> io::Result<bool> {
+/// The files of the library that this shot would be, if it is the same as a photo
+/// there, together with everything that belongs to it.
+fn known_shot(shot: &Shot, photo: &Path) -> Option<Vec<PathBuf>> {
+    let stem = stem(name(photo)?);
+    let target = |file: &PathBuf| {
+        let end = shot.end(file).ok()?;
+        Some(photo.with_file_name(format!("{stem}{end}")))
+    };
+    let targets = shot.files.iter().map(target).collect::<Option<Vec<_>>>()?;
+    is_there(shot, &targets).then_some(targets)
+}
+
+/// Whether each file of a shot is the same as one of these with the same ending.
+fn is_there(shot: &Shot, targets: &[PathBuf]) -> bool {
+    let one = |file: &PathBuf| {
+        let end = shot.end(file)?.to_lowercase();
+        for target in targets {
+            let named = name(target).is_some_and(|name| name.to_lowercase().ends_with(&end));
+            // One file is no copy of itself, by whatever way it was found.
+            if named && target.canonicalize()? != file.canonicalize()? && same(file, target)? {
+                return Ok(true);
+            }
+        }
+        io::Result::Ok(false)
+    };
+    !shot.files.is_empty() && shot.files.iter().all(|file| one(file).unwrap_or(false))
+}
+
+/// Removes the originals if they are to be moved. They have to be compared before.
+fn finish(shot: &Shot, targets: &[PathBuf], remove: bool) -> io::Result<()> {
+    if !remove {
+        return Ok(());
+    }
+    // So that a power failure cannot take the new names after the old ones are
+    // gone. Not every system can do that for a directory.
+    let directory = targets.first().and_then(|target| target.parent());
+    if let Some(Ok(directory)) = directory.map(File::open) {
+        let _ = directory.sync_all();
+    }
+    for file in &shot.files {
+        fs::remove_file(file)?;
+    }
+    Ok(())
+}
+
+/// Returns whether anything is new, and where the files are now.
+fn bring_files(shot: &Shot, remove: bool) -> io::Result<(bool, Vec<PathBuf>)> {
     fs::create_dir_all(&shot.directory)?;
     let (mut number, mut new) = (1, false);
-    'free: loop {
+    let targets = 'free: loop {
         let mut targets = Vec::new();
         for file in &shot.files {
-            let end = name(file).and_then(|name| name.get(shot.stem.len()..));
-            let end = end.ok_or(ErrorKind::InvalidInput)?;
+            let end = shot.end(file)?;
             let name = match number {
                 1 => format!("{}{end}", shot.stem),
                 n => format!("{} ({n}){end}", shot.stem),
@@ -253,20 +423,12 @@ fn bring_files(shot: &Shot, remove: bool) -> io::Result<bool> {
             }
         }
         if !lost {
-            break;
+            break targets.into_iter().map(|(_, target, _)| target).collect();
         }
-    }
-    if remove {
-        // So that a power failure cannot take the new names after the old ones
-        // are gone. Not every system can do that for a directory.
-        if let Ok(directory) = File::open(&shot.directory) {
-            let _ = directory.sync_all();
-        }
-        for file in &shot.files {
-            fs::remove_file(file)?;
-        }
-    }
-    Ok(new)
+    };
+    let targets: Vec<PathBuf> = targets;
+    finish(shot, &targets, remove)?;
+    Ok((new, targets))
 }
 
 /// Gives the file a second name, or makes a copy. Never replaces anything.
@@ -392,8 +554,75 @@ mod tests {
         let (shots, mut result) = plan(paths, into, &|| false);
         shots
             .iter()
-            .for_each(|shot| result.add(bring(shot, remove)));
+            .for_each(|shot| result.add(bring(shot, remove, &[])));
         result
+    }
+
+    #[test]
+    fn the_same_photo_is_brought_once() {
+        for remove in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (card, into) = (dir.path().join(".card"), dir.path().join("Library"));
+            for (path, text) in [
+                ("one/a.jpg", "same"),
+                ("one/a.xmp", "stars"),
+                // Twice, under another name.
+                ("two/b.JPG", "same"),
+                ("two/b.xmp", "stars"),
+                // The same photo, but with other settings beside it.
+                ("three/c.jpg", "same"),
+                ("three/c.xmp", "other"),
+                // Only of the same length.
+                ("four/d.jpg", "else"),
+                ("four/d.xmp", "stars"),
+            ] {
+                write(&card.join(path), text);
+            }
+            let result = run(std::slice::from_ref(&card), &into, remove);
+            assert_eq!((result.photos, result.known, result.failed), (3, 1, 0));
+            // A hidden folder would never be shown.
+            let names = tree(&into);
+            assert_eq!(names.len(), 6, "{names:?}");
+            assert!(names.iter().all(|(name, _)| name.starts_with("card/")));
+            assert_eq!(tree(&card).len(), if remove { 0 } else { 8 });
+        }
+    }
+
+    #[test]
+    fn a_photo_of_the_library_is_known_under_any_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let (card, into) = (dir.path().join("card"), dir.path().join("Library"));
+        let old = into.join("2019/Beach.jpg");
+        write(&old, "sand");
+        write(&into.join("2019/Beach.arw"), "raw sand");
+        write(&card.join("1.jpg"), "sand");
+        write(&card.join("1.arw"), "raw sand");
+        write(&card.join("2.jpg"), "sand");
+        write(&card.join("2.arw"), "wet sand");
+        let (shots, _) = plan(std::slice::from_ref(&card), &into, &|| false);
+        let mut result = Brought::default();
+        for shot in &shots {
+            result.add(bring(shot, true, std::slice::from_ref(&old)));
+        }
+        // The second has a RAW file that is not in the library.
+        assert_eq!((result.known, result.photos, result.failed), (2, 2, 0));
+        assert!(tree(&card).is_empty());
+        let names: Vec<String> = tree(&into).into_iter().map(|(name, _)| name).collect();
+        let expected = [
+            "2019/Beach.arw",
+            "2019/Beach.jpg",
+            "card/2.arw",
+            "card/2.jpg",
+        ];
+        assert_eq!(names, expected);
+        // The file itself is no copy, so it must not be removed for one.
+        let shot = Shot {
+            files: vec![old.clone()],
+            directory: into.join("2019"),
+            stem: "Beach".into(),
+            twins: Vec::new(),
+        };
+        assert_eq!(known_shot(&shot, &old), None);
     }
 
     #[test]

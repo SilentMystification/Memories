@@ -1488,3 +1488,260 @@ fn a_copy_of_a_disk_takes_its_place() {
     });
     assert_eq!(ui.scene.base.len(), 2);
 }
+
+#[test]
+fn a_library_without_photos_and_one_that_becomes_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir_all(photos.join("empty/deeper")).unwrap();
+    fs::write(photos.join("notes.txt"), "no photo").unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.until("the first scene", |ui| ui.scene.epoch > 0);
+    // Nothing there to look for, group, undo or compare.
+    ui.engine.rescan();
+    ui.engine.find_duplicates();
+    ui.engine.show_all_photos();
+    ui.engine
+        .want(vec![want(PhotoId(7), Source::Original(100))]);
+    ui.until("no duplicates", |ui| ui.duplicates_found == [0]);
+
+    ui.engine.add_folder(photos.clone());
+    ui.until("the folder", |ui| ui.scene.snapshot.folders.len() == 1);
+    ui.until_imported(0);
+    assert!(!ui.scene.snapshot.folders[0].offline);
+    // Twice is the same as once.
+    ui.engine.add_folder(photos.clone());
+    write_photo(&photos.join("empty/deeper/1.jpg"), 1, 1);
+    ui.engine.rescan();
+    ui.until_imported(1);
+    assert_eq!(ui.scene.snapshot.folders.len(), 1);
+
+    // One of two is deleted, and then the other.
+    write_photo(&photos.join("2.jpg"), 2, 1);
+    ui.engine.rescan();
+    ui.until_imported(2);
+    fs::remove_file(photos.join("2.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until_imported(1);
+    ui.engine.remove_folder(ui.scene.snapshot.folders[0].id);
+    ui.until("nothing", |ui| ui.scene.snapshot.folders.is_empty());
+    ui.until_imported(0);
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn files_of_every_kind_do_no_harm() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let sized = |name: &str, width, height| {
+        let file = jpeg(&JpegSpec {
+            width,
+            height,
+            seed: width as u64 + height as u64,
+            ..Default::default()
+        });
+        fs::create_dir_all(photos.join(name).parent().unwrap()).unwrap();
+        fs::write(photos.join(name), &file).unwrap();
+        file
+    };
+    sized("one pixel.jpg", 1, 1);
+    sized("line.jpg", 4000, 2);
+    sized("tower.jpg", 3, 3000);
+    sized("Ünï © 写真 🙂.JPG", 40, 30);
+    sized(&format!("{}.jpeg", "n".repeat(200)), 41, 30);
+    sized("a/b/c/d/e/f/g/h/i/j/k/l/m/deep.jpg", 42, 30);
+    sized("no.extension.but.dots.jpg", 43, 30);
+    let whole = sized("whole.jpg", 300, 200);
+    let good = 8;
+    // Not photos, in spite of their names.
+    fs::write(photos.join("empty.jpg"), []).unwrap();
+    fs::write(photos.join("text.jpg"), "not a photo at all").unwrap();
+    fs::write(photos.join("start.jpg"), &whole[..20]).unwrap();
+    fs::write(photos.join("zeros.png"), vec![0; 5000]).unwrap();
+    fs::write(photos.join("empty.heic"), []).unwrap();
+    fs::write(photos.join("empty.cr2"), []).unwrap();
+    fs::write(photos.join("text.nef"), "II*\0\u{8}\0\0\0").unwrap();
+    fs::write(photos.join(".hidden.jpg"), &whole).unwrap();
+    fs::create_dir(photos.join("folder.jpg")).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&photos, photos.join("loop")).unwrap();
+        std::os::unix::fs::symlink("nowhere", photos.join("broken.jpg")).unwrap();
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| {
+        ui.progress.thumbs_done >= good && ui.progress.is_idle()
+    });
+    ui.until("rest", |ui| ui.progress.is_idle());
+    std::thread::sleep(Duration::from_millis(700));
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.base.len(), good, "{:?}", ui.progress);
+    assert!(ui.progress.failed >= 4, "{:?}", ui.progress);
+    for photo in &ui.scene.base {
+        let size = [photo.x, photo.y, photo.width, photo.height];
+        assert!(size.iter().all(|v| v.is_finite()) && photo.width > 0.0 && photo.height > 0.0);
+    }
+    // Every one opens.
+    let wants = |ui: &Ui| -> Vec<Want> {
+        let photos = (0..ui.scene.base.len()).map(|i| ui.scene.photo_id(i));
+        photos.map(|id| want(id, Source::Original(8192))).collect()
+    };
+    ui.engine.want(wants(&ui));
+    ui.until("originals", |ui| ui.originals.len() == good);
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn folders_inside_each_other_and_changes_during_an_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..40 {
+        write_photo(&photos.join(format!("{}/{i}.jpg", i % 4)), i, 1);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    // The inner one first, then what is around it.
+    ui.engine.add_folder(photos.join("1"));
+    ui.until_imported(10);
+    let mut inner = ui.scene.snapshot.photos.id.clone();
+    ui.engine.assign(inner.clone(), "Group", "Inner");
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(40);
+    // They are still the same photos, with all that is known about them.
+    assert_eq!(ui.scene.snapshot.folders.len(), 1);
+    let fields = &ui.scene.snapshot.fields;
+    let group = fields.values.iter().find(|v| v.name == "Inner").unwrap();
+    let mut members = group.photos.to_vec();
+    members.sort_unstable();
+    inner.sort_unstable();
+    assert_eq!(members, inner);
+    assert_eq!(
+        ui.scene.copies.iter().max(),
+        Some(&1),
+        "one file was taken for two"
+    );
+    // Removed and added again before anything can finish.
+    for _ in 0..3 {
+        for folder in ui.scene.snapshot.folders.iter() {
+            ui.engine.remove_folder(folder.id);
+        }
+        ui.engine.add_folder(photos.clone());
+        ui.engine.rescan();
+        ui.until("something", |ui| !ui.scene.snapshot.folders.is_empty());
+    }
+    fs::remove_dir_all(photos.join("3")).unwrap();
+    ui.engine.rescan();
+    ui.until_imported(30);
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn imports_of_nothing_of_the_same_twice_and_of_everything() {
+    let dir = tempfile::tempdir().unwrap();
+    let [card, into] = ["card", "library"].map(|name| dir.path().join(name));
+    let mut ui = Ui::start(&dir.path().join("data"));
+    let run = |ui: &mut Ui, paths: Vec<std::path::PathBuf>, how| {
+        let before = ui.brought.len();
+        ui.engine.bring(paths, how, into.clone());
+        ui.until("the import", |ui| ui.brought.len() == before + 1);
+        ui.brought.last().unwrap().1.clone()
+    };
+    for how in [Bring::Copy, Bring::Move] {
+        assert_eq!(run(&mut ui, Vec::new(), how), Brought::default());
+        fs::create_dir_all(card.join("empty")).unwrap();
+        fs::write(card.join("notes.txt"), "hello").unwrap();
+        let result = run(&mut ui, vec![card.clone()], how);
+        assert_eq!((result.photos, result.failed, result.others), (0, 0, 1));
+        // Gone in the meantime, for example with its card.
+        let result = run(&mut ui, vec![dir.path().join("gone.jpg")], how);
+        assert_eq!((result.photos, result.failed), (0, 1), "{result:?}");
+        assert!(result.error.is_some());
+    }
+    // A folder, one inside it, a file in both, and all of it again.
+    for i in 0..6 {
+        write_photo(&card.join(format!("{}/{i}.jpg", i % 2)), i, 1);
+    }
+    let all = vec![
+        card.clone(),
+        card.join("1"),
+        card.join("1/1.jpg"),
+        card.clone(),
+    ];
+    let result = run(&mut ui, all.clone(), Bring::Copy);
+    assert_eq!((result.photos, result.failed), (6, 0), "{result:?}");
+    assert_eq!(listing(&into).len(), 6, "{:?}", listing(&into).len());
+    let result = run(&mut ui, all, Bring::Move);
+    assert_eq!((result.photos, result.known, result.failed), (0, 6, 0));
+    assert_eq!(listing(&into).len(), 6);
+    assert!(card.join("notes.txt").exists() && !card.join("1/1.jpg").exists());
+    ui.until_imported(6);
+    // The library into itself, and a folder that the library is in.
+    let result = run(&mut ui, vec![into.clone()], Bring::Move);
+    assert_eq!((result.photos, result.failed), (0, 0));
+    write_photo(&dir.path().join("outside.jpg"), 9, 1);
+    let result = run(&mut ui, vec![dir.path().to_owned()], Bring::Copy);
+    assert_eq!((result.photos, result.failed), (1, 0), "{result:?}");
+    ui.until_imported(7);
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+/// Whatever the user does, one photo is there once: on the disk and on the screen.
+#[test]
+fn no_way_leads_to_duplicates() {
+    let dir = tempfile::tempdir().unwrap();
+    let [card, renamed, into] = ["card", "card of June", "library"].map(|n| dir.path().join(n));
+    for i in 0..5 {
+        write_photo(&card.join(format!("{i}.jpg")), i, 1);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine
+        .bring(vec![card.clone()], Bring::Copy, into.clone());
+    // At once again from a folder with another name, before anything is known about
+    // the first ones. And once more later.
+    ui.until("the first import", |ui| ui.brought.len() == 1);
+    rename(&card, &renamed);
+    for (i, photo) in fs::read_dir(&renamed).unwrap().flatten().enumerate() {
+        fs::rename(photo.path(), renamed.join(format!("other {i}.jpg"))).unwrap();
+    }
+    write_photo(&renamed.join("new.jpg"), 7, 1);
+    ui.until_imported(5);
+    ui.engine
+        .bring(vec![renamed.clone()], Bring::Copy, into.clone());
+    ui.until("the second import", |ui| ui.brought.len() == 2);
+    ui.until_imported(6);
+    ui.engine
+        .bring(vec![renamed.clone()], Bring::Move, into.clone());
+    ui.until("the third import", |ui| ui.brought.len() == 3);
+    let counts: Vec<_> = ui
+        .brought
+        .iter()
+        .map(|(_, b)| (b.photos, b.known))
+        .collect();
+    assert_eq!(counts, [(5, 0), (1, 5), (0, 6)]);
+    assert!(listing(&renamed).is_empty());
+    assert_eq!(listing(&into).len(), 6);
+
+    // The same folder in other words.
+    ui.engine.add_folder(into.join("card/../card"));
+    ui.engine.add_folder(into.join("card"));
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&into, dir.path().join("link")).unwrap();
+        ui.engine.add_folder(dir.path().join("link"));
+    }
+    #[cfg(windows)]
+    ui.engine
+        .add_folder(into.to_string_lossy().to_uppercase().into());
+    ui.engine.rescan();
+    std::thread::sleep(Duration::from_millis(500));
+    ui.until_imported(6);
+    assert_eq!(
+        ui.scene.snapshot.folders.len(),
+        1,
+        "{:?}",
+        ui.scene.snapshot.folders
+    );
+    assert_eq!(ui.scene.snapshot.photos.len(), 6);
+    assert_eq!(ui.scene.copies, [1; 6]);
+    assert_eq!(ui.problems, [""; 0]);
+}

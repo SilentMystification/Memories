@@ -357,6 +357,36 @@ impl Catalog {
         })
     }
 
+    /// Makes a folder part of the one around it. Its photos stay the same ones, and
+    /// `below` is the way to them from there: empty, or with `/` also at its end.
+    pub fn absorb_folder(&self, inner: FolderId, outer: FolderId, below: String) -> Reply<()> {
+        self.command(move |w| {
+            let values = params![outer.0, below, inner.0];
+            // A file that the outer folder has already stays that one.
+            let sql = "UPDATE OR IGNORE photo SET folder = ?1, path = ?2 || path
+                       WHERE folder = ?3 RETURNING id";
+            let moved: Vec<PhotoId> =
+                w.db.prepare_cached(sql)?
+                    .query_map(values, |r| Ok(PhotoId(r.get::<_, i64>(0)? as u64)))?
+                    .collect::<Result<_, _>>()?;
+            w.db.execute(
+                "UPDATE photo SET raw_folder = ?1, raw_path = ?2 || raw_path
+                 WHERE raw_folder = ?3",
+                values,
+            )?;
+            w.db.execute("DELETE FROM folder WHERE id = ?1", [inner.0])?;
+            Arc::make_mut(&mut w.state.folders).retain(|f| f.id != inner);
+            let columns = Arc::make_mut(&mut w.state.photos);
+            for photo in moved {
+                if let Some(i) = columns.position(photo) {
+                    columns.folder[i] = outer;
+                }
+            }
+            columns.remove_folder(inner);
+            Ok(())
+        })
+    }
+
     /// Forgets a folder and its photos. Does not touch the files.
     pub fn remove_folder(&self, folder: FolderId) -> Reply<()> {
         self.command(move |w| {

@@ -1,5 +1,5 @@
 use memories_cluster::{
-    layout, layout_name, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY,
+    layout, layout_name, Criterion, Field, Layout, Photos, Places, Slot, DRIFT, NO_KEY,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -44,6 +44,9 @@ impl Library {
     }
 }
 
+/// Photos have a diagonal of 1, and each can drift. Less the precision far out.
+const APART: f32 = 1.0 + 2.0 * DRIFT as f32 - 2e-3;
+
 /// Checks nesting and that nothing overlaps, using a grid to find neighbors.
 fn check(layout: &Layout, count: usize) {
     assert_eq!(layout.photos.len(), count);
@@ -55,12 +58,12 @@ fn check(layout: &Layout, count: usize) {
 fn check_places(layout: &Layout) {
     let mut grid: HashMap<(i32, i32), Vec<(f32, f32)>> = HashMap::new();
     for p in &layout.photos {
-        let cell = (p.x.floor() as i32, p.y.floor() as i32);
+        let cell = ((p.x / 1.2).floor() as i32, (p.y / 1.2).floor() as i32);
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &(x, y) in grid.get(&(cell.0 + dx, cell.1 + dy)).into_iter().flatten() {
                     let distance = (p.x - x).hypot(p.y - y);
-                    assert!(distance >= 0.999, "photos {distance} apart");
+                    assert!(distance >= APART, "photos {distance} apart");
                 }
             }
         }
@@ -72,7 +75,7 @@ fn check_places(layout: &Layout) {
         if layout.is_leaf(i) {
             for p in &layout.photos[group.photos.start as usize..group.photos.end as usize] {
                 let distance = (p.x as f64 - group.x).hypot(p.y as f64 - group.y);
-                assert!(distance + 0.5 <= group.radius + 1e-3);
+                assert!(distance + 0.5 + DRIFT <= group.radius + 1e-3);
             }
             continue;
         }
