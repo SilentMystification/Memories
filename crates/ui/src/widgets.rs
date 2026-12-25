@@ -1,8 +1,8 @@
 //! Controls that float above the canvas. They are described anew every frame.
 
 use crate::icons::{self, Icon};
-use crate::shape::Shapes;
-use crate::text::Text;
+use crate::shape::{Effect, Shapes};
+use crate::text::{Style, Text};
 use crate::theme::{alpha, mix, Color, Theme};
 use crate::{Point, Rect};
 use std::collections::HashMap;
@@ -23,21 +23,61 @@ pub struct Interaction {
     pub pressed: Option<Id>,
     /// Released on the control it was pressed on. Lasts one frame.
     pub clicked: Option<Id>,
+    /// Where the pointer is on the control it went down on, or was released.
+    pub pointer: Option<Point>,
+    /// It is a slider that is being dragged.
+    pub sliding: bool,
+    /// Steps to move the slider that has the keyboard focus. Lasts one frame.
+    pub nudge: i32,
     /// Chosen with the Tab key.
     pub focus: Option<Id>,
     /// Controls of the last frame in drawing order.
     targets: Vec<(Id, Rect)>,
+    /// Which of them are sliders.
+    sliders: Vec<Id>,
     /// How far each control has reacted: 0 at rest, about 1 hovered, 2 pressed.
     reactions: HashMap<Id, f32>,
     /// Areas that hide the canvas from the pointer.
     blockers: Vec<Rect>,
+    /// The control under the mouse or a finger, and for how many seconds.
+    touched: Option<(Id, f64)>,
 }
 
+/// How far a control shakes in logical pixels when the mouse reaches it, and how
+/// often in a second at first. It gets slower and stops.
+const SHAKE: f64 = 0.7;
+const SHAKES_PER_SECOND: f64 = 10.0;
+/// Seconds until it is a third as strong and as fast, and until it stops.
+const SHAKE_LASTS: f64 = 0.3;
+const SHAKE_ENDS: f64 = 1.4;
+
 impl Interaction {
+    /// How far the control under the mouse is from its place now, in logical pixels.
+    fn shaken(&self) -> [f32; 2] {
+        let Some((_, seconds)) = self.touched.filter(|_| self.is_shaking()) else {
+            return [0.0; 2];
+        };
+        let left = (-seconds / SHAKE_LASTS).exp();
+        let strength = SHAKE * left;
+        let turn = SHAKES_PER_SECOND * SHAKE_LASTS * (1.0 - left) * std::f64::consts::TAU;
+        [turn.sin(), 0.6 * (turn * 1.3).sin()].map(|wave| (strength * wave) as f32)
+    }
+
+    /// Whether the control under the mouse has not come to rest yet.
+    pub fn is_shaking(&self) -> bool {
+        self.touched
+            .is_some_and(|(_, seconds)| seconds < SHAKE_ENDS)
+    }
+
     /// Lets controls react smoothly. Returns whether any still changes.
     pub fn animate(&mut self, seconds: f64) -> bool {
         let step = 1.0 - (-seconds / 0.05).exp() as f32;
         let mut busy = false;
+        let under = self.hover.and_then(|at| self.target_at(at));
+        self.touched = self.pressed.or(under).map(|id| match self.touched {
+            Some((before, age)) if before == id => (id, age + seconds),
+            _ => (id, 0.0),
+        });
         let reactions = &mut self.reactions;
         for (id, rect) in &self.targets {
             let goal = if self.pressed == Some(*id) {
@@ -67,6 +107,11 @@ impl Interaction {
     pub fn target_at(&self, at: Point) -> Option<Id> {
         let hit = |(_, rect): &&(Id, Rect)| rect.contains(at);
         self.targets.iter().rev().find(hit).map(|(id, _)| *id)
+    }
+
+    /// A control that is dragged sideways.
+    pub fn is_slider(&self, id: Option<Id>) -> bool {
+        id.is_some_and(|id| self.sliders.contains(&id))
     }
 
     /// The pointer is on the interface rather than the canvas.
@@ -111,6 +156,10 @@ pub struct Widgets<'a> {
     clip: Option<Rect>,
     /// Only drawn: it is on its way out and does not react any more.
     pub inert: bool,
+    /// Controls do not shake when the mouse reaches them, as in the settings.
+    pub steady: bool,
+    /// Where a control that shakes is drawn. Text on it can be between two pixels.
+    shaking: Option<Rect>,
     targets: Vec<(Id, Rect)>,
 }
 
@@ -123,6 +172,7 @@ impl<'a> Widgets<'a> {
         scale: f32,
     ) -> Self {
         interaction.blockers.clear();
+        interaction.sliders.clear();
         Self {
             shapes,
             text,
@@ -131,6 +181,8 @@ impl<'a> Widgets<'a> {
             scale,
             clip: None,
             inert: false,
+            steady: false,
+            shaking: None,
             targets: Vec::new(),
         }
     }
@@ -157,6 +209,7 @@ impl<'a> Widgets<'a> {
         }
         self.interaction.targets = self.targets;
         self.interaction.clicked = None;
+        self.interaction.nudge = 0;
     }
 
     pub fn clip(&mut self, rect: Option<Rect>) {
@@ -212,14 +265,21 @@ impl<'a> Widgets<'a> {
 
     /// Where to draw a control, and how strongly to highlight it. It grows when
     /// it appears or is hovered, and gives way under a finger.
-    pub fn alive(&self, rect: Rect, reaction: f32) -> (Rect, f32) {
+    pub fn alive(&mut self, rect: Rect, reaction: f32) -> (Rect, f32) {
         let grow = if reaction > 1.0 {
             2.0 - 4.0 * (reaction - 1.0)
         } else {
             2.0 * reaction
         };
         let highlight = 0.09 * reaction.max(0.0);
-        (rect.inset(-grow * self.scale), highlight)
+        let mut rect = rect.inset(-grow * self.scale);
+        if reaction > 0.0 && !self.steady {
+            let [dx, dy] = self.interaction.shaken();
+            rect.x += dx * reaction * self.scale;
+            rect.y += dy * reaction * self.scale;
+            self.shaking = self.interaction.is_shaking().then_some(rect);
+        }
+        (rect, highlight)
     }
 
     pub fn icon_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
@@ -230,7 +290,7 @@ impl<'a> Widgets<'a> {
     pub fn plain_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
         let s = self.scale;
         let (clicked, reaction) = self.target(id, rect);
-        let (_, highlight) = self.alive(rect, reaction);
+        let (rect, highlight) = self.alive(rect, reaction);
         let back = alpha(self.theme.ink, highlight);
         self.shapes.rounded(rect.inset(6.0 * s), 10.0 * s, back);
         let ink = alpha(self.theme.ink, 0.8);
@@ -242,6 +302,8 @@ impl<'a> Widgets<'a> {
     pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
         let (clicked, reaction) = self.target(id, rect);
         let (rect, highlight) = self.alive(rect, reaction);
+        let shaken = self.interaction.shaken()[0] * reaction.max(0.0);
+        let angle = angle + if self.steady { 0.0 } else { 0.09 * shaken };
         self.surface(rect, 14.0);
         self.shapes
             .rounded(rect, 14.0 * self.scale, alpha(self.theme.ink, highlight));
@@ -290,9 +352,15 @@ impl<'a> Widgets<'a> {
             let at = [left + 9.0 * self.scale, y];
             icons::draw(self.shapes, icon, at, 8.0 * self.scale, 0.0, ink);
         }
-        self.text
-            .draw(self.shapes, &label, left + space, y, size, ink);
+        self.write(&label, [left + space, y], size, ink);
         clicked
+    }
+
+    fn write(&mut self, text: &str, at: [f32; 2], size: f32, color: Color) {
+        let moving = self.shaking.is_some_and(|rect| rect.contains(at));
+        let style = Style::Regular;
+        self.text
+            .draw_styled(self.shapes, text, at, size, color, style, moving);
     }
 
     /// A row with a label, a smaller note and a switch.
@@ -323,6 +391,111 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// A switch that is off because of another one, and cannot be used now.
+    pub fn disabled_toggle(&mut self, rect: Rect, label: &str, note: &str) {
+        let before = std::mem::replace(&mut self.inert, true);
+        self.shapes.effect(Effect {
+            opacity: 0.4,
+            ..Effect::NONE
+        });
+        self.toggle(0, rect, label, note, false);
+        self.shapes.effect(Effect::NONE);
+        self.inert = before;
+    }
+
+    /// Chooses one of several steps by dragging, a tap or the arrow keys. Returns
+    /// the step that is chosen now.
+    pub fn slider(&mut self, id: Id, rect: Rect, steps: usize, step: usize) -> usize {
+        let (chosen, x, reaction) = self.slide(id, rect, steps, step);
+        let s = self.scale;
+        let last = steps.saturating_sub(1).max(1);
+        let y = rect.center()[1];
+        let (left, right) = (x(0), x(last));
+        let faint = alpha(self.theme.ink, 0.25);
+        let accent = self.theme.accent;
+        let track = |to: f32| Rect::new(left, y - 2.0 * s, to - left, 4.0 * s);
+        self.shapes.rounded(track(right), 2.0 * s, faint);
+        self.shapes.rounded(track(x(chosen)), 2.0 * s, accent);
+        for step in 0..=last {
+            let color = if step <= chosen { accent } else { faint };
+            self.shapes.circle([x(step), y], 4.0 * s, color, 0.0, color);
+        }
+        let radius = (11.0 + reaction.clamp(0.0, 2.0)) * s;
+        let border = self.theme.surface;
+        self.shapes
+            .circle([x(chosen), y], radius, accent, 2.0 * s, border);
+        chosen
+    }
+
+    /// The same for colors: the track shows what each step gives.
+    pub fn color_slider(
+        &mut self,
+        id: Id,
+        rect: Rect,
+        steps: usize,
+        step: usize,
+        color: impl Fn(usize) -> Color,
+    ) -> usize {
+        let (chosen, x, reaction) = self.slide(id, rect, steps, step);
+        let s = self.scale;
+        let last = steps.saturating_sub(1).max(1);
+        let (y, half) = (rect.center()[1], 7.0 * s);
+        let (left, right) = (x(0), x(last));
+        let line = alpha(self.theme.ink, 0.35);
+        let around = Rect::new(
+            left - s,
+            y - half - s,
+            right - left + 2.0 * s,
+            2.0 * (half + s),
+        );
+        self.shapes.rounded(around, 3.0 * s, line);
+        const PIECES: usize = 36;
+        let wide = (right - left) / PIECES as f32;
+        for i in 0..PIECES {
+            let from = left + i as f32 * wide;
+            // Up to the end, below the next ones, so that nothing shows between.
+            let piece = Rect::new(from, y - half, right - from, 2.0 * half);
+            self.shapes
+                .rounded(piece, 0.0, color(i * last / (PIECES - 1)));
+        }
+        let radius = (13.0 + reaction.clamp(0.0, 2.0)) * s;
+        let ink = self.theme.ink;
+        self.shapes
+            .circle([x(chosen), y], radius, color(chosen), 3.0 * s, ink);
+        chosen
+    }
+
+    /// The step that is chosen now, where each of them is, and how strongly the
+    /// slider answers to the pointer.
+    fn slide(
+        &mut self,
+        id: Id,
+        rect: Rect,
+        steps: usize,
+        step: usize,
+    ) -> (usize, impl Fn(usize) -> f32 + use<>, f32) {
+        let (clicked, reaction) = self.target(id, rect);
+        if !self.inert {
+            self.interaction.sliders.push(id);
+        }
+        let s = self.scale;
+        let (left, length) = (rect.x + 14.0 * s, rect.w - 28.0 * s);
+        let last = steps.saturating_sub(1).max(1);
+        let dragged = self.interaction.sliding && self.interaction.pressed == Some(id);
+        let held = clicked || dragged;
+        let mut chosen = step.min(last);
+        if let Some(at) = self.interaction.pointer.filter(|_| held) {
+            let share = ((at[0] - left) / length).clamp(0.0, 1.0);
+            chosen = (share * last as f32).round() as usize;
+        }
+        if self.interaction.focus == Some(id) {
+            let nudged = chosen as i64 + self.interaction.nudge as i64;
+            chosen = nudged.clamp(0, last as i64) as usize;
+        }
+        let x = move |step: usize| left + length * step as f32 / last as f32;
+        (chosen, x, reaction)
+    }
+
     /// A wide button with a label and a smaller note.
     pub fn choice(&mut self, id: Id, rect: Rect, label: &str, note: &str) -> bool {
         let (clicked, reaction) = self.target(id, rect);
@@ -349,6 +522,6 @@ impl<'a> Widgets<'a> {
         let size = size * self.scale;
         let text = self.text.fitted(text, size, width);
         let color: Color = alpha(self.theme.ink, opacity);
-        self.text.draw(self.shapes, &text, x, y, size, color);
+        self.write(&text, [x, y], size, color);
     }
 }

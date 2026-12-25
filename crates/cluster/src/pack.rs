@@ -2,6 +2,8 @@
 //! by d3-hierarchy. Circles go, in order, to the free place nearest the origin,
 //! so appending a circle never moves the earlier ones.
 
+use crate::pattern::random;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Circle {
     pub x: f64,
@@ -120,13 +122,145 @@ pub fn pack(circles: &mut [Circle]) {
     }
 }
 
+/// More circles than this fill a circle well enough without looking at all pairs.
+const FEW: usize = 40;
+
+/// Positions circles so that the circle around all of them is small. Only their
+/// radii are read.
+pub fn pack_closely(circles: &mut [Circle]) {
+    let count = circles.len();
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| circles[b].r.total_cmp(&circles[a].r));
+    let mut best = circles.to_vec();
+    pack(&mut best);
+    let mut radius = enclose(&best).r;
+    let mut keep = |order: &[usize], placed: &[Circle]| {
+        let r = enclose(placed).r;
+        if r < radius * 0.999 {
+            radius = r;
+            for (&i, circle) in order.iter().zip(placed) {
+                best[i] = *circle;
+            }
+        }
+    };
+    let mut placed: Vec<Circle> = order.iter().map(|&i| circles[i]).collect();
+    pack(&mut placed);
+    keep(&order, &placed);
+    if (3..=FEW).contains(&count) {
+        // Which order is best cannot be known, so try some. Fewer if each takes
+        // longer.
+        let tries = (3_000_000 / count.pow(4)).clamp(1, 60);
+        let mut seed = 1;
+        for _ in 0..tries {
+            let mut placed: Vec<Circle> = order.iter().map(|&i| circles[i]).collect();
+            fill(&mut placed);
+            keep(&order, &placed);
+            // Swap two neighbors, so that large ones still come early.
+            for _ in 0..2 {
+                seed = random(seed);
+                let i = seed as usize % (count - 1);
+                order.swap(i, i + 1);
+            }
+        }
+    }
+    if (4..=FEW).contains(&count) {
+        squeeze(&mut best);
+    }
+    circles.copy_from_slice(&best);
+}
+
+/// Presses circles together from outside for as long as they give way.
+fn squeeze(circles: &mut [Circle]) {
+    let mut around = enclose(circles);
+    for _ in 0..24 {
+        let goal = around.r * 0.985;
+        let mut new = circles.to_vec();
+        for circle in &mut new {
+            circle.x = (circle.x - around.x) * 0.985;
+            circle.y = (circle.y - around.y) * 0.985;
+        }
+        for _ in 0..150 {
+            for i in 0..new.len() {
+                for j in 0..i {
+                    let (a, b) = (new[i], new[j]);
+                    let (dx, dy) = (a.x - b.x, a.y - b.y);
+                    let distance = dx.hypot(dy).max(1e-9);
+                    let depth = a.r + b.r - distance;
+                    if depth > 0.0 {
+                        // The smaller one gives way more.
+                        let share = b.r * b.r / (a.r * a.r + b.r * b.r);
+                        let (x, y) = (dx / distance * depth, dy / distance * depth);
+                        new[i].x += x * share;
+                        new[i].y += y * share;
+                        new[j].x -= x * (1.0 - share);
+                        new[j].y -= y * (1.0 - share);
+                    }
+                }
+                let out = new[i].x.hypot(new[i].y);
+                let room = goal - new[i].r;
+                if out > room {
+                    new[i].x *= room / out;
+                    new[i].y *= room / out;
+                }
+            }
+        }
+        // What still overlaps a little moves apart, all by the same factor.
+        let mut factor = 1.0f64;
+        for (i, a) in new.iter().enumerate() {
+            for b in &new[..i] {
+                let distance = (a.x - b.x).hypot(a.y - b.y).max(1e-9);
+                factor = factor.max((a.r + b.r) / distance);
+            }
+        }
+        for circle in &mut new {
+            circle.x *= factor;
+            circle.y *= factor;
+        }
+        let now = enclose(&new);
+        if now.r > around.r * 0.999 {
+            break;
+        }
+        circles.copy_from_slice(&new);
+        around = now;
+    }
+}
+
+/// Places circles one by one where the circle around all of them grows least.
+fn fill(circles: &mut [Circle]) {
+    (circles[0].x, circles[0].y) = (0.0, 0.0);
+    (circles[1].x, circles[1].y) = (circles[0].r + circles[1].r, 0.0);
+    for i in 2..circles.len() {
+        let (placed, rest) = circles.split_at_mut(i);
+        let new = &mut rest[0];
+        let around = enclose(placed);
+        let mut best = f64::MAX;
+        let mut at = (0.0, 0.0);
+        for a in 0..i {
+            for b in (0..i).filter(|b| *b != a) {
+                let (a, b) = (placed[a], placed[b]);
+                // Too far from each other to touch both.
+                if (a.x - b.x).hypot(a.y - b.y) > a.r + b.r + 2.0 * new.r {
+                    continue;
+                }
+                let mut spot = *new;
+                touch(b, a, &mut spot);
+                let reach = (spot.x - around.x).hypot(spot.y - around.y);
+                if reach < best && !placed.iter().any(|other| overlap(*other, spot)) {
+                    (best, at) = (reach, (spot.x, spot.y));
+                }
+            }
+        }
+        (new.x, new.y) = at;
+    }
+}
+
 /// Like [`enclose`], but stays centered on the origin while that is nearly as
 /// good. Otherwise everything would shift a little every time.
 pub fn enclose_steadily(circles: &[Circle]) -> Circle {
     let best = enclose(circles);
     let reach = circles.iter().map(|c| c.x.hypot(c.y) + c.r);
     let r = reach.fold(0.0, f64::max);
-    if r <= best.r * 1.1 {
+    if r <= best.r * 1.02 {
         Circle { x: 0.0, y: 0.0, r }
     } else {
         best
@@ -166,6 +300,39 @@ pub fn enclose(circles: &[Circle]) -> Circle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Few circles must not form a line or branch out.
+    #[test]
+    fn few_circles_fill_the_circle_around_them() {
+        let sizes: [&[f64]; 7] = [
+            &[1.0, 1.0, 1.0],
+            &[1.0, 1.0, 1.0, 1.0],
+            &[1.0; 7],
+            &[10.0, 2.0, 2.0, 2.0],
+            &[
+                34.0, 34.0, 18.5, 17.4, 16.6, 14.9, 10.8, 7.9, 7.1, 4.3, 2.1, 0.8,
+            ],
+            &[23.0, 20.7, 10.8, 0.6],
+            &[25.5, 23.2, 23.0, 20.7, 14.4, 10.8, 2.1, 0.8, 0.6],
+        ];
+        // The best known for equal ones, and what is good for the others.
+        let good = [2.155, 2.415, 3.001, 12.2, 72.0, 44.0, 63.0];
+        for (sizes, good) in sizes.iter().zip(good) {
+            let circle = |r: &f64| Circle {
+                x: 0.0,
+                y: 0.0,
+                r: *r,
+            };
+            let mut circles: Vec<Circle> = sizes.iter().map(circle).collect();
+            pack_closely(&mut circles);
+            for (i, a) in circles.iter().enumerate() {
+                assert!(!circles[..i].iter().any(|b| overlap(*a, *b)), "{circles:?}");
+            }
+            let r = enclose(&circles).r;
+            println!("{} circles: {r:.2}", sizes.len());
+            assert!(r < good * 1.02, "{r} instead of {good} for {sizes:?}");
+        }
+    }
     use memories_testkit::Rng;
 
     fn packed(count: usize, seed: u64) -> Vec<Circle> {

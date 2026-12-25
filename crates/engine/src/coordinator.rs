@@ -8,7 +8,7 @@ use crate::scene::{Request, Scene, View};
 use crate::stats::{Sampler, Stats};
 use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
-use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Watched, Work};
+use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::{Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
@@ -168,7 +168,10 @@ struct Coordinator {
     importers: Arc<Importers>,
 
     scene: Arc<Scene>,
-    kept: HashMap<String, Kept>,
+    /// By the name of the criteria.
+    slots: HashMap<String, Slots>,
+    /// By [`work::places_name`].
+    places: HashMap<String, Arc<Places>>,
     epoch: u32,
     /// Shown instead of all photos.
     duplicates: Option<Arc<Vec<DuplicateSet>>>,
@@ -344,7 +347,8 @@ pub(crate) fn run(
         import_limit: cores * 2,
         importers,
         scene: Default::default(),
-        kept: HashMap::new(),
+        slots: HashMap::new(),
+        places: HashMap::new(),
         epoch: 1,
         duplicates: None,
         views: Vec::new(),
@@ -442,8 +446,21 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         let criteria = names.split('/').filter_map(Criterion::from_name);
         out.criteria = criteria.take(MAX_LEVELS).collect();
     }
+    let spacing = number("spacing").and_then(|n| u8::try_from(n).ok());
+    if let Some(spacing) = spacing.filter(|n| Preferences::SPACINGS.contains(n)) {
+        out.spacing = spacing;
+    }
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
+    }
+    if let Some(on) = get("still").and_then(|value| value.parse().ok()) {
+        out.still = on;
+    }
+    if let Some(on) = get("breathing").and_then(|value| value.parse().ok()) {
+        out.breathing = on;
+    }
+    if let Some(on) = get("smooth").and_then(|value| value.parse().ok()) {
+        out.smooth = on;
     }
     if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
         out.system_notices = on;
@@ -455,6 +472,7 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
         out.library = Some(path.into());
     }
+    out.font = get("font").unwrap_or_default();
     if let Some(theme) = get("theme") {
         out.theme = theme;
     }
@@ -883,8 +901,13 @@ impl Coordinator {
             ("ram_percent", new.settings.ram_percent.to_string()),
             ("vram_percent", new.settings.vram_percent.to_string()),
             ("criteria", layout_name(&new.criteria)),
+            ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),
+            ("font", new.font.clone()),
+            ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
+            ("breathing", new.breathing.to_string()),
+            ("smooth", new.smooth.to_string()),
             ("system_notices", new.system_notices.to_string()),
             ("silenced", new.silenced.join("\n")),
             (
@@ -898,7 +921,10 @@ impl Coordinator {
             // Not waited for. A lost preference is not worth a message.
             self.catalog.save_setting(name.into(), value);
         }
-        if (old.criteria != new.criteria) || (old.settings.max_thumb != new.settings.max_thumb) {
+        if old.criteria != new.criteria
+            || old.spacing != new.spacing
+            || old.settings.max_thumb != new.settings.max_thumb
+        {
             self.changed_by_user();
         }
     }
@@ -907,7 +933,8 @@ impl Coordinator {
         self.layout_running = false;
         let name = layout_name(&scene.criteria);
         let (slots, places) = kept;
-        let places = self.keep_places(&name, &scene, places);
+        let places_name = work::places_name(&scene.criteria, scene.spacing);
+        let places = self.keep_places(&places_name, &scene, places);
         let new = scene.layout.new_slots.clone();
         let slots = if new.is_empty() {
             slots
@@ -922,7 +949,8 @@ impl Coordinator {
             self.catalog.save_slots(name.clone(), new);
             Arc::new(all)
         };
-        self.kept.insert(name, (slots, places));
+        self.slots.insert(name, slots);
+        self.places.insert(places_name, places);
 
         self.missing = missing
             .into_iter()
@@ -1213,16 +1241,28 @@ impl Coordinator {
         };
         let criteria = self.preferences.criteria.iter().filter(exists);
         let criteria: Vec<Criterion> = criteria.copied().collect();
-        let kept = self.kept.get(&layout_name(&criteria)).cloned();
+        let spacing = self.preferences.spacing;
+        let slots = self.slots.get(&layout_name(&criteria)).cloned();
+        let places = self.places.get(&work::places_name(&criteria, spacing));
+        let shown = self.scene.spacing;
+        let other = self.places.get(&work::places_name(&criteria, shown));
+        let other = other.filter(|_| shown != spacing && self.scene.criteria == criteria);
+        let (places, other) = (places.cloned(), other.map(|other| (other.clone(), shown)));
         let request = Request {
             snapshot,
             criteria,
+            spacing,
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,
             duplicates: self.duplicates.clone(),
             views: self.views.clone(),
         };
-        let work = Work::Layout { request, kept };
+        let work = Work::Layout {
+            request,
+            slots,
+            places,
+            other,
+        };
         if self.submit(work, Priority::Visible, 0).is_some() {
             self.layout_running = true;
             self.layout_needed = false;

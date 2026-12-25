@@ -21,7 +21,9 @@ pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
-pub use memories_cluster::{Criterion, Group, Layout, DRIFT, MAX_LEVELS};
+pub use memories_cluster::{
+    liveliness, tilt, Criterion, Group, Layout, DRIFT, GROUP_DRIFT, MAX_LEVELS, ROCKING, TILT,
+};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
@@ -52,10 +54,22 @@ pub struct Preferences {
     pub settings: Settings,
     /// What photos are grouped by, outermost first.
     pub criteria: Vec<Criterion>,
+    /// Distance between photos in percent of the usual one. One of
+    /// [`Preferences::SPACINGS`].
+    pub spacing: u8,
     /// Name of the background theme. Only the UI interprets it.
     pub theme: String,
-    /// The photo cloud moves slowly when seen from a distance.
+    /// Family of the font that the user chose. Empty for the usual one of the system.
+    pub font: String,
+    /// Nothing leaves its place by itself, whatever the next two say. What answers to
+    /// the user still moves a little.
+    pub still: bool,
+    /// Photos, groups and clouds drift.
     pub motion: bool,
+    /// Everything slowly grows and shrinks a little.
+    pub breathing: bool,
+    /// Movement is drawn as often as the screen shows pictures, with soft edges.
+    pub smooth: bool,
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
@@ -65,13 +79,32 @@ pub struct Preferences {
     pub library: Option<PathBuf>,
 }
 
+impl Preferences {
+    /// From loose to close together. Even at the last one, photos at rest do not
+    /// overlap.
+    pub const SPACINGS: [u8; 7] = [120, 110, 100, 90, 80, 70, 65];
+
+    pub fn moves(&self) -> bool {
+        self.motion && !self.still
+    }
+
+    pub fn breathes(&self) -> bool {
+        self.breathing && !self.still
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             settings: Settings::default(),
             criteria: vec![Criterion::Year, Criterion::Day],
+            spacing: 100,
             theme: "Midnight".into(),
+            font: String::new(),
+            still: false,
             motion: true,
+            breathing: true,
+            smooth: true,
             system_notices: false,
             silenced: Vec::new(),
             library: None,

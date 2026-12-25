@@ -83,7 +83,7 @@ struct Pointer {
 }
 
 /// Seconds.
-const DOUBLE_TAP: f64 = 0.3;
+pub const DOUBLE_TAP: f64 = 0.3;
 const LONG_PRESS: f64 = 0.5;
 /// How far back the speed of a flick is measured.
 const FLICK: f64 = 0.08;

@@ -7,10 +7,9 @@
 
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-/// Photos drift this far from their place, in photo units.
-pub const DRIFT: f64 = 0.1;
-/// Least distance of two places. Photos have a diagonal of 1, and both can drift.
-const APART: f64 = 1.0 + 2.0 * DRIFT;
+/// Least distance of two places. Photos have a diagonal of 1. This must
+/// never change, or all photos get new places.
+const APART: f64 = 1.2;
 /// Some places want up to this much more distance to earlier ones, so that there
 /// are tight spots and loose ones.
 const ROOM: f64 = 0.5;
@@ -39,7 +38,7 @@ struct Pattern {
 static PATTERN: LazyLock<Mutex<Pattern>> = LazyLock::new(Default::default);
 
 /// SplitMix64. Never the same number twice in a row, not even zero.
-fn random(seed: u64) -> u64 {
+pub(crate) fn random(seed: u64) -> u64 {
     let mut x = seed.wrapping_add(0x9E37_79B9_7F4A_7C15);
     x = (x ^ x >> 30).wrapping_mul(0xBF58_476D_1CE4_E5B9);
     x = (x ^ x >> 27).wrapping_mul(0x94D0_49BB_1331_11EB);
@@ -142,6 +141,59 @@ pub(crate) fn place(places: &[[f32; 2]], slot: u32) -> [f64; 2] {
             let (sin, cos) = (slot as f64 * golden_angle).sin_cos();
             [radius * cos, radius * sin]
         }
+    }
+}
+
+/// Side of the squares that each have one clump or gap, in photo units.
+const CLUMP: f64 = 4.5;
+/// Farthest that a photo is moved at random, on top of that.
+const JITTER: f64 = 0.6;
+
+/// Draws photos together in some spots and apart in others, so that a group does
+/// not look evenly filled. `name` makes every group different. The same place
+/// always moves alike, and the middle stays.
+pub(crate) struct Clumps {
+    name: u64,
+    middle: [f64; 2],
+}
+
+impl Clumps {
+    pub fn new(name: u64) -> Self {
+        let mut clumps = Self {
+            name,
+            middle: [0.0; 2],
+        };
+        clumps.middle = clumps.moved([0.0; 2]);
+        clumps
+    }
+
+    pub fn moved(&self, at: [f64; 2]) -> [f64; 2] {
+        let share = |hash: u64, from: u32| (hash >> from & 0xFFFF) as f64 / 65536.0;
+        let [cx, cy] = at.map(|v| (v / CLUMP).floor());
+        let mut to = at;
+        for (dx, dy) in (-1..=1).flat_map(|x| (-1..=1).map(move |y| (x, y))) {
+            let (x, y) = (cx + dx as f64, cy + dy as f64);
+            let hash = random(self.name ^ (x as i32 as u32 as u64) << 32 ^ y as i32 as u32 as u64);
+            let center = [x + share(hash, 0), y + share(hash, 16)].map(|v| v * CLUMP);
+            let reach = CLUMP * (0.6 + 0.4 * share(hash, 32));
+            // Above 0 it draws photos in, below it pushes them away.
+            let pull = 0.95 * share(hash, 48) - 0.3;
+            let away = [at[0] - center[0], at[1] - center[1]];
+            let near = 1.0 - (away[0] * away[0] + away[1] * away[1]) / (reach * reach);
+            if near > 0.0 {
+                (0..2).for_each(|k| to[k] -= away[k] * pull * near);
+            }
+        }
+        let hash = random(at[0].to_bits() ^ at[1].to_bits().rotate_left(32) ^ self.name);
+        let by = JITTER * share(hash, 32);
+        let [x, y] = direction(hash);
+        let to = [
+            to[0] + x * by - self.middle[0],
+            to[1] + y * by - self.middle[1],
+        ];
+        // Not farther out, or the group would need more room.
+        let inwards = at[0].hypot(at[1]) / to[0].hypot(to[1]).max(1e-9);
+        to.map(|v| v * inwards.min(1.0))
     }
 }
 

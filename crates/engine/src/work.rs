@@ -14,7 +14,7 @@ use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
     RawFile, Relink, Snapshot,
 };
-use memories_cluster::{layout_name, Places, Slot};
+use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
 use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{entropy, Header};
@@ -54,6 +54,25 @@ pub(crate) type Watched = Arc<Mutex<Option<RecommendedWatcher>>>;
 /// Sorted.
 pub(crate) type Slots = Arc<Vec<Slot>>;
 
+/// Where places of groups are saved. Every spacing has its own, so that going back
+/// to one brings everything back. Slots are the same for all.
+pub(crate) fn places_name(criteria: &[Criterion], spacing: u8) -> String {
+    let name = layout_name(criteria);
+    match spacing {
+        100 => name,
+        _ => format!("{name}@{spacing}"),
+    }
+}
+
+/// The places of one spacing for use at another.
+fn scaled(places: &Places, from: u8, to: u8) -> Places {
+    let by = to as f32 / from as f32;
+    let groups = places.iter();
+    groups
+        .map(|(name, at)| (*name, at.map(|v| v * by)))
+        .collect()
+}
+
 /// What a layout has to keep: where photos are in their groups, and where those
 /// groups are.
 pub(crate) type Kept = (Slots, Arc<Places>);
@@ -73,8 +92,11 @@ pub(crate) enum Work {
     Bring(Vec<Shot>, bool, PathBuf),
     Layout {
         request: Request,
-        /// `None` reads them from the catalog.
-        kept: Option<Kept>,
+        slots: Option<Slots>,
+        places: Option<Arc<Places>>,
+        /// Where groups are at another spacing, in percent. They start from
+        /// there if they have not been shown at this one yet.
+        other: Option<(Arc<Places>, u8)>,
     },
     Duplicates(Snapshot),
     /// Looks for damage in these files.
@@ -210,18 +232,37 @@ impl Context {
                 }
                 self.done(Command::Brought(result));
             }
-            Work::Layout { request, kept } => {
-                let kept = kept.clone().unwrap_or_else(|| {
-                    let name = layout_name(&request.criteria);
-                    let saved = self.catalog.slots(&name);
+            Work::Layout {
+                request,
+                slots,
+                places,
+                other,
+            } => {
+                let slots = slots.clone().unwrap_or_else(|| {
+                    let saved = self.catalog.slots(&layout_name(&request.criteria));
                     let saved = saved.unwrap_or_default().into_iter();
                     let mut slots: Vec<Slot> = saved
                         .map(|(photo, place, slot)| Slot { photo, place, slot })
                         .collect();
                     slots.sort_unstable();
-                    let places = self.catalog.places(&name).unwrap_or_default();
-                    (Arc::new(slots), Arc::new(unpack_places(&places)))
+                    Arc::new(slots)
                 });
+                let places = places.clone().unwrap_or_else(|| {
+                    let saved = |spacing| {
+                        let name = places_name(&request.criteria, spacing);
+                        unpack_places(&self.catalog.places(&name).unwrap_or_default())
+                    };
+                    let here = saved(request.spacing);
+                    if !here.is_empty() || request.spacing == 100 && other.is_none() {
+                        return Arc::new(here);
+                    }
+                    let (places, from) = match other {
+                        Some((places, from)) => (places.clone(), *from),
+                        None => (Arc::new(saved(100)), 100),
+                    };
+                    Arc::new(scaled(&places, from, request.spacing))
+                });
+                let kept: Kept = (slots, places);
                 let Built {
                     scene,
                     views,

@@ -6,14 +6,16 @@
 //! large ones first, so that few have to look for one.
 //! New ones go near the group before them.
 
-use crate::pack::{enclose, pack, Circle};
+use crate::pack::{enclose, pack_closely, Circle};
 use std::collections::HashMap;
 
 /// Rounds of pushing neighbors aside.
 const ROUNDS: usize = 60;
 /// Once the arrangement needs this much more space than a new one, it is given
-/// up. That takes many deletions.
+/// up. A few groups are found again anywhere, and many of them fill gaps anyway.
 const LOOSEST: f64 = 1.7;
+const LOOSEST_FEW: f64 = 1.1;
+const FEW: usize = 40;
 
 /// Circles this far into each other still count as apart, relative to the size of
 /// one. Places are saved with less precision than they are computed.
@@ -89,7 +91,7 @@ fn depth(a: &Circle, b: &Circle) -> f64 {
 pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
     let known = old.iter().flatten().count();
     let mut fresh = circles.to_vec();
-    pack(&mut fresh);
+    pack_closely(&mut fresh);
     // Too little to be recognized.
     if known < 2 || known * 4 < circles.len() {
         circles.copy_from_slice(&fresh);
@@ -131,7 +133,12 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
         (circles[i].x, circles[i].y) = free_place(circles, &near, neighbor, r);
         near.add(i, &circles[i]);
     }
-    if enclose(circles).r > LOOSEST * enclose(&fresh).r {
+    let loosest = if circles.len() <= FEW {
+        LOOSEST_FEW
+    } else {
+        LOOSEST
+    };
+    if enclose(circles).r > loosest * enclose(&fresh).r {
         circles.copy_from_slice(&fresh);
     }
 }
@@ -278,8 +285,9 @@ mod tests {
             moved.sort_by(f64::total_cmp);
             // Small ones between large ones that grow have to find another place.
             let (half, most) = (moved[moved.len() / 2], moved[moved.len() * 9 / 10]);
-            assert!(half < 0.12 && most < 0.35, "half moved {half}, most {most}");
-            assert!(enclose(&circles).r < radius * 1.35);
+            assert!(half < 0.15 && most < 0.35, "half moved {half}, most {most}");
+            let grown = enclose(&circles).r / radius;
+            assert!(grown < 1.45, "{grown}");
         }
     }
 

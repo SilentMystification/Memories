@@ -1,5 +1,6 @@
 use memories_cluster::{
-    layout, layout_name, Criterion, Field, Layout, Photos, Places, Slot, DRIFT, NO_KEY,
+    layout, layout_name, liveliness, most_tilt, seed, Criterion, Field, Layout, Photos, Places,
+    Slot, DRIFT, NO_KEY, TILT,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -13,6 +14,8 @@ struct Library {
     taken: Vec<i64>,
     device: Vec<u32>,
     folder: Vec<FolderId>,
+    width: Vec<u32>,
+    height: Vec<u32>,
     fields: Vec<Field>,
 }
 
@@ -24,13 +27,21 @@ impl Library {
             taken: photos.iter().map(|p| p.taken).collect(),
             device: photos.iter().map(|p| p.device.into()).collect(),
             folder: vec![FolderId(1); count],
+            // Lying, standing, square and very wide ones.
+            width: (0..count).map(|i| [6, 6, 2, 1, 6, 5][i % 6]).collect(),
+            height: (0..count).map(|i| [4, 4, 3, 1, 4, 1][i % 6]).collect(),
             fields: Vec::new(),
         }
     }
 
     fn layout(&self, count: usize, criteria: &[Criterion], saved: &[Slot]) -> Layout {
+        self.spaced(count, criteria, saved, 1.0)
+    }
+
+    fn spaced(&self, count: usize, criteria: &[Criterion], saved: &[Slot], spacing: f64) -> Layout {
         let shown: Vec<u32> = (0..count as u32).collect();
-        layout(self.photos(count), &shown, criteria, saved, &Places::new())
+        let photos = self.photos(count);
+        layout(photos, &shown, criteria, saved, &Places::new(), spacing)
     }
 
     fn photos(&self, count: usize) -> Photos<'_> {
@@ -39,43 +50,29 @@ impl Library {
             taken: &self.taken[..count],
             device: &self.device[..count],
             folder: &self.folder[..count],
+            width: &self.width[..count],
+            height: &self.height[..count],
             fields: &self.fields,
         }
     }
 }
 
-/// Photos have a diagonal of 1, and each can drift. Less the precision far out.
-const APART: f32 = 1.0 + 2.0 * DRIFT as f32 - 2e-3;
-
 /// Checks nesting and that nothing overlaps, using a grid to find neighbors.
-fn check(layout: &Layout, count: usize) {
+fn check(library: &Library, layout: &Layout, count: usize) {
     assert_eq!(layout.photos.len(), count);
     let rows: HashSet<u32> = layout.photos.iter().map(|p| p.row).collect();
     assert_eq!(rows.len(), count, "each photo appears once");
     check_places(layout);
+    check_shapes(library, layout, 1.0);
 }
 
 fn check_places(layout: &Layout) {
-    let mut grid: HashMap<(i32, i32), Vec<(f32, f32)>> = HashMap::new();
-    for p in &layout.photos {
-        let cell = ((p.x / 1.2).floor() as i32, (p.y / 1.2).floor() as i32);
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for &(x, y) in grid.get(&(cell.0 + dx, cell.1 + dy)).into_iter().flatten() {
-                    let distance = (p.x - x).hypot(p.y - y);
-                    assert!(distance >= APART, "photos {distance} apart");
-                }
-            }
-        }
-        grid.entry(cell).or_default().push((p.x, p.y));
-    }
-
     for (i, group) in layout.groups.iter().enumerate() {
         let i = i as u32;
         if layout.is_leaf(i) {
             for p in &layout.photos[group.photos.start as usize..group.photos.end as usize] {
                 let distance = (p.x as f64 - group.x).hypot(p.y as f64 - group.y);
-                assert!(distance + 0.5 + DRIFT <= group.radius + 1e-3);
+                assert!(distance + 0.35 <= group.radius + 1e-3);
             }
             continue;
         }
@@ -111,7 +108,7 @@ fn nothing_overlaps_for_any_criteria() {
     ];
     for criteria in lists {
         let result = library.layout(20_000, criteria, &[]);
-        check(&result, 20_000);
+        check(&library, &result, 20_000);
         assert_eq!(result, library.layout(20_000, criteria, &[]));
     }
 }
@@ -146,10 +143,34 @@ fn offsets(library: &Library, layout: &Layout) -> HashMap<PhotoId, (f64, f64)> {
     out
 }
 
-fn assert_kept(old: &HashMap<PhotoId, (f64, f64)>, new: &HashMap<PhotoId, (f64, f64)>) {
-    for (id, (x, y)) in new {
-        if let Some((old_x, old_y)) = old.get(id) {
-            assert!((x - old_x).hypot(y - old_y) < 1e-3, "{id:?} moved");
+/// How far each photo of a group has moved among the others. As a whole they can
+/// shift, to stay in the middle.
+fn moved_among(pairs: &[((f64, f64), (f64, f64))]) -> Vec<f64> {
+    let middle = |part: fn((f64, f64)) -> f64| {
+        let shifts = pairs.iter().map(|(old, new)| part(*new) - part(*old));
+        let mut shifts: Vec<f64> = shifts.collect();
+        shifts.sort_by(f64::total_cmp);
+        shifts.get(shifts.len() / 2).copied().unwrap_or(0.0)
+    };
+    let (x, y) = (middle(|p| p.0), middle(|p| p.1));
+    let moved = |((old_x, old_y), (new_x, new_y)): &((f64, f64), (f64, f64))| {
+        (new_x - old_x - x).hypot(new_y - old_y - y)
+    };
+    pairs.iter().map(moved).collect()
+}
+
+fn assert_kept(library: &Library, old: &Layout, new: &Layout) {
+    let old = offsets(library, old);
+    let now = offsets(library, new);
+    for (i, group) in new.groups.iter().enumerate() {
+        if new.is_leaf(i as u32) {
+            let photos = &new.photos[group.photos.start as usize..group.photos.end as usize];
+            let ids = photos.iter().map(|p| library.id[p.row as usize]);
+            let pairs: Vec<_> = ids
+                .filter_map(|id| Some((*old.get(&id)?, now[&id])))
+                .collect();
+            let moved = moved_among(&pairs);
+            assert!(moved.iter().all(|by| *by < 1e-3), "{moved:?}");
         }
     }
 }
@@ -168,10 +189,9 @@ fn adding_and_hiding_photos_moves_no_saved_slot() {
     assert_eq!(saved.len(), 10_000);
     saved.sort_unstable();
     let new = library.layout(12_000, &criteria, &saved);
-    check(&new, 12_000);
+    check(&library, &new, 12_000);
     assert_eq!(new.new_slots.len(), 2_000);
-    let old_offsets = offsets(&library, &old);
-    assert_kept(&old_offsets, &offsets(&library, &new));
+    assert_kept(&library, &old, &new);
 
     // Hidden photos keep their slots, which new ones must not take.
     saved.extend(new.new_slots);
@@ -183,10 +203,11 @@ fn adding_and_hiding_photos_moves_no_saved_slot() {
         &criteria,
         &saved,
         &Places::new(),
+        1.0,
     );
-    check(&hidden, 8_000);
+    check(&library, &hidden, 8_000);
     assert!(hidden.new_slots.is_empty());
-    assert_kept(&old_offsets, &offsets(&library, &hidden));
+    assert_kept(&library, &old, &hidden);
 }
 
 /// How far photos moved, sorted, relative to the size of the library.
@@ -222,8 +243,8 @@ fn everything_stays_about_where_it_is() {
         // Several times, as over some weeks.
         for count in [first, first, first + 200, first + 400, COUNT] {
             let photos = library.photos(count);
-            let new = layout(photos, &shown[..count], criteria, &saved, &places);
-            check(&new, count);
+            let new = layout(photos, &shown[..count], criteria, &saved, &places, 1.0);
+            check(&library, &new, count);
             saved.extend(&new.new_slots);
             saved.sort_unstable();
             places.extend(new.places());
@@ -260,7 +281,7 @@ fn colliding_and_extreme_slots_are_repaired() {
         })
         .collect();
     let result = library.layout(100, &[], &saved);
-    check(&result, 100);
+    check(&library, &result, 100);
     assert_eq!(result.new_slots.len(), 99);
 }
 
@@ -279,7 +300,7 @@ fn unknown_values_form_their_own_group() {
 fn an_empty_library_has_no_groups() {
     let library = Library::new(5);
     assert!(library.layout(0, &[Day], &[]).groups.is_empty());
-    let hidden = layout(library.photos(5), &[], &[Day], &[], &Places::new());
+    let hidden = layout(library.photos(5), &[], &[Day], &[], &Places::new(), 1.0);
     assert!(hidden.groups.is_empty() && hidden.photos.is_empty());
     assert_eq!(layout_name(&[Device, Day]), "device/day");
 }
@@ -387,12 +408,22 @@ fn photos_stay_in_place_when_they_get_more_values() {
         out
     };
     let (old, new) = (place(&old), place(&new));
-    for (at, (x, y)) in &new {
-        // The first values of some photos took them out of the group without.
-        if let Some((old_x, old_y)) = old.get(at) {
-            assert!((x - old_x).hypot(y - old_y) < 1e-3, "{at:?} moved");
+    // The first values of some photos took them out of the group without. Those
+    // beside them can use the room, and nothing else moves.
+    let mut groups: HashMap<i64, Vec<_>> = HashMap::new();
+    for (at, p) in &new {
+        if let Some(before) = old.get(at) {
+            groups.entry(at.0).or_default().push((*before, *p));
         }
     }
+    let moved: Vec<f64> = groups
+        .values()
+        .flat_map(|pairs| moved_among(pairs))
+        .collect();
+    let few = moved.iter().filter(|by| **by > 1e-3).count();
+    println!("{few} of {} moved", moved.len());
+    assert!(few * 10 < moved.len());
+    assert!(moved.iter().all(|by| *by < 2.0));
 }
 
 /// Run with: cargo test --release -p memories-cluster -- --ignored --nocapture
@@ -421,7 +452,14 @@ fn measure_a_million_photos() {
         let start = Instant::now();
         let places = first.places().collect();
         let shown: Vec<u32> = (0..COUNT as u32).collect();
-        let again = layout(library.photos(COUNT), &shown, criteria, &saved, &places);
+        let again = layout(
+            library.photos(COUNT),
+            &shown,
+            criteria,
+            &saved,
+            &places,
+            1.0,
+        );
         println!(
             "{:15} first {fresh:?}, with saved slots {:?}, {} groups, radius {:.0}",
             layout_name(criteria),
@@ -434,5 +472,98 @@ fn measure_a_million_photos() {
         let mut pairs = places(&first).into_iter().zip(places(&again));
         assert!(pairs.all(|(a, b)| (a.0 - b.0).hypot(a.1 - b.1) < 0.1));
     }
-    check(&library.layout(COUNT, &[Device, Day], &[]), COUNT);
+    check(&library, &library.layout(COUNT, &[Device, Day], &[]), COUNT);
+}
+
+/// Photos cannot cover each other, wherever they drift, upright and tilted.
+fn check_shapes(library: &Library, layout: &Layout, spacing: f64) {
+    let lively = liveliness(spacing);
+    let size = |row: u32| {
+        let row = row as usize;
+        let (w, h) = (library.width[row] as f64, library.height[row] as f64);
+        let (w, h) = (w / w.hypot(h), h / w.hypot(h));
+        let lean = TILT * lively * most_tilt(seed(library.id[row]));
+        let turned = |a: f64, b: f64| a.max(a * lean.cos() + b * lean.sin());
+        [turned(w, h) as f32, turned(h, w) as f32]
+    };
+    let between = (2.0 * DRIFT * lively) as f32;
+    let cell = |v: f32| (v / 1.4).floor() as i32;
+    type Cell = Vec<([f32; 2], [f32; 2])>;
+    let mut grid: HashMap<(i32, i32), Cell> = HashMap::new();
+    for p in &layout.photos {
+        let (at, [w, h]) = ((cell(p.x), cell(p.y)), size(p.row));
+        for (dx, dy) in (-1..=1).flat_map(|x| (-1..=1).map(move |y| (x, y))) {
+            for &([x, y], [ow, oh]) in grid.get(&(at.0 + dx, at.1 + dy)).into_iter().flatten() {
+                let gap_x = (p.x - x).abs() - (w + ow) / 2.0;
+                let gap_y = (p.y - y).abs() - (h + oh) / 2.0;
+                assert!(gap_x.max(gap_y) > between, "gaps of {gap_x} and {gap_y}");
+            }
+        }
+        grid.entry(at).or_default().push(([p.x, p.y], [w, h]));
+    }
+}
+
+#[test]
+fn photos_come_closer_without_overlapping_and_stay_about_where_they_are() {
+    const COUNT: usize = 20_000;
+    let library = Library::new(COUNT);
+    for criteria in [&[][..], &[Day], &[Device, Day]] {
+        let usual = library.layout(COUNT, criteria, &[]);
+        let mut last = f64::MAX;
+        for spacing in [1.2, 0.9, 0.8, 0.7, 0.65] {
+            let start = Instant::now();
+            let result = library.spaced(COUNT, criteria, &[], spacing);
+            let took = start.elapsed();
+            check_places(&result);
+            check_shapes(&library, &result, spacing);
+            let radius = result.groups[0].radius;
+            // Groups grow in steps, so two settings can come out alike.
+            assert!(radius <= last * 1.01, "{radius} at {spacing}");
+            last = radius;
+            let share = radius / usual.groups[0].radius;
+            let (old, new) = (offsets(&library, &usual), offsets(&library, &result));
+            let mut away: Vec<f64> = Vec::new();
+            for (i, group) in result.groups.iter().enumerate() {
+                if result.is_leaf(i as u32) {
+                    let photos = group.photos.start as usize..group.photos.end as usize;
+                    let ids = result.photos[photos].iter();
+                    let ids = ids.map(|p| library.id[p.row as usize]);
+                    let closer = |(x, y): (f64, f64)| (x * spacing, y * spacing);
+                    let pairs: Vec<_> = ids.map(|id| (closer(old[&id]), new[&id])).collect();
+                    away.extend(moved_among(&pairs));
+                }
+            }
+            away.sort_by(f64::total_cmp);
+            let [half, most, all] = [COUNT / 2, COUNT * 99 / 100, COUNT - 1].map(|i| away[i]);
+            println!(
+                "{} {spacing}: radius {share:.2}, away {half:.2} {most:.2} {all:.2}, {took:?}",
+                layout_name(criteria)
+            );
+            // In photos. The user finds them by where they are.
+            assert!(half < 0.5 && most < 1.5 && all < 5.0);
+            // Adding photos moves none of those that are there.
+            let some = library.spaced(COUNT / 2, criteria, &[], spacing);
+            let mut saved = some.new_slots.clone();
+            saved.sort_unstable();
+            let more = library.spaced(COUNT, criteria, &saved, spacing);
+            assert_kept(&library, &some, &more);
+        }
+        assert!(last < 0.8 * usual.groups[0].radius, "much closer");
+    }
+}
+
+/// Run with: cargo test --release -p memories-cluster -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_a_million_photos_close_together() {
+    const COUNT: usize = 1_000_000;
+    let library = Library::new(COUNT);
+    for criteria in [&[][..], &[Year, Day]] {
+        for spacing in [1.0, 0.8, 0.7, 0.65] {
+            let start = Instant::now();
+            library.spaced(COUNT, criteria, &[], spacing);
+            let took = start.elapsed();
+            println!("{} at {spacing}: {took:?}", layout_name(criteria));
+        }
+    }
 }

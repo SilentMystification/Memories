@@ -3,7 +3,7 @@
 use crate::icons::Icon;
 use crate::menu::ease;
 use crate::shape::Effect;
-use crate::theme::{alpha, THEMES};
+use crate::theme::{alpha, Hsv, Own, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
@@ -30,6 +30,8 @@ pub enum Change {
     ForgetFolder(FolderId),
     /// Show or hide the debug overlay.
     Overlay(bool),
+    /// Show what a new user sees.
+    Setup,
 }
 
 #[derive(Default)]
@@ -49,10 +51,20 @@ pub struct Panel {
     /// 0 is hidden, 1 completely open.
     confirm_shown: f32,
     confirm_closing: bool,
+    /// The list of fonts is shown.
+    fonts: bool,
+    /// The background colors that the user mixed last, to go back to them.
+    own: Option<Own>,
+    /// The color at the edge is being mixed, not the one in the middle.
+    edge: bool,
 }
 
 /// Identifiers. Folders count up from here, three per folder.
 const FOLDERS: Id = 1000;
+/// The background that the user mixes, two buttons and three sliders.
+const OWN: Id = 36;
+/// Fonts count up from here. The first stands for the usual one.
+const FONTS: Id = 1 << 20;
 
 impl Panel {
     /// Returns whether it is still moving.
@@ -170,13 +182,55 @@ impl Panel {
         }
         y += all.len().div_ceil(columns) as f32 * (target + gap);
 
+        heading(ui, &mut y, "Photo Density");
+        let note = "How densely packed the Photos in a Cloud are packed";
+        ui.label(note, left, y + 2.0 * s, width, 12.0, 0.7);
+        y += 14.0 * s;
+        let steps = Preferences::SPACINGS;
+        let now = steps.iter().position(|n| *n == preferences.spacing);
+        let now = now.unwrap_or(0);
+        let ends = ["Min", "Max"];
+        let mut room = ends.map(|text| ui.text.width(text, 13.0 * s) + 4.0 * s);
+        if width - room[0] - room[1] < 3.0 * target {
+            // The slider is more important in a tiny window.
+            room = [0.0; 2];
+        } else {
+            let middle = y + target / 2.0;
+            ui.label(ends[0], left, middle, width, 13.0, 0.85);
+            let at = left + width - room[1] + 4.0 * s;
+            ui.label(ends[1], at, middle, width, 13.0, 0.85);
+        }
+        let slider = Rect::new(left + room[0], y, width - room[0] - room[1], target);
+        let chosen = ui.slider(29, slider, steps.len(), now);
+        if chosen != now {
+            set(&|new| new.spacing = steps[chosen]);
+        }
+        y += target + gap;
+
         heading(ui, &mut y, "Background");
-        let cell = (width - gap * (THEMES.len() - 1) as f32) / THEMES.len() as f32;
-        for (i, theme) in THEMES.iter().enumerate() {
-            let rect = Rect::new(left + i as f32 * (cell + gap), y, cell, target);
-            let (clicked, reaction) = ui.target(20 + i as Id, rect);
+        let own = Own::from_name(&preferences.theme);
+        let ready = own.or(self.own).unwrap_or(Own::like(ui.theme));
+        let count = THEMES.len() + 1;
+        let columns = if (width + gap) / count as f32 >= target + gap {
+            count
+        } else {
+            count.div_ceil(2)
+        };
+        let cell = (width - gap * (columns - 1) as f32) / columns as f32;
+        for i in 0..count {
+            let (row, column) = (i / columns, i % columns);
+            let rect = Rect::new(
+                left + column as f32 * (cell + gap),
+                y + row as f32 * (target + gap),
+                cell,
+                target,
+            );
+            let known = THEMES.get(i);
+            let id = if known.is_some() { 20 + i as Id } else { OWN };
+            let (clicked, reaction) = ui.target(id, rect);
             let (rect, _) = ui.alive(rect, reaction);
-            let chosen = theme.name == preferences.theme;
+            let theme = known.copied().unwrap_or_else(|| ready.theme());
+            let chosen = known.map_or(own.is_some(), |theme| theme.name == preferences.theme);
             let (line, color) = if chosen {
                 (3.0 * s, ui.theme.accent)
             } else {
@@ -184,20 +238,103 @@ impl Panel {
             };
             ui.shapes
                 .bordered(rect, 12.0 * s, theme.outside, line, color);
+            let [x, middle] = rect.center();
             ui.shapes
-                .circle(rect.center(), 11.0 * s, theme.inside, 0.0, theme.inside);
+                .circle([x, middle], 11.0 * s, theme.inside, 0.0, theme.inside);
+            if known.is_none() {
+                // Three dots: there is more to choose.
+                for dot in [-6.0, 0.0, 6.0] {
+                    let at = [x + dot * s, middle];
+                    ui.shapes.circle(at, 2.0 * s, theme.ink, 0.0, theme.ink);
+                }
+            }
             if clicked {
-                set(&|new| new.theme = theme.name.to_owned());
+                let name = known.map_or_else(|| ready.name(), |theme| theme.name.to_owned());
+                set(&|new| new.theme = name.clone());
             }
         }
-        y += target + gap;
-
-        let toggle = Rect::new(left, y, width, 56.0 * s);
-        let note = "The photo cloud drifts at a distance";
-        if ui.toggle(25, toggle, "Slow movement", note, preferences.motion) {
-            set(&|new| new.motion = !new.motion);
+        y += count.div_ceil(columns) as f32 * (target + gap);
+        if let Some(own) = own {
+            self.own = Some(own);
+            let half = (width - gap) / 2.0;
+            for (i, name) in ["Middle", "Edge"].into_iter().enumerate() {
+                let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
+                if ui.button(OWN + 1 + i as Id, rect, None, name, self.edge == (i == 1)) {
+                    self.edge = i == 1;
+                }
+            }
+            y += target + gap;
+            let which = self.edge as usize;
+            for (part, name) in ["Color", "Strength", "Brightness"].into_iter().enumerate() {
+                let room = 84.0 * s;
+                ui.label(name, left, y + target / 2.0, room, 13.0, 0.85);
+                let slider = Rect::new(left + room, y, width - room, target);
+                let with = |step: usize| {
+                    let mut new = own;
+                    new.0[which].parts[part] = step as u8;
+                    new
+                };
+                let shown = |step: usize| {
+                    let mut color = with(step).0[which];
+                    if part == 0 {
+                        // Hues can be told apart even while the color is dark.
+                        color.parts[1..].copy_from_slice(&[40, 45]);
+                    }
+                    color.color()
+                };
+                let now = own.0[which].parts[part] as usize;
+                let steps = Hsv::STEPS[part] as usize + 1;
+                let chosen = ui.color_slider(OWN + 3 + part as Id, slider, steps, now, shown);
+                if chosen != now {
+                    set(&|new| new.theme = with(chosen).name());
+                }
+                y += target + gap;
+            }
         }
-        y += toggle.h + gap;
+
+        heading(ui, &mut y, "Animation");
+        type Switch = fn(&mut Preferences) -> &mut bool;
+        let still = preferences.still;
+        let switches: [(Id, &str, &str, bool, Switch); 4] = [
+            (
+                34,
+                "Disable All Movement",
+                "Photos, groups and clouds stay in place",
+                still,
+                |new| &mut new.still,
+            ),
+            (
+                25,
+                "Animated Movement",
+                "Photos, groups and clouds drift",
+                preferences.moves(),
+                |new| &mut new.motion,
+            ),
+            (
+                35,
+                "Animated Breathing",
+                "Everything slowly grows and shrinks a little",
+                preferences.breathes(),
+                |new| &mut new.breathing,
+            ),
+            (
+                42,
+                "Smooth Animation",
+                "Softer edges and more frames. Uses more power",
+                preferences.smooth,
+                |new| &mut new.smooth,
+            ),
+        ];
+        for (i, (id, name, note, on, switch)) in switches.into_iter().enumerate() {
+            let toggle = Rect::new(left, y, width, 56.0 * s);
+            y += toggle.h + gap;
+            // The first one decides about the next two.
+            if (1..=2).contains(&i) && still {
+                ui.disabled_toggle(toggle, name, note);
+            } else if ui.toggle(id, toggle, name, note, on) {
+                set(&|new| *switch(new) = !on);
+            }
+        }
 
         // Phones have no way to show them yet.
         if !cfg!(any(target_os = "android", target_os = "ios")) {
@@ -222,6 +359,29 @@ impl Panel {
                 set(&|new| new.silenced.clear());
             }
             y += target + gap;
+        }
+
+        heading(ui, &mut y, "Font");
+        let usual = "Usual font of the system";
+        let font = &preferences.font;
+        let shown = if font.is_empty() { usual } else { font };
+        let button = Rect::new(left, y, width, target);
+        if ui.button(32, button, None, shown, self.fonts) {
+            self.fonts = !self.fonts;
+        }
+        y += target + gap;
+        if self.fonts {
+            let families = ui.text.families().to_vec();
+            let all = std::iter::once("").chain(families.iter().map(String::as_str));
+            for (i, name) in all.enumerate() {
+                let row = Rect::new(left, y, width, target);
+                y += target + 2.0 * s;
+                let label = if name.is_empty() { usual } else { name };
+                if ui.button(FONTS + i as Id, row, None, label, name == font) {
+                    set(&|new| new.font = name.to_owned());
+                }
+            }
+            y += gap;
         }
 
         heading(ui, &mut y, "Largest thumbnail");
@@ -348,7 +508,12 @@ impl Panel {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;
         }
-        y += gap;
+        heading(ui, &mut y, "Debug");
+        let setup = Rect::new(left, y, width, target);
+        if ui.button(33, setup, None, "Show first-time setup", false) {
+            change = Some(Change::Setup);
+        }
+        y += target + gap;
         let toggle = Rect::new(left, y, width, 56.0 * s);
         let note = "Memory, threads, GPUs and disks";
         if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
@@ -361,7 +526,7 @@ impl Panel {
     }
 }
 
-fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
+pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
     match criterion {
         Criterion::Device => "Device",
         Criterion::Folder => "Folder",

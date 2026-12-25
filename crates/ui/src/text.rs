@@ -5,7 +5,7 @@ use crate::theme::Color;
 use crate::Rect;
 use std::collections::HashMap;
 use swash::scale::{Render, ScaleContext, Source};
-use swash::zeno::Format;
+use swash::zeno::{Angle, Format, Transform};
 use swash::{CacheKey, FontRef};
 
 /// Side of the square atlas, one byte per pixel.
@@ -53,12 +53,32 @@ impl Font {
     }
 }
 
-/// Loaded once. Finding them reads the disk, so do it off the UI thread.
+/// How a piece of text looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Style {
+    #[default]
+    Regular,
+    Bold,
+    Italic,
+}
+
+/// Finding and loading them reads the disk, so do it off the UI thread.
 #[derive(Default)]
-pub struct Fonts(Vec<Font>);
+pub struct Fonts {
+    /// The interface font, then those for characters it lacks.
+    fonts: Vec<Font>,
+    /// Of the family of the first one, if it has them.
+    bold: Option<Font>,
+    italic: Option<Font>,
+    /// What was asked for.
+    pub(crate) family: String,
+    /// All families that can show text, for the user to choose from.
+    pub(crate) families: Vec<String>,
+}
 
 impl Fonts {
-    pub fn load() -> Self {
+    /// `family` is what the user chose, or empty for the usual font of the system.
+    pub fn load(family: &str) -> Self {
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         if cfg!(target_os = "android") {
@@ -71,8 +91,10 @@ impl Fonts {
             })
         }
         let named = |name: &&str| find(&db, fontdb::Family::Name(name));
-        let main = FAMILIES
+        let chosen = (!family.is_empty()).then_some(family);
+        let main = chosen
             .iter()
+            .chain(&FAMILIES)
             .find_map(named)
             .or_else(|| find(&db, fontdb::Family::SansSerif))
             .or_else(|| db.faces().next().map(|face| face.id));
@@ -91,28 +113,80 @@ impl Fonts {
                 })
             })?
         };
-        Self(ids.into_iter().filter_map(load).collect())
+        let family_of = |id| db.face(id)?.families.first().map(|(name, _)| name.clone());
+        let main = ids.first().copied().and_then(family_of);
+        let styled = |weight, style| {
+            let id = db.query(&fontdb::Query {
+                families: &[fontdb::Family::Name(main.as_deref()?)],
+                weight,
+                style,
+                ..Default::default()
+            })?;
+            // The closest one is found, which can be the plain one.
+            let face = db.face(id)?;
+            let fits = match style {
+                fontdb::Style::Normal => face.weight >= fontdb::Weight::SEMIBOLD,
+                _ => face.style != fontdb::Style::Normal,
+            };
+            fits.then(|| load(id)).flatten()
+        };
+        let bold = styled(fontdb::Weight::BOLD, fontdb::Style::Normal);
+        let italic = styled(fontdb::Weight::NORMAL, fontdb::Style::Italic);
+        let readable = |face: &&fontdb::FaceInfo| {
+            let letters = |data: &[u8], index: u32| {
+                let map = FontRef::from_index(data, index as usize)?.charmap();
+                Some("Aaz09".chars().all(|c| map.map(c) != 0))
+            };
+            // Vertical variants of others begin with an @.
+            !face.families.iter().any(|(name, _)| name.starts_with('@'))
+                && db.with_face_data(face.id, letters).flatten() == Some(true)
+        };
+        let faces = db
+            .faces()
+            .filter(|face| face.style == fontdb::Style::Normal);
+        let names = faces.filter(readable).filter_map(|face| family_of(face.id));
+        let mut families: Vec<String> = names.collect();
+        families.sort_by_key(|name| name.to_lowercase());
+        families.dedup();
+        Self {
+            fonts: ids.into_iter().filter_map(load).collect(),
+            bold,
+            italic,
+            family: family.to_owned(),
+            families,
+        }
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.fonts.is_empty()
     }
 
     /// Font and glyph for a character. The first font shows a box if none has it.
-    fn find(&self, c: char) -> Option<(usize, u16)> {
-        let glyph = |(i, font): (usize, &Font)| match font.as_ref().charmap().map(c) {
-            0 => None,
-            glyph => Some((i, glyph)),
+    /// The last value tells whether the font has the style itself.
+    fn find(&self, c: char, style: Style) -> Option<(FontRef<'_>, u16, bool)> {
+        let own = match style {
+            Style::Regular => None,
+            Style::Bold => self.bold.as_ref(),
+            Style::Italic => self.italic.as_ref(),
         };
-        let found = self.0.iter().enumerate().find_map(glyph);
-        found.or((!self.0.is_empty()).then_some((0, 0)))
+        let glyph = |font: &Font| match font.as_ref().charmap().map(c) {
+            0 => None,
+            glyph => Some(glyph),
+        };
+        if let Some((font, id)) = own.and_then(|font| Some((font, glyph(font)?))) {
+            return Some((font.as_ref(), id, true));
+        }
+        let plain = style == Style::Regular;
+        let mut fonts = self.fonts.iter();
+        let found = fonts.find_map(|font| Some((font.as_ref(), glyph(font)?, plain)));
+        found.or_else(|| Some((self.fonts.first()?.as_ref(), 0, plain)))
     }
 }
 
 impl std::fmt::Debug for Fonts {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_list()
-            .entries(self.0.iter().map(|x| x.index))
+            .entries(self.fonts.iter().map(|x| x.index))
             .finish()
     }
 }
@@ -129,7 +203,7 @@ struct Glyph {
 pub struct Text {
     fonts: Fonts,
     context: ScaleContext,
-    glyphs: HashMap<(char, u32), Glyph>,
+    glyphs: HashMap<(char, u32, Style), Glyph>,
     pub pixels: Vec<u8>,
     /// The atlas changed and must be uploaded.
     pub changed: bool,
@@ -189,8 +263,9 @@ impl Text {
         }
     }
 
-    fn glyph(&mut self, c: char, size: u32) -> Option<Glyph> {
-        if let Some(glyph) = self.glyphs.get(&(c, size)) {
+    fn glyph(&mut self, c: char, size: u32, style: Style) -> Option<Glyph> {
+        let key = (c, size, style);
+        if let Some(glyph) = self.glyphs.get(&key) {
             return Some(*glyph);
         }
         if c == '★' {
@@ -202,35 +277,43 @@ impl Text {
                 atlas: [0.0; 4],
             };
             let corner = [0.0, -0.85 * size as f32];
-            return Some(self.keep(c, size, glyph, corner, [side, side], &pixels));
+            return Some(self.keep(key, glyph, corner, [side, side], &pixels));
         }
-        let (font, id) = self.fonts.find(c)?;
-        let font = self.fonts.0[font].as_ref();
+        let (font, id, real) = self.fonts.find(c, style)?;
         let advance = font.glyph_metrics(&[]).scale(size as f32).advance_width(id);
         let mut scaler = self.context.builder(font).size(size as f32).build();
-        let image = Render::new(&[Source::Outline])
-            .format(Format::Alpha)
-            .render(&mut scaler, id);
+        let mut render = Render::new(&[Source::Outline]);
+        render.format(Format::Alpha);
+        match style {
+            Style::Bold if !real => {
+                render.embolden(size as f32 * 0.03);
+            }
+            Style::Italic if !real => {
+                let lean = Transform::skew(Angle::from_degrees(12.0), Angle::ZERO);
+                render.transform(Some(lean));
+            }
+            _ => {}
+        }
+        let image = render.render(&mut scaler, id);
         let glyph = Glyph {
             advance,
             rect: Rect::default(),
             atlas: [0.0; 4],
         };
         let Some(image) = image.filter(|i| i.placement.width > 0) else {
-            self.glyphs.insert((c, size), glyph);
+            self.glyphs.insert(key, glyph);
             return Some(glyph);
         };
         let placement = image.placement;
         let corner = [placement.left as f32, -placement.top as f32];
         let sides = [placement.width, placement.height];
-        Some(self.keep(c, size, glyph, corner, sides, &image.data))
+        Some(self.keep(key, glyph, corner, sides, &image.data))
     }
 
     /// Copies a glyph into the atlas. `corner` is its top left from the pen.
     fn keep(
         &mut self,
-        c: char,
-        size: u32,
+        key: (char, u32, Style),
         mut glyph: Glyph,
         corner: [f32; 2],
         [w, h]: [u32; 2],
@@ -255,14 +338,23 @@ impl Text {
         self.changed = true;
         glyph.rect = Rect::new(corner[0], corner[1], w as f32, h as f32);
         glyph.atlas = [x as f32, y as f32, w as f32, h as f32];
-        self.glyphs.insert((c, size), glyph);
+        self.glyphs.insert(key, glyph);
         glyph
     }
 
+    /// Families for the user to choose from.
+    pub fn families(&self) -> &[String] {
+        &self.fonts.families
+    }
+
     pub fn width(&mut self, text: &str, size: f32) -> f32 {
+        self.styled_width(text, size, Style::Regular)
+    }
+
+    pub fn styled_width(&mut self, text: &str, size: f32, style: Style) -> f32 {
         let size = size.round().max(1.0) as u32;
         text.chars()
-            .filter_map(|c| self.glyph(c, size))
+            .filter_map(|c| self.glyph(c, size, style))
             .map(|glyph| glyph.advance)
             .sum()
     }
@@ -306,22 +398,38 @@ impl Text {
         size: f32,
         color: Color,
     ) {
+        self.draw_styled(shapes, text, [x, y], size, color, Style::Regular, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn draw_styled(
+        &mut self,
+        shapes: &mut Shapes,
+        text: &str,
+        [x, y]: [f32; 2],
+        size: f32,
+        color: Color,
+        style: Style,
+        moving: bool,
+    ) {
         let size = size.round().max(1.0) as u32;
-        let mut pen = x.round();
+        // Letters are sharpest on whole pixels, but would jump from one to the next.
+        let on = |at: f32| if moving { at } else { at.round() };
+        let mut pen = on(x);
         // Lowercase letters look centered when the baseline is this far below.
-        let baseline = (y + size as f32 * 0.35).round();
+        let baseline = on(y + size as f32 * 0.35);
         for c in text.chars() {
-            let Some(glyph) = self.glyph(c, size) else {
+            let Some(glyph) = self.glyph(c, size, style) else {
                 continue;
             };
             if glyph.rect.w > 0.0 {
                 let rect = Rect::new(
-                    (pen + glyph.rect.x).round(),
+                    on(pen + glyph.rect.x),
                     baseline + glyph.rect.y,
                     glyph.rect.w,
                     glyph.rect.h,
                 );
-                shapes.glyph(rect, glyph.atlas, color);
+                shapes.glyph(rect, glyph.atlas, color, moving);
             }
             pen += glyph.advance;
         }

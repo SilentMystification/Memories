@@ -4,13 +4,15 @@
 //! photos whose centers are at least 1 apart never overlap.
 
 mod criteria;
+mod motion;
 mod pack;
 mod pattern;
 mod scatter;
 mod settle;
+mod tight;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
-pub use pattern::DRIFT;
+pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING, TILT};
 
 use memories_core::{FolderId, PhotoId};
 use pack::Circle;
@@ -21,7 +23,7 @@ pub const MAX_LEVELS: usize = 4;
 /// `Group::parent` of the root.
 pub const NO_PARENT: u32 = u32::MAX;
 /// Space around a group of groups, relative to its radius.
-const GROUP_MARGIN: f64 = 0.06;
+const GROUP_MARGIN: f64 = 0.08;
 
 /// Every known photo, one entry per photo in each slice.
 #[derive(Clone, Copy)]
@@ -32,6 +34,9 @@ pub struct Photos<'a> {
     /// `u32::MAX` when unknown.
     pub device: &'a [u32],
     pub folder: &'a [FolderId],
+    /// Pixels. Only their relation matters.
+    pub width: &'a [u32],
+    pub height: &'a [u32],
     /// The fields among the criteria. Others are ignored, and photos have no
     /// value in one that is not here.
     pub fields: &'a [Field],
@@ -171,18 +176,23 @@ impl Sorted {
 /// A photo with a saved slot keeps its position within its group. Groups are sized
 /// in steps and start from where they are in `places`, so they move only as far as
 /// others need that have grown.
+///
+/// `spacing` is the distance between photos relative to the usual one. Below 1
+/// they are as close as their shapes allow, and still do not overlap at rest.
 pub fn layout(
     photos: Photos,
     shown: &[u32],
     criteria: &[Criterion],
     saved: &[Slot],
     places: &Places,
+    spacing: f64,
 ) -> Layout {
     assert!(criteria.len() <= MAX_LEVELS);
     let count = photos.id.len();
     assert!(
         photos.taken.len() == count && photos.device.len() == count && photos.folder.len() == count
     );
+    assert!(photos.width.len() == count && photos.height.len() == count);
     let mut is_shown = vec![false; count];
     for &row in shown {
         is_shown[row as usize] = true;
@@ -241,6 +251,8 @@ pub fn layout(
     out.photos.reserve(shown.len());
     if !sorted.is_empty() {
         let known = Known {
+            photos,
+            spacing,
             saved,
             places,
             keys: fields
@@ -274,6 +286,8 @@ pub fn layout(
 
 /// What is the same for all groups.
 struct Known<'a> {
+    photos: Photos<'a>,
+    spacing: f64,
     saved: &'a [Slot],
     places: &'a Places,
     /// For each level by a field: the key of each value.
@@ -319,7 +333,7 @@ fn build(
             members,
             name ^ name >> 29,
             members[0].place,
-            known.saved,
+            known,
             &mut out.photos,
             &mut out.new_slots,
         )
@@ -385,10 +399,10 @@ fn build(
     Some(index)
 }
 
-/// Rounds up in steps of 10%, so that small growth does not resize a group and
+/// Rounds up in steps of 5%, so that small growth does not resize a group and
 /// push its neighbors around.
 fn round_up(radius: f64) -> f64 {
-    const STEP: f64 = 1.1;
+    const STEP: f64 = 1.05;
     let rounded = STEP.powf((radius.ln() / STEP.ln()).ceil());
     // Guard against rounding down by a hair in the logarithm.
     rounded.max(radius)

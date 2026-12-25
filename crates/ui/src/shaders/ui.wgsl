@@ -28,12 +28,29 @@ fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Var
         high = max(shape.rect.xy, shape.rect.zw);
         margin = shape.params.y + 1.0;
     } else if shape.params.x == 1.0 {
-        margin = 0.0;
+        // Text that moves is spread over two pixels at its edges.
+        margin = shape.params.y;
     }
     low = max(low - margin, shape.clip.xy);
     high = max(min(high + margin, shape.clip.zw), low);
     let at = mix(low, high, corner(v));
     return Varying(to_clip(at), at, i);
+}
+
+// A glyph between its pixels. There is nothing beyond its area in the atlas.
+fn between(at: vec2f, atlas: vec4f) -> f32 {
+    let first = floor(at);
+    let share = at - first;
+    var sum = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let step = corner(i);
+        let texel = first + step;
+        if all(texel >= vec2f()) && all(texel < atlas.zw) {
+            let weight = mix(1.0 - share, share, step);
+            sum += weight.x * weight.y * textureLoad(glyphs, vec2i(texel + atlas.xy), 0).r;
+        }
+    }
+    return sum;
 }
 
 @fragment
@@ -44,8 +61,12 @@ fn fragment(in: Varying) -> @location(0) vec4f {
     if shape.params.x == 1.0 {
         // One to one, except while a menu grows or shrinks.
         let inside = (in.at - shape.rect.xy) / shape.rect.zw * shape.extra.zw;
-        let texel = vec2i(floor(inside) + shape.extra.xy);
-        coverage = textureLoad(glyphs, texel, 0).r;
+        if shape.params.y > 0.0 {
+            coverage = between(inside - 0.5, shape.extra);
+        } else {
+            let texel = vec2i(floor(inside) + shape.extra.xy);
+            coverage = textureLoad(glyphs, texel, 0).r;
+        }
     } else if shape.params.x == 2.0 {
         let along = shape.rect.zw - shape.rect.xy;
         let from_start = in.at - shape.rect.xy;

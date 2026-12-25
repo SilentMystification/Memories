@@ -326,9 +326,14 @@ fn marks(
     for n in 0..5 {
         let place = Rect::new(left + n as f32 * step, rect.y, step.max(side), side);
         let (clicked, reaction) = ui.target(first + n as Id, place);
-        let (_, highlight) = ui.alive(place, reaction);
+        let (moved, highlight) = ui.alive(place, reaction);
         let ink = alpha(ui.theme.ink, highlight);
-        let back = Rect::new(place.x, place.y, step, side);
+        let back = Rect::new(
+            moved.center()[0] - step / 2.0,
+            moved.center()[1] - side / 2.0,
+            step,
+            side,
+        );
         ui.shapes.rounded(back, 10.0 * ui.scale, ink);
         draw(ui, n, back.center());
         if clicked {

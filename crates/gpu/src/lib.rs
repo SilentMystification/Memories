@@ -47,6 +47,13 @@ impl Gpu {
         wgpu::Instance::new(wanted)
     }
 
+    /// `MEMORIES_GPU=intel` leaves only GPUs with that in their name, to try the app
+    /// on each of several.
+    fn is_wanted(name: &str) -> bool {
+        let wanted = std::env::var("MEMORIES_GPU").unwrap_or_default();
+        name.to_lowercase().contains(&wanted.to_lowercase())
+    }
+
     /// Every distinct GPU, fastest kind first. Empty if there is none.
     pub fn all() -> Vec<Self> {
         let instance = Self::instance();
@@ -60,6 +67,9 @@ impl Gpu {
         let mut gpus: Vec<Self> = Vec::new();
         for adapter in adapters {
             let info = adapter.get_info();
+            if !Self::is_wanted(&info.name) {
+                continue;
+            }
             // Windows lists each GPU once for Vulkan and once for Direct3D.
             let known = gpus.iter().any(|gpu| {
                 gpu.info.backend != info.backend
@@ -82,7 +92,16 @@ impl Gpu {
             compatible_surface: Some(surface),
             ..Default::default()
         }))?;
-        Ok(Self::open(adapter)?)
+        if Self::is_wanted(&adapter.get_info().name) {
+            return Ok(Self::open(adapter)?);
+        }
+        let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+        let other = all.into_iter().find(|adapter| {
+            Self::is_wanted(&adapter.get_info().name) && adapter.is_surface_supported(surface)
+        });
+        Ok(Self::open(
+            other.ok_or("no GPU has the name in MEMORIES_GPU")?,
+        )?)
     }
 
     /// Runs shaders on the CPU, for example lavapipe. Fine for correctness

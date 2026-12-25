@@ -46,6 +46,8 @@ pub struct Shared {
     last_view: ViewId,
     /// Where photos are copied to if the user has not chosen a place.
     usual_library: PathBuf,
+    /// The font that is there or on its way.
+    font: String,
 }
 
 impl Shared {
@@ -76,11 +78,24 @@ impl Shared {
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
             usual_library: "Memories".into(),
+            font: String::new(),
         }
     }
 
     pub fn set_fonts(&mut self, fonts: Fonts) {
-        self.text.set_fonts(fonts);
+        // The user may have chosen another one in the meantime.
+        if fonts.family == self.font {
+            self.text.set_fonts(fonts);
+        }
+    }
+
+    /// The font to load now with [`Fonts::load`], away from the UI thread, if the
+    /// user has chosen another one.
+    pub fn take_font_request(&mut self) -> Option<String> {
+        (self.font != self.preferences.font).then(|| {
+            self.font = self.preferences.font.clone();
+            self.font.clone()
+        })
     }
 
     /// Takes a folder chosen for [`crate::Action::PickFolder`].
@@ -168,6 +183,12 @@ impl Shared {
         new.silenced.extend(names);
         new.silenced.sort();
         new.silenced.dedup();
+        self.set_preferences(new);
+    }
+
+    /// For tests.
+    #[doc(hidden)]
+    pub fn change_preferences(&mut self, new: Preferences) {
         self.set_preferences(new);
     }
 
@@ -277,7 +298,7 @@ impl Shared {
         self.overlay.is_on().then(|| self.overlay.samples())
     }
 
-    pub(crate) fn theme(&self) -> &'static Theme {
+    pub(crate) fn theme(&self) -> Theme {
         by_name(&self.preferences.theme)
     }
 

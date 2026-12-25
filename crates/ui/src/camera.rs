@@ -166,6 +166,31 @@ impl Camera {
         self.target.zoom = (self.target.zoom * factor as f64).clamp(low, high);
     }
 
+    /// Zooms in smoothly on something with this center and size, which moves to the
+    /// middle of the window meanwhile. Returns false, and does nothing, once it
+    /// fills the window: then the user looks at a part of it.
+    pub fn zoom_on(&mut self, [x, y]: [f64; 2], size: [f64; 2], factor: f32) -> bool {
+        if self.target.zoom >= self.fit(size[0], size[1]) * 0.999 {
+            return false;
+        }
+        let from = self.goal().view;
+        let zoom = (from.zoom * factor as f64).min(self.limits().1);
+        // What is left of the way to the middle, in pixels, shrinks faster than the
+        // photo grows.
+        let left = (from.zoom / zoom).powi(3);
+        self.fling = [0.0; 2];
+        self.anchor = None;
+        self.pinching = 0.0;
+        self.flying = false;
+        self.zoom_point = [x, y];
+        self.target = View {
+            x: x + (from.x - x) * left,
+            y: y + (from.y - y) * left,
+            zoom,
+        };
+        true
+    }
+
     /// Glides by a distance in pixels.
     pub fn glide(&mut self, dx: f32, dy: f32) {
         self.anchor = None;
@@ -189,6 +214,13 @@ impl Camera {
         self.flying = true;
     }
 
+    /// Like [`Camera::fly_to`], but shows the longer side with `pixels`, or fewer
+    /// if the window is too small for that.
+    pub fn fly_to_size(&mut self, x: f64, y: f64, size: [f64; 2], pixels: f64) {
+        self.fly_to(x, y, size[0], size[1]);
+        self.target.zoom = self.target.zoom.min(pixels / size[0].max(size[1]));
+    }
+
     fn fit(&self, width: f64, height: f64) -> f64 {
         (self.size[0] as f64 / width).min(self.size[1] as f64 / height) * 0.9
     }
@@ -210,6 +242,15 @@ impl Camera {
 
     pub fn shortest_side(&self) -> f64 {
         self.size[0].min(self.size[1]) as f64
+    }
+
+    /// What is seen has moved away from the origin by a factor, and then by some
+    /// distance.
+    pub fn follow(&mut self, factor: f64, [dx, dy]: [f64; 2]) {
+        self.anchor = None;
+        for view in [&mut self.view, &mut self.target] {
+            (view.x, view.y) = (view.x * factor + dx, view.y * factor + dy);
+        }
     }
 
     pub fn show_all(&mut self) {
@@ -391,6 +432,26 @@ mod tests {
             }
         }
         panic!("never came to rest");
+    }
+
+    #[test]
+    fn zooming_in_on_a_photo_moves_it_to_the_middle() {
+        let mut camera = camera();
+        let photo = [120.0, -90.0];
+        let off = |camera: &Camera| {
+            let at = camera.to_window(photo[0], photo[1]);
+            (at[0] - 500.0).hypot(at[1] - 400.0)
+        };
+        let mut before = off(&camera);
+        assert!(before > 100.0);
+        while camera.zoom_on(photo, [0.8, 0.6], 1.25) {
+            finish(&mut camera);
+            assert!(off(&camera) <= before + 0.01);
+            before = off(&camera);
+        }
+        assert!(before < 1.0, "{before}");
+        // It fills the window, and only then something else is zoomed around.
+        assert!(camera.view.zoom * 0.8 >= 0.89 * 1000.0);
     }
 
     #[test]

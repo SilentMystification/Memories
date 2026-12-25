@@ -24,8 +24,9 @@ struct Photo {
 @group(1) @binding(0) var<storage, read> photos: array<Photo>;
 @group(1) @binding(1) var images: texture_2d_array<f32>;
 @group(1) @binding(2) var smooth_sampler: sampler;
-// Of the groups, relative to that of the view, which keeps them precise.
-@group(2) @binding(0) var<storage, read> centers: array<vec2f>;
+// Of the groups, relative to that of the view, which keeps them precise. Then the
+// size of the group as a share of the usual one.
+@group(2) @binding(0) var<storage, read> centers: array<vec4f>;
 
 struct Varying {
     @builtin(position) position: vec4f,
@@ -40,8 +41,10 @@ struct Varying {
 
 const SLOTS_PER_LINE = 512u;
 const TAU = 6.283185307;
-// `DRIFT` in pattern.rs, `ALONG` and `ACROSS` in motion.rs.
-const REACH = 0.1 * vec2f(0.94, 0.34);
+// `DRIFT` in cluster/src/motion.rs, `ALONG` and `ACROSS` in motion.rs.
+// The same as in cluster/src/motion.rs.
+const ROCKING = 0.45;
+const REACH = 0.15 * vec2f(0.94, 0.34);
 
 fn bits(seed: u32, first: u32, count: u32) -> f32 {
     return f32(extractBits(seed, first, count));
@@ -58,13 +61,49 @@ fn turned(p: vec2f, angle: f32) -> vec2f {
 fn drift(seed: u32) -> vec2f {
     let cycles = vec2f(17.0, 13.0) + 2.0 * vec2f(bits(seed, 21u, 3u), bits(seed, 24u, 3u));
     let start = vec2f(bits(seed, 7u, 7u), bits(seed, 14u, 7u)) / 128.0;
-    let away = REACH * sin(fract(cycles * globals.time + start) * TAU);
+    let away = REACH * globals.reach * sin(fract(cycles * globals.time + start) * TAU);
     return turned(away, bits(seed, 0u, 7u) / 128.0 * TAU);
+}
+
+// Size of a photo now. The same as in `swell` in motion.rs.
+fn breath(photo: BasePhoto) -> f32 {
+    let cycles = 25.0 + bits(photo.seed, 18u, 3u);
+    let turn = fract(cycles * globals.breath.x + bits(photo.seed, 5u, 7u) / 128.0);
+    let own = 1.0 - globals.breath.y * (0.5 - 0.5 * cos(turn * TAU));
+    return own * centers[photo.group].z;
+}
+
+// A picture shown smaller than it is stored: several samples per pixel, or fine
+// parts would flicker while it moves.
+fn sampled(uv: vec2f, layer: u32, across: vec2f, down: vec2f, bounds: vec4f) -> vec3f {
+    let texels = vec2f(textureDimensions(images));
+    let least = max(length(across * texels), length(down * texels));
+    let spread = clamp(least - 1.0, 0.0, 1.0) * globals.breath.z;
+    if spread == 0.0 {
+        let at = clamp(uv, bounds.xy, bounds.zw);
+        return textureSampleGrad(images, smooth_sampler, at, layer, across, down).rgb;
+    }
+    var offsets = array(
+        vec2f(0.125, 0.375),
+        vec2f(-0.375, 0.125),
+        vec2f(0.375, -0.125),
+        vec2f(-0.125, -0.375),
+    );
+    let finer = 1.0 - 0.5 * spread;
+    var sum = vec3f();
+    for (var i = 0u; i < 4u; i++) {
+        let away = offsets[i] * spread;
+        let at = clamp(uv + across * away.x + down * away.y, bounds.xy, bounds.zw);
+        sum += textureSampleGrad(images, smooth_sampler, at, layer, across * finer, down * finer).rgb;
+    }
+    return sum / 4.0;
 }
 
 // The same as `tilt` in motion.rs, in radians.
 fn tilt(seed: u32) -> f32 {
-    return globals.lean * (bits(seed, 27u, 5u) / 31.0 * 2.0 - 1.0);
+    let cycles = 11.0 + 2.0 * bits(seed, 3u, 3u);
+    let rocking = sin(fract(cycles * globals.time + bits(seed, 10u, 7u) / 128.0) * TAU);
+    return globals.lean * mix(bits(seed, 27u, 5u) / 31.0 * 2.0 - 1.0, rocking, ROCKING);
 }
 
 // A thin line just inside the edge of a photo sets it apart from the background
@@ -88,7 +127,8 @@ fn outlined(color: vec3f, from_edge: f32, half_size: vec2f, label: u32) -> vec3f
 }
 
 fn window_center(photo: BasePhoto) -> vec2f {
-    let place = centers[photo.group] + photo.position + drift(photo.seed);
+    let group = centers[photo.group];
+    let place = group.xy + (photo.position + drift(photo.seed)) * group.z;
     return place * globals.zoom + globals.size * 0.5;
 }
 
@@ -96,10 +136,17 @@ fn window_center(photo: BasePhoto) -> vec2f {
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let photo = base[i * globals.stride];
     let at = corner(v);
-    let size = photo.size * globals.zoom * globals.enlarge;
+    var angle = tilt(photo.seed);
+    var size = photo.size * globals.zoom * globals.enlarge * breath(photo);
+    for (var n = 0u; n < globals.shaking; n++) {
+        if u32(globals.shakes[n].x) == i * globals.stride + 1u {
+            angle += globals.shakes[n].y;
+            size *= globals.shakes[n].z;
+        }
+    }
     let center = window_center(photo);
-    // Tilted photos need a pixel more on each side for a smooth edge.
-    let edge = select(0.0, 2.0, globals.lean > 0.0);
+    // Room for a smooth edge.
+    let edge = select(0.0, 2.0, globals.lean > 0.0 || globals.breath.z > 0.0);
     let offset = (at - 0.5) * (size + edge);
     let line = photo.slot / SLOTS_PER_LINE;
     let texels = vec2f(textureDimensions(images));
@@ -107,7 +154,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     let corner_texel = vec2f(vec2u(photo.slot % SLOTS_PER_LINE, line % lines) * 8u);
     let tiny = vec2f(f32(photo.tiny_size & 255u), f32((photo.tiny_size >> 8u) & 255u));
     var out: Varying;
-    out.position = to_clip(center + turned(offset, tilt(photo.seed)));
+    out.position = to_clip(center + turned(offset, angle));
     // Half a texel inside, so that neighbors in the atlas do not show.
     out.uv = (corner_texel + mix(vec2f(0.5), tiny - 0.5, offset / size + 0.5)) / texels;
     out.from_center = offset;
@@ -115,16 +162,21 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.layer = line / lines;
     out.label = extractBits(photo.tiny_size, 16u, 3u);
     out.alpha = 1.0;
-    out.bounds = vec4f(0.0, 0.0, 1.0, 1.0);
+    out.bounds = vec4f(corner_texel + 0.5, corner_texel + max(tiny - 0.5, vec2f(0.5))) / texels.xyxy;
     return out;
 }
 
 @fragment
 fn base_fragment(in: Varying) -> @location(0) vec4f {
-    let color = textureSample(images, smooth_sampler, in.uv, in.layer).rgb;
+    let color = sampled(in.uv, in.layer, dpdx(in.uv), dpdy(in.uv), in.bounds);
     let inside = in.half_size - abs(in.from_center);
     let from_edge = min(inside.x, inside.y);
-    let coverage = select(1.0, clamp(from_edge + 0.5, 0.0, 1.0), globals.lean > 0.0);
+    var coverage = select(1.0, clamp(from_edge + 0.5, 0.0, 1.0), globals.lean > 0.0);
+    if globals.breath.z > 0.0 {
+        // The part of the pixel that is covered, also for photos smaller than one.
+        let part = clamp(inside + 0.5, vec2f(), min(2.0 * in.half_size, vec2f(1.0)));
+        coverage = part.x * part.y;
+    }
     return vec4f(outlined(color, from_edge, in.half_size, in.label), coverage);
 }
 
@@ -142,7 +194,7 @@ const GLOW_REACH = 0.3;
 @vertex
 fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Glow {
     let photo = base[i];
-    let size = photo.size * globals.zoom;
+    let size = photo.size * globals.zoom * breath(photo);
     let stars = f32(extractBits(photo.tiny_size, 19u, 3u));
     let reach = stars / 5.0 * GLOW_REACH * globals.zoom;
     let offset = (corner(v) - 0.5) * (size + 2.0 * reach);
@@ -198,10 +250,7 @@ fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) 
 fn photo_fragment(in: Varying) -> @location(0) vec4f {
     let radius = min(min(in.half_size.x, in.half_size.y) * 0.04, 6.0);
     let edge = rounded_box(in.from_center, in.half_size, radius);
-    let uv = clamp(in.uv, in.bounds.xy, in.bounds.zw);
-    let across = dpdx(in.uv);
-    let down = dpdy(in.uv);
-    let color = textureSampleGrad(images, smooth_sampler, uv, in.layer, across, down).rgb;
+    let color = sampled(in.uv, in.layer, dpdx(in.uv), dpdy(in.uv), in.bounds);
     let shown = outlined(color, -edge, in.half_size, in.label);
     return vec4f(shown, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
 }

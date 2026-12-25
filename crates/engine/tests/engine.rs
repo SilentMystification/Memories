@@ -1323,6 +1323,50 @@ fn groups_stay_where_the_user_remembers_them() {
 }
 
 #[test]
+fn another_spacing_keeps_the_arrangement_and_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..24 {
+        write_photo(&photos.join(format!("{i}.jpg")), 200 + i, 1 + i as u32 / 3);
+    }
+    let places = |ui: &Ui| -> HashMap<PhotoId, (f32, f32)> {
+        let photos = ui.scene.layout.photos.iter().enumerate();
+        photos
+            .map(|(i, p)| (ui.scene.photo_id(i), (p.x, p.y)))
+            .collect()
+    };
+    let set = |ui: &mut Ui, spacing: u8| {
+        let new = Preferences {
+            spacing,
+            ..Default::default()
+        };
+        ui.engine.set_preferences(new);
+        ui.until("the spacing", |ui| ui.scene.spacing == spacing);
+        (places(ui), ui.scene.layout.groups[0].radius as f32)
+    };
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(24);
+    let (usual, wide) = set(&mut ui, 100);
+    let (close, narrow) = set(&mut ui, 65);
+    assert!(narrow < wide, "{narrow} {wide}");
+    // Groups are where they were, seen as a whole.
+    for (id, (x, y)) in &usual {
+        let away = (close[id].0 / narrow - x / wide).hypot(close[id].1 / narrow - y / wide);
+        assert!(away < 0.4, "{away}");
+    }
+    set(&mut ui, 80);
+    assert_eq!(set(&mut ui, 100).0, usual);
+    assert_eq!(set(&mut ui, 65).0, close);
+    drop(ui);
+    // It is remembered, with all places.
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() == 24);
+    assert_eq!(ui.scene.spacing, 65);
+    assert_eq!(places(&ui), close);
+}
+
+#[test]
 fn measures_only_while_watched() {
     let dir = tempfile::tempdir().unwrap();
     let mut ui = Ui::start(&dir.path().join("data"));

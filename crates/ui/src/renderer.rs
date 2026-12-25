@@ -25,7 +25,14 @@ pub struct Globals {
     pub time: f32,
     /// How strongly the marks of the user show: 0 up close, 1 at a distance.
     pub marks: f32,
-    pub padding: [f32; 2],
+    /// Share of the usual drift.
+    pub reach: f32,
+    /// How many of `shakes` are used.
+    pub shaking: u32,
+    /// Clock of breathing from 0 to 1, how much smaller photos get, whether to draw
+    /// softly, and nothing.
+    pub breath: [f32; 4],
+    pub shakes: [[f32; 4]; 4],
     /// Of the outlines, sRGB.
     pub labels: [[f32; 4]; 5],
     pub glow: [f32; 4],
@@ -59,7 +66,7 @@ pub unsafe trait Plain: Copy {}
 unsafe impl Plain for Globals {}
 unsafe impl Plain for PhotoQuad {}
 unsafe impl Plain for Shape {}
-unsafe impl Plain for [f32; 2] {}
+unsafe impl Plain for [f32; 4] {}
 unsafe impl Plain for memories_engine::BasePhoto {}
 
 pub fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
@@ -181,9 +188,9 @@ pub struct FrameData<'a> {
     pub shapes: &'a [Shape],
     /// The first shapes go below the photos, the rest above.
     pub shapes_below: u32,
-    /// Center of each group of the scene, relative to that of the view. Used by
-    /// the base layer.
-    pub centers: &'a [[f32; 2]],
+    /// Center of each group of the scene, relative to that of the view, and its
+    /// size as a share of the usual one. Used by the base layer.
+    pub centers: &'a [[f32; 4]],
     /// Bind group and instance ranges of the base layer.
     pub base: Option<(&'a wgpu::BindGroup, &'a [Range<u32>])>,
     /// Bind group and number of the photos with stars, whose glow is below all

@@ -65,6 +65,8 @@ pub enum Trouble {
 pub struct Scene {
     pub snapshot: Snapshot,
     pub criteria: Vec<Criterion>,
+    /// See [`crate::Preferences::spacing`].
+    pub spacing: u8,
     pub layout: Layout,
     /// Name of each group in `layout`.
     pub labels: Vec<String>,
@@ -155,6 +157,7 @@ pub(crate) struct Built {
 pub(crate) struct Request {
     pub snapshot: Snapshot,
     pub criteria: Vec<Criterion>,
+    pub spacing: u8,
     pub epoch: u32,
     pub max: ThumbSize,
     /// Shows only these.
@@ -170,6 +173,7 @@ pub(crate) fn build(
     let Request {
         snapshot,
         criteria,
+        spacing,
         epoch,
         max,
         duplicates,
@@ -188,17 +192,21 @@ pub(crate) fn build(
         taken: &photos.taken,
         device: &photos.device,
         folder: &photos.folder,
+        width: &photos.width,
+        height: &photos.height,
     };
+    let share = spacing as f64 / 100.0;
     let layout = match duplicates {
-        None => layout(input, &once, &criteria, slots, places),
-        Some(sets) => duplicate_layout(input, &shown, sets),
+        None => layout(input, &once, &criteria, slots, places, share),
+        Some(sets) => duplicate_layout(input, &shown, sets, share),
     };
     let all = duplicates.is_some();
     let marks = Arc::new(marks(&snapshot, &best));
     let views = views
         .iter()
         .map(|(id, view)| {
-            let mut scene = view_scene(&snapshot, &shown, &best, view, epoch);
+            let mut scene = view_scene(&snapshot, &shown, &best, view, epoch, spacing);
+            scene.spacing = spacing;
             set_marks(&mut scene, marks.clone());
             (*id, Arc::new(scene))
         })
@@ -224,6 +232,7 @@ pub(crate) fn build(
         .map(|row| photos.id[row])
         .collect();
     let mut scene = assemble(snapshot, criteria, layout, duplicates, "All photos", epoch);
+    scene.spacing = spacing;
     set_marks(&mut scene, marks);
     if !all {
         scene.add_troubles(&versions);
@@ -350,6 +359,7 @@ fn view_scene(
     best: &HashMap<u32, u32>,
     view: &View,
     epoch: u32,
+    spacing: u8,
 ) -> Scene {
     let photos = &snapshot.photos;
     let mut rows: Vec<u32> = view
@@ -366,6 +376,7 @@ fn view_scene(
     }
     let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
     let (device, folder) = (pick(&photos.device, &rows), pick(&photos.folder, &rows));
+    let (width, height) = (pick(&photos.width, &rows), pick(&photos.height, &rows));
     let mut fields = used_fields(snapshot, &view.criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
@@ -381,9 +392,18 @@ fn view_scene(
         taken: &taken,
         device: &device,
         folder: &folder,
+        width: &width,
+        height: &height,
     };
     let all: Vec<u32> = (0..rows.len() as u32).collect();
-    let mut layout = layout(input, &all, &view.criteria, &[], &Places::new());
+    let mut layout = layout(
+        input,
+        &all,
+        &view.criteria,
+        &[],
+        &Places::new(),
+        spacing as f64 / 100.0,
+    );
     layout.new_slots.clear();
     for placed in &mut layout.photos {
         placed.row = rows[placed.row as usize];
@@ -580,7 +600,7 @@ fn assemble(
                 slot: placed.row,
                 tiny_size: tiny_w | tiny_h << 8,
                 group: i as u32,
-                seed: (photos.id[row].0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32,
+                seed: memories_cluster::seed(photos.id[row]),
             }
         })
         .collect();
@@ -595,6 +615,7 @@ fn assemble(
         marks: Default::default(),
         snapshot,
         criteria,
+        spacing: 100,
         layout,
         labels,
         base,
@@ -604,7 +625,7 @@ fn assemble(
 }
 
 /// One group per set. Positions are not saved, because sets come and go.
-fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Layout {
+fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacing: f64) -> Layout {
     let mut set_of = vec![u32::MAX; photos.id.len()];
     for (i, set) in sets.iter().enumerate() {
         for photo in &set.photos {
@@ -627,7 +648,14 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet]) -> Lay
         device: &set_of,
         ..photos
     };
-    let mut layout = layout(photos, &rows, &[Criterion::Device], &[], &Places::new());
+    let mut layout = layout(
+        photos,
+        &rows,
+        &[Criterion::Device],
+        &[],
+        &Places::new(),
+        spacing,
+    );
     layout.new_slots.clear();
     layout
 }

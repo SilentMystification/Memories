@@ -9,8 +9,8 @@ use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Rend
 use crate::Point;
 use memories_codec::bc1;
 use memories_engine::{
-    BasePhoto, Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE,
-    TINY_LINE_BYTES,
+    BasePhoto, Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT,
+    TINY_LINE, TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -718,7 +718,10 @@ impl Photos {
         };
         let mut candidates = Vec::new();
         let [w, h] = size;
-        for index in visible_leaves(scene, goal, size, 0.0).into_iter().flatten() {
+        for index in visible_leaves(scene, motion, goal, size, 0.0)
+            .into_iter()
+            .flatten()
+        {
             let index = index as usize;
             let base = &scene.base[index];
             let longest = base.width.max(base.height) * zoom as f32;
@@ -885,7 +888,7 @@ impl Photos {
         self.want_originals(scene, look, &mut plan.wants);
         let detail = typical >= DETAIL_PX;
         let margin = if detail { 0.25 } else { 0.0 };
-        let ranges = visible_leaves(scene, camera, size, margin);
+        let ranges = visible_leaves(scene, motion, camera, size, margin);
         if typical < BASE_PX {
             plan.base = ranges
                 .iter()
@@ -907,7 +910,8 @@ impl Photos {
             let [x, y] = motion.photo(scene, index);
             let center = camera.to_window(x, y);
             let angle = motion.angle(scene, index) as f32;
-            let quad_size = [base.width * zoom as f32, base.height * zoom as f32];
+            let swell = motion.swell(scene, index) as f32;
+            let quad_size = [base.width, base.height].map(|side| side * zoom as f32 * swell);
             let outside = |scale: f32| {
                 (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
                     || (center[1] - h / 2.0).abs() > h * scale + quad_size[1] / 2.0
@@ -1126,6 +1130,7 @@ fn tiny_texels(slot: u32, size: u32) -> Texels {
 /// center and radius in pixels. Returning false skips what is inside.
 pub fn visit_groups(
     scene: &Scene,
+    motion: &Motion,
     camera: &Camera,
     size: [f32; 2],
     margin: f64,
@@ -1134,8 +1139,8 @@ pub fn visit_groups(
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let center = camera.to_window(group.x, group.y);
-        let radius = (group.radius * camera.view.zoom) as f32;
+        let center = camera.to_window(motion.group(index)[0], motion.group(index)[1]);
+        let radius = (group.radius * motion.scale(index) * camera.view.zoom) as f32;
         let [w, h] = size.map(|side| side * (0.5 + margin as f32));
         // Distance from the window to the center of the circle.
         let dx = ((center[0] - size[0] / 2.0).abs() - w).max(0.0);
@@ -1152,12 +1157,13 @@ pub fn visit_groups(
 /// Ranges of photos whose group is at least partly visible.
 pub fn visible_leaves(
     scene: &Scene,
+    motion: &Motion,
     camera: &Camera,
     size: [f32; 2],
     margin: f64,
 ) -> Vec<Range<u32>> {
     let mut ranges: Vec<Range<u32>> = Vec::new();
-    visit_groups(scene, camera, size, margin, |index, _, _| {
+    visit_groups(scene, motion, camera, size, margin, |index, _, _| {
         if scene.layout.is_leaf(index) {
             let photos = scene.layout.groups[index as usize].photos.clone();
             match ranges.last_mut() {
@@ -1175,16 +1181,24 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
+        let [group_x, group_y] = motion.group(index);
+        let scale = motion.scale(index);
+        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
         if inside && scene.layout.is_leaf(index as u32) {
             let photos = group.photos.start as usize..group.photos.end as usize;
             return photos.into_iter().find(|&i| {
+                // Most are far away, and there can be a million.
+                let anchor = &scene.base[i];
+                let far = |to: f64, at: f32| (to - at as f64 * scale).abs() > 0.5 + DRIFT;
+                if far(x - group_x, anchor.x) || far(y - group_y, anchor.y) {
+                    return false;
+                }
                 let ([px, py], p) = (motion.photo(scene, i), &scene.base[i]);
                 // Turned back, so that the photo is upright.
                 let (sin, cos) = motion.angle(scene, i).sin_cos();
                 let (dx, dy) = (x - px, y - py);
-                (dx * cos + dy * sin).abs() <= p.width as f64 / 2.0
-                    && (dy * cos - dx * sin).abs() <= p.height as f64 / 2.0
+                (dx * cos + dy * sin).abs() <= p.width as f64 / 2.0 * scale
+                    && (dy * cos - dx * sin).abs() <= p.height as f64 / 2.0 * scale
             });
         }
         index = if inside {
@@ -1206,11 +1220,13 @@ pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option
 }
 
 /// The innermost group at a canvas position.
-pub fn group_at(scene: &Scene, [x, y]: [f64; 2]) -> Option<u32> {
+pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32> {
     let groups = &scene.layout.groups;
     let (mut index, mut found) = (0, None);
     while let Some(group) = groups.get(index) {
-        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
+        let [group_x, group_y] = motion.group(index);
+        let scale = motion.scale(index);
+        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
         if inside {
             found = Some(index as u32);
         }

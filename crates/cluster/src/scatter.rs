@@ -1,11 +1,17 @@
 //! Photos within one group: each slot is a place in an irregular pattern.
 
-use crate::pattern::{self, DRIFT};
-use crate::{Placed, Slot, Sorted};
+use crate::motion::{liveliness, most_tilt, seed, DRIFT, TILT};
+use crate::pack::{self, Circle};
+use crate::pattern::{self, Clumps};
+use crate::{round_up, tight, Known, Placed, Slot, Sorted};
 use memories_core::PhotoId;
 
-/// Free ring around the photos of a group. Photos have a diagonal of 1.
-const MARGIN: f64 = 0.5 + DRIFT + 0.05;
+/// Free ring around the photos of a group.
+const MARGIN: f64 = 0.12;
+/// Groups with more photos than this are round enough.
+const MOST_CENTERED: usize = 2000;
+/// What stays free between two photos that drift towards each other.
+const GAP: f64 = 0.02;
 
 /// Places a group's shown photos around the origin and returns its radius. `name`
 /// turns the pattern, so that no two groups look the same.
@@ -14,10 +20,11 @@ pub(crate) fn fill(
     members: &[Sorted],
     name: u64,
     place: u64,
-    saved: &[Slot],
+    known: &Known,
     out: &mut Vec<Placed>,
     new_slots: &mut Vec<Slot>,
 ) -> f64 {
+    let (saved, spacing) = (known.saved, known.spacing);
     let mut slots: Vec<Option<u32>> = members
         .iter()
         .map(|p| {
@@ -38,9 +45,10 @@ pub(crate) fn fill(
     let turn = (name >> 32) as f64 / 2f64.powi(32) * std::f64::consts::TAU;
     let (sin, cos) = turn.sin_cos();
     let mut next = taken.last().map_or(0, |last| last.0.saturating_add(1));
-    let mut outermost = 0;
     let most = next as usize + slots.iter().filter(|slot| slot.is_none()).count();
     let places = pattern::places(most);
+    let clumps = Clumps::new(name);
+    let mut at = Vec::with_capacity(members.len());
     for (photo, slot) in members.iter().zip(slots) {
         let slot = slot.unwrap_or_else(|| {
             let slot = next;
@@ -52,10 +60,46 @@ pub(crate) fn fill(
             });
             slot
         });
+        let [x, y] = clumps
+            .moved(pattern::place(&places, slot))
+            .map(|v| v * spacing);
+        at.push((slot, [x * cos - y * sin, x * sin + y * cos]));
+    }
+    // Hidden ones as well, so that showing them moves nothing.
+    let lively = liveliness(spacing);
+    let sizes: Vec<[f64; 2]> = members
+        .iter()
+        .map(|photo| {
+            let row = photo.row as usize;
+            let [w, h] = [known.photos.width[row], known.photos.height[row]];
+            let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+            let [w, h] = [w, h].map(|side| side / w.hypot(h));
+            // Room for it upright as well as tilted.
+            let lean = (TILT * lively * most_tilt(seed(photo.id))).sin();
+            [w + h * lean, h + w * lean]
+        })
+        .collect();
+    tight::separate(&mut at, &sizes, 2.0 * DRIFT * lively + GAP);
+    // The middle of a few photos is not where the first one is.
+    let circles = members.iter().zip(&at).filter(|(photo, _)| photo.shown);
+    let circles: Vec<Circle> = circles
+        .take(MOST_CENTERED + 1)
+        .map(|(_, &(_, [x, y]))| Circle { x, y, r: 0.5 })
+        .collect();
+    let middle = match circles.len() {
+        0 | MOST_CENTERED.. => [0.0; 2],
+        _ => {
+            let around = pack::enclose(&circles);
+            [around.x, around.y]
+        }
+    };
+    let mut radius = 0f64;
+    for ((photo, (_, at)), size) in members.iter().zip(at).zip(sizes) {
         if photo.shown {
-            outermost = outermost.max(slot);
-            let [x, y] = pattern::place(&places, slot);
-            let (x, y) = (x * cos - y * sin, x * sin + y * cos);
+            let [x, y] = [at[0] - middle[0], at[1] - middle[1]];
+            // Its farthest corner.
+            let corner = (x.abs() + size[0] / 2.0).hypot(y.abs() + size[1] / 2.0);
+            radius = radius.max(corner);
             out.push(Placed {
                 row: photo.row,
                 x: x as f32,
@@ -63,13 +107,6 @@ pub(crate) fn fill(
             });
         }
     }
-    // Grow in steps, so that adding a photo rarely pushes other groups around.
-    let mut capacity = 1.0f64;
-    while capacity < outermost as f64 + 1.0 {
-        capacity = (capacity * 1.25).ceil();
-    }
-    // Later places are never closer to the center.
-    let last = (capacity - 1.0).min(u32::MAX as f64) as u32;
-    let [x, y] = pattern::place(&pattern::places(last as usize + 1), last);
-    x.hypot(y) + MARGIN
+    // In steps, so that adding a photo rarely pushes other groups around.
+    round_up(radius + DRIFT * lively + MARGIN)
 }

@@ -169,7 +169,7 @@ pub fn run(
     };
     // Finding system fonts reads many files. The window does not wait for it.
     std::thread::spawn(move || {
-        let _ = proxy.send_event(UserEvent::Fonts(Fonts::load()));
+        let _ = proxy.send_event(UserEvent::Fonts(Fonts::load("")));
     });
     event_loop
         .run_app(&mut app)
@@ -651,7 +651,7 @@ impl Running {
         self.gpu.queue.present(texture);
         open.next = match next {
             _ if !open.is_drawn(self.in_front) => None,
-            Next::Now => {
+            Next::Now | Next::Smooth => {
                 open.window.request_redraw();
                 None
             }
@@ -859,6 +859,12 @@ impl ApplicationHandler<UserEvent> for App {
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);
                 running.redraw_all();
+            }
+            if let Some(font) = running.shared.take_font_request() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy.send_event(UserEvent::Fonts(Fonts::load(&font)));
+                });
             }
             if let Some(due) = running.shared.due() {
                 // A little later rather than again and again just before.

@@ -13,6 +13,12 @@ struct Globals {
     neutral: f32,       // How far the background fades to gray, 0 to 1.
     time: f32,          // Clock of the drifting photos, 0 to 1.
     marks: f32,         // How strongly outlines and glows show, 0 to 1.
+    reach: f32,         // Share of the usual drift, less where photos are close.
+    shaking: u32,       // How many photos in `shakes`.
+    // Clock of breathing, how much smaller photos get, 1 for soft edges, nothing.
+    breath: vec4f,
+    // Photos that shake: number from 1, extra angle, size.
+    shakes: array<vec4f, 4>,
     labels: array<vec4f, 5>, // Colors of outlines, sRGB.
     glow: vec4f,        // Color behind photos with stars, sRGB.
 }

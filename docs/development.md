@@ -17,7 +17,7 @@ cargo run -p memories-app -- --data-dir /tmp/library /tmp/photos
 `--data-dir` keeps test data apart from your real library.
 
 ## The welcome screen
-The text that new users see is in `crates/ui/src/welcome.txt`. It is a placeholder. Only that file has to be edited: the first line is the heading, the others are paragraphs. To see it, start with a new `--data-dir`.
+The text that new users see is in `crates/ui/src/welcome.txt`. It is a placeholder. Only that file has to be edited: the first line is the heading, the others are paragraphs, and those that start with `!` are at the bottom of the screen. To see it, start with a new `--data-dir`.
 
 ## See the UI without a window
 ```
@@ -26,6 +26,8 @@ cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys
 This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
 
 ## GPU tests
+`MEMORIES_GPU=intel` leaves only GPUs with that in their name, for the app, tests and measurements.
+
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
 
 ## Builds
@@ -68,13 +70,16 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 |---|---|---|---|
 | Move | drag, flick | drag | arrows |
 | Zoom | pinch | wheel | + and - |
-| Open photo or group | tap | click | Enter |
+| Select a photo, at any zoom | tap | click | |
+| Open the selected photo in the whole window | menu | menu | Enter |
+| Go to a group | tap beside its photos | click | |
+| Show a photo as large as its largest thumbnail. Beside the photos: nothing | double tap | double click | |
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
-| Back out, or close an extra window | tap the open photo | click it | Escape |
+| Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
 | Menu: open, new window, details | long press | right click | M or the menu key |
-| Stars, color of the open photo | menu | menu | 0 to 5, 6 to 9 |
-| Add the open photo to a group | menu | menu | G |
+| Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
+| Add the selected or open photo to a group | menu | menu | G |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |

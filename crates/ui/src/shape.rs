@@ -178,12 +178,13 @@ impl Shapes {
         );
     }
 
-    pub fn glyph(&mut self, rect: Rect, atlas: [f32; 4], color: Color) {
+    /// `moving` ones can be between two pixels.
+    pub fn glyph(&mut self, rect: Rect, atlas: [f32; 4], color: Color, moving: bool) {
         self.add(
             [rect.x, rect.y, rect.w, rect.h],
             color,
             atlas,
-            [GLYPH, 0.0, 0.0, 1.0],
+            [GLYPH, moving as u32 as f32, 0.0, 1.0],
         );
     }
 }

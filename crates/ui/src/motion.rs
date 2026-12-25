@@ -8,7 +8,8 @@
 //! are those that are drawn one by one. `photos.wgsl` has the same formula.
 
 use crate::camera::Camera;
-use memories_engine::{Scene, DRIFT};
+use memories_engine::{liveliness, tilt, Scene, DRIFT, GROUP_DRIFT, ROCKING, TILT};
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 /// Seconds after which all movement repeats. Each photo goes back and forth a
@@ -18,20 +19,47 @@ const PERIOD: f64 = 300.0;
 /// they never reach farther than [`DRIFT`], for which the layout leaves room.
 const ALONG: f64 = 0.94;
 const ACROSS: f64 = 0.34;
-/// Largest tilt in radians, to either side.
-const TILT: f64 = 0.16;
-/// Photos of this many logical pixels no longer move...
-const STILL_PX: f64 = 110.0;
-/// ...and smaller ones move at full speed.
-const DISTANT_PX: f64 = 50.0;
+/// Photos larger than this many logical pixels get slower, so that what is seen
+/// moves equally fast at any zoom...
+const PHOTO_PX: f64 = 70.0;
+/// ...and between these sizes they come to rest, because one is looked at.
+const RESTING_PX: [f64; 2] = [240.0, 520.0];
+/// The same for what answers to the user.
+const CALM_PX: [f64; 2] = [140.0, 400.0];
+/// Groups with a larger radius get slower as well. More so, or everything in the
+/// window would seem to move when only a part of a group is in it.
+const GROUP_PX: f64 = 160.0;
 /// Photos of this many logical pixels are upright...
-const UPRIGHT_PX: f64 = 170.0;
+const UPRIGHT_PX: f64 = 360.0;
 /// ...and smaller ones are tilted fully...
-const TILTED_PX: f64 = 50.0;
+const TILTED_PX: f64 = 130.0;
 /// ...except where a tilt could only be seen as a rough edge.
 const TINY_PX: [f64; 2] = [4.0, 9.0];
 /// Seconds to get going again after an interruption.
 const START: f64 = 1.5;
+/// Most photos that shake at the same time. The shader has as many places.
+pub const MOST_SHAKES: usize = 4;
+/// How strongly a photo answers to the mouse above it, a click and a double click.
+pub const HOVERED: f64 = 0.12;
+pub const CLICKED: f64 = 0.26;
+pub const OPENED: f64 = 0.5;
+/// Largest angle of a shake in radians, how often it goes back and forth in a
+/// second at first, and the seconds in which it fades to a third. It gets slower
+/// as well.
+const SHAKE: f64 = 0.12;
+const SHAKES_PER_SECOND: f64 = 8.0;
+const SHAKE_LASTS: f64 = 0.24;
+const SLOWS: f64 = 0.4;
+/// How much larger a photo gets by a shake, and under the mouse.
+const POP: f64 = 0.07;
+const RAISED: f64 = 0.025;
+
+/// How much smaller groups and photos get while they breathe. They never get larger
+/// than their place, so nothing can touch.
+const GROUP_BREATH: f64 = 0.022;
+const BREATH: f64 = 0.028;
+/// Seconds in which breathing begins and ends.
+const BREATH_STARTS: f64 = 2.0;
 
 /// A number from a few bits of a photo's seed.
 fn bits(seed: u32, from: u32, count: u32) -> f64 {
@@ -53,30 +81,110 @@ fn drift(seed: u32, time: f64) -> [f64; 2] {
     [cos * along - sin * across, sin * along + cos * across]
 }
 
-/// -1 to 1. The same as `tilt` in photos.wgsl.
-fn tilt(seed: u32) -> f64 {
-    bits(seed, 27, 5) / 31.0 * 2.0 - 1.0
-}
-
 fn smooth(t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
+/// How far a group is from its place, as a share of its radius. Slower than photos,
+/// back and forth in 16 to 27 seconds.
+fn group_drift(name: u64, time: f64) -> [f64; 2] {
+    let share = |from: u32| (name >> from & 0xFF) as f64 / 256.0;
+    let wave = |cycles: u64, start: f64| ((cycles as f64 * time + start).fract() * TAU).sin();
+    let along = GROUP_DRIFT * ALONG * wave(13 + (name >> 24 & 3) * 2, share(0));
+    let across = GROUP_DRIFT * ACROSS * wave(11 + (name >> 26 & 3) * 2, share(8));
+    let (sin, cos) = (share(16) * TAU).sin_cos();
+    [cos * along - sin * across, sin * along + cos * across]
+}
+
+/// Size of a photo at a time, from 0 to 1 of the way to its smallest. In and out in
+/// 8 to 12 seconds. The same as `breath` in photos.wgsl.
+fn breath(seed: u32, time: f64) -> f64 {
+    let cycles = 25.0 + bits(seed, 18, 3);
+    0.5 - 0.5 * ((cycles * time + bits(seed, 5, 7) / 128.0).fract() * TAU).cos()
+}
+
+/// The same for a group.
+fn group_breath(name: u64, time: f64) -> f64 {
+    let cycles = 23.0 + 2.0 * (name >> 28 & 3) as f64;
+    let start = (name >> 32 & 0xFF) as f64 / 256.0;
+    0.5 - 0.5 * ((cycles * time + start).fract() * TAU).cos()
+}
+
+/// How far a photo leans at a time, from -1 to 1. It slowly rocks around its own
+/// tilt. The same as `tilt` in photos.wgsl.
+fn leaning(seed: u32, time: f64) -> f64 {
+    let cycles = 11.0 + 2.0 * bits(seed, 3, 3);
+    let rocking = ((cycles * time + bits(seed, 10, 7) / 128.0).fract() * TAU).sin();
+    (1.0 - ROCKING) * tilt(seed) + ROCKING * rocking
+}
+
+fn share(scene: &Scene) -> f64 {
+    liveliness(scene.spacing as f64 / 100.0)
+}
+
+/// A photo that answers to the user.
+#[derive(Clone, Copy)]
+struct Shake {
+    index: usize,
+    strength: f64,
+    /// Seconds since it began.
+    age: f64,
+    /// 1 while the mouse is above, and on its way to 0 or 1 otherwise.
+    raised: f64,
+}
+
+impl Shake {
+    fn left(&self) -> f64 {
+        self.strength * (-self.age / SHAKE_LASTS).exp()
+    }
+}
+
 #[derive(Default)]
 pub struct Motion {
+    shakes: Vec<Shake>,
+    hovered: Option<usize>,
+    /// Too large on screen to move under the mouse.
+    large: bool,
+    /// Shakes are smaller for large photos.
+    firm: f64,
+    /// Nothing drifts. What answers to the user still does so, in its place.
+    pub calm: bool,
+    /// The user wants everything to breathe.
+    pub breathing: bool,
+    /// Runs like `time`, but only for breathing.
+    breath_time: f64,
+    /// From 0 to 1: how much of the breathing shows.
+    depth: f64,
     /// From 0 to 1, in units of [`PERIOD`]. All photos follow it.
     time: f64,
     /// 0 when stopped, 1 at full speed.
     pace: f64,
     /// How far a photo with the largest tilt is turned now, in radians.
     lean: f64,
+    /// Where the center of every group is now.
+    groups: Vec<[f64; 2]>,
+    /// Size of every group and all in it, as a share of the usual one.
+    scales: Vec<f64>,
+    /// The name of every group and its own clocks for drifting and for breathing, as
+    /// they are not equally fast.
+    clocks: Vec<(u64, [f64; 2])>,
 }
 
 impl Motion {
-    /// Moves on by some seconds. `held` stops the movement, for example while
-    /// the user is aiming. Returns whether anything moves.
-    pub fn update(&mut self, camera: &Camera, scale: f32, seconds: f64, held: bool) -> bool {
+    /// Moves on by some seconds. How far everything can get from its place is fixed,
+    /// or it would slide away from the cursor during a zoom. Only the speed follows
+    /// the zoom: far out groups are seen to move, and further in photos. `held`
+    /// stops the movement, for example during a flight. Returns whether anything
+    /// moves.
+    pub fn update(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        scale: f32,
+        seconds: f64,
+        held: bool,
+    ) -> bool {
         // A typical photo is 0.83 long, for a diagonal of 1.
         let logical = |zoom: f64| zoom * 0.83 / scale as f64;
         let px = logical(camera.view.zoom);
@@ -85,33 +193,198 @@ impl Motion {
         let tiny = smooth((px - TINY_PX[0]) / (TINY_PX[1] - TINY_PX[0]));
         self.lean = TILT * (1.0 - upright) * tiny;
 
+        // The closer the user looks, the less there is to distract them.
+        let calm = smooth((px - CALM_PX[0]) / (CALM_PX[1] - CALM_PX[0]));
+        self.firm = (110.0 / px.max(1.0)).min(1.0) * (1.0 - calm);
+        self.large = calm == 1.0;
+
         let px = px.max(logical(camera.target().zoom));
-        let distance = ((STILL_PX - px) / (STILL_PX - DISTANT_PX)).clamp(0.0, 1.0);
-        if held || distance == 0.0 {
+        let resting = smooth((px - RESTING_PX[0]) / (RESTING_PX[1] - RESTING_PX[0]));
+        let still = self.calm && !self.breathing && self.depth == 0.0;
+        if held || resting == 1.0 || still {
             self.pace = 0.0;
             return false;
         }
         self.pace = (self.pace + seconds / START).min(1.0);
-        self.time = (self.time + self.pace * distance * seconds / PERIOD).fract();
+        let step = self.pace * (1.0 - resting) * seconds / PERIOD;
+        let goal = self.breathing as u32 as f64;
+        let most = seconds / BREATH_STARTS;
+        self.depth += (goal - self.depth).clamp(-most, most);
+        let photos = step * (PHOTO_PX / px).min(1.0);
+        let drifting = !self.calm as u32 as f64;
+        self.time = (self.time + photos * drifting).fract();
+        self.breath_time = (self.breath_time + photos).fract();
+        let zoom = camera.view.zoom / scale as f64;
+        for ((_, clocks), group) in self.clocks.iter_mut().zip(&scene.layout.groups) {
+            let slower = (GROUP_PX / (group.radius * zoom).max(1e-9)).min(1.0);
+            let step = step * slower * slower.sqrt();
+            clocks[0] = (clocks[0] + step * drifting).fract();
+            clocks[1] = (clocks[1] + step).fract();
+        }
+        self.place(scene);
         true
     }
 
-    /// For the shader: the clock and the largest tilt.
-    pub fn globals(&self) -> [f32; 2] {
-        [self.time, self.lean].map(|v| v as f32)
+    /// Lets a photo shake for a moment.
+    pub fn shake(&mut self, index: usize, strength: f64) {
+        let known = self.shakes.iter().position(|shake| shake.index == index);
+        let raised = known.map_or(0.0, |known| self.shakes.remove(known).raised);
+        if self.shakes.len() == MOST_SHAKES {
+            self.shakes.remove(0);
+        }
+        self.shakes.push(Shake {
+            index,
+            strength,
+            age: 0.0,
+            raised,
+        });
+    }
+
+    /// The photo under the mouse. It shakes a little when it is reached by a mouse
+    /// that has `moved`, and not when a zoom brings it there.
+    pub fn hover(&mut self, index: Option<usize>, moved: bool) {
+        if self.hovered != index {
+            self.hovered = index;
+            if let Some(index) = index.filter(|_| moved && !self.large) {
+                self.shake(index, HOVERED);
+            }
+        }
+    }
+
+    pub fn hovered(&self) -> Option<usize> {
+        self.hovered
+    }
+
+    /// Returns whether a photo still shakes. The one under the mouse stays a little
+    /// larger, which needs no new pictures.
+    pub fn update_shakes(&mut self, seconds: f64) -> bool {
+        let step = seconds / 0.12;
+        for shake in &mut self.shakes {
+            shake.age += seconds;
+            let goal = (self.hovered == Some(shake.index) && !self.large) as u32 as f64;
+            shake.raised += (goal - shake.raised).clamp(-step, step);
+        }
+        self.shakes
+            .retain(|shake| shake.left() > 0.01 || shake.raised > 0.0);
+        let steady = |shake: &Shake| {
+            let under = self.hovered == Some(shake.index) && !self.large;
+            shake.left() <= 0.01 && shake.raised == 1.0 && under
+        };
+        !self.shakes.iter().all(steady)
+    }
+
+    /// Photos have other numbers in a new scene.
+    pub fn renumber(&mut self, find: impl Fn(usize) -> Option<usize>) {
+        self.hovered = self.hovered.and_then(&find);
+        self.shakes.retain_mut(|shake| match find(shake.index) {
+            None => false,
+            Some(index) => {
+                shake.index = index;
+                true
+            }
+        });
+    }
+
+    /// Extra angle of a photo and how much larger it is drawn.
+    fn shaken(&self, index: usize) -> (f64, f64) {
+        let Some(shake) = self.shakes.iter().find(|shake| shake.index == index) else {
+            return (0.0, 1.0);
+        };
+        let turns = SHAKES_PER_SECOND * SLOWS * (1.0 - (-shake.age / SLOWS).exp());
+        let angle = SHAKE * shake.left() * (turns * TAU).sin();
+        let grown = POP * shake.left() + RAISED * smooth(shake.raised);
+        (angle * self.firm, 1.0 + grown * self.firm)
+    }
+
+    /// Size of a photo as a share of the usual one.
+    pub fn swell(&self, scene: &Scene, index: usize) -> f64 {
+        let photo = &scene.base[index];
+        let own = 1.0 - BREATH * self.depth * breath(photo.seed, self.breath_time);
+        self.shaken(index).1 * own * self.scale(photo.group as usize)
+    }
+
+    /// Size of a group, and of the distances in it, as a share of the usual one.
+    pub fn scale(&self, group: usize) -> f64 {
+        self.scales[group]
+    }
+
+    /// For the shader: the number of each shaking photo counted from 1, its extra
+    /// angle and its size.
+    pub fn shakes(&self) -> [[f32; 4]; MOST_SHAKES] {
+        let mut out = [[0.0; 4]; MOST_SHAKES];
+        for (out, shake) in out.iter_mut().zip(&self.shakes) {
+            let (angle, size) = self.shaken(shake.index);
+            *out = [(shake.index + 1) as f32, angle as f32, size as f32, 0.0];
+        }
+        out
+    }
+
+    /// Works out where groups are. For a new scene, and whenever the clock has moved.
+    pub fn place(&mut self, scene: &Scene) {
+        let groups = &scene.layout.groups;
+        let mut names = self.clocks.iter().map(|(name, _)| *name);
+        if !names.by_ref().eq(groups.iter().map(|group| group.name)) {
+            // Groups that were there before go on from where they are.
+            let old: HashMap<u64, [f64; 2]> = self.clocks.drain(..).collect();
+            let clock = |name: u64| (name, old.get(&name).copied().unwrap_or_default());
+            self.clocks = groups.iter().map(|group| clock(group.name)).collect();
+        }
+        self.groups.clear();
+        self.scales.clear();
+        for (group, (_, clocks)) in groups.iter().zip(&self.clocks) {
+            // Parents come first. A group takes along all that is in it.
+            let parent = group.parent as usize;
+            let (scale, [x, y]) = match self.groups.get(parent) {
+                Some(now) => {
+                    let place = &scene.layout.groups[parent];
+                    let scale = self.scales[parent];
+                    let away = [group.x - place.x, group.y - place.y].map(|v| v * scale);
+                    (scale, [now[0] + away[0], now[1] + away[1]])
+                }
+                None => (1.0, [group.x, group.y]),
+            };
+            // The outermost one is as large as the window.
+            let part = if group.depth == 0 { 0.2 } else { 1.0 };
+            let drift = group_drift(group.name, clocks[0]);
+            let [dx, dy] = drift.map(|v| v * group.radius * scale * part);
+            self.groups.push([x + dx, y + dy]);
+            let breath = GROUP_BREATH * part * self.depth * group_breath(group.name, clocks[1]);
+            self.scales.push(scale * (1.0 - breath));
+        }
+    }
+
+    /// Current center of a group.
+    pub fn group(&self, index: usize) -> [f64; 2] {
+        self.groups[index]
+    }
+
+    /// For the shader: the clock, the largest tilt, and the share of the usual
+    /// drift.
+    pub fn globals(&self, scene: &Scene) -> [f32; 3] {
+        let lively = share(scene);
+        [self.time, self.lean * lively, lively].map(|v| v as f32)
+    }
+
+    /// For the shader: the clock of breathing, and how much smaller photos get.
+    pub fn breath(&self) -> [f32; 2] {
+        [self.breath_time, BREATH * self.depth].map(|v| v as f32)
     }
 
     /// Current canvas position of a photo.
     pub fn photo(&self, scene: &Scene, index: usize) -> [f64; 2] {
         let photo = &scene.base[index];
-        let group = &scene.layout.groups[photo.group as usize];
-        let [x, y] = drift(photo.seed, self.time);
-        [group.x + photo.x as f64 + x, group.y + photo.y as f64 + y]
+        let [group_x, group_y] = self.group(photo.group as usize);
+        let [x, y] = drift(photo.seed, self.time).map(|v| v * share(scene));
+        let scale = self.scale(photo.group as usize);
+        [
+            group_x + (photo.x as f64 + x) * scale,
+            group_y + (photo.y as f64 + y) * scale,
+        ]
     }
 
     /// Angle by which a photo is turned now, clockwise in radians.
     pub fn angle(&self, scene: &Scene, index: usize) -> f64 {
-        self.lean * tilt(scene.base[index].seed)
+        self.lean * share(scene) * leaning(scene.base[index].seed, self.time) + self.shaken(index).0
     }
 }
 
@@ -133,6 +406,7 @@ mod tests {
             seed: i.wrapping_mul(0x9E37_79B9),
         };
         Scene {
+            spacing: 100,
             layout: Layout {
                 groups: vec![Group {
                     parent: u32::MAX,
@@ -153,6 +427,12 @@ mod tests {
         }
     }
 
+    fn placed(scene: &Scene) -> Motion {
+        let mut motion = Motion::default();
+        motion.place(scene);
+        motion
+    }
+
     fn camera() -> Camera {
         let mut camera = Camera::new([800.0, 600.0]);
         camera.extent = 20.0;
@@ -162,7 +442,11 @@ mod tests {
     }
 
     fn places(motion: &Motion, scene: &Scene) -> Vec<[f64; 2]> {
-        (0..16).map(|i| motion.photo(scene, i)).collect()
+        // Relative to their group, which moves as well.
+        let [x, y] = motion.group(0);
+        let photo = |i| motion.photo(scene, i);
+        let photos = (0..16).map(photo);
+        photos.map(|p| [p[0] - x - 8.0, p[1] - y + 3.0]).collect()
     }
 
     fn distance(p: [f64; 2], q: [f64; 2]) -> f64 {
@@ -172,7 +456,7 @@ mod tests {
     #[test]
     fn every_photo_drifts_around_its_own_anchor() {
         let (scene, camera) = (scene(), camera());
-        let mut motion = Motion::default();
+        let mut motion = placed(&scene);
         let anchor = |i: usize| [-8.0 + scene.base[i].x as f64, 3.0];
         let mut farthest = [0f64; 16];
         let mut passes = [0; 16];
@@ -181,7 +465,7 @@ mod tests {
         let mut steps = Vec::new();
         const FRAMES: usize = 30 * 120;
         for _ in 0..FRAMES {
-            assert!(motion.update(&camera, 1.0, 1.0 / 30.0, false));
+            assert!(motion.update(&scene, &camera, 1.0, 1.0 / 30.0, false));
             let now = places(&motion, &scene);
             for i in 0..16 {
                 let away = distance(now[i], anchor(i));
@@ -220,9 +504,9 @@ mod tests {
     fn drifts_equally_fast_at_every_frame_rate() {
         let place = |rate: f64| {
             let (scene, camera) = (scene(), camera());
-            let mut motion = Motion::default();
+            let mut motion = placed(&scene);
             for _ in 0..(6.0 * rate) as u32 {
-                motion.update(&camera, 1.0, 1.0 / rate, false);
+                motion.update(&scene, &camera, 1.0, 1.0 / rate, false);
             }
             motion.photo(&scene, 3)
         };
@@ -236,23 +520,70 @@ mod tests {
     #[test]
     fn stands_still_up_close_and_while_held() {
         let (scene, mut camera) = (scene(), camera());
-        let mut motion = Motion::default();
-        motion.update(&camera, 1.0, 1.0, false);
+        let mut motion = placed(&scene);
+        motion.update(&scene, &camera, 1.0, 1.0, false);
         let before = places(&motion, &scene);
-        assert!(!motion.update(&camera, 1.0, 0.1, true));
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, true));
         camera.fly_to(-9.0, 0.0, 0.8, 0.6);
         // At once, so that the flight arrives where the photo is.
-        assert!(!motion.update(&camera, 1.0, 0.1, false));
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false));
         assert_eq!(places(&motion, &scene), before);
+    }
+
+    #[test]
+    fn photos_answer_more_strongly_the_more_the_user_does() {
+        let (scene, camera) = (scene(), camera());
+        let mut motion = placed(&scene);
+        motion.update(&scene, &camera, 1.0, 0.0, true);
+        let mut widest = |strength: f64| {
+            let still = motion.angle(&scene, 3);
+            motion.shake(3, strength);
+            let mut most = 0f64;
+            let mut seconds = 0.0;
+            while motion.update_shakes(1.0 / 60.0) {
+                most = most.max((motion.angle(&scene, 3) - still).abs());
+                assert_eq!(motion.shaken(4), (0.0, 1.0), "only this one");
+                seconds += 1.0 / 60.0;
+                assert!(seconds < 1.5, "it ends");
+            }
+            assert_eq!(motion.angle(&scene, 3), still);
+            most
+        };
+        let [hover, click, double] = [HOVERED, CLICKED, OPENED].map(&mut widest);
+        assert!(0.005 < hover && hover < 0.6 * click && click < 0.6 * double);
+        assert!(double < 0.06, "not too much");
+        motion.hover(Some(5), true);
+        assert!(motion.update_shakes(0.02));
+        (0..200).for_each(|_| {
+            motion.update_shakes(0.02);
+        });
+        assert!(!motion.update_shakes(0.02));
+        assert!(
+            motion.swell(&scene, 5) > 1.015,
+            "raised while the mouse is there"
+        );
+        motion.large = true;
+        (0..200).for_each(|_| {
+            motion.update_shakes(0.02);
+        });
+        assert!(motion.swell(&scene, 5) == 1.0, "not when it is large");
+        motion.hover(Some(6), true);
+        assert!(!motion.update_shakes(0.02));
+        motion.large = false;
+        motion.hover(Some(7), false);
+        (0..200).for_each(|_| {
+            motion.update_shakes(0.02);
+        });
+        assert!(!motion.update_shakes(0.02));
     }
 
     #[test]
     fn photos_straighten_while_zooming_in() {
         let (scene, mut camera) = (scene(), camera());
-        let mut motion = Motion::default();
+        let mut motion = placed(&scene);
         let mut lean = |px: f64| {
             camera.view.zoom = px / 0.83;
-            motion.update(&camera, 1.0, 0.0, true);
+            motion.update(&scene, &camera, 1.0, 0.0, true);
             let angles = (0..16).map(|i| motion.angle(&scene, i));
             angles.collect::<Vec<_>>()
         };
@@ -260,14 +591,14 @@ mod tests {
         assert!(far.iter().all(|angle| angle.abs() <= TILT));
         assert!(far.iter().any(|a| *a > 0.05) && far.iter().any(|a| *a < -0.05));
         let mut last = far;
-        for px in [60.0, 90.0, 120.0, 150.0] {
+        for px in [160.0, 200.0, 250.0, 310.0] {
             let now = lean(px);
             for (now, last) in now.iter().zip(&last) {
                 assert!(now.abs() < last.abs() && now * last > 0.0, "at {px}");
             }
             last = now;
         }
-        assert!(lean(180.0).iter().all(|angle| *angle == 0.0));
+        assert!(lean(365.0).iter().all(|angle| *angle == 0.0));
         assert!(lean(3.0).iter().all(|angle| *angle == 0.0));
     }
 }

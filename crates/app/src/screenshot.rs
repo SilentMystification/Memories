@@ -42,7 +42,7 @@ pub fn run(
     folders.into_iter().for_each(|path| engine.add_folder(path));
     let size = [width as f32, height as f32];
     let mut shared = Shared::new(gpu.clone(), engine, format);
-    shared.set_fonts(Fonts::load());
+    shared.set_fonts(Fonts::load(""));
     shared.set_usual_library(crate::platform::usual_library());
     let mut viewer = Viewer::new(&shared, size, 1.0);
 
@@ -56,6 +56,9 @@ pub fn run(
             }
             let now = start.elapsed().as_secs_f64();
             shared.poll(now, &mut [viewer]);
+            if let Some(font) = shared.take_font_request() {
+                shared.set_fonts(Fonts::load(&font));
+            }
             let mut busy = viewer.frame(shared, &view, now) == Next::Now;
             busy |= shared.is_measuring();
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
