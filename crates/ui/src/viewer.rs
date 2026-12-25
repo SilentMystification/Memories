@@ -402,7 +402,10 @@ impl Viewer {
         self.focused = focused.and_then(find);
         self.selected = selected.and_then(find);
         let old = &self.scene;
-        self.zooming_on = None;
+        // The next turn of the wheel goes on with the same photo, although another
+        // one can be under the mouse by now.
+        let zooming_on = self.zooming_on.filter(|_| !regrouped && !respaced);
+        self.zooming_on = zooming_on.and_then(|(index, from)| Some((find(spot(index)?)?, from)));
         self.motion.renumber(|index| {
             let group = old.base.get(index)?.group;
             find((old.photo_id(index), name(old, group)))
@@ -602,7 +605,7 @@ impl Viewer {
             let photo = &self.scene.base[index];
             let size = [photo.width as f64, photo.height as f64];
             let center = self.motion.photo(&self.scene, index);
-            if self.camera.zoom_on(center, size, factor) {
+            if self.camera.zoom_on(at, center, size, factor) {
                 return;
             }
         }

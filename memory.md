@@ -5,7 +5,7 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 ## 2026-12-25: a living cloud (branch `cloud/living-cloud`)
 - Goal in the user's words: "the screen is never truly still and theres lots of visual feedback to the user's interactions", but "subtle not in yo face". **Movement belongs to the distance: "when we focus in we shouldnt distract the user with motion".**
 - One click selects a photo at any zoom, and the keys act on it. A double click enlarges it to the largest thumbnail size. A double click beside photos does nothing.
-- The wheel zooms in on the middle of the photo under the mouse. Once that fills the window, it zooms around the mouse, to see a part of it (chosen by the assistant, the user was told).
+- The wheel zoomed in on the middle of the photo under the mouse. The user tried it: after two quick turns "it's like it's not going where I expect it to". Asked for instead: zoom in on the average of the mouse and the middle of the photo until it gets larger. Constant: `MOUSE_COUNTS` in `ui/src/camera.rs`. Once the photo fills the window, it zooms around the mouse, to see a part of it (chosen by the assistant, the user was told).
 - A photo under the mouse gets an outline and shakes once, slower and slower. A click is stronger, a double click the strongest. Buttons do the same, except those inside the settings.
 - Settings, "Animation": "Disable All Movement" turns off and greys out "Animated Movement" and "Animated Breathing". What answers in its place, such as the shaking, stays on.
 - Photo Density with Min and Max. Photos must not overlap at any density.

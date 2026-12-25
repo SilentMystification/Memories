@@ -19,6 +19,7 @@ const MOTION: u64 = 25;
 const STILL: u64 = 34;
 const BREATHING: u64 = 35;
 const OWN: u64 = 36;
+const SMOOTH: u64 = 42;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;
 const OVERLAY: u64 = 28;
@@ -300,9 +301,54 @@ fn a_photo_answers_to_the_mouse() {
     new.still = true;
     test.shared.change_preferences(new);
     test.frame();
-    test.tap(Mouse, at);
-    assert_eq!(test.viewer.selected(), Some(4));
+    test.input(Input::Down(Mouse, 7, at));
+    test.input(Input::Up(Mouse, 7, at));
+    // Not after coming to rest, because the shaking is over then.
     assert!(widest(&mut test) > 0.004);
+    assert_eq!(test.viewer.selected(), Some(4));
+}
+
+/// Once when the mouse reaches it, and not again while it stays or moves on it.
+#[test]
+fn a_photo_shakes_once_under_the_mouse() {
+    let Some(mut test) = Test::new() else { return };
+    let mut new = test.shared.preferences().clone();
+    new.still = true;
+    test.shared.change_preferences(new);
+    test.rest();
+    let widest = |t: &mut Test, still: f64| {
+        let mut most = 0f64;
+        for _ in 0..90 {
+            t.frame();
+            most = most.max((t.viewer.photo_angle(4) - still).abs());
+        }
+        most
+    };
+    let still = test.viewer.photo_angle(4);
+    let at = test.viewer.photo_position(4);
+    test.input(Input::Move(Mouse, 7, at));
+    assert!(widest(&mut test, still) > 0.004);
+    test.rest();
+    // What is left fades without an end, but can no longer be seen.
+    assert!(widest(&mut test, still) < 1e-4, "it stays there");
+    test.input(Input::Move(Mouse, 7, [at[0] + 3.0, at[1] + 2.0]));
+    assert!(widest(&mut test, still) < 1e-4, "still the same photo");
+    test.input(Input::Move(Mouse, 7, [2.0, 598.0]));
+    test.rest();
+    test.input(Input::Move(Mouse, 7, at));
+    assert!(widest(&mut test, still) > 0.004, "it comes back");
+
+    // Not when it is large, and not when a zoom brings it below the mouse.
+    test.input(Input::Move(Mouse, 7, [2.0, 598.0]));
+    test.rest();
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let at = test.viewer.photo_position(4);
+    test.double_tap(Touch, at);
+    assert_eq!(test.viewer.focused(), Some(4));
+    let still = test.viewer.photo_angle(4);
+    test.input(Input::Move(Mouse, 7, [400.0, 300.0]));
+    assert_eq!(widest(&mut test, still), 0.0, "it is looked at");
 }
 
 #[test]
@@ -412,7 +458,7 @@ fn the_first_setup_can_be_opened_again() {
     assert_eq!(test.shared.folders().len(), 1);
 }
 
-/// Zooming in brings the photo under the mouse to the middle, and the same one with
+/// Zooming in brings the photo under the mouse closer to the middle, and the same one with
 /// the next turn of the wheel, although others pass below the mouse.
 #[test]
 fn the_wheel_zooms_in_on_the_photo_under_the_mouse() {
@@ -424,11 +470,18 @@ fn the_wheel_zooms_in_on_the_photo_under_the_mouse() {
     };
     let photo = photos.max_by(|a, b| far(&test, *a).total_cmp(&far(&test, *b)));
     let photo = photo.unwrap();
+    test.tap(Mouse, test.viewer.photo_position(photo));
+    assert_eq!(test.viewer.selected(), Some(photo));
     let start = far(&test, photo);
     let at = test.viewer.photo_position(photo);
     test.input(Input::Move(Mouse, 7, at));
-    for _ in 0..8 {
+    for notch in 0..8 {
+        // The library changes meanwhile, as it does during an import.
+        if notch == 0 {
+            test.input(Input::Key(Key::Digit(3)));
+        }
         test.input(Input::Wheel(at, 1.0));
+        test.until("stars", |t| !t.viewer.scene().marks.is_empty());
         test.rest();
     }
     assert!(far(&test, photo) < 0.2 * start, "{start}");
@@ -460,6 +513,9 @@ fn the_user_mixes_a_background() {
     let first = test.shared.preferences().theme.clone();
     assert!(first.starts_with("own "), "{first}");
     let before = test.pixels();
+    // They are below the edge of this small window.
+    test.input(Input::Wheel([700.0, 300.0], -3.0));
+    test.rest();
     for (kind, which) in [(Touch, OWN + 1), (Mouse, OWN + 2)] {
         test.tap_control(kind, which);
         let old = test.shared.preferences().theme.clone();
@@ -709,6 +765,46 @@ fn the_cloud_always_drifts_unless_it_is_turned_off() {
     let held = position(&test);
     run(&mut test, 5.0);
     assert_eq!(position(&test), held);
+}
+
+/// The switches under "Animation", each for itself.
+#[test]
+fn every_animation_can_be_turned_off() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Wheel([400.0, 300.0], -20.0));
+    test.input(Input::Key(Key::Settings));
+    // Until they are above the lower edge of this small window.
+    test.input(Input::Wheel([700.0, 300.0], -6.0));
+    let run = |t: &mut Test| {
+        let sizes = |t: &Test| (0..9).map(|i| t.viewer.photo_swell(i)).collect::<Vec<_>>();
+        let places = |t: &Test| (0..9).map(|i| t.viewer.photo_angle(i)).collect::<Vec<_>>();
+        // Breathing takes some seconds to end.
+        (0..240).for_each(|_| {
+            t.frame();
+        });
+        let before = (places(t), sizes(t));
+        (0..60).for_each(|_| {
+            t.frame();
+        });
+        [places(t) != before.0, sizes(t) != before.1]
+    };
+    assert_eq!(run(&mut test), [true, true]);
+    test.tap_control(Touch, MOTION);
+    assert!(!test.shared.preferences().moves() && test.shared.preferences().breathes());
+    assert_eq!(run(&mut test), [false, true]);
+    test.input(Input::Wheel([700.0, 300.0], -3.0));
+    test.rest();
+    test.tap_control(Mouse, BREATHING);
+    assert!(!test.shared.preferences().breathes());
+    assert_eq!(run(&mut test), [false, false]);
+    test.tap_control(Touch, MOTION);
+    assert_eq!(run(&mut test), [true, false]);
+
+    let smooth = test.shared.preferences().smooth;
+    test.tap_control(Mouse, SMOOTH);
+    assert_eq!(test.shared.preferences().smooth, !smooth);
+    test.tap_control(Touch, SMOOTH);
+    assert_eq!(test.shared.preferences().smooth, smooth);
 }
 
 /// The graphics card works out where the smallest photos are, and the processor the
@@ -1386,19 +1482,20 @@ fn photos_get_stars_and_colors() {
         let mark = t.viewer.scene().marks.get(&photo).copied();
         mark.map(|mark| (mark.stars, mark.color))
     };
-    let at = test.viewer.photo_position(2);
+    // It drifts, so where it is has to be asked each time.
+    let menu = |t: &mut Test, kind| t.menu(kind, t.viewer.photo_position(2));
     for kind in [Touch, Mouse] {
-        test.menu(kind, at);
+        menu(&mut test, kind);
         test.tap_control(kind, STARS + 3);
         test.until("stars", |t| mark(t) == Some((4, None)));
-        test.menu(kind, at);
+        menu(&mut test, kind);
         test.tap_control(kind, COLORS + 2);
         test.until("a color", |t| mark(t) == Some((4, Some(2))));
         // The same again takes it away.
-        test.menu(kind, at);
+        menu(&mut test, kind);
         test.tap_control(kind, STARS + 3);
         test.until("no stars", |t| mark(t) == Some((0, Some(2))));
-        test.menu(kind, at);
+        menu(&mut test, kind);
         test.tap_control(kind, COLORS + 2);
         test.until("nothing", |t| mark(t).is_none());
     }

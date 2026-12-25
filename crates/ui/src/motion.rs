@@ -578,6 +578,28 @@ mod tests {
     }
 
     #[test]
+    fn large_photos_do_not_answer_to_the_mouse() {
+        let (scene, mut camera) = (scene(), camera());
+        let mut motion = placed(&scene);
+        let mut widest = |px: f64, index: usize| {
+            camera.view.zoom = px / 0.83;
+            motion.update(&scene, &camera, 1.0, 0.0, true);
+            motion.hover(None, true);
+            while motion.update_shakes(0.02) {}
+            motion.hover(Some(index), true);
+            let mut most = 0f64;
+            while motion.update_shakes(1.0 / 60.0) {
+                most = most.max(motion.shaken(index).0.abs());
+            }
+            (most, motion.swell(&scene, index))
+        };
+        let (small, middle, large) = (widest(100.0, 3), widest(280.0, 4), widest(410.0, 5));
+        assert!(small.0 > 0.004 && small.1 > 1.015, "{small:?}");
+        assert!(0.0 < middle.0 && middle.0 < 0.5 * small.0, "{middle:?}");
+        assert_eq!(large, (0.0, 1.0));
+    }
+
+    #[test]
     fn photos_straighten_while_zooming_in() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = placed(&scene);
