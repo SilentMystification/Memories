@@ -27,13 +27,7 @@ impl System {
     }
 
     pub fn memory(&mut self) -> Option<Memory> {
-        let all = fs::read_to_string("/proc/meminfo").ok()?;
-        let own = fs::read_to_string("/proc/self/status").ok()?;
-        Some(Memory {
-            total: field(&all, "MemTotal:")? * 1024,
-            available: field(&all, "MemAvailable:")? * 1024,
-            app: field(&own, "VmRSS:")? * 1024,
-        })
+        memory()
     }
 
     pub fn gpus(&mut self) -> Vec<GpuLoad> {
@@ -95,4 +89,14 @@ impl System {
         let text = fs::read_to_string("/proc/self/io").ok()?;
         Some([field(&text, "rchar:")?, field(&text, "wchar:")?])
     }
+}
+
+pub fn memory() -> Option<Memory> {
+    let all = fs::read_to_string("/proc/meminfo").ok()?;
+    let own = fs::read_to_string("/proc/self/status").ok()?;
+    Some(Memory {
+        total: field(&all, "MemTotal:")? * 1024,
+        available: field(&all, "MemAvailable:")? * 1024,
+        app: field(&own, "VmRSS:")? * 1024,
+    })
 }

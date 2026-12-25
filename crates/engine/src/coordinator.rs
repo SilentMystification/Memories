@@ -6,8 +6,9 @@ use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
+use crate::memory::Shortage;
 use crate::scene::{self, Request, Scene, View};
-use crate::stats::{Sampler, Stats};
+use crate::stats::{self, Memory, Sampler, Stats};
 use crate::things;
 use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
@@ -59,6 +60,10 @@ const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const BACKUP_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// Time between two looks whether a linked catalog of Lightroom has changed.
 const LINK_INTERVAL: Duration = Duration::from_secs(30);
+/// Time between two looks at how much memory is left, while there is something to do.
+const MEMORY_INTERVAL: Duration = Duration::from_secs(3);
+/// The same while nothing happens here. Other programs may need it.
+const MEMORY_REST: Duration = Duration::from_secs(30);
 
 pub(crate) enum Command {
     AddFolder(PathBuf),
@@ -95,6 +100,8 @@ pub(crate) enum Command {
     WatchStats(bool),
     SaveProfile,
     TakeBack(Arc<Scene>),
+    /// For tests: as if the computer had this much from now on.
+    PretendMemory(Memory),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -268,6 +275,10 @@ struct Coordinator {
     /// The user knows that these cannot be read.
     told: HashSet<u32>,
     back_up_at: Instant,
+    shortage: Shortage,
+    /// The last look at the memory.
+    memory_at: Option<Instant>,
+    pretended: Option<Memory>,
     backing_up: bool,
     failed: HashSet<PhotoId>,
 
@@ -449,7 +460,7 @@ pub(crate) fn run(
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
-        history: History::default(),
+        history: History::with_limit(Shortage::None.history()),
         search_text: String::new(),
         locate_after: None,
         locating: false,
@@ -480,6 +491,9 @@ pub(crate) fn run(
         answered: HashSet::new(),
         watch: None,
         last_original,
+        shortage: Shortage::None,
+        memory_at: None,
+        pretended: None,
         back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
         backing_up: false,
         progress: Progress::default(),
@@ -659,6 +673,7 @@ impl Coordinator {
         if !self.backing_up && self.is_settled() && !self.scene.snapshot.photos.id.is_empty() {
             deadlines.push(self.back_up_at);
         }
+        deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
         let watch = self.watch.as_ref().filter(|w| !w.busy);
         deadlines.extend(watch.map(|watch| watch.next));
         deadlines.into_iter().min()
@@ -937,6 +952,10 @@ impl Coordinator {
                 self.submit(Work::SaveProfile, Priority::Visible, 0);
             }
             Command::TakeBack(scene) => drop(scene),
+            Command::PretendMemory(memory) => {
+                self.pretended = Some(memory);
+                self.memory_at = None;
+            }
             Command::BackUp => {
                 if !self.backing_up {
                     self.back_up(true);
@@ -1500,6 +1519,7 @@ impl Coordinator {
         }
 
         self.sample(now);
+        self.look_at_memory(now);
         self.schedule_bringing();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
@@ -1537,6 +1557,7 @@ impl Coordinator {
         // A GPU works on many photos at a time.
         let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
         let limit = self.import_limit + self.importers.usable() as usize * batches;
+        let limit = self.shortage.at_once(limit);
         while self.making.len() < limit {
             let Some(photo) = self.missing.pop_front() else {
                 break;
@@ -1611,6 +1632,25 @@ impl Coordinator {
                 self.reported = self.progress;
                 self.events.send(Event::Progress(self.progress));
             }
+        }
+    }
+
+    /// Gives memory back if the computer has little left.
+    fn look_at_memory(&mut self, now: Instant) {
+        if self.memory_at.is_some_and(|at| now < at + MEMORY_INTERVAL) {
+            return;
+        }
+        self.memory_at = Some(now);
+        let Some(memory) = self.pretended.or_else(stats::memory) else {
+            return;
+        };
+        let level = self.shortage.next(memory);
+        if level != self.shortage {
+            info!("memory: {level:?}, {} MB left", memory.available >> 20);
+            self.shortage = level;
+            self.history.set_limit(level.history());
+            self.send_history(None);
+            self.events.send(Event::Shortage(level));
         }
     }
 

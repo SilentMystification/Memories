@@ -25,6 +25,11 @@ pub struct Memory {
     pub app: u64,
 }
 
+/// `None` if the system does not tell.
+pub(crate) fn memory() -> Option<Memory> {
+    system::memory()
+}
+
 /// One graphics card. What the system does not tell is `None`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GpuLoad {

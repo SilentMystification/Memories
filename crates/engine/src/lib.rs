@@ -12,6 +12,7 @@ mod duplicates;
 mod gpu_import;
 mod history;
 mod lightroom;
+mod memory;
 mod scene;
 mod search;
 mod stats;
@@ -35,6 +36,7 @@ pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
+pub use memory::Shortage;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
@@ -235,6 +237,8 @@ pub enum Event {
     },
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
+    /// The computer has little memory left, or enough again.
+    Shortage(Shortage),
     /// About a catalog of Lightroom.
     Lightroom(Lightroom),
     /// The catalogs of Lightroom that are linked, with their numbers. At the start and
@@ -366,6 +370,12 @@ impl Engine {
     /// The catalog is only read, and what the user changes here stays.
     pub fn import_lightroom(&self, catalog: PathBuf, linked: bool) {
         self.send(Command::Lightroom(catalog, linked));
+    }
+
+    /// For tests: as if the computer had this much memory.
+    #[doc(hidden)]
+    pub fn pretend_memory(&self, memory: Memory) {
+        self.send(Command::PretendMemory(memory));
     }
 
     /// For a scene that is no longer shown: the engine frees its memory, so that the UI

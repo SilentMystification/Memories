@@ -11,7 +11,7 @@ use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
     fields, Backup, Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences,
-    Progress, Scene, Source, ViewId, Want, MAIN_VIEW,
+    Progress, Scene, Shortage, Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -519,6 +519,14 @@ impl Shared {
                 }
                 Event::Importer(text) => self.importer = Some(text),
                 Event::Linked(all) => self.linked = all,
+                Event::Shortage(level) => {
+                    self.photos.set_shortage(level);
+                    if level == Shortage::Severe {
+                        let text = "The computer has very little memory left. Memories keeps less \
+                                    ready until there is more, and imports slowly.";
+                        self.notices.problem(text);
+                    }
+                }
                 Event::Backups(all, asked) => {
                     self.backups = all;
                     if asked {

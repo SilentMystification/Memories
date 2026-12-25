@@ -5,12 +5,12 @@
 //! Lasts until the program ends.
 
 use crate::Preferences;
-use memories_catalog::Fields;
+use memories_catalog::{Fields, Value};
 use memories_core::FolderId;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-/// Older actions are forgotten.
+/// Older actions are forgotten, also if all of them together hold too much memory.
 const MOST: usize = 200;
 /// A slider changes the settings at each step. That is one action.
 const SAME: Duration = Duration::from_millis(1200);
@@ -28,16 +28,73 @@ pub(crate) enum Change {
 pub(crate) struct Action {
     pub name: String,
     pub change: Change,
+    bytes: usize,
     at: Instant,
 }
 
-#[derive(Default)]
+impl Change {
+    /// Bytes that are only kept for this: lists of photos that are others before and
+    /// after. All others are shared.
+    fn bytes(&self) -> usize {
+        let Self::Fields(before, after) = self else {
+            return 0;
+        };
+        let only = |some: &Fields, other: &Fields| -> usize {
+            let kept = |value: &&Value| {
+                let other = other.value(value.id);
+                other.is_none_or(|other| !Arc::ptr_eq(&other.photos, &value.photos))
+            };
+            let lists = some.values.iter().filter(kept);
+            lists.map(|value| size_of_val(&value.photos[..])).sum()
+        };
+        only(before, after) + only(after, before)
+    }
+}
+
 pub(crate) struct History {
     done: Vec<Action>,
     undone: Vec<Action>,
+    /// Bytes that all actions may hold.
+    limit: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self {
+            done: Vec::new(),
+            undone: Vec::new(),
+            limit: usize::MAX,
+        }
+    }
 }
 
 impl History {
+    pub fn with_limit(limit: usize) -> Self {
+        Self {
+            limit,
+            ..Default::default()
+        }
+    }
+
+    /// Forgets the oldest actions if all of them hold more. The last one always stays.
+    pub fn set_limit(&mut self, limit: usize) {
+        self.limit = limit;
+        self.forget();
+    }
+
+    fn forget(&mut self) {
+        let mut held: usize = self.undone.iter().map(|action| action.bytes).sum();
+        let mut kept = 0;
+        for action in self.done.iter().rev() {
+            held += action.bytes;
+            if kept == MOST || kept > 0 && held > self.limit {
+                break;
+            }
+            kept += 1;
+        }
+        self.done.drain(..self.done.len() - kept);
+    }
+
     pub fn add(&mut self, name: String, change: Change) {
         self.undone.clear();
         let now = Instant::now();
@@ -49,14 +106,13 @@ impl History {
                 return;
             }
         }
-        if self.done.len() == MOST {
-            self.done.remove(0);
-        }
         self.done.push(Action {
             name,
+            bytes: change.bytes(),
             change,
             at: now,
         });
+        self.forget();
     }
 
     /// The action to take back, or to do again. Call [`History::moved`] afterwards.
@@ -82,6 +138,7 @@ impl History {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use memories_core::PhotoId;
 
     fn spacing(from: u8, to: u8) -> Change {
         let with = |spacing| Preferences {
@@ -103,6 +160,50 @@ mod tests {
         assert_eq!([both[0].spacing, both[1].spacing], [100, 80]);
         history.add("Font".into(), spacing(80, 80));
         assert_eq!(history.done.len(), 2);
+    }
+
+    /// Changing a group of a million photos again and again must not fill the memory.
+    #[test]
+    fn large_actions_are_forgotten_sooner() {
+        let with = |photos: std::ops::Range<u64>| {
+            let value = |id, photos: Vec<PhotoId>| Value {
+                id,
+                field: 1,
+                name: String::new(),
+                photos: Arc::new(photos),
+                things: Default::default(),
+            };
+            Fields {
+                fields: Vec::new(),
+                values: vec![value(1, photos.map(PhotoId).collect())],
+            }
+        };
+        let mut history = History::default();
+        history.set_limit(100_000);
+        let mut before = Arc::new(with(0..1000));
+        for i in 0..50 {
+            let after = Arc::new(with(i..1000 + i));
+            history.add(format!("{i}"), Change::Fields(before, after.clone()));
+            before = after;
+        }
+        // Each holds two lists of 8000 bytes.
+        assert_eq!(history.done.len(), 6);
+        // What is shared costs nothing.
+        for _ in 0..50 {
+            history.add(
+                "small".into(),
+                Change::Fields(before.clone(), before.clone()),
+            );
+        }
+        assert_eq!(history.done.len(), 56);
+        history.set_limit(0);
+        assert_eq!(history.names()[0].as_deref(), Some("small"));
+        history.add("large".into(), Change::Fields(with(0..9000).into(), before));
+        assert_eq!(
+            history.names()[0].as_deref(),
+            Some("large"),
+            "the last one stays"
+        );
     }
 
     #[test]

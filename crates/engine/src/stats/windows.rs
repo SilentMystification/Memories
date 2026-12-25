@@ -215,22 +215,7 @@ impl System {
     }
 
     pub fn memory(&mut self) -> Option<Memory> {
-        let mut all = MEMORYSTATUSEX {
-            dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
-            ..Default::default()
-        };
-        let mut own = PROCESS_MEMORY_COUNTERS::default();
-        let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
-        // SAFETY: both structures are locals of the size that is passed.
-        unsafe {
-            GlobalMemoryStatusEx(&mut all).ok()?;
-            GetProcessMemoryInfo(GetCurrentProcess(), &mut own, size).ok()?;
-        }
-        Some(Memory {
-            total: all.ullTotalPhys,
-            available: all.ullAvailPhys,
-            app: own.WorkingSetSize as u64,
-        })
+        memory()
     }
 
     /// Also collects the counters, so call this before [`Self::disk_rate`].
@@ -284,6 +269,25 @@ impl System {
         unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut counters).ok()? };
         Some([counters.ReadTransferCount, counters.WriteTransferCount])
     }
+}
+
+pub fn memory() -> Option<Memory> {
+    let mut all = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let mut own = PROCESS_MEMORY_COUNTERS::default();
+    let size = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+    // SAFETY: both structures are locals of the size that is passed.
+    unsafe {
+        GlobalMemoryStatusEx(&mut all).ok()?;
+        GetProcessMemoryInfo(GetCurrentProcess(), &mut own, size).ok()?;
+    }
+    Some(Memory {
+        total: all.ullTotalPhys,
+        available: all.ullAvailPhys,
+        app: own.WorkingSetSize as u64,
+    })
 }
 
 #[cfg(test)]

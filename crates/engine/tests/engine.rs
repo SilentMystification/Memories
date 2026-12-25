@@ -4,7 +4,7 @@ use memories_engine::{
     Lightroom, ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble,
     View, Volume, Want, MAIN_VIEW,
 };
-use memories_engine::{restore_backup, Backup, Reason};
+use memories_engine::{restore_backup, Backup, Memory, Reason, Shortage};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -73,6 +73,7 @@ struct Ui {
     lightroom: Vec<Lightroom>,
     linked: Vec<(u32, std::path::PathBuf)>,
     backups: Vec<Backup>,
+    shortage: Shortage,
 }
 
 impl Ui {
@@ -111,6 +112,7 @@ impl Ui {
             steps: Vec::new(),
             lightroom: Vec::new(),
             linked: Vec::new(),
+            shortage: Shortage::None,
             backups: Vec::new(),
         }
     }
@@ -141,6 +143,7 @@ impl Ui {
                     Event::Importer(text) => self.importer.push(text),
                     Event::Lightroom(news) => self.lightroom.push(news),
                     Event::Linked(all) => self.linked = all,
+                    Event::Shortage(level) => self.shortage = level,
                     Event::Backups(all, _) => self.backups = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
@@ -358,6 +361,31 @@ fn photos_are_copied_and_moved_into_the_library() {
     ui.until("the new place", inside);
     ui.until_imported(32);
     assert!(marked(&ui));
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+#[test]
+fn everything_works_with_little_memory() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    (0..12).for_each(|i| write_photo(&photos.join(format!("{i}.jpg")), i, 1));
+    let mut ui = Ui::start(&dir.path().join("data"));
+    let memory = |available: u64| Memory {
+        total: 16 << 30,
+        available: available << 20,
+        app: 0,
+    };
+    ui.engine.pretend_memory(memory(100));
+    ui.until("a shortage", |ui| ui.shortage == Shortage::Severe);
+    ui.engine.add_folder(photos);
+    ui.until_imported(12);
+    let id = ui.scene.snapshot.photos.id[0];
+    ui.engine.assign(vec![id], "Rating", "★");
+    ui.until("undo is there", |ui| ui.history[0].is_some());
+    ui.engine.undo();
+    ui.until("it works", |ui| ui.history[0].is_none());
+    ui.engine.pretend_memory(memory(9000));
+    ui.until("enough", |ui| ui.shortage == Shortage::None);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 

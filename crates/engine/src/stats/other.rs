@@ -14,7 +14,7 @@ impl System {
     }
 
     pub fn memory(&mut self) -> Option<Memory> {
-        None
+        memory()
     }
 
     pub fn gpus(&mut self) -> Vec<GpuLoad> {
@@ -32,4 +32,8 @@ impl System {
     pub fn app_bytes(&mut self) -> Option<[u64; 2]> {
         None
     }
+}
+
+pub fn memory() -> Option<Memory> {
+    None
 }

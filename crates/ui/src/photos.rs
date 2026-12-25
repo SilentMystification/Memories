@@ -9,8 +9,8 @@ use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrin
 use crate::Point;
 use memories_codec::bc1;
 use memories_engine::{
-    Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT, TINY_LINE,
-    TINY_LINE_BYTES,
+    Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT,
+    TINY_LINE, TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_profile::scope;
@@ -381,6 +381,8 @@ pub struct Photos {
     originals: HashMap<PhotoId, Sharp>,
     /// Bytes of originals to keep at most.
     limit: u64,
+    /// The same while the computer has enough memory.
+    usual: u64,
     arriving: VecDeque<Arriving>,
     shrinker: Shrinker,
     unreadable: HashSet<PhotoId>,
@@ -482,6 +484,7 @@ impl Photos {
             tiers: HashMap::new(),
             originals: HashMap::new(),
             limit: original_limit(gpu.info.device_type),
+            usual: original_limit(gpu.info.device_type),
             arriving: VecDeque::new(),
             shrinker: Shrinker::new(gpu),
             unreadable: HashSet::new(),
@@ -493,6 +496,16 @@ impl Photos {
             tiny_waiting: VecDeque::new(),
             epoch: 0,
         }
+    }
+
+    /// Keeps fewer originals while there is little memory. On a graphics card of its own as
+    /// well, because the system moves what is there into the memory of the computer.
+    pub fn set_shortage(&mut self, level: Shortage) {
+        self.limit = match level {
+            Shortage::None => self.usual,
+            Shortage::Low => self.usual / 4,
+            Shortage::Severe => self.usual / 8,
+        };
     }
 
     /// Prepares for scenes with this [`Scene::epoch`].
