@@ -42,7 +42,11 @@ cargo test --release -p memories-catalog -- --ignored --nocapture
 cargo test --release -p memories-codec -- --ignored --nocapture
 cargo test --release -p memories-duplicates -- --ignored --nocapture
 cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
+cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
+cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
 ```
+
+`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
 
 ## Controls
 | | Touch | Mouse | Keys |

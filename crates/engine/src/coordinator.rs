@@ -199,6 +199,9 @@ struct Coordinator {
 
     wanted: HashMap<(PhotoId, Source), Want>,
     loading: HashMap<(PhotoId, Source), Loading>,
+    /// Originals that were answered and are still on the list of wants, which may
+    /// have been sent before the answer was received.
+    answered: HashSet<(PhotoId, Source)>,
 
     progress: Progress,
     reported: Progress,
@@ -341,6 +344,7 @@ pub(crate) fn run(
         gone: HashSet::new(),
         wanted: HashMap::new(),
         loading: HashMap::new(),
+        answered: HashSet::new(),
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),
@@ -681,6 +685,7 @@ impl Coordinator {
                 let key = (photo, Source::Original(px));
                 self.loading.remove(&key);
                 self.wanted.remove(&key);
+                self.answered.insert(key);
                 // The user looks at it, so it is worth knowing.
                 let photos = &self.scene.snapshot.photos;
                 let row = photos.position(photo);
@@ -1112,13 +1117,14 @@ impl Coordinator {
             }
             keep
         });
+        self.answered.retain(|key| self.wanted.contains_key(key));
         let wants: Vec<Want> = self.wanted.values().copied().collect();
         wants.into_iter().for_each(|want| self.load(want));
     }
 
     fn load(&mut self, want: Want) {
         let key = (want.photo, want.source);
-        if self.loading.contains_key(&key) {
+        if self.loading.contains_key(&key) || self.answered.contains(&key) {
             return;
         }
         let loading = match want.source {

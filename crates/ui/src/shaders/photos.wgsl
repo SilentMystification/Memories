@@ -21,7 +21,9 @@ struct Photo {
     uv: vec4f,
     layer: u32,
     alpha: f32,
-    padding: vec2f,
+    turn: u32,
+    padding: u32,
+    bounds: vec4f,
 }
 
 @group(1) @binding(0) var<storage, read> base: array<BasePhoto>;
@@ -37,6 +39,7 @@ struct Varying {
     @location(2) @interpolate(flat) half_size: vec2f,
     @location(3) @interpolate(flat) layer: u32,
     @location(4) @interpolate(flat) alpha: f32,
+    @location(5) @interpolate(flat) bounds: vec4f,
 }
 
 const SLOTS_PER_LINE = 512u;
@@ -75,6 +78,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.half_size = size * 0.5;
     out.layer = line / lines;
     out.alpha = 1.0;
+    out.bounds = vec4f(0.0, 0.0, 1.0, 1.0);
     return out;
 }
 
@@ -85,6 +89,21 @@ fn base_fragment(in: Varying) -> @location(0) vec4f {
     return vec4f(outlined(color, min(inside.x, inside.y), in.half_size), 1.0);
 }
 
+// Where a place of the upright picture is in the stored one, by the EXIF
+// orientation. Both run from 0 to 1.
+fn stored(at: vec2f, turn: u32) -> vec2f {
+    switch turn {
+        case 2u: { return vec2f(1.0 - at.x, at.y); }
+        case 3u: { return 1.0 - at; }
+        case 4u: { return vec2f(at.x, 1.0 - at.y); }
+        case 5u: { return at.yx; }
+        case 6u: { return vec2f(at.y, 1.0 - at.x); }
+        case 7u: { return 1.0 - at.yx; }
+        case 8u: { return vec2f(1.0 - at.y, at.x); }
+        default: { return at; }
+    }
+}
+
 @vertex
 fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let photo = photos[i];
@@ -93,7 +112,8 @@ fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) 
     let offset = (at - 0.5) * (photo.size + 2.0);
     var out: Varying;
     out.position = to_clip(photo.center + offset);
-    out.uv = mix(photo.uv.xy, photo.uv.zw, offset / photo.size + 0.5);
+    out.uv = mix(photo.uv.xy, photo.uv.zw, stored(offset / photo.size + 0.5, photo.turn));
+    out.bounds = photo.bounds;
     out.from_center = offset;
     out.half_size = photo.size * 0.5;
     out.layer = photo.layer;
@@ -105,7 +125,10 @@ fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) 
 fn photo_fragment(in: Varying) -> @location(0) vec4f {
     let radius = min(min(in.half_size.x, in.half_size.y) * 0.04, 6.0);
     let edge = rounded_box(in.from_center, in.half_size, radius);
-    let color = textureSample(images, smooth_sampler, in.uv, in.layer).rgb;
+    let uv = clamp(in.uv, in.bounds.xy, in.bounds.zw);
+    let across = dpdx(in.uv);
+    let down = dpdy(in.uv);
+    let color = textureSampleGrad(images, smooth_sampler, uv, in.layer, across, down).rgb;
     let shown = outlined(color, -edge, in.half_size);
     return vec4f(shown, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
 }

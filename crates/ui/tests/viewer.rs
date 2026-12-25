@@ -1,9 +1,9 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
-use memories_engine::{fields, Criterion, Engine, GpuImport};
+use memories_engine::{fields, Criterion, Engine, GpuImport, Original};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
-use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
+use memories_ui::{Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use PointerKind::{Mouse, Touch};
@@ -292,25 +292,7 @@ fn an_open_photo_is_visible() {
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Key(Key::Enter));
     test.rest();
-    let row = SIZE[0] * 4;
-    assert_eq!(row % 256, 128, "rows need padding to 256 bytes");
-    let padded = row.next_multiple_of(256);
-    let buffer = memories_gpu::storage_buffer(&test.gpu, "pixels", (padded / 4 * SIZE[1]) as u64);
-    let mut encoder = test.gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        test.texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(padded),
-                rows_per_image: None,
-            },
-        },
-        test.texture.size(),
-    );
-    test.gpu.queue.submit([encoder.finish()]);
-    let pixels = test.gpu.read_u32(&buffer);
+    let (pixels, padded) = (test.pixels(), (SIZE[0] * 4).next_multiple_of(256));
     // The synthetic photo is full of different colors, the background is not.
     let line = &pixels[(300 * padded / 4) as usize..][100..700];
     let colors: std::collections::HashSet<&u32> = line.iter().collect();
@@ -1127,4 +1109,447 @@ fn dropped_files_are_shown_copied_or_moved() {
     test.rest();
     test.tap_control(Touch, IMPORT);
     assert_eq!(test.viewer.take_actions(), [Action::PickImport]);
+}
+
+impl Test {
+    /// A frame without the engine's news: nothing that is asked for arrives, so
+    /// that the test decides what does.
+    fn unheard(&mut self) {
+        self.now += self.step;
+        let view = self.texture.create_view(&Default::default());
+        self.viewer.frame(&mut self.shared, &view, self.now);
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    /// Longest side of a photo on screen.
+    fn longest(&self, index: usize) -> f64 {
+        let photo = &self.viewer.scene().base[index];
+        photo.width.max(photo.height) as f64 * self.viewer.view().zoom
+    }
+
+    /// Sizes of the originals asked for, of one photo.
+    fn asked(&self, index: usize) -> Vec<u32> {
+        let photo = self.viewer.scene().photo_id(index);
+        let asked = self.shared.originals_asked().into_iter();
+        asked.filter(|a| a.0 == photo).map(|a| a.1).collect()
+    }
+
+    fn wheel(&mut self, index: usize, notches: f32) {
+        let at = self.viewer.photo_position(index);
+        self.input(Input::Wheel(at, notches));
+    }
+
+    /// An original of one of the photos, as if it had been decoded.
+    fn give(&mut self, index: usize, width: u32, full: bool) {
+        let photo = self.viewer.scene().photo_id(index);
+        let height = width * 2 / 3;
+        self.shared.give_original(Original {
+            photo,
+            width,
+            height,
+            orientation: 1,
+            rgba: vec![200; (width * height * 4) as usize],
+            full,
+            substitute: false,
+        });
+    }
+}
+
+#[test]
+fn originals_are_asked_for_while_the_camera_zooms_in() {
+    let Some(mut test) = Test::new() else { return };
+    assert!(test.shared.originals_asked().is_empty());
+    assert!(test.longest(4) < 250.0, "{}", test.longest(4));
+    // Turn the wheel, a notch in each frame.
+    let mut notches = 0;
+    while test.asked(4).is_empty() {
+        assert!(notches < 20, "never asked");
+        test.wheel(4, 1.0);
+        test.unheard();
+        notches += 1;
+    }
+    assert!(test.viewer.is_heading(), "the camera is still moving");
+    // Before the 512 px thumbnail runs out.
+    assert!(test.longest(4) < 512.0, "{}", test.longest(4));
+    assert_eq!(test.asked(4), [1024]);
+    assert_eq!(test.shared.originals_asked().len(), 1, "only this one");
+
+    // Zooming on keeps the load that runs.
+    for _ in 0..6 {
+        test.wheel(4, 1.0);
+        for _ in 0..4 {
+            test.unheard();
+            assert_eq!(test.asked(4), [1024]);
+        }
+    }
+    for _ in 0..20 {
+        test.unheard();
+    }
+    assert!(test.longest(4) > 900.0);
+    assert_eq!(test.asked(4), [1024]);
+
+    // Zooming out cancels it, as soon as the thumbnail is enough again.
+    for _ in 0..24 {
+        test.wheel(4, -1.0);
+    }
+    for _ in 0..30 {
+        test.unheard();
+    }
+    assert!(test.longest(4) < 250.0);
+    assert!(test.shared.originals_asked().is_empty());
+}
+
+#[test]
+fn a_zoom_that_turns_to_another_photo_cancels_the_load() {
+    let Some(mut test) = Test::new() else { return };
+    let (first, other) = (0, 8);
+    test.wheel(first, 9.0);
+    for _ in 0..40 {
+        test.unheard();
+    }
+    assert_eq!(test.asked(first).len(), 1);
+    // Out again, and in on a photo far away.
+    test.wheel(first, -12.0);
+    for _ in 0..40 {
+        test.unheard();
+    }
+    test.wheel(other, 13.0);
+    for _ in 0..40 {
+        test.unheard();
+    }
+    assert_eq!(test.asked(first), [0; 0]);
+    assert_eq!(test.asked(other).len(), 1);
+}
+
+#[test]
+fn opening_a_photo_asks_for_it_at_once() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Enter));
+    test.unheard();
+    let open = test.viewer.focused().unwrap();
+    assert!(test.viewer.is_heading());
+    assert!(test.longest(open) < 512.0);
+    assert_eq!(test.asked(open), [1024]);
+}
+
+#[test]
+fn passing_many_photos_quickly_loads_none_of_them() {
+    let Some(mut test) = Test::new() else { return };
+    // Close enough that every photo in view needs its original.
+    test.input(Input::Magnify([400.0, 300.0], 11.0));
+    for _ in 0..30 {
+        test.unheard();
+    }
+    let before = test.shared.originals_asked();
+    assert!(!before.is_empty());
+    assert!(before.len() < 9, "not the whole library");
+
+    let new = |test: &Test| {
+        let asked = test.shared.originals_asked();
+        asked.iter().filter(|a| !before.contains(a)).count()
+    };
+    // Dragged, with frames in which the pointer did not move.
+    for i in 0..60 {
+        if i % 3 != 2 {
+            let direction = if i < 30 { 1.0 } else { -1.0 };
+            test.input(Input::Scroll(40.0 * direction, 25.0 * direction));
+        }
+        test.unheard();
+        assert_eq!(new(&test), 0, "frame {i}");
+    }
+    // Flung.
+    test.input(Input::Down(Touch, 7, [700.0, 500.0]));
+    for i in 1..6 {
+        test.input(Input::Move(Touch, 7, [700.0 - 100.0 * i as f32, 500.0]));
+        test.unheard();
+    }
+    test.input(Input::Up(Touch, 7, [200.0, 500.0]));
+    for i in 0..10 {
+        test.unheard();
+        assert_eq!(new(&test), 0, "frame {i}");
+    }
+    // Going to one of them loads it.
+    for _ in 0..100 {
+        test.unheard();
+    }
+    test.input(Input::Key(Key::Enter));
+    for _ in 0..40 {
+        test.unheard();
+    }
+    let open = test.viewer.focused().unwrap();
+    assert_eq!(test.asked(open).len(), 1);
+}
+
+#[test]
+fn an_original_fades_in_over_the_thumbnail_by_time() {
+    let Some(mut test) = Test::new() else { return };
+    for rate in [30.0, 144.0] {
+        // Each rate on a photo of its own, which has no original yet.
+        let index = if rate == 30.0 { 0 } else { 4 };
+        test.step = 1.0 / 60.0;
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.step = 1.0 / rate;
+        let photo = test.viewer.scene().photo_id(index);
+        // It arrives in the middle of a zoom, which goes on.
+        test.wheel(index, 5.0);
+        test.unheard();
+        test.give(index, 450, false);
+        let start = test.now + test.step;
+        let mut last = 0.0;
+        loop {
+            test.unheard();
+            let layers = test.viewer.layers(index);
+            let (top, alpha) = *layers.last().unwrap();
+            assert_eq!(top, Layer::Original, "{layers:?}");
+            let expected = ((test.now - start) / 0.18).clamp(0.0, 1.0);
+            assert!((alpha as f64 - expected).abs() < 1e-3, "{alpha} {expected}");
+            assert!(alpha >= last);
+            last = alpha;
+            if alpha == 1.0 {
+                assert_eq!(layers.len(), 1, "nothing is needed below");
+                break;
+            }
+            // The thumbnail stays below, opaque, in the same place.
+            assert_eq!(layers.len(), 2, "{layers:?}");
+            assert!(matches!(layers[0].0, Layer::Thumb(_) | Layer::Tiny));
+            assert_eq!(layers[0].1, 1.0);
+            assert_eq!(test.shared.original_opacity(photo, test.now), Some(alpha));
+        }
+
+        // A sharper one fades in over the softer one, not over the thumbnail.
+        test.give(index, 900, true);
+        let mut alphas = Vec::new();
+        loop {
+            test.unheard();
+            let layers = test.viewer.layers(index);
+            let (top, alpha) = *layers.last().unwrap();
+            assert_eq!(top, Layer::Original);
+            alphas.push(alpha);
+            if alpha == 1.0 {
+                assert_eq!(layers.len(), 1);
+                break;
+            }
+            assert_eq!(layers[..layers.len() - 1], [(Layer::Previous, 1.0)]);
+        }
+        assert_eq!(alphas[0], 0.0);
+        let frames = (0.18 * rate).ceil() as usize + 1;
+        assert!(alphas.len().abs_diff(frames) <= 1, "{alphas:?}");
+        assert!(alphas.windows(2).all(|a| a[0] < a[1]), "{alphas:?}");
+    }
+}
+
+impl Test {
+    /// The last frame, in rows of `(SIZE[0] * 4).next_multiple_of(256)` bytes.
+    fn pixels(&self) -> Vec<u32> {
+        let test = self;
+        let row = SIZE[0] * 4;
+        assert_eq!(row % 256, 128, "rows need padding to 256 bytes");
+        let padded = row.next_multiple_of(256);
+        let buffer =
+            memories_gpu::storage_buffer(&test.gpu, "pixels", (padded / 4 * SIZE[1]) as u64);
+        let mut encoder = test.gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            test.texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded),
+                    rows_per_image: None,
+                },
+            },
+            test.texture.size(),
+        );
+        test.gpu.queue.submit([encoder.finish()]);
+        test.gpu.read_u32(&buffer)
+    }
+
+    /// Green of the last frame.
+    fn green(&self) -> impl Fn(i32, i32) -> i32 {
+        let pixels = self.pixels();
+        let row = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+        move |x, y| (pixels[y as usize * row + x as usize] >> 8 & 255) as i32
+    }
+}
+
+#[test]
+fn an_original_lines_up_with_its_thumbnail() {
+    let Some(mut test) = Test::new() else { return };
+    let index = 4;
+    // Large at once, so that only a small thumbnail is there to be stretched.
+    let at = test.viewer.photo_position(index);
+    test.input(Input::Magnify(at, 700.0 / test.longest(index) as f32));
+    test.unheard();
+    let layers = test.viewer.layers(index);
+    let [(Layer::Thumb(px), _)] = layers[..] else {
+        panic!("expected a thumbnail, not {layers:?}");
+    };
+    assert!(px <= 256, "{px}");
+    let thumbnail = test.green();
+
+    // Which of the files it is.
+    let [cx, cy] = test.viewer.photo_position(index);
+    let width = test.longest(index) as f32;
+    let [left, top] = [cx - width / 2.0, cy - width / 3.0];
+    let decode = |seed| {
+        let file = std::fs::read(test.photos.join(format!("{seed}.jpg"))).unwrap();
+        memories_codec::image::decode(&file).unwrap()
+    };
+    let unlike = |image: &memories_codec::image::Image| -> i32 {
+        let mut total = 0;
+        for y in (25..600).step_by(50) {
+            for x in (25..900).step_by(50) {
+                let at = |start: f32, v: i32| (start + v as f32 * width / 900.0) as i32;
+                let (sx, sy) = (at(left, x), at(top, y));
+                if (0..800).contains(&sx) && (0..600).contains(&sy) {
+                    let green = image.rgb[(y * 900 + x) as usize * 3 + 1];
+                    total += (thumbnail(sx, sy) - green as i32).abs();
+                }
+            }
+        }
+        total
+    };
+    let image = (0..9).map(decode).min_by_key(unlike).unwrap();
+
+    let photo = test.viewer.scene().photo_id(index);
+    let rgb = image.rgb.as_chunks::<3>().0.iter();
+    test.shared.give_original(Original {
+        photo,
+        width: 900,
+        height: 600,
+        orientation: 1,
+        rgba: rgb.flat_map(|p| [p[0], p[1], p[2], 255]).collect(),
+        full: true,
+        substitute: false,
+    });
+    for _ in 0..30 {
+        test.unheard();
+    }
+    assert_eq!(test.viewer.layers(index), [(Layer::Original, 1.0)]);
+    let original = test.green();
+
+    // In strips along the edges, both match best without any shift.
+    let inside = |at: f32, side: i32| (at as i32).clamp(4, side - 5);
+    let right = inside(left + width, 800);
+    let bottom = inside(top + width * 2.0 / 3.0, 600);
+    let (left, top) = (inside(left, 800), inside(top, 600));
+    let strips = [
+        (left + 4..left + 60, top + 4..bottom - 4),
+        (right - 60..right - 4, top + 4..bottom - 4),
+        (left + 4..right - 4, top + 4..top + 60),
+        (left + 4..right - 4, bottom - 60..bottom - 4),
+    ];
+    for (i, (across, down)) in strips.into_iter().enumerate() {
+        let difference = |[dx, dy]: [i32; 2]| -> i64 {
+            let columns = across.clone();
+            let pairs = columns.flat_map(|x| down.clone().map(move |y| (x, y)));
+            pairs
+                .map(|(x, y)| (original(x, y) - thumbnail(x + dx, y + dy)).abs() as i64)
+                .sum()
+        };
+        // Across the strips at the sides, down in the others.
+        let shifts = (-3..=3).map(|d| if i < 2 { [d, 0] } else { [0, d] });
+        let best = shifts.min_by_key(|&shift| difference(shift));
+        // The thumbnail is too blurry to tell less than a pixel.
+        let [dx, dy] = best.unwrap();
+        eprintln!("strip {i}: {dx} {dy}");
+        assert!(dx.abs() <= 1 && dy.abs() <= 1, "strip {i}: {dx} {dy}");
+    }
+}
+
+#[test]
+fn originals_are_turned_as_their_orientation_says() {
+    let Some(mut test) = Test::new() else { return };
+    let index = 4;
+    let at = test.viewer.photo_position(index);
+    test.input(Input::Magnify(at, 600.0 / test.longest(index) as f32));
+    test.unheard();
+    let photo = test.viewer.scene().photo_id(index);
+    // Stored 3 by 2, each sixth of it with a brightness of its own.
+    const WIDTH: u32 = 300;
+    const HEIGHT: u32 = 200;
+    let value = |x: u32, y: u32| (40 + 35 * (x / 100 + 3 * (y / 100))) as u8;
+    let pixels = (0..HEIGHT).flat_map(|y| (0..WIDTH).map(move |x| (x, y)));
+    let rgba: Vec<u8> = pixels
+        .flat_map(|(x, y)| [value(x, y), value(x, y), value(x, y), 255])
+        .collect();
+    let grey = memories_codec::image::Image {
+        width: WIDTH,
+        height: HEIGHT,
+        rgb: rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect(),
+    };
+    for orientation in 1..=8 {
+        test.shared.give_original(Original {
+            photo,
+            // Each replaces the last one, which only a sharper one does.
+            width: WIDTH,
+            height: HEIGHT,
+            orientation,
+            rgba: rgba.clone(),
+            full: true,
+            substitute: true,
+        });
+        for _ in 0..30 {
+            test.unheard();
+        }
+        let green = test.green();
+        let upright = grey.clone().oriented(orientation);
+        // The place of the photo keeps its shape, so compare in shares of it.
+        let [cx, cy] = test.viewer.photo_position(index);
+        let width = test.longest(index) as f32;
+        let height = width * 2.0 / 3.0;
+        for (column, row) in (0..6).flat_map(|c| (0..6).map(move |r| (c, r))) {
+            let share = |i: u32| (2 * i + 1) as f32 / 12.0;
+            let x = (cx - width / 2.0 + share(column) * width) as i32;
+            let y = (cy - height / 2.0 + share(row) * height) as i32;
+            let from = (share(row) * upright.height as f32) as u32 * upright.width
+                + (share(column) * upright.width as f32) as u32;
+            let expected = upright.rgb[from as usize * 3] as i32;
+            // Away from the borders between the sixths.
+            let border = |i: u32, side: u32| {
+                let at = share(i) * side as f32;
+                (at % 100.0).min(100.0 - at % 100.0) < 6.0
+            };
+            if border(column, upright.width) || border(row, upright.height) {
+                continue;
+            }
+            let shown = green(x, y);
+            assert!(
+                (shown - expected).abs() <= 2,
+                "orientation {orientation} at {column},{row}: {shown} {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn the_neighbors_of_an_open_photo_are_made_ready() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(4);
+    for _ in 0..2 {
+        if test.viewer.focused().is_none() {
+            test.tap(Mouse, at);
+        }
+    }
+    let open = test.viewer.focused().expect("a photo is open");
+    assert!(open > 0 && open < 8, "{open}");
+    let ids: Vec<_> = (0..9).map(|i| test.viewer.scene().photo_id(i)).collect();
+    test.until("both neighbors", |t| {
+        let there = |i: usize| t.shared.original_size(ids[i]).is_some();
+        there(open - 1) && there(open) && there(open + 1)
+    });
+    // Going to one asks for nothing more of it, and it fades in as it comes.
+    test.input(Input::Key(Key::Right));
+    let mut alphas = Vec::new();
+    for _ in 0..60 {
+        test.unheard();
+        assert_eq!(test.asked(open + 1), [0; 0]);
+        let layers = test.viewer.layers(open + 1);
+        if let Some(&(Layer::Original, alpha)) = layers.last() {
+            alphas.push(alpha);
+        }
+    }
+    assert!(alphas.windows(2).all(|a| a[0] <= a[1]), "{alphas:?}");
+    assert_eq!(alphas.last(), Some(&1.0));
 }

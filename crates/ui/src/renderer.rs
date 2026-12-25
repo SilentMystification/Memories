@@ -31,7 +31,12 @@ pub struct PhotoQuad {
     pub uv: [f32; 4],
     pub layer: u32,
     pub alpha: f32,
-    pub padding: [f32; 2],
+    /// EXIF orientation by which the image is turned while it is drawn.
+    pub turn: u32,
+    pub padding: u32,
+    /// Where in the texture to sample at most, so that neighbors in an atlas do
+    /// not show: left, top, right, bottom.
+    pub bounds: [f32; 4],
 }
 
 /// Matches `Turn` in photos.wgsl.

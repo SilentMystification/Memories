@@ -1,7 +1,7 @@
 //! Color profiles. Everything the app draws is sRGB, so photos in other color
 //! spaces are converted, or they would look dull.
 
-use crate::image::{heic_decoder, is_heic, Image};
+use crate::image::{heic_decoder, is_heic, Image, Rgba};
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
 /// Larger profiles are not for cameras or screens.
@@ -114,7 +114,17 @@ impl Profile {
 
     /// Converts pixels to sRGB. Colors that sRGB does not have are clipped.
     pub fn apply(&self, image: &mut Image) {
-        for pixel in image.rgb.as_chunks_mut::<3>().0 {
+        self.convert::<3>(&mut image.rgb);
+    }
+
+    /// The same for [`Rgba`] pixels.
+    pub fn apply_rgba(&self, image: &mut Rgba) {
+        self.convert::<4>(&mut image.pixels);
+    }
+
+    /// Converts the first three of every `N` bytes.
+    fn convert<const N: usize>(&self, bytes: &mut [u8]) {
+        for pixel in bytes.as_chunks_mut::<N>().0 {
             let linear: [f32; 3] = std::array::from_fn(|c| self.curves[c][pixel[c] as usize]);
             for (out, row) in pixel.iter_mut().zip(&self.matrix) {
                 let value = row[0] * linear[0] + row[1] * linear[1] + row[2] * linear[2];

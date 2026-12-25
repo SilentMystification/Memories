@@ -12,6 +12,7 @@ mod icons;
 mod menu;
 mod motion;
 mod notices;
+mod originals;
 mod panel;
 mod photos;
 mod picker;
@@ -26,6 +27,8 @@ pub mod widgets;
 
 pub use gesture::{Input, Key, PointerKind};
 pub use notices::{Kind, Notice, SystemNotice};
+#[doc(hidden)]
+pub use photos::Layer;
 pub use shared::Shared;
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};
