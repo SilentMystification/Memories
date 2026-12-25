@@ -4,6 +4,7 @@ use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{wgpu, Gpu};
+use memories_log::{debug, info};
 use memories_profile::scope;
 use memories_ui::{Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
 use std::path::{Path, PathBuf};
@@ -246,7 +247,7 @@ impl App {
         if platform::ONE_WINDOW {
             // iOS has no other way to end an app, and an empty screen would say
             // nothing.
-            platform::log(&error);
+            memories_log::last_words(&error);
             std::process::exit(1);
         }
         self.error = Some(error);
@@ -260,19 +261,17 @@ impl App {
         let surface = instance.create_surface(window.clone()).map_err(text)?;
         let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
         let (config, format) = configure(&gpu, &surface, &window)?;
-        platform::note(|| {
-            format!(
-                "window {:?} in {:?}, scale {}, surface {}x{} {:?}, {} ({:?})",
-                window.inner_size(),
-                window.outer_size(),
-                window.scale_factor(),
-                config.width,
-                config.height,
-                config.format,
-                gpu.info.name,
-                gpu.info.backend
-            )
-        });
+        memories_log::fact(format!(
+            "window {:?} in {:?}, scale {}, surface {}x{} {:?}, {} ({:?})",
+            window.inner_size(),
+            window.outer_size(),
+            window.scale_factor(),
+            config.width,
+            config.height,
+            config.format,
+            gpu.info.name,
+            gpu.info.backend
+        ));
 
         let library = self.library.take().ok_or("the window was opened twice")?;
         let engine = if library.missing {
@@ -409,6 +408,9 @@ fn start_engine(folder: &Path, proxy: &EventLoopProxy<UserEvent>) -> Engine {
 
 fn share(gpu: &Gpu, engine: Engine, format: wgpu::TextureFormat, library: &Library) -> Shared {
     let mut shared = Shared::new(gpu.clone(), engine, format);
+    if memories_log::levels() != memories_log::Levels::OFF {
+        shared.keep_log_levels();
+    }
     shared.set_usual_library(platform::usual_library());
     if library.usual.is_some() {
         shared.set_place(library.folder.clone());
@@ -659,7 +661,7 @@ impl Running {
             Phone::Done => return,
         };
         self.phone = if ready { Phone::Done } else { Phone::Asked };
-        platform::note(|| format!("photos can be looked for: {ready}"));
+        debug!("photos can be looked for: {ready}");
         if !ready {
             return;
         }
@@ -801,7 +803,7 @@ impl Running {
         if open.noted != Some(state) {
             open.noted = Some(state);
             let (surface, photos) = state;
-            platform::note(|| format!("frame at {now:.2} s: surface {surface}, {photos} photos"));
+            debug!("frame at {now:.2} s: surface {surface}, {photos} photos");
         }
         let texture = match current {
             Current::Success(texture) | Current::Suboptimal(texture) => texture,
@@ -846,7 +848,7 @@ fn point(position: PhysicalPosition<f64>) -> Point {
 
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        platform::note(|| "resumed".into());
+        info!("resumed");
         if let Some(running) = &mut self.running {
             running.asleep = false;
             // Here the focus says nothing about other apps.
@@ -867,7 +869,7 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
-        platform::note(|| "suspended".into());
+        info!("suspended");
         let Some(running) = &mut self.running else {
             return;
         };

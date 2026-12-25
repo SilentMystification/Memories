@@ -48,6 +48,7 @@ pub const PROFILES: &str = "profiles";
 pub use volumes::{ListVolumes, Volume};
 
 use coordinator::Command;
+use memories_log::Levels;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -96,6 +97,8 @@ pub struct Preferences {
     pub skipped: Vec<String>,
     /// Where photos are copied or moved to, if the user has chosen a place.
     pub library: Option<PathBuf>,
+    /// What is logged. Only the UI interprets it.
+    pub log: Levels,
 }
 
 impl Preferences {
@@ -129,6 +132,7 @@ impl Default for Preferences {
             silenced: Vec::new(),
             skipped: Vec::new(),
             library: None,
+            log: Levels::OFF,
         }
     }
 }

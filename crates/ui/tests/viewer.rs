@@ -2381,6 +2381,31 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
     assert!(test.viewer.target_rect(TABS).is_none());
 }
 
+/// The levels belong to the whole process, so this is the only test that changes them.
+#[test]
+fn the_log_has_two_levels() {
+    use memories_log::{levels, LevelFilter, Levels};
+    const LOG: u64 = 56;
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.reveal(LOG + 1);
+    let rect = test.viewer.target_rect(LOG + 1).unwrap();
+    // The right end is everything.
+    test.tap(Touch, [rect.x + rect.w - 2.0, rect.center()[1]]);
+    let (console, file) = (LevelFilter::Off, LevelFilter::Trace);
+    assert_eq!(levels(), Levels { console, file });
+    assert_eq!(test.shared.preferences().log, levels());
+    let rect = test.viewer.target_rect(LOG).unwrap();
+    test.tap(Mouse, rect.center());
+    assert!(levels().console > LevelFilter::Off && levels().file == file);
+    for _ in 0..2 {
+        test.input(Input::Key(Key::Undo));
+        test.rest();
+    }
+    test.until("both off", |_| levels() == Levels::OFF);
+}
+
 /// The recorder belongs to the whole process, so this is the only test that uses it.
 #[test]
 fn the_speed_is_recorded_and_saved() {
@@ -3252,7 +3277,14 @@ fn coming_back_to_a_photo_reads_nothing_again() {
         .unwrap();
     let photo = scene.photo_id(large);
     let at = test.viewer.photo_position(large);
-    test.double_tap(Mouse, at);
+    // A new layout between the taps would move the photo away from under them.
+    for _ in 0..2 {
+        test.input(Input::Down(Mouse, 7, at));
+        test.unheard();
+        test.input(Input::Up(Mouse, 7, at));
+        test.unheard();
+    }
+    test.rest();
     assert_eq!(test.viewer.focused(), Some(large));
     // First what the window needs, then the rest, without zooming in.
     test.until("some of it", |t| t.shared.original_size(photo).is_some());

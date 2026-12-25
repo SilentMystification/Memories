@@ -14,6 +14,7 @@ memories-duplicates.workspace = true
 memories-gpu.workspace = true
 memories-ingest.workspace = true
 memories-lightroom.workspace = true
+memories-log.workspace = true
 memories-places.workspace = true
 memories-profile.workspace = true
 memories-scheduler.workspace = true

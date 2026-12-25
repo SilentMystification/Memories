@@ -10,6 +10,7 @@ use memories_engine::{
     Criterion, FolderId, Level, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
     PLACES_CREDIT,
 };
+use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
 
 /// Logical pixels.
@@ -45,6 +46,7 @@ pub enum Change {
     Overlay(bool),
     /// Record the speed, or end that.
     Record,
+    Log(Levels),
     /// Show what a new user sees.
     Setup,
 }
@@ -77,6 +79,8 @@ const UNDO: Id = 44;
 const PROMPTS: Id = 60;
 const PLACE: Id = 46;
 const RECORD: Id = 48;
+/// Two sliders.
+const LOG: Id = 56;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
 /// Catalogs of Lightroom count up from here.
@@ -593,7 +597,32 @@ impl Panel {
         if ui.toggle(RECORD, toggle, "Record the speed", note, shared.recording) {
             change = Some(Change::Record);
         }
-        y += toggle.h + 2.0 * gap + below;
+        y += toggle.h + gap;
+        let levels = memories_log::levels();
+        let mut chosen = levels;
+        let rows = [
+            ("Log on the console", &mut chosen.console),
+            ("Log in a file", &mut chosen.file),
+        ];
+        for (i, (name, level)) in rows.into_iter().enumerate() {
+            let room = 150.0 * s;
+            ui.two_lines(left, y + target / 2.0, room, name, level_words(*level));
+            let slider = Rect::new(left + room, y, (width - room).max(target), target);
+            let now = memories_log::ALL.iter().position(|other| other == level);
+            let now = now.unwrap_or(0);
+            let step = ui.slider(LOG + i as Id, slider, memories_log::ALL.len(), now);
+            *level = memories_log::ALL[step];
+            y += target + gap;
+        }
+        if chosen != levels {
+            change = Some(Change::Log(chosen));
+        }
+        if let Some(path) = memories_log::path() {
+            let text = path.display().to_string();
+            ui.label(&text, left, y + 10.0 * s, width, 12.0, 0.7);
+            y += 24.0 * s;
+        }
+        y += gap + below;
         self.drawer.end(y, window[1]);
         ui.clip(None);
         step.or(change)
@@ -610,6 +639,17 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Location(_) => "Location",
         Criterion::Trip => "Trip",
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
+    }
+}
+
+fn level_words(level: LevelFilter) -> &'static str {
+    match level {
+        LevelFilter::Off => "Off",
+        LevelFilter::Error => "Errors",
+        LevelFilter::Warn => "And warnings",
+        LevelFilter::Info => "And what happens",
+        LevelFilter::Debug => "And details",
+        LevelFilter::Trace => "Everything",
     }
 }
 

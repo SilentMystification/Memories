@@ -73,10 +73,6 @@ pub fn album() -> Option<Arc<dyn Album>> {
     Some(Arc::new(photos::Library))
 }
 
-pub fn log(message: &str) {
-    eprintln!("{message}");
-}
-
 /// Call before looking for a GPU.
 ///
 /// wgpu tries out indirect command buffers when it starts. The simulator does not

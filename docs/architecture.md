@@ -23,6 +23,7 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 | `duplicates` | Recognizing copies of the same picture |
 | `engine` | UI-independent API over everything above |
 | `ui` | Renderer, text, vector icons, widgets, photo canvas |
+| `log` | All logging, to the console and a file |
 | `profile` | Recording how long parts of the program take; used by all others |
 | `app` | Executable, windows, native folder picker |
 | `testkit` | Synthetic libraries, image comparison, benchmarks |

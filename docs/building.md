@@ -134,7 +134,7 @@ cargo run --release -p memories-places --example make_table -- FOLDER crates/pla
 The present table was made where that server could not be reached. `crates/places/tools/from_packages.py` made the three files from packages that carry data of GeoNames: `geonamescache` 3.0.2 (PyPI), `cities.json` 1.1.67 and `all-the-cities` 3.1.0 (npm).
 
 ## If something goes wrong
-- **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` has the reason for a crash, the GPU that was chosen and what the first frames did. Each start replaces it. Set `MEMORIES_LOG=1` to see the same in the terminal.
+- **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` in the folder of the library has the reason for a crash. Start with `--log-file debug` for more; see "The log" in `docs/development.md`. The one before is kept as `log-before.txt`.
 - **Wrong picture or crash in the graphics driver:** update the driver, then try the other interface: `WGPU_BACKEND=vulkan` or `WGPU_BACKEND=dx12`. In PowerShell: `$env:WGPU_BACKEND = "vulkan"`.
 - **`link.exe` not found on Windows:** the C++ build tools are missing, or the terminal is older than their installation.
 - **Another Rust version is used:** run `cargo` inside the repository, and not from a Rust that was installed without `rustup`.
@@ -143,7 +143,7 @@ The present table was made where that server could not be reached. `crates/place
 Nothing of this was ever checked on real hardware. In this order:
 
 1. Start the release build and add a small folder of real photos, also with RAW and HEIC files.
-2. Look at `log.txt`: the line starting with `window` names the GPU.
+2. Start with `--log-file info` and look at `log.txt`: the line starting with `window` names the GPU.
 3. Zoom, drag and flick with mouse and touchscreen. Right click and long press must open the same menu.
 4. Open a photo in a new window and zoom to its pixels. Open a second window on a screen with another scale.
 5. Measure on your own files, and send the output along with `log.txt`:

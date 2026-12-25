@@ -3,6 +3,7 @@ use crate::columns::{
 };
 use crate::{fields, sources, Error};
 use memories_core::{FolderId, PhotoId};
+use memories_log::{error, info};
 use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
@@ -230,6 +231,7 @@ impl Catalog {
                     add_flags,
                     add_sources,
                 ];
+                info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
                 }
@@ -951,7 +953,8 @@ impl Writer {
                 .and_then(|()| self.db.execute_batch("COMMIT"))
                 .map_err(Error::from);
             drop(commit);
-            if result.is_err() {
+            if let Err(error) = &result {
+                error!("nothing could be saved: {error}");
                 // Memory is ahead of the disk now. Return to what is stored.
                 let _ = self.db.execute_batch("ROLLBACK");
                 if let Ok(state) = load(&self.db) {

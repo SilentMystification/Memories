@@ -3,6 +3,7 @@
 mod compute;
 
 pub use compute::{storage_buffer, Compute, Scan};
+use memories_log::warn;
 pub use wgpu;
 
 /// An opened GPU. Cheap to clone; clones share the device and its queue.
@@ -76,7 +77,10 @@ impl Gpu {
                     && (gpu.info.vendor, gpu.info.device) == (info.vendor, info.device)
             });
             if !known {
-                gpus.extend(Self::open(adapter).ok());
+                match Self::open(adapter) {
+                    Ok(gpu) => gpus.push(gpu),
+                    Err(error) => warn!("{} ({:?}): {error}", info.name, info.backend),
+                }
             }
         }
         gpus

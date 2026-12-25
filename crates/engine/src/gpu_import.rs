@@ -14,6 +14,7 @@ use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_codec::{bc1, image::Image};
 use memories_core::PhotoId;
 use memories_gpu::Gpu;
+use memories_log::{debug, warn};
 use memories_profile::scope;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
@@ -117,6 +118,9 @@ impl Importers {
                 .filter_map(|gpu| {
                     // A shader that a driver does not accept panics in wgpu.
                     let made = catch_unwind(AssertUnwindSafe(|| Thumbnailer::new(&gpu)));
+                    if made.is_err() {
+                        warn!("{} does not accept the shaders for imports", gpu.info.name);
+                    }
                     Some(Importer {
                         thumbnailer: made.ok()?,
                         gpu,
@@ -289,7 +293,8 @@ impl Importer {
                 let results = pending.wait(&self.gpu).expect("the GPU still works");
                 results.into_iter().map(Result::ok).collect()
             }
-            Err(_) if photos.len() > 1 => {
+            Err(error) if photos.len() > 1 => {
+                debug!("{} photos in two halves: {error:?}", photos.len());
                 let (a, b) = photos.split_at(photos.len() / 2);
                 let mut made = self.make(a);
                 made.extend(self.make(b));

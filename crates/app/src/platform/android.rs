@@ -17,8 +17,9 @@ static APP: OnceLock<AndroidApp> = OnceLock::new();
 /// Called by the system on a thread of its own.
 #[unsafe(no_mangle)]
 fn android_main(app: AndroidApp) {
-    std::panic::set_hook(Box::new(|info| log(&info.to_string())));
     let data_dir = app.internal_data_path();
+    let log = data_dir.as_ref().map(|dir| dir.join(memories_log::FILE));
+    memories_log::init(log);
     // The process can outlive the activity and start another one.
     if APP.set(app).is_err() {
         std::process::exit(0);
@@ -28,7 +29,8 @@ fn android_main(app: AndroidApp) {
         None => Err("no place to keep the library".into()),
     };
     if let Err(message) = result {
-        log(&message);
+        // Also without a log, or nobody would know why.
+        memories_log::last_words(&message);
     }
     // Whatever static data there is, a new start should not see it.
     std::process::exit(0);
@@ -36,24 +38,6 @@ fn android_main(app: AndroidApp) {
 
 pub fn app() -> Option<&'static AndroidApp> {
     APP.get()
-}
-
-/// Shown by `adb logcat -s Memories`.
-pub fn log(message: &str) {
-    #[link(name = "log")]
-    unsafe extern "C" {
-        fn __android_log_write(
-            priority: i32,
-            tag: *const std::ffi::c_char,
-            text: *const std::ffi::c_char,
-        ) -> i32;
-    }
-    const ERROR: i32 = 6;
-    let text = message.replace('\0', " ");
-    if let Ok(text) = std::ffi::CString::new(text) {
-        // SAFETY: both are strings that end with zero and outlive the call.
-        unsafe { __android_log_write(ERROR, c"Memories".as_ptr(), text.as_ptr()) };
-    }
 }
 
 pub fn window_attributes(_: Option<LogicalSize<f64>>) -> WindowAttributes {
@@ -160,7 +144,7 @@ fn with_activity<T>(
         run(env, &activity)
     });
     result
-        .map_err(|error: jni::errors::Error| log(&error.to_string()))
+        .map_err(|error: jni::errors::Error| memories_log::error!("{error}"))
         .ok()
 }
 

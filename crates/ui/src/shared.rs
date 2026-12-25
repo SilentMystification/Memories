@@ -14,6 +14,7 @@ use memories_engine::{
     Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
+use memories_log::{error, Levels};
 use memories_profile::scope;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -51,6 +52,7 @@ pub struct Shared {
     pub(crate) overlay: Overlay,
     /// A recording of the speed has ended and is being written.
     saving_recording: bool,
+    log_is_given: bool,
     /// Catalogs of Lightroom that are followed.
     pub(crate) linked: Vec<(u32, PathBuf)>,
     /// See [`Shared::set_hidden`].
@@ -128,6 +130,7 @@ impl Shared {
             notices: Notices::default(),
             overlay: Overlay::default(),
             saving_recording: false,
+            log_is_given: false,
             linked: Vec::new(),
             hidden: false,
             activity: Activity::default(),
@@ -311,8 +314,8 @@ impl Shared {
         match result {
             Ok(()) => "Shaders reloaded",
             Err(error) => {
-                eprintln!("{error}");
-                "Shader error, see the terminal"
+                error!("{error}");
+                "Shader error, see the log"
             }
         }
     }
@@ -376,6 +379,22 @@ impl Shared {
         self.engine.watch_stats(on && !self.hidden);
     }
 
+    /// The program was started with levels for the log. They count until the user
+    /// chooses others.
+    pub fn keep_log_levels(&mut self) {
+        self.log_is_given = true;
+    }
+
+    pub(crate) fn set_log(&mut self, levels: Levels) {
+        self.log_is_given = false;
+        memories_log::set_levels(levels);
+        let new = Preferences {
+            log: levels,
+            ..self.preferences.clone()
+        };
+        self.set_preferences(new);
+    }
+
     pub(crate) fn is_recording(&self) -> bool {
         memories_profile::is_on() && !self.saving_recording
     }
@@ -435,6 +454,10 @@ impl Shared {
             match event {
                 Event::Preferences(preferences) => {
                     self.notices.silenced = preferences.silenced.clone();
+                    // What was asked for at the start of the program counts more.
+                    if self.preferences.log != preferences.log && !self.log_is_given {
+                        memories_log::set_levels(preferences.log);
+                    }
                     self.preferences = preferences;
                 }
                 Event::Scene(id, scene) => {

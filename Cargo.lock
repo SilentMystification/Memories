@@ -941,6 +941,7 @@ dependencies = [
  "memories-codec",
  "memories-engine",
  "memories-gpu",
+ "memories-log",
  "memories-profile",
  "memories-ui",
  "objc2 0.6.5",
@@ -962,6 +963,7 @@ name = "memories-catalog"
 version = "0.1.0"
 dependencies = [
  "memories-core",
+ "memories-log",
  "memories-profile",
  "memories-testkit",
  "rusqlite",
@@ -1015,6 +1017,7 @@ dependencies = [
  "memories-gpu",
  "memories-ingest",
  "memories-lightroom",
+ "memories-log",
  "memories-places",
  "memories-profile",
  "memories-scheduler",
@@ -1031,6 +1034,7 @@ dependencies = [
 name = "memories-gpu"
 version = "0.1.0"
 dependencies = [
+ "memories-log",
  "pollster",
  "wgpu",
 ]
@@ -1053,6 +1057,15 @@ version = "0.1.0"
 dependencies = [
  "rusqlite",
  "tempfile",
+]
+
+[[package]]
+name = "memories-log"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "tempfile",
+ "windows",
 ]
 
 [[package]]
@@ -1087,6 +1100,7 @@ version = "0.1.0"
 dependencies = [
  "crc32fast",
  "memories-core",
+ "memories-log",
  "memories-profile",
  "memories-testkit",
  "tempfile",
@@ -1101,6 +1115,7 @@ dependencies = [
  "memories-engine",
  "memories-gpu",
  "memories-lightroom",
+ "memories-log",
  "memories-profile",
  "memories-testkit",
  "png",

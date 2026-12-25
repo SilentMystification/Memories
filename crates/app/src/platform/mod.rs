@@ -10,13 +10,3 @@
 mod system;
 
 pub use system::*;
-
-/// Says what the app does while it starts. Only the first lines are written.
-pub fn note(text: impl FnOnce() -> String) {
-    use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
-    const LINES: u32 = 60;
-    static WRITTEN: AtomicU32 = AtomicU32::new(0);
-    if WRITTEN.fetch_add(1, Relaxed) < LINES {
-        log(&text());
-    }
-}

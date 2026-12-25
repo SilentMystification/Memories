@@ -8,8 +8,10 @@ mod screenshot;
 mod system;
 mod window;
 
+use memories_log::{LevelFilter, Levels};
 use memories_ui::Key;
 use place::Place;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 
 const HELP: &str = "\
@@ -20,6 +22,8 @@ Folders given here are added to the library.
   --drop PATH         Add a file or folder as if it was dropped onto the window
   --data-dir DIR      Keep the library somewhere else
   --one-window        Behave as on a phone, where there is only one window
+  --log LEVEL         Log on the console: off, error, warn, info, debug, trace
+  --log-file LEVEL    The same for log.txt in the folder of the library
   --profile FILE      Record the speed from the start to the end of the program,
                       for ui.perfetto.dev
   --screenshot FILE   Draw one PNG without a window, then quit
@@ -37,6 +41,7 @@ struct Arguments {
     data_dir: Option<PathBuf>,
     screenshot: Option<PathBuf>,
     profile: Option<PathBuf>,
+    log: Levels,
     size: Option<[u32; 2]>,
     keys: Vec<Key>,
     one_window: bool,
@@ -65,6 +70,11 @@ fn key(name: &str) -> Option<Key> {
     })
 }
 
+fn level(name: &OsStr) -> Result<LevelFilter, String> {
+    let name = name.to_string_lossy();
+    name.parse().map_err(|_| format!("unknown level {name}"))
+}
+
 fn parse(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Arguments, String> {
     let mut out = Arguments::default();
     while let Some(argument) = arguments.next() {
@@ -77,6 +87,8 @@ fn parse(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argu
                 let path = std::path::absolute(value()?).map_err(|e| e.to_string())?;
                 out.dropped.push(path);
             }
+            "--log" => out.log.console = level(&value()?)?,
+            "--log-file" => out.log.file = level(&value()?)?,
             "--profile" => out.profile = Some(value()?.into()),
             "--screenshot" => out.screenshot = Some(value()?.into()),
             "--size" => {
@@ -124,7 +136,11 @@ fn default_data_dir() -> Option<PathBuf> {
 }
 
 fn run() -> Result<(), String> {
-    let arguments = parse(std::env::args_os().skip(1))?;
+    let mut arguments = parse(std::env::args_os().skip(1))?;
+    if let Some(name) = std::env::var_os("MEMORIES_LOG").filter(|_| arguments.log == Levels::OFF) {
+        // It used to be `1`.
+        arguments.log.console = level(&name).unwrap_or(LevelFilter::Info);
+    }
     let Some(file) = arguments.profile.clone() else {
         return open(arguments);
     };
@@ -152,7 +168,17 @@ fn open(arguments: Arguments) -> Result<(), String> {
         Some(Place::Open(path) | Place::Missing(path)) => path,
         None => chosen,
     };
-    match &arguments.screenshot {
+    // Beside the usual library if the chosen one is missing.
+    let logs = usual.as_deref().filter(|_| missing).unwrap_or(&data_dir);
+    memories_log::init(Some(logs.join(memories_log::FILE)));
+    memories_log::set_levels(arguments.log);
+    memories_log::fact(format!(
+        "Memories {} on {} {}",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    ));
+    let result = match &arguments.screenshot {
         Some(_) if missing => Err(format!("there is no library in {}", data_dir.display())),
         Some(file) => screenshot::run(
             data_dir,
@@ -162,21 +188,19 @@ fn open(arguments: Arguments) -> Result<(), String> {
             arguments.size.unwrap_or([1280, 800]),
             &arguments.keys,
         ),
-        None => {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            platform::keep_log(usual.as_deref().filter(|_| missing).unwrap_or(&data_dir));
-            window::run(
-                window::Library {
-                    folder: data_dir,
-                    missing,
-                    usual,
-                },
-                arguments.folders,
-                arguments.dropped,
-                arguments.one_window,
-            )
-        }
-    }
+        None => window::run(
+            window::Library {
+                folder: data_dir,
+                missing,
+                usual,
+            },
+            arguments.folders,
+            arguments.dropped,
+            arguments.one_window,
+        ),
+    };
+    memories_log::flush();
+    result
 }
 
 /// Runs the app. Ends the process if that fails.
@@ -184,8 +208,7 @@ pub fn main() {
     if let Err(message) = run() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         platform::explain(&message);
-        #[cfg(any(target_os = "android", target_os = "ios"))]
-        platform::log(&message);
+        memories_log::last_words(&message);
         std::process::exit(1);
     }
 }
@@ -206,9 +229,13 @@ mod tests {
         assert!(a.folders[0].is_absolute() && a.folders[0].ends_with("photos"));
         let a = arguments(&["--profile", "speed.json"]).unwrap();
         assert_eq!(a.profile, Some("speed.json".into()));
+        let a = arguments(&["--log", "warn", "--log-file", "TRACE"]).unwrap();
+        let (console, file) = (LevelFilter::Warn, LevelFilter::Trace);
+        assert_eq!(a.log, Levels { console, file });
         for bad in [
             &["--size"][..],
             &["--profile"],
+            &["--log", "loud"],
             &["--size", "0x9"],
             &["--keys", "what"],
             &["--wat"],

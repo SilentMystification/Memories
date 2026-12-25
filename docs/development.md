@@ -66,6 +66,35 @@ cargo run --release -p memories-ui --example frame_speed
 
 `load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
 
+## The log
+All logging goes through the crate `log` (`memories_log`). Nothing else may write to the console or to a log file, except measurements and tests.
+
+| | Console | File |
+|---|---|---|
+| At the start | `--log debug`, or `MEMORIES_LOG=debug` | `--log-file trace` |
+| While it runs | end of the settings | end of the settings |
+
+Each has its own level: `off`, `error`, `warn`, `info`, `debug`, `trace`. The settings are remembered, but what is given at the start counts more until they are changed. The file is `log.txt` in the folder of the library. At each start, and after 20 MB, a new one begins and the old one becomes `log-before.txt`. On Windows, a released program takes the console of the terminal it was started from, or opens one; closing that window ends the app.
+
+```rust
+use memories_log::{debug, warn};
+warn!("no thumbnail for {}", path.display());
+```
+
+| Level | For |
+|---|---|
+| `error` | The app cannot go on, or data was not saved |
+| `warn` | Something failed, and the app goes on |
+| `info` | What the user did, and what a library or an import came to |
+| `debug` | Steps in between, slow frames |
+| `trace` | Every job with its duration, every key |
+
+**What it costs.** Off, or below the level: 0.3 ns per line on the cloud machine, a look at one number. The text is not made, and there is no thread and no memory. On: 0.4 µs, for making the text and putting it into a queue. The thread never waits: a full queue (16,384 lines) loses lines and says how many. A thread of its own writes 20 times a second. Work that is only for a log, such as looking at the clock, goes behind `log_enabled!`.
+
+A crash is written to the file even if everything is off. Lines of `wgpu` arrive in the same log, one level lower, without its `trace`.
+
+**Never log coordinates or the words of a search**, because logs are sent to others. Names of files are in it.
+
 ## Finding what is slow
 **Inside the program.** Press F4, do what is slow, press F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
 - The `.json` file is a time line of all threads. Drag it into https://ui.perfetto.dev, which reads it in the browser, or `chrome://tracing`.

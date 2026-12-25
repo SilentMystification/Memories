@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 memories-core.workspace = true
+memories-log.workspace = true
 memories-profile.workspace = true
 rusqlite.workspace = true
 

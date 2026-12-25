@@ -23,6 +23,7 @@ use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{compare, read_metadata, scan, scan_files, FoundFile, Metadata, Scan};
+use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
@@ -46,8 +47,25 @@ pub(crate) struct Events {
 
 impl Events {
     pub fn send(&self, event: Event) {
+        note(&event);
         let _ = self.sender.send(event);
         (self.waker)();
+    }
+}
+
+/// Everything that the user is told is in the log, too.
+fn note(event: &Event) {
+    match event {
+        Event::Fatal(text) => error!("{text}"),
+        Event::Problem(text) => warn!("{text}"),
+        Event::Importer(text) => info!("{text}"),
+        Event::Unreadable(photo) => warn!("photo {} cannot be opened", photo.0),
+        Event::Lightroom(news) => info!("Lightroom: {news:?}"),
+        Event::Brought(how, result) => info!("import, {how:?}: {result:?}"),
+        Event::DuplicatesFound(count) => info!("{count} pictures have copies"),
+        Event::Scene(view, scene) => debug!("view {view} has {} photos", scene.base.len()),
+        Event::Progress(progress) => trace!("{progress:?}"),
+        _ => {}
     }
 }
 
@@ -219,6 +237,14 @@ impl Context {
 
     pub fn run(&self, job: Job<Work>) {
         let _scope = scope(job.item.name());
+        let started = log_enabled!(Level::Trace).then(Instant::now);
+        self.work(&job);
+        if let Some(started) = started {
+            trace!("{} took {:?}", job.item.name(), started.elapsed());
+        }
+    }
+
+    fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
             Work::SaveProfile => {
@@ -411,7 +437,11 @@ impl Context {
                         let task = Task::new(job.priority, store);
                         let _ = self.store.submit_blocking(task);
                     }
-                    None => self.done(Command::ThumbFailed(*photo)),
+                    None => {
+                        let path = self.catalog.photo_path(*photo).unwrap_or_default();
+                        warn!("no thumbnail for {}", path.display());
+                        self.done(Command::ThumbFailed(*photo));
+                    }
                 }
             }
             Work::Original {
@@ -723,7 +753,10 @@ impl Context {
                 let read = || read_metadata(&root.join(&file.path)).ok();
                 match self.guarded(read) {
                     Some(metadata) => photos.push(new_photo(file, metadata)),
-                    None => unreadable.push(file.path.as_str()),
+                    None => {
+                        warn!("not a readable photo: {}", root.join(&file.path).display());
+                        unreadable.push(file.path.as_str());
+                    }
                 }
             }
             let found = links.len();

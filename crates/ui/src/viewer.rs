@@ -29,10 +29,12 @@ use memories_engine::{
     ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
+use memories_log::{debug, log_enabled, trace, Level};
 use memories_profile::scope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// Seconds that the first frame after a pause moves things on.
 const FIRST_STEP: f64 = 1.0 / 60.0;
@@ -44,6 +46,8 @@ const LONGEST_STEP: f64 = 0.25;
 const DRAGGED_FAST: f64 = 0.5;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
+/// The processor should need far less for a frame. Then it is in the log.
+const SLOW: Duration = Duration::from_millis(30);
 
 /// Identifiers of the floating buttons. The panel uses its own.
 /// Tabs count up from here.
@@ -659,6 +663,7 @@ impl Viewer {
                 self.search_as_typed(shared);
             }
             Input::Key(key) => {
+                trace!("key {key:?}");
                 self.zooming_on = None;
                 self.key(shared, key);
             }
@@ -1595,6 +1600,7 @@ impl Viewer {
     pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
         let _scope = scope("frame");
         let started = shared.overlay.frame_started();
+        let logged = log_enabled!(Level::Debug).then(Instant::now);
         let moving_things = scope("frame: move");
         // Everything moves by the time that has passed, so its speed does not
         // depend on the frame rate. After a pause that time says nothing, and
@@ -1802,6 +1808,9 @@ impl Viewer {
         self.drawn = plan;
         self.paused = !busy && !drifting && !waiting;
         shared.overlay.frame_ended(started);
+        if let Some(took) = logged.map(|at| at.elapsed()).filter(|took| *took > SLOW) {
+            debug!("a slow frame: {took:?}");
+        }
         if busy {
             Next::Now
         } else if drifting && shared.preferences.smooth {
@@ -2396,6 +2405,7 @@ impl Viewer {
             Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
             Some(Change::Overlay(on)) => shared.set_overlay(on),
             Some(Change::Record) => shared.toggle_recording(),
+            Some(Change::Log(levels)) => shared.set_log(levels),
             Some(Change::Setup) => {
                 self.setup = true;
                 self.panel.drawer.open = false;

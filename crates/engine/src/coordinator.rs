@@ -17,6 +17,7 @@ use memories_catalog::{fields, Catalog, Condition, Source as Origin};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
+use memories_log::{debug, info, warn, LevelFilter, Levels};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
@@ -295,6 +296,7 @@ pub(crate) fn run(
     max_original: Arc<AtomicU32>,
     outside: Outside,
 ) {
+    let started = Instant::now();
     let opened = open(&data_dir);
     let (catalog, db) = match opened {
         Ok(opened) => opened,
@@ -303,6 +305,19 @@ pub(crate) fn run(
     let catalog = Arc::new(catalog);
     let reader = db.reader();
     let preferences = load_preferences(&catalog);
+    let snapshot = catalog.snapshot();
+    info!(
+        "library {} with {} photos in {} folders, opened in {:?}",
+        data_dir.display(),
+        snapshot.photos.len(),
+        snapshot.folders.len(),
+        started.elapsed()
+    );
+    drop(snapshot);
+    let recovery = db.recovery();
+    if recovery != Default::default() {
+        warn!("thumbnails were repaired: {recovery:?}");
+    }
     events.send(Event::Preferences(preferences.clone()));
 
     let mut scheduler = Scheduler::new();
@@ -450,6 +465,7 @@ pub(crate) fn run(
     .run(&inbox);
     // Workers stop here. The catalog finishes its writes when dropped.
     drop(scheduler);
+    info!("library closed");
 }
 
 fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
@@ -537,6 +553,11 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         out.library = Some(path.into());
     }
     out.font = get("font").unwrap_or_default();
+    let level = |name| get(name).and_then(|value| value.parse().ok());
+    out.log = Levels {
+        console: level("log_console").unwrap_or(LevelFilter::Off),
+        file: level("log_file").unwrap_or(LevelFilter::Off),
+    };
     if let Some(theme) = get("theme") {
         out.theme = theme;
     }
@@ -553,6 +574,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Background"
     } else if old.font != new.font {
         "Font"
+    } else if old.log != new.log {
+        "Logging"
     } else {
         "Settings"
     }
@@ -607,6 +630,7 @@ impl Coordinator {
         let Some(name) = self.name_of(&command) else {
             return self.act(command);
         };
+        info!("the user: {name}");
         let before = self.catalog.snapshot().fields;
         self.act(command);
         let after = self.catalog.snapshot().fields;
@@ -934,6 +958,7 @@ impl Coordinator {
                 self.hashes_new |= found;
             }
             Command::Scanned { folder, files } => {
+                debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);
                 self.raw_after = Some(PhotoId(0));
                 self.locate_after = Some(PhotoId(0));
@@ -997,6 +1022,7 @@ impl Coordinator {
                 self.progress.failed += 1;
             }
             Command::GpuDeclined(photo, priority) => {
+                debug!("the processor has to do photo {}", photo.0);
                 self.making.remove(&photo);
                 self.make_with(photo, priority, 0, true);
             }
@@ -1277,6 +1303,8 @@ impl Coordinator {
             ("smooth", new.smooth.to_string()),
             ("system_notices", new.system_notices.to_string()),
             ("silenced", new.silenced.join("\n")),
+            ("log_console", new.log.console.to_string()),
+            ("log_file", new.log.file.to_string()),
             ("skipped", new.skipped.join("\n")),
             (
                 "library",

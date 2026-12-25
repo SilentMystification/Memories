@@ -25,8 +25,10 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 
 - **Lightroom:** a catalog is imported once or stays linked, as the user chooses. See "Lightroom" in `docs/architecture.md`.
 - The catalog has format 12 now.
+- **The log** is in one place, with levels for the console and the file. See "The log" in `docs/development.md`. It replaces the `log.txt` that was always written.
 
 **Not verified:**
+- The console on Windows (`crates/log/src/console.rs`), and the logs of Android and iOS. The code for Windows compiles, the others were not compiled.
 - **A real Lightroom catalog.** All tests use catalogs made by `crates/lightroom/src/sample.rs`, after a public description of older versions. The user has Lightroom Classic but no catalog at hand now. To try first: the numbers in the notice after the import, color labels, collections, and whether `-wal` files stay after Lightroom is closed, which would block the import.
 - Paths of real catalogs on Windows and macOS, above all names with accents on macOS, which can be written in two ways.
 - A recording of the speed on a real computer. The files were made and checked on Linux, but not looked at in Perfetto.

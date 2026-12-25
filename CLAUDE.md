@@ -18,6 +18,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - **Treat photo files as untrusted input.** Malformed files return errors; they must not panic or allocate without limits.
 - **Touch and mouse with keyboard are equal.** No action may need hovering or a right click; a long press does the same as a right click. Tappable areas are at least 48 logical pixels.
 - **No bundled images or fonts** except the app icon. Icons are vector shapes in code.
+- **All logging goes through `memories_log`**, never `println!` or `eprintln!`. Never log coordinates or search words.
 - **No coordinate of a photo may leave the computer.** Names of places come from the table in `crates/places`.
 - New third-party dependencies need a reason in the PR description. Do not add UI toolkits.
 
