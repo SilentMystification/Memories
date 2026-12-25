@@ -411,10 +411,10 @@ fn photos_get_values_in_fields() {
     let catalog = Catalog::open(&path).unwrap();
     assert_eq!(catalog.snapshot().fields, known);
 
-    catalog.rename_value(rome, "Italy").wait().unwrap();
+    catalog.rename_value(rome, "Italy", true).wait().unwrap();
     assert_eq!(catalog.snapshot().fields.value(rome).unwrap().name, "Italy");
     // Two with the same name become one.
-    catalog.rename_value(trips, "italy").wait().unwrap();
+    catalog.rename_value(trips, "italy", true).wait().unwrap();
     let fields = catalog.snapshot().fields;
     assert_eq!(fields.value(trips), None);
     assert_eq!(*fields.value(rome).unwrap().photos, [ids[0], ids[1]]);
@@ -594,7 +594,7 @@ fn anything_can_have_a_keyword() {
     };
     assert_eq!(things(&catalog, beach).unwrap(), ["day=5", "device=2"]);
     // Two become one, with all that they had.
-    catalog.rename_value(sea, "BEACH").wait().unwrap();
+    catalog.rename_value(sea, "BEACH", true).wait().unwrap();
     assert_eq!(things(&catalog, sea), None);
     let all = ["day=5", "day=9", "device=2"];
     assert_eq!(things(&catalog, beach).unwrap(), all);
@@ -623,12 +623,20 @@ fn keywords_follow_a_group_that_gets_the_name_of_another() {
     tag(format!("field:1={rome}"));
     tag(format!("field:1={italy}"));
     // Without one of that name, everything stays the same but the name.
-    catalog.rename_value(rome, "Roma").wait().unwrap();
+    catalog.rename_value(rome, "Roma", false).wait().unwrap();
     let before = catalog.snapshot().fields.value(sun).unwrap().things.clone();
     assert_eq!(before.len(), 4);
     assert_eq!(catalog.snapshot().fields.value(rome).unwrap().name, "Roma");
 
-    catalog.rename_value(rome, "italy").wait().unwrap();
+    // Not by accident.
+    let all = catalog.snapshot().fields;
+    let refused = catalog.rename_value(rome, " ITALY ", false).wait();
+    assert!(matches!(refused, Err(Error::NameTaken)));
+    assert_eq!(catalog.snapshot().fields, all);
+    // Another way to write its own name is no other group.
+    catalog.rename_value(rome, "ROMA", false).wait().unwrap();
+
+    catalog.rename_value(rome, "italy", true).wait().unwrap();
     let mut expected = [
         format!("field:1={italy}/day=5"),
         format!("field:1={rome}0"),

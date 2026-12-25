@@ -72,7 +72,8 @@ pub(crate) enum Command {
     SaveSearch(String, String),
     Unassign(Vec<PhotoId>, u32),
     Clear(Vec<PhotoId>, u32),
-    RenameValue(u32, String),
+    /// `true` if it may become one with another that has the name.
+    RenameValue(u32, String, bool),
     RemoveValue(u32),
     SetPreferences(Preferences),
     Want(Vec<Want>),
@@ -659,8 +660,8 @@ impl Coordinator {
                 let result = self.catalog.clear(photos, field).wait();
                 self.after(result);
             }
-            Command::RenameValue(value, name) => {
-                let result = self.catalog.rename_value(value, &name).wait();
+            Command::RenameValue(value, name, merge) => {
+                let result = self.catalog.rename_value(value, &name, merge).wait();
                 self.after(result);
             }
             Command::RemoveValue(value) => {

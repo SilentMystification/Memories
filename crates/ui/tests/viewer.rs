@@ -1749,6 +1749,97 @@ fn own_groups_are_renamed_with_a_key() {
     rename(&mut test, "Italy");
 }
 
+/// Two groups never become one without a question, with fingers, mouse and keys.
+#[test]
+fn merging_groups_asks_first() {
+    let Some(mut test) = Test::new() else { return };
+    let names = |t: &Test| -> Vec<(String, usize)> {
+        let known = &t.viewer.scene().snapshot.fields;
+        let values = known.values_of(fields::GROUP).into_iter();
+        values.map(|v| (v.name.clone(), v.photos.len())).collect()
+    };
+    let pair = |a: usize, b: usize| [("Italy".to_owned(), a), ("Rome".to_owned(), b)];
+    for (i, name) in [(2, "Rome"), (5, "Italy")] {
+        test.tap(Mouse, test.viewer.photo_position(i));
+        test.input(Input::Key(Key::AddToGroup));
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        test.until("the group", |t| {
+            names(t).iter().any(|known| known.0 == name)
+        });
+    }
+    test.quiet();
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    test.until("the grouping", |t| t.groups().len() == 3);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let rename = |test: &mut Test| {
+        let scene = test.viewer.scene();
+        let index = (0..9).find(|&i| {
+            let group = scene.base[i].group as usize;
+            scene.labels[group] == "Rome"
+        });
+        test.tap(Mouse, test.viewer.photo_position(index.unwrap()));
+        test.input(Input::Key(Key::Rename));
+        for _ in 0..10 {
+            test.input(Input::Key(Key::Backspace));
+        }
+        test.write(" italy");
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        assert!(test.viewer.wants_text(), "there is a question");
+        assert_eq!(names(test), pair(1, 1), "nothing has happened yet");
+    };
+    // Enter keeps both, as do Escape and the first button.
+    for no in 0..3 {
+        rename(&mut test);
+        match no {
+            0 => test.input(Input::Key(Key::Enter)),
+            1 => test.input(Input::Key(Key::Escape)),
+            _ => test.tap_control(Touch, ROWS),
+        }
+        for _ in 0..30 {
+            test.frame();
+        }
+        test.rest();
+        assert!(!test.viewer.wants_text());
+        assert_eq!(names(&test), pair(1, 1));
+    }
+    rename(&mut test);
+    test.tap_control(Touch, ROWS + 1);
+    test.until("one group", |t| names(t) == [("Italy".to_owned(), 2)]);
+
+    // The same for a search that is saved under the name of a group.
+    let things = |t: &Test| {
+        let known = &t.viewer.scene().snapshot.fields;
+        known
+            .with_name(fields::GROUP, "Italy")
+            .unwrap()
+            .things
+            .len()
+    };
+    for (row, expected) in [(0, 0), (1, 1)] {
+        test.input(Input::Key(Key::Search));
+        test.write("mp<1");
+        test.until("the search", |t| t.viewer.scene().search == "mp<1");
+        test.rest();
+        test.tap_control(Mouse, ROWS + 1);
+        test.write("Italy");
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        assert_eq!(things(&test), 0);
+        test.tap_control(Mouse, ROWS + row);
+        test.until("the answer", |t| things(t) == expected);
+        test.shared
+            .change_preferences(test.shared.preferences().clone());
+        test.tap_control(Mouse, LEAVE_SEARCH);
+        test.until("all", |t| t.viewer.scene().search.is_empty());
+        test.quiet();
+    }
+}
+
 const HELP: u64 = 1110;
 const HELP_CLOSE: u64 = 1111;
 

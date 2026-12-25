@@ -36,6 +36,8 @@ pub enum Purpose {
     Search,
     /// Names a group for what these words find.
     SaveSearch(String),
+    /// Two groups would become one: what happens, and the answer if it may.
+    Merge(String, Box<Answer>),
 }
 
 /// What gets a keyword.
@@ -74,8 +76,12 @@ pub enum Answer {
     Search(String),
     /// Ask for the name of a group.
     AskName(String),
-    SaveSearch(String, String),
-    Rename(u32, String),
+    /// The words, the name, and whether an existing group may get them.
+    SaveSearch(String, String, bool),
+    /// Also whether it may become one with another group.
+    Rename(u32, String, bool),
+    /// Everything stays as it is.
+    Nothing,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -345,6 +351,11 @@ impl Picker {
             Purpose::Assign(_) => suggest(known, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::Search => self.suggest_searches(),
+            // The safe one is chosen at first, so Enter alone does no harm.
+            Purpose::Merge(_, merge) => vec![
+                Suggestion::of("Keep both".into(), "", Answer::Nothing),
+                Suggestion::of("Merge".into(), "", Answer::clone(merge)),
+            ],
             Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
@@ -448,14 +459,14 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search => self.suggestions.get(row)?.answer.clone(),
+            Purpose::Search | Purpose::Merge(..) => self.suggestions.get(row)?.answer.clone(),
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
-                (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned()))
+                (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
             }
             Purpose::Rename(value) => {
                 let name = self.text.trim();
-                (!name.is_empty()).then(|| Answer::Rename(*value, name.to_owned()))
+                (!name.is_empty()).then(|| Answer::Rename(*value, name.to_owned(), false))
             }
         }
     }
@@ -474,6 +485,12 @@ impl Picker {
         } else {
             "abcdefghijklmnopqrstuvwxyz0123456789:"
         };
+        // A question needs no letters.
+        let question = match &self.purpose {
+            Purpose::Merge(question, _) => Some(question.clone()),
+            _ => None,
+        };
+        self.keyboard &= question.is_none();
         let key_rows = if self.keyboard {
             (letters.chars().count() + 2).div_ceil(columns)
         } else {
@@ -522,45 +539,51 @@ impl Picker {
         y += row + gap;
 
         let field = Rect::new(left, y, inner, row);
-        if ui.target(FIELD, field).0 {
+        if question.is_none() && ui.target(FIELD, field).0 {
             // For those who have no other keyboard.
             self.keyboard = !self.keyboard;
         }
         let theme = ui.theme;
-        ui.shapes.bordered(
-            field,
-            10.0 * s,
-            alpha(theme.ink, 0.06),
-            1.5 * s,
-            theme.accent,
-        );
-        let (size, middle) = (16.0 * s, y + row / 2.0);
-        let room = inner - 28.0 * s;
-        // The end stays visible, because that is where letters are added.
-        let mut shown_text = self.text.as_str();
-        while ui.text.width(shown_text, size) > room {
-            let mut rest = shown_text.chars();
-            rest.next();
-            shown_text = rest.as_str();
-        }
-        let end = ui.text.width(shown_text, size);
-        let text_x = left + 12.0 * s;
-        if shown_text.is_empty() {
-            let hint = match self.purpose {
-                Purpose::Rename(_) => "New name",
-                Purpose::SaveSearch(_) => "Name of the group",
-                Purpose::Search => "Places, dates, cameras, keywords, stars…",
-                Purpose::Keywords(_) => "Keyword",
-                Purpose::Assign(_) => "Name, or for example Person: Anna",
-            };
-            ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+        if let Some(question) = &question {
+            let middle = field.center()[1];
+            ui.two_lines(left, middle, inner, question, "This cannot be undone");
         } else {
-            ui.text
-                .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
-        }
-        if self.idle % 1.0 < 0.55 {
-            let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
-            ui.shapes.rounded(line, s, theme.accent);
+            ui.shapes.bordered(
+                field,
+                10.0 * s,
+                alpha(theme.ink, 0.06),
+                1.5 * s,
+                theme.accent,
+            );
+            let (size, middle) = (16.0 * s, y + row / 2.0);
+            let room = inner - 28.0 * s;
+            // The end stays visible, because that is where letters are added.
+            let mut shown_text = self.text.as_str();
+            while ui.text.width(shown_text, size) > room {
+                let mut rest = shown_text.chars();
+                rest.next();
+                shown_text = rest.as_str();
+            }
+            let end = ui.text.width(shown_text, size);
+            let text_x = left + 12.0 * s;
+            if shown_text.is_empty() {
+                let hint = match self.purpose {
+                    Purpose::Rename(_) => "New name",
+                    Purpose::SaveSearch(_) => "Name of the group",
+                    Purpose::Merge(..) => "",
+                    Purpose::Search => "Places, dates, cameras, keywords, stars…",
+                    Purpose::Keywords(_) => "Keyword",
+                    Purpose::Assign(_) => "Name, or for example Person: Anna",
+                };
+                ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+            } else {
+                ui.text
+                    .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
+            }
+            if self.idle % 1.0 < 0.55 {
+                let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
+                ui.shapes.rounded(line, s, theme.accent);
+            }
         }
         y += row + gap;
 

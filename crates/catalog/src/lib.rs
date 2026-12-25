@@ -24,6 +24,8 @@ pub enum Error {
     /// Written by a newer version of the program.
     NewerFormat(i64),
     NotFound,
+    /// There is another one with this name.
+    NameTaken,
     /// The writer has stopped.
     Closed,
 }
@@ -34,6 +36,7 @@ impl std::fmt::Display for Error {
             Self::Database(message) => write!(f, "catalog: {message}"),
             Self::NewerFormat(v) => write!(f, "catalog has newer format {v}"),
             Self::NotFound => write!(f, "not in the catalog"),
+            Self::NameTaken => write!(f, "there is already one with this name"),
             Self::Closed => write!(f, "catalog is closed"),
         }
     }

@@ -380,9 +380,10 @@ impl Engine {
         self.send(Command::Clear(photos, field));
     }
 
-    /// Two values of a field with the same name become one.
-    pub fn rename_value(&self, value: u32, name: &str) {
-        self.send(Command::RenameValue(value, name.into()));
+    /// If the field has another value with this name, the two become one with `merge`,
+    /// and nothing but an [`Event::Problem`] happens without it. Ask the user before.
+    pub fn rename_value(&self, value: u32, name: &str, merge: bool) {
+        self.send(Command::RenameValue(value, name.into(), merge));
     }
 
     /// Forgets a value. The photos stay.

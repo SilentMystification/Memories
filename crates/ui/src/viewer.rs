@@ -1021,7 +1021,15 @@ impl Viewer {
                 let title = format!("Group for “{text}”");
                 self.pick(Purpose::SaveSearch(text), title, String::new());
             }
-            Answer::SaveSearch(text, name) => {
+            Answer::Nothing => {}
+            Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
+                let known = self.taken(fields::GROUP, &name).unwrap_or_default();
+                let question = format!("There is a group “{known}”. It would get these photos too");
+                let merge = Answer::SaveSearch(text, name, true);
+                let title = "Add to this group?".into();
+                self.pick(Purpose::Merge(question, merge.into()), title, String::new());
+            }
+            Answer::SaveSearch(text, name, _) => {
                 shared
                     .notices
                     .confirm(&format!("Saved as the group {name}"));
@@ -1049,8 +1057,27 @@ impl Viewer {
                 shared.notices.confirm(&format!("{what} added to {value}"));
                 shared.engine.assign(photos, &field, &value);
             }
-            Answer::Rename(value, name) => shared.engine.rename_value(value, &name),
+            Answer::Rename(value, name, merge) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let (old, field) = known.map_or(("", 0), |v| (v.name.as_str(), v.field));
+                let other = self.scene.snapshot.fields.with_name(field, &name);
+                match other.filter(|other| other.id != value && !merge) {
+                    Some(other) => {
+                        let question = format!("“{old}” would become part of “{}”", other.name);
+                        let merge = Answer::Rename(value, name, true);
+                        let title = "Merge the two?".into();
+                        self.pick(Purpose::Merge(question, merge.into()), title, String::new());
+                    }
+                    None => shared.engine.rename_value(value, &name, merge),
+                }
+            }
         }
+    }
+
+    /// The name of the value that has this name already.
+    fn taken(&self, field: u32, name: &str) -> Option<String> {
+        let known = self.scene.snapshot.fields.with_name(field, name);
+        known.map(|value| value.name.clone())
     }
 
     fn pick(&mut self, purpose: Purpose, title: String, text: String) {

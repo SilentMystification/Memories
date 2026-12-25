@@ -118,6 +118,13 @@ impl Fields {
         self.named(FLAG)
     }
 
+    /// The value that has a name already, compared as the database does it.
+    pub fn with_name(&self, field: u32, name: &str) -> Option<&Value> {
+        let name = cleaned(name)?;
+        let mut values = self.values.iter().filter(|value| value.field == field);
+        values.find(|value| value.name.eq_ignore_ascii_case(&name))
+    }
+
     /// Values of a field in the order they are shown in.
     pub fn values_of(&self, field: u32) -> Vec<&Value> {
         let mut values: Vec<&Value> = self.values.iter().filter(|v| v.field == field).collect();
@@ -251,7 +258,10 @@ impl Catalog {
 
     /// Changes the name of a value. If the field has one with the new name, the
     /// two become one.
-    pub fn rename_value(&self, value: u32, name: &str) -> Reply<()> {
+    ///
+    /// Only with `merge`, because that cannot be undone. Otherwise it fails with
+    /// [`Error::NameTaken`] and changes nothing.
+    pub fn rename_value(&self, value: u32, name: &str, merge: bool) -> Reply<()> {
         let name = cleaned(name);
         self.command(move |w| {
             let name = name.ok_or(Error::NotFound)?;
@@ -261,6 +271,9 @@ impl Catalog {
                 .db
                 .query_row(sql, params![old.field, name, value], |r| r.get(0))
                 .optional()?;
+            if other.is_some() && !merge {
+                return Err(Error::NameTaken);
+            }
             let Some(other) = other else {
                 w.db.execute(
                     "UPDATE value SET name = ?1 WHERE id = ?2",
