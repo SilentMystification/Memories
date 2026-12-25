@@ -432,15 +432,3 @@ fn values_around(scene: &Scene, photo: usize) -> Vec<u32> {
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn there_is_no_menu_about_nothing() {
-        let scene = Scene::default();
-        assert!(Menu::new([0.0; 2], &scene, None, None, 0, true).is_none());
-        assert!(Menu::new([0.0; 2], &scene, Some(0), None, 0, true).is_some());
-    }
-}

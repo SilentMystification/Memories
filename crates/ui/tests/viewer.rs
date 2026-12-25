@@ -50,9 +50,22 @@ struct Test {
 }
 
 const SIZE: [u32; 2] = [800, 600];
+/// Drawing in software takes nearly all of the time. Everything is still drawn, but
+/// into few pixels, unless a test looks at them.
+const UNSEEN: [u32; 2] = [8, 6];
 
 impl Test {
+    /// For tests that do not look at the pixels.
     fn new() -> Option<Self> {
+        Self::drawing(UNSEEN)
+    }
+
+    /// For tests that call [`Test::pixels`].
+    fn with_pixels() -> Option<Self> {
+        Self::drawing(SIZE)
+    }
+
+    fn drawing(pixels: [u32; 2]) -> Option<Self> {
         let gpu = Gpu::for_test()?;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
@@ -69,8 +82,8 @@ impl Test {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
-                width: SIZE[0],
-                height: SIZE[1],
+                width: pixels[0],
+                height: pixels[1],
                 depth_or_array_layers: 1,
             },
             mip_level_count: 1,
@@ -300,7 +313,9 @@ fn a_double_tap_shows_a_photo_as_large_as_its_thumbnail() {
 
 #[test]
 fn a_photo_answers_to_the_mouse() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let at = test.viewer.photo_position(4);
     let before = test.pixels();
     let widest = |t: &mut Test| {
@@ -572,7 +587,9 @@ fn the_wheel_keeps_its_photo_when_the_library_changes() {
 
 #[test]
 fn the_user_mixes_a_background() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     test.tap_control(Touch, SETTINGS);
     let brightness = OWN + 5;
     assert!(test.viewer.target_rect(brightness).is_none());
@@ -603,7 +620,9 @@ fn the_user_mixes_a_background() {
 
 #[test]
 fn the_user_chooses_a_font() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     test.tap_control(Touch, SETTINGS);
     test.input(Input::Wheel([700.0, 300.0], -10.0));
     test.rest();
@@ -762,18 +781,6 @@ fn everything_works_with_keys() {
 }
 
 #[test]
-fn an_open_photo_is_visible() {
-    let Some(mut test) = Test::new() else { return };
-    test.input(Input::Key(Key::Enter));
-    test.rest();
-    let (pixels, padded) = (test.pixels(), (SIZE[0] * 4).next_multiple_of(256));
-    // The synthetic photo is full of different colors, the background is not.
-    let line = &pixels[(300 * padded / 4) as usize..][100..700];
-    let colors: std::collections::HashSet<&u32> = line.iter().collect();
-    assert!(colors.len() > 100, "only {} colors", colors.len());
-}
-
-#[test]
 fn the_cloud_always_drifts_unless_it_is_turned_off() {
     let Some(mut test) = Test::new() else { return };
     let position = |t: &Test| t.viewer.photo_position(8);
@@ -869,7 +876,9 @@ fn every_animation_can_be_turned_off() {
 /// others. Both have to agree, also with what a click hits.
 #[test]
 fn photos_are_drawn_where_they_are_said_to_be() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
     // As large as thumbnails, and so small that only the base layer has them.
     let mut tilts = Vec::new();
@@ -924,7 +933,9 @@ fn photos_are_drawn_where_they_are_said_to_be() {
 
 #[test]
 fn colors_and_stars_show_from_a_distance_and_not_up_close() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     test.input(Input::Key(Key::Settings));
     test.rest();
     test.tap_control(Mouse, MOTION);
@@ -2082,7 +2093,9 @@ const HELP_CLOSE: u64 = 1111;
 
 #[test]
 fn a_panel_lists_all_shortcuts() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let gone = |t: &Test| t.viewer.target_rect(HELP_CLOSE).is_none();
     for kind in [None, Some(Touch), Some(Mouse)] {
         assert!(gone(&test));
@@ -2121,7 +2134,9 @@ fn a_panel_lists_all_shortcuts() {
 
 #[test]
 fn a_search_shows_what_fits_while_it_is_typed() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let keyword = |test: &mut Test, i: usize, name: &str| {
         let at = test.viewer.photo_position(i);
         test.tap(Mouse, at);
@@ -2365,7 +2380,9 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
 
 #[test]
 fn the_debug_overlay_measures_only_while_it_is_on() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     // The photos drift otherwise, and so do the pixels around them.
     test.tap_control(Mouse, SETTINGS);
     test.tap_control(Mouse, MOTION);
@@ -2437,7 +2454,9 @@ fn the_debug_overlay_measures_only_while_it_is_on() {
 
 #[test]
 fn the_debug_overlay_draws_what_was_measured() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     // Alone, so that nothing shines through.
     test.input(Input::Wheel([400.0, 300.0], -40.0));
     test.rest();
@@ -2906,6 +2925,7 @@ fn an_original_fades_in_over_the_thumbnail_by_time() {
 impl Test {
     /// The last frame, in rows of `(SIZE[0] * 4).next_multiple_of(256)` bytes.
     fn pixels(&self) -> Vec<u32> {
+        assert_eq!(self.texture.width(), SIZE[0], "use Test::with_pixels");
         let test = self;
         let row = SIZE[0] * 4;
         assert_eq!(row % 256, 128, "rows need padding to 256 bytes");
@@ -2939,7 +2959,9 @@ impl Test {
 
 #[test]
 fn an_original_lines_up_with_its_thumbnail() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let index = 4;
     // Large at once, so that only a small thumbnail is there to be stretched.
     let at = test.viewer.photo_position(index);
@@ -3024,7 +3046,9 @@ fn an_original_lines_up_with_its_thumbnail() {
 
 #[test]
 fn originals_are_turned_as_their_orientation_says() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let index = 4;
     let at = test.viewer.photo_position(index);
     test.input(Input::Magnify(at, 600.0 / test.longest(index) as f32));

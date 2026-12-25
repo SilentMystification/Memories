@@ -285,7 +285,9 @@ mod tests {
     fn nothing_follows_a_long_press() {
         let mut r = Recognizer::new(1.0);
         r.down(Touch, 1, [5.0, 5.0], 0.0);
-        assert!(r.tick(0.6).is_some());
+        assert_eq!(r.tick(0.4), None);
+        assert_eq!(r.tick(0.6), Some(Gesture::LongPress([5.0, 5.0])));
+        assert_eq!(r.tick(0.62), None);
         assert_eq!(r.moved(1, [5.0, 5.0], 0.65), []);
         assert_eq!(r.moved(1, [60.0, 5.0], 0.7), []);
         assert_eq!(r.up(1, [80.0, 5.0], 0.71), None);
@@ -301,16 +303,6 @@ mod tests {
         let press = Some(Gesture::LongPress([5.0, 5.0]));
         assert_eq!(r.up(1, [6.0, 5.0], 0.9), press);
         assert!(!r.is_active());
-    }
-
-    #[test]
-    fn long_press_is_not_a_tap() {
-        let mut r = Recognizer::default();
-        r.down(Touch, 1, [5.0, 5.0], 0.0);
-        assert_eq!(r.tick(0.4), None);
-        assert_eq!(r.tick(0.6), Some(Gesture::LongPress([5.0, 5.0])));
-        assert_eq!(r.tick(0.7), None);
-        assert_eq!(r.up(1, [5.0, 5.0], 0.8), None);
     }
 
     #[test]
