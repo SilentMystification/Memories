@@ -19,4 +19,4 @@ This needs [Rust](https://rustup.rs) and a C compiler. [docs/building.md](docs/b
 | [docs/handoff.md](docs/handoff.md) | What is done, what is not verified, open questions |
 | [CLAUDE.md](CLAUDE.md) | Rules for everyone who changes the code, people and agents |
 
-MIT license.
+MIT license. Names of places come from [GeoNames](https://www.geonames.org), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

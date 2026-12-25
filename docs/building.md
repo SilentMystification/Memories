@@ -124,6 +124,15 @@ It holds the catalog, the thumbnails and `log.txt`. To start over, quit the app 
 ## How long it takes
 Cargo compiles on all processors by itself, and nothing has to be set. On 4 cores a complete release build took under 2 minutes; its longest step, the final optimization, kept 3.6 of them busy. Another build of 105 s kept 3.8 of 4 busy on average, and fewer than four jobs ran for only 4 s, at the end. The one part that cannot be divided is SQLite, a single C file of about 60 s, and the rest is compiled beside it. `cargo build --release -p memories-app --timings` writes a chart of what waited for what. To leave room for other programs, use `cargo build -j 4`.
 
+## The table of places
+`crates/places/data/places.bin` is part of the repository, so nothing has to be done to build. To make it from newer data, unpack `cities1000.zip` and put it into one folder with `admin1CodesASCII.txt` and `countryInfo.txt`, all from https://download.geonames.org/export/dump/:
+
+```
+cargo run --release -p memories-places --example make_table -- FOLDER crates/places/data/places.bin
+```
+
+The present table was made where that server could not be reached. `crates/places/tools/from_packages.py` made the three files from packages that carry data of GeoNames: `geonamescache` 3.0.2 (PyPI), `cities.json` 1.1.67 and `all-the-cities` 3.1.0 (npm).
+
 ## If something goes wrong
 - **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` has the reason for a crash, the GPU that was chosen and what the first frames did. Each start replaces it. Set `MEMORIES_LOG=1` to see the same in the terminal.
 - **Wrong picture or crash in the graphics driver:** update the driver, then try the other interface: `WGPU_BACKEND=vulkan` or `WGPU_BACKEND=dx12`. In PowerShell: `$env:WGPU_BACKEND = "vulkan"`.

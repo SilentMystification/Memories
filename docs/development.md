@@ -77,6 +77,7 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
+| Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |

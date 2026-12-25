@@ -197,7 +197,23 @@ impl Test {
             .center()
     }
 
+    /// Scrolls the settings, as the user would, until all of a control is visible.
+    fn reveal(&mut self, id: u64) {
+        for _ in 0..40 {
+            let rect = self.viewer.target_rect(id);
+            let Some(rect) = rect.filter(|rect| rect.h < 47.0) else {
+                return;
+            };
+            let up = rect.y < SIZE[1] as f32 / 2.0;
+            let notches = if up { 0.5 } else { -0.5 };
+            self.input(Input::Wheel([700.0, 300.0], notches));
+            self.rest();
+        }
+        panic!("control {id} cannot be reached");
+    }
+
     fn tap_control(&mut self, kind: PointerKind, id: u64) {
+        self.reveal(id);
         let at = self.center(id);
         self.tap(kind, at);
     }
@@ -513,12 +529,10 @@ fn the_user_mixes_a_background() {
     let first = test.shared.preferences().theme.clone();
     assert!(first.starts_with("own "), "{first}");
     let before = test.pixels();
-    // They are below the edge of this small window.
-    test.input(Input::Wheel([700.0, 300.0], -3.0));
-    test.rest();
     for (kind, which) in [(Touch, OWN + 1), (Mouse, OWN + 2)] {
         test.tap_control(kind, which);
         let old = test.shared.preferences().theme.clone();
+        test.reveal(brightness);
         let rect = test.viewer.target_rect(brightness).unwrap();
         test.tap(kind, [rect.x + rect.w * 0.8, rect.y + rect.h / 2.0]);
         assert_ne!(test.shared.preferences().theme, old);
@@ -773,8 +787,6 @@ fn every_animation_can_be_turned_off() {
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Wheel([400.0, 300.0], -20.0));
     test.input(Input::Key(Key::Settings));
-    // Until they are above the lower edge of this small window.
-    test.input(Input::Wheel([700.0, 300.0], -6.0));
     let run = |t: &mut Test| {
         let sizes = |t: &Test| (0..9).map(|i| t.viewer.photo_swell(i)).collect::<Vec<_>>();
         let places = |t: &Test| (0..9).map(|i| t.viewer.photo_angle(i)).collect::<Vec<_>>();
@@ -792,8 +804,6 @@ fn every_animation_can_be_turned_off() {
     test.tap_control(Touch, MOTION);
     assert!(!test.shared.preferences().moves() && test.shared.preferences().breathes());
     assert_eq!(run(&mut test), [false, true]);
-    test.input(Input::Wheel([700.0, 300.0], -3.0));
-    test.rest();
     test.tap_control(Mouse, BREATHING);
     assert!(!test.shared.preferences().breathes());
     assert_eq!(run(&mut test), [false, false]);
@@ -1204,8 +1214,6 @@ fn a_notice_can_be_silenced_and_brought_back() {
     assert!(test.titles().is_empty());
 
     test.tap_control(Mouse, SETTINGS);
-    test.input(Input::Wheel([700.0, 300.0], -5.0));
-    test.rest();
     test.tap_control(Mouse, SHOW_HIDDEN);
     assert!(test.shared.preferences().silenced.is_empty());
     assert!(test.viewer.target_rect(SHOW_HIDDEN).is_none());
@@ -1866,7 +1874,7 @@ fn controls_stay_clear_of_what_a_phone_covers() {
     test.input(Input::Key(Key::Escape));
     test.rest();
     test.tap_control(Touch, SETTINGS);
-    test.input(Input::Wheel([600.0, 300.0], -3.0));
+    test.input(Input::Wheel([600.0, 300.0], -5.0));
     test.rest();
     check(&test, &[CLOSE, MOTION]);
 }

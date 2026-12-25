@@ -14,6 +14,18 @@ const CAMERAS: [(&str, &str); 4] = [
     ("SONY", "ILCE-7M4"),
 ];
 
+/// Most of the cameras know where they are. Some days are at home, others on journeys.
+const PLACES: [[f64; 2]; 8] = [
+    [52.4990, 13.4030],
+    [52.5200, 13.4050],
+    [48.8566, 2.3522],
+    [40.7580, -73.9855],
+    [-33.8688, 151.2093],
+    [35.6595, 139.7005],
+    [41.9028, 12.4964],
+    [-22.9519, -43.2105],
+];
+
 fn main() {
     let mut arguments = std::env::args().skip(1);
     let (Some(dir), Some(count)) = (arguments.next(), arguments.next()) else {
@@ -39,6 +51,7 @@ fn main() {
                         "{year}:{month:02}:{day:02} {hour:02}:{minute:02}:{:02}",
                         time % 60
                     );
+                    let gps = PLACES.get((days * 7919 % 13) as usize).copied();
                     let landscape = photo.width > photo.height;
                     let file = jpeg(&JpegSpec {
                         width: if landscape { 900 } else { 600 },
@@ -49,7 +62,7 @@ fn main() {
                             model,
                             taken: &taken,
                             orientation: 1,
-                            gps: None,
+                            gps: gps.filter(|_| make != "SONY"),
                         }),
                         ..Default::default()
                     });
