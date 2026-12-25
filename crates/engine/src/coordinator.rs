@@ -6,6 +6,7 @@ use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLE
 use crate::scene::{Request, Scene, View};
 use crate::stats::{Sampler, Stats};
 use crate::tiny::TinyAtlas;
+use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::{Catalog, Condition};
@@ -80,6 +81,8 @@ pub(crate) enum Command {
         folder: FolderId,
         files: Vec<FoundFile>,
     },
+    /// The disk of a folder was found in another place. From and to.
+    FolderMoved(PathBuf, PathBuf),
     /// The last photo of which the RAW file was hashed. `None` after all.
     RawHashed(Option<PhotoId>),
     /// Files in the job, and how many of them failed.
@@ -186,6 +189,9 @@ struct Coordinator {
     tiny_changed: bool,
 
     scanning: HashSet<FolderId>,
+    /// Folders that the user has just added. They are what is at their path now,
+    /// whichever disk that is.
+    chosen: HashSet<FolderId>,
     /// Folders to scan at a given time.
     scan_at: HashMap<FolderId, Instant>,
     /// RAW files of photos after this one may need a hash. Done when idle.
@@ -225,6 +231,12 @@ struct Coordinator {
     last_report: Instant,
 }
 
+/// What the engine gets from the system in other ways than as files.
+pub(crate) struct Outside {
+    pub album: Option<Arc<dyn Album>>,
+    pub volumes: ListVolumes,
+}
+
 pub(crate) fn run(
     data_dir: PathBuf,
     gpus: GpuImport,
@@ -232,7 +244,7 @@ pub(crate) fn run(
     inbox: Receiver<Command>,
     events: Events,
     max_original: Arc<AtomicU32>,
-    album: Option<Arc<dyn Album>>,
+    outside: Outside,
 ) {
     let opened = open(&data_dir);
     let (catalog, db) = match opened {
@@ -301,7 +313,8 @@ pub(crate) fn run(
         events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
         max_original,
-        album,
+        album: outside.album,
+        volumes: outside.volumes,
     });
     let headers = {
         let context = context.clone();
@@ -345,6 +358,7 @@ pub(crate) fn run(
         tiny: TinyAtlas::default(),
         tiny_changed: false,
         scanning: HashSet::new(),
+        chosen: HashSet::new(),
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
@@ -653,6 +667,7 @@ impl Coordinator {
                     self.scan_at.insert(folder, Instant::now());
                 }
             }
+            Command::FolderMoved(from, to) => self.folder_moved(&from, &to),
             Command::RawHashed(last) => {
                 self.hashing_raw = false;
                 self.raw_after = last;
@@ -771,6 +786,27 @@ impl Coordinator {
         let others: Vec<PhotoId> = others.flatten().copied().collect();
         photos.extend(others);
         photos
+    }
+
+    fn folder_moved(&mut self, from: &Path, to: &Path) {
+        // Files that could not be opened may be there now.
+        self.failed.clear();
+        self.gone.clear();
+        // Another folder may have changed places with it.
+        for folder in self.catalog.snapshot().folders.iter() {
+            if folder.path == from {
+                self.scan_at.insert(folder.id, Instant::now());
+            }
+        }
+        // Photos are still copied to the same disk.
+        let library = self.preferences.library.as_ref();
+        if let Some(rest) = library.and_then(|path| path.strip_prefix(from).ok()) {
+            let mut new = self.preferences.clone();
+            new.library = Some(to.join(rest).components().collect());
+            self.set_preferences(new.clone());
+            self.events.send(Event::Preferences(new));
+        }
+        self.changed_by_user();
     }
 
     fn problem(&self, error: impl std::fmt::Display) {
@@ -899,11 +935,13 @@ impl Coordinator {
             .collect();
         for folder in due {
             self.scan_at.remove(&folder);
+            let chosen = self.chosen.contains(&folder);
             if self
-                .submit(Work::Scan(folder), Priority::Import, 0)
+                .submit(Work::Scan(folder, chosen), Priority::Import, 0)
                 .is_some()
             {
                 self.scanning.insert(folder);
+                self.chosen.remove(&folder);
             }
         }
         // A folder being scanned must not be due in the past, or this would spin.
@@ -1035,6 +1073,7 @@ impl Coordinator {
         };
         match folder {
             Ok(folder) => {
+                self.chosen.insert(folder);
                 self.scan_at.insert(folder, Instant::now());
                 self.changed_by_user();
             }

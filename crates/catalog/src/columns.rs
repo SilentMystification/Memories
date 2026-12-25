@@ -17,6 +17,17 @@ pub struct Folder {
     /// Names of the only files in it that belong to the library. `None` for all,
     /// also those in the folders inside.
     pub only: Option<Vec<String>>,
+    /// The disk it was on when it was last seen, if that can be recognized.
+    pub volume: Option<OnVolume>,
+}
+
+/// A place on a disk, whatever drive letter or mount point the disk has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OnVolume {
+    /// Written on the disk when it was formatted.
+    pub id: String,
+    /// From the root of the disk. Empty for the root itself.
+    pub path: PathBuf,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

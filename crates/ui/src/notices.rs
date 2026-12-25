@@ -983,6 +983,7 @@ mod tests {
         let folder = |offline| {
             Arc::new(vec![Folder {
                 only: None,
+                volume: None,
                 id: FolderId(1),
                 path: "/media/Holiday".into(),
                 enabled: true,
@@ -1062,6 +1063,7 @@ mod tests {
         };
         activity.folders = Arc::new(vec![Folder {
             only: None,
+            volume: None,
             id: FolderId(1),
             path: "/media/Holiday".into(),
             enabled: true,

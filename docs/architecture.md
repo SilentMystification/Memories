@@ -66,6 +66,8 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 
 **Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
 
+**Removable disks.** The path of a folder, with its drive letter or mount point, comes first. As long as it leads to known photos, by name and size, nothing else matters. Only if it does not, the disk is looked for: scans note its serial number on Windows, or its UUID on Linux, and the path from its root. If that disk is connected under another letter or mount point, the folder follows it, and so does the library folder. Two disks that swapped their letters swap back in the catalog. If the disk is not connected and another one without any known photo has its place, the folder counts as disconnected, so two USB sticks with a `DCIM` folder are not mixed up. A copy of a disk at the same path is simply used. A folder that the user adds is always what is at that path now. Network drives and macOS have only the path.
+
 **Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. RAW files of photos are hashed too, when nothing else is to be done, so one that is sorted into another folder finds its photo again.
 
 **Disk access.** Measured with `disk_speed` on the cloud machine's virtual drive, so repeat it on real ones:

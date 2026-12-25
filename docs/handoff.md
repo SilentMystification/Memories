@@ -2,15 +2,23 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Removable disks
+Written 2026-12-25. Folders follow their disk to another drive letter or mount point; see "Removable disks" in `docs/architecture.md`. The catalog has format 9 now: **an older version of the app refuses to open a library that this one has opened.**
+
+- Tested with folders that stand for disks. Not tried with a real USB disk, on any system. The Windows code (`crates/engine/src/volumes/windows.rs`) has only a small test, which runs in CI.
+- Folders get their note when they are scanned while connected. One whose letter changed before that has to be found with "Find folder" once.
+- Connecting a disk is noticed at the next start or "Rescan", as before, or when a photo on it cannot be opened. Nothing looks for new disks in between.
+- macOS has no code for it. There the mount point carries the name of the disk, which rarely changes.
+
 ## Debug overlay and a faster build: claude/debug-overlay
 Written 2026-12-25. F3 or a switch in the settings shows the overlay; `docs/development.md` explains each number. The user asked for F3, and F11 stays full screen. It is measured only while it is shown.
 
 Tested with lavapipe on Linux: the drawing, both ways to turn it on, and that nothing is measured while it is off.
 
 **Not verified:**
-- The Windows sampler (`crates/engine/src/stats/windows.rs`) compiles and passes clippy, but **has never run**. Wine 9 could not start any program on the cloud machine. To check on the user's laptop: both GPUs are listed, their load and memory agree with the Task Manager, and so does the disk.
+- The Windows sampler (`crates/engine/src/stats/windows.rs`) passed its tests on a CI machine, but **nobody has compared its numbers with a real computer**. To check on the user's laptop: both GPUs are listed, their load and memory agree with the Task Manager, and so does the disk.
 - The numbers of a real GPU on Linux, and the overlay with a finger.
-- The workflow "Dev build" has never run on GitHub.
+- "Dev build" has run once on GitHub, for a push to `dev/debug-overlay`. Starting it by hand, and for Linux and macOS, was not tried.
 
 Not done:
 - macOS and iOS report no threads, memory, GPU load or disks.

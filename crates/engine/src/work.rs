@@ -8,10 +8,11 @@ use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
+use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker};
 use memories_catalog::{
-    Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
-    Snapshot,
+    Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
+    RawFile, Relink, Snapshot,
 };
 use memories_cluster::{layout_name, Places, Slot};
 use memories_codec::color::Profile;
@@ -63,7 +64,8 @@ pub(crate) type LastOriginal = Arc<Mutex<Option<(f32, u32, u32)>>>;
 pub(crate) enum Work {
     /// Measures for the debug overlay.
     Sample(Arc<Mutex<Option<Sampler>>>),
-    Scan(FolderId),
+    /// `true` if the user has just added it.
+    Scan(FolderId, bool),
     Metadata(FolderId, Vec<FoundFile>),
     /// Lists what has to be done to add these files and folders.
     Plan(Vec<PathBuf>, Bring, PathBuf),
@@ -119,6 +121,19 @@ pub(crate) struct Context {
     pub max_original: Arc<AtomicU32>,
     pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
+    pub volumes: ListVolumes,
+}
+
+/// Whether anything that was found is known, by name and size. A folder of which
+/// nothing is known yet cannot be wrong.
+fn shares_a_file(found: &Scan, known: &[FileRecord]) -> bool {
+    // The folder itself could not be read.
+    if found.unreadable.iter().any(String::is_empty) {
+        return false;
+    }
+    let known: HashSet<_> = known.iter().map(|f| (&f.path, f.file_size)).collect();
+    let mut found = found.files.iter();
+    known.is_empty() || found.any(|file| known.contains(&(&file.path, file.file_size)))
 }
 
 impl Context {
@@ -142,7 +157,7 @@ impl Context {
                 let stats = sampler.get_or_insert_with(Sampler::new).sample();
                 self.done(Command::Sampled(Box::new(stats)));
             }
-            Work::Scan(folder) => self.scan(*folder, &cancelled),
+            Work::Scan(folder, chosen) => self.scan(*folder, *chosen, &cancelled),
             Work::Metadata(folder, files) => {
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
@@ -321,8 +336,8 @@ impl Context {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
     }
 
-    fn scan(&self, folder: FolderId, cancelled: &dyn Fn() -> bool) {
-        let result = self.try_scan(folder, cancelled);
+    fn scan(&self, folder: FolderId, chosen: bool, cancelled: &dyn Fn() -> bool) {
+        let result = self.try_scan(folder, chosen, cancelled);
         let files = match result {
             Ok(found) => found,
             // The folder was removed while its scan was waiting.
@@ -335,25 +350,54 @@ impl Context {
         self.done(Command::Scanned { folder, files });
     }
 
+    /// `chosen` if the user has just said that this is the folder.
     fn try_scan(
         &self,
         folder: FolderId,
+        chosen: bool,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<FoundFile>, Error> {
         let snapshot = self.catalog.snapshot();
-        let entry = snapshot.folder(folder).ok_or(Error::NotFound)?;
+        let mut entry = snapshot.folder(folder).ok_or(Error::NotFound)?.clone();
         let known = self.catalog.files(folder)?;
         let album = self.album.as_ref().filter(|a| a.root() == entry.path);
         let listed = album.map(|album| album.list().unwrap_or_default());
-        let found = match &listed {
+        let look = |entry: &Folder| match &entry.only {
+            Some(names) => scan_files(&entry.path, names, cancelled),
+            None => scan(&entry.path, cancelled),
+        };
+        let mut found = match &listed {
             Some(photos) => album_scan(photos),
-            None => match &entry.only {
-                Some(names) => scan_files(&entry.path, names, cancelled),
-                None => scan(&entry.path, cancelled),
-            },
+            None => look(&entry),
         };
         if cancelled() {
             return Ok(Default::default());
+        }
+        let volumes = match album {
+            Some(_) => Vec::new(),
+            None => (self.volumes)(),
+        };
+        // The path counts for as long as it leads to photos of this folder. Only
+        // then the disk is looked for.
+        let lost = album.is_none() && !shares_a_file(&found, &known);
+        if lost && !(chosen && entry.path.is_dir()) {
+            let place = locate(&volumes, &entry);
+            let moved = match &place {
+                Place::Moved(path) => self.follow(&mut entry, path)?,
+                _ => false,
+            };
+            if moved {
+                found = look(&entry);
+                if cancelled() {
+                    return Ok(Default::default());
+                }
+            } else if place != Place::Same {
+                // Another stick can have the same letter and the same folders.
+                found = Scan {
+                    unreadable: vec![String::new()],
+                    ..Default::default()
+                };
+            }
         }
         let attached = self.catalog.raw_files(folder)?;
         let changes = compare(found, &known, &attached);
@@ -376,6 +420,10 @@ impl Context {
             return Ok(Default::default());
         }
         if !changes.offline {
+            let volume = volume_of(&volumes, &entry.path);
+            if volume.is_some() && volume != entry.volume {
+                self.catalog.set_folder_volume(folder, volume).wait()?;
+            }
             let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
             if let Some(watcher) = watcher.as_mut() {
                 // Watching is a convenience; some network drives do not support it.
@@ -387,6 +435,24 @@ impl Context {
             }
         }
         Ok(changes.updated)
+    }
+
+    /// Continues with a folder where its disk is now, unless that place belongs to
+    /// another folder.
+    fn follow(&self, entry: &mut Folder, path: &Path) -> Result<bool, Error> {
+        let follow = self.catalog.follow_volume(entry.id, path.to_owned());
+        if !follow.wait()? {
+            return Ok(false);
+        }
+        let old = std::mem::replace(&mut entry.path, path.to_owned());
+        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(watcher) = watcher.as_mut() {
+            // Fails if it was never watched.
+            let _ = watcher.unwatch(&old);
+        }
+        drop(watcher);
+        self.done(Command::FolderMoved(old, path.to_owned()));
+        Ok(true)
     }
 
     /// The list says all there is to know, so no file has to be read.

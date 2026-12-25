@@ -1,4 +1,6 @@
-use crate::columns::{Columns, Condition, Device, Folder, Row, Snapshot, NO_DATE, NO_DEVICE};
+use crate::columns::{
+    Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE,
+};
 use crate::{fields, Error};
 use memories_core::{FolderId, PhotoId};
 use rusqlite::functions::FunctionFlags;
@@ -10,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 8;
+const FORMAT: i64 = 9;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -19,7 +21,10 @@ CREATE TABLE folder (
     offline INTEGER NOT NULL DEFAULT 0,
     -- Names of single files, separated by `/`, which no name can contain. NULL if
     -- the whole folder belongs to the library.
-    only TEXT
+    only TEXT,
+    -- The disk it was last seen on, and the path from the root of that disk.
+    volume TEXT,
+    volume_path TEXT
 ) STRICT;
 CREATE TABLE device (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -200,6 +205,7 @@ impl Catalog {
                     add_fields,
                     add_places,
                     add_single_files,
+                    add_volumes,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -282,16 +288,72 @@ impl Catalog {
     pub fn move_folder(&self, folder: FolderId, path: PathBuf) -> Reply<()> {
         self.command(move |w| {
             let text = unicode(&path)?;
-            let sql = "UPDATE folder SET path = ?1, offline = 0 WHERE id = ?2";
+            let sql = "UPDATE folder SET path = ?1, offline = 0, volume = NULL, volume_path = NULL
+                       WHERE id = ?2";
             if w.db.execute(sql, params![text, folder.0])? == 0 {
                 return Err(Error::NotFound);
             }
             for f in Arc::make_mut(&mut w.state.folders) {
                 if f.id == folder {
-                    (f.path, f.offline) = (path.clone(), false);
+                    (f.path, f.offline, f.volume) = (path.clone(), false, None);
                 }
             }
             Ok(())
+        })
+    }
+
+    /// Remembers which disk a folder is on.
+    pub fn set_folder_volume(&self, folder: FolderId, volume: Option<OnVolume>) -> Reply<()> {
+        self.command(move |w| {
+            let path = volume.as_ref().map(|v| unicode(&v.path)).transpose()?;
+            let id = volume.as_ref().map(|v| &v.id);
+            let sql = "UPDATE folder SET volume = ?1, volume_path = ?2 WHERE id = ?3";
+            w.db.execute(sql, params![id, path, folder.0])?;
+            for f in Arc::make_mut(&mut w.state.folders) {
+                if f.id == folder {
+                    f.volume = volume.clone();
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// The disk of a folder has another drive letter or mount point. If another
+    /// folder was last seen at the new place, on another disk, both change
+    /// places: two disks may have swapped their letters. Returns whether it was
+    /// done. `false` means that the place belongs to another folder.
+    pub fn follow_volume(&self, folder: FolderId, path: PathBuf) -> Reply<bool> {
+        self.command(move |w| {
+            let folders = &w.state.folders;
+            let own = folders.iter().position(|f| f.id == folder);
+            let own = own.ok_or(Error::NotFound)?;
+            let other = folders.iter().position(|f| f.path == path);
+            let old = folders[own].path.clone();
+            if let Some(other) = other {
+                let volumes = [own, other].map(|i| folders[i].volume.as_ref().map(|v| &v.id));
+                if other == own || volumes[1].is_none() || volumes[0] == volumes[1] {
+                    return Ok(false);
+                }
+            }
+            let sql = "UPDATE folder SET path = ?1 WHERE id = ?2";
+            let mut update = w.db.prepare_cached(sql)?;
+            let (new_text, old_text) = (unicode(&path)?, unicode(&old)?);
+            if let Some(other) = other {
+                // No two may have the same path, not even for a moment. No real
+                // path has a zero in it.
+                let other = folders[other].id;
+                update.execute(params![format!("{old_text}\0"), other.0])?;
+                update.execute(params![new_text, folder.0])?;
+                update.execute(params![old_text, other.0])?;
+            } else {
+                update.execute(params![new_text, folder.0])?;
+            }
+            let folders = Arc::make_mut(&mut w.state.folders);
+            if let Some(other) = other {
+                folders[other].path = old;
+            }
+            folders[own].path = path;
+            Ok(true)
         })
     }
 
@@ -836,6 +898,7 @@ impl Writer {
             enabled: true,
             offline: false,
             only,
+            volume: None,
         });
         Ok(id)
     }
@@ -1031,6 +1094,19 @@ fn add_single_files(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 8, in which only the path told where a folder is. Scans fill in
+/// the rest.
+fn add_volumes(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE folder ADD COLUMN volume TEXT;
+         ALTER TABLE folder ADD COLUMN volume_path TEXT;
+         PRAGMA user_version = 9;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1095,7 +1171,10 @@ fn add_hashes(db: &Connection) -> Result<(), Error> {
 
 fn load(db: &Connection) -> Result<Snapshot, Error> {
     let folders = db
-        .prepare("SELECT id, path, enabled, offline, only FROM folder ORDER BY id")?
+        .prepare(
+            "SELECT id, path, enabled, offline, only, volume, volume_path
+             FROM folder ORDER BY id",
+        )?
         .query_map([], |r| {
             Ok(Folder {
                 id: FolderId(r.get(0)?),
@@ -1105,6 +1184,13 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 only: r
                     .get::<_, Option<String>>(4)?
                     .map(|names| names.split('/').map(str::to_owned).collect()),
+                volume: r
+                    .get::<_, Option<String>>(5)?
+                    .zip(r.get::<_, Option<String>>(6)?)
+                    .map(|(id, path)| OnVolume {
+                        id,
+                        path: path.into(),
+                    }),
             })
         })?
         .collect::<Result<_, _>>()?;

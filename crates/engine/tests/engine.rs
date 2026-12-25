@@ -1,7 +1,8 @@
 use memories_codec::image::Image;
 use memories_engine::{
-    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, PhotoId,
-    Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Want, MAIN_VIEW,
+    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, ListVolumes,
+    PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Volume, Want,
+    MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -1344,4 +1345,146 @@ fn measures_only_while_watched() {
     let after = ui.stats.len();
     wait(&mut ui);
     assert_eq!(ui.stats.len(), after, "still measuring");
+}
+
+/// Folders that stand for places of disks, such as `E:` and `F:`.
+struct Disks {
+    dir: std::path::PathBuf,
+    connected: Arc<Mutex<Vec<Volume>>>,
+}
+
+impl Disks {
+    fn start(dir: &Path) -> (Self, Ui) {
+        let disks = Self {
+            dir: dir.to_owned(),
+            connected: Default::default(),
+        };
+        let connected = disks.connected.clone();
+        let volumes: ListVolumes = Arc::new(move || connected.lock().unwrap().clone());
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        let data = dir.join("data");
+        let engine = Engine::with_volumes(data, GpuImport::Off, None, volumes, waker);
+        (disks, Ui::with_engine(engine, woken))
+    }
+
+    fn at(&self, letter: &str) -> std::path::PathBuf {
+        self.dir.join(letter)
+    }
+
+    /// From where the disk is now. Disks that are not connected are in "drawer".
+    fn plug(&self, id: &str, from: &str, to: &str) {
+        let mut connected = self.connected.lock().unwrap();
+        connected.retain(|volume| volume.id.as_deref() != Some(id));
+        rename(&self.at(from), &self.at(to));
+        if !to.starts_with("drawer") {
+            connected.push(Volume {
+                id: Some(id.into()),
+                root: self.at(to),
+            });
+        }
+    }
+}
+
+#[test]
+fn folders_are_found_when_their_disk_gets_another_letter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for i in 0..3 {
+        write_photo(&disks.at(&format!("drawer1/DCIM/{i}.jpg")), i, 1);
+    }
+    // Another stick with the same folder, but other photos.
+    for i in 5..7 {
+        write_photo(&disks.at(&format!("drawer2/DCIM/{i}.jpg")), i, 2);
+    }
+    disks.plug("one", "drawer1", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(3);
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.library = Some(disks.at("E/DCIM/new"));
+    ui.engine.set_preferences(preferences);
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let path = |ui: &Ui, i: usize| ui.scene.snapshot.folders[i].path.clone();
+
+    // The letter now belongs to the other stick, whose photos are not taken for
+    // those of the first one.
+    disks.plug("one", "E", "drawer1");
+    disks.plug("two", "drawer2", "E");
+    ui.engine.rescan();
+    ui.until("offline", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.photos.id, ids);
+    assert!(!ui.scene.snapshot.photos.missing.contains(&true));
+
+    // The first one is found under its new letter, with everything it had.
+    disks.plug("one", "drawer1", "F");
+    ui.engine.rescan();
+    let moved = disks.at("F/DCIM");
+    ui.until("the new letter", |ui| {
+        let folder = &ui.scene.snapshot.folders[0];
+        folder.path == moved && !folder.offline && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.snapshot.photos.id, ids);
+    let library = disks.at("F/DCIM/new");
+    ui.until("the library", |ui| {
+        ui.preferences.as_ref().unwrap().library.as_ref() == Some(&library)
+    });
+    ui.engine.locate(ids[0]);
+    ui.until("the file", |ui| ui.located.contains_key(&ids[0]));
+    assert!(ui.located[&ids[0]].starts_with(&moved));
+
+    // The user can add the other one as well. Then they swap their letters.
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(5);
+    let all = ui.scene.snapshot.photos.id.clone();
+    disks.plug("one", "F", "drawer1");
+    disks.plug("two", "E", "F");
+    disks.plug("one", "drawer1", "E");
+    ui.engine.rescan();
+    ui.until("swapped letters", |ui| {
+        let connected = !ui.scene.snapshot.folders.iter().any(|f| f.offline);
+        path(ui, 0) == disks.at("E/DCIM")
+            && path(ui, 1) == disks.at("F/DCIM")
+            && connected
+            && ui.progress.is_idle()
+    });
+    ui.engine.rescan();
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.photos.id, all);
+    assert!(!ui.scene.snapshot.photos.missing.contains(&true));
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn a_copy_of_a_disk_takes_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for disk in ["drawer1", "drawer2"] {
+        write_photo(&disks.at(&format!("{disk}/DCIM/1.jpg")), 1, 1);
+    }
+    write_photo(&disks.at("drawer2/DCIM/2.jpg"), 2, 1);
+    disks.plug("old", "drawer1", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(1);
+    disks.plug("old", "E", "drawer1");
+    disks.plug("new", "drawer2", "E");
+    ui.engine.rescan();
+    ui.until_imported(2);
+    // The path works, so it does not matter that the old one is there as well.
+    disks.plug("old", "drawer1", "G");
+    ui.engine.rescan();
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.folders[0].path, disks.at("E/DCIM"));
+    // From now on, the new one is followed.
+    disks.plug("new", "E", "F");
+    ui.engine.rescan();
+    let moved = disks.at("F/DCIM");
+    ui.until("the new letter", |ui| {
+        ui.scene.snapshot.folders[0].path == moved && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.base.len(), 2);
 }

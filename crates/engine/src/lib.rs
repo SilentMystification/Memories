@@ -13,6 +13,7 @@ mod gpu_import;
 mod scene;
 mod stats;
 mod tiny;
+mod volumes;
 mod work;
 
 pub use album::{Album, AlbumPhoto};
@@ -26,6 +27,8 @@ pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+#[doc(hidden)]
+pub use volumes::{ListVolumes, Volume};
 
 use coordinator::Command;
 use std::path::PathBuf;
@@ -193,6 +196,20 @@ impl Engine {
         album: Option<Arc<dyn Album>>,
         waker: Waker,
     ) -> Self {
+        let volumes = volumes::of_this_computer();
+        Self::with_volumes(data_dir, gpus, album, volumes, waker)
+    }
+
+    /// For tests: with disks that can be exchanged.
+    #[doc(hidden)]
+    pub fn with_volumes(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        volumes: ListVolumes,
+        waker: Waker,
+    ) -> Self {
+        let outside = coordinator::Outside { album, volumes };
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
@@ -202,7 +219,7 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 let events = work::Events { sender, waker };
-                coordinator::run(data_dir, gpus, own, inbox, events, shared, album)
+                coordinator::run(data_dir, gpus, own, inbox, events, shared, outside)
             })
             .expect("the OS can start a thread");
         Self {
