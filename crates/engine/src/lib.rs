@@ -11,6 +11,7 @@ mod disk;
 mod duplicates;
 mod gpu_import;
 mod scene;
+mod stats;
 mod tiny;
 mod work;
 
@@ -23,6 +24,7 @@ pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
+pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 
 use coordinator::Command;
@@ -130,6 +132,8 @@ pub enum Event {
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
     Original(Original),
+    /// See [`Engine::watch_stats`].
+    Stats(Box<Stats>),
     /// The wanted original cannot be read, and neither can any other file of the
     /// same picture. Keep showing the thumbnail.
     Unreadable(PhotoId),
@@ -314,6 +318,12 @@ impl Engine {
 
     /// Replaces the list of wanted images. Loads that are no longer in it are
     /// cancelled, so send the complete list whenever the view changes.
+    /// Sends [`Event::Stats`] once a second while on. Nothing is measured while
+    /// off.
+    pub fn watch_stats(&self, on: bool) {
+        self.send(Command::WatchStats(on));
+    }
+
     pub fn want(&self, wants: Vec<Want>) {
         self.send(Command::Want(wants));
     }

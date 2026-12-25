@@ -4,8 +4,9 @@ use crate::bring::{Bring, Brought, Shot};
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
+use crate::stats::{Sampler, Stats};
 use crate::tiny::TinyAtlas;
-use crate::work::{self, Context, Events, GpuLane, Kept, Watched, Work};
+use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::{Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
@@ -41,6 +42,8 @@ const HASH_INTERVAL: Duration = Duration::from_secs(10);
 const CHECK_BATCH: usize = 8;
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Time between two measurements for the debug overlay.
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
 const WATCH_DELAY: Duration = Duration::from_secs(3);
 
@@ -64,6 +67,8 @@ pub(crate) enum Command {
     RemoveValue(u32),
     SetPreferences(Preferences),
     Want(Vec<Want>),
+    WatchStats(bool),
+    Sampled(Box<Stats>),
     Quit,
 
     // From jobs.
@@ -135,6 +140,15 @@ struct Bringing {
     result: Brought,
 }
 
+/// What is kept while the debug overlay is shown.
+struct Watch {
+    /// Made by the first job, which may take a moment.
+    sampler: Arc<Mutex<Option<Sampler>>>,
+    next: Instant,
+    /// A worker is measuring.
+    busy: bool,
+}
+
 struct Coordinator {
     events: Events,
     catalog: Arc<Catalog>,
@@ -202,6 +216,9 @@ struct Coordinator {
     /// Originals that were answered and are still on the list of wants, which may
     /// have been sent before the answer was received.
     answered: HashSet<(PhotoId, Source)>,
+    watch: Option<Watch>,
+    /// How long the last original took, in milliseconds, and its size.
+    last_original: LastOriginal,
 
     progress: Progress,
     reported: Progress,
@@ -272,7 +289,9 @@ pub(crate) fn run(
         config.background_workers = PARALLEL_BATCHES;
         scheduler.add_lane(config, move |jobs| handler.run(jobs))
     };
+    let last_original = LastOriginal::default();
     let context = Arc::new(Context {
+        last_original: last_original.clone(),
         importers: importers.clone(),
         gpus,
         catalog: catalog.clone(),
@@ -345,6 +364,8 @@ pub(crate) fn run(
         wanted: HashMap::new(),
         loading: HashMap::new(),
         answered: HashSet::new(),
+        watch: None,
+        last_original,
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),
@@ -460,6 +481,8 @@ impl Coordinator {
         if self.tiny_changed || self.progress != self.reported {
             deadlines.push(self.last_report + REPORT_INTERVAL);
         }
+        let watch = self.watch.as_ref().filter(|w| !w.busy);
+        deadlines.extend(watch.map(|watch| watch.next));
         deadlines.into_iter().min()
     }
 
@@ -581,6 +604,31 @@ impl Coordinator {
             }
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Want(wants) => self.set_wanted(wants),
+            Command::WatchStats(false) => self.watch = None,
+            Command::WatchStats(true) => {
+                self.watch.get_or_insert_with(|| Watch {
+                    sampler: Default::default(),
+                    next: Instant::now(),
+                    busy: false,
+                });
+            }
+            Command::Sampled(mut stats) => {
+                // Nobody looks any more if it is off.
+                let Some(watch) = &mut self.watch else {
+                    return;
+                };
+                for lane in [self.work.stats(), self.headers.stats(), self.reads.stats()] {
+                    stats.jobs_running += lane.running;
+                    stats.jobs_waiting += lane.queued.iter().sum::<usize>();
+                }
+                // The job that measured may still count as running.
+                stats.jobs_running = stats.jobs_running.saturating_sub(1);
+                let last = self.last_original.lock();
+                stats.last_original = *last.unwrap_or_else(PoisonError::into_inner);
+                watch.next = Instant::now() + STATS_INTERVAL;
+                watch.busy = false;
+                self.events.send(Event::Stats(stats));
+            }
             Command::Quit => unreachable!("handled by the loop"),
             Command::Checked(changed) => {
                 self.checking = false;
@@ -865,6 +913,7 @@ impl Coordinator {
             }
         }
 
+        self.sample(now);
         self.schedule_bringing();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
@@ -954,6 +1003,20 @@ impl Coordinator {
                 self.reported = self.progress;
                 self.events.send(Event::Progress(self.progress));
             }
+        }
+    }
+
+    /// Has a worker measure, if the debug overlay is shown and it is time.
+    fn sample(&mut self, now: Instant) {
+        let due = self.watch.as_ref().filter(|w| !w.busy && w.next <= now);
+        let Some(sampler) = due.map(|w| w.sampler.clone()) else {
+            return;
+        };
+        let busy = self
+            .submit(Work::Sample(sampler), Priority::Visible, 0)
+            .is_some();
+        if let Some(watch) = &mut self.watch {
+            watch.busy = busy;
         }
     }
 

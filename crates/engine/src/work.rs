@@ -7,6 +7,7 @@ use crate::disk::{read_cached, read_once};
 use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
 use crate::scene::{self, Built, Request};
+use crate::stats::Sampler;
 use crate::{Event, Original, Waker};
 use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
@@ -27,6 +28,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Instant;
 
 /// Longest side of a decoded original, unless the UI can show more. All GPUs
 /// support this texture size.
@@ -55,7 +57,12 @@ pub(crate) type Slots = Arc<Vec<Slot>>;
 /// groups are.
 pub(crate) type Kept = (Slots, Arc<Places>);
 
+/// Milliseconds the last original took, and its size.
+pub(crate) type LastOriginal = Arc<Mutex<Option<(f32, u32, u32)>>>;
+
 pub(crate) enum Work {
+    /// Measures for the debug overlay.
+    Sample(Arc<Mutex<Option<Sampler>>>),
     Scan(FolderId),
     Metadata(FolderId, Vec<FoundFile>),
     /// Lists what has to be done to add these files and folders.
@@ -110,6 +117,7 @@ pub(crate) struct Context {
     pub watcher: Watched,
     /// Longest side of a decoded original.
     pub max_original: Arc<AtomicU32>,
+    pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
 }
 
@@ -129,6 +137,11 @@ impl Context {
     pub fn run(&self, job: Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::Sample(sampler) => {
+                let mut sampler = sampler.lock().unwrap_or_else(PoisonError::into_inner);
+                let stats = sampler.get_or_insert_with(Sampler::new).sample();
+                self.done(Command::Sampled(Box::new(stats)));
+            }
             Work::Scan(folder) => self.scan(*folder, &cancelled),
             Work::Metadata(folder, files) => {
                 let result = self.metadata(*folder, files, &cancelled);
@@ -280,9 +293,16 @@ impl Context {
                 cancelled,
             } => {
                 let stop = || cancelled.load(Relaxed) || job.is_cancelled();
+                let started = Instant::now();
                 let original = self.any_original(*photo, others, *px, &stop);
                 match original {
-                    Some(original) => self.event(Event::Original(original)),
+                    Some(original) => {
+                        let took = started.elapsed().as_secs_f32() * 1000.0;
+                        let last = self.last_original.lock();
+                        *last.unwrap_or_else(PoisonError::into_inner) =
+                            Some((took, original.width, original.height));
+                        self.event(Event::Original(original));
+                    }
                     None if stop() => {}
                     None => self.event(Event::Unreadable(*photo)),
                 }

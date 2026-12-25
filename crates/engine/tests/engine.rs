@@ -50,6 +50,7 @@ struct Ui {
     preferences: Option<Preferences>,
     thumbs: HashMap<PhotoId, memories_engine::Thumb>,
     originals: Vec<memories_engine::Original>,
+    stats: Vec<memories_engine::Stats>,
     unreadable: Vec<PhotoId>,
     views: HashMap<u32, Arc<Scene>>,
     tiny_lines: usize,
@@ -83,6 +84,7 @@ impl Ui {
             preferences: None,
             thumbs: HashMap::new(),
             originals: Vec::new(),
+            stats: Vec::new(),
             unreadable: Vec::new(),
             views: HashMap::new(),
             tiny_lines: 0,
@@ -106,6 +108,7 @@ impl Ui {
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
+                    Event::Stats(stats) => self.stats.push(*stats),
                     Event::Unreadable(photo) => self.unreadable.push(photo),
                     Event::Located(photo, path, has_raw) => {
                         self.located.insert(photo, path);
@@ -1316,4 +1319,29 @@ fn groups_stay_where_the_user_remembers_them() {
     ui.engine.set_folder_enabled(folder, true);
     ui.until("all", |ui| ui.scene.base.len() == 13);
     assert!(moved(&after, &places(&ui)) < 0.01 * radius);
+}
+
+#[test]
+fn measures_only_while_watched() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    let wait = |ui: &mut Ui| {
+        std::thread::sleep(Duration::from_millis(1500));
+        ui.until("nothing", |_| true);
+    };
+    wait(&mut ui);
+    assert!(ui.stats.is_empty(), "not asked for");
+    ui.engine.watch_stats(true);
+    ui.until("two measurements", |ui| ui.stats.len() >= 2);
+    let last = &ui.stats[1];
+    assert!(last.jobs_waiting == 0 && last.last_original.is_none());
+    if cfg!(any(windows, target_os = "linux")) {
+        assert!(last.threads.unwrap() > 1);
+        assert!(last.memory.unwrap().app > 0);
+    }
+    ui.engine.watch_stats(false);
+    wait(&mut ui);
+    let after = ui.stats.len();
+    wait(&mut ui);
+    assert_eq!(ui.stats.len(), after, "still measuring");
 }

@@ -1017,6 +1017,7 @@ dependencies = [
  "notify",
  "png",
  "tempfile",
+ "windows",
 ]
 
 [[package]]
