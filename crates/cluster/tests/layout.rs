@@ -143,9 +143,11 @@ fn offsets(library: &Library, layout: &Layout) -> HashMap<PhotoId, (f64, f64)> {
     out
 }
 
+type Place = (f64, f64);
+
 /// How far each photo of a group has moved among the others. As a whole they can
 /// shift, to stay in the middle.
-fn moved_among(pairs: &[((f64, f64), (f64, f64))]) -> Vec<f64> {
+fn moved_among(pairs: &[(Place, Place)]) -> Vec<f64> {
     let middle = |part: fn((f64, f64)) -> f64| {
         let shifts = pairs.iter().map(|(old, new)| part(*new) - part(*old));
         let mut shifts: Vec<f64> = shifts.collect();
@@ -153,7 +155,7 @@ fn moved_among(pairs: &[((f64, f64), (f64, f64))]) -> Vec<f64> {
         shifts.get(shifts.len() / 2).copied().unwrap_or(0.0)
     };
     let (x, y) = (middle(|p| p.0), middle(|p| p.1));
-    let moved = |((old_x, old_y), (new_x, new_y)): &((f64, f64), (f64, f64))| {
+    let moved = |((old_x, old_y), (new_x, new_y)): &(Place, Place)| {
         (new_x - old_x - x).hypot(new_y - old_y - y)
     };
     pairs.iter().map(moved).collect()
@@ -539,8 +541,14 @@ fn photos_come_closer_without_overlapping_and_stay_about_where_they_are() {
                 "{} {spacing}: radius {share:.2}, away {half:.2} {most:.2} {all:.2}, {took:?}",
                 layout_name(criteria)
             );
-            // In photos. The user finds them by where they are.
-            assert!(half < 0.5 && most < 1.5 && all < 5.0);
+            // In photos. The user finds them by where they are. The closest setting
+            // leaves hardly any room, so more of them have to give way.
+            let limits = if spacing < 0.7 {
+                [0.7, 1.9]
+            } else {
+                [0.5, 1.5]
+            };
+            assert!(half < limits[0] && most < limits[1] && all < 5.0);
             // Adding photos moves none of those that are there.
             let some = library.spaced(COUNT / 2, criteria, &[], spacing);
             let mut saved = some.new_slots.clone();

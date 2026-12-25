@@ -16,6 +16,22 @@ const ROUNDS: usize = 60;
 const LOOSEST: f64 = 1.7;
 const LOOSEST_FEW: f64 = 1.1;
 const FEW: usize = 40;
+/// From this much more space than a new arrangement on, groups at the edge are pushed
+/// inwards, until this much is left. A large new group stands out there otherwise.
+const LOOSE: f64 = 1.12;
+const TIGHT: f64 = 1.08;
+/// Not from this much on, because little would stay where it was.
+const HOPELESS: f64 = 2.2;
+/// How far the edge moves inwards at a time, the rounds of pushing neighbors aside
+/// after it, and how often that may fail to help.
+const STEP: f64 = 0.985;
+const STEP_ROUNDS: usize = 60;
+const PATIENCE: usize = 3;
+/// With more groups the edge stays as it is. They fill gaps well enough, and this
+/// would take long.
+const MOST_DRAWN: usize = 1000;
+/// Up to this many are compared with all others, which is faster than a grid.
+const ALL_PAIRS: usize = 1000;
 
 /// Circles this far into each other still count as apart, relative to the size of
 /// one. Places are saved with less precision than they are computed.
@@ -112,16 +128,7 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
         }
     }
     push_apart(circles, &order);
-    let mut near = Near::new();
-    for &i in &order {
-        let r = circles[i].r;
-        let place = Circle {
-            r: 0.0,
-            ..circles[i]
-        };
-        (circles[i].x, circles[i].y) = free_place(circles, &near, place, r);
-        near.add(i, &circles[i]);
-    }
+    let mut near = place_freely(circles, &order);
     for i in 0..circles.len() {
         if old[i].is_some() {
             continue;
@@ -138,52 +145,131 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
     } else {
         LOOSEST
     };
-    if enclose(circles).r > loosest * enclose(&fresh).r {
+    let best = enclose(&fresh).r;
+    let loose = LOOSE * best..HOPELESS * best;
+    if circles.len() <= MOST_DRAWN && loose.contains(&enclose(circles).r) {
+        draw_in(circles, best * TIGHT);
+    }
+    if enclose(circles).r > loosest * best {
         circles.copy_from_slice(&fresh);
     }
+}
+
+/// Moves the edge inwards until everything is inside this radius or gives way no
+/// more. Groups in the middle move only as far as they are pushed.
+fn draw_in(circles: &mut [Circle], radius: f64) {
+    let around = enclose(circles);
+    let mut order: Vec<usize> = (0..circles.len()).collect();
+    order.sort_by(|&a, &b| circles[b].r.total_cmp(&circles[a].r));
+    let mut best = around.r;
+    let mut goal = around.r;
+    let mut new = circles.to_vec();
+    let mut useless = 0;
+    while best > radius && useless < PATIENCE {
+        goal = (goal * STEP).max(radius);
+        for _ in 0..STEP_ROUNDS {
+            for circle in &mut new {
+                let (x, y) = (circle.x - around.x, circle.y - around.y);
+                let (out, room) = (x.hypot(y), (goal - circle.r).max(0.0));
+                if out > room {
+                    circle.x = around.x + x * room / out;
+                    circle.y = around.y + y * room / out;
+                }
+            }
+            if !push_once(&mut new, &order) {
+                break;
+            }
+        }
+        let mut done = new.clone();
+        place_freely(&mut done, &order);
+        let now = enclose(&done).r;
+        if now < best * 0.998 {
+            best = now;
+            useless = 0;
+            circles.copy_from_slice(&done);
+        } else {
+            useless += 1;
+        }
+    }
+}
+
+/// Gives circles that still overlap the closest free place, in this order.
+fn place_freely(circles: &mut [Circle], order: &[usize]) -> Near {
+    let mut near = Near::new();
+    for &i in order {
+        let r = circles[i].r;
+        let place = Circle {
+            r: 0.0,
+            ..circles[i]
+        };
+        (circles[i].x, circles[i].y) = free_place(circles, &near, place, r);
+        near.add(i, &circles[i]);
+    }
+    near
 }
 
 /// Lets neighbors that overlap give way to each other, the smaller ones more.
 fn push_apart(circles: &mut [Circle], some: &[usize]) {
     for _ in 0..ROUNDS {
-        let mut near = Near::new();
-        some.iter().for_each(|&i| near.add(i, &circles[i]));
-        let mut shifts: Vec<(usize, f64, f64)> = Vec::new();
-        for &i in some {
-            let a = circles[i];
-            let (mut x, mut y, mut count) = (0.0, 0.0, 0);
-            near.any(&a, |j| {
-                let b = circles[j];
-                let depth = depth(&a, &b);
-                if i == j || depth <= TOLERANCE * a.r.min(b.r) {
-                    return false;
-                }
-                let (mut dx, mut dy) = (a.x - b.x, a.y - b.y);
-                let mut distance = dx.hypot(dy);
-                if distance < 1e-9 {
-                    // At the same place. Any direction does, but not the same.
-                    (dx, dy) = (i as f64).sin_cos();
-                    distance = 1.0;
-                }
-                let share = b.r * b.r / (a.r * a.r + b.r * b.r);
-                let by = (depth + TOLERANCE * a.r.min(b.r)) * share / distance;
-                (x, y, count) = (x + dx * by, y + dy * by, count + 1);
-                false
-            });
-            if count > 0 {
-                // From several sides at once, the full sum would overshoot.
-                let part = 1.2 / (count as f64).sqrt();
-                shifts.push((i, x * part, y * part));
-            }
-        }
-        if shifts.is_empty() {
+        if !push_once(circles, some) {
             return;
         }
-        for (i, x, y) in shifts {
-            circles[i].x += x;
-            circles[i].y += y;
+    }
+}
+
+/// One round of it. Returns whether any overlapped.
+fn push_once(circles: &mut [Circle], some: &[usize]) -> bool {
+    let mut shifts = vec![(0.0, 0.0, 0u32); circles.len()];
+    let mut meet = |i: usize, j: usize| {
+        let (a, b) = (circles[i], circles[j]);
+        let (mut dx, mut dy) = (a.x - b.x, a.y - b.y);
+        let reach = a.r + b.r;
+        if dx * dx + dy * dy >= reach * reach {
+            return;
+        }
+        let mut distance = dx.hypot(dy);
+        let least = TOLERANCE * a.r.min(b.r);
+        let depth = reach - distance;
+        if depth <= least {
+            return;
+        }
+        if distance < 1e-9 {
+            // At the same place. Any direction does, but not the same.
+            (dx, dy) = (i as f64).sin_cos();
+            distance = 1.0;
+        }
+        let by = (depth + least) / distance;
+        let share = b.r * b.r / (a.r * a.r + b.r * b.r);
+        for (k, by) in [(i, by * share), (j, by * (share - 1.0))] {
+            let (x, y, count) = shifts[k];
+            shifts[k] = (x + dx * by, y + dy * by, count + 1);
+        }
+    };
+    if some.len() <= ALL_PAIRS {
+        for (n, &i) in some.iter().enumerate() {
+            some[..n].iter().for_each(|&j| meet(i, j));
+        }
+    } else {
+        let mut near = Near::new();
+        for &i in some {
+            near.any(&circles[i], |j| {
+                meet(i, j);
+                false
+            });
+            near.add(i, &circles[i]);
         }
     }
+    let mut pushed = false;
+    for (circle, (x, y, count)) in circles.iter_mut().zip(shifts) {
+        if count > 0 {
+            // From several sides at once, the full sum would overshoot.
+            let part = 1.2 / (count as f64).sqrt();
+            circle.x += x * part;
+            circle.y += y * part;
+            pushed = true;
+        }
+    }
+    pushed
 }
 
 /// The free place closest to another circle, or to a point if that has no
@@ -287,7 +373,9 @@ mod tests {
             let (half, most) = (moved[moved.len() / 2], moved[moved.len() * 9 / 10]);
             assert!(half < 0.15 && most < 0.35, "half moved {half}, most {most}");
             let grown = enclose(&circles).r / radius;
-            assert!(grown < 1.45, "{grown}");
+            println!("grown {grown:.3}, half moved {half:.3}, most {most:.3}");
+            // Packed anew, it would grow 1.01 to 1.15 times.
+            assert!(grown < 1.3, "{grown}");
         }
     }
 
