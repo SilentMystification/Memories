@@ -1,6 +1,6 @@
 //! Finds photos by words: `rome 2019..2022 ★★★★ (iphone or canon) -rejected`.
 //!
-//! - Words next to each other all have to fit. `or`, `not` or a minus, and brackets
+//! - Words next to each other all have to fit. `or` or a comma, `not` or a minus, and brackets
 //!   work as expected. Several words in quotes belong together.
 //! - A word fits the beginning of a word in the name of a group, keyword, color, camera,
 //!   folder or place, and file names if it has a digit in it. If nothing fits, names with
@@ -170,7 +170,12 @@ fn date(text: &str) -> Option<(i64, i64)> {
         [year, 12] => (days(year, 12, 1), days(year + 1, 1, 1)),
         [year, month @ 1..=11] => (days(year, month, 1), days(year, month + 1, 1)),
         [year, month @ 1..=12, day @ 1..=31] => {
+            let (next_year, next) = (year + month / 12, month % 12 + 1);
             let day = days(year, month, day);
+            // There is no February 30.
+            if day >= days(next_year, next, 1) {
+                return None;
+            }
             (day, day + 1)
         }
         _ => return None,
@@ -241,6 +246,19 @@ enum Token {
     Term(Term),
 }
 
+/// Kilometers at the beginning, and what comes after them.
+fn distance(text: &str) -> Option<(f64, &str)> {
+    let end = text.find(|c: char| !c.is_alphanumeric() && c != '.');
+    let (km, rest) = text.split_at(end.unwrap_or(text.len()));
+    // "2023-05" is a date.
+    let ends = |c: char| c.is_whitespace() || matches!(c, ',' | '"' | '(' | ')' | '|');
+    if !rest.chars().next().is_none_or(ends) {
+        return None;
+    }
+    let km: f64 = km.trim_end_matches("km").parse().ok()?;
+    (0.0..=20_000.0).contains(&km).then_some((km, rest))
+}
+
 /// Splits `camera:"EOS R5"` into what is before the quotes, inside, and after.
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
@@ -267,8 +285,16 @@ fn tokens(text: &str) -> Vec<Token> {
             rest = rest[first.len_utf8()..].trim_start();
             continue;
         }
-        let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '(' | ')' | '|');
-        let end = rest.find(ends).unwrap_or(rest.len());
+        let near = rest
+            .get(..5)
+            .is_some_and(|s| s.eq_ignore_ascii_case("near:"));
+        let ends = |&(at, c): &(usize, char)| match c {
+            // In "near:rome,100" it is no "or".
+            ',' => !(near && !rest[..at].contains(',') && distance(&rest[at + 1..]).is_some()),
+            '"' | '(' | ')' | '|' => true,
+            _ => c.is_whitespace(),
+        };
+        let end = rest.char_indices().find(ends).map_or(rest.len(), |e| e.0);
         let (before, after) = rest.split_at(end);
         let quoted = after.strip_prefix('"').map(|inside| {
             // While it is still being typed there is no second quote.
@@ -278,9 +304,17 @@ fn tokens(text: &str) -> Vec<Token> {
         let number = last_number.take();
         match quoted {
             Some((inside, after)) if before.is_empty() || before.ends_with(':') => {
-                let scope = before.trim_end_matches(':');
+                let scope = before.trim_end_matches(':').to_lowercase();
+                let mut value = inside.trim().to_owned();
+                let mut after = after;
+                // near:"new york",100
+                let far = after.strip_prefix(',').filter(|_| near);
+                if let Some((km, rest)) = far.and_then(distance) {
+                    value = format!("{value},{km}");
+                    after = rest;
+                }
                 if !inside.trim().is_empty() {
-                    out.push(Token::Term(term(scope, inside.trim(), true)));
+                    out.push(Token::Term(term(&scope, &value, true)));
                 }
                 rest = after.trim_start();
                 continue;
@@ -289,8 +323,6 @@ fn tokens(text: &str) -> Vec<Token> {
             _ => {}
         }
         rest = after.trim_start();
-        let or = before.ends_with(',');
-        let before = before.trim_end_matches(',');
         match (before.to_lowercase().as_str(), number) {
             ("or", _) => out.push(Token::Or),
             ("and", _) => {}
@@ -312,9 +344,6 @@ fn tokens(text: &str) -> Vec<Token> {
                     out.push(Token::Term(term(scope, value, false)));
                 }
             }
-        }
-        if or {
-            out.push(Token::Or);
         }
     }
     out
@@ -706,7 +735,12 @@ impl Search<'_> {
             }
             out
         };
-        let shape = |row: usize| photos.width[row] as f64 / photos.height[row].max(1) as f64;
+        // Without a size, as damaged files are, it is none of them.
+        let known = |row: usize| photos.width[row] > 0 && photos.height[row] > 0;
+        let shape = |row: usize| match known(row) {
+            true => photos.width[row] as f64 / photos.height[row] as f64,
+            false => 1.0,
+        };
         match kind {
             "picked" => flagged(fields::PICKED),
             "rejected" => flagged(fields::REJECTED),
@@ -915,6 +949,7 @@ mod tests {
     use crate::trips::Trips;
     use memories_catalog::{Columns, Device, Field, Fields, Folder, Snapshot, Value};
     use memories_core::FolderId;
+    use memories_testkit::Rng;
     use std::sync::Arc;
 
     /// 0: Rome, 2019-06-01 (Saturday) 09:00, Canon, ★★★★, keyword "Holiday"
@@ -1089,6 +1124,442 @@ mod tests {
         }
     }
 
+    /// Each word that a query can have.
+    #[test]
+    fn every_kind_of_word_works() {
+        for (text, expected) in [
+            // Without a space, and with quotes before the comma.
+            ("canon,iphone", &[0, 1, 2][..]),
+            ("rome,xyzzy", &[0]),
+            ("near:rome,100", &[0]),
+            ("near:rome,1500", &[0, 1, 2]),
+            ("near:rome,0", &[]),
+            ("near:rome,1500km,xyzzy", &[0, 1, 2]),
+            ("near:rome,berlin", &[0, 1, 2]),
+            ("near:rome,2023-05", &[0, 2]),
+            ("near:\"rome\",1500", &[0, 1, 2]),
+            ("near:\"rome,1500\"", &[0, 1, 2]),
+            ("Near:\"Rome\"", &[0]),
+            ("near:\"rome\",1500 -canon", &[1]),
+            ("(\"eos r5\",iphone) 2022", &[1]),
+            ("!canon", &[1, 3]),
+            ("- canon", &[0, 2]),
+            ("--canon", &[0, 2]),
+            ("not not canon", &[0, 2]),
+            ("canon and rome", &[0]),
+            ("CANON OR Rome AND 2019", &[0, 2]),
+            ("canon (2019 or (berlin 2023))", &[0, 2]),
+            ("-(berlin canon)", &[0, 1, 3]),
+            ("rome|2023", &[0, 2]),
+            ("camera:canon", &[0, 2]),
+            ("Device:Canon", &[0, 2]),
+            ("camera:2019", &[]),
+            ("keywords:holiday", &[0]),
+            ("keyword:anna", &[]),
+            ("state:berlin", &[1, 2]),
+            ("location:germany", &[1, 2]),
+            ("continent:europe", &[0, 1, 2]),
+            ("country:rome", &[]),
+            ("folder:pictures", &[0, 1, 2, 3]),
+            ("folder:trip", &[0]),
+            ("path:img", &[0]),
+            ("file:trip", &[]),
+            ("file:1234", &[0]),
+            ("img_1234", &[0]),
+            ("nothing:rome", &[]),
+            ("2023-05", &[2]),
+            ("2023-05-17", &[2]),
+            ("2023-05-18", &[]),
+            ("-2023", &[0, 1, 3]),
+            ("year:2019", &[0]),
+            ("date:2019..2022", &[0, 1]),
+            ("taken:2023-05", &[2]),
+            ("before:2019", &[]),
+            ("until:2019", &[0]),
+            ("after:2022-12-30", &[1, 2]),
+            ("after:2022-12-31", &[2]),
+            ("since:2022-12-31", &[1, 2]),
+            ("from:2023", &[2]),
+            // There are no such days.
+            ("2023-02-31", &[]),
+            ("before:2023-02-31", &[]),
+            ("jun", &[0]),
+            ("december", &[1]),
+            ("wednesday", &[2]),
+            ("sunday", &[]),
+            ("hour:9", &[0]),
+            ("hour:9..12", &[0, 2]),
+            ("time>=12", &[1, 2]),
+            ("hour:23..9", &[0, 1]),
+            ("*", &[0, 2]),
+            ("****", &[0]),
+            ("★★★★★", &[]),
+            ("rating:4", &[0]),
+            ("stars>=1", &[0, 2]),
+            ("stars=4", &[0]),
+            ("stars>4", &[]),
+            ("stars<=1", &[1, 2, 3]),
+            ("stars:0", &[1, 3]),
+            ("0 stars", &[0, 1, 2, 3]),
+            ("canon 1 star", &[0, 2]),
+            ("mp:45", &[0, 2]),
+            ("mp:12.19", &[]),
+            ("mp:..13", &[1, 3]),
+            ("megapixels:12..13", &[1]),
+            ("mb:3", &[1]),
+            ("mb>=3mb", &[0, 1, 2]),
+            ("mb>3", &[0, 2]),
+            ("height:900", &[3]),
+            ("height>900", &[0, 1, 2]),
+            ("width:4032..8192", &[0, 1, 2]),
+            ("is:rejected", &[]),
+            ("IS:Picked", &[1]),
+            ("is:ungrouped", &[0, 1, 2, 3]),
+            ("is:landscape", &[0, 1, 2]),
+            ("is:panorama", &[]),
+            ("is:damaged", &[]),
+            ("-is:undated", &[0, 1, 2]),
+            ("is:nonsense", &[]),
+        ] {
+            assert_eq!(rows(text), expected, "{text}");
+        }
+    }
+
+    /// What a photo of a random library is, in the plainest form.
+    struct Plain {
+        /// Year, month, day and hour.
+        taken: Option<(i64, i64, i64, i64)>,
+        weekday: usize,
+        camera: Option<usize>,
+        place: Option<usize>,
+        size: (u32, u32),
+        bytes: u64,
+        stars: usize,
+        keywords: Vec<usize>,
+        flag: Option<usize>,
+        damaged: bool,
+    }
+
+    const CAMERAS: [&str; 3] = ["Canon EOS R5", "Nikon Z8", "iPhone 15"];
+    const KEYWORDS: [&str; 4] = ["Holiday", "Dog", "Red Car", "Übung"];
+    const PLACES: [(&str, &str, [i32; 2]); 3] = [
+        ("Rome", "Italy", [41_902_800, 12_496_400]),
+        ("Berlin", "Germany", [52_520_000, 13_405_000]),
+        ("Tokyo", "Japan", [35_689_500, 139_691_700]),
+    ];
+
+    fn random_photos(rng: &mut Rng, count: usize) -> Vec<Plain> {
+        // The calendar, day by day from 1970, a Thursday.
+        let mut calendar = Vec::new();
+        for year in 1970..2026 {
+            let leap = year % 4 == 0 && year % 100 != 0 || year % 400 == 0;
+            let february = if leap { 29 } else { 28 };
+            let lengths = [31, february, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+            for (month, length) in (1..).zip(lengths) {
+                calendar.extend((1..=length).map(|day| (year, month, day)));
+            }
+        }
+        let mut below = |n: usize| rng.below(n as u64) as usize;
+        let photos = (0..count).map(|_| {
+            let day = calendar.len() - 1 - below(2000);
+            let (year, month, date) = calendar[day];
+            let sizes = [(6000, 4000), (4000, 6000), (800, 800), (9000, 2000), (0, 0)];
+            Plain {
+                taken: (below(8) > 0).then(|| (year, month, date, below(24) as i64)),
+                weekday: (day + 3) % 7,
+                camera: Some(below(4)).filter(|i| *i < 3),
+                place: Some(below(4)).filter(|i| *i < 3),
+                size: sizes[below(5)],
+                bytes: below(30_000_000) as u64,
+                stars: below(6),
+                keywords: (0..4).filter(|_| below(4) == 0).collect(),
+                flag: Some(below(3)).filter(|i| *i < 2),
+                damaged: below(5) == 0,
+            }
+        });
+        photos.collect()
+    }
+
+    fn as_library(photos: &[Plain]) -> Snapshot {
+        let mut out = library();
+        let columns = Arc::make_mut(&mut out.photos);
+        let count = photos.len();
+        let seconds = |p: &Plain| {
+            p.taken.map_or(NO_DATE, |(year, month, day, hour)| {
+                // Counted in another way than the search does it.
+                let years =
+                    (1970..year).map(|y| 365 + (y % 4 == 0 && y % 100 != 0 || y % 400 == 0) as i64);
+                let leap = (year % 4 == 0 && year % 100 != 0 || year % 400 == 0) as i64;
+                let lengths = [31, 28 + leap, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+                let months: i64 = lengths[..month as usize - 1].iter().sum();
+                (years.sum::<i64>() + months + day - 1) * 86_400 + hour * 3600 + 1799
+            })
+        };
+        let of = |wanted: &dyn Fn(&Plain) -> bool| -> Arc<Vec<PhotoId>> {
+            let rows = (1..).zip(photos).filter(|(_, p)| wanted(p));
+            Arc::new(rows.map(|(id, _)| PhotoId(id)).collect())
+        };
+        columns.id = (1..=count as u64).map(PhotoId).collect();
+        columns.folder = vec![FolderId(1); count].into();
+        columns.taken = photos.iter().map(seconds).collect();
+        let camera = |p: &Plain| p.camera.map_or(u32::MAX, |i| i as u32);
+        columns.device = photos.iter().map(camera).collect();
+        let place = |p: &Plain| p.place.map_or(NO_LOCATION, |i| PLACES[i].2);
+        columns.location = photos.iter().map(place).collect();
+        columns.width = photos.iter().map(|p| p.size.0).collect();
+        columns.height = photos.iter().map(|p| p.size.1).collect();
+        columns.file_size = photos.iter().map(|p| p.bytes).collect();
+        let condition = |p: &Plain| match p.damaged {
+            true => Condition::Damaged,
+            false => Condition::Good,
+        };
+        columns.condition = photos.iter().map(condition).collect();
+        columns.source_key = vec![0; count].into();
+        columns.content = vec![0; count].into();
+        columns.fingerprint = vec![0; count].into();
+        columns.picture = vec![0; count].into();
+        columns.missing = vec![false; count].into();
+        let cameras = (0..).zip(CAMERAS).map(|(id, name)| Device {
+            id,
+            name: name.into(),
+        });
+        out.devices = Arc::new(cameras.collect());
+        let mut values = Vec::new();
+        let mut add = |field, name: String, photos| {
+            values.push(Value {
+                id: values.len() as u32 + 1,
+                field,
+                name,
+                photos,
+                things: Default::default(),
+            })
+        };
+        for stars in 1..=5 {
+            add(2, "★".repeat(stars), of(&|p| p.stars == stars));
+        }
+        for (i, name) in KEYWORDS.iter().enumerate() {
+            add(4, (*name).into(), of(&|p| p.keywords.contains(&i)));
+        }
+        for (i, name) in ["Picked", "Rejected"].iter().enumerate() {
+            add(5, (*name).into(), of(&|p| p.flag == Some(i)));
+        }
+        Arc::make_mut(&mut out.fields).values = values;
+        out
+    }
+
+    type Fits = Box<dyn Fn(&Plain) -> bool>;
+
+    /// A word and what it means.
+    fn random_word(rng: &mut Rng) -> (String, Fits) {
+        let mut below = |n: usize| rng.below(n as u64) as usize;
+        let ops = ["<", "<=", ">", ">=", ":", ".."];
+        let op = ops[below(6)];
+        // A number compared as the operator says it, or a range of ten.
+        let compare = move |a: f64, b: f64| match op {
+            "<" => a < b,
+            "<=" => a <= b,
+            ">" => a > b,
+            ">=" => a >= b,
+            ":" => a == b,
+            _ => (b..=b + 10.0).contains(&a),
+        };
+        let typed = |name: &str, n: usize| match op {
+            ".." => format!("{name}:{n}..{}", n + 10),
+            op => format!("{name}{op}{n}"),
+        };
+        match below(16) {
+            0 => {
+                let i = below(3);
+                let words = ["canon", "camera:nik", "\"PHONE 1\""];
+                (words[i].into(), Box::new(move |p| p.camera == Some(i)))
+            }
+            1 => {
+                let i = below(4);
+                let words = ["holi", "keyword:dog", "keyword:\"red car\"", "ubung"];
+                let fits = move |p: &Plain| p.keywords.contains(&i);
+                (words[i].into(), Box::new(fits))
+            }
+            2 => {
+                let (i, country) = (below(3), below(2) == 0);
+                let (town, land, _) = PLACES[i];
+                let name = if country { land } else { town };
+                (name.into(), Box::new(move |p| p.place == Some(i)))
+            }
+            // Seldom, because it looks at the names of all towns.
+            3 if below(10) == 0 => {
+                let i = below(3);
+                let text = format!("near:{},{}km", PLACES[i].0, 50 + below(300));
+                (text, Box::new(move |p| p.place == Some(i)))
+            }
+            4 => {
+                let n = below(6);
+                let fits = move |p: &Plain| compare(p.stars as f64, n as f64);
+                (typed("stars", n), Box::new(fits))
+            }
+            5 => {
+                let n = [600, 800, 4000, 8990][below(4)];
+                let fits = move |p: &Plain| compare(p.size.0.into(), n as f64);
+                (typed("width", n), Box::new(fits))
+            }
+            6 => {
+                let n = [800, 2000, 5990][below(3)];
+                let fits = move |p: &Plain| compare(p.size.1.into(), n as f64);
+                (typed("height", n), Box::new(fits))
+            }
+            7 => {
+                let n = below(30);
+                let fits = move |p: &Plain| {
+                    let mb = p.bytes as f64 / 1e6;
+                    // Without an operator it is rounded.
+                    compare(if op == ":" { mb.round() } else { mb }, n as f64)
+                };
+                (typed("mb", n), Box::new(fits))
+            }
+            8 => {
+                let (from, to) = (below(24) as i64, below(24) as i64);
+                let fits = move |p: &Plain| {
+                    // Hour by hour, over midnight if need be.
+                    let hours = (0..24).map(|i| (from + i) % 24);
+                    let mut within = hours.take((to - from).rem_euclid(24) as usize + 1);
+                    p.taken.is_some_and(|t| within.any(|hour| hour == t.3))
+                };
+                (format!("hour:{from}..{to}"), Box::new(fits))
+            }
+            9 => {
+                let i = below(7);
+                let fits = move |p: &Plain| p.taken.is_some() && p.weekday == i;
+                (WEEKDAYS[i].into(), Box::new(fits))
+            }
+            10 => {
+                let i = below(12);
+                let fits = move |p: &Plain| p.taken.is_some_and(|t| t.1 == i as i64 + 1);
+                (MONTHS[i][..3].into(), Box::new(fits))
+            }
+            11..=13 => {
+                // As exact as it was typed.
+                let exact = 1 + below(3);
+                let day = [
+                    2020 + below(6) as i64,
+                    1 + below(12) as i64,
+                    1 + below(28) as i64,
+                ];
+                let text = [
+                    format!("{}", day[0]),
+                    format!("{}-{:02}", day[0], day[1]),
+                    format!("{}-{:02}-{:02}", day[0], day[1], day[2]),
+                ];
+                let forms = ["", "before:", "until:", "after:", "since:", "date:"];
+                let form = forms[below(6)];
+                let fits = move |p: &Plain| {
+                    let Some((year, month, date, _)) = p.taken else {
+                        return false;
+                    };
+                    let order = [year, month, date][..exact].cmp(&day[..exact]);
+                    match form {
+                        "before:" => order.is_lt(),
+                        "until:" => order.is_le(),
+                        "after:" => order.is_gt(),
+                        "since:" => order.is_ge(),
+                        _ => order.is_eq(),
+                    }
+                };
+                (format!("{form}{}", text[exact - 1]), Box::new(fits))
+            }
+            14 => {
+                let (from, to) = (2020 + below(6) as i64, 2020 + below(6) as i64);
+                let fits = move |p: &Plain| p.taken.is_some_and(|t| (from..=to).contains(&t.0));
+                (format!("{from}..{to}"), Box::new(fits))
+            }
+            _ => {
+                let ratio = |p: &Plain| match p.size {
+                    (0, _) | (_, 0) => 1.0,
+                    (width, height) => width as f64 / height as f64,
+                };
+                let fits: Fits = match IS[below(IS.len())] {
+                    "picked" => return ("is:picked".into(), Box::new(|p| p.flag == Some(0))),
+                    "rejected" => return ("is:rejected".into(), Box::new(|p| p.flag == Some(1))),
+                    "unrated" => return ("is:unrated".into(), Box::new(|p| p.stars == 0)),
+                    "untagged" => {
+                        return ("is:untagged".into(), Box::new(|p| p.keywords.is_empty()))
+                    }
+                    "portrait" => return ("is:portrait".into(), Box::new(move |p| ratio(p) < 1.0)),
+                    "landscape" => {
+                        return ("is:landscape".into(), Box::new(move |p| ratio(p) > 1.0))
+                    }
+                    "panorama" => return ("is:panorama".into(), Box::new(move |p| ratio(p) > 2.0)),
+                    "damaged" => return ("is:damaged".into(), Box::new(|p| p.damaged)),
+                    "unlocated" => return ("is:unlocated".into(), Box::new(|p| p.place.is_none())),
+                    "undated" => return ("is:undated".into(), Box::new(|p| p.taken.is_none())),
+                    _ => Box::new(|_| true),
+                };
+                ("is:ungrouped".into(), fits)
+            }
+        }
+    }
+
+    /// Words with `or`, `not` and brackets, as a user would type them.
+    fn random_query(rng: &mut Rng, depth: usize) -> (String, Fits) {
+        let mut any: Vec<Vec<Fits>> = Vec::new();
+        let mut text = String::new();
+        for i in 0..1 + rng.below(3) {
+            if i > 0 {
+                text += [" or ", ", ", " | ", ",", "|", " OR "][rng.below(6) as usize];
+            }
+            let mut all: Vec<Fits> = Vec::new();
+            for j in 0..1 + rng.below(3) {
+                if j > 0 {
+                    text += [" ", " and ", "  "][rng.below(3) as usize];
+                }
+                let not = rng.below(3) == 0;
+                if not {
+                    text += ["-", "!", "not ", "NOT "][rng.below(4) as usize];
+                }
+                let (inside, fits) = if depth > 0 && rng.below(4) == 0 {
+                    let (inside, fits) = random_query(rng, depth - 1);
+                    (format!("({inside})"), fits)
+                } else {
+                    random_word(rng)
+                };
+                text += &inside;
+                all.push(Box::new(move |p| fits(p) != not));
+            }
+            any.push(all);
+        }
+        let fits = move |p: &Plain| any.iter().any(|all| all.iter().all(|fits| fits(p)));
+        (text, Box::new(fits))
+    }
+
+    #[test]
+    fn random_queries_find_what_looking_at_each_photo_finds() {
+        let mut rng = Rng(5);
+        let photos = random_photos(&mut rng, 300);
+        let snapshot = as_library(&photos);
+        let facts = Facts {
+            snapshot: &snapshot,
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+        };
+        let mut useful = 0;
+        for depth in [0, 1, 2] {
+            for _ in 0..500 {
+                let (text, fits) = random_query(&mut rng, depth);
+                let words = tokens(&text);
+                let words = words.iter().filter(|t| matches!(t, Token::Term(_)));
+                if words.count() > MOST_TERMS {
+                    continue;
+                }
+                let found = find(facts, &Vec::new, &text).rows;
+                let expected: Vec<bool> = photos.iter().map(&fits).collect();
+                let wrong = (0..photos.len()).find(|row| found[*row] != expected[*row]);
+                assert_eq!(wrong, None, "{text}");
+                useful += (expected.contains(&true) && expected.contains(&false)) as usize;
+            }
+        }
+        assert!(useful > 750, "{useful}");
+    }
+
     #[test]
     fn unfinished_and_odd_text_does_no_harm() {
         for text in [
@@ -1155,6 +1626,7 @@ mod tests {
             ("1970-01-01", 0),
             ("2024-06-03", 19_877),
             ("2000-02-29", 11_016),
+            ("2023-12-31", 19_722),
         ] {
             assert_eq!(date(text), Some((day * DAY, (day + 1) * DAY)));
         }
@@ -1164,6 +1636,8 @@ mod tests {
             "2024-13",
             "2024-6",
             "2024-01-32",
+            "2023-02-29",
+            "2024-04-31",
             "2024-",
             "20 4",
             "+024",

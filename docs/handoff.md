@@ -28,6 +28,12 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - **Very large libraries:** a keyword for 1% of a million photos showed after 9 s, now 0.3 s. More than 4.2 million photos ended the program on GPUs with the usual limit for buffers. `crates/engine/tests/large.rs` has limits for how long changes may take with 200,000 photos.
 - **Backups:** one each day and before each change of the format, by hand, also into a second folder, and the way back. See "Backups" in `docs/architecture.md`.
 - **The log** is in one place, with levels for the console and the file. See "The log" in `docs/development.md`. It replaces the `log.txt` that was always written.
+- **Every query has a test.**
+  - `crates/catalog/tests/queries.rs`: each query of the catalog, above all with what it must not find.
+  - `crates/catalog/tests/model.rs`: random changes to groups, keywords, stars and photos, compared after each one with a simple second implementation, and often with the disk. 75,000 changes were tried once; 3,000 run with the tests.
+  - `crates/catalog/src/writer/plans.rs`: fails if a new query looks at all photos, except for four that are rare and named there. It only sees queries that `use_all` in the same file runs, so add new functions of the catalog there.
+  - `search.rs` in `engine`: each kind of word, and 1,500 random searches compared with looking at each photo.
+  - Faults that these found, all corrected: undo failed if two groups had exchanged their names; a keyword for a group that was just deleted was refused but still shown until the next start; things without any keyword stayed in the catalog; each new keyword read all names, because the index of format 13 was not used; `canon,iphone` without a space found nothing; `near:"new york",100` ignored the distance; `Near:"Rome"` with a capital letter found nothing; February 31 was taken for March 3; photos of unknown size counted as portrait.
 
 **Not verified:**
 - Very large libraries on a real GPU, and with little memory on a real computer. Shortage was only pretended in tests.

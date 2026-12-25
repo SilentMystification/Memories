@@ -265,7 +265,8 @@ impl Catalog {
         self.command(move |w| {
             let name = name.ok_or(Error::NotFound)?;
             let old = w.state.fields.value(value).ok_or(Error::NotFound)?.clone();
-            let sql = "SELECT id FROM thing WHERE field = ?1 AND name = ?2 AND id != ?3";
+            let sql = "SELECT id FROM thing
+                       WHERE kind = 1 AND field = ?1 AND name = ?2 AND id != ?3";
             let other: Option<u32> = w
                 .db
                 .query_row(sql, params![old.field, name, value], |r| r.get(0))
@@ -475,7 +476,7 @@ impl Writer {
         })?;
         let sql = "INSERT OR IGNORE INTO thing (field, name) VALUES (?1, ?2)";
         db.execute(sql, params![field.id, value])?;
-        let sql = "SELECT id, name FROM thing WHERE field = ?1 AND name = ?2";
+        let sql = "SELECT id, name FROM thing WHERE kind = 1 AND field = ?1 AND name = ?2";
         let (id, name): (u32, String) = db.query_row(sql, params![field.id, value], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;

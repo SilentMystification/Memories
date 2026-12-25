@@ -12,6 +12,8 @@ rusqlite.workspace = true
 
 [dev-dependencies]
 memories-testkit.workspace = true
+# To see which queries are run.
+rusqlite = { workspace = true, features = ["trace"] }
 tempfile.workspace = true
 
 [lints]

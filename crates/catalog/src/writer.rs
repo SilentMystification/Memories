@@ -1411,3 +1411,6 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         fields: Arc::new(fields::load(db)?),
     })
 }
+
+#[cfg(test)]
+mod plans;

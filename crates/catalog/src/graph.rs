@@ -243,7 +243,7 @@ pub(crate) fn unlink(db: &Connection, thing: &Thing, value: u32) -> Result<(), E
 
 /// Forgets what has nothing any more, except for values.
 pub(crate) fn forget_unlinked(db: &Connection) -> Result<(), Error> {
-    let sql = "DELETE FROM thing WHERE kind != 1
+    let sql = "DELETE FROM thing WHERE kind > 1 AND kind != 1
                AND NOT EXISTS (SELECT 1 FROM link WHERE kind = ?1 AND source = thing.id)";
     db.execute(sql, [HAS])?;
     Ok(())
@@ -255,7 +255,7 @@ pub(crate) fn replace<'a>(
     all: impl Iterator<Item = (u32, &'a [Thing])>,
 ) -> Result<(), Error> {
     db.execute("DELETE FROM link WHERE kind = ?1", [HAS])?;
-    db.execute("DELETE FROM thing WHERE kind != 1", [])?;
+    db.execute("DELETE FROM thing WHERE kind > 1 AND kind != 1", [])?;
     // Nothing is there now, so nothing has to be looked for.
     let mut made: HashMap<&Thing, i64> = HashMap::new();
     for (value, things) in all {
