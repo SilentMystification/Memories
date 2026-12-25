@@ -165,6 +165,8 @@ struct UiPointer {
 pub struct Viewer {
     id: ViewId,
     base: Base,
+    /// The next scene, while it is copied to the GPU.
+    arriving: Option<Arc<Scene>>,
     shapes: Shapes,
 
     size: [f32; 2],
@@ -263,6 +265,7 @@ impl Viewer {
         Self {
             id,
             base: Base::new(&shared.gpu),
+            arriving: None,
             shapes: Shapes::default(),
             size,
             scale,
@@ -397,6 +400,12 @@ impl Viewer {
         self.message = Some((text, self.now + MESSAGE_TIME));
     }
 
+    /// For tests: as if the GPU had room for only this many photos in a buffer.
+    #[doc(hidden)]
+    pub fn set_piece(&mut self, shared: &Shared, size: u32) {
+        self.base.set_piece(&shared.gpu, &self.scene, size);
+    }
+
     pub fn take_actions(&mut self) -> Vec<Action> {
         std::mem::take(&mut self.actions)
     }
@@ -422,7 +431,33 @@ impl Viewer {
         }
     }
 
+    /// Shows a new scene, at once or when all of it is on the GPU.
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
+        let same = |other: &Arc<Scene>| Arc::ptr_eq(&other.base, &scene.base);
+        if self
+            .arriving
+            .as_ref()
+            .is_none_or(|arriving| !same(arriving))
+        {
+            self.base.start_again();
+        }
+        if self.base.is_large(&scene) && !same(&self.scene) {
+            self.arriving = Some(scene);
+        } else {
+            self.arriving = None;
+            self.take_scene(shared, scene);
+        }
+    }
+
+    /// Goes on with one that is too large for one frame.
+    fn receive(&mut self, shared: &Shared) {
+        let ready = |scene: &mut Arc<Scene>| self.base.prepare(&shared.gpu, scene);
+        if let Some(scene) = self.arriving.take_if(ready) {
+            self.take_scene(shared, scene);
+        }
+    }
+
+    fn take_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
         let _scope = scope("take a new scene").of(scene.base.len());
         let regrouped = scene.criteria != self.scene.criteria
             || scene.duplicates != self.scene.duplicates
@@ -445,7 +480,9 @@ impl Viewer {
             let group = menu.group.and_then(|group| name(&self.scene, group));
             (menu.photo.map(spot), menu.group.map(|_| group))
         });
-        self.base.set_scene(&shared.gpu, &scene);
+        if !Arc::ptr_eq(&self.scene.base, &scene.base) {
+            self.base.set_scene(&shared.gpu, &scene);
+        }
         self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
         // Keep the photo that was opened, wherever it is now.
         let find = |(photo, group): (PhotoId, Option<u64>)| {
@@ -496,7 +533,10 @@ impl Viewer {
         }
         self.choosing.renew(&scene);
         self.described = None;
-        self.scene = scene;
+        // Giving back the memory of a large one takes long.
+        shared
+            .engine
+            .take_back(std::mem::replace(&mut self.scene, scene));
         self.motion.place(&self.scene);
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
@@ -1624,6 +1664,7 @@ impl Viewer {
         let _scope = scope("frame");
         let started = shared.overlay.frame_started();
         let logged = log_enabled!(Level::Debug).then(Instant::now);
+        self.receive(shared);
         let moving_things = scope("frame: move");
         // Everything moves by the time that has passed, so its speed does not
         // depend on the frame rate. After a pause that time says nothing, and
@@ -1651,6 +1692,7 @@ impl Viewer {
             pixels: self.scene.photo_size(0).0 as f64,
         });
         let mut busy = self.camera.update(seconds);
+        busy |= self.arriving.is_some();
         let moving = busy;
         busy |= self.camera.is_pinching();
         busy |= self.panel.drawer.update(seconds);
@@ -1802,7 +1844,7 @@ impl Viewer {
                 breath_time,
                 breath,
                 shared.preferences.smooth as u32 as f32,
-                0.0,
+                self.base.piece() as f32,
             ],
             labels: LABELS,
             glow: GLOW,
@@ -1822,7 +1864,7 @@ impl Viewer {
             centers: &centers,
             shapes: &self.shapes.list,
             shapes_below,
-            base: draws.base.map(|group| (group, &plan.base[..])),
+            base: (draws.base, &plan.base[..]),
             glow: draws.glow.filter(|_| marks > 0.0),
             draws: &draws.photos,
         };

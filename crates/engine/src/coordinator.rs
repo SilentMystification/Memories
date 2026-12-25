@@ -14,7 +14,7 @@ use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW};
 use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin};
-use memories_cluster::{layout_name, Criterion, Layout, Places, MAX_LEVELS};
+use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter, Levels};
@@ -94,6 +94,7 @@ pub(crate) enum Command {
     Want(Vec<Want>),
     WatchStats(bool),
     SaveProfile,
+    TakeBack(Arc<Scene>),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -251,8 +252,8 @@ struct Coordinator {
     making: HashSet<PhotoId>,
     /// Got their thumbnails since the last layout began, which may not know it.
     made: HashSet<PhotoId>,
-    /// The last arrangement of the whole library.
-    last_arranged: Option<(u64, Arc<Layout>)>,
+    /// The last one with everything in it, not only what was searched for.
+    last_arranged: Option<Arc<Scene>>,
     /// Catalogs of Lightroom to read once or to follow.
     sources: Vec<Origin>,
     /// They have to be read, even if they have not changed.
@@ -935,6 +936,7 @@ impl Coordinator {
                 memories_profile::stop();
                 self.submit(Work::SaveProfile, Priority::Visible, 0);
             }
+            Command::TakeBack(scene) => drop(scene),
             Command::BackUp => {
                 if !self.backing_up {
                     self.back_up(true);
@@ -1389,10 +1391,10 @@ impl Coordinator {
         let name = layout_name(&scene.criteria);
         let (slots, places) = kept;
         // Then all of it is saved already.
-        let last = self.last_arranged.as_ref().map_or(0, |(sum, _)| *sum);
+        let last = self.last_arranged.as_ref().map_or(0, |last| last.arranged);
         let same = scene.arranged > 0 && scene.arranged == last;
         if scene.arranged > 0 {
-            self.last_arranged = Some((scene.arranged, scene.layout.clone()));
+            self.last_arranged = Some(scene.clone());
         }
         let places_name = work::places_name(&scene.criteria, scene.spacing);
         let (places, new) = if same {

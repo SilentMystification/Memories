@@ -81,7 +81,9 @@ pub struct Scene {
     /// Name of each group in `layout`.
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
-    pub base: Vec<BasePhoto>,
+    pub base: Arc<Vec<BasePhoto>>,
+    /// Those of them that have stars.
+    pub glowing: Arc<Vec<BasePhoto>>,
     /// Same order as `layout.photos`: how many files show the same picture. Only
     /// the best of them is shown.
     pub copies: Vec<u32>,
@@ -240,8 +242,8 @@ pub(crate) struct Request {
     pub search: String,
     /// Shows one photo of each burst.
     pub bursts: bool,
-    /// An arrangement and its [`Scene::arranged`], to use again if it would be the same.
-    pub last: Option<(u64, Arc<Layout>)>,
+    /// The last one with everything in it. What would be the same is used again.
+    pub last: Option<Arc<Scene>>,
 }
 
 /// Sums up what decides where photos go. Not safe against somebody who looks for two
@@ -434,7 +436,7 @@ pub(crate) fn build(
         scene.places = located.clone();
         scene.searches = searches.clone();
         scene.trips = trips.clone();
-        set_marks(scene, marks.clone());
+        set_marks(scene, marks.clone(), last.as_deref());
     };
     let step = scope("layout: arrange").of(once.len());
     let mut arranged = 0;
@@ -444,8 +446,8 @@ pub(crate) fn build(
         None => {
             let other = (&fields[..], &*located, &trip_keys[..]);
             arranged = Sum::of(&photos, other, &once, &criteria, spacing);
-            match last.filter(|(sum, _)| *sum == arranged) {
-                Some((_, same)) => same,
+            match last.as_ref().filter(|last| last.arranged == arranged) {
+                Some(last) => last.layout.clone(),
                 None => {
                     let whole = whole();
                     let input = whole.photos(&fields, &located, &trip_keys);
@@ -500,13 +502,18 @@ pub(crate) fn build(
         };
         view_scene(facts, &shown, &best, &found, epoch, spacing)
     } else {
-        assemble(facts, criteria, layout, duplicates, "All photos", epoch)
+        let base = last
+            .as_ref()
+            .filter(|last| arranged > 0 && last.arranged == arranged);
+        let base = base.map(|last| last.base.clone());
+        let title = "All photos";
+        assemble(facts, criteria, layout, base, duplicates, title, epoch)
     };
+    scene.arranged = arranged;
     finish(&mut scene);
     scene.search = if searching { search } else { String::new() };
     scene.hints = hints;
     scene.bursts = bursts;
-    scene.arranged = arranged;
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -546,13 +553,23 @@ fn best_versions(versions: &HashMap<u32, Vec<u32>>) -> HashMap<u32, u32> {
         .collect()
 }
 
-fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>) {
-    if !marks.is_empty() {
-        let photos = scene.base.iter_mut().zip(&scene.layout.photos);
-        for (photo, placed) in photos {
-            let mark = marks.get(&scene.snapshot.photos.id[placed.row as usize]);
-            photo.tiny_size |= mark.map_or(0, Mark::bits) << 16;
+fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>, last: Option<&Scene>) {
+    let same = |last: &&Scene| scene.arranged > 0 && last.arranged == scene.arranged;
+    if let Some(last) = last.filter(same).filter(|last| last.marks == marks) {
+        (scene.marks, scene.base) = (last.marks.clone(), last.base.clone());
+        scene.glowing = last.glowing.clone();
+        return;
+    }
+    let id = &scene.snapshot.photos.id;
+    let marked = |bits: u32| bits >> 16 != 0;
+    if !marks.is_empty() || scene.base.iter().any(|photo| marked(photo.tiny_size)) {
+        let base = Arc::make_mut(&mut scene.base);
+        for (photo, placed) in base.iter_mut().zip(&scene.layout.photos) {
+            let mark = marks.get(&id[placed.row as usize]);
+            photo.tiny_size = photo.tiny_size & 0xFFFF | mark.map_or(0, Mark::bits) << 16;
         }
+        let stars = base.iter().filter(|photo| photo.tiny_size >> 19 & 7 > 0);
+        scene.glowing = Arc::new(stars.copied().collect());
     }
     scene.marks = marks;
 }
@@ -720,7 +737,7 @@ fn view_scene(
     }
     let criteria = view.criteria.clone();
     let layout = Arc::new(layout);
-    assemble(facts, criteria, layout, None, &view.title, epoch)
+    assemble(facts, criteria, layout, None, None, &view.title, epoch)
 }
 
 /// Leaves one photo of each picture that has several files, and gives all rows
@@ -940,6 +957,7 @@ fn assemble(
     facts: Facts,
     criteria: Vec<Criterion>,
     layout: Arc<Layout>,
+    base: Option<Arc<Vec<BasePhoto>>>,
     duplicates: Option<&[DuplicateSet]>,
     title: &str,
     epoch: u32,
@@ -960,30 +978,33 @@ fn assemble(
             Some(level) => label(facts, criteria[level as usize], group.key),
         })
         .collect();
-    let leaves = (0..layout.groups.len()).filter(|&i| layout.is_leaf(i as u32));
-    let base = leaves
-        .flat_map(|i| {
-            let photos = layout.groups[i].photos.clone();
-            photos.map(move |photo| (i, photo as usize))
-        })
-        .map(|(i, photo)| {
-            let (group, placed) = (&layout.groups[i], &layout.photos[photo]);
-            let row = placed.row as usize;
-            let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
-            let diagonal = (w as f32).hypot(h as f32);
-            let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
-            BasePhoto {
-                x: (placed.x as f64 - group.x) as f32,
-                y: (placed.y as f64 - group.y) as f32,
-                width: w as f32 / diagonal,
-                height: h as f32 / diagonal,
-                slot: placed.row,
-                tiny_size: tiny_w | tiny_h << 8,
-                group: i as u32,
-                seed: memories_cluster::seed(photos.id[row]),
-            }
-        })
-        .collect();
+    let new = || {
+        let leaves = (0..layout.groups.len()).filter(|&i| layout.is_leaf(i as u32));
+        leaves
+            .flat_map(|i| {
+                let photos = layout.groups[i].photos.clone();
+                photos.map(move |photo| (i, photo as usize))
+            })
+            .map(|(i, photo)| {
+                let (group, placed) = (&layout.groups[i], &layout.photos[photo]);
+                let row = placed.row as usize;
+                let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
+                let diagonal = (w as f32).hypot(h as f32);
+                let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
+                BasePhoto {
+                    x: (placed.x as f64 - group.x) as f32,
+                    y: (placed.y as f64 - group.y) as f32,
+                    width: w as f32 / diagonal,
+                    height: h as f32 / diagonal,
+                    slot: placed.row,
+                    tiny_size: tiny_w | tiny_h << 8,
+                    group: i as u32,
+                    seed: memories_cluster::seed(photos.id[row]),
+                }
+            })
+            .collect()
+    };
+    let base = base.unwrap_or_else(|| Arc::new(new()));
 
     let rows = layout.photos.iter().map(|placed| placed.row as usize);
     let damaged = rows.filter(|&row| photos.condition[row].is_bad());
@@ -1000,6 +1021,7 @@ fn assemble(
         arranged: 0,
         labels,
         base,
+        glowing: Default::default(),
         places: Default::default(),
         searches: Default::default(),
         trips: Default::default(),

@@ -5,12 +5,12 @@ use crate::camera::{Camera, Movement};
 use crate::motion::Motion;
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
-use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Renderer, Shrinker};
+use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker};
 use crate::Point;
 use memories_codec::bc1;
 use memories_engine::{
-    BasePhoto, Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT,
-    TINY_LINE, TINY_LINE_BYTES,
+    Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT, TINY_LINE,
+    TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_profile::scope;
@@ -289,48 +289,88 @@ impl Arriving {
 
 /// The base layer of one window.
 pub struct Base {
-    buffer: Growing,
+    all: Pieces,
     /// Those with stars, once more.
-    glowing: Growing,
-    count: u32,
-    /// Made for this generation of the 8 px atlas, for each of the two.
-    group: Option<(u32, [wgpu::BindGroup; 2])>,
+    glowing: Pieces,
+    /// The same for the next scene, and how many of its photos are there already.
+    next: Option<([Pieces; 2], usize)>,
+    /// Photos of the next scene that are copied to the GPU per frame.
+    per_frame: usize,
 }
+
+/// Photos of the next scene that are copied to the GPU per frame.
+const PER_FRAME: usize = 400_000;
 
 impl Base {
     pub fn new(gpu: &Gpu) -> Self {
         Self {
-            buffer: Growing::new(gpu, "base layer"),
-            glowing: Growing::new(gpu, "glow"),
-            count: 0,
-            group: None,
+            all: Pieces::new(gpu, "base layer"),
+            glowing: Pieces::new(gpu, "glow"),
+            next: None,
+            per_frame: PER_FRAME,
         }
+    }
+
+    /// Whether the scene has so many photos that copying them would delay a frame.
+    pub fn is_large(&self, scene: &Scene) -> bool {
+        scene.base.len() > self.per_frame
+    }
+
+    /// Copies some more of the next scene. Returns whether it is complete, which
+    /// [`Base::set_scene`] then relies on.
+    pub fn prepare(&mut self, gpu: &Gpu, scene: &Scene) -> bool {
+        let (size, count) = (self.all.size, scene.base.len());
+        let ([all, glowing], done) = self.next.get_or_insert_with(|| {
+            let mut next = [Pieces::new(gpu, "base layer"), Pieces::new(gpu, "glow")];
+            next.iter_mut().for_each(|pieces| pieces.size = size);
+            next[0].reserve(gpu, count);
+            (next, 0)
+        });
+        let end = (*done + self.per_frame).min(count);
+        all.write_part(gpu, &scene.base, *done..end);
+        *done = end;
+        // They are far fewer.
+        if end == count {
+            glowing.write(gpu, &scene.glowing);
+        }
+        end == count
+    }
+
+    /// Forgets what was copied of the next scene, because there is another one.
+    pub fn start_again(&mut self) {
+        self.next = None;
     }
 
     pub fn set_scene(&mut self, gpu: &Gpu, scene: &Scene) {
-        let stars = |photo: &&BasePhoto| photo.tiny_size >> 19 & 7 > 0;
-        let glowing: Vec<BasePhoto> = scene.base.iter().filter(stars).copied().collect();
-        self.count = glowing.len() as u32;
-        let moved = [
-            self.buffer.write(gpu, bytes_of(&scene.base)),
-            self.glowing.write(gpu, bytes_of(&glowing)),
-        ];
-        if moved.contains(&true) {
-            self.group = None;
+        match self.next.take() {
+            Some(([all, glowing], done)) if done == scene.base.len() => {
+                (self.all, self.glowing) = (all, glowing);
+            }
+            _ => {
+                self.all.write(gpu, &scene.base);
+                self.glowing.write(gpu, &scene.glowing);
+            }
         }
     }
 
-    fn glow(&self) -> Option<(&wgpu::BindGroup, u32)> {
-        let (_, [_, glowing]) = self.group.as_ref()?;
-        (self.count > 0).then_some((glowing, self.count))
+    /// Photos in each buffer.
+    pub fn piece(&self) -> u32 {
+        self.all.size
+    }
+
+    /// For tests: as if the GPU had room for only this many in a buffer, and time for
+    /// as many in a frame.
+    pub fn set_piece(&mut self, gpu: &Gpu, scene: &Scene, size: u32) {
+        (self.all.size, self.glowing.size) = (size, size);
+        (self.next, self.per_frame) = (None, size as usize);
+        self.set_scene(gpu, scene);
     }
 }
 
 /// Bind groups to draw a plan with.
 pub struct Draws<'a> {
-    pub base: Option<&'a wgpu::BindGroup>,
-    /// With the number of photos.
-    pub glow: Option<(&'a wgpu::BindGroup, u32)>,
+    pub base: &'a Pieces,
+    pub glow: Option<&'a Pieces>,
     pub photos: Vec<Draw<'a>>,
 }
 
@@ -351,6 +391,8 @@ pub struct Photos {
     tiny_generation: u32,
     /// Kept until a scene with the same epoch arrives.
     tiny_pending: Vec<TinyLines>,
+    /// On their way to the GPU.
+    tiny_waiting: VecDeque<TinyLines>,
     epoch: u32,
 }
 
@@ -448,21 +490,40 @@ impl Photos {
             tiny_group: None,
             tiny_generation: 0,
             tiny_pending: Vec::new(),
+            tiny_waiting: VecDeque::new(),
             epoch: 0,
         }
     }
 
     /// Prepares for scenes with this [`Scene::epoch`].
-    pub fn set_epoch(&mut self, gpu: &Gpu, epoch: u32) {
+    pub fn set_epoch(&mut self, epoch: u32) {
         self.epoch = epoch;
         // Files may be back, or in another place.
         self.unreadable.clear();
-        for lines in std::mem::take(&mut self.tiny_pending) {
-            self.add_tiny(gpu, lines);
+        // Before those that came later.
+        for lines in std::mem::take(&mut self.tiny_pending).into_iter().rev() {
+            self.tiny_waiting.push_front(lines);
         }
     }
 
-    pub fn add_tiny(&mut self, gpu: &Gpu, lines: TinyLines) {
+    /// They are copied to the GPU with the next frames.
+    pub fn add_tiny(&mut self, lines: TinyLines) {
+        self.tiny_waiting.push_back(lines);
+    }
+
+    fn upload_tiny(&mut self, gpu: &Gpu) {
+        let _scope = scope("frame: upload tiny images");
+        let mut budget = UPLOAD_BUDGET;
+        while budget > 0 {
+            let Some(lines) = self.tiny_waiting.pop_front() else {
+                return;
+            };
+            budget = budget.saturating_sub(lines.bytes.len());
+            self.write_tiny(gpu, lines);
+        }
+    }
+
+    fn write_tiny(&mut self, gpu: &Gpu, lines: TinyLines) {
         if lines.epoch != self.epoch {
             if lines.epoch > self.epoch {
                 self.tiny_pending.push(lines);
@@ -472,10 +533,9 @@ impl Photos {
         let count = (lines.bytes.len() / TINY_LINE_BYTES) as u32;
         let layers = (lines.first + count).div_ceil(TINY_LINES);
         if layers > self.tiny.depth_or_array_layers() {
-            // Room for as much again, copying what is there.
-            let layers = layers
-                .next_power_of_two()
-                .min(gpu.device.limits().max_texture_array_layers);
+            // Room for some more, copying what is there. Twice as much would be a lot for
+            // very large libraries.
+            let layers = (layers + layers / 4).min(gpu.device.limits().max_texture_array_layers);
             let new = atlas(gpu, "tiny", self.format, [TINY_LINE * 8; 2], layers);
             let mut encoder = gpu.device.create_command_encoder(&Default::default());
             encoder.copy_texture_to_texture(
@@ -909,13 +969,16 @@ impl Photos {
             now,
             ..
         } = *look;
+        self.upload_tiny(gpu);
         self.upload_thumbs(gpu, now);
         self.upload_originals(gpu, now);
         let zoom = camera.view.zoom;
         let mut plan = Plan {
             stride: 1,
             enlarge: 1.0,
-            busy: !self.pending.is_empty() || !self.arriving.is_empty(),
+            busy: !self.pending.is_empty()
+                || !self.arriving.is_empty()
+                || !self.tiny_waiting.is_empty(),
             ..Default::default()
         };
         // A typical photo is 0.83 long, for a diagonal of 1.
@@ -1079,10 +1142,8 @@ impl Photos {
             }
         };
         let atlas = self.tiny_generation;
-        if base.group.as_ref().is_none_or(|(made, _)| *made != atlas) {
-            let group =
-                |buffer: &Growing| renderer.image_group(gpu, &self.tiny, Some(&buffer.buffer));
-            base.group = Some((atlas, [group(&base.buffer), group(&base.glowing)]));
+        for pieces in [&mut base.all, &mut base.glowing] {
+            pieces.bind(gpu, renderer, &self.tiny, atlas);
         }
         let current = [generation, atlas];
         if self
@@ -1130,8 +1191,8 @@ impl Photos {
             })
         });
         Draws {
-            base: base.group.as_ref().map(|(_, [all, _])| all),
-            glow: base.glow(),
+            base: &base.all,
+            glow: Some(&base.glowing).filter(|glowing| glowing.count > 0),
             photos: draws.collect(),
         }
     }

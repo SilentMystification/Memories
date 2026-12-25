@@ -15,7 +15,8 @@ struct Globals {
     marks: f32,         // How strongly outlines and glows show, 0 to 1.
     reach: f32,         // Share of the usual drift, less where photos are close.
     shaking: u32,       // How many photos in `shakes`.
-    // Clock of breathing, how much smaller photos get, 1 for soft edges, nothing.
+    // Clock of breathing, how much smaller photos get, 1 for soft edges, photos
+    // in each buffer of the base layer.
     breath: vec4f,
     // Photos that shake: number from 1, extra angle, size.
     shakes: array<vec4f, 4>,

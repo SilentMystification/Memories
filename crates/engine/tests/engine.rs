@@ -2361,7 +2361,7 @@ fn files_of_every_kind_do_no_harm() {
     ui.until("rest", |ui| ui.progress.is_idle());
     assert_eq!(ui.scene.base.len(), good, "{:?}", ui.progress);
     assert!(ui.progress.failed >= 4, "{:?}", ui.progress);
-    for photo in &ui.scene.base {
+    for photo in ui.scene.base.iter() {
         let size = [photo.x, photo.y, photo.width, photo.height];
         assert!(size.iter().all(|v| v.is_finite()) && photo.width > 0.0 && photo.height > 0.0);
     }

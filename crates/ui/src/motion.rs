@@ -422,7 +422,7 @@ mod tests {
                 }],
                 ..Default::default()
             }),
-            base: (0..16).map(photo).collect(),
+            base: std::sync::Arc::new((0..16).map(photo).collect()),
             ..Default::default()
         }
     }

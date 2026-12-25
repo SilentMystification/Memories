@@ -934,6 +934,57 @@ fn photos_are_drawn_where_they_are_said_to_be() {
     assert!(tilts.iter().any(|tilt| *tilt > 0.08), "{tilts:?}");
 }
 
+/// The photos of a very large library do not fit into one buffer of the GPU.
+#[test]
+fn several_buffers_look_like_one() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, STILL);
+    test.tap_control(Mouse, CLOSE);
+    for photo in [1, 5, 6] {
+        test.input(Input::Key(Key::Escape));
+        let at = test.viewer.photo_position(photo);
+        test.tap(Mouse, at);
+        test.input(Input::Key(Key::Digit(5)));
+        test.until("stars", |t| {
+            let marks = &t.viewer.scene().marks;
+            marks.contains_key(&t.viewer.scene().photo_id(photo))
+        });
+    }
+    test.input(Input::Key(Key::Escape));
+    test.input(Input::Key(Key::Home));
+    test.quiet();
+    // Breathing takes some seconds to end.
+    for _ in 0..400 {
+        test.frame();
+    }
+    // Small enough that they come from the base layer.
+    test.input(Input::Wheel([400.0, 300.0], -4.0));
+    test.rest();
+    assert!(test.viewer.view().zoom * 0.83 < 64.0);
+    test.viewer.set_piece(&test.shared, 1 << 20);
+    test.frame();
+    let one = test.pixels();
+    for piece in [1, 2, 4, 5, 9] {
+        test.viewer.set_piece(&test.shared, piece);
+        test.frame();
+        assert!(test.pixels() == one, "{piece} in each");
+    }
+
+    // A new scene comes in parts, too, and is only shown when it is there.
+    test.viewer.set_piece(&test.shared, 2);
+    let stars = |t: &Test| t.viewer.scene().marks.len();
+    for (key, count) in [(Key::Undo, 2), (Key::Redo, 3)] {
+        test.input(Input::Key(key));
+        test.until("another scene", |t| stars(t) == count);
+        test.quiet();
+        test.rest();
+        assert_eq!(test.pixels() == one, count == 3);
+    }
+}
+
 #[test]
 fn colors_and_stars_show_from_a_distance_and_not_up_close() {
     let Some(mut test) = Test::with_pixels() else {

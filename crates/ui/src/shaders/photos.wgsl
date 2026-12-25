@@ -132,10 +132,16 @@ fn window_center(photo: BasePhoto) -> vec2f {
     return place * globals.zoom + globals.size * 0.5;
 }
 
+// A buffer cannot hold all photos of a very large library, so there are several. The
+// vertices tell which one is bound: 0 to 3 for the first, 4 to 7 for the second.
+fn in_buffer(photo: u32, v: u32) -> u32 {
+    return photo - (v >> 2u) * u32(globals.breath.w);
+}
+
 @vertex
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
-    let photo = base[i * globals.stride];
-    let at = corner(v);
+    let photo = base[in_buffer(i * globals.stride, v)];
+    let at = corner(v & 3u);
     var angle = tilt(photo.seed);
     var size = photo.size * globals.zoom * globals.enlarge * breath(photo);
     for (var n = 0u; n < globals.shaking; n++) {
@@ -193,11 +199,11 @@ const GLOW_REACH = 0.3;
 
 @vertex
 fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Glow {
-    let photo = base[i];
+    let photo = base[in_buffer(i, v)];
     let size = photo.size * globals.zoom * breath(photo);
     let stars = f32(extractBits(photo.tiny_size, 19u, 3u));
     let reach = stars / 5.0 * GLOW_REACH * globals.zoom;
-    let offset = (corner(v) - 0.5) * (size + 2.0 * reach);
+    let offset = (corner(v & 3u) - 0.5) * (size + 2.0 * reach);
     var out: Glow;
     out.position = to_clip(window_center(photo) + turned(offset, tilt(photo.seed)));
     out.from_center = offset;

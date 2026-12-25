@@ -368,6 +368,12 @@ impl Engine {
         self.send(Command::Lightroom(catalog, linked));
     }
 
+    /// For a scene that is no longer shown: the engine frees its memory, so that the UI
+    /// does not have to.
+    pub fn take_back(&self, scene: Arc<Scene>) {
+        self.send(Command::TakeBack(scene));
+    }
+
     /// Makes a backup now. There is one each day anyway.
     pub fn back_up(&self) {
         self.send(Command::BackUp);

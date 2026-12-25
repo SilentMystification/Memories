@@ -486,7 +486,7 @@ impl Shared {
                     self.preferences = preferences;
                 }
                 Event::Scene(id, scene) => {
-                    self.photos.set_epoch(&self.gpu, scene.epoch);
+                    self.photos.set_epoch(scene.epoch);
                     if id == MAIN_VIEW {
                         let old = std::mem::replace(&mut self.library, scene.clone());
                         // The real files may be back.
@@ -501,7 +501,7 @@ impl Shared {
                         window.set_scene(self, scene);
                     }
                 }
-                Event::Tiny(lines) => self.photos.add_tiny(&self.gpu, lines),
+                Event::Tiny(lines) => self.photos.add_tiny(lines),
                 Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
                 Event::Original(original) => self.photos.add_original(&self.gpu, original),
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),

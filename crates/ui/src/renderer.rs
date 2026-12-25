@@ -30,7 +30,7 @@ pub struct Globals {
     /// How many of `shakes` are used.
     pub shaking: u32,
     /// Clock of breathing from 0 to 1, how much smaller photos get, whether to draw
-    /// softly, and nothing.
+    /// softly, and [`Pieces::size`].
     pub breath: [f32; 4],
     pub shakes: [[f32; 4]; 4],
     /// Of the outlines, sRGB.
@@ -100,15 +100,20 @@ impl Growing {
 
     /// Returns whether the buffer was replaced, which outdates bind groups.
     pub fn write(&mut self, gpu: &Gpu, bytes: &[u8]) -> bool {
-        let needed = bytes.len() as u64;
+        let grow = self.reserve(gpu, bytes.len() as u64);
+        if !bytes.is_empty() {
+            gpu.queue.write_buffer(&self.buffer, 0, bytes);
+        }
+        grow
+    }
+
+    /// Makes room for so many bytes. What was there is lost if that needs another buffer.
+    fn reserve(&mut self, gpu: &Gpu, needed: u64) -> bool {
         let grow = needed > self.buffer.size();
         if grow {
             let largest = gpu.device.limits().max_storage_buffer_binding_size;
             let size = needed.next_power_of_two().min(largest);
             self.buffer = Self::create(gpu, self.label, size.max(needed));
-        }
-        if !bytes.is_empty() {
-            gpu.queue.write_buffer(&self.buffer, 0, bytes);
         }
         grow
     }
@@ -177,6 +182,126 @@ pub struct Renderer {
     pub generation: u32,
 }
 
+/// Bytes of a photo in the base layer.
+const PHOTO: u64 = std::mem::size_of::<memories_engine::BasePhoto>() as u64;
+
+/// Photos of the base layer, in as many buffers as the GPU needs for them.
+pub struct Pieces {
+    buffers: Vec<Growing>,
+    /// Photos in each but the last.
+    pub size: u32,
+    pub count: u32,
+    /// For each buffer, made for this generation of the images.
+    groups: Option<(u32, Vec<wgpu::BindGroup>)>,
+    label: &'static str,
+}
+
+impl Pieces {
+    pub fn new(gpu: &Gpu, label: &'static str) -> Self {
+        let limits = gpu.device.limits();
+        let most = limits
+            .max_buffer_size
+            .min(limits.max_storage_buffer_binding_size);
+        Self {
+            buffers: Vec::new(),
+            // Not more, because the shader gets it as a number with a point.
+            size: (most / PHOTO).min(1 << 22) as u32,
+            count: 0,
+            groups: None,
+            label,
+        }
+    }
+
+    pub fn write(&mut self, gpu: &Gpu, photos: &[memories_engine::BasePhoto]) {
+        self.reserve(gpu, photos.len());
+        self.write_part(gpu, photos, 0..photos.len());
+    }
+
+    /// Makes room for so many. All of them have to be written then.
+    pub fn reserve(&mut self, gpu: &Gpu, count: usize) {
+        self.count = count as u32;
+        let size = self.size as usize;
+        let needed = count.div_ceil(size).max(1);
+        if self.buffers.len() != needed {
+            self.groups = None;
+        }
+        self.buffers
+            .resize_with(needed, || Growing::new(gpu, self.label));
+        for (number, buffer) in self.buffers.iter_mut().enumerate() {
+            let here = (count - number * size).min(size);
+            if buffer.reserve(gpu, here as u64 * PHOTO) {
+                self.groups = None;
+            }
+        }
+    }
+
+    pub fn write_part(
+        &mut self,
+        gpu: &Gpu,
+        photos: &[memories_engine::BasePhoto],
+        part: Range<usize>,
+    ) {
+        let size = self.size as usize;
+        let mut from = part.start;
+        while from < part.end {
+            let end = ((from / size + 1) * size).min(part.end);
+            let (buffer, at) = (
+                &self.buffers[from / size].buffer,
+                (from % size) as u64 * PHOTO,
+            );
+            gpu.queue
+                .write_buffer(buffer, at, bytes_of(&photos[from..end]));
+            from = end;
+        }
+    }
+
+    /// Call before drawing. `generation` changes when `images` is another texture.
+    pub fn bind(
+        &mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        images: &wgpu::Texture,
+        generation: u32,
+    ) {
+        if self
+            .groups
+            .as_ref()
+            .is_none_or(|(made, _)| *made != generation)
+        {
+            let buffers = self.buffers.iter();
+            let group = |b: &Growing| renderer.image_group(gpu, images, Some(&b.buffer));
+            self.groups = Some((generation, buffers.map(group).collect()));
+        }
+    }
+
+    /// `ranges` count only every `stride`th photo.
+    fn draw(&self, pass: &mut wgpu::RenderPass, ranges: &[Range<u32>], stride: u32) {
+        let groups = self.groups.iter().flat_map(|(_, groups)| groups);
+        for (number, group) in groups.enumerate() {
+            let number = number as u32;
+            let here = in_piece(number, self.size, stride);
+            let mut bound = false;
+            for range in ranges {
+                let range = range.start.max(here.start)..range.end.min(here.end);
+                if range.is_empty() {
+                    continue;
+                }
+                if !std::mem::replace(&mut bound, true) {
+                    pass.set_bind_group(1, group, &[]);
+                }
+                // The shader finds out from the vertices which piece it is.
+                pass.draw(4 * number..4 * number + 4, range);
+            }
+        }
+    }
+}
+
+/// Which of every `stride`th photos are in a piece.
+fn in_piece(number: u32, size: u32, stride: u32) -> Range<u32> {
+    let first = |piece: u64| (piece * size as u64).div_ceil(stride as u64) as u32;
+    first(number.into())..first(number as u64 + 1)
+}
+
 /// Quads that use the same images.
 pub struct Draw<'a> {
     pub images: &'a wgpu::BindGroup,
@@ -191,11 +316,11 @@ pub struct FrameData<'a> {
     /// Center of each group of the scene, relative to that of the view, and its
     /// size as a share of the usual one. Used by the base layer.
     pub centers: &'a [[f32; 4]],
-    /// Bind group and instance ranges of the base layer.
-    pub base: Option<(&'a wgpu::BindGroup, &'a [Range<u32>])>,
-    /// Bind group and number of the photos with stars, whose glow is below all
-    /// photos.
-    pub glow: Option<(&'a wgpu::BindGroup, u32)>,
+    /// The base layer, and which photos to draw after leaving out those that `stride`
+    /// does.
+    pub base: (&'a Pieces, &'a [Range<u32>]),
+    /// Photos with stars, whose glow is below all photos.
+    pub glow: Option<&'a Pieces>,
     pub draws: &'a [Draw<'a>],
 }
 
@@ -426,19 +551,17 @@ impl Renderer {
                 }
             };
             shape_range(&mut pass, 0..frame.shapes_below);
-            if let Some((group, count)) = frame.glow {
+            if let Some(pieces) = frame.glow {
                 pass.set_pipeline(&self.pipelines.glow);
-                pass.set_bind_group(1, group, &[]);
                 pass.set_bind_group(2, &self.centers_group, &[]);
-                pass.draw(0..4, 0..count);
+                let all = 0..pieces.count;
+                pieces.draw(&mut pass, std::slice::from_ref(&all), 1);
             }
-            if let Some((group, ranges)) = frame.base {
+            {
+                let (pieces, ranges) = frame.base;
                 pass.set_pipeline(&self.pipelines.base);
-                pass.set_bind_group(1, group, &[]);
                 pass.set_bind_group(2, &self.centers_group, &[]);
-                for range in ranges {
-                    pass.draw(0..4, range.clone());
-                }
+                pieces.draw(&mut pass, ranges, frame.globals.stride);
             }
             pass.set_pipeline(&self.pipelines.photo);
             for draw in frame.draws {
@@ -623,5 +746,34 @@ impl Shrinker {
                 .copy(&gpu.device, &mut encoder, &level(n - 1), &level(n));
         }
         gpu.queue.submit([encoder.finish()]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_photo_is_in_one_piece() {
+        for (size, stride) in [
+            (4, 1),
+            (4, 3),
+            (4, 4),
+            (4, 9),
+            (1, 1),
+            (7, 2),
+            (1 << 22, 4095),
+        ] {
+            let mut next = 0;
+            for piece in 0..12 {
+                let here = in_piece(piece, size, stride);
+                assert_eq!(here.start, next, "{size} {stride}");
+                // As in the shader.
+                let place = |i: u32| (i * stride).checked_sub(piece * size).unwrap();
+                assert!(here.clone().all(|i| place(i) < size), "{size} {stride}");
+                next = here.end;
+            }
+            assert_eq!(next, (12 * size).div_ceil(stride));
+        }
     }
 }
