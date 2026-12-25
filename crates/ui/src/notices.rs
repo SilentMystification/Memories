@@ -1,8 +1,8 @@
 //! Tells the user what is going on and what has finished: cards at the edge of
 //! the main window, and optionally notifications of the operating system.
 
+use crate::appear::ease;
 use crate::icons::{self, Icon};
-use crate::menu::ease;
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Interaction, Widgets, TARGET};

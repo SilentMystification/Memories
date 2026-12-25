@@ -24,10 +24,10 @@ pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
-pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
+pub use memories_catalog::{fields, Columns, Field, Fields, Folder, Snapshot, Value};
 pub use memories_cluster::{
-    liveliness, tilt, Criterion, Group, Layout, Level, DRIFT, GROUP_DRIFT, MAX_LEVELS, ROCKING,
-    TILT,
+    liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
+    ROCKING, TILT,
 };
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_places::CREDIT as PLACES_CREDIT;

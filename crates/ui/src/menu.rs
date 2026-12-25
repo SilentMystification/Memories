@@ -1,6 +1,7 @@
 //! What can be done with a photo or group. Opened by a right click, a long press
 //! or the menu key.
 
+use crate::appear::Fade;
 use crate::shape::Effect;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
@@ -19,9 +20,7 @@ pub struct Menu {
     entries: Vec<Entry>,
     /// Offers new windows besides new tabs.
     windows: bool,
-    /// 0 is hidden, 1 completely open.
-    shown: f32,
-    closing: bool,
+    fade: Fade,
 }
 
 /// A line of the menu.
@@ -97,16 +96,10 @@ const MOST_KEYWORDS: usize = 4;
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
-/// Seconds to open completely, and to close.
+/// Seconds to open completely.
 const OPENING: f64 = 0.22;
-const CLOSING: f64 = 0.13;
 /// Size when it starts to appear.
 const SMALLEST: f32 = 0.8;
-
-/// Fast at first, then settling gently.
-pub fn ease(t: f32) -> f32 {
-    1.0 - (1.0 - t.clamp(0.0, 1.0)).powi(3)
-}
 
 impl Menu {
     /// For the photo and the group at a place. `None` if there is neither.
@@ -127,8 +120,7 @@ impl Menu {
             many,
             entries,
             windows,
-            shown: 0.0,
-            closing: false,
+            fade: Fade::new(OPENING),
         })
     }
 
@@ -242,27 +234,21 @@ impl Menu {
     }
 
     pub fn close(&mut self) {
-        self.closing = true;
+        self.fade.close();
     }
 
     pub fn is_open(&self) -> bool {
-        !self.closing
+        self.fade.is_open()
     }
 
     /// It has closed and can be dropped.
     pub fn is_gone(&self) -> bool {
-        self.closing && self.shown == 0.0
+        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
-        let (goal, step) = if self.closing {
-            (0.0, -seconds / CLOSING)
-        } else {
-            (1.0, seconds / OPENING)
-        };
-        self.shown = (self.shown + step as f32).clamp(0.0, 1.0);
-        self.shown != goal
+        self.fade.update(seconds)
     }
 
     /// Returns what was chosen. Entries can be chosen from the first moment, at
@@ -287,24 +273,19 @@ impl Menu {
             height,
         );
         self.area = area;
-        ui.inert = self.closing;
+        ui.inert = !self.fade.is_open();
         // Out of the point that was pressed.
         let effect = Effect {
             origin: self.at,
-            scale: SMALLEST + (1.0 - SMALLEST) * ease(self.shown),
-            opacity: ease(self.shown),
+            scale: SMALLEST + (1.0 - SMALLEST) * self.fade.shown(),
+            opacity: self.fade.shown(),
         };
         ui.shapes.effect(effect);
         ui.surface(area, 16.0);
         let mut chosen = None;
         for (i, entry) in self.entries.iter().enumerate() {
             // One entry after the other, all within the opening time.
-            let delay = if self.closing {
-                0.0
-            } else {
-                0.4 * i as f32 / count as f32
-            };
-            let own = ease((self.shown - delay) / (1.0 - delay));
+            let own = self.fade.shown_after(0.4 * i as f32 / count as f32);
             ui.shapes.effect(Effect {
                 opacity: effect.opacity * own,
                 ..effect
@@ -457,39 +438,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opens_and_closes_in_small_steps() {
+    fn there_is_no_menu_about_nothing() {
         let scene = Scene::default();
         assert!(Menu::new([0.0; 2], &scene, None, None, 0, true).is_none());
-        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None, 0, true).unwrap();
-        let run = |menu: &mut Menu| {
-            let mut frames = 0;
-            let mut last = ease(menu.shown);
-            loop {
-                let moving = menu.update(1.0 / 60.0);
-                frames += 1;
-                let now = ease(menu.shown);
-                assert!((now - last).abs() < 0.35, "jumps from {last} to {now}");
-                last = now;
-                if !moving {
-                    return frames;
-                }
-            }
-        };
-        let opening = run(&mut menu);
-        assert!((10..=16).contains(&opening), "{opening} frames");
-        assert!(menu.is_open() && menu.shown == 1.0);
-        menu.close();
-        assert!(!menu.is_open() && !menu.is_gone());
-        let closing = run(&mut menu);
-        assert!((5..=opening).contains(&closing), "{closing} frames");
-        assert!(menu.is_gone());
-
-        // Closed half way: it turns around from where it is.
-        let mut menu = Menu::new([0.0; 2], &scene, Some(0), None, 0, true).unwrap();
-        menu.update(0.1);
-        let half = menu.shown;
-        menu.close();
-        menu.update(0.001);
-        assert!((menu.shown - half).abs() < 0.02);
+        assert!(Menu::new([0.0; 2], &scene, Some(0), None, 0, true).is_some());
     }
 }

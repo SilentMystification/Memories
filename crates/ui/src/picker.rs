@@ -1,7 +1,7 @@
 //! Asks for the name of a group or tag, and suggests those that exist.
 
+use crate::appear::Fade;
 use crate::icons::Icon;
-use crate::menu::ease;
 use crate::prompts::{Prompt, Skip};
 use crate::shape::Effect;
 use crate::theme::alpha;
@@ -14,9 +14,8 @@ const WIDTH: f32 = 440.0;
 const PADDING: f32 = 12.0;
 const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
-/// Seconds to appear, and to disappear.
+/// Seconds to appear.
 const OPENING: f64 = 0.2;
-const CLOSING: f64 = 0.13;
 
 /// Identifiers of the controls.
 const CLOSE: Id = 3000;
@@ -185,8 +184,7 @@ pub struct Picker {
     results: Results,
     /// Ticked below a question.
     skip: Option<Skip>,
-    shown: f32,
-    closing: bool,
+    fade: Fade,
     /// Seconds since the last letter, for the blinking cursor.
     idle: f64,
 }
@@ -318,8 +316,7 @@ impl Picker {
             keyboard: touch,
             results: Results::default(),
             skip: None,
-            shown: 0.0,
-            closing: false,
+            fade: Fade::new(OPENING),
             idle: 0.0,
         };
         picker.renew(known);
@@ -401,27 +398,21 @@ impl Picker {
     }
 
     pub fn close(&mut self) {
-        self.closing = true;
+        self.fade.close();
     }
 
     pub fn is_open(&self) -> bool {
-        !self.closing
+        self.fade.is_open()
     }
 
     pub fn is_gone(&self) -> bool {
-        self.closing && self.shown == 0.0
+        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
-        let (goal, step) = if self.closing {
-            (0.0, -seconds / CLOSING)
-        } else {
-            (1.0, seconds / OPENING)
-        };
-        self.shown = (self.shown + step as f32).clamp(0.0, 1.0);
         self.idle += seconds;
-        self.shown != goal
+        self.fade.update(seconds)
     }
 
     pub fn typed(&mut self, text: &str, known: &Fields) {
@@ -560,8 +551,8 @@ impl Picker {
             width,
             height,
         );
-        ui.inert = self.closing;
-        let shown = ease(self.shown);
+        ui.inert = !self.fade.is_open();
+        let shown = self.fade.shown();
         if self.is_search() {
             // Still visible, but not what matters now.
             let all = Rect::new(0.0, 0.0, inside.x + w + inside.x, inside.y + h + inside.y);

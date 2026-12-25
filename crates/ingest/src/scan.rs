@@ -73,7 +73,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
         let mut raw = HashMap::new();
         for entry in entries {
             let Ok(entry) = entry else {
-                out.unreadable.push(directory.clone());
+                out.unreadable.push(directory);
                 break;
             };
             // Names that are not Unicode cannot be stored in the catalog.
@@ -85,7 +85,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
                 continue;
             }
             let path = if directory.is_empty() {
-                name.clone()
+                name
             } else {
                 format!("{directory}/{name}")
             };

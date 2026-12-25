@@ -577,6 +577,21 @@ impl Coordinator {
 
     /// What the user calls an action that changes groups, stars, keywords and the like.
     fn name_of(&self, command: &Command) -> Option<String> {
+        // Most commands are news of workers, which come by the thousand.
+        let of_user = matches!(
+            command,
+            Command::Assign(..)
+                | Command::Unassign(..)
+                | Command::Clear(..)
+                | Command::Tag(..)
+                | Command::Untag(..)
+                | Command::SaveSearch(..)
+                | Command::RenameValue(..)
+                | Command::RemoveValue(..)
+        );
+        if !of_user {
+            return None;
+        }
         let fields = self.catalog.snapshot().fields;
         let known = |id: &u32| fields.value(*id).map_or(String::new(), |v| v.name.clone());
         let count = |photos: &[PhotoId]| match photos.len() {

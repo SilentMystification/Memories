@@ -5,8 +5,10 @@
 //! [`widgets::TARGET`] in size. This crate knows nothing about windows; see the
 //! `app` crate for that.
 
+mod appear;
 mod bring;
 pub mod camera;
+mod choosing;
 pub mod gesture;
 mod help;
 mod icons;
@@ -24,6 +26,7 @@ mod shape;
 mod shared;
 mod text;
 pub mod theme;
+mod toolbar;
 mod viewer;
 mod welcome;
 pub mod widgets;

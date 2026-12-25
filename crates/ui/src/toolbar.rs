@@ -1,0 +1,140 @@
+//! The buttons that float above the photos, and lines that say what is shown.
+
+use crate::icons::Icon;
+use crate::widgets::{Id, Widgets, TARGET};
+use crate::{Point, Rect};
+
+const SETTINGS: Id = 900;
+const ADD_FOLDER: Id = 901;
+const SHOW_ALL: Id = 902;
+const LEAVE_DUPLICATES: Id = 904;
+const SEARCH: Id = 1100;
+const CHOOSE: Id = 1101;
+const CHOSEN: Id = 1102;
+const LEAVE_SEARCH: Id = 1103;
+const HELP: Id = 1110;
+
+/// Logical pixels.
+const MARGIN: f32 = 12.0;
+const GAP: f32 = 8.0;
+/// Of a line with text, at most, and at least if it is beside the buttons.
+const LINE: [f32; 2] = [320.0, 200.0];
+
+/// What was pressed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tool {
+    AddFolder,
+    ShowAll,
+    Search,
+    /// Begin or end choosing photos.
+    Choose,
+    /// Asks what to do with the chosen photos, in a menu at this place.
+    Chosen(Point),
+    LeaveSearch,
+    LeaveDuplicates,
+    Help,
+    Settings,
+}
+
+pub struct Toolbar<'a> {
+    /// The window with the whole library.
+    pub main: bool,
+    /// A window with a single photo.
+    pub single: bool,
+    /// The first-time setup covers everything.
+    pub setup: bool,
+    /// There are no folders.
+    pub empty: bool,
+    /// Photos are being chosen, and how many there are.
+    pub choosing: Option<usize>,
+    /// Only what these words find is shown.
+    pub search: Option<&'a str>,
+    pub found: u32,
+    /// Only pictures with copies are shown, and how many.
+    pub duplicates: Option<usize>,
+    pub panel_open: bool,
+    /// Of the gear.
+    pub angle: f32,
+}
+
+impl Toolbar<'_> {
+    /// `inside` is the part of the window that nothing else covers.
+    pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> Option<Tool> {
+        if self.setup {
+            return None;
+        }
+        let s = ui.scale;
+        let (margin, target) = (MARGIN * s, TARGET * s);
+        let step = target + GAP * s;
+        let top = inside.y + margin;
+        let mut tool = None;
+
+        // From the left.
+        let mut x = inside.x + margin;
+        let left = [
+            (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
+            (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
+            (self.main && !self.empty, SEARCH, Icon::Search, Tool::Search),
+            (
+                !self.single && !self.empty,
+                CHOOSE,
+                Icon::Select,
+                Tool::Choose,
+            ),
+        ];
+        for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {
+            if ui.icon_button(id, Rect::new(x, top, target, target), icon) {
+                tool = Some(what);
+            }
+            x += step;
+        }
+
+        // From the right.
+        let gear = Rect::new(inside.x + inside.w - margin - target, top, target, target);
+        let question = Rect::new(gear.x - step, top, target, target);
+        if self.main && !self.panel_open {
+            if ui.turning_button(SETTINGS, gear, Icon::Settings, self.angle) {
+                tool = Some(Tool::Settings);
+            }
+            // Not on phones, which have no keys, nor where there is no room for it.
+            let phone = cfg!(any(target_os = "android", target_os = "ios"));
+            if !phone && question.x >= x && ui.icon_button(HELP, question, Icon::Help) {
+                tool = Some(Tool::Help);
+            }
+        }
+
+        // Beside the buttons, or below them if the window is narrow.
+        let start = x + 4.0 * s;
+        let beside = question.x - 2.0 * margin - start;
+        let mut line = if beside >= LINE[1] * s {
+            Rect::new(start, top, beside.min(LINE[0] * s), target)
+        } else {
+            let room = inside.w - 2.0 * margin;
+            let y = top + target + margin;
+            Rect::new(inside.x + margin, y, room.min(LINE[0] * s), target)
+        };
+        let choosing = self.choosing.map(|count| match count {
+            0 => "Draw around photos, or tap them".to_owned(),
+            1 => "1 photo chosen: what to do…".to_owned(),
+            count => format!("{count} photos chosen: what to do…"),
+        });
+        let search = self.search;
+        let search = search.map(|text| format!("“{text}”  ·  {}  ·  Show all", self.found));
+        let duplicates = self.duplicates;
+        let duplicates = duplicates.map(|sets| format!("{sets} duplicated  ·  Show all photos"));
+        let below = [line.x, line.y + target];
+        for (label, id, main, what) in [
+            (choosing, CHOSEN, true, Tool::Chosen(below)),
+            (search, LEAVE_SEARCH, false, Tool::LeaveSearch),
+            (duplicates, LEAVE_DUPLICATES, false, Tool::LeaveDuplicates),
+        ] {
+            let Some(label) = label else { continue };
+            ui.surface(line, 14.0);
+            if ui.button(id, line, None, &label, main) {
+                tool = Some(what);
+            }
+            line.y += target + margin;
+        }
+        tool
+    }
+}

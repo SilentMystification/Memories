@@ -1,7 +1,7 @@
 //! Asks what to do with files and folders that were dropped or chosen.
 
+use crate::appear::Fade;
 use crate::icons::Icon;
-use crate::menu::ease;
 use crate::shape::Effect;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -13,9 +13,8 @@ const WIDTH: f32 = 460.0;
 const PADDING: f32 = 16.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 60.0;
-/// Seconds to appear, and to disappear.
+/// Seconds to appear.
 const OPENING: f64 = 0.2;
-const CLOSING: f64 = 0.13;
 
 /// Identifiers of the controls.
 const CLOSE: Id = 3200;
@@ -51,8 +50,7 @@ pub enum Answer {
 pub struct Arrival {
     paths: Vec<PathBuf>,
     title: String,
-    shown: f32,
-    closing: bool,
+    fade: Fade,
 }
 
 fn title(paths: &[PathBuf]) -> String {
@@ -70,8 +68,7 @@ impl Arrival {
         Self {
             title: title(&paths),
             paths,
-            shown: 0.0,
-            closing: false,
+            fade: Fade::new(OPENING),
         }
     }
 
@@ -86,26 +83,20 @@ impl Arrival {
     }
 
     pub fn close(&mut self) {
-        self.closing = true;
+        self.fade.close();
     }
 
     pub fn is_open(&self) -> bool {
-        !self.closing
+        self.fade.is_open()
     }
 
     pub fn is_gone(&self) -> bool {
-        self.closing && self.shown == 0.0
+        self.fade.is_gone()
     }
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
-        let (goal, step) = if self.closing {
-            (0.0, -seconds / CLOSING)
-        } else {
-            (1.0, seconds / OPENING)
-        };
-        self.shown = (self.shown + step as f32).clamp(0.0, 1.0);
-        self.shown != goal
+        self.fade.update(seconds)
     }
 
     /// `library` is where photos are copied to.
@@ -125,8 +116,8 @@ impl Arrival {
             width,
             height,
         );
-        let shown = ease(self.shown);
-        ui.inert = self.closing;
+        let shown = self.fade.shown();
+        ui.inert = !self.fade.is_open();
         ui.shapes.effect(Effect {
             origin: [area.x + width / 2.0, area.y + height / 2.0],
             scale: 0.9 + 0.1 * shown,

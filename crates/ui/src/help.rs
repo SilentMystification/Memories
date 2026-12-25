@@ -1,5 +1,6 @@
 //! All shortcuts, on a panel that slides in from the left.
 
+use crate::appear::Drawer;
 use crate::icons::Icon;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -76,39 +77,19 @@ pub const SHORTCUTS: [(&str, Rows); 5] = [
 
 #[derive(Default)]
 pub struct Help {
-    pub open: bool,
+    pub drawer: Drawer,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
-    /// 0 is hidden, 1 fully visible.
-    shown: f32,
-    scroll: f32,
-    /// Highest useful value of `scroll`.
-    overflow: f32,
 }
 
 impl Help {
-    /// Returns whether it is still moving. As fast as the settings.
-    pub fn update(&mut self, seconds: f64) -> bool {
-        let goal = self.open as u32 as f32;
-        let step = 1.0 - (-seconds / 0.06).exp() as f32;
-        self.shown += (goal - self.shown) * step;
-        if (goal - self.shown).abs() < 0.003 {
-            self.shown = goal;
-        }
-        self.shown != goal
+    pub fn is_open(&self) -> bool {
+        self.drawer.open
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
         let width = (WIDTH * scale + self.insets[0]).min(w);
-        Rect::new(width * (self.shown - 1.0), 0.0, width, h)
-    }
-
-    pub fn is_visible(&self) -> bool {
-        self.shown > 0.0
-    }
-
-    pub fn scroll_by(&mut self, pixels: f32) {
-        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+        Rect::new(width * (self.drawer.shown() - 1.0), 0.0, width, h)
     }
 
     pub fn draw(&mut self, ui: &mut Widgets, window: [f32; 2]) {
@@ -124,13 +105,12 @@ impl Help {
         let close = Rect::new(left + width - target, above + gap, target, target);
         // Not while it slides in, when it would be outside the window.
         if close.x >= 0.0 && ui.icon_button(CLOSE, close, Icon::Close) {
-            self.open = false;
+            self.drawer.open = false;
         }
 
         let top = above + target + 2.0 * gap;
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
-        self.scroll = self.scroll.clamp(0.0, self.overflow);
-        let mut y = top - self.scroll;
+        let mut y = self.drawer.start(top);
         for (heading, rows) in SHORTCUTS {
             y += 10.0 * s;
             ui.label(heading, left, y + 10.0 * s, width, 13.0, 0.7);
@@ -154,7 +134,7 @@ impl Help {
             }
         }
         y += 2.0 * gap + below;
-        self.overflow = (y + self.scroll - window[1]).max(0.0);
+        self.drawer.end(y, window[1]);
         ui.clip(None);
     }
 }

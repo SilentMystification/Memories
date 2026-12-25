@@ -298,11 +298,6 @@ pub fn keys(
     })
 }
 
-/// The key of a single location. See [`keys`].
-pub fn key_of(location: [i32; 2], level: Level) -> Option<i64> {
-    keys(std::iter::once(location), level).next().flatten()
-}
-
 fn key(nearest: &Nearest, level: Level) -> Option<i64> {
     let index = match level {
         Level::Town => nearest.town,
@@ -389,6 +384,10 @@ pub fn name(key: i64) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_of(location: [i32; 2], level: Level) -> Option<i64> {
+        keys(std::iter::once(location), level).next().flatten()
+    }
 
     fn names(latitude: f64, longitude: f64) -> Vec<&'static str> {
         let at = [latitude, longitude].map(|v| (v * 1e6) as i32);

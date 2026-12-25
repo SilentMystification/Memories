@@ -1,5 +1,6 @@
 //! The settings panel that slides in from the right.
 
+use crate::appear::Drawer;
 use crate::icons::Icon;
 use crate::prompts::Prompt;
 use crate::theme::{alpha, Hsv, Own, THEMES};
@@ -44,16 +45,11 @@ pub enum Change {
 
 #[derive(Default)]
 pub struct Panel {
-    pub open: bool,
+    pub drawer: Drawer,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
     /// Whether the debug overlay is on. Not a preference: it ends with the app.
     pub overlay: bool,
-    /// 0 is hidden, 1 fully visible.
-    shown: f32,
-    scroll: f32,
-    /// Highest useful value of `scroll`.
-    overflow: f32,
     /// The list of fonts is shown.
     fonts: bool,
     /// The background colors that the user mixed last, to go back to them.
@@ -91,37 +87,23 @@ pub struct Shown<'a> {
 }
 
 impl Panel {
-    /// Returns whether it is still moving.
-    pub fn update(&mut self, seconds: f64) -> bool {
-        let goal = self.open as u32 as f32;
-        let step = 1.0 - (-seconds / 0.06).exp() as f32;
-        self.shown += (goal - self.shown) * step;
-        if (goal - self.shown).abs() < 0.003 {
-            self.shown = goal;
-        }
-        self.shown != goal
+    pub fn is_open(&self) -> bool {
+        self.drawer.open
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
         let width = (WIDTH * scale + self.insets[2]).min(w);
-        Rect::new(w - width * self.shown, 0.0, width, h)
-    }
-
-    pub fn is_visible(&self) -> bool {
-        self.shown > 0.0
-    }
-
-    pub fn scroll_by(&mut self, pixels: f32) {
-        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+        Rect::new(w - width * self.drawer.shown(), 0.0, width, h)
     }
 
     /// Scrolls so that the control with the keyboard focus is visible.
     pub fn reveal(&mut self, target: Rect, window: [f32; 2], scale: f32) {
         let top = self.insets[1] + (TARGET + 2.0 * GAP) * scale;
         if target.y < top {
-            self.scroll_by(target.y - top);
+            self.drawer.scroll_by(target.y - top);
         } else if target.y + target.h > window[1] {
-            self.scroll_by(target.y + target.h - window[1] + GAP * scale);
+            self.drawer
+                .scroll_by(target.y + target.h - window[1] + GAP * scale);
         }
     }
 
@@ -152,8 +134,7 @@ impl Panel {
 
         let top = above + target + 2.0 * gap;
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
-        self.scroll = self.scroll.clamp(0.0, self.overflow);
-        let mut y = top - self.scroll;
+        let mut y = self.drawer.start(top);
         let heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
             *y += 14.0 * s;
             ui.label(text, left, *y + 10.0 * s, width, 13.0, 0.7);
@@ -577,7 +558,7 @@ impl Panel {
             change = Some(Change::Overlay(!self.overlay));
         }
         y += toggle.h + 2.0 * gap + below;
-        self.overflow = (y + self.scroll - window[1]).max(0.0);
+        self.drawer.end(y, window[1]);
         ui.clip(None);
         step.or(change)
     }
