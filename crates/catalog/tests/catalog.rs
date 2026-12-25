@@ -534,10 +534,14 @@ fn upgrades_a_library_without_locations_and_keywords() {
         let snapshot = catalog.snapshot();
         let names = |snapshot: &memories_catalog::Snapshot| -> Vec<String> {
             let values = snapshot.fields.values.iter();
-            values.skip(10).map(|value| value.name.clone()).collect()
+            let own = values.filter(|v| v.id > 10 && Some(v.field) != snapshot.fields.flags());
+            own.map(|value| value.name.clone()).collect()
         };
         assert_eq!(names(&snapshot), ["Rome", "Anna"]);
-        assert_eq!(*snapshot.fields.values[10].photos, ids[..1]);
+        let rome = snapshot.fields.values.iter().find(|v| v.name == "Rome");
+        assert_eq!(*rome.unwrap().photos, ids[..1]);
+        let flags = snapshot.fields.values_of(snapshot.fields.flags().unwrap());
+        assert_eq!(flags.len(), 2);
         let keywords = snapshot.fields.keywords().unwrap();
         assert_eq!(snapshot.fields.values_of(keywords).len(), own as usize);
         assert_eq!(catalog.slots("day").unwrap(), [(ids[1], 0, 7)]);
@@ -603,6 +607,46 @@ fn anything_can_have_a_keyword() {
     catalog.remove_value(beach).wait().unwrap();
     assert_eq!(catalog.snapshot().fields.keywords(), Some(field));
     assert!(catalog.tag("day=1".into(), "Keyword", " ").wait().is_err());
+}
+
+/// Keywords were given to a group, which then becomes part of another one.
+#[test]
+fn keywords_follow_a_group_that_gets_the_name_of_another() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let assign = |name| catalog.assign(Vec::new(), "Group", name).wait().unwrap();
+    let (rome, italy) = (assign("Rome"), assign("Italy"));
+    let tag = |thing: String| catalog.tag(thing, fields::KEYWORD, "Sun").wait().unwrap();
+    let sun = tag(format!("field:1={rome}/day=5"));
+    tag(format!("field:1={rome}0"));
+    tag(format!("field:1={rome}"));
+    tag(format!("field:1={italy}"));
+    // Without one of that name, everything stays the same but the name.
+    catalog.rename_value(rome, "Roma").wait().unwrap();
+    let before = catalog.snapshot().fields.value(sun).unwrap().things.clone();
+    assert_eq!(before.len(), 4);
+    assert_eq!(catalog.snapshot().fields.value(rome).unwrap().name, "Roma");
+
+    catalog.rename_value(rome, "italy").wait().unwrap();
+    let mut expected = [
+        format!("field:1={italy}/day=5"),
+        format!("field:1={rome}0"),
+        format!("field:1={italy}"),
+    ];
+    expected.sort_unstable();
+    let things = |catalog: &Catalog| {
+        catalog
+            .snapshot()
+            .fields
+            .value(sun)
+            .unwrap()
+            .things
+            .to_vec()
+    };
+    assert_eq!(things(&catalog), expected);
+    drop(catalog);
+    assert_eq!(things(&Catalog::open(&path).unwrap()), expected);
 }
 
 #[test]

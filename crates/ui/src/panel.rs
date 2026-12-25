@@ -66,6 +66,8 @@ const FOLDERS: Id = 1000;
 const OWN: Id = 36;
 /// The button. The slider has the next number.
 const LOCATION: Id = 15;
+const TRIP: Id = 17;
+const BURSTS: Id = 43;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
 
@@ -168,7 +170,8 @@ impl Panel {
             LOCATION,
             place.unwrap_or(Criterion::Location(Level::default())),
         );
-        let usual = (10..).zip(Criterion::ALL).chain([location]);
+        let trip = (TRIP, Criterion::Trip);
+        let usual = (10..).zip(Criterion::ALL).chain([location, trip]);
         let all: Vec<(Id, Criterion)> = usual.chain(own).collect();
         for (i, &(id, criterion)) in all.iter().enumerate() {
             let rect = Rect::new(
@@ -211,6 +214,16 @@ impl Panel {
             ui.label(PLACES_CREDIT, left, y + 6.0 * s, width, 12.0, 0.7);
             y += 14.0 * s + gap;
         }
+
+        let toggle = Rect::new(left, y, width, 56.0 * s);
+        let (name, note) = (
+            "Bursts as one photo",
+            "Three or more in quick succession, the best on top",
+        );
+        if ui.toggle(BURSTS, toggle, name, note, preferences.bursts) {
+            set(&|new| new.bursts = !new.bursts);
+        }
+        y += toggle.h + gap;
 
         heading(ui, &mut y, "Photo Density");
         let note = "How densely packed the Photos in a Cloud are packed";
@@ -564,6 +577,7 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Month => "Month",
         Criterion::Day => "Day",
         Criterion::Location(_) => "Location",
+        Criterion::Trip => "Trip",
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
     }
 }

@@ -38,6 +38,8 @@ pub struct Photos<'a> {
     /// Keys of the places at the levels among the criteria, or [`NO_KEY`]. At one
     /// that is not here, no photo has a place.
     pub places: &'a [(Level, Vec<i64>)],
+    /// Keys of the trips, or empty.
+    pub trips: &'a [i64],
     /// Pixels. Only their relation matters.
     pub width: &'a [u32],
     pub height: &'a [u32],
@@ -216,6 +218,7 @@ pub fn layout(
                 let known = photos.places.iter().find(|(other, _)| other == level);
                 known.map(|(_, keys)| keys.as_slice())
             }
+            Criterion::Trip => Some(photos.trips).filter(|keys| !keys.is_empty()),
             _ => None,
         })
         .collect();

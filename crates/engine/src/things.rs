@@ -5,12 +5,22 @@
 //! later have the keyword as well, and it does not matter how the library is
 //! grouped at the moment.
 
+use crate::scene::rows_of;
+use crate::search::Files;
+use crate::trips::Trips;
 use memories_catalog::{Snapshot, Value, NO_LOCATION};
 use memories_cluster::{Criterion, NO_KEY};
 use memories_places::Level;
+use std::collections::HashMap;
 
 /// Keys of all photos at some levels, by row.
 pub type PlaceKeys = Vec<(Level, Vec<i64>)>;
+
+/// A group of the user can hold a search instead of photos. This comes before it.
+pub(crate) const SEARCH: &str = "search:";
+
+/// Rows that saved searches find, by the value that holds them. Sorted.
+pub type Searches = HashMap<u32, Vec<u32>>;
 
 /// Keywords can be given to groups of keywords. They could go in a circle.
 const DEEPEST: u32 = 6;
@@ -44,6 +54,8 @@ impl Thing {
 pub(crate) struct Facts<'a> {
     pub snapshot: &'a Snapshot,
     pub places: &'a PlaceKeys,
+    pub searches: &'a Searches,
+    pub trips: &'a Trips,
 }
 
 impl Facts<'_> {
@@ -54,6 +66,7 @@ impl Facts<'_> {
                 let known = self.places.iter().find(|(other, _)| *other == level);
                 known.is_some_and(|(_, keys)| keys[row] == key)
             }
+            Criterion::Trip => self.trips.key(photos.taken[row]) == key,
             Criterion::Field(field) => {
                 let fields = &self.snapshot.fields;
                 if key == NO_KEY {
@@ -69,7 +82,9 @@ impl Facts<'_> {
 
     fn has_value(&self, value: &Value, row: usize, depth: u32) -> bool {
         let photo = &self.snapshot.photos.id[row];
+        let found = || self.searches.get(&value.id);
         value.photos.binary_search(photo).is_ok()
+            || found().is_some_and(|rows| rows.binary_search(&(row as u32)).is_ok())
             || depth < DEEPEST
                 && value.things.iter().any(|text| {
                     Thing::parse(text).is_some_and(|thing| self.holds(&thing, row, depth))
@@ -81,8 +96,16 @@ impl Facts<'_> {
         self.has_value(value, row, 0)
     }
 
+    /// Rows that have a value, by themselves or through what they belong to. Not
+    /// sorted, and can repeat.
+    pub fn rows<'b>(&'b self, value: &'b Value) -> impl Iterator<Item = u32> + 'b {
+        let own = rows_of(&self.snapshot.photos.id, &value.photos);
+        let found = self.searches.get(&value.id).into_iter().flatten();
+        own.chain(found.copied()).chain(self.through_things(value))
+    }
+
     /// Rows that have a value only through other things, or both ways.
-    pub fn through_things(&self, value: &Value) -> Vec<u32> {
+    fn through_things(&self, value: &Value) -> Vec<u32> {
         let things = value.things.iter().filter_map(|text| Thing::parse(text));
         let things: Vec<Thing> = things.collect();
         if things.is_empty() {
@@ -92,6 +115,35 @@ impl Facts<'_> {
         let any = |row: &usize| things.iter().any(|thing| self.holds(thing, *row, 0));
         rows.filter(any).map(|row| row as u32).collect()
     }
+}
+
+/// What the saved searches find. They do not look into other saved searches, which
+/// could go in a circle.
+pub(crate) fn run_searches(facts: Facts, files: Files) -> Searches {
+    let mut out = Searches::new();
+    for value in &facts.snapshot.fields.values {
+        let mut texts = value.things.iter().filter_map(|t| t.strip_prefix(SEARCH));
+        let Some(first) = texts.next() else { continue };
+        let mut found = crate::search::find(facts, files, first).rows;
+        for text in texts {
+            let other = crate::search::find(facts, files, text).rows;
+            found.iter_mut().zip(other).for_each(|(a, b)| *a |= b);
+        }
+        let rows = found.iter().enumerate().filter(|(_, found)| **found);
+        out.insert(value.id, rows.map(|(row, _)| row as u32).collect());
+    }
+    out
+}
+
+/// Whether trips have to be found.
+pub(crate) fn needs_trips<'a>(
+    snapshot: &Snapshot,
+    mut criteria: impl Iterator<Item = &'a Criterion>,
+) -> bool {
+    let values = snapshot.fields.values.iter();
+    let mut things = values.flat_map(|value| value.things.iter());
+    criteria.any(|criterion| *criterion == Criterion::Trip)
+        || things.any(|thing| !thing.starts_with(SEARCH) && thing.contains("trip="))
 }
 
 /// Looks up where photos were taken, at the levels that these criteria and the

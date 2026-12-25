@@ -8,6 +8,7 @@
 mod bring;
 pub mod camera;
 pub mod gesture;
+mod help;
 mod icons;
 mod menu;
 mod motion;

@@ -325,6 +325,30 @@ fn key(nearest: &Nearest, level: Level) -> Option<i64> {
     })
 }
 
+/// Where towns with a name are. Only the large ones, if there are any: "Paris" is not the
+/// one in Texas.
+pub fn named(fits: impl Fn(&str) -> bool) -> Vec<[i32; 2]> {
+    let mut found = Vec::new();
+    for cell in 0..form::CELLS {
+        for index in first_place(cell)..first_place(cell + 1) {
+            let place = place(index, cell);
+            if name_at(place.name).is_some_and(&fits) {
+                let at = [place.latitude, place.longitude].map(|v| (v * 1e6) as i32);
+                found.push((place.kind & form::LARGE != 0, at));
+            }
+        }
+    }
+    let large = found.iter().any(|(large, _)| *large);
+    let found = found.into_iter().filter(|(is_large, _)| *is_large == large);
+    found.map(|(_, at)| at).collect()
+}
+
+/// Between two locations.
+pub fn kilometers(a: [i32; 2], b: [i32; 2]) -> f64 {
+    let [a, b] = [a, b].map(|at| at.map(|v| v as f64 / 1e6));
+    distance(a, b)
+}
+
 /// The name that belongs to a key of any level.
 pub fn name(key: i64) -> Option<&'static str> {
     if key & STATE_KEY != 0 {

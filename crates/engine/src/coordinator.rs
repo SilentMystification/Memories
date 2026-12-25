@@ -6,6 +6,7 @@ use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
 use crate::stats::{Sampler, Stats};
+use crate::things;
 use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
@@ -66,6 +67,9 @@ pub(crate) enum Command {
     /// A thing and a keyword.
     Tag(String, String),
     Untag(String, u32),
+    Search(String),
+    /// The words, and the name of the group.
+    SaveSearch(String, String),
     Unassign(Vec<PhotoId>, u32),
     Clear(Vec<PhotoId>, u32),
     RenameValue(u32, String),
@@ -207,6 +211,8 @@ struct Coordinator {
     /// RAW files of photos after this one may need a hash. Done when idle.
     raw_after: Option<PhotoId>,
     hashing_raw: bool,
+    /// Only what these words find is shown.
+    search_text: String,
     /// The same for photos of which the location was never looked for.
     locate_after: Option<PhotoId>,
     locating: bool,
@@ -376,6 +382,7 @@ pub(crate) fn run(
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
+        search_text: String::new(),
         locate_after: None,
         locating: false,
         files: VecDeque::new(),
@@ -463,6 +470,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     }
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
+    }
+    if let Some(on) = get("bursts").and_then(|value| value.parse().ok()) {
+        out.bursts = on;
     }
     if let Some(on) = get("still").and_then(|value| value.parse().ok()) {
         out.still = on;
@@ -622,6 +632,17 @@ impl Coordinator {
             }
             Command::Tag(thing, keyword) => {
                 let result = self.catalog.tag(thing, fields::KEYWORD, &keyword).wait();
+                self.after(result.map(drop));
+            }
+            Command::Search(text) => {
+                if self.search_text != text {
+                    self.search_text = text;
+                    self.changed_by_user();
+                }
+            }
+            Command::SaveSearch(text, group) => {
+                let thing = format!("{}{}", things::SEARCH, text.trim());
+                let result = self.catalog.tag(thing, "Group", &group).wait();
                 self.after(result.map(drop));
             }
             Command::Untag(thing, value) => {
@@ -930,6 +951,7 @@ impl Coordinator {
             ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),
             ("font", new.font.clone()),
+            ("bursts", new.bursts.to_string()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -949,6 +971,7 @@ impl Coordinator {
         }
         if old.criteria != new.criteria
             || old.spacing != new.spacing
+            || old.bursts != new.bursts
             || old.settings.max_thumb != new.settings.max_thumb
         {
             self.changed_by_user();
@@ -992,8 +1015,11 @@ impl Coordinator {
     /// place they had, for when they come back.
     fn keep_places(&self, name: &str, scene: &Scene, old: Arc<Places>) -> Arc<Places> {
         let known = |(group, place): &(u64, [f32; 3])| old.get(group) == Some(place);
-        // Duplicates are shown in another layout.
-        if scene.duplicates || scene.layout.places().all(|group| known(&group)) {
+        // Duplicates and what was found are shown in another layout.
+        if scene.duplicates
+            || !scene.search.is_empty()
+            || scene.layout.places().all(|group| known(&group))
+        {
             return old;
         }
         let groups = scene.layout.groups.len();
@@ -1286,6 +1312,8 @@ impl Coordinator {
             max: self.preferences.settings.max_thumb,
             duplicates: self.duplicates.clone(),
             views: self.views.clone(),
+            search: self.search_text.clone(),
+            bursts: self.preferences.bursts,
         };
         let work = Work::Layout {
             request,

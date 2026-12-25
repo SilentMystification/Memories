@@ -1,5 +1,6 @@
-use crate::things::{place_keys, Facts, PlaceKeys, Thing};
-use crate::{DuplicateSet, ViewId};
+use crate::things::{needs_trips, place_keys, run_searches, Facts, PlaceKeys, Searches, Thing};
+use crate::trips::Trips;
+use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::{
     fields, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
@@ -39,6 +40,8 @@ pub struct Mark {
     pub stars: u8,
     /// Position among the values of [`memories_catalog::fields::COLOR`].
     pub color: Option<u8>,
+    /// `true` if picked, `false` if rejected.
+    pub picked: Option<bool>,
 }
 
 impl Mark {
@@ -85,6 +88,15 @@ pub struct Scene {
     pub marks: Arc<HashMap<PhotoId, Mark>>,
     /// Where photos were taken, as far as groups and keywords need it.
     pub places: Arc<PlaceKeys>,
+    pub searches: Arc<Searches>,
+    pub trips: Arc<Trips>,
+    /// What was searched for. Only what was found is shown then.
+    pub search: String,
+    /// Names for the word that is being typed, with their photos.
+    pub hints: Vec<(String, u32)>,
+    /// Photos taken in quick succession, by the one that is shown for them. That one is
+    /// among them.
+    pub bursts: HashMap<PhotoId, Vec<PhotoId>>,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -94,6 +106,11 @@ pub struct Scene {
 impl Scene {
     pub fn photo_id(&self, index: usize) -> PhotoId {
         self.snapshot.photos.id[self.layout.photos[index].row as usize]
+    }
+
+    /// Like [`Scene::photo_id`], for an index that may be out of date.
+    pub fn photo_at(&self, index: usize) -> Option<PhotoId> {
+        (index < self.layout.photos.len()).then(|| self.photo_id(index))
     }
 
     /// All files that show the same picture as a photo, the best one first.
@@ -116,6 +133,8 @@ impl Scene {
         Facts {
             snapshot: &self.snapshot,
             places: &self.places,
+            searches: &self.searches,
+            trips: &self.trips,
         }
     }
 
@@ -213,12 +232,17 @@ pub(crate) struct Request {
     /// Shows only these.
     pub duplicates: Option<Arc<Vec<DuplicateSet>>>,
     pub views: Vec<(ViewId, Arc<View>)>,
+    /// Shows only what fits. Empty for everything.
+    pub search: String,
+    /// Shows one photo of each burst.
+    pub bursts: bool,
 }
 
 pub(crate) fn build(
     request: Request,
     (slots, places): (&[Slot], &Places),
     reader: &Reader,
+    files: search::Files,
 ) -> Built {
     let Request {
         snapshot,
@@ -228,6 +252,8 @@ pub(crate) fn build(
         max,
         duplicates,
         views,
+        search,
+        bursts,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let shown = snapshot.shown();
@@ -235,12 +261,25 @@ pub(crate) fn build(
     let snapshot = with_borrowed_facts(snapshot, &versions);
     let photos = Arc::clone(&snapshot.photos);
     let best = best_versions(&versions);
-    let used = views.iter().flat_map(|(_, view)| &view.criteria);
-    let located = Arc::new(place_keys(&snapshot, criteria.iter().chain(used)));
-    let facts = Facts {
+    let used = || {
+        let views = views.iter().flat_map(|(_, view)| &view.criteria);
+        criteria.iter().chain(views)
+    };
+    let located = Arc::new(place_keys(&snapshot, used()));
+    let trips = Arc::new(if needs_trips(&snapshot, used()) {
+        Trips::find(&photos)
+    } else {
+        Trips::default()
+    });
+    let trip_keys = trip_keys(&criteria, &trips, &photos.taken);
+    let mut facts = Facts {
         snapshot: &snapshot,
         places: &located,
+        searches: &Searches::new(),
+        trips: &trips,
     };
+    let searches = Arc::new(run_searches(facts, files));
+    facts.searches = &searches;
     let fields = used_fields(facts, &criteria, &best);
     let input = Photos {
         fields: &fields,
@@ -249,23 +288,48 @@ pub(crate) fn build(
         device: &photos.device,
         folder: &photos.folder,
         places: &located,
+        trips: &trip_keys,
         width: &photos.width,
         height: &photos.height,
     };
     let share = spacing as f64 / 100.0;
+    let all = duplicates.is_some();
+    let marks = Arc::new(marks(facts, &best));
+    let searching = !all && !search.trim().is_empty();
+    let mut once = once;
+    let mut hints = Vec::new();
+    if searching {
+        let search::Found {
+            rows: found,
+            hints: names,
+        } = search::find(facts, files, &search);
+        hints = names;
+        let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
+        once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));
+    }
+    let bursts = if bursts && !all {
+        without_bursts(&photos, &mut once, &marks)
+    } else {
+        HashMap::new()
+    };
+    let finish = |scene: &mut Scene| {
+        scene.spacing = spacing;
+        scene.places = located.clone();
+        scene.searches = searches.clone();
+        scene.trips = trips.clone();
+        set_marks(scene, marks.clone());
+    };
     let layout = match duplicates {
+        // Close together, and without a trace in the places that are remembered.
+        None if searching => Layout::default(),
         None => layout(input, &once, &criteria, slots, places, share),
         Some(sets) => duplicate_layout(input, &shown, sets, share),
     };
-    let all = duplicates.is_some();
-    let marks = Arc::new(marks(facts, &best));
     let views = views
         .iter()
         .map(|(id, view)| {
             let mut scene = view_scene(facts, &shown, &best, view, epoch, spacing);
-            scene.spacing = spacing;
-            scene.places = located.clone();
-            set_marks(&mut scene, marks.clone());
+            finish(&mut scene);
             (*id, Arc::new(scene))
         })
         .collect();
@@ -289,10 +353,21 @@ pub(crate) fn build(
         .filter(|&row| !offline.iter().any(|f| f.id == photos.folder[row]))
         .map(|row| photos.id[row])
         .collect();
-    let mut scene = assemble(snapshot, criteria, layout, duplicates, "All photos", epoch);
-    scene.spacing = spacing;
-    scene.places = located;
-    set_marks(&mut scene, marks);
+    let mut scene = if searching {
+        let found = View {
+            title: "Found".into(),
+            photos: once.iter().map(|&row| photos.id[row as usize]).collect(),
+            value: None,
+            criteria,
+        };
+        view_scene(facts, &shown, &best, &found, epoch, spacing)
+    } else {
+        assemble(facts, criteria, layout, duplicates, "All photos", epoch)
+    };
+    finish(&mut scene);
+    scene.search = if searching { search } else { String::new() };
+    scene.hints = hints;
+    scene.bursts = bursts;
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -344,13 +419,22 @@ fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>) {
 }
 
 fn marks(facts: Facts, best: &HashMap<u32, u32>) -> HashMap<PhotoId, Mark> {
-    let criteria = [fields::RATING, fields::COLOR].map(Criterion::Field);
+    let flags = facts.snapshot.fields.flags().into_iter();
+    let fields = [fields::RATING, fields::COLOR].into_iter().chain(flags);
+    let criteria: Vec<Criterion> = fields.map(Criterion::Field).collect();
     let mut out: HashMap<PhotoId, Mark> = HashMap::new();
     let snapshot = facts.snapshot;
     for field in used_fields(facts, &criteria, best) {
         for (row, value) in field.members {
             let mark = out.entry(snapshot.photos.id[row as usize]).or_default();
-            if field.id == fields::RATING {
+            if Some(field.id) == snapshot.fields.flags() {
+                let name = snapshot.fields.value(field.keys[value as usize] as u32);
+                mark.picked = name.and_then(|value| match value.name.as_str() {
+                    fields::PICKED => Some(true),
+                    fields::REJECTED => Some(false),
+                    _ => None,
+                });
+            } else if field.id == fields::RATING {
                 mark.stars = value as u8 + 1;
             } else {
                 mark.color = Some(value as u8);
@@ -394,14 +478,17 @@ fn used_fields(facts: Facts, criteria: &[Criterion], best: &HashMap<u32, u32>) -
 /// Rows that have a value, by themselves or through what they belong to. Of pictures
 /// with several files the one that is shown. Not sorted, and can repeat.
 fn rows_with(facts: Facts, value: &Value, best: &HashMap<u32, u32>) -> Vec<u32> {
-    let own = rows_of(&facts.snapshot.photos.id, &value.photos);
-    own.chain(facts.through_things(value))
+    facts
+        .rows(value)
         .map(|row| best.get(&row).copied().unwrap_or(row))
         .collect()
 }
 
 /// Positions of some photos among all. Both lists are sorted.
-fn rows_of<'a>(all: &'a [PhotoId], some: &'a [PhotoId]) -> impl Iterator<Item = u32> + 'a {
+pub(crate) fn rows_of<'a>(
+    all: &'a [PhotoId],
+    some: &'a [PhotoId],
+) -> impl Iterator<Item = u32> + 'a {
     let mut from = 0;
     some.iter().filter_map(move |photo| {
         // Neighbors are often close together, so look near the last one first.
@@ -450,6 +537,7 @@ fn view_scene(
         .filter(|(level, _)| view.criteria.contains(&Criterion::Location(*level)))
         .map(|(level, keys)| (*level, pick(keys, &rows)))
         .collect();
+    let trip_keys = trip_keys(&view.criteria, facts.trips, &taken);
     let mut fields = used_fields(facts, &view.criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
@@ -466,6 +554,7 @@ fn view_scene(
         device: &device,
         folder: &folder,
         places: &located,
+        trips: &trip_keys,
         width: &width,
         height: &height,
     };
@@ -483,7 +572,7 @@ fn view_scene(
         placed.row = rows[placed.row as usize];
     }
     let criteria = view.criteria.clone();
-    assemble(snapshot.clone(), criteria, layout, None, &view.title, epoch)
+    assemble(facts, criteria, layout, None, &view.title, epoch)
 }
 
 /// Leaves one photo of each picture that has several files, and gives all rows
@@ -544,6 +633,61 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
     }
     let once = shown.iter().filter(|row| !hidden.contains(row));
     (once.copied().collect(), versions)
+}
+
+/// Keys for [`Photos::trips`], if they are needed.
+fn trip_keys(criteria: &[Criterion], trips: &Trips, taken: &[i64]) -> Vec<i64> {
+    if criteria.contains(&Criterion::Trip) {
+        taken.iter().map(|&taken| trips.key(taken)).collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// Most seconds between two photos of a burst, and the fewest photos in one.
+const BURST_GAP: i64 = 1;
+const BURST_PHOTOS: usize = 3;
+
+/// Leaves one photo of each burst: of the same camera, in the same format, and hardly
+/// any time between them. Picked ones come first, then those with the most stars, and
+/// then the largest file, because blurred pictures compress better. Rejected ones are
+/// the last choice.
+fn without_bursts(
+    photos: &Columns,
+    shown: &mut Vec<u32>,
+    marks: &HashMap<PhotoId, Mark>,
+) -> HashMap<PhotoId, Vec<PhotoId>> {
+    let camera = |row: u32| {
+        let i = row as usize;
+        let upright = photos.height[i] > photos.width[i];
+        (photos.device[i], photos.folder[i], upright)
+    };
+    let taken = |row: u32| photos.taken[row as usize];
+    let mut rows: Vec<u32> = shown
+        .iter()
+        .copied()
+        .filter(|&row| taken(row) != NO_DATE && photos.device[row as usize] != NO_DEVICE)
+        .collect();
+    rows.sort_unstable_by_key(|&row| (camera(row), taken(row), row));
+    let near = |a: &u32, b: &u32| camera(*a) == camera(*b) && taken(*b) - taken(*a) <= BURST_GAP;
+    let mut out = HashMap::new();
+    let mut hidden = HashSet::new();
+    for burst in rows.chunk_by(near).filter(|b| b.len() >= BURST_PHOTOS) {
+        let id = |row: u32| photos.id[row as usize];
+        let value = |row: u32| {
+            let mark = marks.get(&id(row)).copied().unwrap_or_default();
+            let flag = mark.picked.map_or(1, |picked| 2 * picked as u8);
+            let size = photos.file_size[row as usize];
+            (flag, mark.stars, size, Reverse(row))
+        };
+        let Some(best) = burst.iter().copied().max_by_key(|&row| value(row)) else {
+            continue;
+        };
+        hidden.extend(burst.iter().copied().filter(|&row| row != best));
+        out.insert(id(best), burst.iter().map(|&row| id(row)).collect());
+    }
+    shown.retain(|row| !hidden.contains(row));
+    out
 }
 
 /// The best version of a picture may have lost its date or camera. A copy that
@@ -641,13 +785,14 @@ impl Scene {
 }
 
 fn assemble(
-    snapshot: Snapshot,
+    facts: Facts,
     criteria: Vec<Criterion>,
     layout: Layout,
     duplicates: Option<&[DuplicateSet]>,
     title: &str,
     epoch: u32,
 ) -> Scene {
+    let snapshot = facts.snapshot.clone();
     let photos = Arc::clone(&snapshot.photos);
     let labels = layout
         .groups
@@ -660,7 +805,7 @@ fn assemble(
                 kind.into()
             }
             None => title.into(),
-            Some(level) => label(&snapshot, criteria[level as usize], group.key),
+            Some(level) => label(facts, criteria[level as usize], group.key),
         })
         .collect();
     let leaves = (0..layout.groups.len()).filter(|&i| layout.is_leaf(i as u32));
@@ -703,6 +848,11 @@ fn assemble(
         labels,
         base,
         places: Default::default(),
+        searches: Default::default(),
+        trips: Default::default(),
+        search: String::new(),
+        hints: Vec::new(),
+        bursts: HashMap::new(),
         duplicates: duplicates.is_some(),
         epoch,
     }
@@ -744,8 +894,10 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacin
     layout
 }
 
-fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
+fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
+    let snapshot = facts.snapshot;
     let name = match criterion {
+        Criterion::Trip => facts.trips.name(key).map(str::to_owned),
         Criterion::Field(_) => {
             let value = u32::try_from(key)
                 .ok()
@@ -769,6 +921,7 @@ fn label(snapshot: &Snapshot, criterion: Criterion, key: i64) -> String {
             Criterion::Device => "Unknown device",
             Criterion::Folder => "Unknown folder",
             Criterion::Location(_) => "Unknown place",
+            Criterion::Trip => "Not on a trip",
             Criterion::Field(id) => {
                 let field = snapshot.fields.field(id).map(|f| f.name.to_lowercase());
                 return format!("No {}", field.unwrap_or_default());

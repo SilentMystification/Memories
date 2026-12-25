@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 10;
+const FORMAT: i64 = 11;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -209,9 +209,10 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
+                "BEGIN; {SCHEMA} {} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
                 fields::SCHEMA,
-                fields::KEYWORDS
+                fields::KEYWORDS,
+                fields::FLAGS
             ))?,
             1..FORMAT => {
                 let steps = [
@@ -224,6 +225,7 @@ impl Catalog {
                     add_single_files,
                     add_volumes,
                     add_locations,
+                    add_flags,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -730,6 +732,16 @@ impl Catalog {
         })
     }
 
+    /// Paths of all photos inside their folders. Reads the disk.
+    pub fn paths(&self) -> Result<Vec<(PhotoId, String)>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached("SELECT id, path FROM photo")?;
+            let rows =
+                select.query_map([], |r| Ok((PhotoId(r.get::<_, i64>(0)? as u64), r.get(1)?)))?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
     /// Every known file of a folder. Reads the disk.
     pub fn files(&self, folder: FolderId) -> Result<Vec<FileRecord>, Error> {
         self.query(|db| {
@@ -1222,6 +1234,15 @@ fn add_locations(db: &Connection) -> Result<(), Error> {
          PRAGMA user_version = 10;
          COMMIT;",
         fields::KEYWORDS
+    ))?;
+    Ok(())
+}
+
+/// Upgrades format 10, in which photos could not be picked or rejected.
+fn add_flags(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN; {} PRAGMA user_version = 11; COMMIT;",
+        fields::FLAGS
     ))?;
     Ok(())
 }

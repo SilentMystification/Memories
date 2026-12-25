@@ -11,9 +11,11 @@ mod disk;
 mod duplicates;
 mod gpu_import;
 mod scene;
+mod search;
 mod stats;
 mod things;
 mod tiny;
+mod trips;
 mod volumes;
 mod work;
 
@@ -30,9 +32,11 @@ pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
+pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
-pub use things::PlaceKeys;
+pub use things::{PlaceKeys, Searches};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+pub use trips::Trips;
 #[doc(hidden)]
 pub use volumes::{ListVolumes, Volume};
 
@@ -65,6 +69,8 @@ pub struct Preferences {
     pub theme: String,
     /// Family of the font that the user chose. Empty for the usual one of the system.
     pub font: String,
+    /// Shows one photo of each burst.
+    pub bursts: bool,
     /// Nothing leaves its place by itself, whatever the next two say. What answers to
     /// the user still moves a little.
     pub still: bool,
@@ -105,6 +111,7 @@ impl Default for Preferences {
             spacing: 100,
             theme: "Midnight".into(),
             font: String::new(),
+            bursts: false,
             still: false,
             motion: true,
             breathing: true,
@@ -339,6 +346,17 @@ impl Engine {
     /// are created if they are new. All files of the same pictures get it.
     pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
         self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Shows only the photos that fit some words, or all if there are none. Lasts until
+    /// the program ends.
+    pub fn search(&self, text: &str) {
+        self.send(Command::Search(text.into()));
+    }
+
+    /// Makes a group of all photos that these words find, also of later ones.
+    pub fn save_search(&self, text: &str, group: &str) {
+        self.send(Command::SaveSearch(text.into(), group.into()));
     }
 
     /// Gives a keyword to a group, as [`Scene::thing`] names it. All photos have it that

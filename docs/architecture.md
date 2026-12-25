@@ -107,6 +107,18 @@ GPS data is read together with the date. Photos of older libraries are looked at
 
 **Keywords.** Everything that can be clicked on can have keywords: photos, and every group, such as a day, a camera, a place, or a day of a camera. For a group, the catalog stores what it stands for (`device=3/day=19877`, see `things.rs`) and not its photos. So photos that arrive later have the keyword as well, and it does not depend on how the library is grouped at the moment. Groups of keywords can have keywords too, even in a circle. Keywords are a field like Group, so photos can be grouped by them. A click on one in the menu opens a tab with everything that has it, which follows changes.
 
+**Search.** `search.rs` in `engine` finds photos by words, while they are typed. All words have to fit; `or`, `not` or a minus, brackets and quotes work as expected. A word fits the beginning of a word in names of groups, keywords, cameras, folders and places, and file names if it has a digit in it. Only if nothing fits, small mistakes are accepted: one from four letters on, two from eight on, also while the word is not finished. Then there are dates and ranges (`2019..2022-05`, `before:2020`, `may`, `weekend`, `hour:18..21`), numbers (`4 stars`, `mp>20`, `size>10mb`), single fields (`camera:`, `folder:`, `file:`, `place:`, `country:`, and any field of the user such as `person:`), `near:rome,50km`, and `is:` with `picked`, `rejected`, `unrated`, `untagged`, `ungrouped`, `portrait`, `landscape`, `panorama`, `damaged`, `unlocated` or `undated`. It runs as part of the layout on a worker: 0.3 to 0.4 s for 1M photos with few different places. What is found is laid out anew and close together, and nothing of that is saved, so afterwards everything is where it was.
+
+A search can be saved as a group. The catalog then keeps its words (`search:…`) in place of photos, so it fills itself. Saved searches do not look into other saved searches, which could go in a circle.
+
+**Picked and rejected.** A field like Rating, with at most one value per photo. Nothing is ever deleted because of it.
+
+**Many photos.** With chosen photos, the menu and the keys act on all of them. A line drawn around photos is turned into a grid once, so its length does not matter. Photos that are no longer shown are not chosen any more, so nobody changes what they do not see.
+
+**Bursts.** If turned on, three or more photos of the same camera, folder and format with at most one second between them are shown as one: a picked one, else the one with the most stars, else the largest file, because blurred pictures compress better. What is done to it is done to that photo only. Hidden shots keep their places.
+
+**Trips.** `trips.rs`: home is where most days of a calendar year were spent. Two or more days in a row, with gaps of at most two days, over 80 km from there are a trip, named after its main city, state, country or continent and its month. Photos without a location belong to it by their date.
+
 **One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner.
 
 **Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.

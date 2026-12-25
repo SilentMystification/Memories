@@ -44,6 +44,18 @@ CREATE TABLE tagged (
 ";
 pub const KEYWORD: &str = "Keyword";
 
+/// Picked or rejected, at most one of them. The user may have made a field with this
+/// name before.
+pub const FLAGS: &str = "
+INSERT OR IGNORE INTO field (name) VALUES ('Flag');
+UPDATE field SET exclusive = 1 WHERE name = 'Flag';
+INSERT OR IGNORE INTO value (field, name) SELECT id, 'Picked' FROM field WHERE name = 'Flag';
+INSERT OR IGNORE INTO value (field, name) SELECT id, 'Rejected' FROM field WHERE name = 'Flag';
+";
+pub const FLAG: &str = "Flag";
+pub const PICKED: &str = "Picked";
+pub const REJECTED: &str = "Rejected";
+
 /// Fields that every library has.
 pub const GROUP: u32 = 1;
 pub const RATING: u32 = 2;
@@ -89,12 +101,21 @@ impl Fields {
         Some(&self.values[i])
     }
 
-    /// The field for keywords.
-    pub fn keywords(&self) -> Option<u32> {
+    fn named(&self, name: &str) -> Option<u32> {
         let mut fields = self.fields.iter();
         fields
-            .find(|field| field.name.eq_ignore_ascii_case(KEYWORD))
+            .find(|field| field.name.eq_ignore_ascii_case(name))
             .map(|field| field.id)
+    }
+
+    /// The field for keywords.
+    pub fn keywords(&self) -> Option<u32> {
+        self.named(KEYWORD)
+    }
+
+    /// The field for picked and rejected photos.
+    pub fn flags(&self) -> Option<u32> {
+        self.named(FLAG)
     }
 
     /// Values of a field in the order they are shown in.
@@ -255,17 +276,26 @@ impl Catalog {
                 "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, photo FROM member WHERE value = ?2",
                 params![other, value],
             )?;
-            w.db.execute(
-                "INSERT OR IGNORE INTO tagged (value, thing) SELECT ?1, thing FROM tagged WHERE value = ?2",
-                params![other, value],
-            )?;
+            for thing in old.things.iter() {
+                let thing = pointed(thing, old.field, value, other);
+                let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
+                w.db.execute(sql, params![other, thing])?;
+            }
             w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
+            // Things that are, or are in, the old group.
+            let moved = w.point_things_to(old.field, value, other)?;
             let fields = Arc::make_mut(&mut w.state.fields);
             fields.values.retain(|v| v.id != value);
+            for (id, things) in moved {
+                if let Some(known) = fields.values_mut().find(|v| v.id == id) {
+                    known.things = Arc::new(things);
+                }
+            }
             if let Some(known) = fields.values_mut().find(|v| v.id == other) {
                 add(&mut known.photos, &old.photos);
                 let things = Arc::make_mut(&mut known.things);
-                things.extend(old.things.iter().cloned());
+                let new = old.things.iter();
+                things.extend(new.map(|thing| pointed(thing, old.field, value, other)));
                 things.sort_unstable();
                 things.dedup();
             }
@@ -279,7 +309,8 @@ impl Catalog {
         self.command(move |w| {
             let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
             w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
-            let fixed = field <= COLOR || w.state.fields.keywords() == Some(field);
+            let fixed = field <= COLOR
+                || [w.state.fields.keywords(), w.state.fields.flags()].contains(&Some(field));
             let last = w.state.fields.values_of(field).len() == 1 && !fixed;
             if last {
                 w.db.execute("DELETE FROM field WHERE id = ?1", [field])?;
@@ -292,7 +323,52 @@ impl Catalog {
     }
 }
 
+/// A thing after one value of a field became another. The engine writes `field:4=17`
+/// for a value, with a slash between several conditions.
+fn pointed(thing: &str, field: u32, from: u32, to: u32) -> String {
+    // The words of a saved search are not conditions.
+    if thing.starts_with("search:") {
+        return thing.to_owned();
+    }
+    let old = format!("field:{field}={from}");
+    let parts = thing.split('/').map(|part| match part == old {
+        true => format!("field:{field}={to}"),
+        false => part.to_owned(),
+    });
+    parts.collect::<Vec<_>>().join("/")
+}
+
 impl Writer {
+    /// Returns the values whose things are others now, with all of them.
+    fn point_things_to(
+        &self,
+        field: u32,
+        from: u32,
+        to: u32,
+    ) -> Result<Vec<(u32, Vec<String>)>, Error> {
+        let mut out = Vec::new();
+        for value in self.state.fields.values.iter().filter(|v| v.id != from) {
+            let mut things = value.things.to_vec();
+            for thing in &mut things {
+                let new = pointed(thing, field, from, to);
+                if new != *thing {
+                    let id = value.id;
+                    let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
+                    self.db.execute(sql, params![id, new])?;
+                    let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
+                    self.db.execute(sql, params![id, *thing])?;
+                    *thing = new;
+                }
+            }
+            things.sort_unstable();
+            things.dedup();
+            if things != *value.things {
+                out.push((value.id, things));
+            }
+        }
+        Ok(out)
+    }
+
     fn change_things(&mut self, value: u32, change: impl FnOnce(&mut Vec<String>)) {
         let fields = Arc::make_mut(&mut self.state.fields);
         if let Some(known) = fields.values_mut().find(|known| known.id == value) {

@@ -36,6 +36,15 @@ pub enum Key {
     AddToGroup,
     /// Shows the keywords of the open photo.
     Keywords,
+    Search,
+    /// Renames the group under the mouse, or that of the selected photo.
+    Rename,
+    /// Shows all shortcuts.
+    Help,
+    /// Choose several photos.
+    Select,
+    /// Picks a photo, or rejects it.
+    Flag(bool),
     /// `true` goes backwards.
     NextTab(bool),
     CloseTab,

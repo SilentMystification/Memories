@@ -13,6 +13,8 @@ pub enum Criterion {
     Year,
     Month,
     Day,
+    /// Days in a row far from home.
+    Trip,
     /// Where photos were taken.
     Location(Level),
     /// A field of the user, by its number in the catalog.
@@ -20,7 +22,7 @@ pub enum Criterion {
 }
 
 impl Criterion {
-    /// Those that every library has, except the levels of location.
+    /// Those that every library has, except trips and the levels of location.
     pub const ALL: [Self; 5] = [
         Self::Device,
         Self::Folder,
@@ -37,6 +39,7 @@ impl Criterion {
             Self::Year => "year",
             Self::Month => "month",
             Self::Day => "day",
+            Self::Trip => "trip",
             Self::Location(level) => return format!("location:{}", level.name()).into(),
             Self::Field(id) => return format!("field:{id}").into(),
         };
@@ -47,20 +50,23 @@ impl Criterion {
         if let Some(level) = name.strip_prefix("location:") {
             return Level::from_name(level).map(Self::Location);
         }
+        if name == "trip" {
+            return Some(Self::Trip);
+        }
         match name.strip_prefix("field:") {
             Some(id) => id.parse().ok().map(Self::Field),
             None => Self::ALL.into_iter().find(|c| c.name() == name),
         }
     }
 
-    /// The key of a photo, except for fields, which can have several, and locations,
-    /// which have to be looked up.
+    /// The key of a photo, except for fields, which can have several, and locations
+    /// and trips, which have to be looked up.
     pub fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
         match self {
             Self::Device if device == u32::MAX => NO_KEY,
             Self::Device => device.into(),
             Self::Folder => folder.0.into(),
-            Self::Field(_) | Self::Location(_) => NO_KEY,
+            Self::Field(_) | Self::Location(_) | Self::Trip => NO_KEY,
             _ if taken == i64::MIN => NO_KEY,
             _ => {
                 let day = taken.div_euclid(86_400);
@@ -81,7 +87,7 @@ impl Criterion {
             return None;
         }
         match self {
-            Self::Device | Self::Folder | Self::Location(_) | Self::Field(_) => None,
+            Self::Device | Self::Folder | Self::Location(_) | Self::Trip | Self::Field(_) => None,
             Self::Year => Some(format!("{key}")),
             Self::Month => Some(format!(
                 "{}-{:02}",

@@ -18,6 +18,11 @@ pub enum Icon {
     Warning,
     /// Removes the last letter.
     Erase,
+    Search,
+    /// A question mark.
+    Help,
+    /// Choose several photos.
+    Select,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -98,6 +103,32 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             ]);
             path(&[[0.0, -0.25], [0.5, 0.25]]);
             path(&[[0.5, -0.25], [0.0, 0.25]]);
+        }
+        Icon::Search => {
+            let circle = arc(0.6, 0.0, TAU);
+            path(
+                &circle
+                    .iter()
+                    .map(|[x, y]| [x - 0.2, y - 0.2])
+                    .collect::<Vec<_>>(),
+            );
+            path(&[[0.24, 0.24], [0.9, 0.9]]);
+        }
+        Icon::Help => {
+            // Over the top, and in to the middle.
+            let mut line = arc(0.42, -PI, 0.3 * PI);
+            line.iter_mut().for_each(|at| at[1] -= 0.42);
+            line.extend([[0.0, 0.12], [0.0, 0.38]]);
+            path(&line);
+            path(&[[0.0, 0.78], [0.0, 0.84]]);
+        }
+        Icon::Select => {
+            // A line around something, with gaps.
+            for i in 0..8 {
+                let from = i as f32 / 8.0 * TAU;
+                path(&arc(0.85, from, from + 0.055 * TAU));
+            }
+            path(&[[-0.35, 0.0], [-0.08, 0.27], [0.38, -0.27]]);
         }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);

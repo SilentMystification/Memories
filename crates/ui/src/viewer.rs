@@ -3,8 +3,9 @@
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
+use crate::help::Help;
 use crate::icons::Icon;
-use crate::menu::{ease, Choice, Menu};
+use crate::menu::{ease, own_group, own_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{criterion_name, Change, Panel};
 use crate::photos::{
@@ -23,7 +24,7 @@ use memories_engine::{
     fields, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -43,6 +44,11 @@ const SETTINGS: u64 = 900;
 const ADD_FOLDER: u64 = 901;
 const SHOW_ALL: u64 = 902;
 const LEAVE_DUPLICATES: u64 = 904;
+const SEARCH: u64 = 1100;
+const SELECT: u64 = 1101;
+const CHOSEN: u64 = 1102;
+const LEAVE_SEARCH: u64 = 1103;
+const HELP: u64 = 1110;
 /// Tabs count up from here.
 const TABS: u64 = 4000;
 const CLOSE_TAB: u64 = 3999;
@@ -91,6 +97,51 @@ pub enum Action {
     /// The tab in front, or the window if it is the only one.
     CloseWindow,
     ToggleFullscreen,
+}
+
+/// Chosen photos that get a line around them. More could not be told apart.
+const MOST_OUTLINED: usize = 5000;
+
+/// The area inside a line, in small squares. Asking for a point takes the same time
+/// however long the line is.
+struct Lasso {
+    columns: usize,
+    inside: Vec<bool>,
+}
+
+impl Lasso {
+    const CELL: f32 = 3.0;
+
+    /// Closes the line between its ends.
+    fn new(line: &[Point], size: [f32; 2]) -> Self {
+        let [columns, rows] = size.map(|side| (side / Self::CELL).ceil().max(1.0) as usize);
+        let mut inside = vec![false; columns * rows];
+        for row in 0..rows {
+            let y = (row as f32 + 0.5) * Self::CELL;
+            // Where the line crosses this height.
+            let next = line.iter().cycle().skip(1);
+            let mut crossings: Vec<f32> = line
+                .iter()
+                .zip(next)
+                .filter(|(a, b)| (a[1] <= y) != (b[1] <= y))
+                .map(|(a, b)| a[0] + (y - a[1]) / (b[1] - a[1]) * (b[0] - a[0]))
+                .collect();
+            crossings.sort_by(f32::total_cmp);
+            for pair in crossings.as_chunks::<2>().0 {
+                let cell = |x: f32| ((x / Self::CELL).round().max(0.0) as usize).min(columns);
+                inside[row * columns..][cell(pair[0])..cell(pair[1])].fill(true);
+            }
+        }
+        Self { columns, inside }
+    }
+
+    fn contains(&self, [x, y]: Point) -> bool {
+        if x < 0.0 || y < 0.0 {
+            return false;
+        }
+        let (column, row) = ((x / Self::CELL) as usize, (y / Self::CELL) as usize);
+        column < self.columns && self.inside.get(row * self.columns + column) == Some(&true)
+    }
 }
 
 /// When a window has to be drawn again.
@@ -156,6 +207,7 @@ pub struct Viewer {
     interaction: Interaction,
     ui_pointer: Option<UiPointer>,
     panel: Panel,
+    help: Help,
     cursor: Point,
 
     scene: Arc<Scene>,
@@ -165,6 +217,12 @@ pub struct Viewer {
     focused: Option<usize>,
     /// The photo that keys act on while none is open.
     selected: Option<usize>,
+    /// Photos chosen together. The menu and the keys act on all of them.
+    chosen: HashSet<PhotoId>,
+    /// Photos are chosen by drawing around them and by tapping.
+    choosing: bool,
+    /// What has been drawn since the finger or button went down.
+    lasso: Option<Vec<Point>>,
     /// The first-time setup is shown although there are photos.
     setup: bool,
     /// The zoom at which `focused` was opened.
@@ -233,11 +291,15 @@ impl Viewer {
             interaction: Interaction::default(),
             ui_pointer: None,
             panel: Panel::default(),
+            help: Help::default(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
             placed: false,
             focused: None,
             selected: None,
+            chosen: HashSet::new(),
+            choosing: false,
+            lasso: None,
             opened_zoom: 0.0,
             setup: false,
             message: None,
@@ -274,6 +336,7 @@ impl Viewer {
     pub fn set_insets(&mut self, insets: [f32; 4]) {
         self.insets = insets;
         self.panel.insets = insets;
+        self.help.insets = insets;
     }
 
     /// A menu or question is open, for which [`Viewer::set_off_screen`] matters.
@@ -360,8 +423,9 @@ impl Viewer {
     }
 
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
-        let regrouped =
-            scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
+        let regrouped = scene.criteria != self.scene.criteria
+            || scene.duplicates != self.scene.duplicates
+            || scene.search != self.scene.search;
         let respaced = scene.spacing != self.scene.spacing;
         let all_shown = self.shows_all();
         let radius = |scene: &Scene| scene.layout.groups.first().map_or(1.0, |g| g.radius);
@@ -425,11 +489,21 @@ impl Viewer {
         }
         if let Some(picker) = &mut self.picker {
             picker.renew(&scene.snapshot.fields);
+            if picker.is_search() {
+                picker.found(&scene);
+            }
+        }
+        if !self.chosen.is_empty() {
+            // Nobody should change photos that are not shown.
+            let shown: HashSet<PhotoId> =
+                (0..scene.base.len()).map(|i| scene.photo_id(i)).collect();
+            self.chosen.retain(|photo| shown.contains(photo));
         }
         self.scene = scene;
         self.motion.place(&self.scene);
         if self.scene.base.is_empty() {
-            self.placed = false;
+            // What is found next comes from where the view is.
+            self.placed &= !self.scene.search.is_empty();
         } else if !self.placed || (regrouped && self.focused.is_none()) {
             if !self.is_main() && self.scene.base.len() == 1 {
                 self.open_photo(Some(0));
@@ -527,6 +601,12 @@ impl Viewer {
                             .contains(pointer.start)
                         {
                             self.panel.scroll_by(dy);
+                        } else if self
+                            .help
+                            .rect(self.size, self.scale)
+                            .contains(pointer.start)
+                        {
+                            self.help.scroll_by(dy);
                         }
                         pointer.last = at;
                     }
@@ -549,11 +629,15 @@ impl Viewer {
                 } else if let Some(gesture) = self.gestures.up(id, at, time) {
                     self.gesture(shared, gesture, time);
                 }
+                if let Some(line) = self.lasso.take().filter(|line| line.len() > 2) {
+                    self.choose_inside(&line);
+                }
                 if kind == PointerKind::Touch {
                     self.interaction.hover = None;
                 }
             }
             Input::Cancel => {
+                self.lasso = None;
                 self.gestures.cancel();
                 self.ui_pointer = None;
                 self.interaction.pressed = None;
@@ -562,6 +646,8 @@ impl Viewer {
             Input::Wheel(at, notches) => {
                 if self.over_panel(at) {
                     self.panel.scroll_by(-notches * 60.0 * self.scale);
+                } else if self.over_help(at) {
+                    self.help.scroll_by(-notches * 60.0 * self.scale);
                 } else {
                     self.wheel(at, 1.25f32.powf(notches));
                 }
@@ -569,6 +655,8 @@ impl Viewer {
             Input::Scroll(dx, dy) => {
                 if self.over_panel(self.cursor) {
                     self.panel.scroll_by(-dy);
+                } else if self.over_help(self.cursor) {
+                    self.help.scroll_by(-dy);
                 } else {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
@@ -580,7 +668,9 @@ impl Viewer {
                     self.gesture(shared, Gesture::LongPress(at), time);
                 }
             }
-            Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {}
+            Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
+                self.search_as_typed(shared);
+            }
             Input::Key(key) => {
                 self.zooming_on = None;
                 self.key(shared, key);
@@ -590,6 +680,7 @@ impl Viewer {
                 if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
                     picker.typed(&text, known);
                 }
+                self.search_as_typed(shared);
             }
         }
     }
@@ -612,11 +703,52 @@ impl Viewer {
         self.camera.zoom_to(at, factor);
     }
 
+    fn over_help(&self, at: Point) -> bool {
+        self.help.is_visible() && self.help.rect(self.size, self.scale).contains(at)
+    }
+
+    /// One at a time, because both hardly fit beside each other.
+    fn toggle_help(&mut self) {
+        self.help.open = !self.help.open;
+        self.panel.open &= !self.help.open;
+    }
+
     fn over_panel(&self, at: Point) -> bool {
         self.panel.is_visible() && self.panel.rect(self.size, self.scale).contains(at)
     }
 
     fn gesture(&mut self, shared: &Shared, gesture: Gesture, now: f64) {
+        if self.choosing {
+            match gesture {
+                Gesture::Touch => self.lasso = Some(vec![self.cursor]),
+                Gesture::Pan(..) if self.lasso.is_some() => {
+                    let cursor = self.cursor;
+                    let line = self.lasso.get_or_insert_with(Vec::new);
+                    let far = |last: &Point| {
+                        (last[0] - cursor[0]).hypot(last[1] - cursor[1]) > 4.0 * self.scale
+                    };
+                    if line.last().is_none_or(far) {
+                        line.push(cursor);
+                    }
+                    return;
+                }
+                // Two fingers move the view.
+                Gesture::Zoom(..) => self.lasso = None,
+                Gesture::Fling(..) if self.lasso.is_some() => return,
+                Gesture::Tap(at) if self.menu.is_none() && !self.panel.open && !self.help.open => {
+                    if let Some(index) = self.photo_under(at) {
+                        let photo = self.scene.photo_id(index);
+                        self.motion.shake(index, CLICKED);
+                        if !self.chosen.remove(&photo) {
+                            self.chosen.insert(photo);
+                        }
+                    }
+                    return;
+                }
+                Gesture::DoubleTap(_) => return,
+                _ => {}
+            }
+        }
         if gesture != Gesture::Touch {
             self.first_tap = None;
         }
@@ -630,8 +762,8 @@ impl Viewer {
             Gesture::Tap(at) => {
                 if self.close_arrival() || self.close_picker() || self.close_menu() {
                     // Tapping beside the menu only closes it.
-                } else if self.panel.open {
-                    self.panel.open = false;
+                } else if self.panel.open || self.help.open {
+                    (self.panel.open, self.help.open) = (false, false);
                 } else if !self.select(at) {
                     // This flies somewhere, so it waits until it is certain that no
                     // second tap follows.
@@ -728,9 +860,20 @@ impl Viewer {
         self.camera.settle();
         let canvas = self.camera.to_canvas(at);
         let photo = photo_at(&self.scene, &self.motion, canvas);
+        // All chosen photos together, unless this is about another one.
+        let known = photo.is_none_or(|i| self.chosen.contains(&self.scene.photo_id(i)));
+        if let Some(index) = self.first_chosen().filter(|_| known) {
+            return self.open_menu_for_chosen(at, photo.unwrap_or(index));
+        }
         // A group of everything would only repeat this window.
         let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
-        self.menu = Menu::new(at, &self.scene, photo, group, self.windows);
+        self.menu = Menu::new(at, &self.scene, photo, group, 0, self.windows);
+        self.interaction.focus = None;
+    }
+
+    fn open_menu_for_chosen(&mut self, at: Point, index: usize) {
+        let many = self.chosen.len();
+        self.menu = Menu::new(at, &self.scene, Some(index), None, many, self.windows);
         self.interaction.focus = None;
     }
 
@@ -767,6 +910,68 @@ impl Viewer {
         found
     }
 
+    /// Shows what the text finds, while it is typed.
+    fn search_as_typed(&mut self, shared: &Shared) {
+        let picker = self.picker.as_ref().filter(|picker| picker.is_search());
+        if let Some(picker) = picker.filter(|picker| picker.is_open()) {
+            shared.engine.search(&picker.text);
+        }
+    }
+
+    fn open_search(&mut self) {
+        let text = self.scene.search.clone();
+        (self.panel.open, self.help.open) = (false, false);
+        self.close_menu();
+        self.pick(Purpose::Search, "Search".into(), text);
+        if let Some(picker) = &mut self.picker {
+            picker.found(&self.scene);
+        }
+    }
+
+    /// The photos that keys and the menu act on: all that are chosen, or this one.
+    fn acted_on(&self, index: usize) -> Vec<PhotoId> {
+        let photo = self.scene.photo_id(index);
+        if self.chosen.contains(&photo) {
+            self.chosen.iter().copied().collect()
+        } else {
+            vec![photo]
+        }
+    }
+
+    /// Any of the chosen photos, by its place in the scene.
+    fn first_chosen(&self) -> Option<usize> {
+        if self.chosen.is_empty() {
+            return None;
+        }
+        let mut all = 0..self.scene.base.len();
+        all.find(|&index| self.chosen.contains(&self.scene.photo_id(index)))
+    }
+
+    fn stop_choosing(&mut self) {
+        self.chosen.clear();
+        (self.choosing, self.lasso) = (false, None);
+    }
+
+    /// Adds the photos whose middle is inside the line that was drawn.
+    fn choose_inside(&mut self, line: &[Point]) {
+        let inside = Lasso::new(line, self.size);
+        // Smaller ones do not visibly leave their places.
+        let exact = self.camera.view.zoom * 0.83 > 12.0 * self.scale as f64;
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let photo = &self.scene.base[index];
+            let [x, y] = if exact {
+                self.motion.photo(&self.scene, index)
+            } else {
+                let [x, y] = self.motion.group(photo.group as usize);
+                [x + photo.x as f64, y + photo.y as f64]
+            };
+            if inside.contains(self.camera.to_window(x, y)) {
+                self.chosen.insert(self.scene.photo_id(index));
+            }
+        }
+    }
+
     /// Returns whether the picker uses this key.
     fn picker_key(&mut self, shared: &mut Shared, key: Key) -> bool {
         let known = &self.scene.snapshot.fields;
@@ -774,7 +979,13 @@ impl Viewer {
             return false;
         };
         match key {
-            Key::Escape => picker.close(),
+            Key::Escape => {
+                // Not what was found before it was opened again.
+                if picker.is_search() {
+                    shared.engine.search("");
+                }
+                picker.close();
+            }
             Key::Backspace => picker.erase(known),
             Key::Up | Key::Down => picker.select(key == Key::Down),
             Key::Tab(_) => picker.complete(known),
@@ -790,6 +1001,12 @@ impl Viewer {
     }
 
     fn answer(&mut self, shared: &mut Shared, answer: Answer) {
+        if let Answer::Search(text) = answer {
+            if let Some(picker) = &mut self.picker {
+                picker.set_text(text, &self.scene.snapshot.fields);
+            }
+            return self.search_as_typed(shared);
+        }
         if let Answer::AddKeyword(..) | Answer::RemoveKeyword(..) = answer {
             // Stays open for more of them, and shows what there is.
             if let Some(picker) = &mut self.picker {
@@ -799,6 +1016,17 @@ impl Viewer {
             self.close_picker();
         }
         match answer {
+            Answer::Found | Answer::Search(_) => {}
+            Answer::AskName(text) => {
+                let title = format!("Group for “{text}”");
+                self.pick(Purpose::SaveSearch(text), title, String::new());
+            }
+            Answer::SaveSearch(text, name) => {
+                shared
+                    .notices
+                    .confirm(&format!("Saved as the group {name}"));
+                shared.engine.save_search(&text, &name);
+            }
             Answer::AddKeyword(Target::Photo(files), name) => {
                 shared.engine.assign(files, fields::KEYWORD, &name);
             }
@@ -832,20 +1060,68 @@ impl Viewer {
     }
 
     fn pick_for_photo(&mut self, index: usize) {
-        let photos = vec![self.scene.photo_id(index)];
-        let title = "Add photo to a group".into();
+        let photos = self.acted_on(index);
+        let title = match photos.len() {
+            1 => "Add photo to a group".into(),
+            count => format!("Add {count} photos to a group"),
+        };
         self.pick(Purpose::Assign(photos), title, String::new());
     }
 
+    /// Asks for a new name for the group under the mouse, or for that of the selected
+    /// photo. Years, places and so on have the names that they have.
+    fn rename_group(&mut self) {
+        let under = self.interaction.hover.and_then(|at| {
+            let canvas = self.camera.to_canvas(at);
+            group_at(&self.scene, &self.motion, canvas)
+        });
+        let of_photo = self.subject().map(|index| self.scene.base[index].group);
+        let mut groups = [under, of_photo].into_iter().flatten();
+        let found = groups.find_map(|group| {
+            let group = own_group(&self.scene, group)?;
+            own_value(&self.scene, group)
+        });
+        match found {
+            Some(value) => {
+                self.close_menu();
+                self.pick_name(value);
+            }
+            None => self.show_message("Only groups that you made can be renamed".into()),
+        }
+    }
+
+    fn pick_name(&mut self, value: u32) {
+        let known = self.scene.snapshot.fields.value(value);
+        let name = known.map(|v| v.name.clone()).unwrap_or_default();
+        self.pick(Purpose::Rename(value), format!("Rename {name}"), name);
+    }
+
     fn pick_keywords(&mut self, index: usize) {
-        let target = Target::Photo(self.scene.copies_of(index));
-        let title = "Keywords of this photo".into();
+        let (files, title) = match self.acted_on(index) {
+            photos if photos.len() > 1 => {
+                let title = format!("Keywords of {} photos", photos.len());
+                (photos, title)
+            }
+            _ => (self.scene.copies_of(index), "Keywords of this photo".into()),
+        };
+        let target = Target::Photo(files);
         self.pick(Purpose::Keywords(target), title, String::new());
+    }
+
+    /// Picks or rejects photos. `None` takes both away.
+    fn set_flag(&mut self, shared: &Shared, index: usize, flag: Option<bool>) {
+        let photos = self.acted_on(index);
+        match (flag, self.scene.snapshot.fields.flags()) {
+            (None, Some(field)) => shared.engine.clear(photos, field),
+            (None, None) => {}
+            (Some(true), _) => shared.engine.assign(photos, fields::FLAG, fields::PICKED),
+            (Some(false), _) => shared.engine.assign(photos, fields::FLAG, fields::REJECTED),
+        }
     }
 
     /// 0 takes the stars away.
     fn set_stars(&mut self, shared: &Shared, index: usize, stars: u8) {
-        let photos = vec![self.scene.photo_id(index)];
+        let photos = self.acted_on(index);
         match stars {
             0 => shared.engine.clear(photos, fields::RATING),
             _ => {
@@ -856,7 +1132,7 @@ impl Viewer {
     }
 
     fn set_color(&mut self, shared: &Shared, index: usize, color: Option<u8>) {
-        let photos = vec![self.scene.photo_id(index)];
+        let photos = self.acted_on(index);
         let colors = self.scene.snapshot.fields.values_of(fields::COLOR);
         match color.and_then(|n| colors.get(n as usize)) {
             None => shared.engine.clear(photos, fields::COLOR),
@@ -897,18 +1173,20 @@ impl Viewer {
                 self.open_view(shared, view, window);
             }
             Choice::Rename(value) => {
-                let known = self.scene.snapshot.fields.value(value);
-                let name = known.map(|v| v.name.clone()).unwrap_or_default();
-                self.pick(Purpose::Rename(value), format!("Rename {name}"), name);
+                self.pick_name(value);
             }
             Choice::Delete(value) => shared.engine.remove_value(value),
             Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
             Choice::Color(index, color) => self.set_color(shared, index, color),
             Choice::Photo(index) => self.open_photo(Some(index)),
             Choice::PhotoWindow(index) | Choice::PhotoTab(index) => {
+                let photos = self.acted_on(index);
                 let view = View {
-                    title: self.photo_text(index),
-                    photos: vec![self.scene.photo_id(index)],
+                    title: match photos.len() {
+                        1 => self.photo_text(index),
+                        count => format!("{count} photos"),
+                    },
+                    photos,
                     value: None,
                     criteria: Vec::new(),
                 };
@@ -919,6 +1197,17 @@ impl Viewer {
                 let photo = self.scene.photo_id(index);
                 self.asked = Some(photo);
                 shared.engine.locate(photo);
+            }
+            Choice::Flag(index, flag) => self.set_flag(shared, index, flag),
+            Choice::Burst(index) => {
+                let shots = self.scene.bursts.get(&self.scene.photo_id(index));
+                let view = View {
+                    title: "Burst".into(),
+                    photos: shots.cloned().unwrap_or_default(),
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, window);
             }
             Choice::Copies(index) => {
                 let view = View {
@@ -1064,8 +1353,25 @@ impl Viewer {
             Key::Down => self.camera.glide(0.0, step),
             Key::Plus => self.camera.zoom_to(center, 1.6),
             Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
-            Key::Digit(n) if self.subject().is_some() => {
-                let index = self.subject().unwrap_or(0);
+            Key::Search if self.is_main() => self.open_search(),
+            Key::Select if self.choosing => self.stop_choosing(),
+            Key::Select => self.choosing = !self.is_single(),
+            Key::Flag(flag) => {
+                let Some(index) = self.subject().or_else(|| self.first_chosen()) else {
+                    return;
+                };
+                self.motion.shake(index, CLICKED);
+                let mark = self.scene.marks.get(&self.scene.photo_id(index));
+                let same = mark.is_some_and(|mark| mark.picked == Some(flag));
+                self.set_flag(shared, index, (!same).then_some(flag));
+                // On to the next one, to go through many quickly.
+                let next = Some(index + 1).filter(|i| *i < self.scene.base.len());
+                if self.focused.is_some() && !same && next.is_some() && self.chosen.is_empty() {
+                    self.open_photo(next);
+                }
+            }
+            Key::Digit(n) if self.subject().or_else(|| self.first_chosen()).is_some() => {
+                let index = self.subject().or_else(|| self.first_chosen()).unwrap_or(0);
                 self.motion.shake(index, CLICKED);
                 match n.checked_sub(6) {
                     None => self.set_stars(shared, index, n),
@@ -1078,12 +1384,12 @@ impl Viewer {
                 }
             }
             Key::Keywords => {
-                if let Some(index) = self.subject() {
+                if let Some(index) = self.subject().or_else(|| self.first_chosen()) {
                     self.pick_keywords(index);
                 }
             }
             Key::AddToGroup => {
-                if let Some(index) = self.subject() {
+                if let Some(index) = self.subject().or_else(|| self.first_chosen()) {
                     self.pick_for_photo(index);
                 }
             }
@@ -1103,6 +1409,12 @@ impl Viewer {
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
             Key::Escape if self.setup => self.setup = false,
             Key::Escape if self.panel.open => self.panel.open = false,
+            Key::Escape if self.help.open => self.help.open = false,
+            Key::Escape if self.choosing || !self.chosen.is_empty() => self.stop_choosing(),
+            // Back to everything.
+            Key::Escape if !self.scene.search.is_empty() && self.shows_all() => {
+                shared.engine.search("");
+            }
             Key::Escape if !self.is_main() && self.shows_all() => {
                 self.actions.push(Action::CloseWindow);
             }
@@ -1139,14 +1451,20 @@ impl Viewer {
                     }
                 }
             }
+            Key::Rename => self.rename_group(),
+            Key::Help => self.toggle_help(),
             Key::Debug => shared.set_overlay(!shared.overlay.is_on()),
             // The rest concerns the whole library.
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             _ if !self.is_main() => {}
-            Key::Settings => self.panel.open = !self.panel.open,
+            Key::Settings => {
+                self.panel.open = !self.panel.open;
+                self.help.open &= !self.panel.open;
+            }
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
+            Key::Search => {}
         }
     }
 
@@ -1183,6 +1501,7 @@ impl Viewer {
         let moving = busy;
         busy |= self.camera.is_pinching();
         busy |= self.panel.update(seconds);
+        busy |= self.help.update(seconds);
         if let Some(menu) = &mut self.menu {
             busy |= menu.update(seconds);
         }
@@ -1469,6 +1788,7 @@ impl Viewer {
     /// Shows which photo the keys act on, however small it is. An open photo
     /// needs no line.
     fn draw_selection(&mut self, shared: &Shared) {
+        self.draw_chosen(shared);
         let hovered = self.motion.hovered();
         if let Some(index) = hovered.filter(|i| Some(*i) != self.subject()) {
             let ink = shared.theme().ink;
@@ -1481,6 +1801,35 @@ impl Viewer {
         // Visible on any photo and any background.
         self.outline(index, 1.0 * s, 5.0 * s, alpha(theme.surface, 0.9));
         self.outline(index, 2.0 * s, 3.0 * s, theme.accent);
+    }
+
+    /// Lines around the chosen photos, as far as they can be told apart, and the line
+    /// that is being drawn.
+    fn draw_chosen(&mut self, shared: &Shared) {
+        let (s, accent) = (self.scale, shared.theme().accent);
+        if !self.chosen.is_empty() {
+            let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+            let small = self.camera.view.zoom * 0.83 < 10.0 * s as f64;
+            let all = ranges.into_iter().flatten().map(|i| i as usize);
+            let chosen = |i: &usize| self.chosen.contains(&self.scene.photo_id(*i));
+            let shown: Vec<usize> = all.filter(chosen).take(MOST_OUTLINED).collect();
+            for index in shown {
+                if small {
+                    let at = self.photo_position(index);
+                    self.shapes.circle(at, 2.5 * s, accent, 0.0, accent);
+                } else {
+                    self.outline(index, 1.0 * s, 3.0 * s, accent);
+                }
+            }
+        }
+        if let Some(line) = &self.lasso {
+            for pair in line.windows(2) {
+                self.shapes.line(pair[0], pair[1], 2.5 * s, accent);
+            }
+            if let [first, .., last] = line[..] {
+                self.shapes.line(last, first, 1.0 * s, alpha(accent, 0.5));
+            }
+        }
     }
 
     /// A point on a photo, which may be tilted. `dx` and `dy` are pixels from its
@@ -1502,12 +1851,16 @@ impl Viewer {
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             let copies = self.scene.copies[index];
-            if copies < 2 {
+            let burst = self.scene.bursts.get(&self.scene.photo_id(index));
+            if copies < 2 && burst.is_none() {
                 continue;
             }
             let [x, y] = self.photo_position(index);
             let photo = &self.scene.base[index];
-            let text = format!("×{copies}");
+            let text = match burst {
+                Some(shots) => format!("{} shots", shots.len()),
+                None => format!("×{copies}"),
+            };
             let size = 13.0 * s;
             let width = shared.text.width(&text, size) + 14.0 * s;
             let (w, h) = (photo.width * zoom, photo.height * zoom);
@@ -1539,11 +1892,16 @@ impl Viewer {
             let [x, y] = self.photo_position(index);
             let photo = &self.scene.base[index];
             let (size, dot) = (11.0 * s, 14.0 * s);
-            let text = "★".repeat(mark.stars.into());
+            let flag = match mark.picked {
+                None => "",
+                Some(true) => "✓",
+                Some(false) => "✕",
+            };
+            let text = format!("{flag}{}", "★".repeat(mark.stars.into()));
             let stars = shared.text.width(&text, size);
             let color = mark.color.and_then(|n| LABELS.get(n as usize));
             let dots = if color.is_some() { dot } else { 0.0 };
-            let between = if color.is_some() && mark.stars > 0 {
+            let between = if color.is_some() && !text.is_empty() {
                 3.0 * s
             } else {
                 0.0
@@ -1661,6 +2019,8 @@ impl Viewer {
             Rect::new(x, top + margin, target, target)
         };
         let main = self.id == MAIN_VIEW;
+        let right_of_buttons = place(4.0).x;
+        let single = !main && self.scene.base.len() == 1;
         if setup {
             // Nothing behind it can be reached.
             ui.surface(Rect::new(0.0, 0.0, w, h), 0.0);
@@ -1676,6 +2036,53 @@ impl Viewer {
         if !setup && ui.icon_button(SHOW_ALL, show_all, Icon::ShowAll) {
             (self.focused, self.selected) = (None, None);
             self.camera.show_all();
+        }
+        let mut search = false;
+        let mut choose = false;
+        let mut about = None;
+        if !setup && !empty {
+            let mut next = main as u32 as f32 + 1.0;
+            if main {
+                search = ui.icon_button(SEARCH, place(next), Icon::Search);
+                next += 1.0;
+            }
+            if single {
+                // There is nothing to choose from.
+            } else if ui.icon_button(SELECT, place(next), Icon::Select) {
+                choose = true;
+            }
+            // Beside the buttons, or below them if the window is narrow.
+            let mut line = {
+                let x = place(next + 1.0).x + 4.0 * s;
+                let beside = w - right - x - 2.0 * (target + 8.0 * s) - 2.0 * margin;
+                if beside >= 200.0 * s {
+                    Rect::new(x, top + margin, beside.min(320.0 * s), target)
+                } else {
+                    let room = w - left - right - 2.0 * margin;
+                    let y = top + 2.0 * margin + target;
+                    Rect::new(left + margin, y, room.min(320.0 * s), target)
+                }
+            };
+            if self.choosing || !self.chosen.is_empty() {
+                let label = match self.chosen.len() {
+                    0 => "Draw around photos, or tap them".to_owned(),
+                    1 => "1 photo chosen: what to do…".to_owned(),
+                    count => format!("{count} photos chosen: what to do…"),
+                };
+                ui.surface(line, 14.0);
+                if ui.button(CHOSEN, line, None, &label, true) {
+                    about = Some([line.x, line.y + line.h]);
+                }
+                line.y += target + margin;
+            }
+            if main && !self.scene.search.is_empty() {
+                let count = self.scene.layout.groups.first().map_or(0, |all| all.count);
+                let label = format!("“{}”  ·  {count}  ·  Show all", self.scene.search.trim());
+                ui.surface(line, 14.0);
+                if ui.button(LEAVE_SEARCH, line, None, &label, false) {
+                    shared.engine.search("");
+                }
+            }
         }
         // The question about new files needs the same place.
         if main && !failed && (empty || setup) && self.arrival.is_none() {
@@ -1695,9 +2102,15 @@ impl Viewer {
         if self.scene.duplicates {
             let sets = self.scene.layout.groups.len().saturating_sub(1);
             let label = format!("{sets} duplicated   ·   Show all photos");
-            let x = place(2.0).x;
-            let width = (260.0 * s).min(w - right - x - target - 2.0 * margin);
-            let rect = Rect::new(x, top + margin, width, target);
+            let x = place(4.0).x;
+            let beside = w - right - x - 2.0 * (target + 8.0 * s) - 2.0 * margin;
+            let rect = if beside >= 200.0 * s {
+                Rect::new(x, top + margin, beside.min(260.0 * s), target)
+            } else {
+                let room = w - left - right - 2.0 * margin;
+                let y = top + 2.0 * margin + target;
+                Rect::new(left + margin, y, room.min(260.0 * s), target)
+            };
             ui.surface(rect, 14.0);
             if ui.button(LEAVE_DUPLICATES, rect, None, &label, false) {
                 shared.engine.show_all_photos();
@@ -1743,6 +2156,15 @@ impl Viewer {
             && ui.turning_button(SETTINGS, gear, Icon::Settings, angle)
         {
             self.panel.open = true;
+            self.help.open = false;
+        }
+        // Not on phones, which have no keys, nor where there is no room for it.
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let question = Rect::new(gear.x - target - 8.0 * s, gear.y, target, target);
+        let room = question.x >= right_of_buttons;
+        let mut help = false;
+        if main && !setup && !phone && room && !self.panel.open {
+            help = ui.icon_button(HELP, question, Icon::Help);
         }
         if main {
             // Below the gear, and beside the settings while there is room.
@@ -1766,6 +2188,9 @@ impl Viewer {
                 .draw(&mut ui, area, shared.photos.originals())
         });
         self.panel.overlay = on;
+        if self.help.is_visible() {
+            self.help.draw(&mut ui, [w, h]);
+        }
         ui.steady = true;
         let change = if self.panel.is_visible() {
             self.panel.draw(
@@ -1798,6 +2223,7 @@ impl Viewer {
             .as_mut()
             .and_then(|menu| menu.draw(&mut ui, inside));
         let known = &self.scene.snapshot.fields;
+        let was_closing = self.picker.as_ref().is_none_or(|picker| !picker.is_open());
         let picker = self.picker.as_mut();
         let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
         let arrival = self.arrival.as_mut();
@@ -1815,8 +2241,29 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
+        let was_search = self.picker.as_ref().is_some_and(Picker::is_search);
         if let Some(answer) = answer {
             self.answer(shared, answer);
+        } else if was_search && !was_closing && !self.wants_text() {
+            // Closed with its button.
+            shared.engine.search("");
+        } else {
+            // Something was typed with the keys on the screen.
+            self.search_as_typed(shared);
+        }
+        if search {
+            self.open_search();
+        }
+        if help {
+            self.toggle_help();
+        }
+        if choose && (self.choosing || !self.chosen.is_empty()) {
+            self.stop_choosing();
+        } else if choose {
+            self.choosing = true;
+        }
+        if let (Some(at), Some(index)) = (about, self.first_chosen()) {
+            self.open_menu_for_chosen(at, index);
         }
         match arrived {
             None => {}
@@ -1936,6 +2383,14 @@ impl Viewer {
     #[doc(hidden)]
     pub fn focused_control(&self) -> Option<u64> {
         self.interaction.focus
+    }
+
+    /// For tests: sorted.
+    #[doc(hidden)]
+    pub fn chosen(&self) -> Vec<PhotoId> {
+        let mut all: Vec<PhotoId> = self.chosen.iter().copied().collect();
+        all.sort_unstable();
+        all
     }
 
     #[doc(hidden)]
@@ -2067,5 +2522,34 @@ mod tests {
             assert_eq!(fitting_scale([800.0, 600.0], odd), 1.0);
         }
         assert!(fitting_scale([0.0, 0.0], 1.0) > 0.0);
+    }
+
+    #[test]
+    fn a_line_has_an_inside() {
+        // Two spikes, of which the space between them is outside.
+        let line = [
+            [10.0, 90.0],
+            [30.0, 10.0],
+            [50.0, 80.0],
+            [70.0, 10.0],
+            [90.0, 90.0],
+        ];
+        let lasso = Lasso::new(&line, [100.0, 100.0]);
+        for at in [[30.0, 50.0], [70.0, 50.0], [50.0, 86.0]] {
+            assert!(lasso.contains(at), "{at:?}");
+        }
+        for at in [
+            [50.0, 40.0],
+            [5.0, 50.0],
+            [50.0, 97.0],
+            [-1.0, 50.0],
+            [500.0, 50.0],
+        ] {
+            assert!(!lasso.contains(at), "{at:?}");
+        }
+        assert!(!Lasso::new(&[], [0.0; 2]).contains([0.0; 2]));
+        // Also far outside of the window.
+        let all = [[-1e6, -1e6], [1e6, -1e6], [1e6, 1e6], [-1e6, 1e6]];
+        assert!(Lasso::new(&all, [100.0, 100.0]).contains([99.0, 1.0]));
     }
 }

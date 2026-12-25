@@ -10,6 +10,13 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - Location: one button and a slider from neighborhood to continent. Coordinates never leave the computer. GeoNames has to be named (CC BY 4.0).
 - Chosen by the assistant: districts and suburbs belong to the large city at the level "City", or the Eiffel Tower would be in "Paris 16 Passy".
 
+## 2026-12-25: organizing large libraries
+- The user agreed to six ideas: search, choosing many photos, pick and reject, bursts as one photo, trips, saved searches. Lightroom import was proposed by the user and is **open**: two questions about it are not answered yet.
+- "our search should be as powerful as possible", and "Typo tolerance is A+".
+- The tilde key opens the search. Tab was tried for it and taken back: "tab strictly is for kb movement". The background gets darker behind the search, and an empty field shows examples.
+- F1 shows all shortcuts on a panel from the left, "similar to the settings", with a ? button.
+- F2 renames a group, if it is not one of the built-in ones. What points to the group has to follow.
+
 ## 2026-12-25: a living cloud (branch `cloud/living-cloud`)
 - Goal in the user's words: "the screen is never truly still and theres lots of visual feedback to the user's interactions", but "subtle not in yo face". **Movement belongs to the distance: "when we focus in we shouldnt distract the user with motion".**
 - One click selects a photo at any zoom, and the keys act on it. A double click enlarges it to the largest thumbnail size. A double click beside photos does nothing.

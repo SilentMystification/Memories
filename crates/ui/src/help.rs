@@ -1,0 +1,158 @@
+//! All shortcuts, on a panel that slides in from the left.
+
+use crate::icons::Icon;
+use crate::theme::alpha;
+use crate::widgets::{Id, Widgets, TARGET};
+use crate::Rect;
+
+/// Logical pixels.
+const WIDTH: f32 = 400.0;
+const PADDING: f32 = 20.0;
+const GAP: f32 = 8.0;
+const ROW: f32 = 34.0;
+const CLOSE: Id = 1111;
+
+type Rows = &'static [(&'static [&'static str], &'static str)];
+
+/// What `key` and `tab_key` in the app's `window.rs` know, and what the mouse does.
+pub const SHORTCUTS: [(&str, Rows); 5] = [
+    (
+        "Look around",
+        &[
+            (&["Wheel", "+", "-"], "Zoom"),
+            (&["Drag", "Arrows"], "Move"),
+            (&["Home"], "Show everything"),
+            (&["Esc"], "Back out, close what is open"),
+            (&["F", "F11"], "Full screen"),
+        ],
+    ),
+    (
+        "Find",
+        &[
+            (&["~", "/", "Ctrl F"], "Search"),
+            (&["D"], "Find duplicates"),
+        ],
+    ),
+    (
+        "Photos",
+        &[
+            (&["Click"], "Select a photo"),
+            (&["Double click"], "Enlarge it"),
+            (&["Enter"], "Open it in the whole window"),
+            (&["←", "→"], "Next photo while one is open"),
+            (&["Right click", "M"], "Menu"),
+            (&["0 to 5"], "Stars"),
+            (&["6 to 9"], "Color"),
+            (&["P"], "Pick, and on to the next one"),
+            (&["X"], "Reject, and on to the next one"),
+            (&["K"], "Keywords"),
+            (&["G"], "Add to a group"),
+            (&["F2"], "Rename a group you made"),
+        ],
+    ),
+    (
+        "Many photos",
+        &[
+            (&["L"], "Draw around photos, or click them"),
+            (&["Esc"], "Choose none"),
+        ],
+    ),
+    (
+        "Program",
+        &[
+            (&["F1"], "This list"),
+            (&["Tab", "Shift Tab"], "Next control, Enter presses it"),
+            (&["S"], "Settings"),
+            (&["O"], "Add a folder"),
+            (&["F5"], "Look for new and changed files"),
+            (&["Ctrl Tab"], "Next tab"),
+            (&["Ctrl W"], "Close the tab"),
+            (&["F3"], "Debug overlay"),
+        ],
+    ),
+];
+
+#[derive(Default)]
+pub struct Help {
+    pub open: bool,
+    /// Parts of the window that the system covers: left, top, right, bottom.
+    pub insets: [f32; 4],
+    /// 0 is hidden, 1 fully visible.
+    shown: f32,
+    scroll: f32,
+    /// Highest useful value of `scroll`.
+    overflow: f32,
+}
+
+impl Help {
+    /// Returns whether it is still moving. As fast as the settings.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        let goal = self.open as u32 as f32;
+        let step = 1.0 - (-seconds / 0.06).exp() as f32;
+        self.shown += (goal - self.shown) * step;
+        if (goal - self.shown).abs() < 0.003 {
+            self.shown = goal;
+        }
+        self.shown != goal
+    }
+
+    pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
+        let width = (WIDTH * scale + self.insets[0]).min(w);
+        Rect::new(width * (self.shown - 1.0), 0.0, width, h)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.shown > 0.0
+    }
+
+    pub fn scroll_by(&mut self, pixels: f32) {
+        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+    }
+
+    pub fn draw(&mut self, ui: &mut Widgets, window: [f32; 2]) {
+        let s = ui.scale;
+        let panel = self.rect(window, s);
+        ui.surface(panel, 0.0);
+        let [beside, above, _, below] = self.insets;
+        let (gap, target) = (GAP * s, TARGET * s);
+        let left = panel.x + beside + PADDING * s;
+        let width = panel.w - beside - 2.0 * PADDING * s;
+        let middle = above + gap + target / 2.0;
+        ui.label("Shortcuts", left, middle, width, 20.0, 1.0);
+        let close = Rect::new(left + width - target, above + gap, target, target);
+        // Not while it slides in, when it would be outside the window.
+        if close.x >= 0.0 && ui.icon_button(CLOSE, close, Icon::Close) {
+            self.open = false;
+        }
+
+        let top = above + target + 2.0 * gap;
+        ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
+        self.scroll = self.scroll.clamp(0.0, self.overflow);
+        let mut y = top - self.scroll;
+        for (heading, rows) in SHORTCUTS {
+            y += 10.0 * s;
+            ui.label(heading, left, y + 10.0 * s, width, 13.0, 0.7);
+            y += 26.0 * s;
+            for (keys, what) in rows {
+                let middle = y + ROW * s / 2.0;
+                let mut x = left;
+                for key in *keys {
+                    let wide = ui.text.width(key, 13.0 * s) + 16.0 * s;
+                    let cap = Rect::new(x, middle - 12.0 * s, wide.max(26.0 * s), 24.0 * s);
+                    let (fill, line) = (alpha(ui.theme.ink, 0.1), alpha(ui.theme.ink, 0.3));
+                    ui.shapes.bordered(cap, 6.0 * s, fill, s.max(1.0), line);
+                    let inside = (cap.w - wide) / 2.0 + 8.0 * s;
+                    ui.label(key, x + inside, middle, wide, 13.0, 1.0);
+                    x += cap.w + 5.0 * s;
+                }
+                // Below each other, whatever the keys are, as far as they allow it.
+                let at = (left + 150.0 * s).max(x + 5.0 * s);
+                ui.label(what, at, middle, (left + width - at).max(1.0), 14.0, 0.95);
+                y += ROW * s;
+            }
+        }
+        y += 2.0 * gap + below;
+        self.overflow = (y + self.scroll - window[1]).max(0.0);
+        ui.clip(None);
+    }
+}

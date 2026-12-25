@@ -751,10 +751,7 @@ fn everything_works_with_keys() {
     assert_eq!(test.viewer.focused(), None);
 
     // Tab reaches the settings button, and Enter presses it.
-    for _ in 0..3 {
-        test.input(Input::Key(Key::Tab(false)));
-        test.frame();
-    }
+    test.tab_to(SETTINGS);
     test.input(Input::Key(Key::Enter));
     test.rest();
     assert!(test.viewer.target_rect(CLOSE).is_some());
@@ -1186,10 +1183,7 @@ fn notices_can_be_closed_with_fingers_mouse_and_keys() {
         match kind {
             Some(kind) => test.tap(kind, [x, y]),
             None => {
-                // After add folder, show all and settings.
-                for _ in 0..4 {
-                    test.input(Input::Key(Key::Tab(false)));
-                }
+                test.tab_to(card);
                 test.input(Input::Key(Key::Enter));
                 test.rest();
             }
@@ -1672,6 +1666,320 @@ fn photos_and_groups_get_keywords() {
     test.tap(Mouse, at);
     test.input(Input::Key(Key::Keywords));
     assert!(test.viewer.wants_text());
+}
+
+const SEARCH: u64 = 1100;
+const SELECT: u64 = 1101;
+const CHOSEN: u64 = 1102;
+const LEAVE_SEARCH: u64 = 1103;
+const PICK: u64 = 952;
+const REJECT: u64 = 953;
+const ROWS: u64 = 3010;
+
+impl Test {
+    fn shown(&self) -> usize {
+        self.viewer.scene().base.len()
+    }
+
+    /// Moves the keyboard focus on until a control has it.
+    fn tab_to(&mut self, id: u64) {
+        for _ in 0..30 {
+            self.input(Input::Key(Key::Tab(false)));
+            self.frame();
+            if self.viewer.focused_control() == Some(id) {
+                return;
+            }
+        }
+        panic!("Tab does not reach {id}");
+    }
+
+    fn write(&mut self, text: &str) {
+        self.input(Input::Text(text.into()));
+    }
+}
+
+#[test]
+fn own_groups_are_renamed_with_a_key() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(2);
+    test.input(Input::Move(Mouse, 7, at));
+    test.input(Input::Key(Key::Rename));
+    assert!(!test.viewer.wants_text(), "a day keeps its name");
+    assert!(test.viewer.message().unwrap().contains("Only groups"));
+
+    let photo = test.viewer.scene().photo_id(2);
+    test.tap(Mouse, at);
+    test.input(Input::Key(Key::AddToGroup));
+    test.write("Rome");
+    test.input(Input::Key(Key::Enter));
+    test.quiet();
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP), Criterion::Year];
+    test.shared.change_preferences(new);
+    test.until("the group", |t| t.groups().len() == 2);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    // The year is under the mouse, and the group is the one around it.
+    let place = |t: &Test| {
+        let scene = t.viewer.scene();
+        let index = (0..9).find(|&i| scene.photo_id(i) == photo).unwrap();
+        t.viewer.photo_position(index)
+    };
+    let rename = |test: &mut Test, name: &str| {
+        for _ in 0..80 {
+            test.input(Input::Key(Key::Backspace));
+        }
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        let name = name.to_owned();
+        test.until("the name", |t| {
+            t.groups().iter().any(|group| group.0 == name)
+        });
+        test.rest();
+    };
+    test.input(Input::Move(Mouse, 7, place(&test)));
+    test.input(Input::Key(Key::Rename));
+    assert!(test.viewer.wants_text());
+    rename(&mut test, "Roma");
+    // Without a mouse, by the photo that is selected.
+    let at = place(&test);
+    test.tap(Touch, at);
+    test.input(Input::Key(Key::Rename));
+    assert!(test.viewer.wants_text());
+    rename(&mut test, "Italy");
+}
+
+const HELP: u64 = 1110;
+const HELP_CLOSE: u64 = 1111;
+
+#[test]
+fn a_panel_lists_all_shortcuts() {
+    let Some(mut test) = Test::new() else { return };
+    let gone = |t: &Test| t.viewer.target_rect(HELP_CLOSE).is_none();
+    for kind in [None, Some(Touch), Some(Mouse)] {
+        assert!(gone(&test));
+        match kind {
+            None => test.input(Input::Key(Key::Help)),
+            Some(kind) => test.tap_control(kind, HELP),
+        }
+        test.rest();
+        let close = test.viewer.target_rect(HELP_CLOSE).unwrap();
+        assert!(close.x < 400.0, "at the left: {close:?}");
+        // It scrolls, and what is behind it does not move.
+        let (view, top) = (test.viewer.view(), test.pixels());
+        test.input(Input::Wheel([200.0, 300.0], -3.0));
+        test.rest();
+        assert!(test.pixels() != top);
+        assert_eq!(test.viewer.view(), view);
+        match kind {
+            None => test.input(Input::Key(Key::Help)),
+            Some(kind) => test.tap_control(kind, HELP_CLOSE),
+        }
+        test.rest();
+    }
+    // Only one of the two panels at a time.
+    test.input(Input::Key(Key::Help));
+    test.rest();
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    assert!(gone(&test) && test.viewer.target_rect(CLOSE).is_some());
+    test.input(Input::Key(Key::Help));
+    test.rest();
+    assert!(!gone(&test) && test.viewer.target_rect(CLOSE).is_none());
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(gone(&test));
+}
+
+#[test]
+fn a_search_shows_what_fits_while_it_is_typed() {
+    let Some(mut test) = Test::new() else { return };
+    let keyword = |test: &mut Test, i: usize, name: &str| {
+        let at = test.viewer.photo_position(i);
+        test.tap(Mouse, at);
+        test.input(Input::Key(Key::Keywords));
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        let known = name.to_owned();
+        test.until("the keyword", |t| {
+            let words = t.viewer.scene().keywords(i);
+            words.iter().any(|value| value.name == known)
+        });
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    };
+    keyword(&mut test, 2, "Holiday");
+    keyword(&mut test, 5, "Holiday");
+    keyword(&mut test, 7, "Winter");
+    test.input(Input::Key(Key::Home));
+    test.rest();
+
+    // Everything behind it gets darker, and there are examples.
+    let before = test.pixels();
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    assert!(test.viewer.wants_text());
+    let light = |pixels: &[u32]| -> u64 {
+        let bytes = pixels.iter().flat_map(|p| p.to_le_bytes());
+        bytes.map(u64::from).sum()
+    };
+    let corner = |pixels: &[u32]| pixels[5].to_le_bytes()[2];
+    let dark = test.pixels();
+    assert!(corner(&dark) < corner(&before) && light(&dark) != light(&before));
+    assert!(test.viewer.target_rect(ROWS + 5).is_some(), "six examples");
+    assert_eq!(test.shown(), 9);
+
+    // With a letter too many, and not finished. What fits is shown at once.
+    test.write("hollid");
+    test.until("two", |t| t.shown() == 2);
+    test.write("ay or winter");
+    test.until("three", |t| t.shown() == 3);
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    assert!(!test.viewer.wants_text());
+    assert_eq!(test.shown(), 3, "it stays");
+    // The button brings all back.
+    test.tap_control(Touch, LEAVE_SEARCH);
+    test.until("all", |t| t.shown() == 9);
+    test.rest();
+    assert!(test.viewer.target_rect(LEAVE_SEARCH).is_none());
+
+    // An example with a finger, then Escape, which leaves nothing behind.
+    test.tap_control(Touch, SEARCH);
+    test.tap_control(Touch, ROWS);
+    test.until("nothing", |t| t.shown() == 0);
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.until("all again", |t| t.shown() == 9);
+    test.rest();
+
+    // Tab takes over a suggestion.
+    test.tap_control(Mouse, SEARCH);
+    test.write("win");
+    test.until("one", |t| t.shown() == 1);
+    test.input(Input::Key(Key::Tab(false)));
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    test.until("the whole word", |t| t.viewer.scene().search == "Winter ");
+    assert_eq!(test.shown(), 1);
+}
+
+#[test]
+fn a_search_becomes_a_group_that_fills_itself() {
+    let Some(mut test) = Test::new() else { return };
+    test.tap_control(Touch, SEARCH);
+    test.write("stars>=4");
+    test.until("nothing yet", |t| t.shown() == 0);
+    test.rest();
+    // "Nothing found", then the button to save it.
+    test.tap_control(Touch, ROWS + 1);
+    test.write("Best");
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.until("all", |t| t.shown() == 9);
+    test.quiet();
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    test.until("the grouping", |t| t.viewer.scene().criteria.len() == 1);
+    assert_eq!(test.groups(), [("No group".to_owned(), 9)]);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let at = test.viewer.photo_position(3);
+    test.tap(Mouse, at);
+    test.input(Input::Key(Key::Digit(5)));
+    test.until("the group", |t| t.groups().len() == 2);
+    assert_eq!(test.groups()[0], ("Best".to_owned(), 1));
+}
+
+#[test]
+fn photos_are_picked_and_rejected() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let flag = move |t: &Test| {
+        let mark = t.viewer.scene().marks.get(&photo);
+        mark.and_then(|mark| mark.picked)
+    };
+    for kind in [Touch, Mouse] {
+        for (button, expected) in [(PICK, Some(true)), (REJECT, Some(false)), (REJECT, None)] {
+            test.menu(kind, test.viewer.photo_position(2));
+            test.tap_control(kind, button);
+            test.until("the flag", |t| flag(t) == expected);
+        }
+    }
+    // One key each, and on to the next photo.
+    test.double_tap(Mouse, test.viewer.photo_position(2));
+    let open = test.viewer.focused().unwrap();
+    test.input(Input::Key(Key::Flag(false)));
+    assert_eq!(test.viewer.focused(), Some(open + 1));
+    test.input(Input::Key(Key::Flag(true)));
+    assert_eq!(test.viewer.focused(), Some(open + 2));
+    test.until("both", |t| t.viewer.scene().marks.len() == 2);
+    // Those that were rejected, together.
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.input(Input::Key(Key::Search));
+    test.write("is:rejected");
+    test.until("one", |t| t.shown() == 1);
+    assert_eq!(test.viewer.scene().photo_id(0), photo);
+}
+
+#[test]
+fn many_photos_are_chosen_by_drawing_around_them() {
+    let Some(mut test) = Test::new() else { return };
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SELECT);
+        let view = test.viewer.view();
+        // Around the left half.
+        let line = [[20.0, 90.0], [400.0, 90.0], [400.0, 580.0], [20.0, 580.0]];
+        let inside: Vec<usize> = (0..9)
+            .filter(|&i| {
+                let [x, y] = test.viewer.photo_position(i);
+                x < 396.0 && (94.0..576.0).contains(&y)
+            })
+            .collect();
+        assert!((1..9).contains(&inside.len()), "{inside:?}");
+        test.input(Input::Down(kind, 7, line[0]));
+        for pair in line.windows(2) {
+            for step in 1..=20 {
+                let share = step as f32 / 20.0;
+                let at = |i: usize| pair[0][i] + (pair[1][i] - pair[0][i]) * share;
+                test.input(Input::Move(kind, 7, [at(0), at(1)]));
+            }
+        }
+        test.input(Input::Up(kind, 7, line[3]));
+        test.rest();
+        assert_eq!(test.viewer.view(), view, "nothing moves");
+        let chosen = test.viewer.chosen();
+        let ids = |t: &Test, some: &[usize]| -> Vec<_> {
+            let mut ids: Vec<_> = some.iter().map(|i| t.viewer.scene().photo_id(*i)).collect();
+            ids.sort_unstable();
+            ids
+        };
+        assert_eq!(chosen, ids(&test, &inside), "{kind:?}");
+        // A tap adds one more, and another takes it away.
+        let other = (0..9).find(|i| !inside.contains(i)).unwrap();
+        test.tap(kind, test.viewer.photo_position(other));
+        assert_eq!(test.viewer.chosen().len(), inside.len() + 1);
+        test.tap(kind, test.viewer.photo_position(other));
+
+        // Everything acts on all of them.
+        test.tap_control(kind, CHOSEN);
+        test.tap_control(kind, STARS + 2);
+        let count = inside.len();
+        test.until("stars", |t| t.viewer.scene().marks.len() == count);
+        test.input(Input::Key(Key::Digit(0)));
+        test.until("no stars", |t| {
+            let marks = &t.viewer.scene().marks;
+            marks.values().all(|mark| mark.stars == 0)
+        });
+        // And Escape ends it.
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        assert!(test.viewer.chosen().is_empty());
+        assert!(test.viewer.target_rect(CHOSEN).is_none());
+    }
 }
 
 const PHOTO_TAB: u64 = 908;
@@ -2548,6 +2856,16 @@ fn try_everything(test: &mut Test) {
         Escape,
         Keywords,
         Escape,
+        Rename,
+        Escape,
+        Help,
+        Help,
+        Search,
+        Escape,
+        Select,
+        Escape,
+        Flag(true),
+        Flag(false),
         Digit(0),
         Digit(3),
         Digit(7),
@@ -2775,6 +3093,9 @@ fn everything_fits_into_every_window() {
         test.input(Input::Key(Key::Settings));
         test.viewer.set_tabs(&["Library"], 0);
         test.input(Input::Key(Key::Debug));
+        test.input(Input::Key(Key::Help));
+        check(&mut test, "the shortcuts", size, false);
+        test.input(Input::Key(Key::Help));
         // An open photo, the menu, and the question for a group.
         test.input(Input::Key(Key::Enter));
         check(&mut test, "a photo", size, false);
@@ -2784,6 +3105,13 @@ fn everything_fits_into_every_window() {
             test.input(Input::Key(Key::Escape));
             test.input(Input::Key(Key::AddToGroup));
             check(&mut test, "the group", size, false);
+            test.input(Input::Key(Key::Escape));
+            test.input(Input::Key(Key::Home));
+            test.input(Input::Key(Key::Search));
+            check(&mut test, "the search", size, false);
+            test.input(Input::Key(Key::Escape));
+            test.input(Input::Key(Key::Select));
+            check(&mut test, "choosing", size, false);
             test.input(Input::Key(Key::Escape));
             test.viewer.dropped(vec![test.photos.clone()]);
             check(&mut test, "the import", size, false);

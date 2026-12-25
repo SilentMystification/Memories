@@ -77,6 +77,11 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
+| Search | button | button | ~, / or Ctrl+F |
+| Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |
+| Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
+| Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
+| All shortcuts | | button with ? | F1 |
 | Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
@@ -88,6 +93,8 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | Full screen | | | F11 or F |
 | Debug overlay | end of the settings | end of the settings | F3 |
 | Reach any control | | | Tab, Enter |
+
+The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.
 
 ## The debug overlay
 F3, or the last switch in the settings, shows numbers at the bottom left of all windows. They are new once a second. Nothing is measured while it is off, and it is off after every start.

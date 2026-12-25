@@ -1381,6 +1381,110 @@ fn everything_can_have_keywords() {
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
+#[test]
+fn bursts_show_their_best_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    // The same camera: four within seconds, then two alone. Seconds are twice the number.
+    for seed in [2, 3, 4, 5, 6, 20, 40] {
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed,
+            exif: Some(Exif {
+                make: "Test",
+                model: "One",
+                taken: &format!("2024:06:03 12:00:{seed:02}"),
+                orientation: 1,
+                gps: None,
+            }),
+            ..Default::default()
+        });
+        fs::create_dir_all(&photos).unwrap();
+        fs::write(photos.join(format!("{seed:02}.jpg")), file).unwrap();
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(7);
+    assert!(ui.scene.bursts.is_empty(), "only if the user wants it");
+    let mut new = ui.preferences.clone().unwrap();
+    new.bursts = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("bursts", |ui| ui.scene.base.len() == 3);
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let shots: Vec<_> = ui.scene.bursts.values().cloned().collect();
+    assert_eq!(shots, [ids[..5].to_vec()]);
+    // The one the user likes is on top, whatever its size.
+    ui.engine.assign(vec![ids[3]], fields::FLAG, fields::PICKED);
+    ui.until("the picked one", |ui| ui.scene.bursts.contains_key(&ids[3]));
+    ui.engine
+        .assign(vec![ids[3]], fields::FLAG, fields::REJECTED);
+    ui.until("another one", |ui| !ui.scene.bursts.contains_key(&ids[3]));
+    assert_eq!(ui.scene.marks[&ids[3]].picked, Some(false), "one flag only");
+    new.bursts = false;
+    ui.engine.set_preferences(new);
+    ui.until("all", |ui| ui.scene.base.len() == 7);
+}
+
+#[test]
+fn trips_are_groups_and_can_have_keywords() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for day in 1..=9 {
+        let at = match day {
+            6 => Some(PARIS),
+            7 => None,
+            8 => Some(PARIS),
+            _ => Some(KREUZBERG),
+        };
+        write_photo_at(&photos.join(format!("{day}.jpg")), day as u64, day, at);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(9);
+    group_by(&mut ui, &[Criterion::Trip]);
+    let expected = [("Not on a trip", 6), ("Paris, June 2024", 3)];
+    assert_eq!(sizes(&ui.scene, 1), expected);
+    let trip = ui.scene.labels.iter().position(|l| l.starts_with("Paris"));
+    let thing = ui.scene.thing(trip.unwrap() as u32).unwrap();
+    ui.engine.tag(thing, "Honeymoon");
+    group_by(&mut ui, &[Criterion::Day]);
+    ui.engine.search("honeymoon");
+    ui.until("the trip", |ui| ui.scene.base.len() == 3);
+    assert_eq!(ui.scene.criteria, [Criterion::Day], "grouped as before");
+}
+
+#[test]
+fn searching_leaves_all_places_as_they_were() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    photos_of_a_journey(&photos);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
+    ui.until_imported(5);
+    let before = ui.scene.clone();
+    ui.engine.search("berlin or france");
+    ui.until("three", |ui| ui.scene.base.len() == 3);
+    assert_eq!(ui.scene.search, "berlin or france");
+    // By the name of a file, which only the catalog on the disk knows.
+    ui.engine.search("file:3.jpg");
+    ui.until("one", |ui| ui.scene.base.len() == 1);
+    ui.engine.save_search("country:germany", "At home");
+    ui.engine.search("\"at home\"");
+    ui.until("the group", |ui| ui.scene.base.len() == 2);
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 5);
+    assert_eq!(ui.scene.layout.groups, before.layout.groups);
+    assert_eq!(ui.scene.layout.photos, before.layout.photos);
+    // Not the search, but the group is there after a restart.
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() == 5);
+    group_by(&mut ui, &[Criterion::Field(fields::GROUP)]);
+    assert_eq!(sizes(&ui.scene, 1), [("At home", 2), ("No group", 3)]);
+}
+
 /// Photos that exist only as pixels.
 #[derive(Default)]
 struct FakeAlbum {

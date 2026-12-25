@@ -3,7 +3,7 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## In progress: cloud/location-grouping
-Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 10 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
+Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 11 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
 
 **Done:**
 - All tests pass again. Causes of the failures of the day before:
@@ -15,7 +15,15 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - The wheel zooms between the mouse and the middle of the photo while that is small, and the photo stays under the mouse at every turn.
 - Grouping by location, and keywords. See `docs/architecture.md`.
 
+- Search, saved searches, picking and rejecting, choosing many photos, bursts and trips. F1 shows all shortcuts, F2 renames groups. See `docs/architecture.md`.
+
+**Open:** importing a Lightroom catalog. Asked: does the user have Lightroom Classic and a catalog to test with, and should it be imported once or stay linked?
+
 **Not verified:**
+- Bursts and trips with real photos. Their limits (`BURST_GAP`, `BURST_PHOTOS` in `scene.rs`, constants in `trips.rs`) are guesses. Moving house during a year makes the shorter of both a trip.
+- The tilde key on real keyboards. On some it is a dead key, where / and Ctrl+F work.
+- Search with 1M real photos at many different places. The first one looks up all places, about 0.7 s for 40,000 spots.
+- With more than 5,000 chosen photos in view, only that many get a line, but all are chosen.
 - Whether the new zoom feels right. Constants: `MOUSE_COUNTS` and `MOUSE_INSIDE` in `ui/src/camera.rs`.
 - Locations of real photos: only files made for the tests were read. For Canon CR3 the location comes from the box `CMT4`, tested with a file built like one. If GPS data of a RAW file is beyond its first 128 KB, it is not found, unless the preview has it.
 - Photos of the iOS library have no location yet; `AlbumPhoto` would have to carry it.

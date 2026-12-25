@@ -898,10 +898,12 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
     match key {
         WinitKey::Named(NamedKey::Tab) => Some(Key::NextTab(shift)),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("w") => Some(Key::CloseTab),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("f") => Some(Key::Search),
         _ => None,
     }
 }
 
+/// The user sees them in `memories_ui`, `help.rs`, which has to say the same.
 fn key(key: &WinitKey, shift: bool) -> Option<Key> {
     Some(match key {
         WinitKey::Named(named) => match named {
@@ -916,6 +918,8 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::ContextMenu => Key::Menu,
             NamedKey::F10 if shift => Key::Menu,
             NamedKey::Backspace => Key::Backspace,
+            NamedKey::F1 => Key::Help,
+            NamedKey::F2 => Key::Rename,
             NamedKey::F3 => Key::Debug,
             NamedKey::F5 => Key::Rescan,
             NamedKey::F11 => Key::Fullscreen,
@@ -926,6 +930,12 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "-" => Key::Minus,
             "g" | "G" => Key::AddToGroup,
             "k" | "K" => Key::Keywords,
+            // The key with the tilde, with or without shift. On some keyboards it waits
+            // for another letter, so there are others.
+            "`" | "~" | "/" => Key::Search,
+            "l" | "L" => Key::Select,
+            "p" | "P" => Key::Flag(true),
+            "x" | "X" => Key::Flag(false),
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 Key::Digit(digit.as_bytes()[0] - b'0')
             }

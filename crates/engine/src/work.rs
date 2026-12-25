@@ -270,7 +270,9 @@ impl Context {
                     views,
                     missing,
                     unchecked,
-                } = scene::build(request.clone(), (&kept.0, &kept.1), &self.reader);
+                } = scene::build(request.clone(), (&kept.0, &kept.1), &self.reader, &|| {
+                    self.catalog.paths().unwrap_or_default()
+                });
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
                     views,

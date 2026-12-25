@@ -21,7 +21,8 @@ Folders given here are added to the library.
   --size WxH          Size of the screenshot (default 1280x800)
   --keys LIST         Keys to press before the screenshot, separated by commas:
                       enter, escape, home, plus, minus, left, right, up, down,
-                      tab, menu, settings, duplicates, debug
+                      tab, menu, settings, duplicates, debug, search, help,
+                      select
 ";
 
 #[derive(Debug, Default)]
@@ -51,6 +52,9 @@ fn key(name: &str) -> Option<Key> {
         "settings" => Key::Settings,
         "duplicates" => Key::FindDuplicates,
         "debug" => Key::Debug,
+        "search" => Key::Search,
+        "help" => Key::Help,
+        "select" => Key::Select,
         _ => return None,
     })
 }

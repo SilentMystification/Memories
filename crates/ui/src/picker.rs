@@ -6,7 +6,7 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{fields, Fields, PhotoId, Value};
+use memories_engine::{complete_search, fields, Fields, PhotoId, Scene, Value};
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
@@ -32,6 +32,10 @@ pub enum Purpose {
     /// Choosing one that is there already takes it away.
     Keywords(Target),
     Rename(u32),
+    /// Shows what fits while it is typed.
+    Search,
+    /// Names a group for what these words find.
+    SaveSearch(String),
 }
 
 /// What gets a keyword.
@@ -64,6 +68,13 @@ pub enum Answer {
     },
     AddKeyword(Target, String),
     RemoveKeyword(Target, u32),
+    /// Keep what was found, and close.
+    Found,
+    /// Go on with this text.
+    Search(String),
+    /// Ask for the name of a group.
+    AskName(String),
+    SaveSearch(String, String),
     Rename(u32, String),
 }
 
@@ -76,6 +87,57 @@ struct Suggestion {
     new: bool,
     /// The value, if what this is about has it already.
     given: Option<u32>,
+    /// Smaller text below it.
+    note: String,
+    /// For a search: what it does.
+    answer: Option<Answer>,
+}
+
+impl Suggestion {
+    fn of(label: String, note: &str, answer: Answer) -> Self {
+        Self {
+            label,
+            field: String::new(),
+            value: String::new(),
+            new: false,
+            given: None,
+            note: note.into(),
+            answer: Some(answer),
+        }
+    }
+}
+
+/// What can be searched for, and what it means. Shown while nothing is typed.
+pub const EXAMPLES: [(&str, &str); 6] = [
+    (
+        "rome 2023 4 stars",
+        "All of it: a place, a year, and four stars or more",
+    ),
+    (
+        "(iphone or canon) -rejected",
+        "One of two cameras, without rejected photos",
+    ),
+    (
+        "near:paris,50km 2019..2022",
+        "Up to 50 km around Paris, in four years",
+    ),
+    ("weekend hour:18..21", "Evenings on Saturdays and Sundays"),
+    (
+        "is:untagged mp>20",
+        "No keyword yet, and more than 20 megapixels",
+    ),
+    (
+        "keyword:beach before:2020",
+        "Only a keyword, not a place called Beach",
+    ),
+];
+
+/// What the engine found for a text.
+#[derive(Default)]
+struct Results {
+    text: String,
+    photos: u32,
+    names: Vec<(String, u32)>,
 }
 
 pub struct Picker {
@@ -86,6 +148,7 @@ pub struct Picker {
     selected: usize,
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
+    results: Results,
     shown: f32,
     closing: bool,
     /// Seconds since the last letter, for the blinking cursor.
@@ -137,6 +200,8 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                     value: value.name.clone(),
                     new: false,
                     given: None,
+                    note: String::new(),
+                    answer: None,
                 },
             ));
         }
@@ -160,6 +225,8 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                 value,
                 new: true,
                 given: None,
+                note: String::new(),
+                answer: None,
             });
         }
     }
@@ -183,6 +250,8 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
             value: value.name.clone(),
             new: false,
             given,
+            note: String::new(),
+            answer: None,
         };
         found.push(((given.is_none(), fit), suggestion));
     }
@@ -195,6 +264,8 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
             value: text.trim().to_owned(),
             new: true,
             given: None,
+            note: String::new(),
+            answer: None,
         });
     }
     out
@@ -209,6 +280,7 @@ impl Picker {
             suggestions: Vec::new(),
             selected: 0,
             keyboard: touch,
+            results: Results::default(),
             shown: 0.0,
             closing: false,
             idle: 0.0,
@@ -217,12 +289,63 @@ impl Picker {
         picker
     }
 
+    pub fn is_search(&self) -> bool {
+        self.purpose == Purpose::Search
+    }
+
+    /// What the text that was typed finds. It can be behind what is typed by now.
+    pub fn found(&mut self, scene: &Scene) {
+        self.results = Results {
+            text: scene.search.clone(),
+            photos: scene.layout.groups.first().map_or(0, |all| all.count),
+            names: scene.hints.clone(),
+        };
+        self.renew(&scene.snapshot.fields);
+    }
+
+    fn suggest_searches(&self) -> Vec<Suggestion> {
+        if self.text.trim().is_empty() {
+            let examples = EXAMPLES.into_iter();
+            return examples
+                .map(|(text, note)| Suggestion::of(text.into(), note, Answer::Search(text.into())))
+                .collect();
+        }
+        let known = self.results.text == self.text;
+        let show = match self.results.photos {
+            _ if !known => "Show what is found".into(),
+            0 => "Nothing found".into(),
+            1 => "Show 1 photo".into(),
+            count => format!("Show {count} photos"),
+        };
+        let mut out = vec![Suggestion::of(show, "", Answer::Found)];
+        for (name, count) in self
+            .results
+            .names
+            .iter()
+            .filter(|_| known)
+            .take(MOST_ROWS - 2)
+        {
+            let text = complete_search(&self.text, name);
+            let label = format!("{name}  ·  {count}");
+            // It would change nothing.
+            if text.trim() != self.text.trim() {
+                out.push(Suggestion::of(label, "", Answer::Search(text)));
+            }
+        }
+        let save = "Save as a group that fills itself".into();
+        let mut save = Suggestion::of(save, "", Answer::AskName(self.text.trim().into()));
+        save.new = true;
+        out.push(save);
+        out
+    }
+
     /// The text or the known names have changed.
     pub fn renew(&mut self, known: &Fields) {
         self.suggestions = match &self.purpose {
             Purpose::Assign(_) => suggest(known, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
-            Purpose::Rename(_) => Vec::new(),
+            Purpose::Search => self.suggest_searches(),
+            Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
     }
@@ -263,6 +386,11 @@ impl Picker {
         self.edited(known);
     }
 
+    pub fn set_text(&mut self, text: String, known: &Fields) {
+        self.text = text;
+        self.edited(known);
+    }
+
     /// For the next name.
     pub fn clear(&mut self, known: &Fields) {
         self.text.clear();
@@ -283,6 +411,14 @@ impl Picker {
 
     /// Takes over the selected suggestion as text.
     pub fn complete(&mut self, known: &Fields) {
+        if self.is_search() {
+            // The first one only shows what there is.
+            let mut rows = self.suggestions.iter().skip(self.selected.max(1));
+            if let Some(Answer::Search(text)) = rows.next().and_then(|row| row.answer.clone()) {
+                self.set_text(text, known);
+            }
+            return;
+        }
         if let Some(chosen) = self.suggestions.get(self.selected).filter(|s| !s.new) {
             self.text.clone_from(&chosen.label);
             self.edited(known);
@@ -312,6 +448,11 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
+            Purpose::Search => self.suggestions.get(row)?.answer.clone(),
+            Purpose::SaveSearch(text) => {
+                let name = self.text.trim();
+                (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned()))
+            }
             Purpose::Rename(value) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::Rename(*value, name.to_owned()))
@@ -328,9 +469,13 @@ impl Picker {
         let inner = width - 2.0 * padding;
         // Letters, digits, colon, space and erase.
         let columns = ((inner + 4.0 * s) / (row + 4.0 * s)).floor().max(1.0) as usize;
-        let letters = "abcdefghijklmnopqrstuvwxyz0123456789:";
+        let letters = if self.is_search() {
+            "abcdefghijklmnopqrstuvwxyz0123456789:-.,<>()★"
+        } else {
+            "abcdefghijklmnopqrstuvwxyz0123456789:"
+        };
         let key_rows = if self.keyboard {
-            (letters.len() + 2).div_ceil(columns)
+            (letters.chars().count() + 2).div_ceil(columns)
         } else {
             0
         };
@@ -339,7 +484,7 @@ impl Picker {
         let room = ((h - 2.0 * padding - top - keys) / (row + gap))
             .floor()
             .max(1.0) as usize;
-        let rename = matches!(self.purpose, Purpose::Rename(_));
+        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
         let visible = if rename {
             1
         } else {
@@ -348,12 +493,19 @@ impl Picker {
         let height = top + visible as f32 * (row + gap) + keys + padding - gap;
         let area = Rect::new(
             inside.x + (w - width) / 2.0,
-            inside.y + ((h - height) * 0.3).max(0.0),
+            // A search leaves room below to see what is found.
+            inside.y + ((h - height) * if self.is_search() { 0.06 } else { 0.3 }).max(0.0),
             width,
             height,
         );
         ui.inert = self.closing;
         let shown = ease(self.shown);
+        if self.is_search() {
+            // Still visible, but not what matters now.
+            let all = Rect::new(0.0, 0.0, inside.x + w + inside.x, inside.y + h + inside.y);
+            let dark = [0.0, 0.0, 0.0, 0.5 * shown];
+            ui.shapes.rounded(all, 0.0, dark);
+        }
         ui.shapes.effect(Effect {
             origin: [area.x + width / 2.0, area.y],
             scale: 0.9 + 0.1 * shown,
@@ -396,6 +548,8 @@ impl Picker {
         if shown_text.is_empty() {
             let hint = match self.purpose {
                 Purpose::Rename(_) => "New name",
+                Purpose::SaveSearch(_) => "Name of the group",
+                Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::Keywords(_) => "Keyword",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
@@ -417,19 +571,27 @@ impl Picker {
             let rect = Rect::new(left, y, inner, row);
             let id = ROWS + i as Id;
             let clicked = if rename {
-                ui.button(id, rect, None, "Rename", true)
+                {
+                    let saving = matches!(self.purpose, Purpose::SaveSearch(_));
+                    let label = if saving { "Save" } else { "Rename" };
+                    ui.button(id, rect, None, label, true)
+                }
             } else {
                 let suggestion = &self.suggestions[first + i];
                 let label = match suggestion {
                     s if s.given.is_some() => format!("✓  {}", s.label),
-                    s if !s.new => s.label.clone(),
+                    s if !s.new || s.answer.is_some() => s.label.clone(),
                     s if ["Group", fields::KEYWORD].contains(&s.field.as_str()) => {
                         format!("Create “{}”", s.value)
                     }
                     s => format!("Create “{}” in “{}”", s.value, s.field),
                 };
                 let icon = suggestion.new.then_some(Icon::Plus);
-                ui.button(id, rect, icon, &label, first + i == self.selected)
+                if suggestion.note.is_empty() {
+                    ui.button(id, rect, icon, &label, first + i == self.selected)
+                } else {
+                    ui.choice(id, rect, &label, &suggestion.note)
+                }
             };
             if clicked {
                 answer = self.answer_with(first + i);
@@ -459,7 +621,7 @@ impl Picker {
                     typed = Some(label);
                 }
             }
-            let count = letters.len();
+            let count = letters.chars().count();
             if ui.button(KEYS + count as Id, place(count), None, "␣", false) {
                 typed = Some(" ".into());
             }
