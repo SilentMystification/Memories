@@ -1114,6 +1114,7 @@ dependencies = [
  "fontdb",
  "memories-catalog",
  "memories-codec",
+ "memories-core",
  "memories-engine",
  "memories-gpu",
  "memories-lightroom",

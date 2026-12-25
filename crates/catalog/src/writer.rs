@@ -1,7 +1,7 @@
 use crate::columns::{
     Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
-use crate::{fields, sources, Error};
+use crate::{fields, graph, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 12;
+pub(crate) const FORMAT: i64 = 13;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -213,13 +213,16 @@ impl Catalog {
         db.pragma_update(None, "foreign_keys", true)?;
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
-            0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
-                fields::SCHEMA,
-                fields::KEYWORDS,
-                fields::FLAGS,
-                sources::SCHEMA
-            ))?,
+            0 => {
+                db.execute_batch(&format!(
+                    "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = 12; COMMIT;",
+                    fields::SCHEMA,
+                    fields::KEYWORDS,
+                    fields::FLAGS,
+                    sources::SCHEMA
+                ))?;
+                graph::upgrade(&db)?;
+            }
             1..FORMAT => {
                 let steps = [
                     add_hashes,
@@ -233,6 +236,7 @@ impl Catalog {
                     add_locations,
                     add_flags,
                     add_sources,
+                    graph::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {

@@ -27,7 +27,9 @@ pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
-pub use memories_catalog::{fields, Column, Columns, Field, Fields, Folder, Snapshot, Value};
+pub use memories_catalog::{
+    fields, Column, Columns, Field, Fields, Folder, Snapshot, Thing, Value,
+};
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
     ROCKING, TILT,
@@ -40,7 +42,7 @@ pub use memory::Shortage;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
-pub use things::{PlaceKeys, Searches};
+pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
 
@@ -466,12 +468,12 @@ impl Engine {
 
     /// Gives a keyword to a group, as [`Scene::thing`] names it. All photos have it that
     /// belong there, also later.
-    pub fn tag(&self, thing: String, keyword: &str) {
+    pub fn tag(&self, thing: Thing, keyword: &str) {
         self.send(Command::Tag(thing, keyword.into()));
     }
 
     /// Takes a keyword away from a group.
-    pub fn untag(&self, thing: String, value: u32) {
+    pub fn untag(&self, thing: Thing, value: u32) {
         self.send(Command::Untag(thing, value));
     }
 

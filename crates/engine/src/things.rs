@@ -8,7 +8,7 @@
 use crate::scene::rows_of;
 use crate::search::Files;
 use crate::trips::Trips;
-use memories_catalog::{Snapshot, Value, NO_LOCATION};
+use memories_catalog::{By, Clause, Snapshot, Thing, Value, NO_LOCATION};
 use memories_cluster::{Criterion, NO_KEY};
 use memories_places::Level;
 use std::collections::HashMap;
@@ -16,37 +16,54 @@ use std::collections::HashMap;
 /// Keys of all photos at some levels, by row.
 pub type PlaceKeys = Vec<(Level, Vec<i64>)>;
 
-/// A group of the user can hold a search instead of photos. This comes before it.
-pub(crate) const SEARCH: &str = "search:";
-
 /// Rows that saved searches find, by the value that holds them. Sorted.
 pub type Searches = HashMap<u32, Vec<u32>>;
 
 /// Keywords can be given to groups of keywords. They could go in a circle.
 const DEEPEST: u32 = 6;
 
-/// All of these have to be true for a photo.
+/// What a group on the screen stands for: all of these have to be true for a photo. The
+/// catalog has it as [`Thing::Group`], with names for the criteria.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Thing(pub Vec<(Criterion, i64)>);
+pub struct Spot(pub(crate) Vec<(Criterion, i64)>);
 
-impl Thing {
-    /// The form it is stored in, such as `device=3/day=19877`.
-    pub fn text(&self) -> String {
-        let parts = self.0.iter();
-        let parts: Vec<String> = parts
-            .map(|(criterion, key)| format!("{}={key}", criterion.name()))
-            .collect();
-        parts.join("/")
+impl Spot {
+    pub fn thing(&self) -> Thing {
+        let clauses = self.0.iter().map(|&(criterion, key)| Clause {
+            by: match criterion {
+                Criterion::Field(id) => By::Field(id),
+                other => By::Other(other.name().into()),
+            },
+            key,
+        });
+        Thing::Group(clauses.collect())
     }
 
-    /// `None` if a newer version of the program wrote it.
-    pub fn parse(text: &str) -> Option<Self> {
-        let part = |part: &str| {
-            let (name, key) = part.rsplit_once('=')?;
-            Some((Criterion::from_name(name)?, key.parse().ok()?))
+    /// `None` if it is something else, or a newer version of the program wrote it.
+    pub fn of(thing: &Thing) -> Option<Self> {
+        let Thing::Group(clauses) = thing else {
+            return None;
         };
-        text.split('/').map(part).collect::<Option<_>>().map(Self)
+        let clause = |clause: &Clause| {
+            let criterion = match &clause.by {
+                By::Field(id) => Criterion::Field(*id),
+                By::Other(name) => Criterion::from_name(name)?,
+            };
+            Some((criterion, clause.key))
+        };
+        clauses.iter().map(clause).collect::<Option<_>>().map(Self)
     }
+}
+
+/// The groups that have each value, by its number. Read once, and then used for every
+/// photo.
+pub type Spots = HashMap<u32, Vec<Spot>>;
+
+pub(crate) fn spots(snapshot: &Snapshot) -> Spots {
+    let values = snapshot.fields.values.iter();
+    let with = values.map(|value| (value.id, value.things.iter().filter_map(Spot::of)));
+    let with = with.map(|(value, spots)| (value, spots.collect::<Vec<_>>()));
+    with.filter(|(_, spots)| !spots.is_empty()).collect()
 }
 
 /// What is known about photos, to tell which of them belong to a thing.
@@ -56,12 +73,13 @@ pub(crate) struct Facts<'a> {
     pub places: &'a PlaceKeys,
     pub searches: &'a Searches,
     pub trips: &'a Trips,
+    pub spots: &'a Spots,
 }
 
 impl Facts<'_> {
-    fn holds(&self, thing: &Thing, row: usize, depth: u32) -> bool {
+    fn holds(&self, spot: &Spot, row: usize, depth: u32) -> bool {
         let photos = &self.snapshot.photos;
-        thing.0.iter().all(|&(criterion, key)| match criterion {
+        spot.0.iter().all(|&(criterion, key)| match criterion {
             Criterion::Location(level) => {
                 let known = self.places.iter().find(|(other, _)| *other == level);
                 known.is_some_and(|(_, keys)| keys[row] == key)
@@ -86,9 +104,14 @@ impl Facts<'_> {
         value.photos.binary_search(photo).is_ok()
             || found().is_some_and(|rows| rows.binary_search(&(row as u32)).is_ok())
             || depth < DEEPEST
-                && value.things.iter().any(|text| {
-                    Thing::parse(text).is_some_and(|thing| self.holds(&thing, row, depth))
-                })
+                && self
+                    .spots_of(value)
+                    .iter()
+                    .any(|spot| self.holds(spot, row, depth))
+    }
+
+    fn spots_of(&self, value: &Value) -> &[Spot] {
+        self.spots.get(&value.id).map_or(&[], Vec::as_slice)
     }
 
     /// Whether a photo has a value, by itself or through something it belongs to.
@@ -106,13 +129,12 @@ impl Facts<'_> {
 
     /// Rows that have a value only through other things, or both ways.
     fn through_things(&self, value: &Value) -> Vec<u32> {
-        let things = value.things.iter().filter_map(|text| Thing::parse(text));
-        let things: Vec<Thing> = things.collect();
-        if things.is_empty() {
+        let spots = self.spots_of(value);
+        if spots.is_empty() {
             return Vec::new();
         }
         let rows = 0..self.snapshot.photos.len();
-        let any = |row: &usize| things.iter().any(|thing| self.holds(thing, *row, 0));
+        let any = |row: &usize| spots.iter().any(|spot| self.holds(spot, *row, 0));
         rows.filter(any).map(|row| row as u32).collect()
     }
 }
@@ -122,7 +144,10 @@ impl Facts<'_> {
 pub(crate) fn run_searches(facts: Facts, files: Files) -> Searches {
     let mut out = Searches::new();
     for value in &facts.snapshot.fields.values {
-        let mut texts = value.things.iter().filter_map(|t| t.strip_prefix(SEARCH));
+        let mut texts = value.things.iter().filter_map(|thing| match thing {
+            Thing::Search(words) => Some(words.as_str()),
+            Thing::Group(_) => None,
+        });
         let Some(first) = texts.next() else { continue };
         let mut found = crate::search::find(facts, files, first).rows;
         for text in texts {
@@ -135,28 +160,29 @@ pub(crate) fn run_searches(facts: Facts, files: Files) -> Searches {
     out
 }
 
+/// Criteria of the groups that have values.
+fn of_spots(spots: &Spots) -> impl Iterator<Item = Criterion> + '_ {
+    let clauses = spots.values().flatten().flat_map(|spot| &spot.0);
+    clauses.map(|(criterion, _)| *criterion)
+}
+
 /// Whether trips have to be found.
 pub(crate) fn needs_trips<'a>(
-    snapshot: &Snapshot,
-    mut criteria: impl Iterator<Item = &'a Criterion>,
+    spots: &Spots,
+    criteria: impl Iterator<Item = &'a Criterion>,
 ) -> bool {
-    let values = snapshot.fields.values.iter();
-    let mut things = values.flat_map(|value| value.things.iter());
-    criteria.any(|criterion| *criterion == Criterion::Trip)
-        || things.any(|thing| !thing.starts_with(SEARCH) && thing.contains("trip="))
+    let mut all = criteria.copied().chain(of_spots(spots));
+    all.any(|criterion| criterion == Criterion::Trip)
 }
 
 /// Looks up where photos were taken, at the levels that these criteria and the
 /// keywords need.
 pub(crate) fn place_keys<'a>(
     snapshot: &Snapshot,
+    spots: &Spots,
     criteria: impl Iterator<Item = &'a Criterion>,
 ) -> PlaceKeys {
-    let values = snapshot.fields.values.iter();
-    let things = values.flat_map(|value| value.things.iter());
-    let things = things.filter_map(|text| Thing::parse(text));
-    let tagged = things.flat_map(|thing| thing.0.into_iter().map(|(criterion, _)| criterion));
-    let used = criteria.copied().chain(tagged);
+    let used = criteria.copied().chain(of_spots(spots));
     let mut levels: Vec<Level> = used
         .filter_map(|criterion| match criterion {
             Criterion::Location(level) => Some(level),
@@ -183,21 +209,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn things_are_stored_as_text() {
-        let thing = Thing(vec![
+    fn groups_are_stored_by_names() {
+        let spot = Spot(vec![
             (Criterion::Device, 3),
             (Criterion::Location(Level::Town), 2_950_159),
             (Criterion::Field(1), NO_KEY),
             (Criterion::Day, -5),
         ]);
-        let text = thing.text();
-        assert_eq!(
-            text,
-            format!("device=3/location:town=2950159/field:1={NO_KEY}/day=-5")
-        );
-        assert_eq!(Thing::parse(&text), Some(thing));
-        for text in ["", "day", "day=x", "weather=1", "device=1/"] {
-            assert_eq!(Thing::parse(text), None, "{text}");
+        let thing = spot.thing();
+        assert_eq!(Spot::of(&thing), Some(spot));
+        let clause = |by| Clause { by, key: 7 };
+        let named = |name: &str| clause(By::Other(name.into()));
+        assert_eq!(thing, spot_of(&thing).thing());
+        for other in [
+            Thing::Search("day".into()),
+            Thing::Group(vec![named("day"), named("weather")]),
+        ] {
+            assert_eq!(Spot::of(&other), None);
         }
+    }
+
+    fn spot_of(thing: &Thing) -> Spot {
+        Spot::of(thing).unwrap()
     }
 }

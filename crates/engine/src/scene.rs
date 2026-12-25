@@ -1,8 +1,11 @@
-use crate::things::{needs_trips, place_keys, run_searches, Facts, PlaceKeys, Searches, Thing};
+use crate::things::{
+    needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
+};
 use crate::trips::Trips;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::{
-    fields, Column, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE, NO_LOCATION,
+    fields, Column, Columns, Condition, Folder, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
+    NO_LOCATION,
 };
 use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -96,6 +99,7 @@ pub struct Scene {
     pub places: Arc<PlaceKeys>,
     pub searches: Arc<Searches>,
     pub trips: Arc<Trips>,
+    pub spots: Arc<Spots>,
     /// What was searched for. Only what was found is shown then.
     pub search: String,
     /// Names for the word that is being typed, with their photos.
@@ -141,12 +145,13 @@ impl Scene {
             places: &self.places,
             searches: &self.searches,
             trips: &self.trips,
+            spots: &self.spots,
         }
     }
 
     /// What a group stands for, to give it a keyword. `None` for everything together
     /// and for groups that are only there at the moment.
-    pub fn thing(&self, group: u32) -> Option<String> {
+    pub fn thing(&self, group: u32) -> Option<Thing> {
         if self.duplicates {
             return None;
         }
@@ -158,7 +163,7 @@ impl Scene {
             next = self.layout.groups.get(group.parent as usize);
         }
         parts.reverse();
-        (!parts.is_empty()).then(|| Thing(parts).text())
+        (!parts.is_empty()).then(|| Spot(parts).thing())
     }
 
     /// Keywords of a photo, also those of the things it belongs to.
@@ -388,8 +393,9 @@ pub(crate) fn build(
     };
     drop(step);
     let step = scope("layout: places and trips");
-    let located = Arc::new(place_keys(&snapshot, used()));
-    let trips = Arc::new(if needs_trips(&snapshot, used()) {
+    let spots = Arc::new(spots(&snapshot));
+    let located = Arc::new(place_keys(&snapshot, &spots, used()));
+    let trips = Arc::new(if needs_trips(&spots, used()) {
         Trips::find(&photos)
     } else {
         Trips::default()
@@ -402,6 +408,7 @@ pub(crate) fn build(
         places: &located,
         searches: &Searches::new(),
         trips: &trips,
+        spots: &spots,
     };
     let searches = Arc::new(run_searches(facts, files));
     facts.searches = &searches;
@@ -436,6 +443,7 @@ pub(crate) fn build(
         scene.places = located.clone();
         scene.searches = searches.clone();
         scene.trips = trips.clone();
+        scene.spots = spots.clone();
         set_marks(scene, marks.clone(), last.as_deref());
     };
     let step = scope("layout: arrange").of(once.len());
@@ -1025,6 +1033,7 @@ fn assemble(
         places: Default::default(),
         searches: Default::default(),
         trips: Default::default(),
+        spots: Default::default(),
         search: String::new(),
         hints: Vec::new(),
         bursts: HashMap::new(),

@@ -1,6 +1,6 @@
 use memories_catalog::{
-    fields, Catalog, Condition, Error, Found, Given, NewPhoto, OnVolume, RawFile, Relink, NO_DATE,
-    NO_DEVICE, NO_LOCATION,
+    fields, By, Catalog, Clause, Condition, Error, Found, Given, NewPhoto, OnVolume, RawFile,
+    Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -441,6 +441,9 @@ fn upgrades_the_first_format() {
     let empty = before.fields.clone();
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute_batch(memories_testkit::old::TO_FORMAT_12)
+        .unwrap();
     db.execute_batch(
         "ALTER TABLE folder DROP COLUMN only;
          ALTER TABLE folder DROP COLUMN volume;
@@ -515,6 +518,10 @@ fn upgrades_a_library_without_locations_and_keywords() {
             .unwrap();
         drop(catalog);
         let db = rusqlite::Connection::open(&path).unwrap();
+        db.pragma_update(None, "foreign_keys", false).unwrap();
+        db.execute_batch(memories_testkit::old::TO_FORMAT_12)
+            .unwrap();
+        db.pragma_update(None, "foreign_keys", true).unwrap();
         db.execute_batch(
             "ALTER TABLE photo DROP COLUMN latitude;
              ALTER TABLE photo DROP COLUMN longitude;
@@ -578,33 +585,46 @@ fn upgrades_a_library_without_locations_and_keywords() {
     }
 }
 
+/// A group on the screen: conditions by the name of a criterion, or `field:` and a number.
+fn group(clauses: &[(&str, i64)]) -> Thing {
+    let clause = |&(name, key): &(&str, i64)| Clause {
+        by: match name.strip_prefix("field:") {
+            Some(id) => By::Field(id.parse().unwrap()),
+            None => By::Other(name.into()),
+        },
+        key,
+    };
+    Thing::Group(clauses.iter().map(clause).collect())
+}
+
 #[test]
 fn anything_can_have_a_keyword() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
     let catalog = Catalog::open(&path).unwrap();
     let field = catalog.snapshot().fields.keywords().unwrap();
-    let tag = |thing: &str, word: &str| {
-        let tagged = catalog.tag(thing.into(), fields::KEYWORD, word);
+    let (day, device) = (|key| group(&[("day", key)]), group(&[("device", 2)]));
+    let tag = |thing: Thing, word: &str| {
+        let tagged = catalog.tag(thing, fields::KEYWORD, word);
         tagged.wait().unwrap()
     };
-    let beach = tag("day=5", "Beach");
-    assert_eq!(tag("day=5", " beach "), beach, "the same again");
-    assert_eq!(tag("device=2", "beach"), beach);
-    let sea = tag("day=5", "Sea");
-    tag("day=9", "Sea");
+    let beach = tag(day(5), "Beach");
+    assert_eq!(tag(day(5), " beach "), beach, "the same again");
+    assert_eq!(tag(device.clone(), "beach"), beach);
+    let sea = tag(day(5), "Sea");
+    tag(day(9), "Sea");
     let things = |catalog: &Catalog, value| {
         let snapshot = catalog.snapshot();
         let value = snapshot.fields.value(value);
         value.map(|value| value.things.to_vec())
     };
-    assert_eq!(things(&catalog, beach).unwrap(), ["day=5", "device=2"]);
+    assert_eq!(things(&catalog, beach).unwrap(), [day(5), device.clone()]);
     // Two become one, with all that they had.
     catalog.rename_value(sea, "BEACH", true).wait().unwrap();
     assert_eq!(things(&catalog, sea), None);
-    let all = ["day=5", "day=9", "device=2"];
+    let all = [day(5), day(9), device.clone()];
     assert_eq!(things(&catalog, beach).unwrap(), all);
-    catalog.untag("day=9".into(), beach).wait().unwrap();
+    catalog.untag(day(9), beach).wait().unwrap();
     let left = catalog.snapshot().fields.clone();
     drop(catalog);
     let catalog = Catalog::open(&path).unwrap();
@@ -612,7 +632,7 @@ fn anything_can_have_a_keyword() {
     // The field stays without any keyword, unlike those that the user makes.
     catalog.remove_value(beach).wait().unwrap();
     assert_eq!(catalog.snapshot().fields.keywords(), Some(field));
-    assert!(catalog.tag("day=1".into(), "Keyword", " ").wait().is_err());
+    assert!(catalog.tag(day(1), "Keyword", " ").wait().is_err());
 }
 
 /// Keywords were given to a group, which then becomes part of another one.
@@ -623,11 +643,12 @@ fn keywords_follow_a_group_that_gets_the_name_of_another() {
     let catalog = Catalog::open(&path).unwrap();
     let assign = |name| catalog.assign(Vec::new(), "Group", name).wait().unwrap();
     let (rome, italy) = (assign("Rome"), assign("Italy"));
-    let tag = |thing: String| catalog.tag(thing, fields::KEYWORD, "Sun").wait().unwrap();
-    let sun = tag(format!("field:1={rome}/day=5"));
-    tag(format!("field:1={rome}0"));
-    tag(format!("field:1={rome}"));
-    tag(format!("field:1={italy}"));
+    let tag = |thing: Thing| catalog.tag(thing, fields::KEYWORD, "Sun").wait().unwrap();
+    let of = |value: u32| ("field:1", value.into());
+    let sun = tag(group(&[of(rome), ("day", 5)]));
+    tag(group(&[("day", rome.into())]));
+    tag(group(&[of(rome)]));
+    tag(group(&[of(italy)]));
     // Without one of that name, everything stays the same but the name.
     catalog.rename_value(rome, "Roma", false).wait().unwrap();
     let before = catalog.snapshot().fields.value(sun).unwrap().things.clone();
@@ -644,9 +665,9 @@ fn keywords_follow_a_group_that_gets_the_name_of_another() {
 
     catalog.rename_value(rome, "italy", true).wait().unwrap();
     let mut expected = [
-        format!("field:1={italy}/day=5"),
-        format!("field:1={rome}0"),
-        format!("field:1={italy}"),
+        group(&[of(italy), ("day", 5)]),
+        group(&[("day", rome.into())]),
+        group(&[of(italy)]),
     ];
     expected.sort_unstable();
     let things = |catalog: &Catalog| {
@@ -673,6 +694,10 @@ fn earlier_states_of_all_fields_come_back() {
     let ids = catalog.put_photos(folder, photos).wait().unwrap();
     // One state after each step, with everything that a user can do.
     let mut states = vec![catalog.snapshot().fields];
+    let sun = || {
+        let fields = catalog.snapshot().fields;
+        fields.values.iter().find(|v| v.name == "Sun").unwrap().id
+    };
     let mut after = |ok: bool| {
         assert!(ok);
         states.push(catalog.snapshot().fields);
@@ -693,14 +718,28 @@ fn earlier_states_of_all_fields_come_back() {
     after(true);
     assign(&ids[..1], "Rating", "★★★★★");
     after(true);
-    let tag = catalog.tag(format!("field:1={rome}"), fields::KEYWORD, "Sun");
-    after(tag.wait().is_ok());
+    for thing in [
+        group(&[("field:1", rome.into())]),
+        group(&[("device", 3), ("field:1", italy.into())]),
+        group(&[("field:1", i64::MAX)]),
+        Thing::Search("beach 2019".into()),
+    ] {
+        after(catalog.tag(thing, fields::KEYWORD, "Sun").wait().is_ok());
+    }
     after(catalog.rename_value(rome, "Roma", false).wait().is_ok());
     after(catalog.rename_value(rome, "Italy", true).wait().is_ok());
     // The field goes with its last value.
     after(catalog.remove_value(anna).wait().is_ok());
+    after(
+        catalog
+            .untag(Thing::Search("beach 2019".into()), sun())
+            .wait()
+            .is_ok(),
+    );
     after(catalog.unassign(ids.clone(), italy).wait().is_ok());
     after(catalog.clear(ids.clone(), fields::RATING).wait().is_ok());
+    // Keywords of the days of Italy go with it.
+    after(catalog.remove_value(italy).wait().is_ok());
 
     let stored = || Catalog::open(&path).unwrap().snapshot().fields;
     let check = |state: &std::sync::Arc<memories_catalog::Fields>| {
@@ -717,6 +756,63 @@ fn earlier_states_of_all_fields_come_back() {
     catalog.remove_folder(folder).wait().unwrap();
     catalog.restore_fields(states[2].clone()).wait().unwrap();
     assert!(stored().value(rome).unwrap().photos.is_empty());
+}
+
+/// Format 12 had texts for everything but photos that has a keyword.
+#[test]
+fn texts_become_things() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let photos = ["a", "b"].map(photo).to_vec();
+    let ids = catalog.put_photos(folder, photos).wait().unwrap();
+    let rome = catalog.assign(ids.clone(), "Group", "Rome").wait().unwrap();
+    let gone = catalog.assign(ids, "Group", "Gone").wait().unwrap();
+    let sun = catalog.assign(Vec::new(), "Keyword", "Sun").wait().unwrap();
+    catalog.remove_value(gone).wait().unwrap();
+    let before = catalog.snapshot().fields;
+    drop(catalog);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute_batch(memories_testkit::old::TO_FORMAT_12)
+        .unwrap();
+    let none = i64::MAX;
+    for (value, text) in [
+        (sun, format!("location:town=2950159/field:1={rome}")),
+        (sun, format!("field:1={none}/day=-5")),
+        // About a value that was deleted, and something that nobody can read.
+        (sun, format!("field:1={gone}/day=3")),
+        (sun, "nonsense".into()),
+        (rome, "search:beach day=5/2019".into()),
+        (rome, "device=3".into()),
+        (sun, "device=3".into()),
+    ] {
+        let sql = "INSERT INTO tagged (value, thing) VALUES (?1, ?2)";
+        db.execute(sql, rusqlite::params![value, text]).unwrap();
+    }
+    drop(db);
+
+    let catalog = Catalog::open(&path).unwrap();
+    let after = catalog.snapshot().fields;
+    let things = |value: u32| after.value(value).unwrap().things.to_vec();
+    let device = group(&[("device", 3)]);
+    let search = Thing::Search("beach day=5/2019".into());
+    assert_eq!(things(rome), [device.clone(), search]);
+    let mut expected = [
+        group(&[("location:town", 2_950_159), ("field:1", rome.into())]),
+        group(&[("field:1", none), ("day", -5)]),
+        device,
+    ];
+    expected.sort();
+    assert_eq!(things(sun), expected);
+    for (old, new) in before.values.iter().zip(&after.values) {
+        let of = |v: &memories_catalog::Value| (v.id, v.field, v.name.clone(), v.photos.clone());
+        assert_eq!(of(old), of(new));
+    }
+    // The number of a deleted value is not used again.
+    let new = catalog.assign(Vec::new(), "Group", "New").wait().unwrap();
+    assert!(new > sun);
 }
 
 #[test]

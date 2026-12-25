@@ -9,12 +9,11 @@ use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
 use crate::scene::{self, Request, Scene, View};
 use crate::stats::{self, Memory, Sampler, Stats};
-use crate::things;
 use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW};
-use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin};
+use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin, Thing};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
@@ -83,8 +82,8 @@ pub(crate) enum Command {
     Locate(PhotoId),
     Assign(Vec<PhotoId>, String, String),
     /// A thing and a keyword.
-    Tag(String, String),
-    Untag(String, u32),
+    Tag(Thing, String),
+    Untag(Thing, u32),
     Search(String),
     /// The words, and the name of the group.
     SaveSearch(String, String),
@@ -905,7 +904,7 @@ impl Coordinator {
                 }
             }
             Command::SaveSearch(text, group) => {
-                let thing = format!("{}{}", things::SEARCH, text.trim());
+                let thing = Thing::Search(text.trim().to_owned());
                 let result = self.catalog.tag(thing, "Group", &group).wait();
                 self.after(result.map(drop));
             }

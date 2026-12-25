@@ -2,6 +2,7 @@
 
 pub mod catalog;
 pub mod exif;
+pub mod old;
 pub mod photo;
 pub mod raw;
 

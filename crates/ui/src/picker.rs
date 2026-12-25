@@ -7,7 +7,7 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Value};
+use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Thing, Value};
 use std::path::PathBuf;
 
 /// Logical pixels.
@@ -69,7 +69,7 @@ pub enum Target {
     /// All files of a photo.
     Photo(Vec<PhotoId>),
     /// A group, as [`memories_engine::Scene::thing`] names it.
-    Thing(String),
+    Thing(Thing),
 }
 
 impl Target {
@@ -802,10 +802,10 @@ mod tests {
                 field: 9,
                 name: name.into(),
                 photos: Default::default(),
-                things: std::sync::Arc::new(vec![thing.to_owned()]),
+                things: std::sync::Arc::new(vec![Thing::Search(thing.to_owned())]),
             });
         }
-        let target = Target::Thing("day=5".into());
+        let target = Target::Thing(Thing::Search("day=5".into()));
         let purpose = Purpose::Keywords(target.clone());
         let mut picker = Picker::new(purpose, "Keywords".into(), String::new(), &known, false);
         let labels = |picker: &Picker| -> Vec<String> {

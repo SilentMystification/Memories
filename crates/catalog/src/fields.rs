@@ -1,6 +1,7 @@
 //! What the user says about photos: groups, stars, colors and tags. All of them
 //! are values of a field, and all fields work the same.
 
+use crate::graph::{self, Thing};
 use crate::writer::{Catalog, Reply, Writer};
 use crate::Error;
 use memories_core::PhotoId;
@@ -32,7 +33,7 @@ INSERT INTO value (field, name) VALUES
     (3, 'Red'), (3, 'Yellow'), (3, 'Green'), (3, 'Blue'), (3, 'Purple');
 ";
 
-/// Keywords are a field like others, but anything can have them: see
+/// Up to format 12. Keywords are a field like others, but anything can have them: see
 /// [`Value::things`]. The user may have made a field with this name before.
 pub const KEYWORDS: &str = "
 INSERT OR IGNORE INTO field (name) VALUES ('Keyword');
@@ -79,9 +80,8 @@ pub struct Value {
     pub name: String,
     /// Sorted. Can include photos that no longer exist.
     pub photos: Arc<Vec<PhotoId>>,
-    /// Other things that have it, such as a day or a place. Sorted. Only the engine
-    /// knows what the text means.
-    pub things: Arc<Vec<String>>,
+    /// Other things that have it, such as a day or a place. Sorted.
+    pub things: Arc<Vec<Thing>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -195,13 +195,12 @@ impl Catalog {
 
     /// Gives a value to something else than photos. Creates it like
     /// [`Catalog::assign`].
-    pub fn tag(&self, thing: String, field: &str, value: &str) -> Reply<u32> {
+    pub fn tag(&self, thing: Thing, field: &str, value: &str) -> Reply<u32> {
         let names = cleaned(field).zip(cleaned(value));
         self.command(move |w| {
             let (field, value) = names.ok_or(Error::NotFound)?;
             let id = w.assign(&[], field, value)?;
-            let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
-            w.db.execute(sql, params![id, thing])?;
+            graph::link(&w.db, &thing, id)?;
             w.change_things(id, |things| {
                 if let Err(at) = things.binary_search(&thing) {
                     things.insert(at, thing);
@@ -212,10 +211,9 @@ impl Catalog {
     }
 
     /// Takes it away again.
-    pub fn untag(&self, thing: String, value: u32) -> Reply<()> {
+    pub fn untag(&self, thing: Thing, value: u32) -> Reply<()> {
         self.command(move |w| {
-            let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
-            w.db.execute(sql, params![value, thing])?;
+            graph::unlink(&w.db, &thing, value)?;
             w.change_things(value, |things| things.retain(|other| *other != thing));
             Ok(())
         })
@@ -260,7 +258,7 @@ impl Catalog {
         self.command(move |w| {
             let name = name.ok_or(Error::NotFound)?;
             let old = w.state.fields.value(value).ok_or(Error::NotFound)?.clone();
-            let sql = "SELECT id FROM value WHERE field = ?1 AND name = ?2 AND id != ?3";
+            let sql = "SELECT id FROM thing WHERE field = ?1 AND name = ?2 AND id != ?3";
             let other: Option<u32> = w
                 .db
                 .query_row(sql, params![old.field, name, value], |r| r.get(0))
@@ -270,7 +268,7 @@ impl Catalog {
             }
             let Some(other) = other else {
                 w.db.execute(
-                    "UPDATE value SET name = ?1 WHERE id = ?2",
+                    "UPDATE thing SET name = ?1 WHERE id = ?2",
                     params![name, value],
                 )?;
                 let fields = Arc::make_mut(&mut w.state.fields);
@@ -283,29 +281,26 @@ impl Catalog {
                 "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, photo FROM member WHERE value = ?2",
                 params![other, value],
             )?;
-            for thing in old.things.iter() {
-                let thing = pointed(thing, old.field, value, other);
-                let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
-                w.db.execute(sql, params![other, thing])?;
-            }
-            w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
-            // Things that are, or are in, the old group.
-            let moved = w.point_things_to(old.field, value, other)?;
+            // Things that are, or are in, the old group, and what has it.
             let fields = Arc::make_mut(&mut w.state.fields);
-            fields.values.retain(|v| v.id != value);
-            for (id, things) in moved {
-                if let Some(known) = fields.values_mut().find(|v| v.id == id) {
-                    known.things = Arc::new(things);
+            for known in fields.values_mut().filter(|v| v.id != value) {
+                let about = known.things.iter().any(|thing| thing.needs(value));
+                if about || known.id == other {
+                    let mut things: Vec<Thing> = known.things.to_vec();
+                    if known.id == other {
+                        things.extend(old.things.iter().cloned());
+                        add(&mut known.photos, &old.photos);
+                    }
+                    let new = things.iter().map(|thing| thing.pointed(value, other));
+                    let mut new: Vec<Thing> = new.collect();
+                    new.sort_unstable();
+                    new.dedup();
+                    known.things = Arc::new(new);
                 }
             }
-            if let Some(known) = fields.values_mut().find(|v| v.id == other) {
-                add(&mut known.photos, &old.photos);
-                let things = Arc::make_mut(&mut known.things);
-                let new = old.things.iter();
-                things.extend(new.map(|thing| pointed(thing, old.field, value, other)));
-                things.sort_unstable();
-                things.dedup();
-            }
+            fields.values.retain(|v| v.id != value);
+            w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
+            w.store_things()?;
             Ok(())
         })
     }
@@ -318,7 +313,7 @@ impl Catalog {
             let db = &w.db;
             let gone = |value: &&Value| target.value(value.id).is_none();
             for value in now.values.iter().filter(gone) {
-                db.execute("DELETE FROM value WHERE id = ?1", [value.id])?;
+                db.execute("DELETE FROM thing WHERE id = ?1", [value.id])?;
             }
             for field in now.fields.iter().filter(|f| target.field(f.id).is_none()) {
                 db.execute("DELETE FROM field WHERE id = ?1", [field.id])?;
@@ -331,7 +326,7 @@ impl Catalog {
             let known = |value: &Value| now.value(value.id).cloned();
             for value in &target.values {
                 if known(value).is_some_and(|old| old.name != value.name) {
-                    let sql = "UPDATE value SET name = ?1 WHERE id = ?2";
+                    let sql = "UPDATE thing SET name = ?1 WHERE id = ?2";
                     db.execute(sql, params![value.name, value.id])?;
                 }
             }
@@ -342,10 +337,10 @@ impl Catalog {
             for value in &target.values {
                 let old = known(value);
                 if old.is_none() {
-                    let sql = "INSERT INTO value (id, field, name) VALUES (?1, ?2, ?3)";
+                    let sql = "INSERT INTO thing (id, field, name) VALUES (?1, ?2, ?3)";
                     db.execute(sql, params![value.id, value.field, value.name])?;
                 }
-                let (photos, things) = old.map(|old| (old.photos, old.things)).unwrap_or_default();
+                let photos = old.map(|old| old.photos).unwrap_or_default();
                 let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
                 for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
                     take.execute(params![value.id, photo.0 as i64])?;
@@ -353,17 +348,18 @@ impl Catalog {
                 for photo in value.photos.iter().filter(|photo| missing(&photos, photo)) {
                     give.execute(params![value.id, photo.0 as i64])?;
                 }
-                for thing in things.iter().filter(|thing| !value.things.contains(thing)) {
-                    let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
-                    db.execute(sql, params![value.id, thing])?;
-                }
-                for thing in value.things.iter().filter(|thing| !things.contains(thing)) {
-                    let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
-                    db.execute(sql, params![value.id, thing])?;
-                }
             }
             drop((take, give));
+            let linked = |fields: &Fields| -> Vec<(u32, Arc<Vec<Thing>>)> {
+                let values = fields.values.iter().filter(|value| !value.things.is_empty());
+                values.map(|v| (v.id, v.things.clone())).collect()
+            };
+            // What was about a value that was deleted now went with it.
+            let same = linked(&now) == linked(&target) && !now.values.iter().any(|v| gone(&v));
             w.state.fields = target;
+            if !same {
+                w.store_things()?;
+            }
             Ok(())
         })
     }
@@ -373,7 +369,7 @@ impl Catalog {
     pub fn remove_value(&self, value: u32) -> Reply<()> {
         self.command(move |w| {
             let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
-            w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
+            w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
             let fixed = field <= COLOR
                 || [w.state.fields.keywords(), w.state.fields.flags()].contains(&Some(field));
             let last = w.state.fields.values_of(field).len() == 1 && !fixed;
@@ -382,59 +378,25 @@ impl Catalog {
             }
             let fields = Arc::make_mut(&mut w.state.fields);
             fields.values.retain(|v| v.id != value);
+            for known in fields.values_mut() {
+                if known.things.iter().any(|thing| thing.needs(value)) {
+                    Arc::make_mut(&mut known.things).retain(|thing| !thing.needs(value));
+                }
+            }
             fields.fields.retain(|f| !last || f.id != field);
             Ok(())
         })
     }
 }
 
-/// A thing after one value of a field became another. The engine writes `field:4=17`
-/// for a value, with a slash between several conditions.
-fn pointed(thing: &str, field: u32, from: u32, to: u32) -> String {
-    // The words of a saved search are not conditions.
-    if thing.starts_with("search:") {
-        return thing.to_owned();
-    }
-    let old = format!("field:{field}={from}");
-    let parts = thing.split('/').map(|part| match part == old {
-        true => format!("field:{field}={to}"),
-        false => part.to_owned(),
-    });
-    parts.collect::<Vec<_>>().join("/")
-}
-
 impl Writer {
-    /// Returns the values whose things are others now, with all of them.
-    fn point_things_to(
-        &self,
-        field: u32,
-        from: u32,
-        to: u32,
-    ) -> Result<Vec<(u32, Vec<String>)>, Error> {
-        let mut out = Vec::new();
-        for value in self.state.fields.values.iter().filter(|v| v.id != from) {
-            let mut things = value.things.to_vec();
-            for thing in &mut things {
-                let new = pointed(thing, field, from, to);
-                if new != *thing {
-                    let id = value.id;
-                    let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
-                    self.db.execute(sql, params![id, new])?;
-                    let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
-                    self.db.execute(sql, params![id, *thing])?;
-                    *thing = new;
-                }
-            }
-            things.sort_unstable();
-            things.dedup();
-            if things != *value.things {
-                out.push((value.id, things));
-            }
-        }
-        Ok(out)
+    /// Writes down all links as they are in memory now. There are few of them.
+    fn store_things(&self) -> Result<(), Error> {
+        let values = self.state.fields.values.iter();
+        graph::replace(&self.db, values.map(|value| (value.id, &value.things[..])))
     }
 
-    fn change_things(&mut self, value: u32, change: impl FnOnce(&mut Vec<String>)) {
+    fn change_things(&mut self, value: u32, change: impl FnOnce(&mut Vec<Thing>)) {
         let fields = Arc::make_mut(&mut self.state.fields);
         if let Some(known) = fields.values_mut().find(|known| known.id == value) {
             change(Arc::make_mut(&mut known.things));
@@ -483,9 +445,9 @@ impl Writer {
                 exclusive: r.get(2)?,
             })
         })?;
-        let sql = "INSERT OR IGNORE INTO value (field, name) VALUES (?1, ?2)";
+        let sql = "INSERT OR IGNORE INTO thing (field, name) VALUES (?1, ?2)";
         db.execute(sql, params![field.id, value])?;
-        let sql = "SELECT id, name FROM value WHERE field = ?1 AND name = ?2";
+        let sql = "SELECT id, name FROM thing WHERE field = ?1 AND name = ?2";
         let (id, name): (u32, String) = db.query_row(sql, params![field.id, value], |r| {
             Ok((r.get(0)?, r.get(1)?))
         })?;
@@ -543,7 +505,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
         })?
         .collect::<Result<_, _>>()?;
     let mut values: Vec<Value> = db
-        .prepare("SELECT id, field, name FROM value ORDER BY id")?
+        .prepare("SELECT id, field, name FROM thing WHERE kind = 1 ORDER BY id")?
         .query_map([], |r| {
             Ok(Value {
                 id: r.get(0)?,
@@ -559,10 +521,13 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
         let photos = select.query_map([value.id], |r| Ok(PhotoId(r.get::<_, i64>(0)? as u64)))?;
         value.photos = Arc::new(photos.collect::<Result<_, _>>()?);
     }
-    let mut select = db.prepare("SELECT thing FROM tagged WHERE value = ?1 ORDER BY thing")?;
+    let mut linked = graph::load(db)?.into_iter().peekable();
     for value in &mut values {
-        let things = select.query_map([value.id], |r| r.get(0))?;
-        value.things = Arc::new(things.collect::<Result<_, _>>()?);
+        let mut things = Vec::new();
+        while let Some((_, thing)) = linked.next_if(|(id, _)| *id <= value.id) {
+            things.push(thing);
+        }
+        value.things = Arc::new(things);
     }
     Ok(Fields { fields, values })
 }

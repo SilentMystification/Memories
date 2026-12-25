@@ -1009,6 +1009,7 @@ mod tests {
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),
+            spots: &Default::default(),
         };
         find(facts, &files, text)
     }
@@ -1196,6 +1197,7 @@ mod tests {
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),
+            spots: &Default::default(),
         };
         for text in [
             "rome",

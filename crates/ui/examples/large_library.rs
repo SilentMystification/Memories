@@ -6,14 +6,15 @@
 //!
 //! Makes a library without photo files, as if their disk was not connected. `FOLDER`
 //! keeps it for the next time. The first start arranges all photos, the second one finds
-//! their places. `DETAILS=1` shows what took the time.
+//! their places. `DETAILS=1` shows what took the time, and `LIMITS=1` ends with an error if
+//! something took much longer than it should on the cloud machine with a million photos.
 
-use memories_catalog::{backup::CATALOG, Catalog, NewPhoto};
-use memories_engine::{Engine, GpuImport, PhotoId, ThumbSize};
+#[path = "../../engine/tests/large/library.rs"]
+mod library;
+
+use memories_catalog::backup::CATALOG;
+use memories_engine::{Engine, GpuImport, PhotoId};
 use memories_gpu::{wgpu, Gpu};
-use memories_testkit::catalog::synthetic_catalog;
-use memories_testkit::Rng;
-use memories_thumbdb::{level_len, stored_sizes, Options, ThumbDb};
 use memories_ui::{Fonts, Input, Key, Shared, Viewer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -34,55 +35,6 @@ fn memory() -> [u64; 2] {
 fn say(what: &str, start: Instant) {
     let [now, most] = memory();
     println!("{what:<34}{:>9.2?}{now:>9} MB{most:>9} MB", start.elapsed());
-}
-
-fn make(count: usize, data: &Path) {
-    let catalog = Catalog::open(&data.join(CATALOG)).expect("a new catalog");
-    let folder = catalog.add_folder("/no/such/disk".into()).wait().unwrap();
-    let mut thumbs = ThumbDb::open(&data.join("thumbs"), Options::default()).unwrap();
-    let mut rng = Rng(7);
-    let photos = synthetic_catalog(count, 12, 1);
-    for chunk in photos.chunks(10_000) {
-        let new = chunk.iter().map(|p| NewPhoto {
-            path: format!("{}/IMG_{:07}.jpg", p.taken / 86_400, p.id),
-            raw: None,
-            file_size: 5_000_000 + p.id % 1000,
-            modified: p.taken,
-            taken: Some(p.taken),
-            device: Some(format!("Camera {}", p.device)),
-            location: None,
-            width: p.width,
-            height: p.height,
-        });
-        let ids = catalog.put_photos(folder, new.collect()).wait().unwrap();
-        let snapshot = catalog.snapshot();
-        let mut hashes = Vec::new();
-        for (&id, p) in ids.iter().zip(chunk) {
-            let key = snapshot.photos.source_key[snapshot.photos.position(id).unwrap()];
-            let mut hash = [0; 16];
-            hash[..8].copy_from_slice(&(id.0 + 1).to_le_bytes());
-            hashes.push((id, key, hash));
-            let sizes = stored_sizes(p.width, p.height, ThumbSize::MIN);
-            let levels: Vec<Vec<u8>> = sizes
-                .map(|size| 0..level_len(p.width, p.height, size))
-                .map(|bytes| bytes.map(|_| rng.below(256) as u8).collect())
-                .collect();
-            let levels: Vec<&[u8]> = levels.iter().map(Vec::as_slice).collect();
-            thumbs
-                .put(id, key, (p.width, p.height), ThumbSize::MIN, &levels)
-                .unwrap();
-        }
-        catalog.set_hashes(hashes).wait().unwrap();
-        thumbs.commit().unwrap();
-    }
-    let ids: Vec<PhotoId> = catalog.snapshot().photos.id.iter().copied().collect();
-    let some = |nth: usize| ids.iter().step_by(nth).copied().collect::<Vec<_>>();
-    catalog.assign(some(9), "Rating", "★★★").wait().unwrap();
-    catalog
-        .assign(some(50), "Keyword", "Family")
-        .wait()
-        .unwrap();
-    catalog.set_folder_offline(folder, true).wait().unwrap();
 }
 
 struct App {
@@ -125,7 +77,7 @@ impl App {
     }
 
     /// The longest time that the processor needed for one frame, without the GPU.
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    fn until(&mut self, what: &str, limit: f64, done: impl Fn(&Self) -> bool) {
         let (start, mut longest) = (Instant::now(), Duration::ZERO);
         let details = std::env::var_os("DETAILS").is_some();
         if details {
@@ -146,6 +98,15 @@ impl App {
         }
         say(what, start);
         println!("{:<34}{longest:>9.2?} longest frame", "");
+        let took = start.elapsed().as_secs_f64();
+        if std::env::var_os("LIMITS").is_some() {
+            assert!(
+                took < limit,
+                "{what}: {took:.1} s, and not {limit} s at most"
+            );
+            let frame = Duration::from_millis(50);
+            assert!(longest < frame, "{what}: a frame of {longest:?}");
+        }
         if details {
             memories_profile::stop();
             let table = memories_profile::collect().table();
@@ -172,7 +133,7 @@ fn main() {
         let start = Instant::now();
         // In a process of its own, whose memory is not measured.
         if std::env::var_os("MAKE").is_some() {
-            return make(count, &data);
+            return library::make(count, &data);
         }
         let program = std::env::current_exe().expect("this program");
         let mut command = std::process::Command::new(program);
@@ -185,8 +146,8 @@ fn main() {
     say("a GPU, nothing else", Instant::now());
     for start in ["first start", "second start"] {
         let mut app = App::open(&gpu, &data);
-        app.until(start, |app| app.viewer.scene().base.len() == count);
-        app.until("settled", |app| {
+        app.until(start, 8.0, |app| app.viewer.scene().base.len() == count);
+        app.until("settled", 20.0, |app| {
             app.now > 5.0 && app.shared.progress().is_idle()
         });
         let ids = app.viewer.scene().snapshot.photos.id.iter();
@@ -196,9 +157,9 @@ fn main() {
             let values = &app.viewer.scene().snapshot.fields.values;
             values.iter().any(|value| value.name == "Measured")
         };
-        app.until("1% of the photos get a keyword", has);
+        app.until("1% of the photos get a keyword", 1.0, has);
         app.viewer.input(&mut app.shared, Input::Key(Key::Undo));
-        app.until("undone", |app| !has(app));
+        app.until("undone", 1.0, |app| !has(app));
         let start = Instant::now();
         drop(app);
         say("closed", start);

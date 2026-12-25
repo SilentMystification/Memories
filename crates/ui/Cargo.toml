@@ -14,6 +14,7 @@ memories-profile.workspace = true
 swash.workspace = true
 
 [dev-dependencies]
+memories-core.workspace = true
 memories-catalog.workspace = true
 memories-thumbdb.workspace = true
 memories-lightroom.workspace = true

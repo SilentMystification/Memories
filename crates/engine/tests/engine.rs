@@ -1636,6 +1636,10 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     drop(ui);
 
     let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+    db.pragma_update(None, "foreign_keys", false).unwrap();
+    db.execute_batch(memories_testkit::old::TO_FORMAT_12)
+        .unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
     db.execute_batch(
         "ALTER TABLE photo DROP COLUMN latitude;
          ALTER TABLE photo DROP COLUMN longitude;
