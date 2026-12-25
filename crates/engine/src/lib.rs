@@ -10,6 +10,7 @@ mod coordinator;
 mod disk;
 mod duplicates;
 mod gpu_import;
+mod history;
 mod scene;
 mod search;
 mod stats;
@@ -192,6 +193,13 @@ pub enum Event {
     /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
     /// sent if the search was stopped.
     DuplicatesFound(usize),
+    /// Names of what [`Engine::undo`] and [`Engine::redo`] would do, if anything, and
+    /// what one of them has just done.
+    History {
+        undo: Option<String>,
+        redo: Option<String>,
+        done: Option<String>,
+    },
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
     /// Something the user should know, such as a full disk.
@@ -357,6 +365,17 @@ impl Engine {
     /// Makes a group of all photos that these words find, also of later ones.
     pub fn save_search(&self, text: &str, group: &str) {
         self.send(Command::SaveSearch(text.into(), group.into()));
+    }
+
+    /// Takes the last action of the user back: changes of groups, keywords, stars and
+    /// so on, of the settings, and which folders are shown. Files are never part of it.
+    pub fn undo(&self) {
+        self.send(Command::Step(true));
+    }
+
+    /// Does again what was undone last.
+    pub fn redo(&self) {
+        self.send(Command::Step(false));
     }
 
     /// Gives a keyword to a group, as [`Scene::thing`] names it. All photos have it that

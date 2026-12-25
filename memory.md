@@ -16,6 +16,7 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - The tilde key opens the search. Tab was tried for it and taken back: "tab strictly is for kb movement". The background gets darker behind the search, and an empty field shows examples.
 - F1 shows all shortcuts on a panel from the left, "similar to the settings", with a ? button.
 - F2 renames a group, if it is not one of the built-in ones. What points to the group has to follow. Merging two groups asks for confirmation first.
+- "global ctrl z + ctrl y undo and redo functionality for any action. Certain big actions should prompt the user with are you sure." Chosen by the assistant: more than 100 photos is big.
 
 ## 2026-12-25: a living cloud (branch `cloud/living-cloud`)
 - Goal in the user's words: "the screen is never truly still and theres lots of visual feedback to the user's interactions", but "subtle not in yo face". **Movement belongs to the distance: "when we focus in we shouldnt distract the user with motion".**

@@ -37,6 +37,8 @@ pub enum Key {
     /// Shows the keywords of the open photo.
     Keywords,
     Search,
+    Undo,
+    Redo,
     /// Renames the group under the mouse, or that of the selected photo.
     Rename,
     /// Shows all shortcuts.

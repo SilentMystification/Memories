@@ -27,6 +27,8 @@ pub struct Shared {
     pub(crate) photos: Photos,
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
+    /// What can be undone, and done again.
+    pub(crate) history: [Option<String>; 2],
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
     pub(crate) overlay: Overlay,
@@ -64,6 +66,7 @@ impl Shared {
             engine,
             text: Text::default(),
             preferences: Preferences::default(),
+            history: Default::default(),
             progress: Progress::default(),
             notices: Notices::default(),
             overlay: Overlay::default(),
@@ -340,6 +343,12 @@ impl Shared {
                 Event::Located(photo, path, has_raw) => {
                     for window in windows.iter_mut() {
                         window.located(photo, &path, has_raw);
+                    }
+                }
+                Event::History { undo, redo, done } => {
+                    self.history = [undo, redo];
+                    if let Some(done) = done {
+                        self.notices.confirm(&done);
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),

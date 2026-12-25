@@ -893,12 +893,16 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
-/// Together with Control or Command.
+/// Together with Control or Command. The user sees them in `help.rs`, like the others.
 fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
     match key {
         WinitKey::Named(NamedKey::Tab) => Some(Key::NextTab(shift)),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("w") => Some(Key::CloseTab),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("f") => Some(Key::Search),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("z") => {
+            Some(if shift { Key::Redo } else { Key::Undo })
+        }
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
         _ => None,
     }
 }

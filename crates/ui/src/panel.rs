@@ -18,6 +18,8 @@ const GAP: f32 = 8.0;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Change {
+    /// `true` to undo, `false` to do it again.
+    Step(bool),
     Close,
     Preferences(Preferences),
     AddFolder,
@@ -68,6 +70,8 @@ const OWN: Id = 36;
 const LOCATION: Id = 15;
 const TRIP: Id = 17;
 const BURSTS: Id = 43;
+/// Two buttons.
+const UNDO: Id = 44;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
 
@@ -122,7 +126,7 @@ impl Panel {
         window: [f32; 2],
         preferences: &Preferences,
         snapshot: &Snapshot,
-        progress: &Progress,
+        (progress, history): (&Progress, &[Option<String>; 2]),
         [gpu, importer]: [Option<&String>; 2],
     ) -> Option<Change> {
         let s = ui.scale;
@@ -151,11 +155,27 @@ impl Panel {
             ui.label(text, left, *y + 10.0 * s, width, 13.0, 0.7);
             *y += 28.0 * s;
         };
+        let mut step = None;
         let mut set = |edit: &dyn Fn(&mut Preferences)| {
             let mut new = preferences.clone();
             edit(&mut new);
             change = Some(Change::Preferences(new));
         };
+
+        // Always there, or everything below would jump with the first change.
+        let half = (width - gap) / 2.0;
+        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(history).enumerate() {
+            let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
+            match what {
+                Some(what) => {
+                    if ui.choice(UNDO + i as Id, rect, name, what) {
+                        step = Some(Change::Step(i == 0));
+                    }
+                }
+                None => ui.label(name, rect.x + 14.0 * s, rect.center()[1], half, 15.0, 0.35),
+            }
+        }
+        y += target;
 
         heading(ui, &mut y, "Group photos by, in the order you tap");
         let columns = 3;
@@ -565,7 +585,7 @@ impl Panel {
         y += toggle.h + 2.0 * gap + below;
         self.overflow = (y + self.scroll - window[1]).max(0.0);
         ui.clip(None);
-        change
+        step.or(change)
     }
 }
 

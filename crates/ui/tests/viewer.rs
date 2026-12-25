@@ -1840,6 +1840,116 @@ fn merging_groups_asks_first() {
     }
 }
 
+const UNDO: u64 = 44;
+const REDO: u64 = 45;
+
+#[test]
+fn actions_are_undone_with_keys_fingers_and_mouse() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let stars = move |t: &Test| {
+        t.viewer
+            .scene()
+            .marks
+            .get(&photo)
+            .map_or(0, |mark| mark.stars)
+    };
+    test.tap(Mouse, test.viewer.photo_position(2));
+    test.input(Input::Key(Key::Digit(3)));
+    test.until("three", |t| stars(t) == 3);
+    test.input(Input::Key(Key::Digit(5)));
+    test.until("five", |t| stars(t) == 5);
+    test.input(Input::Key(Key::Undo));
+    test.until("three again", |t| stars(t) == 3);
+    test.until("the news", |t| {
+        t.titles().contains(&"Undone: ★★★★★ for one photo")
+    });
+    test.input(Input::Key(Key::Redo));
+    test.until("five again", |t| stars(t) == 5);
+    test.quiet();
+    // The buttons, which also undo what is set beside them.
+    for kind in [Touch, Mouse] {
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+        test.tap_control(kind, THEME_PAPER);
+        assert_eq!(test.shared.preferences().theme, "Paper");
+        test.until("something to undo", |t| {
+            t.viewer.target_rect(UNDO).is_some()
+        });
+        test.rest();
+        test.tap_control(kind, UNDO);
+        test.until("the theme", |t| t.shared.preferences().theme != "Paper");
+        test.rest();
+        test.tap_control(kind, UNDO);
+        test.until("the stars", |t| stars(t) == 3);
+        test.rest();
+        test.tap_control(kind, REDO);
+        test.until("the stars again", |t| stars(t) == 5);
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+    }
+    // While a name is typed, the keys belong to that.
+    test.input(Input::Key(Key::Search));
+    test.input(Input::Key(Key::Undo));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert_eq!(stars(&test), 5);
+}
+
+#[test]
+fn changing_very_many_photos_asks_first() {
+    let Some(mut test) = Test::new() else { return };
+    for i in 9..110 {
+        let file = jpeg(&JpegSpec {
+            width: 60,
+            height: 40,
+            seed: i,
+            ..Default::default()
+        });
+        std::fs::write(test.photos.join(format!("{i}.jpg")), file).unwrap();
+    }
+    test.input(Input::Key(Key::Rescan));
+    test.until("the photos", |t| {
+        t.shown() == 110 && t.shared.progress().thumbs_left == 0
+    });
+    test.quiet();
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    // Around everything, in the part of the window without buttons.
+    test.input(Input::Wheel([400.0, 330.0], -3.0));
+    test.rest();
+    test.input(Input::Key(Key::Select));
+    let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
+    test.input(Input::Down(Mouse, 7, corners[0]));
+    for corner in corners {
+        test.input(Input::Move(Mouse, 7, [corner[0], 330.0]));
+        test.input(Input::Move(Mouse, 7, corner));
+    }
+    test.input(Input::Up(Mouse, 7, corners[3]));
+    test.rest();
+    assert!(
+        test.viewer.chosen().len() > 100,
+        "{}",
+        test.viewer.chosen().len()
+    );
+    let marked = |t: &Test| t.viewer.scene().marks.len();
+    // Enter alone changes nothing.
+    test.input(Input::Key(Key::Digit(4)));
+    assert!(test.viewer.wants_text());
+    test.input(Input::Key(Key::Enter));
+    (0..20).for_each(|_| {
+        test.frame();
+    });
+    test.rest();
+    assert_eq!(marked(&test), 0);
+    test.input(Input::Key(Key::Digit(4)));
+    test.rest();
+    test.tap_control(Touch, ROWS + 1);
+    test.until("all of them", |t| marked(t) > 100);
+    test.input(Input::Key(Key::Undo));
+    test.until("none", |t| marked(t) == 0);
+}
+
 const HELP: u64 = 1110;
 const HELP_CLOSE: u64 = 1111;
 
@@ -2320,7 +2430,7 @@ fn controls_stay_clear_of_what_a_phone_covers() {
     test.input(Input::Key(Key::Escape));
     test.rest();
     test.tap_control(Touch, SETTINGS);
-    test.input(Input::Wheel([600.0, 300.0], -5.0));
+    test.input(Input::Wheel([600.0, 300.0], -7.0));
     test.rest();
     check(&test, &[CLOSE, MOTION]);
 }
@@ -2949,6 +3059,8 @@ fn try_everything(test: &mut Test) {
         Escape,
         Rename,
         Escape,
+        Undo,
+        Redo,
         Help,
         Help,
         Search,

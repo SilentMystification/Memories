@@ -36,8 +36,25 @@ pub enum Purpose {
     Search,
     /// Names a group for what these words find.
     SaveSearch(String),
-    /// Two groups would become one: what happens, and the answer if it may.
-    Merge(String, Box<Answer>),
+    /// Something large is about to happen.
+    Sure(Question, Box<Answer>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Question {
+    pub text: String,
+    /// The two buttons. The first one changes nothing.
+    pub no: &'static str,
+    pub yes: &'static str,
+}
+
+/// What is done to many photos at once.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Deed {
+    /// A field and a value of it.
+    Assign(String, String),
+    Unassign(u32),
+    Clear(u32),
 }
 
 /// What gets a keyword.
@@ -80,6 +97,8 @@ pub enum Answer {
     SaveSearch(String, String, bool),
     /// Also whether it may become one with another group.
     Rename(u32, String, bool),
+    /// To all of these photos, after the user has confirmed it.
+    Do(Vec<PhotoId>, Deed),
     /// Everything stays as it is.
     Nothing,
 }
@@ -352,9 +371,9 @@ impl Picker {
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::Search => self.suggest_searches(),
             // The safe one is chosen at first, so Enter alone does no harm.
-            Purpose::Merge(_, merge) => vec![
-                Suggestion::of("Keep both".into(), "", Answer::Nothing),
-                Suggestion::of("Merge".into(), "", Answer::clone(merge)),
+            Purpose::Sure(question, answer) => vec![
+                Suggestion::of(question.no.into(), "", Answer::Nothing),
+                Suggestion::of(question.yes.into(), "", Answer::clone(answer)),
             ],
             Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
         };
@@ -459,7 +478,7 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search | Purpose::Merge(..) => self.suggestions.get(row)?.answer.clone(),
+            Purpose::Search | Purpose::Sure(..) => self.suggestions.get(row)?.answer.clone(),
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -487,7 +506,7 @@ impl Picker {
         };
         // A question needs no letters.
         let question = match &self.purpose {
-            Purpose::Merge(question, _) => Some(question.clone()),
+            Purpose::Sure(question, _) => Some(question.text.clone()),
             _ => None,
         };
         self.keyboard &= question.is_none();
@@ -546,7 +565,13 @@ impl Picker {
         let theme = ui.theme;
         if let Some(question) = &question {
             let middle = field.center()[1];
-            ui.two_lines(left, middle, inner, question, "This cannot be undone");
+            ui.two_lines(
+                left,
+                middle,
+                inner,
+                question,
+                "You can undo it with Ctrl+Z or in the settings",
+            );
         } else {
             ui.shapes.bordered(
                 field,
@@ -570,7 +595,7 @@ impl Picker {
                 let hint = match self.purpose {
                     Purpose::Rename(_) => "New name",
                     Purpose::SaveSearch(_) => "Name of the group",
-                    Purpose::Merge(..) => "",
+                    Purpose::Sure(..) => "",
                     Purpose::Search => "Places, dates, cameras, keywords, stars…",
                     Purpose::Keywords(_) => "Keyword",
                     Purpose::Assign(_) => "Name, or for example Person: Anna",

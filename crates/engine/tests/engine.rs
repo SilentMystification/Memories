@@ -66,6 +66,8 @@ struct Ui {
     duplicates_found: Vec<usize>,
     brought: Vec<(Bring, Brought)>,
     importer: Vec<String>,
+    history: [Option<String>; 2],
+    steps: Vec<String>,
 }
 
 impl Ui {
@@ -100,6 +102,8 @@ impl Ui {
             duplicates_found: Vec::new(),
             brought: Vec::new(),
             importer: Vec::new(),
+            history: Default::default(),
+            steps: Vec::new(),
         }
     }
 
@@ -122,6 +126,10 @@ impl Ui {
                     }
                     Event::Brought(how, result) => self.brought.push((how, result)),
                     Event::DuplicatesFound(count) => self.duplicates_found.push(count),
+                    Event::History { undo, redo, done } => {
+                        self.history = [undo, redo];
+                        self.steps.extend(done);
+                    }
                     Event::Importer(text) => self.importer.push(text),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
@@ -1483,6 +1491,74 @@ fn searching_leaves_all_places_as_they_were() {
     ui.until("the start", |ui| ui.scene.base.len() == 5);
     group_by(&mut ui, &[Criterion::Field(fields::GROUP)]);
     assert_eq!(sizes(&ui.scene, 1), [("At home", 2), ("No group", 3)]);
+}
+
+#[test]
+fn everything_the_user_does_can_be_undone() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    photos_of_a_journey(&photos);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
+    ui.until_imported(5);
+    assert_eq!(ui.history, [None, None], "an import is no action");
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let group = [Criterion::Field(fields::GROUP)];
+    group_by(&mut ui, &group);
+    ui.engine.assign(ids[..2].to_vec(), "Group", "Rome");
+    ui.engine.assign(ids[2..4].to_vec(), "Group", "Italy");
+    ui.engine.save_search("country:germany", "Home");
+    ui.until("the groups", |ui| sizes(&ui.scene, 1).len() == 4);
+    let all = [("Home", 2), ("Italy", 2), ("No group", 1), ("Rome", 2)];
+    assert_eq!(sizes(&ui.scene, 1), all);
+    let find = |ui: &Ui, name: &str| {
+        let known = &ui.scene.snapshot.fields;
+        known.with_name(fields::GROUP, name).unwrap().id
+    };
+    let (rome, home) = (find(&ui, "Rome"), find(&ui, "Home"));
+    ui.engine.rename_value(rome, "Italy", true);
+    ui.engine.remove_value(home);
+    ui.until("one group", |ui| {
+        sizes(&ui.scene, 1) == [("Italy", 4), ("No group", 1)]
+    });
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.set_folder_enabled(folder, false);
+    ui.until("nothing", |ui| ui.scene.base.is_empty());
+
+    // Back, one after the other.
+    ui.engine.undo();
+    ui.until("the folder", |ui| ui.scene.base.len() == 5);
+    ui.engine.undo();
+    ui.until("the deleted group", |ui| sizes(&ui.scene, 1).len() == 3);
+    ui.engine.undo();
+    ui.until("the merged one", |ui| sizes(&ui.scene, 1) == all);
+    assert_eq!(find(&ui, "Rome"), rome, "it is the same one");
+    for _ in 0..3 {
+        ui.engine.undo();
+    }
+    ui.until("no groups", |ui| sizes(&ui.scene, 1) == [("No group", 5)]);
+    ui.engine.undo();
+    ui.until("the grouping", |ui| ui.scene.criteria != group);
+    let criteria = &ui.preferences.as_ref().unwrap().criteria;
+    assert_eq!(*criteria, Preferences::default().criteria, "the UI knows");
+    ui.until("the news", |ui| ui.history[0].is_none());
+    // Nothing is left to undo.
+    ui.engine.undo();
+
+    for _ in 0..4 {
+        ui.engine.redo();
+    }
+    ui.until("the groups again", |ui| sizes(&ui.scene, 1) == all);
+    assert!(ui.history[1]
+        .as_deref()
+        .unwrap()
+        .contains("renamed to Italy"));
+    assert_eq!(ui.steps.last().unwrap(), "Done again: Search saved as Home");
+    // Something new takes the place of what was undone.
+    ui.engine.assign(vec![ids[4]], "Group", "Other");
+    ui.until("the new one", |ui| ui.history[1].is_none());
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
 /// Photos that exist only as pixels.

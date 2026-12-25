@@ -62,6 +62,8 @@ pub const SHORTCUTS: [(&str, Rows); 5] = [
         &[
             (&["F1"], "This list"),
             (&["Tab", "Shift Tab"], "Next control, Enter presses it"),
+            (&["Ctrl Z"], "Undo"),
+            (&["Ctrl Y"], "Redo"),
             (&["S"], "Settings"),
             (&["O"], "Add a folder"),
             (&["F5"], "Look for new and changed files"),

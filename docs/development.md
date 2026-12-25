@@ -86,6 +86,7 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |
+| Undo, do it again | top of the settings | top of the settings | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |

@@ -4,6 +4,7 @@ use crate::bring::{Bring, Brought, Shot};
 use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
+use crate::history::{Change, History};
 use crate::scene::{Request, Scene, View};
 use crate::stats::{Sampler, Stats};
 use crate::things;
@@ -76,6 +77,8 @@ pub(crate) enum Command {
     RenameValue(u32, String, bool),
     RemoveValue(u32),
     SetPreferences(Preferences),
+    /// `true` to undo, `false` to do it again.
+    Step(bool),
     Want(Vec<Want>),
     WatchStats(bool),
     Sampled(Box<Stats>),
@@ -212,6 +215,7 @@ struct Coordinator {
     /// RAW files of photos after this one may need a hash. Done when idle.
     raw_after: Option<PhotoId>,
     hashing_raw: bool,
+    history: History,
     /// Only what these words find is shown.
     search_text: String,
     /// The same for photos of which the location was never looked for.
@@ -383,6 +387,7 @@ pub(crate) fn run(
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
+        history: History::default(),
         search_text: String::new(),
         locate_after: None,
         locating: false,
@@ -501,6 +506,21 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     out
 }
 
+/// The first thing that is different.
+fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
+    if old.criteria != new.criteria {
+        "Grouping"
+    } else if old.spacing != new.spacing {
+        "Photo Density"
+    } else if old.theme != new.theme {
+        "Background"
+    } else if old.font != new.font {
+        "Font"
+    } else {
+        "Settings"
+    }
+}
+
 impl Coordinator {
     fn run(mut self, inbox: &Receiver<Command>) {
         self.rescan();
@@ -542,6 +562,90 @@ impl Coordinator {
     }
 
     fn handle(&mut self, command: Command) {
+        let Some(name) = self.name_of(&command) else {
+            return self.act(command);
+        };
+        let before = self.catalog.snapshot().fields;
+        self.act(command);
+        let after = self.catalog.snapshot().fields;
+        if before != after {
+            self.remember(name, Change::Fields(before, after));
+        }
+    }
+
+    /// What the user calls an action that changes groups, stars, keywords and the like.
+    fn name_of(&self, command: &Command) -> Option<String> {
+        let fields = self.catalog.snapshot().fields;
+        let known = |id: &u32| fields.value(*id).map_or(String::new(), |v| v.name.clone());
+        let count = |photos: &[PhotoId]| match photos.len() {
+            1 => "one photo".to_owned(),
+            count => format!("{count} photos"),
+        };
+        Some(match command {
+            Command::Assign(photos, _, value) => format!("{value} for {}", count(photos)),
+            Command::Unassign(photos, value) => {
+                format!("{} taken from {}", known(value), count(photos))
+            }
+            Command::Clear(photos, field) => {
+                let name = fields.field(*field).map_or("Value", |f| f.name.as_str());
+                format!("{name} taken from {}", count(photos))
+            }
+            Command::Tag(_, keyword) => format!("{keyword} for a group"),
+            Command::Untag(_, value) => format!("{} taken from a group", known(value)),
+            Command::SaveSearch(_, group) => format!("Search saved as {group}"),
+            Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
+            Command::RemoveValue(value) => format!("{} deleted", known(value)),
+            _ => return None,
+        })
+    }
+
+    fn remember(&mut self, name: String, change: Change) {
+        self.history.add(name, change);
+        self.send_history(None);
+    }
+
+    /// Tells what can be undone now, and what just was.
+    fn send_history(&self, done: Option<String>) {
+        let [undo, redo] = self.history.names();
+        self.events.send(Event::History { undo, redo, done });
+    }
+
+    /// Takes the last action back, or does it again.
+    fn step(&mut self, undo: bool) {
+        let Some(action) = self.history.next(undo).cloned() else {
+            return;
+        };
+        let side = !undo as usize;
+        let result = match action.change {
+            Change::Fields(before, after) => {
+                let target = if undo { before } else { after };
+                self.catalog.restore_fields(target).wait()
+            }
+            Change::Folder(folder, shown) => {
+                self.catalog.set_folder_enabled(folder, shown[side]).wait()
+            }
+            Change::Preferences(both) => {
+                let [before, after] = *both;
+                let new = if undo { before } else { after };
+                self.events.send(Event::Preferences(new.clone()));
+                self.set_preferences(new);
+                Ok(())
+            }
+        };
+        let done = match result {
+            Ok(()) => {
+                let what = if undo { "Undone" } else { "Done again" };
+                Some(format!("{what}: {}", action.name))
+            }
+            // The folder may be gone. The rest can still be undone.
+            Err(_) => None,
+        };
+        self.history.moved(undo);
+        self.send_history(done);
+        self.changed_by_user();
+    }
+
+    fn act(&mut self, command: Command) {
         match command {
             Command::AddFolder(path) => self.add(path, None),
             Command::AddFiles(folder, names) => self.add(folder, Some(names)),
@@ -577,7 +681,16 @@ impl Coordinator {
                 self.after(result);
             }
             Command::EnableFolder(folder, enabled) => {
+                let before = self.catalog.snapshot().folder(folder).map(|f| f.enabled);
                 let result = self.catalog.set_folder_enabled(folder, enabled).wait();
+                if let (true, Some(before)) = (result.is_ok(), before.filter(|b| *b != enabled)) {
+                    let name = if enabled {
+                        "Folder shown"
+                    } else {
+                        "Folder hidden"
+                    };
+                    self.remember(name.into(), Change::Folder(folder, [before, enabled]));
+                }
                 self.after(result);
             }
             Command::Rescan => self.rescan(),
@@ -674,7 +787,15 @@ impl Coordinator {
                     self.events.send(Event::Located(photo, path, has_raw));
                 }
             }
-            Command::SetPreferences(preferences) => self.set_preferences(preferences),
+            Command::SetPreferences(new) => {
+                let old = self.preferences.clone();
+                if old != new {
+                    let name = name_of_change(&old, &new).to_owned();
+                    self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                }
+                self.set_preferences(new);
+            }
+            Command::Step(undo) => self.step(undo),
             Command::Want(wants) => self.set_wanted(wants),
             Command::WatchStats(false) => self.watch = None,
             Command::WatchStats(true) => {

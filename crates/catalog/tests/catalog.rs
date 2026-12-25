@@ -658,6 +658,62 @@ fn keywords_follow_a_group_that_gets_the_name_of_another() {
 }
 
 #[test]
+fn earlier_states_of_all_fields_come_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let photos = ["a", "b", "c"].map(photo).to_vec();
+    let ids = catalog.put_photos(folder, photos).wait().unwrap();
+    // One state after each step, with everything that a user can do.
+    let mut states = vec![catalog.snapshot().fields];
+    let mut after = |ok: bool| {
+        assert!(ok);
+        states.push(catalog.snapshot().fields);
+    };
+    let assign = |photos: &[PhotoId], field: &str, value: &str| {
+        catalog
+            .assign(photos.to_vec(), field, value)
+            .wait()
+            .unwrap()
+    };
+    let rome = assign(&ids[..2], "Group", "Rome");
+    after(true);
+    let italy = assign(&ids[1..], "Group", "Italy");
+    after(true);
+    let anna = assign(&ids[..1], "Person", "Anna");
+    after(true);
+    assign(&ids, "Rating", "★★");
+    after(true);
+    assign(&ids[..1], "Rating", "★★★★★");
+    after(true);
+    let tag = catalog.tag(format!("field:1={rome}"), fields::KEYWORD, "Sun");
+    after(tag.wait().is_ok());
+    after(catalog.rename_value(rome, "Roma", false).wait().is_ok());
+    after(catalog.rename_value(rome, "Italy", true).wait().is_ok());
+    // The field goes with its last value.
+    after(catalog.remove_value(anna).wait().is_ok());
+    after(catalog.unassign(ids.clone(), italy).wait().is_ok());
+    after(catalog.clear(ids.clone(), fields::RATING).wait().is_ok());
+
+    let stored = || Catalog::open(&path).unwrap().snapshot().fields;
+    let check = |state: &std::sync::Arc<memories_catalog::Fields>| {
+        catalog.restore_fields(state.clone()).wait().unwrap();
+        assert_eq!(catalog.snapshot().fields, *state);
+        assert_eq!(stored(), *state, "on the disk as well");
+    };
+    states.iter().rev().for_each(check);
+    states.iter().for_each(check);
+    check(&states[0]);
+    check(states.last().unwrap());
+
+    // Photos that were removed meanwhile do not stop it.
+    catalog.remove_folder(folder).wait().unwrap();
+    catalog.restore_fields(states[2].clone()).wait().unwrap();
+    assert!(stored().value(rome).unwrap().photos.is_empty());
+}
+
+#[test]
 fn single_files_of_a_folder() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");

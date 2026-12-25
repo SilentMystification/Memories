@@ -11,7 +11,7 @@ use crate::panel::{criterion_name, Change, Panel};
 use crate::photos::{
     group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
 };
-use crate::picker::{Answer, Picker, Purpose, Target};
+use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target};
 use crate::renderer::{FrameData, Globals};
 use crate::shape::Shapes;
 use crate::shared::Shared;
@@ -97,6 +97,30 @@ pub enum Action {
     /// The tab in front, or the window if it is the only one.
     CloseWindow,
     ToggleFullscreen,
+}
+
+/// Changing more photos than this at once has to be confirmed.
+const MANY: usize = 100;
+
+fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
+    match deed {
+        Deed::Assign(field, value) => {
+            // Stars and the like are seen at once.
+            if ["Rating", "Color", fields::FLAG]
+                .iter()
+                .all(|name| field != *name)
+            {
+                let what = match photos.len() {
+                    1 => "Photo".to_owned(),
+                    count => format!("{count} photos"),
+                };
+                shared.notices.confirm(&format!("{what} added to {value}"));
+            }
+            shared.engine.assign(photos, &field, &value);
+        }
+        Deed::Unassign(value) => shared.engine.unassign(photos, value),
+        Deed::Clear(field) => shared.engine.clear(photos, field),
+    }
 }
 
 /// Chosen photos that get a line around them. More could not be told apart.
@@ -1022,12 +1046,13 @@ impl Viewer {
                 self.pick(Purpose::SaveSearch(text), title, String::new());
             }
             Answer::Nothing => {}
+            Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
                 let question = format!("There is a group “{known}”. It would get these photos too");
                 let merge = Answer::SaveSearch(text, name, true);
                 let title = "Add to this group?".into();
-                self.pick(Purpose::Merge(question, merge.into()), title, String::new());
+                self.ask(title, question, ["Leave it", "Add"], merge);
             }
             Answer::SaveSearch(text, name, _) => {
                 shared
@@ -1036,11 +1061,12 @@ impl Viewer {
                 shared.engine.save_search(&text, &name);
             }
             Answer::AddKeyword(Target::Photo(files), name) => {
-                shared.engine.assign(files, fields::KEYWORD, &name);
+                let deed = Deed::Assign(fields::KEYWORD.into(), name);
+                self.do_to_all(shared, files, deed);
             }
             Answer::AddKeyword(Target::Thing(thing), name) => shared.engine.tag(thing, &name),
             Answer::RemoveKeyword(Target::Photo(files), value) => {
-                shared.engine.unassign(files, value);
+                self.do_to_all(shared, files, Deed::Unassign(value));
             }
             Answer::RemoveKeyword(Target::Thing(thing), value) => {
                 shared.engine.untag(thing, value);
@@ -1050,12 +1076,7 @@ impl Viewer {
                 field,
                 value,
             } => {
-                let what = match photos.len() {
-                    1 => "Photo".to_owned(),
-                    count => format!("{count} photos"),
-                };
-                shared.notices.confirm(&format!("{what} added to {value}"));
-                shared.engine.assign(photos, &field, &value);
+                self.do_to_all(shared, photos, Deed::Assign(field, value));
             }
             Answer::Rename(value, name, merge) => {
                 let known = self.scene.snapshot.fields.value(value);
@@ -1066,12 +1087,44 @@ impl Viewer {
                         let question = format!("“{old}” would become part of “{}”", other.name);
                         let merge = Answer::Rename(value, name, true);
                         let title = "Merge the two?".into();
-                        self.pick(Purpose::Merge(question, merge.into()), title, String::new());
+                        self.ask(title, question, ["Keep both", "Merge"], merge);
                     }
                     None => shared.engine.rename_value(value, &name, merge),
                 }
             }
         }
+    }
+
+    fn ask(&mut self, title: String, text: String, [no, yes]: [&'static str; 2], then: Answer) {
+        let question = Question { text, no, yes };
+        self.pick(Purpose::Sure(question, then.into()), title, String::new());
+    }
+
+    /// At once for some photos. For many the user is asked, because a wrong key or
+    /// forgotten choice is easily made.
+    fn do_to_all(&mut self, shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
+        let count = photos.len();
+        if count <= MANY {
+            return do_to(shared, photos, deed);
+        }
+        let known = &self.scene.snapshot.fields;
+        let text = match &deed {
+            Deed::Assign(_, value) => format!("{value} for {count} photos"),
+            Deed::Unassign(value) => {
+                let name = known.value(*value).map_or("", |value| value.name.as_str());
+                format!("Take {name} from {count} photos")
+            }
+            Deed::Clear(field) => {
+                let name = known.field(*field).map_or("", |field| field.name.as_str());
+                format!("Take the {} from {count} photos", name.to_lowercase())
+            }
+        };
+        self.ask(
+            "Are you sure?".into(),
+            text,
+            ["No", "Yes"],
+            Answer::Do(photos, deed),
+        );
     }
 
     /// The name of the value that has this name already.
@@ -1136,35 +1189,43 @@ impl Viewer {
     }
 
     /// Picks or rejects photos. `None` takes both away.
-    fn set_flag(&mut self, shared: &Shared, index: usize, flag: Option<bool>) {
+    fn set_flag(&mut self, shared: &mut Shared, index: usize, flag: Option<bool>) {
         let photos = self.acted_on(index);
         match (flag, self.scene.snapshot.fields.flags()) {
-            (None, Some(field)) => shared.engine.clear(photos, field),
+            (None, Some(field)) => self.do_to_all(shared, photos, Deed::Clear(field)),
             (None, None) => {}
-            (Some(true), _) => shared.engine.assign(photos, fields::FLAG, fields::PICKED),
-            (Some(false), _) => shared.engine.assign(photos, fields::FLAG, fields::REJECTED),
-        }
-    }
-
-    /// 0 takes the stars away.
-    fn set_stars(&mut self, shared: &Shared, index: usize, stars: u8) {
-        let photos = self.acted_on(index);
-        match stars {
-            0 => shared.engine.clear(photos, fields::RATING),
-            _ => {
-                let value = "★".repeat(stars.min(5).into());
-                shared.engine.assign(photos, "Rating", &value);
+            (Some(picked), _) => {
+                let value = if picked {
+                    fields::PICKED
+                } else {
+                    fields::REJECTED
+                };
+                let deed = Deed::Assign(fields::FLAG.into(), value.into());
+                self.do_to_all(shared, photos, deed);
             }
         }
     }
 
-    fn set_color(&mut self, shared: &Shared, index: usize, color: Option<u8>) {
+    /// 0 takes the stars away.
+    fn set_stars(&mut self, shared: &mut Shared, index: usize, stars: u8) {
+        let photos = self.acted_on(index);
+        match stars {
+            0 => self.do_to_all(shared, photos, Deed::Clear(fields::RATING)),
+            _ => {
+                let value = "★".repeat(stars.min(5).into());
+                self.do_to_all(shared, photos, Deed::Assign("Rating".into(), value));
+            }
+        }
+    }
+
+    fn set_color(&mut self, shared: &mut Shared, index: usize, color: Option<u8>) {
         let photos = self.acted_on(index);
         let colors = self.scene.snapshot.fields.values_of(fields::COLOR);
-        match color.and_then(|n| colors.get(n as usize)) {
-            None => shared.engine.clear(photos, fields::COLOR),
-            Some(value) => shared.engine.assign(photos, "Color", &value.name),
-        }
+        let deed = match color.and_then(|n| colors.get(n as usize)) {
+            None => Deed::Clear(fields::COLOR),
+            Some(value) => Deed::Assign("Color".into(), value.name.clone()),
+        };
+        self.do_to_all(shared, photos, deed);
     }
 
     fn choose(&mut self, shared: &mut Shared, choice: Choice) {
@@ -1479,6 +1540,8 @@ impl Viewer {
                 }
             }
             Key::Rename => self.rename_group(),
+            Key::Undo => shared.engine.undo(),
+            Key::Redo => shared.engine.redo(),
             Key::Help => self.toggle_help(),
             Key::Debug => shared.set_overlay(!shared.overlay.is_on()),
             // The rest concerns the whole library.
@@ -2225,7 +2288,7 @@ impl Viewer {
                 [w, h],
                 &shared.preferences,
                 &self.scene.snapshot,
-                &shared.progress,
+                (&shared.progress, &shared.history),
                 [Some(&shared.gpu.info.name), shared.importer.as_ref()],
             )
         } else {
@@ -2307,6 +2370,8 @@ impl Viewer {
         match change {
             None => {}
             Some(Change::Close) => self.panel.open = false,
+            Some(Change::Step(true)) => shared.engine.undo(),
+            Some(Change::Step(false)) => shared.engine.redo(),
             Some(Change::Preferences(new)) => {
                 shared.set_preferences(new);
             }

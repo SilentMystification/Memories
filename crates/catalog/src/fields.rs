@@ -316,6 +316,64 @@ impl Catalog {
         })
     }
 
+    /// Goes back to an earlier state of all fields and values, with the same numbers.
+    /// Photos that no longer exist are left out.
+    pub fn restore_fields(&self, target: Arc<Fields>) -> Reply<()> {
+        self.command(move |w| {
+            let now = w.state.fields.clone();
+            let db = &w.db;
+            let gone = |value: &&Value| target.value(value.id).is_none();
+            for value in now.values.iter().filter(gone) {
+                db.execute("DELETE FROM value WHERE id = ?1", [value.id])?;
+            }
+            for field in now.fields.iter().filter(|f| target.field(f.id).is_none()) {
+                db.execute("DELETE FROM field WHERE id = ?1", [field.id])?;
+            }
+            for field in target.fields.iter().filter(|f| now.field(f.id).is_none()) {
+                let sql = "INSERT INTO field (id, name, exclusive) VALUES (?1, ?2, ?3)";
+                db.execute(sql, params![field.id, field.name, field.exclusive])?;
+            }
+            // Names that are given up come first, because another value may need them.
+            let known = |value: &Value| now.value(value.id).cloned();
+            for value in &target.values {
+                if known(value).is_some_and(|old| old.name != value.name) {
+                    let sql = "UPDATE value SET name = ?1 WHERE id = ?2";
+                    db.execute(sql, params![value.name, value.id])?;
+                }
+            }
+            let mut take = db.prepare_cached("DELETE FROM member WHERE value = ?1 AND photo = ?2")?;
+            let mut give = db.prepare_cached(
+                "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, id FROM photo WHERE id = ?2",
+            )?;
+            for value in &target.values {
+                let old = known(value);
+                if old.is_none() {
+                    let sql = "INSERT INTO value (id, field, name) VALUES (?1, ?2, ?3)";
+                    db.execute(sql, params![value.id, value.field, value.name])?;
+                }
+                let (photos, things) = old.map(|old| (old.photos, old.things)).unwrap_or_default();
+                let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
+                for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
+                    take.execute(params![value.id, photo.0 as i64])?;
+                }
+                for photo in value.photos.iter().filter(|photo| missing(&photos, photo)) {
+                    give.execute(params![value.id, photo.0 as i64])?;
+                }
+                for thing in things.iter().filter(|thing| !value.things.contains(thing)) {
+                    let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
+                    db.execute(sql, params![value.id, thing])?;
+                }
+                for thing in value.things.iter().filter(|thing| !things.contains(thing)) {
+                    let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
+                    db.execute(sql, params![value.id, thing])?;
+                }
+            }
+            drop((take, give));
+            w.state.fields = target;
+            Ok(())
+        })
+    }
+
     /// Forgets a value. Its photos stay. A field of the user goes with its last
     /// value.
     pub fn remove_value(&self, value: u32) -> Reply<()> {
