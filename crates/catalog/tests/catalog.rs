@@ -1,5 +1,5 @@
 use memories_catalog::{
-    fields, Catalog, Condition, Error, Found, NewPhoto, OnVolume, RawFile, Relink, NO_DATE,
+    fields, Catalog, Condition, Error, Found, Given, NewPhoto, OnVolume, RawFile, Relink, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
@@ -448,6 +448,9 @@ fn upgrades_the_first_format() {
          ALTER TABLE photo DROP COLUMN latitude;
          ALTER TABLE photo DROP COLUMN longitude;
          ALTER TABLE photo DROP COLUMN located;
+         DROP TABLE given_photo;
+         DROP TABLE given;
+         DROP TABLE source;
          DROP TABLE tagged;
          DROP TABLE place;
          DROP TABLE member;
@@ -516,7 +519,10 @@ fn upgrades_a_library_without_locations_and_keywords() {
             "ALTER TABLE photo DROP COLUMN latitude;
              ALTER TABLE photo DROP COLUMN longitude;
              ALTER TABLE photo DROP COLUMN located;
-             DROP TABLE tagged;
+             DROP TABLE given_photo;
+         DROP TABLE given;
+         DROP TABLE source;
+         DROP TABLE tagged;
              DELETE FROM field WHERE name = 'Keyword';
              PRAGMA user_version = 9;",
         )
@@ -747,6 +753,85 @@ fn refuses_a_newer_format() {
     assert!(matches!(Catalog::open(&path), Err(Error::NewerFormat(99))));
 }
 
+/// What another program says is followed, but never against the user.
+#[test]
+fn a_source_is_followed_and_the_user_is_right() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let photos = ["a", "b", "c", "d"].map(photo).to_vec();
+    let ids = catalog.put_photos(folder, photos).wait().unwrap();
+    let [a, b, c, d] = ids[..] else { panic!() };
+    let id = catalog.add_source("/l.lrcat".into(), true).wait().unwrap();
+    let given = |field: &str, value: &str, photos: &[PhotoId]| Given {
+        field: field.into(),
+        value: value.into(),
+        photos: photos.to_vec(),
+    };
+    let who = |value: &str| -> Vec<PhotoId> {
+        let fields = catalog.snapshot().fields;
+        let mut values = fields.values.iter().filter(|v| v.name == value);
+        let found = values.next().map_or(Vec::new(), |v| v.photos.to_vec());
+        assert!(values.next().is_none());
+        found
+    };
+    let apply = |seen: &[PhotoId], all: Vec<Given>| {
+        let reply = catalog.apply_source(id, seen.to_vec(), all, "now".into());
+        reply.wait().unwrap()
+    };
+    catalog.assign(vec![a], "Rating", "★★★★★").wait().unwrap();
+    let first = || {
+        vec![
+            given("Rating", "★★★", &[a, b, c]),
+            given("Keyword", "Dog", &[a, b]),
+            given("Keyword", "dog", &[c]),
+            given("Group", "Italy", &[b, d]),
+        ]
+    };
+    assert_eq!(apply(&ids, first()), 4);
+    assert_eq!(who("★★★★★"), [a], "there already");
+    assert_eq!(who("★★★"), [b, c]);
+    assert_eq!(who("Dog"), [a, b, c]);
+    assert_eq!(apply(&ids, first()), 0);
+
+    // The user changes things here, and then nothing changes there.
+    let value = |name: &str| {
+        let fields = catalog.snapshot().fields;
+        fields.values.iter().find(|v| v.name == name).unwrap().id
+    };
+    catalog.unassign(vec![b], value("Dog")).wait().unwrap();
+    catalog.assign(vec![c], "Rating", "★").wait().unwrap();
+    catalog
+        .rename_value(value("Italy"), "Rome", false)
+        .wait()
+        .unwrap();
+    assert_eq!(apply(&ids, first()), 0);
+    assert_eq!((who("Dog"), who("★")), (vec![a, c], vec![c]));
+    assert_eq!((who("Rome"), who("Italy")), (vec![b, d], vec![]));
+
+    // Changes there arrive, but not where the user has decided. One is not in it now.
+    let second = vec![
+        given("Rating", "★★★★", &[a, b, c]),
+        given("Keyword", "Dog", &[b]),
+        given("Keyword", "Cat", &[b]),
+    ];
+    assert_eq!(apply(&[a, b, c], second), 3);
+    assert_eq!((who("★★★★"), who("★★★")), (vec![b], vec![]));
+    assert_eq!((who("★★★★★"), who("★")), (vec![a], vec![c]));
+    assert_eq!((who("Dog"), who("Cat")), (vec![], vec![b]));
+    assert_eq!(who("Rome"), [b, d]);
+
+    // It is all there after a start, and stays when the link ends.
+    drop(catalog);
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let source = catalog.sources().unwrap().remove(0);
+    assert_eq!((source.id, source.stamp.as_str()), (id, "now"));
+    let before = catalog.snapshot().fields;
+    catalog.remove_source(id).wait().unwrap();
+    assert!(catalog.sources().unwrap().is_empty());
+    assert_eq!(catalog.snapshot().fields, before);
+}
+
 /// Run with: cargo test --release -p memories-catalog -- --ignored --nocapture
 #[test]
 #[ignore = "measurement"]
@@ -782,6 +867,27 @@ fn measure_a_million_photos() {
     let start = Instant::now();
     assert_eq!(catalog.snapshot().shown().len(), 1_000_000);
     println!("shown: {:?}", start.elapsed());
+    let ids = catalog.snapshot().photos.id.clone();
+    let source = catalog.add_source("/l.lrcat".into(), true).wait().unwrap();
+    let all = || {
+        let some = |field: &str, value: &str, nth: usize| Given {
+            field: field.into(),
+            value: value.into(),
+            photos: ids.iter().step_by(nth).copied().collect(),
+        };
+        let mut all = vec![some("Rating", "★★★", 3), some("Flag", "Picked", 5)];
+        all.extend((10..60).map(|i| some("Keyword", &format!("Word {i}"), i)));
+        all
+    };
+    for what in ["everything from Lightroom", "nothing new from it"] {
+        let start = Instant::now();
+        let reply = catalog.apply_source(source, ids.clone(), all(), "x".into());
+        println!(
+            "{what}: {} photos, {:?}",
+            reply.wait().unwrap(),
+            start.elapsed()
+        );
+    }
 
     let ids = catalog.snapshot().photos.id.clone();
     let start = Instant::now();

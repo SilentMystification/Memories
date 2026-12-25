@@ -31,7 +31,7 @@ enum UserEvent {
     Wake,
     Fonts(Fonts),
     Folder(Option<FolderId>, PathBuf),
-    /// A folder to add in the way that the user chooses next.
+    /// A folder or a catalog of Lightroom to add in the way that the user chooses next.
     Import(WindowId, PathBuf),
     /// Where photos are copied to.
     Library(PathBuf),
@@ -344,6 +344,12 @@ impl App {
                 Action::PickImport => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Import(id, path));
+                    });
+                }
+                Action::PickLightroom => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_lightroom(&window, move |path| {
                         let _ = proxy.send_event(UserEvent::Import(id, path));
                     });
                 }

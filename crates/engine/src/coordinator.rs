@@ -5,6 +5,7 @@ use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
+use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::scene::{self, Request, Scene, View};
 use crate::stats::{Sampler, Stats};
 use crate::things;
@@ -12,7 +13,7 @@ use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
-use memories_catalog::{fields, Catalog, Condition};
+use memories_catalog::{fields, Catalog, Condition, Source as Origin};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
@@ -51,6 +52,8 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
 const WATCH_DELAY: Duration = Duration::from_secs(3);
+/// Time between two looks whether a linked catalog of Lightroom has changed.
+const LINK_INTERVAL: Duration = Duration::from_secs(30);
 
 pub(crate) enum Command {
     AddFolder(PathBuf),
@@ -59,6 +62,9 @@ pub(crate) enum Command {
     MoveFolder(FolderId, PathBuf),
     RemoveFolder(FolderId),
     EnableFolder(FolderId, bool),
+    /// A catalog, and `true` to follow it.
+    Lightroom(PathBuf, bool),
+    Unlink(u32),
     Rescan,
     FindDuplicates,
     ShowAllPhotos,
@@ -111,6 +117,8 @@ pub(crate) enum Command {
         missing: Vec<PhotoId>,
         unchecked: Vec<PhotoId>,
     },
+    /// What a look at each catalog of Lightroom has shown.
+    LightroomRead(Vec<(u32, Outcome)>),
     /// A check for damage has ended, and changed what is known.
     Checked(bool),
     /// Photos that are copies of others if they are damaged.
@@ -235,6 +243,19 @@ struct Coordinator {
     making: HashSet<PhotoId>,
     /// Got their thumbnails since the last layout began, which may not know it.
     made: HashSet<PhotoId>,
+    /// Catalogs of Lightroom to read once or to follow.
+    sources: Vec<Origin>,
+    /// They have to be read, even if they have not changed.
+    sources_due: bool,
+    reading_sources: bool,
+    /// The user waits for that, or for it to begin.
+    reading_for_user: bool,
+    /// They were due, but one could not be read then.
+    sources_missed: bool,
+    /// The next look at them.
+    look_at: Instant,
+    /// The user knows that these cannot be read.
+    told: HashSet<u32>,
     failed: HashSet<PhotoId>,
 
     /// Files that need a look for damage. Done when idle.
@@ -405,6 +426,13 @@ pub(crate) fn run(
         missing: VecDeque::new(),
         making: HashSet::new(),
         made: HashSet::new(),
+        sources: Vec::new(),
+        sources_due: false,
+        reading_sources: false,
+        reading_for_user: false,
+        sources_missed: false,
+        look_at: Instant::now(),
+        told: HashSet::new(),
         failed: HashSet::new(),
         to_check: VecDeque::new(),
         checking: false,
@@ -533,6 +561,7 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
 impl Coordinator {
     fn run(mut self, inbox: &Receiver<Command>) {
         self.rescan();
+        self.sources_changed();
         loop {
             self.schedule();
             let command = match self.next_deadline() {
@@ -564,6 +593,9 @@ impl Coordinator {
         }
         if self.tiny_changed || self.progress != self.reported {
             deadlines.push(self.last_report + REPORT_INTERVAL);
+        }
+        if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
+            deadlines.push(self.look_at);
         }
         let watch = self.watch.as_ref().filter(|w| !w.busy);
         deadlines.extend(watch.map(|watch| watch.next));
@@ -718,6 +750,21 @@ impl Coordinator {
                 }
                 self.after(result);
             }
+            Command::Lightroom(path, linked) => {
+                match self.catalog.add_source(path, linked).wait() {
+                    Ok(id) => {
+                        self.told.remove(&id);
+                        self.sources_changed();
+                        self.sources_due = true;
+                    }
+                    Err(error) => self.problem(error),
+                }
+            }
+            Command::Unlink(source) => {
+                let _ = self.catalog.remove_source(source).wait();
+                self.sources_changed();
+            }
+            Command::LightroomRead(all) => self.lightroom_read(all),
             Command::Rescan => self.rescan(),
             Command::FindDuplicates => {
                 self.show_found = true;
@@ -901,6 +948,8 @@ impl Coordinator {
                 self.files_in_jobs -= files;
                 self.progress.failed += failed;
                 self.layout_needed = true;
+                // They may be in a linked catalog that has not changed.
+                self.sources_due |= files > failed && !self.sources.is_empty();
             }
             Command::LayoutReady {
                 scene,
@@ -1066,6 +1115,122 @@ impl Coordinator {
 
     fn problem(&self, error: impl std::fmt::Display) {
         self.events.send(Event::Problem(error.to_string()));
+    }
+
+    /// No photos are on their way from the disk into the catalog.
+    fn is_settled(&self) -> bool {
+        self.scanning.is_empty() && self.file_jobs == 0 && self.files.is_empty()
+    }
+
+    fn sources_changed(&mut self) {
+        self.sources = self.catalog.sources().unwrap_or_default();
+        self.sources_due &= !self.sources.is_empty();
+        self.look_at = Instant::now();
+        let linked = self.sources.iter().filter(|source| source.linked);
+        let linked = linked.map(|source| (source.id, source.path.clone()));
+        self.events.send(Event::Linked(linked.collect()));
+    }
+
+    fn lightroom_read(&mut self, all: Vec<(u32, Outcome)>) {
+        self.reading_sources = false;
+        self.look_at = Instant::now() + LINK_INTERVAL;
+        let unread = |(_, outcome): &(u32, Outcome)| {
+            matches!(
+                outcome,
+                Outcome::InUse | Outcome::Missing | Outcome::Failed(_)
+            )
+        };
+        self.sources_missed &= all.iter().any(unread);
+        for (id, outcome) in all {
+            // The user may have ended the link meanwhile.
+            let Some(source) = self.sources.iter().find(|s| s.id == id).cloned() else {
+                continue;
+            };
+            let first = source.stamp.is_empty();
+            match outcome {
+                Outcome::Unchanged => {}
+                Outcome::InUse => {
+                    if first && self.told.insert(id) {
+                        self.events.send(Event::Lightroom(Lightroom::Waiting));
+                    }
+                }
+                Outcome::Missing if !first => {}
+                Outcome::Missing => {
+                    self.problem("The Lightroom catalog is not there");
+                    self.forget_source(id);
+                }
+                Outcome::Failed(why) => {
+                    if self.told.insert(id) {
+                        self.problem(why);
+                    }
+                    if first {
+                        self.forget_source(id);
+                    }
+                }
+                Outcome::Folders(new) => {
+                    let names = new.iter().map(|(name, _)| name.clone());
+                    let roots = source.roots.iter().cloned().chain(names).collect();
+                    if let Err(error) = self.catalog.set_source_roots(id, roots).wait() {
+                        self.problem(error);
+                        self.forget_source(id);
+                        continue;
+                    }
+                    for (_, folder) in new {
+                        self.add(folder, None);
+                    }
+                    self.sources_changed();
+                    self.sources_due = true;
+                }
+                Outcome::Read(found) => self.take_over(&source, *found),
+            }
+        }
+    }
+
+    fn forget_source(&mut self, id: u32) {
+        let _ = self.catalog.remove_source(id).wait();
+        self.sources_changed();
+    }
+
+    fn take_over(&mut self, source: &Origin, found: Found) {
+        let Found {
+            seen,
+            given,
+            stamp,
+            unknown,
+            absent,
+        } = found;
+        let photos = seen.len();
+        let before = self.catalog.snapshot().fields;
+        let applied = self.catalog.apply_source(source.id, seen, given, stamp);
+        let changed = match applied.wait() {
+            Ok(changed) => changed,
+            Err(error) => {
+                self.problem(error);
+                0
+            }
+        };
+        let after = self.catalog.snapshot().fields;
+        if before != after {
+            let name = format!("{changed} photos from Lightroom");
+            self.remember(name, Change::Fields(before, after));
+            self.changed_by_user();
+        }
+        let first = source.stamp.is_empty();
+        if first || changed > 0 {
+            self.events.send(Event::Lightroom(Lightroom::Done {
+                first,
+                photos,
+                changed,
+                unknown,
+                absent,
+            }));
+        }
+        if source.linked {
+            self.sources_changed();
+            self.look_at = Instant::now() + LINK_INTERVAL;
+        } else {
+            self.forget_source(source.id);
+        }
     }
 
     fn after(&mut self, result: Result<(), memories_catalog::Error>) {
@@ -1254,6 +1419,17 @@ impl Coordinator {
                 self.files_in_jobs += count;
             }
         }
+        // Its photos have to be here first.
+        let due = self.sources_due || self.look_at <= now;
+        if due && !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
+            let anyway = self.sources_due || self.sources_missed;
+            let work = Work::Lightroom(self.sources.clone(), anyway);
+            if self.submit(work, Priority::Import, 0).is_some() {
+                self.reading_sources = true;
+                self.reading_for_user = std::mem::take(&mut self.sources_due);
+                self.sources_missed = anyway;
+            }
+        }
         // A GPU works on many photos at a time.
         let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
         let limit = self.import_limit + self.importers.usable() as usize * batches;
@@ -1318,6 +1494,7 @@ impl Coordinator {
                 .sum::<usize>()
                 + self.files_in_jobs,
             thumbs_left: self.missing.len() + self.making.len(),
+            lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
             ..self.progress
         };
         if self.last_report.elapsed() >= REPORT_INTERVAL {

@@ -3,7 +3,7 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## In progress: cloud/location-grouping
-Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 11 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
+Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 12 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
 
 **Done:**
 - All tests pass again. Causes of the failures of the day before:
@@ -23,9 +23,12 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - Thumbnails were made twice if one was finished while a layout listed the missing ones. In a test on an overloaded computer, 200 photos needed up to 377; now always 200 (`every_thumbnail_is_made_once`). This also made `photos_are_copied_and_moved_into_the_library` fail now and then.
 - What a recording of an import of 1,500 small photos showed, on 4 cloud cores without a GPU: 80% of the time for a thumbnail goes into making its sizes, most of that into the compression (BC1), and only 11% into decoding. One attempt to speed up the compression gained nothing and was dropped. With a real GPU this runs on the GPU, except for HEIC, RAW previews and progressive files.
 
-**Open:** importing a Lightroom catalog. Asked: does the user have Lightroom Classic and a catalog to test with, and should it be imported once or stay linked?
+- **Lightroom:** a catalog is imported once or stays linked, as the user chooses. See "Lightroom" in `docs/architecture.md`.
+- The catalog has format 12 now.
 
 **Not verified:**
+- **A real Lightroom catalog.** All tests use catalogs made by `crates/lightroom/src/sample.rs`, after a public description of older versions. The user has Lightroom Classic but no catalog at hand now. To try first: the numbers in the notice after the import, color labels, collections, and whether `-wal` files stay after Lightroom is closed, which would block the import.
+- Paths of real catalogs on Windows and macOS, above all names with accents on macOS, which can be written in two ways.
 - A recording of the speed on a real computer. The files were made and checked on Linux, but not looked at in Perfetto.
 - Choosing a library folder with the dialog of the system, and copying a library from inside the running program. The parts are tested, and the program itself was started with a missing library and with one in another folder, on Linux in a virtual screen.
 - Bursts and trips with real photos. Their limits (`BURST_GAP`, `BURST_PHOTOS` in `scene.rs`, constants in `trips.rs`) are guesses. Moving house during a year makes the shorter of both a trip.
@@ -38,6 +41,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - Speed on a real library.
 
 **Known limits:**
+- Taking over what Lightroom says took 19 s for 1M photos and 2.3M values, once. The engine does nothing else during that: photos can be looked at, but new thumbnails wait. When nothing has changed it took 0.9 s.
 - Which places are only parts of a city comes from data of 2020, so newer ones count as towns. See "The table of places" in `docs/building.md`.
 - `draw_in` took 1 to 2 s for 330 groups in one level that were very loose, on a worker and not the UI. Usual cases took milliseconds.
 - Stars, groups and keywords are only in the catalog, not in the photo files.

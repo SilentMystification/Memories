@@ -25,7 +25,8 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    fields, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
+    fields, is_lightroom_catalog, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View,
+    ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_profile::scope;
@@ -81,6 +82,8 @@ pub enum Action {
     PickFolder(Option<FolderId>),
     /// Ask for a folder and pass it to [`Viewer::dropped`].
     PickImport,
+    /// Ask for a catalog of Lightroom, then pass it to [`Viewer::dropped`].
+    PickLightroom,
     /// Ask for a folder and pass it to [`Shared::library_picked`].
     PickLibrary,
     /// Ask for a folder for the library itself.
@@ -359,8 +362,13 @@ impl Viewer {
     }
 
     /// Asks what to do with these files and folders.
-    pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+    pub fn dropped(&mut self, mut paths: Vec<PathBuf>) {
         self.hovering = false;
+        // That needs another question.
+        if paths.len() > 1 && paths.iter().any(|path| is_lightroom_catalog(path)) {
+            paths.retain(|path| !is_lightroom_catalog(path));
+            self.show_message("Drop a Lightroom catalog by itself to import it".into());
+        }
         if paths.is_empty() {
             return;
         }
@@ -2222,6 +2230,7 @@ impl Viewer {
                 None => {}
                 Some(Start::Folder) => pick = true,
                 Some(Start::Import) => self.actions.push(Action::PickImport),
+                Some(Start::Lightroom) => self.actions.push(Action::PickLightroom),
                 Some(Start::Done) => self.setup = false,
                 Some(Start::Place) => self.actions.push(Action::PickPlace),
                 Some(Start::Again | Start::New) => {}
@@ -2293,6 +2302,7 @@ impl Viewer {
                 asked,
                 place: shared.place.as_deref(),
                 recording,
+                linked: &shared.linked,
             };
             let snapshot = &self.scene.snapshot;
             self.panel
@@ -2353,6 +2363,9 @@ impl Viewer {
         match arrived {
             None => {}
             Some(bring::Answer::Bring(paths, how)) => shared.bring(paths, how),
+            Some(bring::Answer::Lightroom(catalog, linked)) => {
+                shared.engine.import_lightroom(catalog, linked);
+            }
             Some(bring::Answer::Place) => self.actions.push(Action::PickLibrary),
         }
         if !silence.is_empty() {
@@ -2372,6 +2385,8 @@ impl Viewer {
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::Lightroom) => self.actions.push(Action::PickLightroom),
+            Some(Change::Unlink(catalog)) => shared.engine.unlink(catalog),
             Some(Change::Rescan) => shared.rescan(),
             Some(Change::FindDuplicates) => {
                 self.panel.drawer.open = false;

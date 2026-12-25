@@ -1,7 +1,7 @@
 use crate::columns::{
     Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
-use crate::{fields, Error};
+use crate::{fields, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 11;
+const FORMAT: i64 = 12;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -210,10 +210,11 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
+                "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
                 fields::SCHEMA,
                 fields::KEYWORDS,
-                fields::FLAGS
+                fields::FLAGS,
+                sources::SCHEMA
             ))?,
             1..FORMAT => {
                 let steps = [
@@ -227,6 +228,7 @@ impl Catalog {
                     add_volumes,
                     add_locations,
                     add_flags,
+                    add_sources,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -686,7 +688,10 @@ impl Catalog {
         })
     }
 
-    fn query<T>(&self, run: impl FnOnce(&Connection) -> Result<T, Error>) -> Result<T, Error> {
+    pub(crate) fn query<T>(
+        &self,
+        run: impl FnOnce(&Connection) -> Result<T, Error>,
+    ) -> Result<T, Error> {
         run(&self.reader.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -1251,6 +1256,15 @@ fn add_flags(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 11, which knew no other programs.
+fn add_sources(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN; {} PRAGMA user_version = 12; COMMIT;",
+        sources::SCHEMA
+    ))?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1288,7 +1302,7 @@ fn set_raw(
     Ok(())
 }
 
-fn unicode(path: &Path) -> Result<&str, Error> {
+pub(crate) fn unicode(path: &Path) -> Result<&str, Error> {
     let error = || Error::Database("folder path is not valid Unicode".into());
     path.to_str().ok_or_else(error)
 }

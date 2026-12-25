@@ -158,7 +158,7 @@ fn natural(name: &str) -> Vec<(u8, u64, String)> {
 }
 
 /// A name in the form it is stored in. `None` if nothing is left.
-fn cleaned(name: &str) -> Option<String> {
+pub(crate) fn cleaned(name: &str) -> Option<String> {
     let words: Vec<&str> = name.split_whitespace().collect();
     let name: String = words.join(" ").chars().take(LONGEST).collect();
     (!name.is_empty()).then_some(name)
@@ -225,13 +225,7 @@ impl Catalog {
     pub fn unassign(&self, mut photos: Vec<PhotoId>, value: u32) -> Reply<()> {
         self.command(move |w| {
             photos.sort_unstable();
-            w.drop_members(&photos, &[value])?;
-            for known in Arc::make_mut(&mut w.state.fields).values_mut() {
-                if known.id == value {
-                    remove(&mut known.photos, &photos);
-                }
-            }
-            Ok(())
+            w.unassign(&photos, value)
         })
     }
 
@@ -447,6 +441,17 @@ impl Writer {
         }
     }
 
+    /// `photos` is sorted.
+    pub(crate) fn unassign(&mut self, photos: &[PhotoId], value: u32) -> Result<(), Error> {
+        self.drop_members(photos, &[value])?;
+        for known in Arc::make_mut(&mut self.state.fields).values_mut() {
+            if known.id == value {
+                remove(&mut known.photos, photos);
+            }
+        }
+        Ok(())
+    }
+
     fn drop_members(&self, photos: &[PhotoId], values: &[u32]) -> Result<(), Error> {
         let sql = "DELETE FROM member WHERE value = ?1 AND photo = ?2";
         let mut delete = self.db.prepare_cached(sql)?;
@@ -462,7 +467,12 @@ impl Writer {
         Ok(())
     }
 
-    fn assign(&mut self, photos: &[PhotoId], field: String, value: String) -> Result<u32, Error> {
+    pub(crate) fn assign(
+        &mut self,
+        photos: &[PhotoId],
+        field: String,
+        value: String,
+    ) -> Result<u32, Error> {
         let db = &self.db;
         db.execute("INSERT OR IGNORE INTO field (name) VALUES (?1)", [&field])?;
         let sql = "SELECT id, name, exclusive FROM field WHERE name = ?1";

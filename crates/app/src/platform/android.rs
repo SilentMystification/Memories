@@ -91,6 +91,8 @@ pub fn usual_library() -> PathBuf {
 
 pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
+pub fn pick_lightroom(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
+
 /// Where cameras and other apps put pictures.
 pub fn photo_folders() -> Vec<PathBuf> {
     ["DCIM", "Pictures"]

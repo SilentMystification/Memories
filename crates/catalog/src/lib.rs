@@ -7,12 +7,14 @@
 
 mod columns;
 pub mod fields;
+mod sources;
 mod writer;
 
 pub use columns::{
     Columns, Condition, Device, Folder, OnVolume, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 pub use fields::{Field, Fields, Value};
+pub use sources::{Given, Source};
 pub use writer::{
     Catalog, ContentHash, FileRecord, Found, Known, NewPhoto, RawFile, Relink, Reply, Unlocated,
 };

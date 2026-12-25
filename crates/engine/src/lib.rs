@@ -11,6 +11,7 @@ mod disk;
 mod duplicates;
 mod gpu_import;
 mod history;
+mod lightroom;
 mod scene;
 mod search;
 mod stats;
@@ -24,12 +25,14 @@ pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
+pub use lightroom::Lightroom;
 pub use memories_catalog::{fields, Columns, Field, Fields, Folder, Snapshot, Value};
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
     ROCKING, TILT,
 };
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
+pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
@@ -145,6 +148,8 @@ pub struct Progress {
     pub comparing: usize,
     /// Photos that could not be read.
     pub failed: usize,
+    /// A catalog of Lightroom is being read, or will be when the folders are.
+    pub lightroom: bool,
 }
 
 impl Progress {
@@ -154,6 +159,7 @@ impl Progress {
             + self.files_left
             + self.thumbs_left
             + self.comparing
+            + self.lightroom as usize
             == 0
     }
 }
@@ -208,6 +214,11 @@ pub enum Event {
     },
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
+    /// About a catalog of Lightroom.
+    Lightroom(Lightroom),
+    /// The catalogs of Lightroom that are linked, with their numbers. At the start and
+    /// after each change.
+    Linked(Vec<(u32, PathBuf)>),
     /// Answer to [`Engine::save_profile`]: the file, or why there is none.
     Profiled(Result<PathBuf, String>),
     /// Something the user should know, such as a full disk.
@@ -324,6 +335,18 @@ impl Engine {
     /// belongs to the library then.
     pub fn bring(&self, paths: Vec<PathBuf>, how: Bring, into: PathBuf) {
         self.send(Command::Bring(paths, how, into));
+    }
+
+    /// Adds the folders of a Lightroom catalog, and takes over stars, colors, flags,
+    /// keywords and collections. A linked one is followed until [`Engine::unlink`].
+    /// The catalog is only read, and what the user changes here stays.
+    pub fn import_lightroom(&self, catalog: PathBuf, linked: bool) {
+        self.send(Command::Lightroom(catalog, linked));
+    }
+
+    /// Follows a catalog of [`Event::Linked`] no more. What it has given stays.
+    pub fn unlink(&self, catalog: u32) {
+        self.send(Command::Unlink(catalog));
     }
 
     /// Tells where a folder is now, after it was moved or renamed. Its photos

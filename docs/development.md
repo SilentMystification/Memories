@@ -61,6 +61,7 @@ cargo test --release -p memories-duplicates -- --ignored --nocapture
 cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
 cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
+cargo run --release -p memories-ui --example frame_speed
 ```
 
 `load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
@@ -79,6 +80,11 @@ To measure another part, add `let _scope = memories_profile::scope("name");` at 
 Not in it: the time that a GPU takes to draw. "frame: draw" is only the processor's share. "GPU: make thumbnails" includes waiting for the GPU. Each thread keeps its first 524,288 parts, about ten minutes of drawing without a pause; the table says how many had no room. What still runs at the end is left out.
 
 **Down to single functions.** `cargo build --profile profiling -p memories-app` is a release with the names of functions. Start `target/profiling/memories` with a sampler, such as `samply record` (all systems) or the Performance Profiler of Visual Studio.
+
+`frame_speed` times drawing on each GPU of the computer at three window sizes, to see how weak a one is enough. `MEMORIES_GPU=intel` leaves only GPUs with that in their name. With no GPU at all, on 4 cloud cores and 1,000 photos: 5 to 7 ms at 1280x720, 11 to 12 ms at 1920x1080, 43 to 45 ms at 3840x2160.
+
+## Which computers
+A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is not enough. Compressed textures (BC1) are used if there are any; without them thumbnails need eight times the memory. No old GPU was tried.
 
 ## Controls
 | | Touch | Mouse | Keys |
@@ -103,6 +109,7 @@ Not in it: the time that a GPU takes to draw. "frame: draw" is only the processo
 | Add the selected or open photo to a group | menu | menu | G |
 | Undo, do it again | top of the settings | top of the settings | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
+| Import from Lightroom, once or linked | button in the settings, or drop the catalog | the same | S, then Tab |
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |

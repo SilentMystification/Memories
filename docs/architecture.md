@@ -19,6 +19,7 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 | `ingest` | Scan, EXIF, change detection, RAW+JPEG pairing |
 | `cluster` | Nested grouping and scatter layout |
 | `places` | Names for coordinates, from a table inside the program |
+| `lightroom` | Reading catalogs of Lightroom Classic |
 | `duplicates` | Recognizing copies of the same picture |
 | `engine` | UI-independent API over everything above |
 | `ui` | Renderer, text, vector icons, widgets, photo canvas |
@@ -174,3 +175,15 @@ Neighboring hues at similar darkness blend cleanly and keep attention on the pho
 
 **Dependencies.** `winit`, `wgpu`, `fontdb`, `swash`, `rusqlite` (bundled), `zune-jpeg`, `png`, an EXIF parser, and `rfd` for the native folder picker. `rfd` goes slightly beyond "foundations", but avoids writing a file browser.
 
+## Lightroom
+A catalog (`.lrcat`) can be imported once or stay linked. The user chooses. Photos, stars, color labels, flags, keywords and collections are taken over; collections become groups.
+
+- **It is only read.** SQLite opens it as `immutable`, so that not even a helper file appears beside it. While Lightroom has it open (`.lrcat.lock`, or a `-wal` or `-journal` that is not empty), nothing is read, and the import goes on when Lightroom is closed.
+- **One direction only.** Lightroom never learns of anything here.
+- **The user is right.** The tables `source`, `given` and `given_photo` keep what each catalog has said, by name. Only the difference to that is applied. So a keyword that was taken away here does not come back, and stars that were given here are not replaced. Stars that are there before the first import stay too.
+- **Folders:** the root folders of the catalog are added as a whole, so photos in them that Lightroom does not know appear as well. If one does not exist, the place relative to the catalog is tried. A folder that the user removes here is not added again.
+- **When:** after a start, after a rescan has found new photos, and every 30 seconds if the file has changed. The scan of the folders comes first.
+- RAW and JPEG of one shot are one photo here: the most stars count, and picked before rejected. Keywords bring those around them, as when Lightroom exports. Virtual copies and smart collections are left out.
+- It is one action for Ctrl+Z.
+
+Adobe does not document the format. The tables and columns were compared with the description in the crate `lrcat-extractor` by Hubert Figuière, which covers Lightroom 4 and 6. Nothing of its code is used.

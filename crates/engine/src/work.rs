@@ -6,10 +6,12 @@ use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
 use crate::gpu_import::{Importers, Prepared};
+use crate::lightroom::{self, Outcome};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker};
+use memories_catalog::Source as Origin;
 use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
     RawFile, Relink, Snapshot,
@@ -104,6 +106,8 @@ pub(crate) enum Work {
     Duplicates(Snapshot),
     /// Looks for damage in these files.
     Check(Vec<PhotoId>),
+    /// Looks for news in catalogs of Lightroom, in all or only in those that changed.
+    Lightroom(Vec<Origin>, bool),
     /// Hashes some RAW files of photos after this one.
     HashRaw(PhotoId),
     /// Looks where some photos after this one were taken.
@@ -137,6 +141,7 @@ impl Work {
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
             Work::Check(_) => "check for damage",
+            Work::Lightroom(..) => "Lightroom",
             Work::HashRaw(_) => "hash RAW files",
             Work::Locate(_) => "read locations",
             Work::Thumbnail { .. } => "thumbnail",
@@ -338,6 +343,15 @@ impl Context {
             Work::Check(photos) => {
                 let changed = self.check(photos, &cancelled);
                 self.done(Command::Checked(changed));
+            }
+            Work::Lightroom(sources, anyway) => {
+                let look = |source: &Origin| {
+                    let look = || Some(lightroom::look(&self.catalog, source, *anyway));
+                    let failed = || Outcome::Failed("Reading the Lightroom catalog failed".into());
+                    (source.id, self.guarded(look).unwrap_or_else(failed))
+                };
+                let all = sources.iter().map(look).collect();
+                self.done(Command::LightroomRead(all));
             }
             Work::HashRaw(after) => {
                 let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));

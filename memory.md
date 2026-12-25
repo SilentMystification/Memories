@@ -10,8 +10,13 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - Location: one button and a slider from neighborhood to continent. Coordinates never leave the computer. GeoNames has to be named (CC BY 4.0).
 - Chosen by the assistant: districts and suburbs belong to the large city at the level "City", or the Eiffel Tower would be in "Paris 16 Passy".
 
+## 2026-12-25: Lightroom and old computers
+- The user has Lightroom Classic, but no catalog to test with "at the moment". On whether to import once or stay linked: "Give the option to choose".
+- Chosen by the assistant: only from Lightroom to here, what the user changed here stays, and the root folders are added as a whole.
+- The user asked how old a computer or how weak a GPU may be. `frame_speed` measures it; see "Which computers" in `docs/development.md`.
+
 ## 2026-12-25: organizing large libraries
-- The user agreed to six ideas: search, choosing many photos, pick and reject, bursts as one photo, trips, saved searches. Lightroom import was proposed by the user and is **open**: two questions about it are not answered yet.
+- The user agreed to six ideas: search, choosing many photos, pick and reject, bursts as one photo, trips, saved searches. Lightroom import was proposed by the user.
 - "our search should be as powerful as possible", and "Typo tolerance is A+".
 - The tilde key opens the search. Tab was tried for it and taken back: "tab strictly is for kb movement". The background gets darker behind the search, and an empty field shows examples.
 - F1 shows all shortcuts on a panel from the left, "similar to the settings", with a ? button.

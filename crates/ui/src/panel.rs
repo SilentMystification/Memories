@@ -10,7 +10,7 @@ use memories_engine::{
     Criterion, FolderId, Level, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
     PLACES_CREDIT,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Logical pixels.
 const WIDTH: f32 = 400.0;
@@ -26,6 +26,10 @@ pub enum Change {
     AddFolder,
     /// Copy or move photos into the library.
     Import,
+    /// Choose a catalog of Lightroom.
+    Lightroom,
+    /// Follow this one no more.
+    Unlink(u32),
     Rescan,
     FindDuplicates,
     EnableFolder(FolderId, bool),
@@ -75,6 +79,8 @@ const PLACE: Id = 46;
 const RECORD: Id = 48;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
+/// Catalogs of Lightroom count up from here.
+const LINKED: Id = 1 << 22;
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
@@ -89,6 +95,8 @@ pub struct Shown<'a> {
     pub place: Option<&'a Path>,
     /// The speed is being recorded.
     pub recording: bool,
+    /// Catalogs of Lightroom that are followed.
+    pub linked: &'a [(u32, PathBuf)],
 }
 
 impl Panel {
@@ -532,6 +540,23 @@ impl Panel {
                 change = Some(Change::Import);
             }
             y += target + gap;
+            let import = Rect::new(left, y, width, target);
+            if ui.button(54, import, None, "Import from Lightroom", false) {
+                change = Some(Change::Lightroom);
+            }
+            y += target + gap;
+        }
+        for (i, (catalog, path)) in shared.linked.iter().enumerate() {
+            let button = 104.0 * s;
+            let name = path.file_stem().unwrap_or_default().to_string_lossy();
+            let label = format!("Linked with {name}");
+            let (middle, room) = (y + target / 2.0, width - button - gap);
+            ui.two_lines(left, middle, room, &label, &path.display().to_string());
+            let rect = Rect::new(left + width - button, y, button, target);
+            if ui.button(LINKED + i as Id, rect, None, "Unlink", false) {
+                change = Some(Change::Unlink(*catalog));
+            }
+            y += target + gap;
         }
         let find = Rect::new(left, y, width, target);
         if ui.button(52, find, None, "Find duplicates", false) {
@@ -607,6 +632,8 @@ pub fn progress_text(progress: &Progress) -> Option<String> {
         Some("Looking for photos".into())
     } else if progress.comparing > 0 {
         Some(format!("Comparing {} photos", progress.comparing))
+    } else if progress.lightroom {
+        Some("Reading the Lightroom catalog".into())
     } else if progress.thumbs_left > 0 {
         Some(format!("Making {} thumbnails", progress.thumbs_left))
     } else {

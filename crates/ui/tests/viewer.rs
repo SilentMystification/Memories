@@ -4,6 +4,7 @@ use memories_engine::{
     fields, Criterion, Engine, GpuImport, GpuLoad, Level, Memory, Original, Stats, Transfer,
 };
 use memories_gpu::{wgpu, Gpu};
+use memories_lightroom::sample::Sample;
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer,
@@ -2623,6 +2624,7 @@ fn controls_stay_clear_of_what_a_phone_covers() {
 const WELCOME_FOLDER: u64 = 903;
 const WELCOME_IMPORT: u64 = 905;
 const WELCOME_DONE: u64 = 906;
+const WELCOME_LIGHTROOM: u64 = 907;
 const SETUP: u64 = 33;
 const IMPORT: u64 = 53;
 const BRING_CLOSE: u64 = 3200;
@@ -2651,14 +2653,19 @@ fn a_new_user_is_welcomed_until_there_is_a_folder() {
     for kind in [Touch, Mouse] {
         test.tap_control(kind, WELCOME_FOLDER);
         test.tap_control(kind, WELCOME_IMPORT);
-        let wanted = [Action::PickFolder(None), Action::PickImport];
+        test.tap_control(kind, WELCOME_LIGHTROOM);
+        let wanted = [
+            Action::PickFolder(None),
+            Action::PickImport,
+            Action::PickLightroom,
+        ];
         assert_eq!(test.viewer.take_actions(), wanted);
     }
     // On a phone there is less room.
     for size in [[360.0, 640.0], [640.0, 360.0], [320.0, 320.0]] {
         test.viewer.resize(size, 1.0);
         test.rest();
-        for id in [WELCOME_FOLDER, WELCOME_IMPORT] {
+        for id in [WELCOME_FOLDER, WELCOME_IMPORT, WELCOME_LIGHTROOM] {
             let rect = test.viewer.target_rect(id).unwrap();
             assert!(rect.x >= 0.0 && rect.x + rect.w <= size[0], "{size:?}");
             assert!(rect.y >= 0.0 && rect.y + rect.h <= size[1], "{size:?}");
@@ -2730,6 +2737,49 @@ fn dropped_files_are_shown_copied_or_moved() {
     test.rest();
     test.tap_control(Touch, IMPORT);
     assert_eq!(test.viewer.take_actions(), [Action::PickImport]);
+}
+
+#[test]
+fn a_lightroom_catalog_is_imported_once_or_linked() {
+    const LIGHTROOM: u64 = 54;
+    const ONCE: u64 = 3201;
+    const LINK: u64 = 3202;
+    const LINKED: u64 = 1 << 22;
+    let Some(mut test) = Test::new() else { return };
+    let catalog = test.photos.with_file_name("My photos.lrcat");
+    let sample = Sample::new(&catalog);
+    sample.root(1, &format!("{}/", test.photos.display()), None);
+    sample.photo(10, 1, "", "3", "jpg", "rating = 5");
+    sample.photo(11, 1, "", "4", "jpg", "pick = 1");
+    drop(sample);
+    let has = |t: &Test, name: &str| {
+        let mut values = t.viewer.scene().snapshot.fields.values.iter();
+        values.any(|v| v.name == name && v.photos.len() == 1)
+    };
+    for (kind, choice) in [(Touch, ONCE), (Mouse, LINK)] {
+        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, LIGHTROOM);
+        assert_eq!(test.viewer.take_actions(), [Action::PickLightroom]);
+        test.viewer.dropped(vec![catalog.clone()]);
+        test.rest();
+        for gone in [MOVE, PLACE] {
+            assert!(test.viewer.target_rect(gone).is_none(), "is about files");
+        }
+        test.tap_control(kind, choice);
+        test.until("the end", |t| {
+            t.titles().contains(&"Lightroom catalog imported")
+        });
+        test.until("stars", |t| has(t, "★★★★★") && has(t, "Picked"));
+    }
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, LINKED);
+    test.until("no link", |t| t.viewer.target_rect(LINKED).is_none());
+    assert!(has(&test, "★★★★★"));
+
+    // With files beside it, the question is about those.
+    test.viewer.dropped(vec![catalog, test.photos.clone()]);
+    test.rest();
+    assert!(test.viewer.target_rect(MOVE).is_some());
 }
 
 impl Test {
@@ -3512,6 +3562,9 @@ fn everything_fits_into_every_window() {
             test.input(Input::Key(Key::Escape));
             test.viewer.dropped(vec![test.photos.clone()]);
             check(&mut test, "the import", size, false);
+            test.input(Input::Key(Key::Escape));
+            test.viewer.dropped(vec!["a.lrcat".into()]);
+            check(&mut test, "Lightroom", size, false);
             test.input(Input::Key(Key::Escape));
         }
         test.input(Input::Key(Key::Home));

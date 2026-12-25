@@ -10,8 +10,8 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Bring, Engine, Event, Folder, FolderId, PhotoId, Preferences, Progress, Scene, Source, ViewId,
-    Want, MAIN_VIEW,
+    Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences, Progress, Scene,
+    Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_profile::scope;
@@ -51,6 +51,8 @@ pub struct Shared {
     pub(crate) overlay: Overlay,
     /// A recording of the speed has ended and is being written.
     saving_recording: bool,
+    /// Catalogs of Lightroom that are followed.
+    pub(crate) linked: Vec<(u32, PathBuf)>,
     /// See [`Shared::set_hidden`].
     hidden: bool,
     activity: Activity,
@@ -69,6 +71,39 @@ pub struct Shared {
     usual_library: PathBuf,
     /// The font that is there or on its way.
     font: String,
+}
+
+/// Title and text of a notice.
+fn lightroom_news(news: &Lightroom) -> (String, String) {
+    let Lightroom::Done {
+        first,
+        photos,
+        changed,
+        unknown,
+        absent,
+    } = news
+    else {
+        let note = "Then the import goes on by itself.";
+        return ("Please close Lightroom".into(), note.into());
+    };
+    if !first {
+        let title = match changed {
+            1 => "One photo changed in Lightroom".into(),
+            count => format!("{count} photos changed in Lightroom"),
+        };
+        return (title, String::new());
+    }
+    let mut note = format!("{photos} photos found, {changed} of them got something new.");
+    if *unknown > 0 {
+        note += &format!(" {unknown} are not on this computer or cannot be shown.");
+    }
+    if let Some(folder) = absent.first() {
+        note += &format!(" Not found: {}", folder.display());
+        if absent.len() > 1 {
+            note += &format!(" and {} more folders", absent.len() - 1);
+        }
+    }
+    ("Lightroom catalog imported".into(), note)
 }
 
 impl Shared {
@@ -93,6 +128,7 @@ impl Shared {
             notices: Notices::default(),
             overlay: Overlay::default(),
             saving_recording: false,
+            linked: Vec::new(),
             hidden: false,
             activity: Activity::default(),
             library: Default::default(),
@@ -434,6 +470,11 @@ impl Shared {
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),
+                Event::Linked(all) => self.linked = all,
+                Event::Lightroom(news) => {
+                    let (title, note) = lightroom_news(&news);
+                    self.notices.confirm_with(&title, note);
+                }
                 Event::Profiled(result) => {
                     self.saving_recording = false;
                     match result {

@@ -22,6 +22,7 @@ const LINE: f32 = 1.45;
 pub const FOLDER: Id = 903;
 pub const IMPORT: Id = 905;
 pub const DONE: Id = 906;
+pub const LIGHTROOM: Id = 907;
 pub const PLACE: Id = 1120;
 pub const AGAIN: Id = 1121;
 pub const NEW: Id = 1122;
@@ -30,6 +31,7 @@ pub const NEW: Id = 1122;
 pub enum Start {
     Folder,
     Import,
+    Lightroom,
     /// Only if something is set up already.
     Done,
     /// Choose where the library is.
@@ -119,6 +121,16 @@ pub fn draw(
         (
             import,
             button(IMPORT, None, "Import photos…", false, Start::Import),
+        ),
+        (
+            import,
+            button(
+                LIGHTROOM,
+                None,
+                "Import from Lightroom…",
+                false,
+                Start::Lightroom,
+            ),
         ),
         (
             place.is_some(),

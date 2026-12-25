@@ -1,9 +1,10 @@
 use memories_codec::image::Image;
 use memories_engine::{
     fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, Level,
-    ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Volume,
-    Want, MAIN_VIEW,
+    Lightroom, ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble,
+    View, Volume, Want, MAIN_VIEW,
 };
+use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_testkit::raw;
@@ -68,6 +69,8 @@ struct Ui {
     importer: Vec<String>,
     history: [Option<String>; 2],
     steps: Vec<String>,
+    lightroom: Vec<Lightroom>,
+    linked: Vec<(u32, std::path::PathBuf)>,
 }
 
 impl Ui {
@@ -104,6 +107,8 @@ impl Ui {
             importer: Vec::new(),
             history: Default::default(),
             steps: Vec::new(),
+            lightroom: Vec::new(),
+            linked: Vec::new(),
         }
     }
 
@@ -131,6 +136,8 @@ impl Ui {
                         self.steps.extend(done);
                     }
                     Event::Importer(text) => self.importer.push(text),
+                    Event::Lightroom(news) => self.lightroom.push(news),
+                    Event::Linked(all) => self.linked = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
@@ -381,6 +388,195 @@ fn every_thumbnail_is_made_once() {
     ui.until("all", |ui| ui.progress.thumbs_done >= 200);
     ui.until_imported(200);
     assert_eq!(ui.progress.thumbs_done, 200);
+}
+
+/// The names of the values that a photo has, by its number in the order of the names.
+fn said(ui: &Ui, path: &str) -> Vec<String> {
+    let fields = &ui.scene.snapshot.fields;
+    let photo = ui.located.iter().find(|(_, at)| at.ends_with(path));
+    let photo = photo.unwrap().0;
+    let has = |v: &&memories_engine::Value| v.photos.contains(photo);
+    let mut names: Vec<String> = fields
+        .values
+        .iter()
+        .filter(has)
+        .map(|v| v.name.clone())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A catalog with three photos: `a` with everything, `b` with a flag, and one that is on
+/// another computer.
+fn lightroom(dir: &Path) -> (std::path::PathBuf, Sample) {
+    let pictures = dir.join("Pictures");
+    write_photo(&pictures.join("2024/a.jpg"), 1, 1);
+    write_photo(&pictures.join("b.jpg"), 2, 1);
+    write_photo(&pictures.join("c.jpg"), 3, 1);
+    let path = dir.join("Lightroom Catalog.lrcat");
+    let sample = Sample::new(&path);
+    sample.root(1, &format!("{}/", pictures.display()), None);
+    sample.root(2, "/no/such/disk/", None);
+    let all = "rating = 4, colorLabels = 'Blue', pick = 1";
+    sample.photo(10, 1, "2024/", "a", "jpg", all);
+    sample.photo(11, 1, "", "b", "jpg", "pick = -1");
+    sample.photo(12, 2, "", "x", "jpg", "rating = 5");
+    sample.keyword(1, Some("Dog"), None);
+    sample.has_keyword(10, 1);
+    sample.collection(1, "Italy", None, "collection");
+    sample.has_photo(1, 10);
+    (path, sample)
+}
+
+fn find_all(ui: &mut Ui) {
+    for photo in ui.scene.snapshot.photos.id.clone() {
+        ui.engine.locate(photo);
+    }
+    let count = ui.scene.snapshot.photos.id.len();
+    ui.until("their files", |ui| ui.located.len() == count);
+}
+
+#[test]
+fn a_lightroom_catalog_is_imported_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, sample) = lightroom(dir.path());
+    drop(sample);
+    let before = listing(dir.path());
+    let data = tempfile::tempdir().unwrap();
+    let mut ui = Ui::start(data.path());
+    ui.engine.import_lightroom(path.clone(), false);
+    ui.until("Lightroom", |ui| !ui.lightroom.is_empty());
+    let done = Lightroom::Done {
+        first: true,
+        photos: 2,
+        changed: 2,
+        unknown: 1,
+        absent: vec!["/no/such/disk".into()],
+    };
+    assert_eq!(ui.lightroom, [done]);
+    ui.until("the layout", |ui| {
+        ui.scene.base.len() == 3
+            && ui
+                .scene
+                .snapshot
+                .fields
+                .values
+                .iter()
+                .any(|v| v.name == "Dog")
+    });
+    find_all(&mut ui);
+    assert_eq!(
+        said(&ui, "a.jpg"),
+        ["Blue", "Dog", "Italy", "Picked", "★★★★"]
+    );
+    assert_eq!(said(&ui, "b.jpg"), ["Rejected"]);
+    assert!(said(&ui, "c.jpg").is_empty());
+    assert_eq!(
+        listing(dir.path()),
+        before,
+        "nothing of the user is touched"
+    );
+    assert!(ui.linked.is_empty());
+
+    // It is one action, and can be undone.
+    assert_eq!(ui.history[0].as_deref(), Some("2 photos from Lightroom"));
+    ui.engine.undo();
+    ui.until("no keyword", |ui| {
+        ui.scene
+            .snapshot
+            .fields
+            .values
+            .iter()
+            .all(|v| v.name != "Dog")
+    });
+    assert!(said(&ui, "a.jpg").is_empty());
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+#[test]
+fn a_linked_lightroom_catalog_is_followed() {
+    let dir = tempfile::tempdir().unwrap();
+    let (path, sample) = lightroom(dir.path());
+    drop(sample);
+    let data = tempfile::tempdir().unwrap();
+    let lock = dir.path().join("Lightroom Catalog.lrcat.lock");
+    fs::write(&lock, "").unwrap();
+    let mut ui = Ui::start(data.path());
+    ui.engine.import_lightroom(path.clone(), true);
+    ui.until("the question", |ui| ui.lightroom == [Lightroom::Waiting]);
+    assert!(ui.scene.snapshot.photos.id.is_empty());
+    fs::remove_file(&lock).unwrap();
+    // The next look would be in half a minute, or after a start.
+    drop(ui);
+    let mut ui = Ui::start(data.path());
+    ui.until("Lightroom", |ui| !ui.lightroom.is_empty());
+    ui.until("the link", |ui| {
+        ui.linked.len() == 1 && ui.linked[0].1 == path
+    });
+    ui.until_imported(3);
+    find_all(&mut ui);
+    assert_eq!(said(&ui, "a.jpg").len(), 5);
+    // Here the user is right.
+    let id = *ui
+        .located
+        .iter()
+        .find(|(_, at)| at.ends_with("b.jpg"))
+        .unwrap()
+        .0;
+    ui.engine.assign(vec![id], "Rating", "★");
+    ui.until("a star", |ui| said(ui, "b.jpg") == ["Rejected", "★"]);
+    drop(ui);
+
+    // Things change there, and a photo is new.
+    write_photo(&dir.path().join("Pictures/d.jpg"), 4, 1);
+    let sample = Sample::new(&path);
+    sample.set(10, "rating = 2, pick = 0");
+    sample.set(11, "rating = 3");
+    sample.loses_keyword(10, 1);
+    sample.photo(13, 1, "", "d", "jpg", "rating = 5");
+    drop(sample);
+    let mut ui = Ui::start(data.path());
+    ui.until("the changes", |ui| !ui.lightroom.is_empty());
+    let Lightroom::Done {
+        first: false,
+        photos: 3,
+        changed: 2,
+        ..
+    } = ui.lightroom[0]
+    else {
+        panic!("{:?}", ui.lightroom)
+    };
+    ui.until_imported(4);
+    find_all(&mut ui);
+    ui.until("the stars", |ui| said(ui, "d.jpg") == ["★★★★★"]);
+    assert_eq!(said(&ui, "a.jpg"), ["Blue", "Italy", "★★"]);
+    assert_eq!(said(&ui, "b.jpg"), ["Rejected", "★"]);
+
+    // A photo that Lightroom knew before it was here.
+    ui.engine.unlink(ui.linked[0].0);
+    ui.until("no link", |ui| ui.linked.is_empty());
+    assert_eq!(said(&ui, "a.jpg"), ["Blue", "Italy", "★★"]);
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+#[test]
+fn something_else_than_a_lightroom_catalog_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("no.lrcat");
+    fs::write(&path, "nothing that anybody could read as a database").unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.import_lightroom(path, true);
+    ui.until("a problem", |ui| ui.problems.len() == 1);
+    assert!(
+        ui.problems[0].contains("not a catalog of Lightroom"),
+        "{:?}",
+        ui.problems
+    );
+    ui.engine
+        .import_lightroom(dir.path().join("none.lrcat"), false);
+    ui.until("another", |ui| {
+        ui.problems.len() == 2 && ui.linked.is_empty()
+    });
 }
 
 #[test]
@@ -1313,6 +1509,9 @@ fn an_older_library_learns_where_its_photos_were_taken() {
         "ALTER TABLE photo DROP COLUMN latitude;
          ALTER TABLE photo DROP COLUMN longitude;
          ALTER TABLE photo DROP COLUMN located;
+         DROP TABLE given_photo;
+         DROP TABLE given;
+         DROP TABLE source;
          DROP TABLE tagged;
          DELETE FROM field WHERE name = 'Keyword';
          PRAGMA user_version = 9;",

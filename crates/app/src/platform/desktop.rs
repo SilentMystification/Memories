@@ -2,6 +2,7 @@
 
 use memories_engine::Album;
 use memories_gpu::block_on;
+use std::future::Future;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Sender};
@@ -85,14 +86,29 @@ pub fn insets(_: &Window) -> [f32; 4] {
 
 /// Asks the user for a folder and passes it on, from another thread.
 pub fn pick_folder(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static) {
-    // Created here, as macOS requires, but awaited elsewhere.
     let dialog = rfd::AsyncFileDialog::new()
         .set_title("Choose a photo folder")
-        .set_parent(window)
-        .pick_folder();
+        .set_parent(window);
+    pass_on(dialog.pick_folder(), done);
+}
+
+/// The same for a catalog of Lightroom.
+pub fn pick_lightroom(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static) {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Choose a Lightroom catalog")
+        .add_filter("Lightroom catalog", &["lrcat"])
+        .set_parent(window);
+    pass_on(dialog.pick_file(), done);
+}
+
+/// Waits for a dialog in another thread. It is created before, as macOS requires.
+fn pass_on(
+    dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,
+    done: impl FnOnce(PathBuf) + Send + 'static,
+) {
     std::thread::spawn(move || {
-        if let Some(folder) = block_on(dialog) {
-            done(folder.path().to_owned());
+        if let Some(chosen) = block_on(dialog) {
+            done(chosen.path().to_owned());
         }
     });
 }

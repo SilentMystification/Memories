@@ -13,6 +13,7 @@ memories-profile.workspace = true
 swash.workspace = true
 
 [dev-dependencies]
+memories-lightroom.workspace = true
 memories-testkit.workspace = true
 png.workspace = true
 tempfile.workspace = true

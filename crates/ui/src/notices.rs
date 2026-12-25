@@ -860,6 +860,7 @@ mod tests {
         thumbs_done: 0,
         comparing: 0,
         failed: 0,
+        lightroom: false,
     };
 
     fn titles(notices: &Notices) -> Vec<&str> {

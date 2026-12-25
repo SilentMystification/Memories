@@ -1014,6 +1014,7 @@ dependencies = [
  "memories-duplicates",
  "memories-gpu",
  "memories-ingest",
+ "memories-lightroom",
  "memories-places",
  "memories-profile",
  "memories-scheduler",
@@ -1043,6 +1044,14 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-testkit",
+ "tempfile",
+]
+
+[[package]]
+name = "memories-lightroom"
+version = "0.1.0"
+dependencies = [
+ "rusqlite",
  "tempfile",
 ]
 
@@ -1091,6 +1100,7 @@ dependencies = [
  "memories-codec",
  "memories-engine",
  "memories-gpu",
+ "memories-lightroom",
  "memories-profile",
  "memories-testkit",
  "png",
