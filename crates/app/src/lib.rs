@@ -1,12 +1,15 @@
 //! The app itself: windows, input, and what differs between systems. A library,
 //! because Android starts it that way.
 
+#[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+mod place;
 mod platform;
 mod screenshot;
 mod system;
 mod window;
 
 use memories_ui::Key;
+use place::Place;
 use std::path::PathBuf;
 
 const HELP: &str = "\
@@ -118,12 +121,20 @@ fn default_data_dir() -> Option<PathBuf> {
 
 fn run() -> Result<(), String> {
     let arguments = parse(std::env::args_os().skip(1))?;
-    let data_dir = arguments
-        .data_dir
-        .clone()
-        .or_else(default_data_dir)
-        .ok_or("no place to keep the library; use --data-dir")?;
+    let usual = default_data_dir();
+    let chosen = arguments.data_dir.clone().or_else(|| usual.clone());
+    let chosen = chosen.ok_or("no place to keep the library; use --data-dir")?;
+    // Phones have only one place, and a folder that was named is meant.
+    let phone = cfg!(any(target_os = "android", target_os = "ios"));
+    let usual = usual.filter(|_| arguments.data_dir.is_none() && !phone);
+    let found = usual.as_deref().map(place::find);
+    let missing = matches!(found, Some(Place::Missing(_)));
+    let data_dir = match found {
+        Some(Place::Open(path) | Place::Missing(path)) => path,
+        None => chosen,
+    };
     match &arguments.screenshot {
+        Some(_) if missing => Err(format!("there is no library in {}", data_dir.display())),
         Some(file) => screenshot::run(
             data_dir,
             arguments.folders,
@@ -134,9 +145,13 @@ fn run() -> Result<(), String> {
         ),
         None => {
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            platform::keep_log(&data_dir);
+            platform::keep_log(usual.as_deref().filter(|_| missing).unwrap_or(&data_dir));
             window::run(
-                data_dir,
+                window::Library {
+                    folder: data_dir,
+                    missing,
+                    usual,
+                },
                 arguments.folders,
                 arguments.dropped,
                 arguments.one_window,

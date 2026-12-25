@@ -5,7 +5,9 @@ use memories_engine::{
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
-use memories_ui::{Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer};
+use memories_ui::{
+    Absence, Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer,
+};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use PointerKind::{Mouse, Touch};
@@ -15,6 +17,8 @@ const SETTINGS: u64 = 900;
 const CLOSE: u64 = 1;
 const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
+/// Three for each folder.
+const FOLDERS: u64 = 1 << 21;
 const MOTION: u64 = 25;
 const STILL: u64 = 34;
 const BREATHING: u64 = 35;
@@ -1518,7 +1522,7 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     test.menu(Touch, place(&test, "Trips"));
     test.tap_control(Touch, DELETE);
     assert_eq!(test.groups().len(), 3, "only asked so far");
-    test.tap_control(Touch, DELETE);
+    test.tap_control(Touch, ROWS + 1);
     let groups = expected(&[("Rome 2024", 2), ("No group", 7)]);
     test.until("the groups", |t| t.groups() == groups);
 }
@@ -1899,7 +1903,7 @@ fn actions_are_undone_with_keys_fingers_and_mouse() {
 #[test]
 fn changing_very_many_photos_asks_first() {
     let Some(mut test) = Test::new() else { return };
-    for i in 9..110 {
+    for i in 9..200 {
         let file = jpeg(&JpegSpec {
             width: 60,
             height: 40,
@@ -1910,7 +1914,7 @@ fn changing_very_many_photos_asks_first() {
     }
     test.input(Input::Key(Key::Rescan));
     test.until("the photos", |t| {
-        t.shown() == 110 && t.shared.progress().thumbs_left == 0
+        t.shown() > 150 && t.shared.progress().thumbs_left == 0
     });
     test.quiet();
     test.input(Input::Key(Key::Home));
@@ -1922,16 +1926,13 @@ fn changing_very_many_photos_asks_first() {
     let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
     test.input(Input::Down(Mouse, 7, corners[0]));
     for corner in corners {
-        test.input(Input::Move(Mouse, 7, [corner[0], 330.0]));
         test.input(Input::Move(Mouse, 7, corner));
     }
     test.input(Input::Up(Mouse, 7, corners[3]));
     test.rest();
-    assert!(
-        test.viewer.chosen().len() > 100,
-        "{}",
-        test.viewer.chosen().len()
-    );
+    // Those that look alike have become one meanwhile.
+    assert_eq!(test.viewer.chosen().len(), test.shown());
+    assert!(test.shown() > 100, "{}", test.shown());
     let marked = |t: &Test| t.viewer.scene().marks.len();
     // Enter alone changes nothing.
     test.input(Input::Key(Key::Digit(4)));
@@ -1948,6 +1949,132 @@ fn changing_very_many_photos_asks_first() {
     test.until("all of them", |t| marked(t) > 100);
     test.input(Input::Key(Key::Undo));
     test.until("none", |t| marked(t) == 0);
+}
+
+const SKIP_SESSION: u64 = 3005;
+const SKIP_EVER: u64 = 3006;
+const PROMPTS: u64 = 60;
+
+#[test]
+fn questions_can_be_switched_off_and_on() {
+    let Some(mut test) = Test::new() else { return };
+    let count = |t: &Test| {
+        let known = &t.viewer.scene().snapshot.fields;
+        known.values_of(fields::GROUP).len()
+    };
+    let group = |test: &mut Test| {
+        test.tap(Mouse, test.viewer.photo_position(2));
+        test.input(Input::Key(Key::AddToGroup));
+        test.write("Rome");
+        test.input(Input::Key(Key::Enter));
+        test.until("the group", |t| count(t) == 1);
+        test.quiet();
+        test.input(Input::Key(Key::Home));
+        test.rest();
+    };
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    test.until("the grouping", |t| t.viewer.scene().criteria.len() == 1);
+    let delete = |test: &mut Test| {
+        let scene = test.viewer.scene();
+        let index = (0..9).find(|&i| scene.labels[scene.base[i].group as usize] == "Rome");
+        test.menu(Touch, test.viewer.photo_position(index.unwrap()));
+        test.tap_control(Touch, DELETE);
+    };
+    // The fourth in the list. Not asked, then asked again after the switch was used.
+    let switch = PROMPTS + 3;
+    for (kind, skip) in [(Touch, SKIP_SESSION), (Mouse, SKIP_EVER)] {
+        group(&mut test);
+        delete(&mut test);
+        assert!(test.viewer.wants_text(), "a question");
+        // With "Keep", what is ticked does not count.
+        test.tap_control(kind, skip);
+        test.tap_control(kind, ROWS);
+        assert_eq!(count(&test), 1);
+        delete(&mut test);
+        assert!(test.viewer.wants_text(), "still a question");
+        // Only one of the boxes at a time, and the second tap takes it away.
+        test.tap_control(kind, SKIP_EVER);
+        test.tap_control(kind, SKIP_EVER);
+        test.tap_control(kind, skip);
+        test.tap_control(kind, ROWS + 1);
+        test.until("no group", |t| count(t) == 0);
+        let saved = &test.shared.preferences().skipped;
+        assert_eq!(saved.len(), (skip == SKIP_EVER) as usize, "{saved:?}");
+
+        group(&mut test);
+        delete(&mut test);
+        assert!(!test.viewer.wants_text(), "at once");
+        test.until("no group", |t| count(t) == 0);
+
+        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, switch);
+        test.tap_control(kind, CLOSE);
+        assert!(test.shared.preferences().skipped.is_empty());
+        group(&mut test);
+        delete(&mut test);
+        assert!(test.viewer.wants_text(), "asked again");
+        test.tap_control(kind, ROWS + 1);
+        test.until("no group", |t| count(t) == 0);
+    }
+    // Off from the list alone.
+    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Touch, switch);
+    assert_eq!(test.shared.preferences().skipped, ["delete_group"]);
+}
+
+const PLACE_IN_SETTINGS: u64 = 46;
+const FIND_LIBRARY: u64 = 1120;
+const TRY_AGAIN: u64 = 1121;
+const NEW_LIBRARY: u64 = 1122;
+
+#[test]
+fn a_missing_library_is_asked_for() {
+    let Some(mut test) = Test::new() else { return };
+    // Where the user cannot change it, nothing says so.
+    test.tap_control(Touch, SETTINGS);
+    assert!(test.viewer.target_rect(PLACE_IN_SETTINGS).is_none());
+    test.shared.set_place("/disk/Memories".into());
+    test.rest();
+    test.tap_control(Touch, PLACE_IN_SETTINGS);
+    assert_eq!(test.viewer.take_actions(), [Action::PickPlace]);
+    test.tap_control(Touch, CLOSE);
+
+    let missing = Absence::Missing("/disk/Memories".into());
+    test.shared.set_absence(Some(missing));
+    for kind in [Touch, Mouse] {
+        for (id, action) in [
+            (FIND_LIBRARY, Action::PickPlace),
+            (TRY_AGAIN, Action::FindPlace),
+            (NEW_LIBRARY, Action::NewPlace),
+        ] {
+            test.frame();
+            test.tap_control(kind, id);
+            assert_eq!(test.viewer.take_actions(), [action]);
+        }
+    }
+    // Nothing else can be reached, also with keys, in any window.
+    for size in [[800.0, 600.0], [360.0, 640.0], [320.0, 320.0]] {
+        test.viewer.resize(size, 1.0);
+        for key in [Key::Settings, Key::Search, Key::Help, Key::Enter] {
+            test.input(Input::Key(key));
+        }
+        test.rest();
+        assert_eq!(test.viewer.targets().len(), 3, "{size:?}");
+        for (id, rect) in test.viewer.targets() {
+            let inside = rect.x >= 0.0 && rect.y >= 0.0;
+            let inside = inside && rect.x + rect.w <= size[0] && rect.y + rect.h <= size[1];
+            assert!(inside && rect.h >= 48.0, "{id} at {rect:?} in {size:?}");
+        }
+    }
+    let copying = Absence::Copying("/other".into(), 0.5);
+    test.shared.set_absence(Some(copying));
+    test.rest();
+    assert!(test.viewer.targets().is_empty());
+    test.shared.set_absence(None);
+    test.rest();
+    assert!(test.viewer.target_rect(SETTINGS).is_some());
 }
 
 const HELP: u64 = 1110;
@@ -2454,7 +2581,7 @@ fn a_new_user_is_welcomed_until_there_is_a_folder() {
     assert!(gone(&test, WELCOME_FOLDER) && gone(&test, WELCOME_IMPORT));
     let folder = test.shared.folders()[0].id;
     test.tap_control(Touch, SETTINGS);
-    for id in [1001, 40] {
+    for id in [FOLDERS + 1, ROWS + 1] {
         // The buttons are further down.
         test.input(Input::Wheel([700.0, 300.0], -20.0));
         test.rest();

@@ -86,6 +86,8 @@ pub struct Preferences {
     pub system_notices: bool,
     /// Notices the user does not want to see again. Only the UI interprets them.
     pub silenced: Vec<String>,
+    /// Questions that are not asked any more. Only the UI interprets them.
+    pub skipped: Vec<String>,
     /// Where photos are copied or moved to, if the user has chosen a place.
     pub library: Option<PathBuf>,
 }
@@ -119,6 +121,7 @@ impl Default for Preferences {
             smooth: true,
             system_notices: false,
             silenced: Vec::new(),
+            skipped: Vec::new(),
             library: None,
         }
     }
@@ -234,6 +237,16 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// One without a library. It does nothing and has no news.
+    pub fn idle() -> Self {
+        Self {
+            commands: channel().0,
+            events: channel().1,
+            thread: None,
+            max_original: Default::default(),
+        }
+    }
+
     /// Opens or creates the library stored in `data_dir`. Returns at once;
     /// failures arrive as [`Event::Fatal`].
     pub fn start(data_dir: PathBuf, gpus: GpuImport, waker: Waker) -> Self {

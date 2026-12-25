@@ -4,6 +4,7 @@
 use crate::notices::{Activity, Notice, Notices, SystemNotice};
 use crate::overlay::Overlay;
 use crate::photos::Photos;
+use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Renderer, Shaders};
 use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
@@ -20,6 +21,15 @@ use std::sync::Arc;
 /// Shortest time between two lists of wanted images, in seconds.
 const WANT_INTERVAL: f64 = 0.05;
 
+/// Why there is no library at the moment.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Absence {
+    /// It is no longer where it was.
+    Missing(PathBuf),
+    /// It is copied to this folder, and how much of it is done.
+    Copying(PathBuf, f64),
+}
+
 pub struct Shared {
     pub(crate) gpu: Gpu,
     pub(crate) engine: Engine,
@@ -27,6 +37,12 @@ pub struct Shared {
     pub(crate) photos: Photos,
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
+    /// Questions that are not asked until the program ends.
+    skipped: HashSet<Prompt>,
+    /// Where the library is, if the user can change that.
+    pub(crate) place: Option<PathBuf>,
+    /// Shown in place of everything else while there is no library.
+    pub(crate) absence: Option<Absence>,
     /// What can be undone, and done again.
     pub(crate) history: [Option<String>; 2],
     pub(crate) progress: Progress,
@@ -66,6 +82,9 @@ impl Shared {
             engine,
             text: Text::default(),
             preferences: Preferences::default(),
+            skipped: HashSet::new(),
+            place: None,
+            absence: None,
             history: Default::default(),
             progress: Progress::default(),
             notices: Notices::default(),
@@ -187,6 +206,45 @@ impl Shared {
         new.silenced.sort();
         new.silenced.dedup();
         self.set_preferences(new);
+    }
+
+    pub(crate) fn asks(&self, prompt: Prompt) -> bool {
+        let known = &self.preferences.skipped;
+        !self.skipped.contains(&prompt) && !known.iter().any(|key| key == prompt.key())
+    }
+
+    /// From now on this is asked again, or not.
+    pub(crate) fn set_asked(&mut self, prompt: Prompt, skip: Option<Skip>) {
+        self.skipped.remove(&prompt);
+        let mut new = self.preferences.clone();
+        new.skipped.retain(|key| key != prompt.key());
+        match skip {
+            None => {}
+            Some(Skip::Session) => drop(self.skipped.insert(prompt)),
+            Some(Skip::Ever) => new.skipped.push(prompt.key().into()),
+        }
+        if new != self.preferences {
+            self.set_preferences(new);
+        }
+    }
+
+    /// Where the library is. Not called where the user cannot change it.
+    pub fn set_place(&mut self, place: PathBuf) {
+        self.place = Some(place);
+    }
+
+    /// There is no library now, for this reason. `None` once there is one.
+    pub fn set_absence(&mut self, absence: Option<Absence>) {
+        self.absence = absence;
+    }
+
+    pub fn absence(&self) -> Option<&Absence> {
+        self.absence.as_ref()
+    }
+
+    /// To close it, which can wait for running work, away from the UI thread.
+    pub fn into_engine(self) -> Engine {
+        self.engine
     }
 
     /// For tests.

@@ -119,7 +119,7 @@ Every merge into `main` publishes a release for all systems. Runs of pull reques
 | macOS | `~/Library/Application Support/Memories` |
 | Linux | `~/.local/share/memories` |
 
-It holds the catalog, the thumbnails and `log.txt`. To start over, quit the app and delete the folder. Photos are never in it and are never changed, but **groups, tags, stars and colors exist only there**.
+The user can choose another folder in the first setup or in the settings; then `library.txt` in this one says where it is. It holds the catalog, the thumbnails and `log.txt`. To start over, quit the app and delete the folder. Photos are never in it and are never changed, but **groups, tags, stars and colors exist only there**.
 
 ## How long it takes
 Cargo compiles on all processors by itself, and nothing has to be set. On 4 cores a complete release build took under 2 minutes; its longest step, the final optimization, kept 3.6 of them busy. Another build of 105 s kept 3.8 of 4 busy on average, and fewer than four jobs ran for only 4 s, at the end. The one part that cannot be divided is SQLite, a single C file of about 60 s, and the rest is compiled beside it. `cargo build --release -p memories-app --timings` writes a chart of what waited for what. To leave room for other programs, use `cargo build -j 4`.

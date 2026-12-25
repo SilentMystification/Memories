@@ -2,11 +2,12 @@
 
 use crate::icons::Icon;
 use crate::menu::ease;
+use crate::prompts::{Prompt, Skip};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{complete_search, fields, Fields, PhotoId, Scene, Value};
+use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Value};
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
@@ -21,6 +22,8 @@ const CLOSING: f64 = 0.13;
 const CLOSE: Id = 3000;
 const FIELD: Id = 3001;
 const ROWS: Id = 3010;
+/// Two boxes below a question.
+const SKIP: Id = 3005;
 const KEYS: Id = 3100;
 /// Longest text that can be typed, in characters.
 const LONGEST: usize = 80;
@@ -42,7 +45,10 @@ pub enum Purpose {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Question {
+    /// If the user can switch it off.
+    pub prompt: Option<Prompt>,
     pub text: String,
+    pub note: &'static str,
     /// The two buttons. The first one changes nothing.
     pub no: &'static str,
     pub yes: &'static str,
@@ -99,6 +105,9 @@ pub enum Answer {
     Rename(u32, String, bool),
     /// To all of these photos, after the user has confirmed it.
     Do(Vec<PhotoId>, Deed),
+    /// Forgets a group.
+    Delete(u32),
+    ForgetFolder(FolderId),
     /// Everything stays as it is.
     Nothing,
 }
@@ -174,6 +183,8 @@ pub struct Picker {
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
     results: Results,
+    /// Ticked below a question.
+    skip: Option<Skip>,
     shown: f32,
     closing: bool,
     /// Seconds since the last letter, for the blinking cursor.
@@ -306,12 +317,21 @@ impl Picker {
             selected: 0,
             keyboard: touch,
             results: Results::default(),
+            skip: None,
             shown: 0.0,
             closing: false,
             idle: 0.0,
         };
         picker.renew(known);
         picker
+    }
+
+    /// What was ticked below a question.
+    pub fn take_skip(&mut self) -> Option<(Prompt, Skip)> {
+        let Purpose::Sure(question, _) = &self.purpose else {
+            return None;
+        };
+        question.prompt.zip(self.skip.take())
     }
 
     pub fn is_search(&self) -> bool {
@@ -506,7 +526,7 @@ impl Picker {
         };
         // A question needs no letters.
         let question = match &self.purpose {
-            Purpose::Sure(question, _) => Some(question.text.clone()),
+            Purpose::Sure(question, _) => Some(question.clone()),
             _ => None,
         };
         self.keyboard &= question.is_none();
@@ -526,7 +546,13 @@ impl Picker {
         } else {
             self.suggestions.len().min(room).min(MOST_ROWS)
         };
-        let height = top + visible as f32 * (row + gap) + keys + padding - gap;
+        let prompt = question.as_ref().and_then(|question| question.prompt);
+        let boxes = if prompt.is_some() {
+            2.0 * row + gap
+        } else {
+            0.0
+        };
+        let height = top + visible as f32 * (row + gap) + boxes + keys + padding - gap;
         let area = Rect::new(
             inside.x + (w - width) / 2.0,
             // A search leaves room below to see what is found.
@@ -565,13 +591,7 @@ impl Picker {
         let theme = ui.theme;
         if let Some(question) = &question {
             let middle = field.center()[1];
-            ui.two_lines(
-                left,
-                middle,
-                inner,
-                question,
-                "You can undo it with Ctrl+Z or in the settings",
-            );
+            ui.two_lines(left, middle, inner, &question.text, question.note);
         } else {
             ui.shapes.bordered(
                 field,
@@ -645,6 +665,18 @@ impl Picker {
                 answer = self.answer_with(first + i);
             }
             y += row + gap;
+        }
+
+        if prompt.is_some() {
+            let texts = ["Don't show again this session", "Don't ever show again"];
+            for (i, skip) in [Skip::Session, Skip::Ever].into_iter().enumerate() {
+                let rect = Rect::new(left, y, inner, row);
+                let on = self.skip == Some(skip);
+                if ui.checkbox(SKIP + i as Id, rect, texts[i], on) {
+                    self.skip = (!on).then_some(skip);
+                }
+                y += row;
+            }
         }
 
         if self.keyboard {

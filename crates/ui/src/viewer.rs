@@ -7,11 +7,12 @@ use crate::help::Help;
 use crate::icons::Icon;
 use crate::menu::{ease, own_group, own_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
-use crate::panel::{criterion_name, Change, Panel};
+use crate::panel::{criterion_name, Change, Panel, Shown};
 use crate::photos::{
     group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target};
+use crate::prompts::{Prompt, Skip};
 use crate::renderer::{FrameData, Globals};
 use crate::shape::Shapes;
 use crate::shared::Shared;
@@ -87,6 +88,12 @@ pub enum Action {
     PickImport,
     /// Ask for a folder and pass it to [`Shared::library_picked`].
     PickLibrary,
+    /// Ask for a folder for the library itself.
+    PickPlace,
+    /// Look again for the library where it was.
+    FindPlace,
+    /// Begin a new library in the usual place.
+    NewPlace,
     /// Open a window with this title and give it [`Viewer::with_id`].
     OpenWindow(ViewId, String),
     /// The same, but as a tab of this window. It becomes the one in front.
@@ -101,6 +108,7 @@ pub enum Action {
 
 /// Changing more photos than this at once has to be confirmed.
 const MANY: usize = 100;
+const CAN_UNDO: &str = "You can undo it with Ctrl+Z or in the settings";
 
 fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
     match deed {
@@ -1025,6 +1033,11 @@ impl Viewer {
     }
 
     fn answer(&mut self, shared: &mut Shared, answer: Answer) {
+        // Only for the answer that goes ahead, or a "no" would mean "yes" from then on.
+        let picker = self.picker.as_mut().filter(|_| answer != Answer::Nothing);
+        if let Some((prompt, skip)) = picker.and_then(Picker::take_skip) {
+            shared.set_asked(prompt, Some(skip));
+        }
         if let Answer::Search(text) = answer {
             if let Some(picker) = &mut self.picker {
                 picker.set_text(text, &self.scene.snapshot.fields);
@@ -1047,12 +1060,20 @@ impl Viewer {
             }
             Answer::Nothing => {}
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
+            Answer::Delete(value) => shared.engine.remove_value(value),
+            Answer::ForgetFolder(folder) => shared.engine.remove_folder(folder),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
                 let question = format!("There is a group “{known}”. It would get these photos too");
                 let merge = Answer::SaveSearch(text, name, true);
-                let title = "Add to this group?".into();
-                self.ask(title, question, ["Leave it", "Add"], merge);
+                let question = Question {
+                    prompt: Some(Prompt::Extend),
+                    text: question,
+                    note: CAN_UNDO,
+                    no: "Leave it",
+                    yes: "Add",
+                };
+                self.ask(shared, "Add to this group?", question, merge);
             }
             Answer::SaveSearch(text, name, _) => {
                 shared
@@ -1086,8 +1107,14 @@ impl Viewer {
                     Some(other) => {
                         let question = format!("“{old}” would become part of “{}”", other.name);
                         let merge = Answer::Rename(value, name, true);
-                        let title = "Merge the two?".into();
-                        self.ask(title, question, ["Keep both", "Merge"], merge);
+                        let question = Question {
+                            prompt: Some(Prompt::Merge),
+                            text: question,
+                            note: CAN_UNDO,
+                            no: "Keep both",
+                            yes: "Merge",
+                        };
+                        self.ask(shared, "Merge the two?", question, merge);
                     }
                     None => shared.engine.rename_value(value, &name, merge),
                 }
@@ -1095,9 +1122,32 @@ impl Viewer {
         }
     }
 
-    fn ask(&mut self, title: String, text: String, [no, yes]: [&'static str; 2], then: Answer) {
-        let question = Question { text, no, yes };
-        self.pick(Purpose::Sure(question, then.into()), title, String::new());
+    /// Goes ahead at once if the user does not want to be asked.
+    fn ask(&mut self, shared: &mut Shared, title: &str, question: Question, then: Answer) {
+        if question.prompt.is_some_and(|prompt| !shared.asks(prompt)) {
+            return self.answer(shared, then);
+        }
+        self.pick(
+            Purpose::Sure(question, then.into()),
+            title.into(),
+            String::new(),
+        );
+    }
+
+    fn ask_to_forget(&mut self, folder: FolderId) {
+        let known = self.scene.snapshot.folder(folder);
+        let name = known.and_then(|folder| folder.path.file_name());
+        let name = name.map_or("the folder".into(), |name| name.to_string_lossy());
+        let question = Question {
+            prompt: None,
+            text: format!("Remove {name} from Memories? Files stay on the disk"),
+            note: "Groups and stars of its photos are forgotten. There is no undo",
+            no: "Keep",
+            yes: "Remove",
+        };
+        let then = Box::new(Answer::ForgetFolder(folder));
+        let title = "Remove this folder?".into();
+        self.pick(Purpose::Sure(question, then), title, String::new());
     }
 
     /// At once for some photos. For many the user is asked, because a wrong key or
@@ -1119,12 +1169,14 @@ impl Viewer {
                 format!("Take the {} from {count} photos", name.to_lowercase())
             }
         };
-        self.ask(
-            "Are you sure?".into(),
+        let question = Question {
+            prompt: Some(Prompt::Many),
             text,
-            ["No", "Yes"],
-            Answer::Do(photos, deed),
-        );
+            note: CAN_UNDO,
+            no: "No",
+            yes: "Yes",
+        };
+        self.ask(shared, "Are you sure?", question, Answer::Do(photos, deed));
     }
 
     /// The name of the value that has this name already.
@@ -1263,7 +1315,23 @@ impl Viewer {
             Choice::Rename(value) => {
                 self.pick_name(value);
             }
-            Choice::Delete(value) => shared.engine.remove_value(value),
+            Choice::Delete(value) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let name = known.map_or("", |value| value.name.as_str());
+                let question = Question {
+                    prompt: Some(Prompt::DeleteGroup),
+                    text: format!("Delete {name}? The photos stay"),
+                    note: CAN_UNDO,
+                    no: "Keep",
+                    yes: "Delete",
+                };
+                self.ask(
+                    shared,
+                    "Delete this group?",
+                    question,
+                    Answer::Delete(value),
+                );
+            }
             Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
             Choice::Color(index, color) => self.set_color(shared, index, color),
             Choice::Photo(index) => self.open_photo(Some(index)),
@@ -1420,6 +1488,11 @@ impl Viewer {
     fn key(&mut self, shared: &mut Shared, key: Key) {
         let center = [self.size[0] / 2.0, self.size[1] / 2.0];
         let step = 0.25 * self.size[0].min(self.size[1]);
+        match key {
+            Key::Tab(_) | Key::Enter | Key::Fullscreen => {}
+            _ if shared.absence.is_some() => return,
+            _ => {}
+        }
         match key {
             Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
                 self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
@@ -2091,6 +2164,7 @@ impl Viewer {
             Vec::new()
         };
         let setup = !known.is_empty();
+        let asked = Prompt::ALL.map(|prompt| shared.asks(prompt));
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -2111,6 +2185,22 @@ impl Viewer {
         let main = self.id == MAIN_VIEW;
         let right_of_buttons = place(4.0).x;
         let single = !main && self.scene.base.len() == 1;
+        if let Some(absence) = &shared.absence {
+            // There is nothing else to do without a library.
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let start = {
+                let news = self.message.as_ref().map(|(text, _)| text.as_str());
+                welcome::draw_absence(&mut ui, inside, absence, news)
+            };
+            ui.finish();
+            self.actions.extend(start.and_then(|start| match start {
+                Start::Place => Some(Action::PickPlace),
+                Start::Again => Some(Action::FindPlace),
+                Start::New => Some(Action::NewPlace),
+                _ => None,
+            }));
+            return;
+        }
         if setup {
             // Nothing behind it can be reached.
             ui.surface(Rect::new(0.0, 0.0, w, h), 0.0);
@@ -2181,11 +2271,13 @@ impl Viewer {
             let area = Rect::new(left, first, w - left - right, room);
             // Phones keep all photos in one place already.
             let import = !cfg!(any(target_os = "android", target_os = "ios"));
-            match welcome::draw(&mut ui, area, import, &known) {
+            match welcome::draw(&mut ui, area, import, shared.place.as_deref(), &known) {
                 None => {}
                 Some(Start::Folder) => pick = true,
                 Some(Start::Import) => self.actions.push(Action::PickImport),
                 Some(Start::Done) => self.setup = false,
+                Some(Start::Place) => self.actions.push(Action::PickPlace),
+                Some(Start::Again | Start::New) => {}
             }
         }
 
@@ -2283,14 +2375,17 @@ impl Viewer {
         }
         ui.steady = true;
         let change = if self.panel.is_visible() {
-            self.panel.draw(
-                &mut ui,
-                [w, h],
-                &shared.preferences,
-                &self.scene.snapshot,
-                (&shared.progress, &shared.history),
-                [Some(&shared.gpu.info.name), shared.importer.as_ref()],
-            )
+            let shown = Shown {
+                progress: &shared.progress,
+                history: &shared.history,
+                gpu: &shared.gpu.info.name,
+                importer: shared.importer.as_deref(),
+                asked,
+                place: shared.place.as_deref(),
+            };
+            let snapshot = &self.scene.snapshot;
+            self.panel
+                .draw(&mut ui, [w, h], &shared.preferences, snapshot, &shown)
         } else {
             None
         };
@@ -2389,7 +2484,11 @@ impl Viewer {
                 self.setup = true;
                 self.panel.open = false;
             }
-            Some(Change::ForgetFolder(id)) => shared.engine.remove_folder(id),
+            Some(Change::ForgetFolder(id)) => self.ask_to_forget(id),
+            Some(Change::Ask(prompt, ask)) => {
+                shared.set_asked(prompt, (!ask).then_some(Skip::Ever));
+            }
+            Some(Change::Place) => self.actions.push(Action::PickPlace),
         }
         if pick {
             self.actions.push(Action::PickFolder(None));

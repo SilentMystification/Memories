@@ -17,8 +17,6 @@ pub struct Menu {
     /// How many photos are chosen, if this is about all of them.
     many: usize,
     entries: Vec<Entry>,
-    /// Asked once whether this value should really be deleted.
-    sure: Option<u32>,
     /// Offers new windows besides new tabs.
     windows: bool,
     /// 0 is hidden, 1 completely open.
@@ -128,7 +126,6 @@ impl Menu {
             group,
             many,
             entries,
-            sure: None,
             windows,
             shown: 0.0,
             closing: false,
@@ -317,14 +314,7 @@ impl Menu {
             let rect = Rect::new(x, y, column - gap, row);
             match entry {
                 Entry::Button(id, label, choice) => {
-                    let asked =
-                        matches!(choice, Choice::Delete(value) if self.sure == Some(*value));
-                    let label = if asked {
-                        "Really? The photos stay"
-                    } else {
-                        label
-                    };
-                    if ui.button(*id, rect, None, label, asked) {
+                    if ui.button(*id, rect, None, label, false) {
                         chosen = Some(*choice);
                     }
                 }
@@ -379,12 +369,6 @@ impl Menu {
         }
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
-        if let Some(Choice::Delete(value)) = chosen {
-            if self.sure != Some(value) {
-                self.sure = Some(value);
-                return None;
-            }
-        }
         chosen
     }
 }

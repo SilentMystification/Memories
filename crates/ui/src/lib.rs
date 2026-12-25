@@ -18,6 +18,7 @@ mod overlay;
 mod panel;
 mod photos;
 mod picker;
+mod prompts;
 mod renderer;
 mod shape;
 mod shared;
@@ -31,7 +32,7 @@ pub use gesture::{Input, Key, PointerKind};
 pub use notices::{Kind, Notice, SystemNotice};
 #[doc(hidden)]
 pub use photos::Layer;
-pub use shared::Shared;
+pub use shared::{Absence, Shared};
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};
 

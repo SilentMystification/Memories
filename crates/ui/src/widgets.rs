@@ -391,6 +391,32 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// A small box to tick, with its text beside it.
+    pub fn checkbox(&mut self, id: Id, rect: Rect, label: &str, on: bool) -> bool {
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
+        let s = self.scale;
+        let fill = alpha(self.theme.ink, highlight);
+        self.shapes.rounded(rect, 10.0 * s, fill);
+        let size = 20.0 * s;
+        let middle = rect.center()[1];
+        let square = Rect::new(rect.x + 8.0 * s, middle - size / 2.0, size, size);
+        let (fill, line) = if on {
+            (self.theme.accent, self.theme.accent)
+        } else {
+            (alpha(self.theme.ink, 0.06), alpha(self.theme.ink, 0.5))
+        };
+        self.shapes.bordered(square, 5.0 * s, fill, 1.5 * s, line);
+        if on {
+            let ink = self.theme.surface;
+            icons::draw(self.shapes, Icon::Check, square.center(), 6.5 * s, 0.0, ink);
+        }
+        let left = square.x + size + 8.0 * s;
+        let room = rect.x + rect.w - left;
+        self.label(label, left, middle, room, 13.0, 0.9);
+        clicked
+    }
+
     /// A switch that is off because of another one, and cannot be used now.
     pub fn disabled_toggle(&mut self, rect: Rect, label: &str, note: &str) {
         let before = std::mem::replace(&mut self.inert, true);

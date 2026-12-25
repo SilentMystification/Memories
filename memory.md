@@ -17,6 +17,9 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - F1 shows all shortcuts on a panel from the left, "similar to the settings", with a ? button.
 - F2 renames a group, if it is not one of the built-in ones. What points to the group has to follow. Merging two groups asks for confirmation first.
 - "global ctrl z + ctrl y undo and redo functionality for any action. Certain big actions should prompt the user with are you sure." Chosen by the assistant: more than 100 photos is big.
+- The library can be anywhere: chosen in the first setup or the settings, "okay to default there" (AppData). If it is missing, the user is asked to locate it.
+- Some questions have "Don't show again this session" and "Don't ever show again", and the settings have "a master list of prompts and their enable status".
+- **"I'm hoping everything is made of standardized building blocks that get reused when appropriate and don't just create one off components unless they're truly needed."** Look in `widgets.rs`, `picker.rs` and `welcome.rs` before writing a new one.
 
 ## 2026-12-25: a living cloud (branch `cloud/living-cloud`)
 - Goal in the user's words: "the screen is never truly still and theres lots of visual feedback to the user's interactions", but "subtle not in yo face". **Movement belongs to the distance: "when we focus in we shouldnt distract the user with motion".**

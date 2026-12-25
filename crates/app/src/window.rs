@@ -1,11 +1,11 @@
 //! The windows: translates between the system and the viewer.
 
-use crate::platform;
 use crate::system::SystemNotices;
+use crate::{place, platform};
 use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{wgpu, Gpu};
-use memories_ui::{Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
-use std::path::PathBuf;
+use memories_ui::{Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
@@ -34,10 +34,25 @@ enum UserEvent {
     Import(WindowId, PathBuf),
     /// Where photos are copied to.
     Library(PathBuf),
+    /// A folder for the library itself.
+    Place(PathBuf),
+    /// How much of the library is copied, and where to.
+    Copied(PathBuf, f64),
+    /// The library can be opened there. With a message for the user.
+    Moved(PathBuf, String),
     /// Something for the user to know.
     Problem(String),
     /// The user has decided whether this app may see the photos.
     Answered,
+}
+
+/// Where the library is.
+pub struct Library {
+    pub folder: PathBuf,
+    /// It is not there.
+    pub missing: bool,
+    /// The folder that the system has for this app, if the user can choose another.
+    pub usual: Option<PathBuf>,
 }
 
 struct OpenWindow {
@@ -113,6 +128,7 @@ struct Running {
     /// Of every window, because the pipelines are made for it.
     format: wgpu::TextureFormat,
     shared: Shared,
+    library: Library,
     system: SystemNotices,
     one_window: bool,
     /// Photos of the phone: not looked for yet, or waiting for the permission.
@@ -131,7 +147,7 @@ enum Phone {
 struct App {
     proxy: EventLoopProxy<UserEvent>,
     /// Taken when the first window opens.
-    data_dir: Option<PathBuf>,
+    library: Option<Library>,
     folders: Vec<PathBuf>,
     /// To add as if they were dropped onto the first window.
     dropped: Vec<PathBuf>,
@@ -143,7 +159,7 @@ struct App {
 }
 
 pub fn run(
-    data_dir: PathBuf,
+    library: Library,
     folders: Vec<PathBuf>,
     dropped: Vec<PathBuf>,
     one_window: bool,
@@ -158,7 +174,7 @@ pub fn run(
     let proxy = event_loop.create_proxy();
     let mut app = App {
         proxy: proxy.clone(),
-        data_dir: Some(data_dir),
+        library: Some(library),
         folders,
         dropped,
         one_window: one_window || platform::ONE_WINDOW,
@@ -257,15 +273,14 @@ impl App {
             )
         });
 
-        let proxy = self.proxy.clone();
-        let waker = Arc::new(move || {
-            let _ = proxy.send_event(UserEvent::Wake);
-        });
-        let data_dir = self.data_dir.take().ok_or("the window was opened twice")?;
-        let engine = Engine::with_album(data_dir, GpuImport::Real, platform::album(), waker);
+        let library = self.library.take().ok_or("the window was opened twice")?;
+        let engine = if library.missing {
+            Engine::idle()
+        } else {
+            start_engine(&library.folder, &self.proxy)
+        };
         self.folders.drain(..).for_each(|f| engine.add_folder(f));
-        let mut shared = Shared::new(gpu.clone(), engine, format);
-        shared.set_usual_library(platform::usual_library());
+        let shared = share(&gpu, engine, format, &library);
         let proxy = self.proxy.clone();
         let system = SystemNotices::start(move |text| {
             let _ = proxy.send_event(UserEvent::Problem(text));
@@ -282,8 +297,10 @@ impl App {
             gpu,
             format,
             shared,
+            library,
             windows: Vec::new(),
         };
+        running.remember_place();
         running.add(window, surface, config, MAIN_VIEW, "Library");
         running.windows[0].dropped = std::mem::take(&mut self.dropped);
         Ok(running)
@@ -335,6 +352,23 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Library(path));
                     });
                 }
+                Action::PickPlace => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Place(path));
+                    });
+                }
+                Action::FindPlace => {
+                    let folder = running.library.folder.clone();
+                    if place::has_library(&folder) {
+                        running.open_library(folder);
+                    }
+                }
+                Action::NewPlace => {
+                    if let Some(usual) = running.library.usual.clone() {
+                        running.open_library(usual);
+                    }
+                }
                 Action::OpenWindow(view, title) => {
                     if let Err(error) = running.pop_out(event_loop, view, &title) {
                         running.shared.report_problem(&error);
@@ -357,7 +391,141 @@ impl App {
     }
 }
 
+fn start_engine(folder: &Path, proxy: &EventLoopProxy<UserEvent>) -> Engine {
+    let proxy = proxy.clone();
+    let waker = Arc::new(move || {
+        let _ = proxy.send_event(UserEvent::Wake);
+    });
+    let album = platform::album();
+    Engine::with_album(folder.to_owned(), GpuImport::Real, album, waker)
+}
+
+fn share(gpu: &Gpu, engine: Engine, format: wgpu::TextureFormat, library: &Library) -> Shared {
+    let mut shared = Shared::new(gpu.clone(), engine, format);
+    shared.set_usual_library(platform::usual_library());
+    if library.usual.is_some() {
+        shared.set_place(library.folder.clone());
+    }
+    let missing = Absence::Missing(library.folder.clone());
+    shared.set_absence(library.missing.then_some(missing));
+    shared
+}
+
 impl Running {
+    /// So that the next start finds the library, or notices that it is gone.
+    fn remember_place(&mut self) {
+        let Some(usual) = self
+            .library
+            .usual
+            .as_ref()
+            .filter(|_| !self.library.missing)
+        else {
+            return;
+        };
+        if let Err(error) = place::remember(usual, &self.library.folder) {
+            let text = format!("The place of the library cannot be saved: {error}");
+            self.shared.report_problem(&text);
+        }
+    }
+
+    /// Shows another library, or none with [`Engine::idle`]. Returns the engine of the
+    /// old one, which still has to be dropped, away from this thread.
+    fn exchange(&mut self, engine: Engine) -> Engine {
+        let new = share(&self.gpu, engine, self.format, &self.library);
+        let old = std::mem::replace(&mut self.shared, new);
+        // Everything else belongs to the old one.
+        self.windows.truncate(1);
+        for open in &mut self.windows {
+            let size = [open.config.width as f32, open.config.height as f32];
+            let mut viewer = Viewer::new(&self.shared, size, open.window.scale_factor() as f32);
+            viewer.allow_windows(!self.one_window);
+            let title = "Library".into();
+            (open.tabs, open.active) = (vec![Tab { title, viewer }], 0);
+        }
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let _ = proxy.send_event(UserEvent::Fonts(Fonts::load("")));
+        });
+        self.redraw_all();
+        old.into_engine()
+    }
+
+    fn open_library(&mut self, folder: PathBuf) {
+        (self.library.folder, self.library.missing) = (folder, false);
+        let engine = start_engine(&self.library.folder, &self.proxy);
+        let old = self.exchange(engine);
+        std::thread::spawn(move || drop(old));
+        self.remember_place();
+    }
+
+    /// The user has picked a folder for the library. Opens the one that is there, or
+    /// else takes the present one along.
+    fn place_picked(&mut self, picked: &Path) {
+        if matches!(self.shared.absence(), Some(Absence::Copying(..))) {
+            return;
+        }
+        let photos: Vec<PathBuf> = self
+            .shared
+            .folders()
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        let folder = match place::choose(picked, &photos) {
+            Ok(folder) => folder,
+            Err(problem) => return self.say(problem),
+        };
+        if folder == self.library.folder && !self.library.missing {
+            return;
+        }
+        if place::has_library(&folder) {
+            return self.open_library(folder);
+        }
+        if self.library.missing {
+            return self.say(format!("There is no library in {}", picked.display()));
+        }
+        let from = self.library.folder.clone();
+        let old = self.exchange(Engine::idle());
+        self.shared
+            .set_absence(Some(Absence::Copying(folder.clone(), 0.0)));
+        let proxy = self.proxy.clone();
+        std::thread::spawn(move || {
+            let send = |event| {
+                let _ = proxy.send_event(event);
+            };
+            // Closes the files.
+            drop(old);
+            let mut last = 0.0;
+            let copied = place::copy(&from, &folder, &mut |share| {
+                if share - last >= 0.01 {
+                    last = share;
+                    send(UserEvent::Copied(folder.clone(), share));
+                }
+            });
+            send(match copied {
+                Ok(()) => {
+                    let text = format!(
+                        "Your library is in {} now. The old one is still in {}",
+                        folder.display(),
+                        from.display()
+                    );
+                    UserEvent::Moved(folder, text)
+                }
+                Err(error) => {
+                    let text =
+                        format!("The library stays where it was. It cannot be copied: {error}");
+                    UserEvent::Moved(from, text)
+                }
+            });
+        });
+    }
+
+    /// Tells the user in the main window.
+    fn say(&mut self, text: String) {
+        if let Some(open) = self.windows.first_mut() {
+            open.viewer().show_message(text);
+        }
+    }
+
     /// Makes the windows ready to be drawn to again.
     fn restore(&mut self) -> Result<(), String> {
         for open in self
@@ -722,6 +890,16 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Library(path) => running.shared.library_picked(path),
+            UserEvent::Place(path) => running.place_picked(&path),
+            UserEvent::Copied(folder, share) => {
+                running
+                    .shared
+                    .set_absence(Some(Absence::Copying(folder, share)));
+            }
+            UserEvent::Moved(folder, text) => {
+                running.open_library(folder);
+                running.say(text);
+            }
             UserEvent::Answered if running.phone == Phone::Asked => {
                 running.find_phone_photos(false);
             }

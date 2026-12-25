@@ -20,6 +20,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 **Open:** importing a Lightroom catalog. Asked: does the user have Lightroom Classic and a catalog to test with, and should it be imported once or stay linked?
 
 **Not verified:**
+- Choosing a library folder with the dialog of the system, and copying a library from inside the running program. The parts are tested, and the program itself was started with a missing library and with one in another folder, on Linux in a virtual screen.
 - Bursts and trips with real photos. Their limits (`BURST_GAP`, `BURST_PHOTOS` in `scene.rs`, constants in `trips.rs`) are guesses. Moving house during a year makes the shorter of both a trip.
 - The tilde key on real keyboards. On some it is a dead key, where / and Ctrl+F work.
 - Search with 1M real photos at many different places. The first one looks up all places, about 0.7 s for 40,000 spots.

@@ -492,10 +492,12 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
         out.system_notices = on;
     }
-    if let Some(names) = get("silenced") {
-        let names = names.lines().map(str::to_owned);
-        out.silenced = names.filter(|name| !name.is_empty()).collect();
-    }
+    let list = |name| -> Vec<String> {
+        let text = get(name).unwrap_or_default();
+        let lines = text.lines().filter(|line| !line.is_empty());
+        lines.map(str::to_owned).collect()
+    };
+    (out.silenced, out.skipped) = (list("silenced"), list("skipped"));
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
         out.library = Some(path.into());
     }
@@ -1080,6 +1082,7 @@ impl Coordinator {
             ("smooth", new.smooth.to_string()),
             ("system_notices", new.system_notices.to_string()),
             ("silenced", new.silenced.join("\n")),
+            ("skipped", new.skipped.join("\n")),
             (
                 "library",
                 new.library

@@ -3,9 +3,11 @@
 //! `welcome.txt`.
 
 use crate::icons::Icon;
+use crate::shared::Absence;
 use crate::text::Text;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
+use std::path::Path;
 
 const TEXT: &str = include_str!("welcome.txt");
 
@@ -20,6 +22,9 @@ const LINE: f32 = 1.45;
 pub const FOLDER: Id = 903;
 pub const IMPORT: Id = 905;
 pub const DONE: Id = 906;
+pub const PLACE: Id = 1120;
+pub const AGAIN: Id = 1121;
+pub const NEW: Id = 1122;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -27,6 +32,12 @@ pub enum Start {
     Import,
     /// Only if something is set up already.
     Done,
+    /// Choose where the library is.
+    Place,
+    /// Look for the missing library again.
+    Again,
+    /// Go on without the missing one.
+    New,
 }
 
 /// The heading, the paragraphs, and what is at the bottom of the screen.
@@ -59,107 +70,206 @@ fn wrap(text: &mut Text, paragraph: &str, size: f32, width: f32) -> Vec<String> 
     lines
 }
 
-/// Returns what was tapped. `import` is whether photos can be copied here. `known`
-/// has a line for everything that is set up, or nothing for a new user.
-pub fn draw(ui: &mut Widgets, inside: Rect, import: bool, known: &[String]) -> Option<Start> {
-    let s = ui.scale;
+/// A button of a [`Screen`].
+pub struct Button<T> {
+    pub id: Id,
+    pub icon: Option<Icon>,
+    pub label: String,
+    /// The one that most people want.
+    pub main: bool,
+    pub answer: T,
+}
+
+/// A page of text with buttons below it, in place of the photos.
+pub struct Screen<'a, T> {
+    pub heading: &'a str,
+    pub paragraphs: Vec<&'a str>,
+    /// At the bottom of the window.
+    pub last: Vec<&'a str>,
+    pub buttons: Vec<Button<T>>,
+}
+
+/// Returns what was tapped. `import` is whether photos can be copied here, and `place`
+/// where the library is, if that can be changed. `known` has a line for everything that
+/// is set up, or nothing for a new user.
+pub fn draw(
+    ui: &mut Widgets,
+    inside: Rect,
+    import: bool,
+    place: Option<&Path>,
+    known: &[String],
+) -> Option<Start> {
     let (heading, mut paragraphs, last) = parts(TEXT);
+    let at = place.map(|place| format!("Your library is in {}", place.display()));
     paragraphs.extend(known.iter().map(String::as_str));
-    let width = (WIDTH * s).min(inside.w - 32.0 * s);
-    let whole = inside;
-    let last: Vec<String> = last
-        .iter()
-        .flat_map(|paragraph| wrap(ui.text, paragraph, LAST * s, width))
-        .collect();
-    let below = last.len() as f32 * LAST * s * LINE;
-    // Everything else is above it.
-    let inside = Rect::new(inside.x, inside.y, inside.w, inside.h - below - LAST * s);
-    let row = (TARGET + 8.0) * s;
-    let gap = 10.0 * s;
-    let beside = import && width >= 440.0 * s;
-    let done = !known.is_empty();
-    let rows = if import && !beside { 2.0 } else { 1.0 } + done as u32 as f32;
-    let buttons = rows * (row + gap);
-    // Long texts and small windows: smaller letters, down to where they can still
-    // be read.
-    let mut scale = 1.0;
-    let (lines, height) = loop {
-        let size = SIZE * s * scale;
-        let lines: Vec<Vec<String>> = paragraphs
-            .iter()
-            .map(|paragraph| wrap(ui.text, paragraph, size, width))
-            .collect();
-        let count: usize = lines.iter().map(Vec::len).sum();
-        let text = count as f32 * size * LINE + lines.len() as f32 * 0.6 * size;
-        let height = 1.8 * HEADING * s * scale + text + 1.2 * size + buttons;
-        if height <= inside.h || scale < 0.75 {
-            break (lines, height);
-        }
-        scale -= 0.05;
+    paragraphs.extend(at.as_deref());
+    let button = |id, icon, label: &str, main, answer| Button {
+        id,
+        icon,
+        label: label.into(),
+        main,
+        answer,
     };
-    let mut y = inside.y + ((inside.h - height) * 0.45).max(0.0);
-    let bottom = inside.y + inside.h - buttons;
-    let center = inside.x + inside.w / 2.0;
-    let line = |ui: &mut Widgets, text: &str, y: f32, size: f32, opacity: f32| {
-        let wide = ui.text.width(text, size * s).min(width);
-        // The buttons are more important than the end of a text that is too long.
-        if y + size * s / 2.0 < bottom {
-            ui.label(text, center - wide / 2.0, y, width + 1.0, size, opacity);
-        }
-    };
-    line(
-        ui,
+    let folder = Some(Icon::AddFolder);
+    let all = [
+        (
+            true,
+            button(FOLDER, folder, "Choose a photo folder", true, Start::Folder),
+        ),
+        (
+            import,
+            button(IMPORT, None, "Import photos…", false, Start::Import),
+        ),
+        (
+            place.is_some(),
+            button(
+                PLACE,
+                None,
+                "Change the library folder…",
+                false,
+                Start::Place,
+            ),
+        ),
+        (
+            !known.is_empty(),
+            button(DONE, None, "Done", false, Start::Done),
+        ),
+    ];
+    let buttons = all.into_iter().filter(|(wanted, _)| *wanted);
+    let screen = Screen {
         heading,
-        y + 0.7 * HEADING * s * scale,
-        HEADING * scale,
-        1.0,
-    );
-    y += 1.8 * HEADING * s * scale;
-    let size = SIZE * scale;
-    for paragraph in &lines {
-        for text in paragraph {
-            line(ui, text, y + size * s * LINE / 2.0, size, 0.8);
-            y += size * s * LINE;
-        }
-        y += 0.6 * size * s;
-    }
-    y = (y + 1.2 * size * s).min(bottom);
-    for (i, text) in last.iter().enumerate() {
-        let wide = ui.text.width(text, LAST * s).min(width);
-        let y = whole.y + whole.h - below + (i as f32 + 0.5) * LAST * s * LINE;
-        ui.label(text, center - wide / 2.0, y, width + 1.0, LAST, 0.8);
-    }
-    let wide = if beside { (width - gap) / 2.0 } else { width };
-    let wide = wide.min(300.0 * s);
-    let left = if beside {
-        center - wide - gap / 2.0
-    } else {
-        center - wide / 2.0
+        paragraphs,
+        last,
+        buttons: buttons.map(|(_, button)| button).collect(),
     };
-    let mut start = None;
-    let folder = Rect::new(left, y, wide, row);
-    let icon = Some(Icon::AddFolder);
-    if ui.button(FOLDER, folder, icon, "Choose a photo folder", true) {
-        start = Some(Start::Folder);
-    }
-    if import {
-        let rect = if beside {
-            Rect::new(left + wide + gap, y, wide, row)
-        } else {
-            Rect::new(left, y + row + gap, wide, row)
+    screen.draw(ui, inside)
+}
+
+/// Shown while there is no library. `news` is what the user should know besides.
+pub fn draw_absence(
+    ui: &mut Widgets,
+    inside: Rect,
+    absence: &Absence,
+    news: Option<&str>,
+) -> Option<Start> {
+    let button = |id, label: &str, main, answer| Button {
+        id,
+        icon: None,
+        label: label.into(),
+        main,
+        answer,
+    };
+    let (heading, text, buttons) = match absence {
+        Absence::Missing(path) => (
+            "Where is your library?",
+            [
+                format!("It was in {}", path.display()),
+                "If it is on a disk that is not connected, connect it and try again. If you have moved the folder, find it.".into(),
+                "It holds your groups, stars, keywords and thumbnails. Your photos are not part of it.".into(),
+            ],
+            vec![
+                button(PLACE, "Find the library…", true, Start::Place),
+                button(AGAIN, "Try again", false, Start::Again),
+                button(NEW, "Start a new library", false, Start::New),
+            ],
+        ),
+        Absence::Copying(path, share) => (
+            "Copying your library",
+            [
+                format!("To {}", path.display()),
+                format!("{:.0}% done", share * 100.0),
+                "Please leave Memories open. The old library stays where it is.".into(),
+            ],
+            Vec::new(),
+        ),
+    };
+    let screen = Screen {
+        heading,
+        paragraphs: text.iter().map(String::as_str).chain(news).collect(),
+        last: Vec::new(),
+        buttons,
+    };
+    screen.draw(ui, inside)
+}
+
+impl<T> Screen<'_, T> {
+    pub fn draw(self, ui: &mut Widgets, inside: Rect) -> Option<T> {
+        let s = ui.scale;
+        let width = (WIDTH * s).min(inside.w - 32.0 * s);
+        let whole = inside;
+        let last = self.last.iter();
+        let last: Vec<String> = last
+            .flat_map(|paragraph| wrap(ui.text, paragraph, LAST * s, width))
+            .collect();
+        let below = last.len() as f32 * LAST * s * LINE;
+        // Everything else is above it.
+        let inside = Rect::new(inside.x, inside.y, inside.w, inside.h - below - LAST * s);
+        let row = (TARGET + 8.0) * s;
+        let gap = 10.0 * s;
+        // Two beside each other where there is room.
+        let columns = if width >= 440.0 * s { 2 } else { 1 };
+        let rows = self.buttons.len().div_ceil(columns);
+        let buttons = rows as f32 * (row + gap);
+        // Long texts and small windows: smaller letters, down to where they can still
+        // be read.
+        let mut scale = 1.0;
+        let (lines, height) = loop {
+            let size = SIZE * s * scale;
+            let paragraphs = self.paragraphs.iter();
+            let lines: Vec<Vec<String>> = paragraphs
+                .map(|paragraph| wrap(ui.text, paragraph, size, width))
+                .collect();
+            let count: usize = lines.iter().map(Vec::len).sum();
+            let text = count as f32 * size * LINE + lines.len() as f32 * 0.6 * size;
+            let height = 1.8 * HEADING * s * scale + text + 1.2 * size + buttons;
+            if height <= inside.h || scale < 0.75 {
+                break (lines, height);
+            }
+            scale -= 0.05;
         };
-        if ui.button(IMPORT, rect, None, "Import photos…", false) {
-            start = Some(Start::Import);
+        let mut y = inside.y + ((inside.h - height) * 0.45).max(0.0);
+        let bottom = inside.y + inside.h - buttons;
+        let center = inside.x + inside.w / 2.0;
+        let line = |ui: &mut Widgets, text: &str, y: f32, size: f32, opacity: f32| {
+            let wide = ui.text.width(text, size * s).min(width);
+            // The buttons are more important than the end of a text that is too long.
+            if y + size * s / 2.0 < bottom {
+                ui.label(text, center - wide / 2.0, y, width + 1.0, size, opacity);
+            }
+        };
+        let middle = y + 0.7 * HEADING * s * scale;
+        line(ui, self.heading, middle, HEADING * scale, 1.0);
+        y += 1.8 * HEADING * s * scale;
+        let size = SIZE * scale;
+        for paragraph in &lines {
+            for text in paragraph {
+                line(ui, text, y + size * s * LINE / 2.0, size, 0.8);
+                y += size * s * LINE;
+            }
+            y += 0.6 * size * s;
         }
-    }
-    if done {
-        let y = y + (rows - 1.0) * (row + gap);
-        let rect = Rect::new(center - wide / 2.0, y, wide, row);
-        if ui.button(DONE, rect, None, "Done", false) {
-            start = Some(Start::Done);
+        y = (y + 1.2 * size * s).min(bottom);
+        for (i, text) in last.iter().enumerate() {
+            let wide = ui.text.width(text, LAST * s).min(width);
+            let y = whole.y + whole.h - below + (i as f32 + 0.5) * LAST * s * LINE;
+            ui.label(text, center - wide / 2.0, y, width + 1.0, LAST, 0.8);
         }
+        let wide = ((width - gap * (columns - 1) as f32) / columns as f32).min(300.0 * s);
+        let count = self.buttons.len();
+        let mut answer = None;
+        for (i, button) in self.buttons.into_iter().enumerate() {
+            let line = i / columns;
+            // The last line can be shorter, and is in the middle as well.
+            let beside = (count - line * columns).min(columns) as f32;
+            let left = center - (beside * (wide + gap) - gap) / 2.0;
+            let x = left + (i % columns) as f32 * (wide + gap);
+            let rect = Rect::new(x, y + line as f32 * (row + gap), wide, row);
+            if ui.button(button.id, rect, button.icon, &button.label, button.main) {
+                answer = Some(button.answer);
+            }
+        }
+        answer
     }
-    start
 }
 
 #[cfg(test)]

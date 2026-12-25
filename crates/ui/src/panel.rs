@@ -1,8 +1,7 @@
 //! The settings panel that slides in from the right.
 
 use crate::icons::Icon;
-use crate::menu::ease;
-use crate::shape::Effect;
+use crate::prompts::Prompt;
 use crate::theme::{alpha, Hsv, Own, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -10,6 +9,7 @@ use memories_engine::{
     Criterion, FolderId, Level, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
     PLACES_CREDIT,
 };
+use std::path::Path;
 
 /// Logical pixels.
 const WIDTH: f32 = 400.0;
@@ -30,7 +30,12 @@ pub enum Change {
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
+    /// Asks first.
     ForgetFolder(FolderId),
+    /// A question is asked again, or not.
+    Ask(Prompt, bool),
+    /// Choose where the library is.
+    Place,
     /// Show or hide the debug overlay.
     Overlay(bool),
     /// Show what a new user sees.
@@ -49,11 +54,6 @@ pub struct Panel {
     scroll: f32,
     /// Highest useful value of `scroll`.
     overflow: f32,
-    /// Folder whose removal waits for a second tap.
-    confirm: Option<FolderId>,
-    /// 0 is hidden, 1 completely open.
-    confirm_shown: f32,
-    confirm_closing: bool,
     /// The list of fonts is shown.
     fonts: bool,
     /// The background colors that the user mixed last, to go back to them.
@@ -63,7 +63,7 @@ pub struct Panel {
 }
 
 /// Identifiers. Folders count up from here, three per folder.
-const FOLDERS: Id = 1000;
+const FOLDERS: Id = 1 << 21;
 /// The background that the user mixes, two buttons and three sliders.
 const OWN: Id = 36;
 /// The button. The slider has the next number.
@@ -72,8 +72,23 @@ const TRIP: Id = 17;
 const BURSTS: Id = 43;
 /// Two buttons.
 const UNDO: Id = 44;
+const PROMPTS: Id = 60;
+const PLACE: Id = 46;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
+
+/// What the settings show besides the preferences.
+pub struct Shown<'a> {
+    pub progress: &'a Progress,
+    /// What can be undone, and done again.
+    pub history: &'a [Option<String>; 2],
+    pub gpu: &'a str,
+    pub importer: Option<&'a str>,
+    /// For each of [`Prompt::ALL`].
+    pub asked: [bool; Prompt::ALL.len()],
+    /// Where the library is, if that can be changed.
+    pub place: Option<&'a Path>,
+}
 
 impl Panel {
     /// Returns whether it is still moving.
@@ -84,17 +99,7 @@ impl Panel {
         if (goal - self.shown).abs() < 0.003 {
             self.shown = goal;
         }
-        if self.shown == 0.0 {
-            self.confirm = None;
-        }
-        let goal_confirm = (self.confirm.is_some() && !self.confirm_closing) as u32 as f32;
-        let step = (seconds / 0.18) as f32;
-        let change = (goal_confirm - self.confirm_shown).clamp(-step, step);
-        self.confirm_shown += change;
-        if self.confirm_shown == 0.0 && self.confirm_closing {
-            self.confirm = None;
-        }
-        self.shown != goal || change != 0.0
+        self.shown != goal
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
@@ -126,8 +131,7 @@ impl Panel {
         window: [f32; 2],
         preferences: &Preferences,
         snapshot: &Snapshot,
-        (progress, history): (&Progress, &[Option<String>; 2]),
-        [gpu, importer]: [Option<&String>; 2],
+        shared: &Shown,
     ) -> Option<Change> {
         let s = ui.scale;
         let panel = self.rect(window, s);
@@ -155,6 +159,7 @@ impl Panel {
             ui.label(text, left, *y + 10.0 * s, width, 13.0, 0.7);
             *y += 28.0 * s;
         };
+        // What is not a preference.
         let mut step = None;
         let mut set = |edit: &dyn Fn(&mut Preferences)| {
             let mut new = preferences.clone();
@@ -164,7 +169,7 @@ impl Panel {
 
         // Always there, or everything below would jump with the first change.
         let half = (width - gap) / 2.0;
-        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(history).enumerate() {
+        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(shared.history).enumerate() {
             let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
             match what {
                 Some(what) => {
@@ -410,6 +415,16 @@ impl Panel {
             y += toggle.h + gap;
         }
 
+        heading(ui, &mut y, "Ask me before");
+        for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
+            let toggle = Rect::new(left, y, width, 56.0 * s);
+            let ([name, note], on) = (prompt.texts(), shared.asked[i]);
+            if ui.toggle(PROMPTS + i as Id, toggle, name, note, on) {
+                step = Some(Change::Ask(prompt, !on));
+            }
+            y += toggle.h + gap;
+        }
+
         let silenced = preferences.silenced.len();
         if silenced > 0 {
             let show = Rect::new(left, y, width, target);
@@ -464,6 +479,20 @@ impl Panel {
         }
         y += target + gap;
 
+        if let Some(place) = shared.place {
+            heading(ui, &mut y, "Library");
+            let button = 104.0 * s;
+            let middle = y + target / 2.0;
+            let note = "Groups, stars, keywords and thumbnails, not your photos";
+            let room = width - button - gap;
+            ui.two_lines(left, middle, room, &place.display().to_string(), note);
+            let rect = Rect::new(left + width - button, y, button, target);
+            if ui.button(PLACE, rect, None, "Change…", false) {
+                change = Some(Change::Place);
+            }
+            y += target + gap;
+        }
+
         heading(ui, &mut y, "Folders");
         for (i, folder) in snapshot.folders.iter().enumerate() {
             let id = FOLDERS + 3 * i as Id;
@@ -489,8 +518,7 @@ impl Panel {
                 target,
             );
             if ui.icon_button(id + 1, remove, Icon::Close) {
-                self.confirm = Some(folder.id);
-                (self.confirm_shown, self.confirm_closing) = (0.0, false);
+                change = Some(Change::ForgetFolder(folder.id));
             }
             y += row + gap;
             if folder.offline {
@@ -499,40 +527,6 @@ impl Panel {
                     change = Some(Change::FindFolder(folder.id));
                 }
                 y += target + gap;
-            }
-            if self.confirm == Some(folder.id) {
-                // What is below makes room while the question appears.
-                let open = ease(self.confirm_shown);
-                ui.shapes.effect(Effect {
-                    origin: [left + width, y],
-                    scale: 0.85 + 0.15 * open,
-                    opacity: open * open,
-                });
-                ui.inert = self.confirm_closing;
-                let top = y;
-                let lines = [
-                    "Remove from Memories? Files stay on disk.",
-                    "Groups and stars of its photos are forgotten.",
-                ];
-                for line in lines {
-                    ui.label(line, left, y + 8.0 * s, width, 13.0, 0.85);
-                    y += 18.0 * s;
-                }
-                y += 6.0 * s;
-                let half = (width - gap) / 2.0;
-                let yes = Rect::new(left, y, half, target);
-                let no = Rect::new(left + half + gap, y, half, target);
-                if ui.button(40, yes, None, "Remove", true) {
-                    self.confirm_closing = true;
-                    change = Some(Change::ForgetFolder(folder.id));
-                }
-                if ui.button(41, no, None, "Keep", false) {
-                    self.confirm_closing = true;
-                }
-                y += target + gap;
-                y = top + (y - top) * open;
-                ui.inert = false;
-                ui.shapes.effect(Effect::NONE);
             }
         }
         let half = (width - gap) / 2.0;
@@ -561,12 +555,12 @@ impl Panel {
 
         heading(ui, &mut y, "Library");
         let mut lines = vec![format!("{} photos", snapshot.photos.len())];
-        lines.extend(progress_text(progress));
-        if progress.failed > 0 {
-            lines.push(format!("{} could not be read", progress.failed));
+        lines.extend(progress_text(shared.progress));
+        if shared.progress.failed > 0 {
+            lines.push(format!("{} could not be read", shared.progress.failed));
         }
-        lines.extend(gpu.map(|gpu| format!("Drawn by {gpu}")));
-        lines.extend(importer.cloned());
+        lines.push(format!("Drawn by {}", shared.gpu));
+        lines.extend(shared.importer.map(str::to_owned));
         for line in lines {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;
