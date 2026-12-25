@@ -3,7 +3,7 @@
 struct Globals {
     size: vec2f,        // Window in pixels.
     scale: f32,         // Pixels per logical pixel.
-    padding: f32,
+    lean: f32,          // Largest tilt of a photo now, in radians.
     outside: vec4f,     // Background colors, sRGB.
     inside: vec4f,
     outline: vec4f,     // Around photos, linear, with its strength.
@@ -11,6 +11,10 @@ struct Globals {
     stride: u32,        // Base layer: draw every nth photo...
     enlarge: f32,       // ...this much larger.
     neutral: f32,       // How far the background fades to gray, 0 to 1.
+    time: f32,          // Clock of the drifting photos, 0 to 1.
+    marks: f32,         // How strongly outlines and glows show, 0 to 1.
+    labels: array<vec4f, 5>, // Colors of outlines, sRGB.
+    glow: vec4f,        // Color behind photos with stars, sRGB.
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

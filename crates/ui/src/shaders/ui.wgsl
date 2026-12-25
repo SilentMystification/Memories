@@ -3,6 +3,7 @@ struct Shape {
     color: vec4f,
     extra: vec4f,
     // Kind, radius or half width, border width, softness.
+    // Sectors: kind, angle of the middle, half the angle between the sides.
     params: vec4f,
     clip: vec4f,
 }
@@ -50,6 +51,17 @@ fn fragment(in: Varying) -> @location(0) vec4f {
         let from_start = in.at - shape.rect.xy;
         let t = clamp(dot(from_start, along) / max(dot(along, along), 1e-6), 0.0, 1.0);
         coverage = clamp(shape.params.y + 0.5 - length(from_start - along * t), 0.0, 1.0);
+    } else if shape.params.x == 3.0 {
+        // Turned so that the middle points up, where both halves are the same.
+        let radius = shape.rect.z * 0.5;
+        let p = in.at - shape.rect.xy - radius;
+        let middle = vec2f(sin(shape.params.y), -cos(shape.params.y));
+        let q = vec2f(abs(middle.x * p.y - middle.y * p.x), dot(middle, p));
+        let side = vec2f(sin(shape.params.z), cos(shape.params.z));
+        let to_side = length(q - side * clamp(dot(q, side), 0.0, radius));
+        let outside = side.y * q.x - side.x * q.y > 0.0;
+        let edge = max(length(q) - radius, select(-to_side, to_side, outside));
+        coverage = clamp(0.5 - edge, 0.0, 1.0);
     } else {
         let half_size = shape.rect.zw * 0.5;
         let edge = rounded_box(in.at - shape.rect.xy - half_size, half_size, shape.params.y);

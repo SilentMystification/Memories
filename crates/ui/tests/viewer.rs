@@ -1,6 +1,8 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
-use memories_engine::{fields, Criterion, Engine, GpuImport, Original};
+use memories_engine::{
+    fields, Criterion, Engine, GpuImport, GpuLoad, Memory, Original, Stats, Transfer,
+};
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_ui::{Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, Viewer};
@@ -16,6 +18,7 @@ const THEME_PAPER: u64 = 24;
 const MOTION: u64 = 25;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;
+const OVERLAY: u64 = 28;
 const RESCAN: u64 = 51;
 /// The first card had the number after this one.
 const NOTICES: u64 = 1 << 40;
@@ -164,6 +167,10 @@ impl Test {
         let mut ids = (NOTICES..NOTICES + 20).rev();
         let found = ids.find(|id| self.viewer.target_rect(*id).is_some());
         found.unwrap_or_else(|| panic!("no notice is visible: {:?}", self.titles()))
+    }
+
+    fn forget(&mut self, folder: memories_engine::FolderId) {
+        self.shared.forget_folder(folder);
     }
 
     fn center(&self, id: u64) -> Point {
@@ -350,6 +357,150 @@ fn the_cloud_drifts_only_when_nobody_is_busy_with_it() {
     assert_eq!(position(&test), held);
 }
 
+/// The graphics card works out where the smallest photos are, and the processor the
+/// others. Both have to agree, also with what a click hits.
+#[test]
+fn photos_are_drawn_where_they_are_said_to_be() {
+    let Some(mut test) = Test::new() else { return };
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    // As large as thumbnails, and so small that only the base layer has them.
+    let mut tilts = Vec::new();
+    for (px, pause, shrink) in [(60.0, 7.0, 1.0), (10.5, 3.0, 4.0)] {
+        // A small window has small photos. Its picture is stretched here.
+        let size = SIZE.map(|side| side as f32 / shrink);
+        test.viewer.resize(size, 1.0);
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let notches = (px / 0.83 / test.viewer.view().zoom).ln() / 1.25f64.ln();
+        test.input(Input::Wheel(size.map(|side| side / 2.0), notches as f32));
+        for _ in 0..(pause * 60.0) as u32 {
+            test.frame();
+        }
+        let pixels = test.pixels();
+        let zoom = test.viewer.view().zoom as f32;
+        assert!((zoom * 0.83 - px as f32).abs() < 1.0, "{zoom}");
+        // The background is dark, and the photos are bright inside their lines.
+        let bright = |[x, y]: Point| {
+            let [x, y] = [x, y].map(|v| (v * shrink) as usize);
+            let [r, g, b, _] = pixels[y * line + x].to_le_bytes();
+            r.max(g).max(b) > 100
+        };
+        for i in 0..9 {
+            let [x, y] = test.viewer.photo_position(i);
+            // The buttons are above it.
+            if y < 80.0 {
+                continue;
+            }
+            let photo = test.viewer.scene().base[i];
+            let angle = test.viewer.photo_angle(i) as f32;
+            tilts.push(angle.abs());
+            let (sin, cos) = angle.sin_cos();
+            let at = |dx: f32, dy: f32| [x + dx * cos - dy * sin, y + dx * sin + dy * cos];
+            let half = [photo.width, photo.height].map(|side| side * zoom / 2.0);
+            for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let corner = |more: f32| at(sx * (half[0] + more), sy * (half[1] + more));
+                let place = format!("photo {i} at {px} pixels, {:?}", corner(0.0));
+                // A photo can be dark in one spot.
+                let inside = [-0.8, -1.8, -2.8].iter().any(|by| bright(corner(*by)));
+                assert!(inside, "nothing inside the corner of {place}");
+                assert!(
+                    !bright(corner(1.8)),
+                    "something outside the corner of {place}"
+                );
+            }
+        }
+    }
+    assert!(tilts.iter().any(|tilt| *tilt > 0.08), "{tilts:?}");
+}
+
+#[test]
+fn colors_and_stars_show_from_a_distance_and_not_up_close() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Mouse, MOTION);
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    let place = |t: &Test, i: usize| t.viewer.photo_position(i);
+    // Those in the middle, away from all controls.
+    let mut order: Vec<usize> = (0..9).collect();
+    let from_center = |i: &usize| {
+        let [x, y] = place(&test, *i);
+        ((x - 400.0).hypot(y - 300.0) * 100.0) as u32
+    };
+    order.sort_by_key(from_center);
+    let [five, one, red] = [order[0], order[1], order[2]];
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    // A point beside the middle of an edge, `by` pixels out of the photo.
+    let beside = |t: &Test, pixels: &[u32], i: usize, by: f32| {
+        let [x, y] = t.viewer.photo_position(i);
+        let photo = t.viewer.scene().base[i];
+        let (sin, cos) = (t.viewer.photo_angle(i) as f32).sin_cos();
+        let up = photo.height * t.viewer.view().zoom as f32 / 2.0 + by;
+        let at = [x + up * sin, y - up * cos];
+        let [r, g, b, _] = pixels[at[1] as usize * line + at[0] as usize].to_le_bytes();
+        [r, g, b].map(i32::from)
+    };
+    let before = test.pixels();
+    let id = |i: usize| test.viewer.scene().photo_id(i);
+    let marks = [
+        (id(five), Key::Digit(5)),
+        (id(one), Key::Digit(1)),
+        (id(red), Key::Digit(6)),
+    ];
+    for (photo, key) in marks {
+        let scene = test.viewer.scene();
+        let index = (0..9).find(|&i| scene.photo_id(i) == photo).unwrap();
+        // Opening it is the way to give it a mark with a key.
+        let at = test.viewer.photo_position(index);
+        test.tap(Mouse, at);
+        assert_eq!(test.viewer.focused(), Some(index));
+        test.input(Input::Key(key));
+        test.until("the mark", |t| t.viewer.scene().marks.contains_key(&photo));
+        test.input(Input::Key(Key::Home));
+        test.rest();
+    }
+    let after = test.pixels();
+    let zoom = test.viewer.view().zoom as f32;
+    let change = |i, by| {
+        let [old, new] = [&before, &after].map(|pixels| beside(&test, pixels, i, by * zoom));
+        [new[0] - old[0], new[1] - old[1], new[2] - old[2]]
+    };
+    // Five stars reach further than one, and are golden.
+    let [near, far] = [0.015, 0.15];
+    assert!(change(one, near)[0] > 20, "{:?}", change(one, near));
+    assert!(change(one, far)[0].abs() < 8, "{:?}", change(one, far));
+    let golden = change(five, far);
+    assert!(golden[0] > 25 && golden[0] > golden[2] + 15, "{golden:?}");
+    assert!(change(red, near)[0].abs() < 8);
+    let [r, g, b] = beside(&test, &after, red, -2.0);
+    assert!(
+        r > 180 && g < 120 && b < 120,
+        "no red line: {:?}",
+        [r, g, b]
+    );
+
+    // Nothing of it is left around an open photo, which fills most of the window.
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    for i in [five, red] {
+        let at = test.viewer.photo_position(i);
+        test.tap(Mouse, at);
+        assert_eq!(test.viewer.focused(), Some(i));
+        let pixels = test.pixels();
+        let [r, g, b] = beside(&test, &pixels, i, 6.0);
+        assert!(
+            (r - b).abs() < 25 && r < 90,
+            "{:?} beside photo {i}",
+            [r, g, b]
+        );
+        test.input(Input::Key(Key::Home));
+        test.rest();
+    }
+}
+
 /// Identifiers from menu.rs, for a photo inside a group.
 const MENU_PHOTO: u64 = 910;
 const MENU_PHOTO_WINDOW: u64 = 911;
@@ -380,7 +531,7 @@ fn right_click_and_long_press_open_the_same_menu() {
         assert_eq!(test.viewer.focused(), None);
         assert_eq!(test.viewer.view(), view);
         // A tap beside the menu closes it and does nothing else.
-        test.tap(Touch, [400.0, 590.0]);
+        test.tap(Touch, [60.0, 590.0]);
         assert!(test.viewer.target_rect(MENU_PHOTO).is_none());
         assert_eq!(test.viewer.view(), view);
     }
@@ -965,6 +1116,167 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
 }
 
 #[test]
+fn the_debug_overlay_measures_only_while_it_is_on() {
+    let Some(mut test) = Test::new() else { return };
+    // The photos drift otherwise, and so do the pixels around them.
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, MOTION);
+    test.tap_control(Mouse, CLOSE);
+    let plain = test.pixels();
+    assert_eq!(test.shared.measurements(), None);
+    assert_eq!(test.viewer.overlay_rect(), None);
+
+    test.input(Input::Key(Key::Debug));
+    assert!(test.shared.is_measuring());
+    test.until("two measurements", |t| !t.shared.is_measuring());
+    test.rest();
+    // In the lower left corner, but clear of the line with the photo's text.
+    let rect = test.viewer.overlay_rect().unwrap();
+    assert_eq!(rect.x, 12.0);
+    assert!(rect.y > 60.0 && rect.x + rect.w < 400.0, "{rect:?}");
+    assert_eq!(rect.y + rect.h, 600.0 - 12.0 - 40.0 - 12.0);
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    let pixel = |all: &[u32], x: f32, y: f32| all[y as usize * line + x as usize];
+    let with = test.pixels();
+    let [x, y] = rect.center();
+    for at in [[rect.x + 5.0, rect.y + 20.0], [x, rect.y + rect.h - 3.0]] {
+        let [before, after] = [&plain, &with].map(|all| pixel(all, at[0], at[1]));
+        assert_ne!(before, after, "nothing drawn at {at:?}");
+    }
+    assert_eq!(pixel(&plain, 790.0, 590.0), pixel(&with, 790.0, 590.0));
+
+    // It asks for no frames, and does not keep the pointer from the photos.
+    assert!(!test.frame());
+    let before = test.viewer.view();
+    test.input(Input::Wheel([x, y], 1.0));
+    test.rest();
+    assert!(test.viewer.view().zoom > before.zoom);
+    test.input(Input::Down(Mouse, 7, [x, y]));
+    test.input(Input::Move(Mouse, 7, [x + 40.0, y]));
+    assert_ne!(test.viewer.view().x, before.x);
+    test.input(Input::Up(Mouse, 7, [x + 40.0, y]));
+    test.rest();
+
+    // Nor does it measure while no window can be seen.
+    test.shared.set_hidden(true);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1500) {
+        test.frame();
+    }
+    assert_eq!(test.shared.measurements(), Some(0));
+    test.shared.set_hidden(false);
+    test.until("measuring again", |t| !t.shared.is_measuring());
+
+    // The same key turns it off, and then nothing is measured any more.
+    test.input(Input::Key(Key::Debug));
+    test.frame();
+    assert_eq!(test.shared.measurements(), None);
+    assert_eq!(test.viewer.overlay_rect(), None);
+
+    // The switch in the settings does the same, for those without a keyboard.
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SETTINGS);
+        // It is at the end of the panel, which is taller than the window.
+        test.input(Input::Wheel([700.0, 300.0], -100.0));
+        test.rest();
+        test.tap_control(kind, OVERLAY);
+        assert!(test.shared.measurements().is_some(), "{kind:?}");
+        test.tap_control(kind, OVERLAY);
+        assert_eq!(test.shared.measurements(), None);
+        test.tap_control(kind, CLOSE);
+    }
+}
+
+#[test]
+fn the_debug_overlay_draws_what_was_measured() {
+    let Some(mut test) = Test::new() else { return };
+    // Alone, so that nothing shines through.
+    test.input(Input::Wheel([400.0, 300.0], -40.0));
+    test.rest();
+    test.input(Input::Key(Key::Debug));
+    let gpu = |name: &str, load, memory_total| GpuLoad {
+        name: name.into(),
+        load,
+        memory_used: Some(1 << 30),
+        memory_total,
+    };
+    let stats = Stats {
+        threads: Some(59),
+        memory: Some(Memory {
+            total: 32 << 30,
+            available: 8 << 30,
+            app: 8 << 30,
+        }),
+        gpus: vec![
+            gpu(
+                "NVIDIA GeForce RTX 4070 Laptop GPU",
+                Some(0.5),
+                Some(8 << 30),
+            ),
+            gpu("Intel(R) Iris(R) Xe Graphics", None, None),
+        ],
+        disk: Some(Transfer {
+            read: 1.5e9,
+            write: 2e6,
+        }),
+        last_original: Some((123.4, 6000, 4000)),
+        ..Default::default()
+    };
+    // The engine measures as well, but its news are not taken in between.
+    test.shared.give_measurement(stats.clone(), test.now);
+    test.shared.give_measurement(stats, test.now + 1.0);
+    let view = test.texture.create_view(&Default::default());
+    test.viewer.frame(&mut test.shared, &view, test.now);
+    let rect = test.viewer.overlay_rect().unwrap();
+    let pixels = test.pixels();
+    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    let at = |x: f32, y: f32| pixels[(rect.y + y) as usize * line + (rect.x + x) as usize];
+    // The pie, from the top on: a quarter for the app, two for others, one free.
+    let slice = |turn: f32| {
+        let (sin, cos) = (turn * std::f32::consts::TAU).sin_cos();
+        at(39.0 + 15.0 * sin, 39.0 - 15.0 * cos)
+    };
+    // Its colors are those of the squares beside the names.
+    let near = |a: u32, b: u32| {
+        let pairs = a.to_le_bytes().into_iter().zip(b.to_le_bytes());
+        pairs.map(|(a, b)| a.abs_diff(b)).max().unwrap() <= 4
+    };
+    for (row, turns) in [&[0.03, 0.12, 0.22][..], &[0.28, 0.5, 0.72], &[0.78, 0.97]]
+        .iter()
+        .enumerate()
+    {
+        let legend = at(82.0, 21.0 + 18.0 * row as f32);
+        for turn in *turns {
+            assert!(near(slice(*turn), legend), "{row}: {turn}");
+        }
+    }
+    let colors = [0.12, 0.5, 0.9].map(slice);
+    assert!(!near(colors[0], colors[1]) && !near(colors[1], colors[2]));
+    // The bar of the first GPU is half full, and that of the second is empty.
+    let bar = 12.0 + 54.0 + 8.0 + 36.0 + 8.0 + 18.0 + 2.5;
+    assert!(near(at(100.0, bar), colors[0]), "filled");
+    assert!(!near(at(200.0, bar), colors[0]), "not filled");
+    assert!(!near(at(20.0, bar + 49.0), colors[0]), "not reported");
+}
+
+#[test]
+fn the_debug_overlay_fits_into_small_windows() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Debug));
+    test.until("two measurements", |t| !t.shared.is_measuring());
+    for size in [[320.0, 600.0], [800.0, 300.0], [200.0, 130.0]] {
+        test.viewer.resize(size, 1.0);
+        test.frame();
+        let rect = test.viewer.overlay_rect().unwrap();
+        assert!(rect.x + rect.w <= size[0], "{rect:?} in {size:?}");
+        assert!(
+            rect.y >= 0.0 && rect.y + rect.h <= size[1],
+            "{rect:?} in {size:?}"
+        );
+    }
+}
+
+#[test]
 fn controls_stay_clear_of_what_a_phone_covers() {
     let Some(mut test) = Test::new() else { return };
     let insets = [30.0, 90.0, 20.0, 40.0];
@@ -1464,6 +1776,8 @@ fn originals_are_turned_as_their_orientation_says() {
     let index = 4;
     let at = test.viewer.photo_position(index);
     test.input(Input::Magnify(at, 600.0 / test.longest(index) as f32));
+    // Clear of the buttons.
+    test.input(Input::Scroll(400.0 - at[0], 300.0 - at[1]));
     test.unheard();
     let photo = test.viewer.scene().photo_id(index);
     // Stored 3 by 2, each sixth of it with a brightness of its own.
@@ -1552,4 +1866,274 @@ fn the_neighbors_of_an_open_photo_are_made_ready() {
     }
     assert!(alphas.windows(2).all(|a| a[0] <= a[1]), "{alphas:?}");
     assert_eq!(alphas.last(), Some(&1.0));
+}
+
+/// Every key, and a tap, a long press and the wheel all over the window.
+fn try_everything(test: &mut Test) {
+    use Key::*;
+    let keys = [
+        Left,
+        Right,
+        Up,
+        Down,
+        Plus,
+        Minus,
+        Home,
+        Enter,
+        Left,
+        Right,
+        Menu,
+        Escape,
+        AddToGroup,
+        Escape,
+        Digit(0),
+        Digit(3),
+        Digit(7),
+        NextTab(false),
+        NextTab(true),
+        CloseTab,
+        Backspace,
+        Rescan,
+        FindDuplicates,
+        Debug,
+        Settings,
+        Tab(false),
+        Tab(true),
+        Settings,
+        Debug,
+        Escape,
+        Escape,
+        Home,
+    ];
+    for key in keys {
+        test.input(Input::Key(key));
+        test.frame();
+    }
+    for at in [[400.0, 300.0], [100.0, 500.0], [799.0, 599.0], [0.0, 0.0]] {
+        for input in [
+            Input::Wheel(at, 3.0),
+            Input::Wheel(at, -60.0),
+            Input::Wheel(at, 60.0),
+            Input::Secondary(at),
+            Input::Key(Escape),
+            Input::Magnify(at, 0.5),
+            Input::Scroll(1e6, -1e6),
+            Input::Down(Touch, 1, at),
+            Input::Up(Touch, 1, at),
+            Input::Cancel,
+            Input::Key(Home),
+        ] {
+            test.input(input);
+            test.frame();
+        }
+    }
+    test.viewer.take_actions();
+    let view = test.viewer.view();
+    assert!(view.x.is_finite() && view.y.is_finite() && view.zoom.is_finite() && view.zoom > 0.0);
+}
+
+#[test]
+fn none_one_and_two_photos() {
+    let Some(mut test) = Test::new() else { return };
+    let file = |i: usize| test.photos.join(format!("{i}.jpg"));
+    let files: Vec<_> = (0..9).map(file).collect();
+    // From nine down to one, while everything is tried.
+    for left in [2, 1] {
+        files[left..]
+            .iter()
+            .for_each(|file| drop(std::fs::remove_file(file)));
+        test.input(Input::Key(Key::Rescan));
+        test.until("fewer photos", |t| t.viewer.scene().base.len() == left);
+        try_everything(&mut test);
+        test.input(Input::Key(Key::Home));
+        test.unheard();
+        test.rest();
+        // They are where they can be seen, and large enough to recognize.
+        for i in 0..left {
+            let [x, y] = test.viewer.photo_position(i);
+            assert!(
+                (0.0..800.0).contains(&x) && (0.0..600.0).contains(&y),
+                "{x} {y}"
+            );
+        }
+        assert!(
+            test.viewer.view().zoom > 60.0,
+            "{}",
+            test.viewer.view().zoom
+        );
+    }
+    // One photo that is open when it goes away with its folder.
+    test.input(Input::Key(Key::Enter));
+    test.frame();
+    assert_eq!(test.viewer.focused(), Some(0));
+    let empty = test.photos.parent().unwrap().join("empty");
+    std::fs::create_dir(&empty).unwrap();
+    let folder = test.shared.folders()[0].id;
+    test.shared.folder_picked(None, empty);
+    test.until("the empty folder", |t| t.shared.folders().len() == 2);
+    test.forget(folder);
+    test.until("no photo", |t| t.viewer.scene().base.is_empty());
+    assert_eq!(test.viewer.focused(), None);
+    try_everything(&mut test);
+    // Nothing moves where nothing is.
+    test.unheard();
+    test.rest();
+    assert!(test.viewer.target_rect(SETTINGS).is_some());
+}
+
+#[test]
+fn menus_are_always_completely_on_the_screen() {
+    let Some(mut test) = Test::new() else { return };
+    // Only where things end up matters here.
+    test.step = 0.2;
+    // A photo with a group of its own, a group around it, and stars has the longest.
+    let photo = test.viewer.scene().photo_id(0);
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    test.input(Input::Key(Key::Digit(4)));
+    test.until("stars", |t| !t.viewer.scene().marks.is_empty());
+    assert!(test
+        .viewer
+        .scene()
+        .snapshot
+        .photos
+        .position(photo)
+        .is_some());
+    for (size, scale) in [
+        ([800.0, 600.0], 1.0),
+        ([1203.0, 590.0], 1.5),
+        ([320.0, 640.0], 1.0),
+        ([640.0, 320.0], 1.0),
+        ([320.0, 320.0], 1.0),
+        ([2560.0, 1440.0], 2.0),
+    ] {
+        test.viewer.resize(size, scale);
+        // The window reaches beyond the edge of the screen on one side, or not.
+        for off in [
+            [0.0; 4],
+            [0.0, 0.0, 0.0, 90.0],
+            [60.0, 0.0, 0.0, 0.0],
+            [0.0, 50.0, 40.0, 0.0],
+        ] {
+            test.viewer.set_off_screen(off);
+            for (x, y) in [
+                (0.02, 0.98),
+                (0.98, 0.98),
+                (0.5, 0.99),
+                (0.99, 0.5),
+                (0.5, 0.5),
+            ] {
+                test.input(Input::Key(Key::Home));
+                test.rest();
+                // The photo goes to where the menu is wanted. Close by, because the
+                // cloud cannot be moved out of the window.
+                let from = test.viewer.photo_position(0);
+                test.input(Input::Magnify(from, 12.0));
+                let at = [x * size[0], y * size[1]];
+                test.input(Input::Scroll(at[0] - from[0], at[1] - from[1]));
+                test.frame();
+                test.input(Input::Secondary(at));
+                assert!(test.viewer.has_popup(), "no menu at {at:?} of {size:?}");
+                for _ in 0..3 {
+                    test.frame();
+                }
+                let area = test.viewer.menu_rect().unwrap();
+                let place = format!("{area:?} at {at:?} of {size:?}, {off:?} beyond");
+                assert!(area.w > 40.0 && area.h > 40.0, "{place}");
+                assert!(area.x >= off[0] && area.y >= off[1], "{place}");
+                assert!(area.x + area.w <= size[0] - off[2] + 0.01, "{place}");
+                assert!(area.y + area.h <= size[1] - off[3] + 0.01, "{place}");
+                // So is everything in it.
+                for id in 910..1000 {
+                    let Some(entry) = test.viewer.target_rect(id) else {
+                        continue;
+                    };
+                    let inside = entry.y >= area.y && entry.y + entry.h <= area.y + area.h + 0.01;
+                    assert!(inside, "entry {id} {entry:?} is not in {place}");
+                }
+                test.input(Input::Key(Key::Escape));
+                test.rest();
+            }
+        }
+    }
+}
+
+/// Opens every part of the interface in windows of all shapes.
+#[test]
+fn everything_fits_into_every_window() {
+    let Some(mut test) = Test::new() else { return };
+    test.step = 0.2;
+    let sizes = [
+        ([1280.0, 800.0], 1.0),
+        ([1203.0, 590.0], 1.5),
+        ([320.0, 320.0], 1.0),
+        ([360.0, 780.0], 1.0),
+        ([780.0, 360.0], 1.0),
+        ([200.0, 150.0], 1.0),
+        ([90.0, 700.0], 1.0),
+        ([5120.0, 720.0], 1.0),
+        ([1080.0, 3840.0], 1.0),
+        ([3840.0, 2160.0], 1.0),
+        ([7680.0, 4320.0], 1.0),
+        ([1.0, 1.0], 1.0),
+        ([1000.0, 700.0], 3.0),
+    ];
+    let mut wrong = Vec::new();
+    let mut check = |test: &mut Test, what: &str, size: [f32; 2], scrolls: bool| {
+        test.rest();
+        for (id, rect) in test.viewer.targets() {
+            // What is scrolled away has no size.
+            let hidden = rect.w <= 0.0 || rect.h <= 0.0;
+            let inside = rect.x >= -0.5
+                && rect.x + rect.w <= size[0] + 0.5
+                && rect.y >= -0.5
+                && rect.y + rect.h <= size[1] + 0.5;
+            if hidden && !scrolls || !hidden && !inside {
+                wrong.push(format!("{what}: {id} at {rect:?} in {size:?}"));
+            }
+        }
+        if let Some(rect) = test.viewer.overlay_rect() {
+            if rect.x + rect.w > size[0] || rect.y + rect.h > size[1] {
+                wrong.push(format!("{what}: overlay {rect:?} in {size:?}"));
+            }
+        }
+    };
+    for (size, scale) in sizes {
+        test.viewer.resize(size, scale);
+        let usual = size[0].min(size[1]) >= 100.0;
+        test.input(Input::Key(Key::Home));
+        check(&mut test, "nothing open", size, false);
+        // Tabs, and the overlay at the same time.
+        test.viewer
+            .set_tabs(&["Library", "A very long name of a group", "Third"], 1);
+        test.input(Input::Key(Key::Debug));
+        check(&mut test, "tabs", size, false);
+        test.input(Input::Key(Key::Settings));
+        check(&mut test, "settings", size, true);
+        test.input(Input::Key(Key::Settings));
+        test.viewer.set_tabs(&["Library"], 0);
+        test.input(Input::Key(Key::Debug));
+        // An open photo, the menu, and the question for a group.
+        test.input(Input::Key(Key::Enter));
+        check(&mut test, "a photo", size, false);
+        if usual {
+            test.input(Input::Key(Key::Menu));
+            check(&mut test, "the menu", size, false);
+            test.input(Input::Key(Key::Escape));
+            test.input(Input::Key(Key::AddToGroup));
+            check(&mut test, "the group", size, false);
+            test.input(Input::Key(Key::Escape));
+            test.viewer.dropped(vec![test.photos.clone()]);
+            check(&mut test, "the import", size, false);
+            test.input(Input::Key(Key::Escape));
+        }
+        test.input(Input::Key(Key::Home));
+        test.rest();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    // A very large screen shows the same, only larger.
+    test.viewer.resize([7680.0, 4320.0], 1.0);
+    assert!(test.viewer.scale() > 3.0);
+    test.rest();
+    assert!(test.viewer.target_rect(SETTINGS).unwrap().w > 3.0 * 48.0);
 }

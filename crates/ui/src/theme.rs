@@ -41,6 +41,9 @@ pub const LABELS: [Color; 5] = [
     rgb(0x9B5DE5),
 ];
 
+/// Behind photos with stars.
+pub const GLOW: Color = rgb(0xFFC53D);
+
 impl Theme {
     /// The line around photos, in linear light. Light on dark backgrounds like the
     /// border of a print, and a fine gray on light ones.

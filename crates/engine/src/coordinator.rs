@@ -1,11 +1,14 @@
 //! The thread that owns the engine's state and decides what to do next.
 
 use crate::bring::{Bring, Brought, Shot};
+use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::scene::{Request, Scene, View};
+use crate::stats::{Sampler, Stats};
 use crate::tiny::TinyAtlas;
-use crate::work::{self, Context, Events, GpuLane, Kept, Watched, Work};
+use crate::volumes::ListVolumes;
+use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
 use memories_catalog::{Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
@@ -41,6 +44,8 @@ const HASH_INTERVAL: Duration = Duration::from_secs(10);
 const CHECK_BATCH: usize = 8;
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Time between two measurements for the debug overlay.
+const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
 const WATCH_DELAY: Duration = Duration::from_secs(3);
 
@@ -64,6 +69,8 @@ pub(crate) enum Command {
     RemoveValue(u32),
     SetPreferences(Preferences),
     Want(Vec<Want>),
+    WatchStats(bool),
+    Sampled(Box<Stats>),
     Quit,
 
     // From jobs.
@@ -75,6 +82,8 @@ pub(crate) enum Command {
         folder: FolderId,
         files: Vec<FoundFile>,
     },
+    /// The disk of a folder was found in another place. From and to.
+    FolderMoved(PathBuf, PathBuf),
     /// The last photo of which the RAW file was hashed. `None` after all.
     RawHashed(Option<PhotoId>),
     /// Files in the job, and how many of them failed.
@@ -135,6 +144,15 @@ struct Bringing {
     result: Brought,
 }
 
+/// What is kept while the debug overlay is shown.
+struct Watch {
+    /// Made by the first job, which may take a moment.
+    sampler: Arc<Mutex<Option<Sampler>>>,
+    next: Instant,
+    /// A worker is measuring.
+    busy: bool,
+}
+
 struct Coordinator {
     events: Events,
     catalog: Arc<Catalog>,
@@ -172,6 +190,9 @@ struct Coordinator {
     tiny_changed: bool,
 
     scanning: HashSet<FolderId>,
+    /// Folders that the user has just added. They are what is at their path now,
+    /// whichever disk that is.
+    chosen: HashSet<FolderId>,
     /// Folders to scan at a given time.
     scan_at: HashMap<FolderId, Instant>,
     /// RAW files of photos after this one may need a hash. Done when idle.
@@ -202,10 +223,19 @@ struct Coordinator {
     /// Originals that were answered and are still on the list of wants, which may
     /// have been sent before the answer was received.
     answered: HashSet<(PhotoId, Source)>,
+    watch: Option<Watch>,
+    /// How long the last original took, in milliseconds, and its size.
+    last_original: LastOriginal,
 
     progress: Progress,
     reported: Progress,
     last_report: Instant,
+}
+
+/// What the engine gets from the system in other ways than as files.
+pub(crate) struct Outside {
+    pub album: Option<Arc<dyn Album>>,
+    pub volumes: ListVolumes,
 }
 
 pub(crate) fn run(
@@ -215,7 +245,7 @@ pub(crate) fn run(
     inbox: Receiver<Command>,
     events: Events,
     max_original: Arc<AtomicU32>,
-    album: Option<Arc<dyn Album>>,
+    outside: Outside,
 ) {
     let opened = open(&data_dir);
     let (catalog, db) = match opened {
@@ -272,7 +302,9 @@ pub(crate) fn run(
         config.background_workers = PARALLEL_BATCHES;
         scheduler.add_lane(config, move |jobs| handler.run(jobs))
     };
+    let last_original = LastOriginal::default();
     let context = Arc::new(Context {
+        last_original: last_original.clone(),
         importers: importers.clone(),
         gpus,
         catalog: catalog.clone(),
@@ -282,7 +314,8 @@ pub(crate) fn run(
         events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
         max_original,
-        album,
+        album: outside.album,
+        volumes: outside.volumes,
     });
     let headers = {
         let context = context.clone();
@@ -326,6 +359,7 @@ pub(crate) fn run(
         tiny: TinyAtlas::default(),
         tiny_changed: false,
         scanning: HashSet::new(),
+        chosen: HashSet::new(),
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
@@ -345,6 +379,8 @@ pub(crate) fn run(
         wanted: HashMap::new(),
         loading: HashMap::new(),
         answered: HashSet::new(),
+        watch: None,
+        last_original,
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),
@@ -460,6 +496,8 @@ impl Coordinator {
         if self.tiny_changed || self.progress != self.reported {
             deadlines.push(self.last_report + REPORT_INTERVAL);
         }
+        let watch = self.watch.as_ref().filter(|w| !w.busy);
+        deadlines.extend(watch.map(|watch| watch.next));
         deadlines.into_iter().min()
     }
 
@@ -494,9 +532,7 @@ impl Coordinator {
                 self.after(result);
             }
             Command::RemoveFolder(folder) => {
-                self.stop_watching(folder);
-                self.files.retain(|(owner, _)| *owner != folder);
-                self.scan_at.remove(&folder);
+                self.stop_working_on(folder);
                 let result = self.catalog.remove_folder(folder).wait();
                 self.after(result);
             }
@@ -581,6 +617,31 @@ impl Coordinator {
             }
             Command::SetPreferences(preferences) => self.set_preferences(preferences),
             Command::Want(wants) => self.set_wanted(wants),
+            Command::WatchStats(false) => self.watch = None,
+            Command::WatchStats(true) => {
+                self.watch.get_or_insert_with(|| Watch {
+                    sampler: Default::default(),
+                    next: Instant::now(),
+                    busy: false,
+                });
+            }
+            Command::Sampled(mut stats) => {
+                // Nobody looks any more if it is off.
+                let Some(watch) = &mut self.watch else {
+                    return;
+                };
+                for lane in [self.work.stats(), self.headers.stats(), self.reads.stats()] {
+                    stats.jobs_running += lane.running;
+                    stats.jobs_waiting += lane.queued.iter().sum::<usize>();
+                }
+                // The job that measured may still count as running.
+                stats.jobs_running = stats.jobs_running.saturating_sub(1);
+                let last = self.last_original.lock();
+                stats.last_original = *last.unwrap_or_else(PoisonError::into_inner);
+                watch.next = Instant::now() + STATS_INTERVAL;
+                watch.busy = false;
+                self.events.send(Event::Stats(stats));
+            }
             Command::Quit => unreachable!("handled by the loop"),
             Command::Checked(changed) => {
                 self.checking = false;
@@ -605,6 +666,7 @@ impl Coordinator {
                     self.scan_at.insert(folder, Instant::now());
                 }
             }
+            Command::FolderMoved(from, to) => self.folder_moved(&from, &to),
             Command::RawHashed(last) => {
                 self.hashing_raw = false;
                 self.raw_after = last;
@@ -705,6 +767,43 @@ impl Coordinator {
         }
     }
 
+    fn stop_working_on(&mut self, folder: FolderId) {
+        self.stop_watching(folder);
+        self.files.retain(|(owner, _)| *owner != folder);
+        self.scan_at.remove(&folder);
+    }
+
+    /// Every photo of a folder would be there twice if one around it is known as
+    /// well, and would count as a copy of itself.
+    fn absorb_inner_folders(&mut self) {
+        let snapshot = self.catalog.snapshot();
+        let folders = &snapshot.folders;
+        let real: HashMap<FolderId, PathBuf> =
+            folders.iter().map(|f| (f.id, real_path(&f.path))).collect();
+        for inner in folders.iter().filter(|f| f.enabled && !f.offline) {
+            // The outermost one.
+            let around = folders
+                .iter()
+                .filter(|f| f.only.is_none() && f.enabled && !f.offline)
+                .filter(|f| f.id != inner.id && real[&inner.id].starts_with(&real[&f.id]))
+                // Of two names for one place, the first stays.
+                .filter(|f| real[&inner.id] != real[&f.id] || f.id < inner.id)
+                .min_by_key(|f| (real[&f.id].components().count(), f.id));
+            let Some(outer) = around else { continue };
+            let below = real[&inner.id].strip_prefix(&real[&outer.id]).ok();
+            let names = below.map(|below| below.iter().map(|name| name.to_str()));
+            let Some(names) = names.and_then(|names| names.collect::<Option<Vec<_>>>()) else {
+                continue;
+            };
+            let below: String = names.iter().map(|name| format!("{name}/")).collect();
+            self.stop_working_on(inner.id);
+            let absorb = self.catalog.absorb_folder(inner.id, outer.id, below);
+            let result = absorb.wait();
+            self.scan_at.insert(outer.id, Instant::now());
+            self.after(result);
+        }
+    }
+
     /// Windows keeps a watched folder open, which would get in the user's way.
     fn stop_watching(&self, folder: FolderId) {
         let snapshot = self.catalog.snapshot();
@@ -723,6 +822,27 @@ impl Coordinator {
         let others: Vec<PhotoId> = others.flatten().copied().collect();
         photos.extend(others);
         photos
+    }
+
+    fn folder_moved(&mut self, from: &Path, to: &Path) {
+        // Files that could not be opened may be there now.
+        self.failed.clear();
+        self.gone.clear();
+        // Another folder may have changed places with it.
+        for folder in self.catalog.snapshot().folders.iter() {
+            if folder.path == from {
+                self.scan_at.insert(folder.id, Instant::now());
+            }
+        }
+        // Photos are still copied to the same disk.
+        let library = self.preferences.library.as_ref();
+        if let Some(rest) = library.and_then(|path| path.strip_prefix(from).ok()) {
+            let mut new = self.preferences.clone();
+            new.library = Some(to.join(rest).components().collect());
+            self.set_preferences(new.clone());
+            self.events.send(Event::Preferences(new));
+        }
+        self.changed_by_user();
     }
 
     fn problem(&self, error: impl std::fmt::Display) {
@@ -748,6 +868,7 @@ impl Coordinator {
         self.checked.clear();
         self.gone.clear();
         self.progress.failed = 0;
+        self.absorb_inner_folders();
         for folder in self.catalog.snapshot().folders.iter() {
             self.scan_at.insert(folder.id, Instant::now());
         }
@@ -851,11 +972,13 @@ impl Coordinator {
             .collect();
         for folder in due {
             self.scan_at.remove(&folder);
+            let chosen = self.chosen.contains(&folder);
             if self
-                .submit(Work::Scan(folder), Priority::Import, 0)
+                .submit(Work::Scan(folder, chosen), Priority::Import, 0)
                 .is_some()
             {
                 self.scanning.insert(folder);
+                self.chosen.remove(&folder);
             }
         }
         // A folder being scanned must not be due in the past, or this would spin.
@@ -865,6 +988,7 @@ impl Coordinator {
             }
         }
 
+        self.sample(now);
         self.schedule_bringing();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
@@ -957,8 +1081,23 @@ impl Coordinator {
         }
     }
 
+    /// Has a worker measure, if the debug overlay is shown and it is time.
+    fn sample(&mut self, now: Instant) {
+        let due = self.watch.as_ref().filter(|w| !w.busy && w.next <= now);
+        let Some(sampler) = due.map(|w| w.sampler.clone()) else {
+            return;
+        };
+        let busy = self
+            .submit(Work::Sample(sampler), Priority::Visible, 0)
+            .is_some();
+        if let Some(watch) = &mut self.watch {
+            watch.busy = busy;
+        }
+    }
+
     /// Adds a folder, or some files directly in it.
     fn add(&mut self, path: PathBuf, names: Option<Vec<String>>) {
+        let path = self.as_known(path);
         // Every photo would be there twice if a folder around it is known.
         let snapshot = self.catalog.snapshot();
         let around = |f: &&memories_catalog::Folder| {
@@ -972,11 +1111,31 @@ impl Coordinator {
         };
         match folder {
             Ok(folder) => {
+                self.chosen.insert(folder);
                 self.scan_at.insert(folder, Instant::now());
+                self.absorb_inner_folders();
                 self.changed_by_user();
             }
             Err(error) => self.problem(error),
         }
+    }
+
+    /// The same place in the words of a folder that is known, because it can have
+    /// several names: through a link, or in other letters on Windows.
+    fn as_known(&self, path: PathBuf) -> PathBuf {
+        let real = real_path(&path);
+        let snapshot = self.catalog.snapshot();
+        let around = snapshot.folders.iter().filter(|f| !f.offline);
+        let around = around.filter_map(|folder| {
+            let rest = real.strip_prefix(real_path(&folder.path)).ok()?;
+            Some((rest.components().count(), folder.path.join(rest)))
+        });
+        let closest = around.min_by_key(|(steps, _)| *steps);
+        // Without a separator at the end.
+        closest
+            .map_or(path, |(_, path)| path)
+            .components()
+            .collect()
     }
 
     /// Copies and moves files. One request follows the other, so that all of them
@@ -997,7 +1156,8 @@ impl Coordinator {
         while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
             let count = bringing.waiting.len().min(SHOTS_IN_JOB);
             let shots = bringing.waiting.drain(..count).collect();
-            let work = Work::Bring(shots, bringing.how == Bring::Move);
+            let remove = bringing.how == Bring::Move;
+            let work = Work::Bring(shots, remove, bringing.into.clone());
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_err() {
                 return;

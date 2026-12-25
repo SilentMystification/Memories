@@ -19,11 +19,14 @@ pub struct BasePhoto {
     pub height: f32,
     /// Position of the 8 px image. See [`crate::TinyLines`].
     pub slot: u32,
-    /// Size of the 8 px image: width, then height in the next byte.
+    /// Size of the 8 px image: width, then height in the next byte. Above them, in
+    /// three bits each, the color label counted from 1, and the stars.
     pub tiny_size: u32,
     /// Index of the group that directly holds the photo.
     pub group: u32,
-    pub padding: u32,
+    /// Any number that stays the same for a photo. Its movement and tilt follow
+    /// from the bits.
+    pub seed: u32,
 }
 
 /// What the user thinks of a photo, at a glance.
@@ -33,6 +36,14 @@ pub struct Mark {
     pub stars: u8,
     /// Position among the values of [`memories_catalog::fields::COLOR`].
     pub color: Option<u8>,
+}
+
+impl Mark {
+    /// The color counted from 1, or 0, and the stars above it. Three bits each.
+    fn bits(&self) -> u32 {
+        let color = self.color.filter(|color| *color < 7).map_or(0, |c| c + 1);
+        color as u32 | (self.stars.min(5) as u32) << 3
+    }
 }
 
 /// Why the user does not see the best that the library had of a picture.
@@ -188,7 +199,7 @@ pub(crate) fn build(
         .iter()
         .map(|(id, view)| {
             let mut scene = view_scene(&snapshot, &shown, &best, view, epoch);
-            scene.marks = marks.clone();
+            set_marks(&mut scene, marks.clone());
             (*id, Arc::new(scene))
         })
         .collect();
@@ -213,7 +224,7 @@ pub(crate) fn build(
         .map(|row| photos.id[row])
         .collect();
     let mut scene = assemble(snapshot, criteria, layout, duplicates, "All photos", epoch);
-    scene.marks = marks;
+    set_marks(&mut scene, marks);
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -251,6 +262,17 @@ fn best_versions(versions: &HashMap<u32, Vec<u32>>) -> HashMap<u32, u32> {
     let sets = versions.iter();
     sets.flat_map(|(best, rows)| rows[1..].iter().map(|row| (*row, *best)))
         .collect()
+}
+
+fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>) {
+    if !marks.is_empty() {
+        let photos = scene.base.iter_mut().zip(&scene.layout.photos);
+        for (photo, placed) in photos {
+            let mark = marks.get(&scene.snapshot.photos.id[placed.row as usize]);
+            photo.tiny_size |= mark.map_or(0, Mark::bits) << 16;
+        }
+    }
+    scene.marks = marks;
 }
 
 fn marks(snapshot: &Snapshot, best: &HashMap<u32, u32>) -> HashMap<PhotoId, Mark> {
@@ -558,7 +580,7 @@ fn assemble(
                 slot: placed.row,
                 tiny_size: tiny_w | tiny_h << 8,
                 group: i as u32,
-                padding: 0,
+                seed: (photos.id[row].0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as u32,
             }
         })
         .collect();

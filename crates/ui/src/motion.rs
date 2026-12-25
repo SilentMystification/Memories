@@ -1,177 +1,117 @@
-//! Slow movement of the photo cloud when it is seen from a distance.
+//! Slow movement of the photo cloud when it is seen from a distance, and the
+//! slight tilt of each photo.
 //!
-//! Every group sways: it turns a little back and forth around its center and
-//! carries what is inside along. Turning keeps all distances, so nothing that
-//! was apart can overlap, and swaying keeps everything close to its own place.
+//! Every photo has an anchor, its place in the layout, and drifts back and forth
+//! around it. Where it is follows from its own number and one clock, so nothing is
+//! kept or updated per photo: the graphics card works it out while drawing the
+//! whole library, and the processor only for the photos that it has to know, which
+//! are those that are drawn one by one. `photos.wgsl` has the same formula.
 
 use crate::camera::Camera;
-use memories_engine::Scene;
-use std::collections::HashMap;
+use memories_engine::{Scene, DRIFT};
+use std::f64::consts::TAU;
 
-/// Highest speed at the rim of a group, in logical pixels per second.
-const RIM_SPEED: f64 = 5.0;
-/// Farthest turn from the resting position in radians, by depth. Groups inside
-/// others sway more, because they are smaller.
-const REACH: [f64; 4] = [0.04, 0.12, 0.2, 0.25];
-/// Fastest sway, in radians of its cycle per second: 15 seconds back and forth.
-const FASTEST: f64 = std::f64::consts::TAU / 15.0;
+/// Seconds after which all movement repeats. Each photo goes back and forth a
+/// whole number of times until then, so the clock can start over unnoticed.
+const PERIOD: f64 = 300.0;
+/// Share of the reach along the main direction of a photo, and across it. Together
+/// they never reach farther than [`DRIFT`], for which the layout leaves room.
+const ALONG: f64 = 0.94;
+const ACROSS: f64 = 0.34;
+/// Largest tilt in radians, to either side.
+const TILT: f64 = 0.16;
 /// Photos of this many logical pixels no longer move...
-const STILL_PX: f64 = 70.0;
+const STILL_PX: f64 = 110.0;
 /// ...and smaller ones move at full speed.
-const DISTANT_PX: f64 = 28.0;
+const DISTANT_PX: f64 = 50.0;
+/// Photos of this many logical pixels are upright...
+const UPRIGHT_PX: f64 = 170.0;
+/// ...and smaller ones are tilted fully...
+const TILTED_PX: f64 = 50.0;
+/// ...except where a tilt could only be seen as a rough edge.
+const TINY_PX: [f64; 2] = [4.0, 9.0];
 /// Seconds to get going again after an interruption.
 const START: f64 = 1.5;
 
-/// Where a group is now. Matches `Turn` in photos.wgsl once converted.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Turn {
-    /// Current center.
-    pub x: f64,
-    pub y: f64,
-    pub cos: f64,
-    pub sin: f64,
+/// A number from a few bits of a photo's seed.
+fn bits(seed: u32, from: u32, count: u32) -> f64 {
+    (seed >> from & ((1 << count) - 1)) as f64
 }
 
-impl Turn {
-    fn apply(&self, x: f64, y: f64) -> [f64; 2] {
-        [
-            self.x + x * self.cos - y * self.sin,
-            self.y + x * self.sin + y * self.cos,
-        ]
-    }
+/// How far a photo is from its anchor at a time from 0 to 1. The same as `drift` in
+/// photos.wgsl.
+fn drift(seed: u32, time: f64) -> [f64; 2] {
+    // Back and forth in 10 to 23 seconds.
+    let cycles = [
+        17.0 + 2.0 * bits(seed, 21, 3),
+        13.0 + 2.0 * bits(seed, 24, 3),
+    ];
+    let wave = |cycles: f64, start: f64| ((cycles * time + start / 128.0).fract() * TAU).sin();
+    let along = DRIFT * ALONG * wave(cycles[0], bits(seed, 7, 7));
+    let across = DRIFT * ACROSS * wave(cycles[1], bits(seed, 14, 7));
+    let (sin, cos) = (bits(seed, 0, 7) / 128.0 * TAU).sin_cos();
+    [cos * along - sin * across, sin * along + cos * across]
 }
 
-fn reach(depth: u8) -> f64 {
-    REACH[(depth as usize).min(REACH.len() - 1)]
+/// -1 to 1. The same as `tilt` in photos.wgsl.
+fn tilt(seed: u32) -> f64 {
+    bits(seed, 27, 5) / 31.0 * 2.0 - 1.0
+}
+
+fn smooth(t: f64) -> f64 {
+    let t = t.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 #[derive(Default)]
 pub struct Motion {
-    /// Where each group is in its cycle, in radians. It rests at 0.
-    phases: Vec<f64>,
-    /// Identity of each group across scenes.
-    names: Vec<u64>,
-    /// Current place of each group.
-    pub turns: Vec<Turn>,
+    /// From 0 to 1, in units of [`PERIOD`]. All photos follow it.
+    time: f64,
     /// 0 when stopped, 1 at full speed.
     pace: f64,
+    /// How far a photo with the largest tilt is turned now, in radians.
+    lean: f64,
 }
 
 impl Motion {
-    /// Takes over a new scene. Groups that were there before sway on.
-    pub fn set_scene(&mut self, scene: &Scene) {
-        let old: HashMap<u64, f64> = self
-            .names
-            .iter()
-            .copied()
-            .zip(self.phases.iter().copied())
-            .collect();
-        let groups = &scene.layout.groups;
-        self.names = groups.iter().map(|group| group.name).collect();
-        let phase = |name| old.get(name).copied().unwrap_or(0.0);
-        self.phases = self.names.iter().map(phase).collect();
-        self.place(scene);
-    }
-
-    /// Computes `turns` from `phases`. Parents come before what is inside.
-    fn place(&mut self, scene: &Scene) {
-        self.turns.clear();
-        let mut total: Vec<f64> = Vec::with_capacity(self.phases.len());
-        let groups = &scene.layout.groups;
-        for ((group, phase), name) in groups.iter().zip(&self.phases).zip(&self.names) {
-            // Neighbors start in different directions.
-            let direction = if name & 1 == 0 { 1.0 } else { -1.0 };
-            let own = reach(group.depth) * phase.sin() * direction;
-            let (center, before) = match groups.get(group.parent as usize) {
-                None => ([group.x, group.y], 0.0),
-                Some(parent) => {
-                    let turn = &self.turns[group.parent as usize];
-                    let center = turn.apply(group.x - parent.x, group.y - parent.y);
-                    (center, total[group.parent as usize])
-                }
-            };
-            let angle = before + own;
-            total.push(angle);
-            let (sin, cos) = angle.sin_cos();
-            self.turns.push(Turn {
-                x: center[0],
-                y: center[1],
-                cos,
-                sin,
-            });
-        }
-    }
-
     /// Moves on by some seconds. `held` stops the movement, for example while
     /// the user is aiming. Returns whether anything moves.
-    ///
-    /// The camera goes along with the group it looks at, so that one stays put.
-    pub fn update(
-        &mut self,
-        scene: &Scene,
-        camera: &mut Camera,
-        scale: f32,
-        seconds: f64,
-        held: bool,
-    ) -> bool {
-        let zoom = camera.view.zoom.max(camera.target().zoom);
+    pub fn update(&mut self, camera: &Camera, scale: f32, seconds: f64, held: bool) -> bool {
         // A typical photo is 0.83 long, for a diagonal of 1.
-        let px = zoom * 0.83 / scale as f64;
+        let logical = |zoom: f64| zoom * 0.83 / scale as f64;
+        let px = logical(camera.view.zoom);
+        // Follows the zoom and nothing else, so photos straighten under the hand.
+        let upright = smooth((px - TILTED_PX) / (UPRIGHT_PX - TILTED_PX));
+        let tiny = smooth((px - TINY_PX[0]) / (TINY_PX[1] - TINY_PX[0]));
+        self.lean = TILT * (1.0 - upright) * tiny;
+
+        let px = px.max(logical(camera.target().zoom));
         let distance = ((STILL_PX - px) / (STILL_PX - DISTANT_PX)).clamp(0.0, 1.0);
-        if held || distance == 0.0 || scene.layout.groups.is_empty() {
+        if held || distance == 0.0 {
             self.pace = 0.0;
             return false;
         }
         self.pace = (self.pace + seconds / START).min(1.0);
-        let speed = self.pace * distance * seconds;
-        for (group, phase) in scene.layout.groups.iter().zip(&mut self.phases) {
-            // How far the rim swings to each side.
-            let swing = reach(group.depth) * group.radius * zoom / scale as f64;
-            let rate = (RIM_SPEED / swing.max(1.0)).min(FASTEST);
-            *phase = (*phase + rate * speed) % std::f64::consts::TAU;
-        }
-        let watched = self.watched(scene, camera);
-        let before = self.turns[watched];
-        self.place(scene);
-        let after = self.turns[watched];
-        camera.carry(after.x - before.x, after.y - before.y);
+        self.time = (self.time + self.pace * distance * seconds / PERIOD).fract();
         true
     }
 
-    /// The innermost group around the middle of the window that is large enough
-    /// to be what the user looks at.
-    fn watched(&self, scene: &Scene, camera: &Camera) -> usize {
-        let view = camera.view;
-        let mut found = 0;
-        let mut index = 0;
-        while let Some(group) = scene.layout.groups.get(index) {
-            let turn = &self.turns[index];
-            let inside = (turn.x - view.x).hypot(turn.y - view.y) <= group.radius;
-            let large = group.radius * view.zoom > 0.25 * camera.shortest_side();
-            index = if inside && large {
-                found = index;
-                index + 1
-            } else {
-                group.end as usize
-            };
-        }
-        found
-    }
-
-    /// Identity of a group, which stays the same when the scene is replaced.
-    pub fn name(&self, group: u32) -> Option<u64> {
-        self.names.get(group as usize).copied()
-    }
-
-    pub fn find(&self, name: u64) -> Option<u32> {
-        let found = self.names.iter().position(|other| *other == name)?;
-        Some(found as u32)
+    /// For the shader: the clock and the largest tilt.
+    pub fn globals(&self) -> [f32; 2] {
+        [self.time, self.lean].map(|v| v as f32)
     }
 
     /// Current canvas position of a photo.
     pub fn photo(&self, scene: &Scene, index: usize) -> [f64; 2] {
         let photo = &scene.base[index];
-        self.turns[photo.group as usize].apply(photo.x as f64, photo.y as f64)
+        let group = &scene.layout.groups[photo.group as usize];
+        let [x, y] = drift(photo.seed, self.time);
+        [group.x + photo.x as f64 + x, group.y + photo.y as f64 + y]
+    }
+
+    /// Angle by which a photo is turned now, clockwise in radians.
+    pub fn angle(&self, scene: &Scene, index: usize) -> f64 {
+        self.lean * tilt(scene.base[index].seed)
     }
 }
 
@@ -180,40 +120,35 @@ mod tests {
     use super::*;
     use memories_engine::{BasePhoto, Group, Layout};
 
-    /// Two groups inside the root, with two photos each.
+    /// Photos in a group whose center is not that of the canvas.
     fn scene() -> Scene {
-        let group = |parent, depth, key, x, radius, photos, end| Group {
-            parent,
-            depth,
-            key,
-            name: key as u64 * 2 + depth as u64,
-            x,
-            y: 0.0,
-            radius,
-            count: 2,
-            photos,
-            end,
-        };
-        let photo = |x, group| BasePhoto {
-            x,
+        let photo = |i: u32| BasePhoto {
+            x: i as f32 * 1.2,
             y: 0.0,
             width: 0.8,
             height: 0.6,
             slot: 0,
             tiny_size: 0,
-            group,
-            padding: 0,
+            group: 0,
+            seed: i.wrapping_mul(0x9E37_79B9),
         };
         Scene {
             layout: Layout {
-                groups: vec![
-                    group(u32::MAX, 0, 0, 0.0, 20.0, 0..4, 3),
-                    group(0, 1, 1, -8.0, 5.0, 0..2, 2),
-                    group(0, 1, 2, 8.0, 5.0, 2..4, 3),
-                ],
+                groups: vec![Group {
+                    parent: u32::MAX,
+                    depth: 0,
+                    key: 0,
+                    name: 1,
+                    x: -8.0,
+                    y: 3.0,
+                    radius: 20.0,
+                    count: 16,
+                    photos: 0..16,
+                    end: 1,
+                }],
                 ..Default::default()
             },
-            base: vec![photo(-1.0, 1), photo(1.0, 1), photo(-1.0, 2), photo(2.0, 2)],
+            base: (0..16).map(photo).collect(),
             ..Default::default()
         }
     }
@@ -226,64 +161,75 @@ mod tests {
         camera
     }
 
-    #[test]
-    fn everything_sways_around_its_place() {
-        let (scene, mut camera) = (scene(), camera());
-        let mut motion = Motion::default();
-        motion.set_scene(&scene);
-        let place = |motion: &Motion| -> Vec<[f64; 2]> {
-            (0..4).map(|i| motion.photo(&scene, i)).collect()
-        };
-        let before = place(&motion);
-        assert_eq!(before, [[-9.0, 0.0], [-7.0, 0.0], [7.0, 0.0], [10.0, 0.0]]);
-        let distance = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]);
-        let mut farthest = [0f64; 4];
-        let mut returns = [0; 4];
-        let mut last = [0f64; 4];
-        for _ in 0..30 * 120 {
-            assert!(motion.update(&scene, &mut camera, 1.0, 1.0 / 30.0, false));
-            for (i, (now, home)) in place(&motion).iter().zip(&before).enumerate() {
-                let away = distance(*now, *home);
-                farthest[i] = farthest[i].max(away);
-                returns[i] += (away < 0.05 && last[i] >= 0.05) as u32;
-                last[i] = away;
-            }
-        }
-        for (i, away) in farthest.iter().enumerate() {
-            // Photo 1 is the least: it is close to the centers of both groups.
-            assert!((0.1..1.0).contains(away), "photo {i} went {away} away");
-        }
-        assert!(
-            returns.iter().all(|n| *n >= 1),
-            "back home {returns:?} times"
-        );
-        let after = place(&motion);
-        assert!((distance(after[0], after[1]) - 2.0).abs() < 1e-9);
-        assert!((distance(after[2], after[3]) - 3.0).abs() < 1e-9);
-        let centers = [&motion.turns[1], &motion.turns[2]].map(|t| [t.x, t.y]);
-        assert!((distance(centers[0], centers[1]) - 16.0).abs() < 1e-9);
+    fn places(motion: &Motion, scene: &Scene) -> Vec<[f64; 2]> {
+        (0..16).map(|i| motion.photo(scene, i)).collect()
+    }
 
-        // A new scene with the same groups continues where this one is.
-        motion.set_scene(&scene);
-        assert_eq!(place(&motion), after);
+    fn distance(p: [f64; 2], q: [f64; 2]) -> f64 {
+        (p[0] - q[0]).hypot(p[1] - q[1])
     }
 
     #[test]
-    fn sways_equally_fast_at_every_frame_rate() {
-        let place = |rate: f64| {
-            let (scene, mut camera) = (scene(), camera());
-            let mut motion = Motion::default();
-            motion.set_scene(&scene);
-            for _ in 0..(6.0 * rate) as u32 {
-                motion.update(&scene, &mut camera, 1.0, 1.0 / rate, false);
+    fn every_photo_drifts_around_its_own_anchor() {
+        let (scene, camera) = (scene(), camera());
+        let mut motion = Motion::default();
+        let anchor = |i: usize| [-8.0 + scene.base[i].x as f64, 3.0];
+        let mut farthest = [0f64; 16];
+        let mut passes = [0; 16];
+        let mut last = places(&motion, &scene);
+        let mut sum = [[0f64; 2]; 16];
+        let mut steps = Vec::new();
+        const FRAMES: usize = 30 * 120;
+        for _ in 0..FRAMES {
+            assert!(motion.update(&camera, 1.0, 1.0 / 30.0, false));
+            let now = places(&motion, &scene);
+            for i in 0..16 {
+                let away = distance(now[i], anchor(i));
+                farthest[i] = farthest[i].max(away);
+                passes[i] += (away < 0.04 && distance(last[i], anchor(i)) >= 0.04) as u32;
+                (0..2).for_each(|k| sum[i][k] += (now[i][k] - anchor(i)[k]) / FRAMES as f64);
             }
-            motion.photo(&scene, 0)
+            steps.push([1, 2].map(|i| [now[i][0] - last[i][0], now[i][1] - last[i][1]]));
+            last = now;
+        }
+        for i in 0..16 {
+            assert!((0.08..=DRIFT).contains(&farthest[i]), "{i}: {farthest:?}");
+            assert!(passes[i] >= 5, "{i} came by {passes:?} times");
+            assert!(sum[i][0].hypot(sum[i][1]) < 0.02, "{i} is off its anchor");
+        }
+        // Neighbors do not move together.
+        let same = steps
+            .iter()
+            .filter(|[a, b]| a[0] * b[0] + a[1] * b[1] > 0.0);
+        let share = same.count() as f64 / steps.len() as f64;
+        assert!((0.2..0.8).contains(&share), "{share}");
+    }
+
+    #[test]
+    fn nothing_jumps_when_the_clock_starts_over() {
+        for seed in (0..200u32).map(|i| i.wrapping_mul(0x9E37_79B9)) {
+            let [before, after] = [1.0 - 1e-9, 0.0].map(|time| drift(seed, time));
+            assert!(distance(before, after) < 1e-6);
+            // The farthest that the layout has room for.
+            let most = (0..1000).map(|i| drift(seed, i as f64 / 1000.0));
+            assert!(most.map(|p| p[0].hypot(p[1])).fold(0.0, f64::max) <= DRIFT);
+        }
+    }
+
+    #[test]
+    fn drifts_equally_fast_at_every_frame_rate() {
+        let place = |rate: f64| {
+            let (scene, camera) = (scene(), camera());
+            let mut motion = Motion::default();
+            for _ in 0..(6.0 * rate) as u32 {
+                motion.update(&camera, 1.0, 1.0 / rate, false);
+            }
+            motion.photo(&scene, 3)
         };
         let expected = place(1000.0);
         for rate in [10.0, 30.0, 60.0, 144.0, 360.0] {
-            let [x, y] = place(rate);
-            let away = (x - expected[0]).hypot(y - expected[1]);
-            assert!(away < 0.03, "{away} at {rate} frames per second");
+            let away = distance(place(rate), expected);
+            assert!(away < 0.005, "{away} at {rate} frames per second");
         }
     }
 
@@ -291,31 +237,37 @@ mod tests {
     fn stands_still_up_close_and_while_held() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = Motion::default();
-        motion.set_scene(&scene);
-        assert!(!motion.update(&scene, &mut camera, 1.0, 0.1, true));
+        motion.update(&camera, 1.0, 1.0, false);
+        let before = places(&motion, &scene);
+        assert!(!motion.update(&camera, 1.0, 0.1, true));
         camera.fly_to(-9.0, 0.0, 0.8, 0.6);
         // At once, so that the flight arrives where the photo is.
-        assert!(!motion.update(&scene, &mut camera, 1.0, 0.1, false));
-        assert_eq!(motion.photo(&scene, 0), [-9.0, 0.0]);
+        assert!(!motion.update(&camera, 1.0, 0.1, false));
+        assert_eq!(places(&motion, &scene), before);
     }
 
     #[test]
-    fn the_group_in_view_stays_in_place() {
+    fn photos_straighten_while_zooming_in() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = Motion::default();
-        motion.set_scene(&scene);
-        camera.fly_to(8.0, 0.0, 12.0, 12.0);
-        camera.jump();
-        let window = |motion: &Motion, camera: &Camera| {
-            camera.to_window(motion.turns[2].x, motion.turns[2].y)
+        let mut lean = |px: f64| {
+            camera.view.zoom = px / 0.83;
+            motion.update(&camera, 1.0, 0.0, true);
+            let angles = (0..16).map(|i| motion.angle(&scene, i));
+            angles.collect::<Vec<_>>()
         };
-        let before = window(&motion, &camera);
-        let photo = motion.photo(&scene, 3);
-        for _ in 0..600 {
-            motion.update(&scene, &mut camera, 1.0, 1.0 / 30.0, false);
+        let far = lean(40.0);
+        assert!(far.iter().all(|angle| angle.abs() <= TILT));
+        assert!(far.iter().any(|a| *a > 0.05) && far.iter().any(|a| *a < -0.05));
+        let mut last = far;
+        for px in [60.0, 90.0, 120.0, 150.0] {
+            let now = lean(px);
+            for (now, last) in now.iter().zip(&last) {
+                assert!(now.abs() < last.abs() && now * last > 0.0, "at {px}");
+            }
+            last = now;
         }
-        let after = window(&motion, &camera);
-        assert!((after[0] - before[0]).hypot(after[1] - before[1]) < 0.1);
-        assert_ne!(motion.photo(&scene, 3), photo);
+        assert!(lean(180.0).iter().all(|angle| *angle == 0.0));
+        assert!(lean(3.0).iter().all(|angle| *angle == 0.0));
     }
 }

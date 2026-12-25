@@ -110,11 +110,15 @@ impl Arrival {
 
     /// `library` is where photos are copied to.
     pub fn draw(&mut self, ui: &mut Widgets, inside: Rect, library: &Path) -> Option<Answer> {
+        let window_scale = ui.scale;
+        // Every answer has to be there, so all of it is smaller in a low window.
+        let full = 2.0 * PADDING + 2.0 * TARGET + 3.0 * ROW + 4.0 * GAP;
+        ui.scale = window_scale.min(inside.h / full);
         let s = ui.scale;
         let (gap, target, row) = (GAP * s, TARGET * s, ROW * s);
         let padding = PADDING * s;
         let width = (WIDTH * s).min(inside.w - 2.0 * gap);
-        let height = 2.0 * padding + 2.0 * target + 3.0 * row + 4.0 * gap;
+        let height = full * s;
         let area = Rect::new(
             inside.x + (inside.w - width) / 2.0,
             inside.y + ((inside.h - height) * 0.4).max(0.0),
@@ -156,6 +160,7 @@ impl Arrival {
         }
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
+        ui.scale = window_scale;
         if matches!(answer, Some(Answer::Bring(..))) {
             self.close();
         }

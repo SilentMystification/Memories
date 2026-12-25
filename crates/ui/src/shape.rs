@@ -12,7 +12,8 @@ pub struct Shape {
     pub color: Color,
     /// Glyphs: position and size in the atlas. Boxes: border color.
     pub extra: [f32; 4],
-    /// Kind, corner radius or half line width, border width, softness.
+    /// Kind, corner radius or half line width, border width, softness. Sectors:
+    /// kind, angle of the middle, half the angle between the sides, softness.
     pub params: [f32; 4],
     /// Nothing is drawn outside: left, top, right, bottom.
     pub clip: [f32; 4],
@@ -21,6 +22,7 @@ pub struct Shape {
 const BOX: f32 = 0.0;
 const GLYPH: f32 = 1.0;
 const LINE: f32 = 2.0;
+const SECTOR: f32 = 3.0;
 
 const EVERYWHERE: [f32; 4] = [-1e9, -1e9, 1e9, 1e9];
 
@@ -92,7 +94,10 @@ impl Shapes {
                 rect[2] *= scale;
                 rect[3] *= scale;
             }
-            params[1] *= scale;
+            // Angles stay.
+            if kind != SECTOR {
+                params[1] *= scale;
+            }
             color[3] *= opacity;
             if kind == BOX {
                 extra[3] *= opacity;
@@ -153,6 +158,26 @@ impl Shapes {
         );
     }
 
+    /// A slice of a disc. `from` and `to` are shares of a whole turn, clockwise
+    /// from the top, with `from <= to <= from + 1`.
+    pub fn sector(&mut self, [x, y]: Point, r: f32, from: f32, to: f32, color: Color) {
+        if to <= from {
+            return;
+        }
+        let half_turn = std::f32::consts::PI;
+        self.add(
+            [x - r, y - r, 2.0 * r, 2.0 * r],
+            color,
+            [0.0; 4],
+            [
+                SECTOR,
+                (from + to) * half_turn,
+                (to - from) * half_turn,
+                1.0,
+            ],
+        );
+    }
+
     pub fn glyph(&mut self, rect: Rect, atlas: [f32; 4], color: Color) {
         self.add(
             [rect.x, rect.y, rect.w, rect.h],
@@ -179,14 +204,18 @@ mod tests {
         });
         shapes.rounded(rect, 4.0, ink);
         shapes.line([20.0, 0.0], [40.0, 20.0], 2.0, ink);
+        shapes.sector([40.0, 20.0], 10.0, 0.0, 0.5, ink);
         shapes.effect(Effect::NONE);
         shapes.rounded(rect, 4.0, ink);
-        let [plain, small, line, after] = &shapes.list[..] else {
-            panic!("four shapes");
+        let [plain, small, line, slice, after] = &shapes.list[..] else {
+            panic!("five shapes");
         };
         assert_eq!(small.rect, [20.0, 5.0, 20.0, 4.0]);
         assert_eq!((small.params[1], small.color[3]), (2.0, 0.4));
         assert_eq!(line.rect, [20.0, 0.0, 30.0, 10.0]);
+        assert_eq!(slice.rect, [25.0, 5.0, 10.0, 10.0]);
+        let quarter = std::f32::consts::FRAC_PI_2;
+        assert_eq!(slice.params[1..3], [quarter, quarter], "angles stay");
         assert_eq!(plain, after);
     }
 }

@@ -2,6 +2,7 @@
 //! settings.
 
 use crate::notices::{Activity, Notice, Notices, SystemNotice};
+use crate::overlay::Overlay;
 use crate::photos::Photos;
 use crate::renderer::{Renderer, Shaders};
 use crate::text::{Fonts, Text};
@@ -28,6 +29,9 @@ pub struct Shared {
     pub(crate) preferences: Preferences,
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
+    pub(crate) overlay: Overlay,
+    /// See [`Shared::set_hidden`].
+    hidden: bool,
     activity: Activity,
     /// What the main window shows.
     library: Arc<Scene>,
@@ -60,6 +64,8 @@ impl Shared {
             preferences: Preferences::default(),
             progress: Progress::default(),
             notices: Notices::default(),
+            overlay: Overlay::default(),
+            hidden: false,
             activity: Activity::default(),
             library: Default::default(),
             fatal: None,
@@ -218,6 +224,18 @@ impl Shared {
         self.photos.add_original(&self.gpu, original);
     }
 
+    /// For tests: without looking for it in the settings.
+    #[doc(hidden)]
+    pub fn forget_folder(&self, folder: FolderId) {
+        self.engine.remove_folder(folder);
+    }
+
+    /// For tests: a measurement as if the engine had made it.
+    #[doc(hidden)]
+    pub fn give_measurement(&mut self, stats: memories_engine::Stats, now: f64) {
+        self.overlay.take(Box::new(stats), now);
+    }
+
     /// For tests: longest side of the original that is ready to be drawn.
     #[doc(hidden)]
     pub fn original_size(&self, photo: memories_engine::PhotoId) -> Option<u32> {
@@ -228,6 +246,35 @@ impl Shared {
     #[doc(hidden)]
     pub fn original_opacity(&self, photo: memories_engine::PhotoId, now: f64) -> Option<f32> {
         self.photos.original_opacity(photo, now)
+    }
+
+    /// Shows or hides the debug overlay in all windows.
+    pub(crate) fn set_overlay(&mut self, on: bool) {
+        self.overlay.set(on);
+        self.engine.watch_stats(on && !self.hidden);
+    }
+
+    /// Whether no window can be seen, for example because all are minimized. The
+    /// debug overlay does not measure then. Everything else goes on.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            if self.overlay.is_on() {
+                // Starts anew, because rates over a pause would say little.
+                self.set_overlay(true);
+            }
+        }
+    }
+
+    /// The debug overlay is on, and does not know all of its numbers yet.
+    pub fn is_measuring(&self) -> bool {
+        self.overlay.is_on() && self.overlay.samples() < 2
+    }
+
+    /// Measurements since the debug overlay was turned on, if it is. It has to be
+    /// drawn again when they change.
+    pub fn measurements(&self) -> Option<u32> {
+        self.overlay.is_on().then(|| self.overlay.samples())
     }
 
     pub(crate) fn theme(&self) -> &'static Theme {
@@ -289,6 +336,7 @@ impl Shared {
                     self.notices.problem(&text);
                 }
                 Event::Fatal(text) => self.fatal = Some(text),
+                Event::Stats(stats) => self.overlay.take(stats, now),
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);

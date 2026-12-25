@@ -28,6 +28,8 @@ pub enum Key {
     Rescan,
     FindDuplicates,
     Fullscreen,
+    /// Shows or hides the debug overlay.
+    Debug,
     /// Removes the last letter.
     Backspace,
     /// Adds the open photo to a group.

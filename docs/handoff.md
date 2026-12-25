@@ -2,6 +2,39 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Cloud, marks, background and edge cases
+Written 2026-12-25. See "Movement", "In the background", "Marks" and "No duplicates" in `docs/architecture.md`.
+
+- The cloud needs about a fifth more width than before for the same photos, for the drift and the looser places. On the first start with this version, photos get new places inside their groups once. Constants: `DRIFT`, `ROOM` in `pattern.rs`; `TILT` in `motion.rs`; `GLOW_REACH` in `photos.wgsl`. Changing the first two moves all photos again.
+- A million photos in a single group take 3 s once per start, to make the pattern. Grouped by day: 0.2 s.
+- 30,000 small files were imported in 32 s on 4 cloud cores and drawn with 0.5 ms of processor time per frame, on a software GPU.
+- Background: under X11, the app used 100% of a core in front (software GPU), and 0% behind another window and minimized. **Not tried on Windows.**
+- Windows of any size: see "Any window size". The new size of the first window and menus in a window beyond the edge of the screen were not tried on Windows. The taskbar can still cover the lower edge of a window that was dragged below it.
+- Edge cases with tests: no, one and two photos while every key and gesture is used; empty, damaged, tiny and extremely long or wide files; names in other scripts; links in a circle; nested folders; folders removed during an import; empty, repeated and overlapping imports.
+- Bugs found that way and corrected: importing a folder together with something in it copied photos twice; adding the folder around a known one showed each photo as its own copy; folders whose name starts with a dot were imported but never shown.
+
+## Removable disks
+Written 2026-12-25. Folders follow their disk to another drive letter or mount point; see "Removable disks" in `docs/architecture.md`. The catalog has format 9 now: **an older version of the app refuses to open a library that this one has opened.**
+
+- Tested with folders that stand for disks. Not tried with a real USB disk, on any system. The Windows code (`crates/engine/src/volumes/windows.rs`) has only a small test, which runs in CI.
+- Folders get their note when they are scanned while connected. One whose letter changed before that has to be found with "Find folder" once.
+- Connecting a disk is noticed at the next start or "Rescan", as before, or when a photo on it cannot be opened. Nothing looks for new disks in between.
+- macOS has no code for it. There the mount point carries the name of the disk, which rarely changes.
+
+## Debug overlay and a faster build: claude/debug-overlay
+Written 2026-12-25. F3 or a switch in the settings shows the overlay; `docs/development.md` explains each number. The user asked for F3, and F11 stays full screen. It is measured only while it is shown.
+
+Tested with lavapipe on Linux: the drawing, both ways to turn it on, and that nothing is measured while it is off.
+
+**Not verified:**
+- The Windows sampler (`crates/engine/src/stats/windows.rs`) passed its tests on a CI machine, but **nobody has compared its numbers with a real computer**. To check on the user's laptop: both GPUs are listed, their load and memory agree with the Task Manager, and so does the disk.
+- The numbers of a real GPU on Linux, and the overlay with a finger.
+- "Dev build" has run once on GitHub, for a push to `dev/debug-overlay`. Starting it by hand, and for Linux and macOS, was not tried.
+
+Not done:
+- macOS and iOS report no threads, memory, GPU load or disks.
+- Ideas offered to the user, none asked for yet: a graph of frame times, the load of the processor, the VRAM budget of this app (`QueryVideoMemoryInfo`), which GPU draws and which imports, thumbnails per second during an import, reading and decoding shown apart, copying the numbers, a log file.
+
 ## Faster originals: cloud/faster-originals
 Written 2026-12-25, after the first trial on the user's PC showed a long wait for the full resolution. `docs/architecture.md` describes what happens now.
 

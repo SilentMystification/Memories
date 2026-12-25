@@ -29,7 +29,22 @@ This works on machines without a display, so agents can look at their changes. `
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
 
 ## Builds
-Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release, after all tests. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+
+### Without waiting for the tests
+On your own computer: `cargo build --profile quick -p memories-app`, then start `target/quick/memories`. This is optimized like a release, but without optimization across crates. Do not measure speed with it.
+
+| On 4 cloud cores, Linux | `quick` | `--release` |
+|---|---|---|
+| Again after an edit in `ui` | 1 s | 56 s |
+| All of our crates, dependencies ready | 17 s | 59 s |
+| Everything, the first time | 115 s | 105 s |
+
+On GitHub: the workflow "Dev build" (`.github/workflows/dev-build.yml`) makes that build with no tests and no release.
+- Push to a branch whose name starts with `dev/`: `git push origin HEAD:dev/try`. This builds for Windows.
+- Or start it by hand: Actions, "Dev build", "Run workflow", then choose the branch and the system. GitHub offers this only once the file is on `main`.
+
+The program is at the bottom of the run, under "Artifacts". The first build of a branch compiles all dependencies, unless the workflow has run for `main` before.
 
 ## Measurements
 ```
@@ -65,7 +80,24 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | Show everything | button | button | Home |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
+| Debug overlay | end of the settings | end of the settings | F3 |
 | Reach any control | | | Tab, Enter |
+
+## The debug overlay
+F3, or the last switch in the settings, shows numbers at the bottom left of all windows. They are new once a second. Nothing is measured while it is off, and it is off after every start.
+
+| Row | Meaning |
+|---|---|
+| Pie | The computer's memory: this app, all other programs, and what is free |
+| Threads, Jobs | Threads of this app. Work of its scheduler that runs or waits |
+| One block per GPU | Load by all programs. On Windows the busiest part of the GPU counts, as in the Task Manager. "Its own memory" leaves out what it borrows from the computer |
+| Disks | All drives, all programs |
+| This app, with file cache | What this app reads and writes, also if it never reached a drive |
+| Frames, on the CPU | Frames per second of all windows, and the time the processor took for one: mean and longest. A view at rest needs one frame per second, for the overlay. The time that the GPU takes is not in it |
+| Originals | Memory of the GPU that decoded photos take, and the limit |
+| Last original | Time to read and decode it, and its size |
+
+"Not reported" means that the system does not tell: under Linux only AMD's driver reports load, and macOS and phones report little yet. To see it without a window: `--keys debug`.
 
 ## Phones
 `memories --one-window` behaves like the app on a phone, in a window on a computer.

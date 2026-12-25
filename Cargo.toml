@@ -43,6 +43,7 @@ swash = "0.2"
 tauri-winrt-notification = "0.8"
 tempfile = "3"
 wgpu = "31"
+windows = "0.62"
 winit = "0.30"
 zune-heic = "0.5"
 zune-jpeg = "0.5"
@@ -69,3 +70,10 @@ lto = "thin"
 # This is also the level that its authors recommend.
 [profile.release.package.libsqlite3-sys]
 opt-level = 2
+
+# Optimized like a release, but quick to build again after a small change. For
+# trying things out; see `docs/development.md`.
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true

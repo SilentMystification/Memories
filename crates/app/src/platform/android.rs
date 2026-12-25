@@ -6,7 +6,7 @@ use memories_engine::Album;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::OnceLock;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::platform::android::activity::AndroidApp;
 use winit::window::{Window, WindowAttributes};
 
@@ -56,12 +56,17 @@ pub fn log(message: &str) {
     }
 }
 
-pub fn window_attributes() -> WindowAttributes {
+pub fn window_attributes(_: Option<LogicalSize<f64>>) -> WindowAttributes {
     Window::default_attributes()
 }
 
 pub fn drawable_size(window: &Window) -> PhysicalSize<u32> {
     window.inner_size()
+}
+
+/// A window is always all of the screen here.
+pub fn off_screen(_: &Window) -> [f32; 4] {
+    [0.0; 4]
 }
 
 pub fn insets(window: &Window) -> [f32; 4] {

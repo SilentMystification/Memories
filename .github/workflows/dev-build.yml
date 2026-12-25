@@ -1,0 +1,75 @@
+# Builds to try quickly, without tests and without a release: about what
+# `cargo build --profile quick -p memories-app` does on your own computer.
+#
+# Starts by itself for every push to a branch named dev/..., for Windows only.
+# Once this file is on `main` it can also be started by hand for any branch:
+# Actions, "Dev build", "Run workflow". The program is at the bottom of the run,
+# under "Artifacts".
+name: Dev build
+
+on:
+  push:
+    branches: ["dev/**"]
+  workflow_dispatch:
+    inputs:
+      system:
+        description: Build for
+        type: choice
+        default: windows
+        options: [windows, linux, macos, all]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-build-${{ github.ref }}
+  # Only the newest push is of interest.
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON('{
+          "windows": [{"os": "windows-latest", "name": "windows-x64"}],
+          "linux": [{"os": "ubuntu-22.04", "name": "linux-x64"}],
+          "macos": [{"os": "macos-latest", "name": "macos-arm64"}],
+          "all": [
+          {"os": "windows-latest", "name": "windows-x64"},
+          {"os": "ubuntu-22.04", "name": "linux-x64"},
+          {"os": "macos-latest", "name": "macos-arm64"}
+          ]
+          }')[inputs.system || 'windows'] }}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      # Keeps the compiled dependencies. A branch finds those of its own earlier
+      # builds, and those of a run that was started for `main`.
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The job of the same name in ci.yml keeps another kind of build.
+          prefix-key: dev-build
+      - run: cargo build --profile quick --locked -p memories-app
+      - name: Package
+        run: |
+          mkdir package
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/quick/memories.exe LICENSE package/
+          else
+            # A plain artifact would forget that the program may be run.
+            tar -czf "package/memories-${{ matrix.name }}.tar.gz" LICENSE -C target/quick memories
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memories-dev-${{ matrix.name }}
+          path: package
+          if-no-files-found: error

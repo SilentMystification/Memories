@@ -21,7 +21,7 @@ Folders given here are added to the library.
   --size WxH          Size of the screenshot (default 1280x800)
   --keys LIST         Keys to press before the screenshot, separated by commas:
                       enter, escape, home, plus, minus, left, right, up, down,
-                      tab, menu, settings, duplicates
+                      tab, menu, settings, duplicates, debug
 ";
 
 #[derive(Debug, Default)]
@@ -50,6 +50,7 @@ fn key(name: &str) -> Option<Key> {
         "menu" => Key::Menu,
         "settings" => Key::Settings,
         "duplicates" => Key::FindDuplicates,
+        "debug" => Key::Debug,
         _ => return None,
     })
 }
@@ -161,9 +162,9 @@ mod tests {
 
     #[test]
     fn parses_arguments() {
-        let a = arguments(&["--size", "300x200", "--keys", "enter,tab", "photos"]).unwrap();
+        let a = arguments(&["--size", "300x200", "--keys", "enter,tab,debug", "photos"]).unwrap();
         assert_eq!(a.size, Some([300, 200]));
-        assert_eq!(a.keys, [Key::Enter, Key::Tab(false)]);
+        assert_eq!(a.keys, [Key::Enter, Key::Tab(false), Key::Debug]);
         assert!(a.folders[0].is_absolute() && a.folders[0].ends_with("photos"));
         for bad in [
             &["--size"][..],

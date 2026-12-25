@@ -1,5 +1,6 @@
 use memories_catalog::{
-    fields, Catalog, Condition, Error, Found, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE,
+    fields, Catalog, Condition, Error, Found, NewPhoto, OnVolume, RawFile, Relink, NO_DATE,
+    NO_DEVICE,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -107,6 +108,47 @@ fn folders_can_be_disabled_offline_or_removed() {
     // IDs are not reused, or old thumbnails would appear on new photos.
     let next = catalog.put_photos(a, vec![photo("2")]).wait().unwrap()[0];
     assert!(next > id);
+}
+
+#[test]
+fn folders_follow_their_disks() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("c.db");
+    let catalog = Catalog::open(&file).unwrap();
+    let add = |path: &str| catalog.add_folder(path.into()).wait().unwrap();
+    let (a, b, c) = (add("/e/x"), add("/f/x"), add("/g/x"));
+    let on = |id: &str| {
+        Some(OnVolume {
+            id: id.into(),
+            path: "x".into(),
+        })
+    };
+    let set = |folder, id| catalog.set_folder_volume(folder, on(id)).wait().unwrap();
+    let follow = |folder, path: &str| catalog.follow_volume(folder, path.into()).wait().unwrap();
+    let paths = || {
+        let folders = catalog.snapshot().folders;
+        let paths = folders.iter().map(|f| f.path.to_str().unwrap().to_owned());
+        paths.collect::<Vec<_>>()
+    };
+    set(a, "one");
+    set(b, "two");
+    // Two disks have swapped their letters.
+    assert!(follow(a, "/f/x"));
+    assert_eq!(paths(), ["/f/x", "/e/x", "/g/x"]);
+    assert!(follow(b, "/h/x"));
+    // Nothing is known about the disk of the folder that is there.
+    assert!(!follow(a, "/g/x"));
+    // The same folder was added a second time.
+    set(c, "one");
+    assert!(!follow(a, "/g/x"));
+    assert!(!follow(a, "/f/x"), "it is there already");
+    assert_eq!(paths(), ["/f/x", "/h/x", "/g/x"]);
+    // The user knows better.
+    catalog.move_folder(c, "/k".into()).wait().unwrap();
+    let before = catalog.snapshot().folders;
+    assert_eq!((&before[0].volume, &before[2].volume), (&on("one"), &None));
+    drop(catalog);
+    assert_eq!(Catalog::open(&file).unwrap().snapshot().folders, before);
 }
 
 #[test]
@@ -400,6 +442,8 @@ fn upgrades_the_first_format() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(
         "ALTER TABLE folder DROP COLUMN only;
+         ALTER TABLE folder DROP COLUMN volume;
+         ALTER TABLE folder DROP COLUMN volume_path;
          DROP TABLE place;
          DROP TABLE member;
          DROP TABLE value;

@@ -5,11 +5,12 @@
 
 mod criteria;
 mod pack;
+mod pattern;
 mod scatter;
 mod settle;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
-pub use scatter::photo_offset;
+pub use pattern::DRIFT;
 
 use memories_core::{FolderId, PhotoId};
 use pack::Circle;
@@ -316,6 +317,7 @@ fn build(
     let radius = if depth == levels {
         scatter::fill(
             members,
+            name ^ name >> 29,
             members[0].place,
             known.saved,
             &mut out.photos,

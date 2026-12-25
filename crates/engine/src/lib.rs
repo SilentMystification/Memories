@@ -11,7 +11,9 @@ mod disk;
 mod duplicates;
 mod gpu_import;
 mod scene;
+mod stats;
 mod tiny;
+mod volumes;
 mod work;
 
 pub use album::{Album, AlbumPhoto};
@@ -19,11 +21,14 @@ pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
-pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
+pub use memories_cluster::{Criterion, Group, Layout, DRIFT, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
+pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+#[doc(hidden)]
+pub use volumes::{ListVolumes, Volume};
 
 use coordinator::Command;
 use std::path::PathBuf;
@@ -130,6 +135,8 @@ pub enum Event {
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
     Original(Original),
+    /// See [`Engine::watch_stats`].
+    Stats(Box<Stats>),
     /// The wanted original cannot be read, and neither can any other file of the
     /// same picture. Keep showing the thumbnail.
     Unreadable(PhotoId),
@@ -189,6 +196,20 @@ impl Engine {
         album: Option<Arc<dyn Album>>,
         waker: Waker,
     ) -> Self {
+        let volumes = volumes::of_this_computer();
+        Self::with_volumes(data_dir, gpus, album, volumes, waker)
+    }
+
+    /// For tests: with disks that can be exchanged.
+    #[doc(hidden)]
+    pub fn with_volumes(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        volumes: ListVolumes,
+        waker: Waker,
+    ) -> Self {
+        let outside = coordinator::Outside { album, volumes };
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
@@ -198,7 +219,7 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 let events = work::Events { sender, waker };
-                coordinator::run(data_dir, gpus, own, inbox, events, shared, album)
+                coordinator::run(data_dir, gpus, own, inbox, events, shared, outside)
             })
             .expect("the OS can start a thread");
         Self {
@@ -314,6 +335,12 @@ impl Engine {
 
     /// Replaces the list of wanted images. Loads that are no longer in it are
     /// cancelled, so send the complete list whenever the view changes.
+    /// Sends [`Event::Stats`] once a second while on. Nothing is measured while
+    /// off.
+    pub fn watch_stats(&self, on: bool) {
+        self.send(Command::WatchStats(on));
+    }
+
     pub fn want(&self, wants: Vec<Want>) {
         self.send(Command::Want(wants));
     }
