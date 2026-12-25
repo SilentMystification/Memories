@@ -3,7 +3,9 @@
 GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/architecture.md` before changing a crate boundary.
 
 ## Commands
-- New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`
+- New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`
+- **Fast build to try something: `cargo run --profile quick -p memories-app`.** Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
+- A build from GitHub without waiting for tests: push to a branch named `dev/...` (workflow "Dev build"). A release needs a merge into `main` and all tests. Compare them in "Which build" in `docs/building.md`
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`
 - Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`
 - Test one crate: `cargo test -p memories-core`

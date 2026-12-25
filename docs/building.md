@@ -2,9 +2,21 @@
 
 From an empty machine to a running app. For daily work afterwards, see `development.md`.
 
-The code is on the branch `cloud/m1-engine` until pull request #1 is merged. `main` holds only a README and the license.
-
 Nothing has to be configured, and no keys are needed. The first build downloads the Rust version pinned in `rust-toolchain.toml` and the libraries pinned in `Cargo.lock`, so it needs the internet. SQLite is compiled from source, which is why a C compiler is needed.
+
+## Which build
+| For | Do this | Tests | Result |
+|---|---|---|---|
+| Trying a change on your computer | `cargo run --profile quick -p memories-app` | none | `target/quick/memories` |
+| Errors with details, live shaders | `cargo run -p memories-app` | none | `target/debug/memories` |
+| Measuring speed | `cargo run --release -p memories-app` | none | `target/release/memories` |
+| Windows, built by GitHub | push to a branch `dev/...`, workflow "Dev build" | none | "Artifacts" of the run |
+| All systems, built by GitHub | open a pull request | all, beside the builds | "Artifacts" of the run |
+| A release | merge into `main` | all, before the release | GitHub release |
+
+`cargo build` and `cargo run` never run tests; only `cargo test` does. The wait of ten minutes and more is that of a release on GitHub. The first `quick` build takes as long as any other, because it compiles all dependencies. After that an edit takes seconds, where `--release` optimizes everything together again. Measured times are in `development.md`, "Without waiting for the tests".
+
+A fast build is no replacement for the checks below: run them before a pull request.
 
 ## Windows
 Windows 10 or 11, 64 bit, with a graphics driver that supports Direct3D 12 or Vulkan. In PowerShell:
@@ -18,7 +30,7 @@ winget install --id Microsoft.VisualStudio.2022.BuildTools -e --override "--wait
 The last one is the C++ compiler and the Windows SDK. Skip it if Visual Studio with "Desktop development with C++" is installed. Then open a **new** PowerShell, so that it finds the programs:
 
 ```powershell
-git clone -b cloud/m1-engine https://github.com/SilentMystification/Memories.git
+git clone https://github.com/SilentMystification/Memories.git
 cd Memories
 cargo run --release -p memories-app
 ```
@@ -39,7 +51,7 @@ The Windows program is made with MinGW here, not with Microsoft's compiler as in
 ```
 xcode-select --install
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-git clone -b cloud/m1-engine https://github.com/SilentMystification/Memories.git
+git clone https://github.com/SilentMystification/Memories.git
 cd Memories
 cargo run --release -p memories-app
 ```
@@ -52,7 +64,7 @@ Debian and Ubuntu; other systems have the same packages under similar names.
 ```
 sudo apt install build-essential curl git libvulkan1 mesa-vulkan-drivers libxkbcommon-x11-0 xdg-desktop-portal
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-git clone -b cloud/m1-engine https://github.com/SilentMystification/Memories.git
+git clone https://github.com/SilentMystification/Memories.git
 cd Memories
 cargo run --release -p memories-app
 ```
@@ -98,7 +110,7 @@ cargo run --release -p memories-app -- --data-dir /tmp/library /tmp/photos
 ```
 
 ## Without building
-Complete CI runs of pull request #1 keep builds for all systems at the bottom of their page under "Artifacts". Merges into `main` will publish releases.
+Every merge into `main` publishes a release for all systems. Runs of pull requests and of "Dev build" keep their builds at the bottom of the page, under "Artifacts".
 
 ## Where the app keeps its data
 | System | Folder |
