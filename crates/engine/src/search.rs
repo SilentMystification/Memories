@@ -957,24 +957,25 @@ mod tests {
             ]),
             photos: Arc::new(Columns {
                 id: (1..=4).map(PhotoId).collect(),
-                folder: vec![FolderId(1); 4],
+                folder: vec![FolderId(1); 4].into(),
                 taken: vec![
                     at("2019-06-01", 9),
                     at("2022-12-31", 23),
                     at("2023-05-17", 12),
                     NO_DATE,
-                ],
-                device: vec![1, 2, 1, u32::MAX],
-                location: vec![[41_902_800, 12_496_400], berlin, berlin, NO_LOCATION],
-                width: vec![8192, 4032, 8192, 600],
-                height: vec![5464, 3024, 5464, 900],
-                source_key: vec![0; 4],
-                content: vec![0; 4],
-                file_size: vec![20_000_000, 3_000_000, 9_000_000, 100_000],
-                fingerprint: vec![0; 4],
-                picture: vec![0; 4],
-                condition: vec![Condition::Unknown; 4],
-                missing: vec![false; 4],
+                ]
+                .into(),
+                device: vec![1, 2, 1, u32::MAX].into(),
+                location: vec![[41_902_800, 12_496_400], berlin, berlin, NO_LOCATION].into(),
+                width: vec![8192, 4032, 8192, 600].into(),
+                height: vec![5464, 3024, 5464, 900].into(),
+                source_key: vec![0; 4].into(),
+                content: vec![0; 4].into(),
+                file_size: vec![20_000_000, 3_000_000, 9_000_000, 100_000].into(),
+                fingerprint: vec![0; 4].into(),
+                picture: vec![0; 4].into(),
+                condition: vec![Condition::Unknown; 4].into(),
+                missing: vec![false; 4].into(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![
@@ -1177,8 +1178,9 @@ mod tests {
         let mut snapshot = library();
         let photos = Arc::make_mut(&mut snapshot.photos);
         const COUNT: usize = 1_000_000;
-        fn grow<T: Clone>(column: &mut Vec<T>) {
-            *column = column.iter().cycle().take(COUNT).cloned().collect();
+        fn grow<T: Copy>(column: &mut memories_catalog::Column<T>) {
+            let old = column.to_vec();
+            *column = old.into_iter().cycle().take(1_000_000).collect();
         }
         photos.id = (1..=COUNT as u64).map(PhotoId).collect();
         grow(&mut photos.folder);

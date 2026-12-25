@@ -267,6 +267,36 @@ pub fn enclose_steadily(circles: &[Circle]) -> Circle {
     }
 }
 
+/// Of circles of the same size, those that a circle around all of them can touch: the
+/// corners of their convex hull. The first one stays the first.
+pub fn outermost(circles: Vec<Circle>) -> Vec<Circle> {
+    // Not worth it.
+    if circles.len() < 12 {
+        return circles;
+    }
+    debug_assert!(circles.windows(2).all(|pair| pair[0].r == pair[1].r));
+    let first = circles[0];
+    let mut sorted = circles;
+    sorted.sort_unstable_by(|a, b| a.x.total_cmp(&b.x).then(a.y.total_cmp(&b.y)));
+    let mut hull = vec![first];
+    // One way along the lower side, and back along the upper one.
+    let mut side = |circles: &mut dyn Iterator<Item = &Circle>| {
+        let start = hull.len();
+        for c in circles {
+            while let [.., a, b] = hull[start..] {
+                if (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x) > 0.0 {
+                    break;
+                }
+                hull.pop();
+            }
+            hull.push(*c);
+        }
+    };
+    side(&mut sorted.iter());
+    side(&mut sorted.iter().rev());
+    hull
+}
+
 /// A circle around all others, close to the smallest possible, by the method of
 /// Badoiu and Clarkson: step towards the farthest circle, ever less.
 pub fn enclose(circles: &[Circle]) -> Circle {
@@ -300,6 +330,29 @@ pub fn enclose(circles: &[Circle]) -> Circle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_outermost_ones_matter() {
+        let mut seed = 5;
+        let mut next = || {
+            seed = random(seed);
+            (seed >> 40) as f64 / 1e6
+        };
+        for count in [1, 2, 11, 12, 40, 500] {
+            for flat in [1.0, 0.0] {
+                let circle = |_| Circle {
+                    x: next(),
+                    y: next() * flat,
+                    r: 0.5,
+                };
+                let all: Vec<Circle> = (0..count).map(circle).collect();
+                let (few, whole) = (outermost(all.clone()), enclose(&all));
+                assert!(count < 500 || few.len() < 60, "{}", few.len());
+                let found = enclose(&few);
+                assert_eq!((found.x, found.y, found.r), (whole.x, whole.y, whole.r));
+            }
+        }
+    }
 
     /// Few circles must not form a line or branch out.
     #[test]

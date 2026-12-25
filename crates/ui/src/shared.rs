@@ -10,8 +10,8 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Backup, Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences, Progress,
-    Scene, Source, ViewId, Want, MAIN_VIEW,
+    fields, Backup, Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences,
+    Progress, Scene, Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -358,6 +358,12 @@ impl Shared {
     #[doc(hidden)]
     pub fn forget_folder(&self, folder: FolderId) {
         self.engine.remove_folder(folder);
+    }
+
+    /// For measurements: without the picker.
+    #[doc(hidden)]
+    pub fn give_keyword(&self, photos: Vec<PhotoId>, keyword: &str) {
+        self.engine.assign(photos, fields::KEYWORD, keyword);
     }
 
     /// For tests: a measurement as if the engine had made it.

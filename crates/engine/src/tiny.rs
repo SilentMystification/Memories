@@ -1,5 +1,6 @@
 //! 8 px images of the whole library, arranged as rows of a texture atlas.
 
+use memories_catalog::Column;
 use memories_core::PhotoId;
 use memories_thumbdb::Reader;
 use std::collections::BTreeSet;
@@ -24,56 +25,45 @@ pub struct TinyLines {
     pub bytes: Vec<u8>,
 }
 
+/// Which lines have to be sent. The images themselves are only put together for that: they
+/// are in the thumbnail database already, and then on the GPU.
 #[derive(Default)]
 pub(crate) struct TinyAtlas {
     epoch: u32,
-    bytes: Vec<u8>,
-    /// Photos in slots `0..filled` have been looked up.
+    /// Slots that have been sent, or will be.
     filled: usize,
     changed: BTreeSet<u32>,
 }
 
 impl TinyAtlas {
-    /// Adds slots for photos not covered yet. `photos` is indexed by slot.
-    pub fn extend(&mut self, epoch: u32, photos: &[PhotoId], reader: &Reader) {
+    /// Adds slots for photos not covered yet.
+    pub fn extend(&mut self, epoch: u32, photos: usize) {
         if epoch != self.epoch {
             *self = Self {
                 epoch,
                 ..Default::default()
             };
         }
-        let lines = photos.len().div_ceil(TINY_LINE as usize);
-        while self.bytes.len() < lines * TINY_LINE_BYTES {
-            self.changed
-                .insert((self.bytes.len() / TINY_LINE_BYTES) as u32);
-            self.bytes.extend(EMPTY.repeat(TINY_LINE_BYTES / 8));
+        if photos > self.filled {
+            let line = |slot: usize| (slot / TINY_LINE as usize) as u32;
+            self.changed.extend(line(self.filled)..=line(photos - 1));
+            self.filled = photos;
         }
-        for (slot, &photo) in photos.iter().enumerate().skip(self.filled) {
-            self.set(slot, photo, reader);
-        }
-        self.filled = self.filled.max(photos.len());
     }
 
-    /// Copies the stored image of a photo into its slot.
-    pub fn set(&mut self, slot: usize, photo: PhotoId, reader: &Reader) {
-        let Some(thumb) = reader.tiny(photo) else {
-            return;
-        };
-        let line = slot / TINY_LINE as usize;
-        let left = slot % TINY_LINE as usize * 16;
-        let row_bytes = thumb.width.div_ceil(4) as usize * 8;
-        for (row, blocks) in thumb.bc1.chunks(row_bytes).enumerate() {
-            let at = line * TINY_LINE_BYTES + row * ROW + left;
-            self.bytes[at..at + blocks.len()].copy_from_slice(blocks);
+    /// The image of the photo in this slot is new.
+    pub fn renew(&mut self, slot: usize) {
+        if slot < self.filled {
+            self.changed.insert((slot / TINY_LINE as usize) as u32);
         }
-        self.changed.insert(line as u32);
     }
 
-    /// Everything that changed since the last call.
-    pub fn take_changes(&mut self) -> Vec<TinyLines> {
+    /// Everything that changed since the last call. `photos` is indexed by slot, and has
+    /// at least as many as were added.
+    pub fn take_changes(&mut self, photos: &Column<PhotoId>, reader: &Reader) -> Vec<TinyLines> {
         let mut out: Vec<TinyLines> = Vec::new();
         for line in std::mem::take(&mut self.changed) {
-            let bytes = &self.bytes[line as usize * TINY_LINE_BYTES..][..TINY_LINE_BYTES];
+            let bytes = draw(line, photos, reader);
             match out.last_mut() {
                 Some(last)
                     if last.bytes.len() < CHUNK * TINY_LINE_BYTES
@@ -84,10 +74,29 @@ impl TinyAtlas {
                 _ => out.push(TinyLines {
                     epoch: self.epoch,
                     first: line,
-                    bytes: bytes.to_vec(),
+                    bytes,
                 }),
             }
         }
         out
     }
+}
+
+fn draw(line: u32, photos: &Column<PhotoId>, reader: &Reader) -> Vec<u8> {
+    let mut bytes = EMPTY.repeat(TINY_LINE_BYTES / 8);
+    let first = line as usize * TINY_LINE as usize;
+    for place in 0..TINY_LINE as usize {
+        let Some(photo) = photos.get(first + place) else {
+            break;
+        };
+        let Some(thumb) = reader.tiny(*photo) else {
+            continue;
+        };
+        let row_bytes = thumb.width.div_ceil(4) as usize * 8;
+        for (row, blocks) in thumb.bc1.chunks(row_bytes).enumerate() {
+            let at = row * ROW + place * 16;
+            bytes[at..at + blocks.len()].copy_from_slice(blocks);
+        }
+    }
+    bytes
 }

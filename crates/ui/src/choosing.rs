@@ -163,7 +163,7 @@ mod tests {
             x: 0.0,
             y: 0.0,
         };
-        scene.layout.photos = (0..count).map(placed).collect();
+        std::sync::Arc::make_mut(&mut scene.layout).photos = (0..count).map(placed).collect();
         scene
     }
 
@@ -171,14 +171,19 @@ mod tests {
     fn photos_that_are_no_longer_shown_are_not_chosen() {
         let mut scene = scene(5);
         // The second one is in two groups.
-        scene.layout.photos.push(scene.layout.photos[1]);
+        let twice = scene.layout.photos[1];
+        std::sync::Arc::make_mut(&mut scene.layout)
+            .photos
+            .push(twice);
         let mut choosing = Choosing::default();
         choosing.add([2, 4].map(PhotoId).into_iter(), &scene);
         assert_eq!((choosing.len(), choosing.places()), (2, &[1, 3, 5][..]));
         choosing.toggle(PhotoId(5), &scene);
         choosing.toggle(PhotoId(4), &scene);
         assert_eq!(choosing.places(), [1, 4, 5]);
-        scene.layout.photos.truncate(3);
+        std::sync::Arc::make_mut(&mut scene.layout)
+            .photos
+            .truncate(3);
         choosing.renew(&scene);
         assert_eq!(choosing.photos(), [PhotoId(2)]);
         choosing.stop();

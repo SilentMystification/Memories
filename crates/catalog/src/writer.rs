@@ -407,7 +407,7 @@ impl Catalog {
             let columns = Arc::make_mut(&mut w.state.photos);
             for photo in moved {
                 if let Some(i) = columns.position(photo) {
-                    columns.folder[i] = outer;
+                    columns.folder.set(i, outer);
                 }
             }
             columns.remove_folder(inner);
@@ -452,7 +452,7 @@ impl Catalog {
             let columns = Arc::make_mut(&mut w.state.photos);
             for photo in changed {
                 if let Some(i) = columns.position(photo) {
-                    columns.missing[i] = missing;
+                    columns.missing.set(i, missing);
                 }
             }
             Ok(())
@@ -489,8 +489,8 @@ impl Catalog {
             let columns = Arc::make_mut(&mut w.state.photos);
             for (link, _) in links.iter().zip(&done).filter(|(_, done)| **done) {
                 if let Some(i) = columns.position(link.known.id) {
-                    columns.folder[i] = link.folder;
-                    columns.missing[i] = false;
+                    columns.folder.set(i, link.folder);
+                    columns.missing.set(i, false);
                 }
             }
             Ok(done)
@@ -552,7 +552,7 @@ impl Catalog {
             let columns = Arc::make_mut(&mut w.state.photos);
             for (photo, print) in prints {
                 if let Some(i) = columns.position(photo) {
-                    columns.fingerprint[i] = print;
+                    columns.fingerprint.set(i, print);
                 }
             }
             Ok(())
@@ -584,7 +584,7 @@ impl Catalog {
             }
             let columns = Arc::make_mut(&mut w.state.photos);
             for (i, picture) in changed {
-                columns.picture[i] = picture;
+                columns.picture.set(i, picture);
             }
             Ok(true)
         })
@@ -608,7 +608,7 @@ impl Catalog {
             let columns = Arc::make_mut(&mut w.state.photos);
             for found in done {
                 if let Some(i) = columns.position(found.photo) {
-                    columns.condition[i] = found.condition;
+                    columns.condition.set(i, found.condition);
                 }
             }
             Ok(())
@@ -640,9 +640,9 @@ impl Catalog {
             for (photo, hash) in done {
                 if let Some(i) = columns.position(photo) {
                     if columns.content[i] == 0 {
-                        columns.picture[i] = 0;
+                        columns.picture.set(i, 0);
                     }
-                    columns.content[i] = u128::from_le_bytes(hash);
+                    columns.content.set(i, u128::from_le_bytes(hash));
                 }
             }
             Ok(())
@@ -879,7 +879,7 @@ impl Catalog {
                 let photos = Arc::make_mut(&mut w.state.photos);
                 for (photo, at) in new {
                     if let Some(row) = photos.position(photo) {
-                        photos.location[row] = at;
+                        photos.location.set(row, at);
                     }
                 }
             }

@@ -6,11 +6,13 @@
 //! published; readers keep using the one they have.
 
 pub mod backup;
+mod column;
 mod columns;
 pub mod fields;
 mod sources;
 mod writer;
 
+pub use column::Column;
 pub use columns::{
     Columns, Condition, Device, Folder, OnVolume, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
 };

@@ -5,6 +5,7 @@ use crate::pack::{self, Circle};
 use crate::pattern::{self, Clumps};
 use crate::{round_up, tight, Known, Placed, Slot, Sorted};
 use memories_core::PhotoId;
+use memories_profile::scope;
 
 /// Free ring around the photos of a group.
 const MARGIN: f64 = 0.12;
@@ -24,6 +25,7 @@ pub(crate) fn fill(
     out: &mut Vec<Placed>,
     new_slots: &mut Vec<Slot>,
 ) -> f64 {
+    let _scope = scope("arrange: photos").of(members.len());
     let (saved, spacing) = (known.saved, known.spacing);
     let mut slots: Vec<Option<u32>> = members
         .iter()
@@ -79,7 +81,9 @@ pub(crate) fn fill(
             [w + h * lean, h + w * lean]
         })
         .collect();
+    let step = scope("arrange: separate");
     tight::separate(&mut at, &sizes, 2.0 * DRIFT * lively + GAP);
+    drop(step);
     // The middle of a few photos is not where the first one is.
     let circles = members.iter().zip(&at).filter(|(photo, _)| photo.shown);
     let circles: Vec<Circle> = circles
@@ -89,7 +93,7 @@ pub(crate) fn fill(
     let middle = match circles.len() {
         0 | MOST_CENTERED.. => [0.0; 2],
         _ => {
-            let around = pack::enclose(&circles);
+            let around = pack::enclose(&pack::outermost(circles));
             [around.x, around.y]
         }
     };

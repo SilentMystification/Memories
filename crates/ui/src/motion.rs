@@ -407,7 +407,7 @@ mod tests {
         };
         Scene {
             spacing: 100,
-            layout: Layout {
+            layout: std::sync::Arc::new(Layout {
                 groups: vec![Group {
                     parent: u32::MAX,
                     depth: 0,
@@ -421,7 +421,7 @@ mod tests {
                     end: 1,
                 }],
                 ..Default::default()
-            },
+            }),
             base: (0..16).map(photo).collect(),
             ..Default::default()
         }

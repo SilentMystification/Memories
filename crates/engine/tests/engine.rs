@@ -361,6 +361,49 @@ fn photos_are_copied_and_moved_into_the_library() {
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
+/// What cannot move a photo does not arrange them again.
+#[test]
+fn photos_are_arranged_again_only_if_they_could_move() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    (0..6).for_each(|i| write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 2));
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(6);
+    group_by(&mut ui, &[Criterion::Day]);
+    let first = ui.scene.clone();
+    let has = |name: &'static str| {
+        move |ui: &Ui| {
+            let values = &ui.scene.snapshot.fields.values;
+            values
+                .iter()
+                .any(|v| v.name == name && !v.photos.is_empty())
+        }
+    };
+    let ids = first.snapshot.photos.id.iter().copied();
+    ui.engine.assign(ids.take(2).collect(), "Keyword", "Dog");
+    ui.until("a keyword", has("Dog"));
+    assert!(std::sync::Arc::ptr_eq(&first.layout, &ui.scene.layout));
+
+    // Grouped by it, everything has another place, and one more photo changes that.
+    let field = ui.scene.snapshot.fields.keywords().unwrap();
+    group_by(&mut ui, &[Criterion::Field(field)]);
+    assert_eq!(sizes(&ui.scene, 1), [("Dog", 2), ("No keyword", 4)]);
+    let id = ui.scene.snapshot.photos.id[3];
+    ui.engine.assign(vec![id], "Keyword", "Dog");
+    ui.until("three", |ui| {
+        sizes(&ui.scene, 1) == [("Dog", 3), ("No keyword", 3)]
+    });
+    // A photo that comes or goes counts, too.
+    group_by(&mut ui, &[Criterion::Day]);
+    write_photo(&photos.join("new.jpg"), 50, 1);
+    ui.engine.rescan();
+    ui.until("the new one", |ui| ui.scene.base.len() == 7);
+    fs::remove_file(photos.join("0.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until("one less", |ui| ui.scene.base.len() == 6);
+}
+
 /// A layout lists the photos without thumbnails. Some get theirs before it is ready.
 #[test]
 fn every_thumbnail_is_made_once() {
@@ -433,7 +476,7 @@ fn lightroom(dir: &Path) -> (std::path::PathBuf, Sample) {
 }
 
 fn find_all(ui: &mut Ui) {
-    for photo in ui.scene.snapshot.photos.id.clone() {
+    for photo in ui.scene.snapshot.photos.id.to_vec() {
         ui.engine.locate(photo);
     }
     let count = ui.scene.snapshot.photos.id.len();
@@ -649,7 +692,7 @@ fn a_view_shows_its_photos_and_follows_changes() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(photos.clone());
     ui.until_imported(6);
-    let ids = ui.scene.snapshot.photos.id.clone();
+    let ids = ui.scene.snapshot.photos.id.to_vec();
     let view = View {
         title: "Chosen".into(),
         photos: vec![ids[4], ids[1], ids[2]],
@@ -755,8 +798,8 @@ fn finds_photos_again_after_everything_moved() {
     });
     let known = &ui.scene.snapshot.photos;
     assert_eq!(known.len(), 9, "eight moved photos and one real copy");
-    assert_eq!(known.id[..8], before.snapshot.photos.id[..]);
-    assert!(!known.missing.contains(&true));
+    assert_eq!(known.id.to_vec()[..8], before.snapshot.photos.id.to_vec());
+    assert!(known.missing.iter().all(|missing| !missing));
 
     // The root gets a new name, and the user says where it is.
     let elsewhere = dir.path().join("elsewhere");
@@ -892,7 +935,7 @@ fn a_gpu_makes_the_same_thumbnails() {
             "{:?}",
             ui.importer
         );
-        let ids = ui.scene.snapshot.photos.id.clone();
+        let ids = ui.scene.snapshot.photos.id.to_vec();
         let size = ThumbSize::new(256).unwrap();
         let wants = ids[..41].iter().map(|&id| want(id, Source::Thumb(size)));
         ui.engine.want(wants.collect());
@@ -1533,7 +1576,7 @@ fn photos_are_grouped_by_where_they_were_taken() {
     // The same in a view of only some photos.
     let view = View {
         title: "Some".into(),
-        photos: ui.scene.snapshot.photos.id[1..3].to_vec(),
+        photos: ui.scene.snapshot.photos.id.to_vec()[1..3].to_vec(),
         value: None,
         criteria: vec![Criterion::Location(Level::Country)],
     };
@@ -1714,7 +1757,7 @@ fn bursts_show_their_best_photo() {
     new.bursts = true;
     ui.engine.set_preferences(new.clone());
     ui.until("bursts", |ui| ui.scene.base.len() == 3);
-    let ids = ui.scene.snapshot.photos.id.clone();
+    let ids = ui.scene.snapshot.photos.id.to_vec();
     let shots: Vec<_> = ui.scene.bursts.values().cloned().collect();
     assert_eq!(shots, [ids[..5].to_vec()]);
     // The one the user likes is on top, whatever its size.
@@ -1798,7 +1841,7 @@ fn everything_the_user_does_can_be_undone() {
     ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
     ui.until_imported(5);
     assert_eq!(ui.history, [None, None], "an import is no action");
-    let ids = ui.scene.snapshot.photos.id.clone();
+    let ids = ui.scene.snapshot.photos.id.to_vec();
     let group = [Criterion::Field(fields::GROUP)];
     group_by(&mut ui, &group);
     ui.engine.assign(ids[..2].to_vec(), "Group", "Rome");
@@ -1926,7 +1969,7 @@ fn an_album_without_files_works_like_a_folder() {
     ui.until("both photos", |ui| {
         ui.scene.base.len() == 2 && ui.progress.thumbs_done == 2 && ui.progress.is_idle()
     });
-    let ids = ui.scene.snapshot.photos.id.clone();
+    let ids = ui.scene.snapshot.photos.id.to_vec();
     let size = ThumbSize::new(256).unwrap();
     let small = ThumbSize::new(64).unwrap();
     ui.engine.want(vec![
@@ -2145,7 +2188,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.library = Some(disks.at("E/DCIM/new"));
     ui.engine.set_preferences(preferences);
-    let ids = ui.scene.snapshot.photos.id.clone();
+    let ids = ui.scene.snapshot.photos.id.to_vec();
     let path = |ui: &Ui, i: usize| ui.scene.snapshot.folders[i].path.clone();
 
     // The letter now belongs to the other stick, whose photos are not taken for
@@ -2156,7 +2199,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
     ui.until("offline", |ui| ui.scene.snapshot.folders[0].offline);
     ui.until("rest", |ui| ui.progress.is_idle());
     assert_eq!(ui.scene.snapshot.photos.id, ids);
-    assert!(!ui.scene.snapshot.photos.missing.contains(&true));
+    assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
 
     // The first one is found under its new letter, with everything it had.
     disks.plug("one", "drawer1", "F");
@@ -2178,7 +2221,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
     // The user can add the other one as well. Then they swap their letters.
     ui.engine.add_folder(disks.at("E/DCIM"));
     ui.until_imported(5);
-    let all = ui.scene.snapshot.photos.id.clone();
+    let all = ui.scene.snapshot.photos.id.to_vec();
     disks.plug("one", "F", "drawer1");
     disks.plug("two", "E", "F");
     disks.plug("one", "drawer1", "E");
@@ -2194,7 +2237,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
     std::thread::sleep(Duration::from_millis(300));
     ui.until("rest", |ui| ui.progress.is_idle());
     assert_eq!(ui.scene.snapshot.photos.id, all);
-    assert!(!ui.scene.snapshot.photos.missing.contains(&true));
+    assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
     assert_eq!(ui.problems, [""; 0]);
 }
 
@@ -2343,7 +2386,7 @@ fn folders_inside_each_other_and_changes_during_an_import() {
     // The inner one first, then what is around it.
     ui.engine.add_folder(photos.join("1"));
     ui.until_imported(10);
-    let mut inner = ui.scene.snapshot.photos.id.clone();
+    let mut inner = ui.scene.snapshot.photos.id.to_vec();
     ui.engine.assign(inner.clone(), "Group", "Inner");
     ui.engine.add_folder(photos.clone());
     ui.until_imported(40);

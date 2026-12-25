@@ -1,3 +1,4 @@
+use crate::column::Column;
 use crate::fields::Fields;
 use memories_core::{FolderId, PhotoId};
 use std::path::PathBuf;
@@ -66,30 +67,30 @@ impl Condition {
 /// One entry per photo in every column, sorted by photo ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Columns {
-    pub id: Vec<PhotoId>,
-    pub folder: Vec<FolderId>,
+    pub id: Column<PhotoId>,
+    pub folder: Column<FolderId>,
     /// Camera-local seconds since 1970, or [`NO_DATE`].
-    pub taken: Vec<i64>,
+    pub taken: Column<i64>,
     /// [`Device::id`], or [`NO_DEVICE`].
-    pub device: Vec<u32>,
+    pub device: Column<u32>,
     /// Latitude and longitude in millionths of a degree, or [`NO_LOCATION`].
-    pub location: Vec<[i32; 2]>,
+    pub location: Column<[i32; 2]>,
     /// Size as displayed, after applying orientation.
-    pub width: Vec<u32>,
-    pub height: Vec<u32>,
+    pub width: Column<u32>,
+    pub height: Column<u32>,
     /// Changes whenever the photo file changes.
-    pub source_key: Vec<u64>,
+    pub source_key: Column<u64>,
     /// Content hash of the file, or 0 while it is unknown. Identical files have
     /// the same.
-    pub content: Vec<u128>,
-    pub file_size: Vec<u64>,
+    pub content: Column<u128>,
+    pub file_size: Column<u64>,
     /// Describes the picture for finding converted copies, or 0 if unknown.
-    pub fingerprint: Vec<u128>,
+    pub fingerprint: Column<u128>,
     /// The first photo of the set of copies this one belongs to, or 0.
-    pub picture: Vec<u64>,
-    pub condition: Vec<Condition>,
+    pub picture: Column<u64>,
+    pub condition: Column<Condition>,
     /// The file was gone at the last scan.
-    pub missing: Vec<bool>,
+    pub missing: Column<bool>,
 }
 
 pub(crate) struct Row {
@@ -126,19 +127,19 @@ impl Columns {
     pub(crate) fn put(&mut self, row: Row) {
         match self.position(row.id) {
             Some(i) => {
-                self.folder[i] = row.folder;
-                self.taken[i] = row.taken;
-                self.device[i] = row.device;
-                self.location[i] = row.location;
-                self.width[i] = row.width;
-                self.height[i] = row.height;
-                self.source_key[i] = row.source_key;
-                self.content[i] = row.content;
-                self.file_size[i] = row.file_size;
-                self.fingerprint[i] = row.fingerprint;
-                self.picture[i] = row.picture;
-                self.condition[i] = row.condition;
-                self.missing[i] = row.missing;
+                self.folder.set(i, row.folder);
+                self.taken.set(i, row.taken);
+                self.device.set(i, row.device);
+                self.location.set(i, row.location);
+                self.width.set(i, row.width);
+                self.height.set(i, row.height);
+                self.source_key.set(i, row.source_key);
+                self.content.set(i, row.content);
+                self.file_size.set(i, row.file_size);
+                self.fingerprint.set(i, row.fingerprint);
+                self.picture.set(i, row.picture);
+                self.condition.set(i, row.condition);
+                self.missing.set(i, row.missing);
             }
             None => {
                 debug_assert!(self.id.last().is_none_or(|&last| last < row.id));
@@ -162,9 +163,12 @@ impl Columns {
 
     pub(crate) fn remove_folder(&mut self, folder: FolderId) {
         let keep: Vec<bool> = self.folder.iter().map(|&f| f != folder).collect();
-        fn filter<T>(column: &mut Vec<T>, keep: &[bool]) {
-            let mut keep = keep.iter();
-            column.retain(|_| *keep.next().unwrap());
+        // Nothing of it was there.
+        if keep.iter().all(|keep| *keep) {
+            return;
+        }
+        fn filter<T: Copy>(column: &mut Column<T>, keep: &[bool]) {
+            column.retain(|i| keep[i]);
         }
         filter(&mut self.id, &keep);
         filter(&mut self.folder, &keep);

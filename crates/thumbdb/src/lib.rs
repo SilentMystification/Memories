@@ -17,6 +17,7 @@ mod db;
 mod files;
 mod format;
 mod read;
+mod table;
 
 pub use db::{Options, Recovery, ThumbDb};
 pub use format::{level_len, stored_sizes};

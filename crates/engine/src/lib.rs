@@ -26,7 +26,7 @@ pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
-pub use memories_catalog::{fields, Columns, Field, Fields, Folder, Snapshot, Value};
+pub use memories_catalog::{fields, Column, Columns, Field, Fields, Folder, Snapshot, Value};
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
     ROCKING, TILT,

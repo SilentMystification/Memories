@@ -484,7 +484,7 @@ fn upgrades_the_first_format() {
         let catalog = Catalog::open(&path).unwrap();
         // Where it was taken is read again from the file.
         let mut expected = memories_catalog::Columns::clone(&before.photos);
-        expected.location = vec![NO_LOCATION];
+        expected.location = [NO_LOCATION].into_iter().collect();
         assert_eq!(*catalog.snapshot().photos, expected);
         assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 1);
         assert_eq!(catalog.snapshot().fields, empty);
@@ -553,7 +553,7 @@ fn upgrades_a_library_without_locations_and_keywords() {
         assert_eq!(catalog.slots("day").unwrap(), [(ids[1], 0, 7)]);
 
         // The files are looked at once, in small parts.
-        assert_eq!(*snapshot.photos.location, [NO_LOCATION; 3]);
+        assert_eq!(snapshot.photos.location, [NO_LOCATION; 3]);
         let first = catalog.unlocated(PhotoId(0), 2).unwrap();
         assert_eq!(first[1].path, std::path::Path::new("/p").join("b"));
         assert_eq!(catalog.unlocated(first[1].photo, 2).unwrap().len(), 1);
@@ -962,7 +962,7 @@ fn measure_a_million_photos() {
     println!("{} snapshots kept, photos added: {}", kept.len(), memory());
     drop(kept);
     println!("none kept: {}", memory());
-    let ids = catalog.snapshot().photos.id.clone();
+    let ids = catalog.snapshot().photos.id.to_vec();
     let start = Instant::now();
     let reason = memories_catalog::backup::Reason::Usual;
     let backup = memories_catalog::backup::back_up(&path, dir.path(), reason).unwrap();
@@ -989,7 +989,7 @@ fn measure_a_million_photos() {
         );
     }
 
-    let ids = catalog.snapshot().photos.id.clone();
+    let ids = catalog.snapshot().photos.id.to_vec();
     let start = Instant::now();
     catalog.assign(ids.clone(), "Group", "All").wait().unwrap();
     println!("1M photos into a group: {:?}", start.elapsed());

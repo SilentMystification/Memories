@@ -13,6 +13,7 @@ mod tight;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
 pub use memories_places::Level;
+use memories_profile::scope;
 pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING, TILT};
 
 use memories_core::{FolderId, PhotoId};
@@ -199,6 +200,7 @@ pub fn layout(
         photos.taken.len() == count && photos.device.len() == count && photos.folder.len() == count
     );
     assert!(photos.width.len() == count && photos.height.len() == count);
+    let step = scope("arrange: sort").of(count);
     let mut is_shown = vec![false; count];
     for &row in shown {
         is_shown[row as usize] = true;
@@ -264,6 +266,7 @@ pub fn layout(
         }
     }
     sorted.sort_unstable_by_key(|p| (p.keys, p.taken, p.id));
+    drop(step);
 
     // Only with fields can a group hold a photo twice.
     let several = fields.iter().any(Option::is_some);
@@ -381,6 +384,7 @@ fn build(
                 Some(Circle { x, y, r })
             })
             .collect();
+        let _scope = scope("arrange: groups").of(circles.len());
         settle::settle(&mut circles, &old);
         let around = pack::enclose_steadily(&circles);
         for (&child, circle) in children.iter().zip(&circles) {

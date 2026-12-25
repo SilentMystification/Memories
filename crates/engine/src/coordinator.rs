@@ -14,7 +14,7 @@ use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW};
 use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin};
-use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
+use memories_cluster::{layout_name, Criterion, Layout, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter, Levels};
@@ -251,6 +251,8 @@ struct Coordinator {
     making: HashSet<PhotoId>,
     /// Got their thumbnails since the last layout began, which may not know it.
     made: HashSet<PhotoId>,
+    /// The last arrangement of the whole library.
+    last_arranged: Option<(u64, Arc<Layout>)>,
     /// Catalogs of Lightroom to read once or to follow.
     sources: Vec<Origin>,
     /// They have to be read, even if they have not changed.
@@ -459,6 +461,7 @@ pub(crate) fn run(
         missing: VecDeque::new(),
         making: HashSet::new(),
         made: HashSet::new(),
+        last_arranged: None,
         sources: Vec::new(),
         sources_due: false,
         reading_sources: false,
@@ -1050,7 +1053,7 @@ impl Coordinator {
                 self.search_due = true;
                 let photos = &self.scene.snapshot.photos;
                 if let Some(slot) = photos.position(photo) {
-                    self.tiny.set(slot, photo, &self.reader);
+                    self.tiny.renew(slot);
                     self.tiny_changed = true;
                 }
                 let waiting: Vec<Want> = self
@@ -1385,9 +1388,19 @@ impl Coordinator {
         self.layout_running = false;
         let name = layout_name(&scene.criteria);
         let (slots, places) = kept;
+        // Then all of it is saved already.
+        let last = self.last_arranged.as_ref().map_or(0, |(sum, _)| *sum);
+        let same = scene.arranged > 0 && scene.arranged == last;
+        if scene.arranged > 0 {
+            self.last_arranged = Some((scene.arranged, scene.layout.clone()));
+        }
         let places_name = work::places_name(&scene.criteria, scene.spacing);
-        let places = self.keep_places(&places_name, &scene, places);
-        let new = scene.layout.new_slots.clone();
+        let (places, new) = if same {
+            (places, Vec::new())
+        } else {
+            let places = self.keep_places(&places_name, &scene, places);
+            (places, scene.layout.new_slots.clone())
+        };
         let slots = if new.is_empty() {
             slots
         } else {
@@ -1420,8 +1433,7 @@ impl Coordinator {
             .filter(|photo| !self.making.contains(photo) && !self.failed.contains(photo))
             .filter(|photo| !is_made(photo))
             .collect();
-        self.tiny
-            .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
+        self.tiny.extend(scene.epoch, scene.snapshot.photos.len());
         self.scene = scene.clone();
         self.events.send(Event::Scene(MAIN_VIEW, scene));
     }
@@ -1450,7 +1462,8 @@ impl Coordinator {
 
     fn send_tiny(&mut self) {
         self.tiny_changed = false;
-        for lines in self.tiny.take_changes() {
+        let photos = &self.scene.snapshot.photos.id;
+        for lines in self.tiny.take_changes(photos, &self.reader) {
             self.events.send(Event::Tiny(lines));
         }
     }
@@ -1748,6 +1761,7 @@ impl Coordinator {
             views: self.views.clone(),
             search: self.search_text.clone(),
             bursts: self.preferences.bursts,
+            last: self.last_arranged.clone(),
         };
         let work = Work::Layout {
             request,

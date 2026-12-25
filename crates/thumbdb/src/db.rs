@@ -43,6 +43,9 @@ pub struct Recovery {
     pub rebuilt: bool,
 }
 
+/// Records of the index that are read at a time.
+const RECORDS_READ: usize = 4096;
+
 /// The pack receiving new records of one kind.
 #[derive(Default)]
 struct Tail {
@@ -80,7 +83,6 @@ enum Pending {
 
 /// Everything learned from the files on disk.
 struct Loaded {
-    records: Vec<IndexRecord>,
     index: File,
     index_len: u64,
     recovery: Recovery,
@@ -102,15 +104,9 @@ impl ThumbDb {
             Err(TryLockError::Error(error)) => return Err(error.into()),
         }
 
-        let Loaded {
-            records,
-            index,
-            index_len,
-            mut recovery,
-        } = load(dir)?;
         let mut next_sequence = 0;
         let mut contents = Contents::default();
-        for record in records {
+        let take = |record: IndexRecord| {
             let (photo, sequence) = match &record {
                 IndexRecord::Stored { meta, .. } => (meta.photo, meta.sequence),
                 IndexRecord::Removed { photo, sequence } => (*photo, *sequence),
@@ -135,7 +131,12 @@ impl ThumbDb {
                     contents.entries.remove(&photo);
                 }
             }
-        }
+        };
+        let Loaded {
+            index,
+            index_len,
+            mut recovery,
+        } = load(dir, take)?;
 
         // Check every entry against the real pack lengths.
         let mut lengths: [HashMap<u32, u64>; 2] = Default::default();
@@ -154,7 +155,7 @@ impl ThumbDb {
         }
         let mut used: [HashMap<u32, u64>; 2] = Default::default();
         let before = contents.entries.len();
-        contents.entries.retain(|_, entry| {
+        contents.entries.retain(|entry| {
             Kind::ALL.into_iter().all(|kind| {
                 let payload = entry.meta.payload_len(kind);
                 if payload == 0 {
@@ -433,42 +434,58 @@ fn cut(file: &mut File, length: u64) -> std::io::Result<()> {
     Ok(())
 }
 
-fn load(dir: &Path) -> Result<Loaded, Error> {
+/// Passes on all records, in the order in which they were written.
+fn load(dir: &Path, mut take: impl FnMut(IndexRecord)) -> Result<Loaded, Error> {
     let path = dir.join("index");
     let mut file = match open_index(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return rebuild(dir),
+        Err(error) if error.kind() == ErrorKind::NotFound => return rebuild(dir, take),
         Err(error) => return Err(error.into()),
     };
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    match read_file_header(&bytes, INDEX_MAGIC) {
+    let mut header = Vec::new();
+    (&mut file)
+        .take(FILE_HEADER as u64)
+        .read_to_end(&mut header)?;
+    match read_file_header(&header, INDEX_MAGIC) {
         Some(version) if version > VERSION => return Err(Error::NewerFormat(version)),
         Some(_) => {}
         None => {
             drop(file);
-            return rebuild(dir);
+            return rebuild(dir, take);
         }
     }
+    // In parts, because it can be larger than what is kept of it.
     let mut recovery = Recovery::default();
-    let decoded: Vec<Option<IndexRecord>> = bytes[FILE_HEADER..]
-        .chunks(INDEX_RECORD)
-        .map(IndexRecord::decode)
-        .collect();
-    // Damage at the very end is an unfinished write. Anywhere else, skip it.
-    let good = decoded
-        .iter()
-        .rposition(Option::is_some)
-        .map_or(0, |i| i + 1);
-    recovery.damaged_records = decoded[..good].iter().filter(|r| r.is_none()).count();
-    let index_len = (FILE_HEADER + good * INDEX_RECORD) as u64;
-    recovery.index_tail_bytes = bytes.len() as u64 - index_len;
+    let mut part = Vec::new();
+    let (mut length, mut index_len) = (FILE_HEADER as u64, FILE_HEADER as u64);
+    let mut bad = 0;
+    loop {
+        part.clear();
+        let read = (INDEX_RECORD * RECORDS_READ) as u64;
+        (&mut file).take(read).read_to_end(&mut part)?;
+        if part.is_empty() {
+            break;
+        }
+        for bytes in part.chunks(INDEX_RECORD) {
+            length += bytes.len() as u64;
+            match IndexRecord::decode(bytes) {
+                None => bad += 1,
+                Some(record) => {
+                    // Damage at the very end is an unfinished write. Anywhere else, skip
+                    // it.
+                    recovery.damaged_records += std::mem::take(&mut bad);
+                    index_len = length;
+                    take(record);
+                }
+            }
+        }
+    }
+    recovery.index_tail_bytes = length - index_len;
     if recovery.index_tail_bytes > 0 {
         cut(&mut file, index_len)?;
         file.sync_data()?;
     }
     Ok(Loaded {
-        records: decoded.into_iter().flatten().collect(),
         index: file,
         index_len,
         recovery,
@@ -476,7 +493,7 @@ fn load(dir: &Path) -> Result<Loaded, Error> {
 }
 
 /// Recreates the index from the record headers in the packs.
-fn rebuild(dir: &Path) -> Result<Loaded, Error> {
+fn rebuild(dir: &Path, take: impl FnMut(IndexRecord)) -> Result<Loaded, Error> {
     type Found = (Meta, Location, [u8; TINY]);
     let mut found: [HashMap<(PhotoId, u64), Found>; 2] = Default::default();
     let mut had_packs = false;
@@ -555,10 +572,10 @@ fn rebuild(dir: &Path) -> Result<Loaded, Error> {
     drop(file);
     std::fs::rename(&temporary, dir.join("index"))?;
     sync_dir(dir)?;
+    records.into_iter().for_each(take);
     let mut index = open_index(&dir.join("index"))?;
     index.seek(SeekFrom::End(0))?;
     Ok(Loaded {
-        records,
         index,
         index_len: bytes.len() as u64,
         recovery: Recovery {

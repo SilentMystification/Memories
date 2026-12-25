@@ -976,6 +976,7 @@ version = "0.1.0"
 dependencies = [
  "memories-core",
  "memories-places",
+ "memories-profile",
  "memories-testkit",
 ]
 
@@ -1111,6 +1112,7 @@ name = "memories-ui"
 version = "0.1.0"
 dependencies = [
  "fontdb",
+ "memories-catalog",
  "memories-codec",
  "memories-engine",
  "memories-gpu",
@@ -1118,6 +1120,7 @@ dependencies = [
  "memories-log",
  "memories-profile",
  "memories-testkit",
+ "memories-thumbdb",
  "png",
  "swash",
  "tempfile",

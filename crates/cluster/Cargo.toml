@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 memories-core.workspace = true
 memories-places.workspace = true
+memories-profile.workspace = true
 
 [dev-dependencies]
 memories-testkit.workspace = true

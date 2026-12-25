@@ -7,6 +7,7 @@
 //! New ones go near the group before them.
 
 use crate::pack::{enclose, pack_closely, Circle};
+use memories_profile::scope;
 use std::collections::HashMap;
 
 /// Rounds of pushing neighbors aside.
@@ -107,7 +108,9 @@ fn depth(a: &Circle, b: &Circle) -> f64 {
 pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
     let known = old.iter().flatten().count();
     let mut fresh = circles.to_vec();
+    let step = scope("arrange: pack new");
     pack_closely(&mut fresh);
+    drop(step);
     // Too little to be recognized.
     if known < 2 || known * 4 < circles.len() {
         circles.copy_from_slice(&fresh);
@@ -158,6 +161,7 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
 /// Moves the edge inwards until everything is inside this radius or gives way no
 /// more. Groups in the middle move only as far as they are pushed.
 fn draw_in(circles: &mut [Circle], radius: f64) {
+    let _scope = scope("arrange: draw in").of(circles.len());
     let around = enclose(circles);
     let mut order: Vec<usize> = (0..circles.len()).collect();
     order.sort_by(|&a, &b| circles[b].r.total_cmp(&circles[a].r));

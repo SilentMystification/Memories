@@ -2,7 +2,7 @@ use crate::things::{needs_trips, place_keys, run_searches, Facts, PlaceKeys, Sea
 use crate::trips::Trips;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::{
-    fields, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE, NO_LOCATION,
+    fields, Column, Columns, Condition, Folder, Snapshot, Value, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
 use memories_core::{FolderId, PhotoId, ThumbSize};
@@ -10,6 +10,7 @@ use memories_profile::scope;
 use memories_thumbdb::{Info, Reader};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::ops::Index;
 use std::sync::Arc;
 
 /// What the base layer needs to draw a photo. Uploaded to the GPU as is.
@@ -74,7 +75,9 @@ pub struct Scene {
     pub criteria: Vec<Criterion>,
     /// See [`crate::Preferences::spacing`].
     pub spacing: u8,
-    pub layout: Layout,
+    pub layout: Arc<Layout>,
+    /// The same number means the same arrangement. 0 if it is not remembered.
+    pub arranged: u64,
     /// Name of each group in `layout`.
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
@@ -237,6 +240,113 @@ pub(crate) struct Request {
     pub search: String,
     /// Shows one photo of each burst.
     pub bursts: bool,
+    /// An arrangement and its [`Scene::arranged`], to use again if it would be the same.
+    pub last: Option<(u64, Arc<Layout>)>,
+}
+
+/// Sums up what decides where photos go. Not safe against somebody who looks for two
+/// inputs with the same result, but nobody gains anything from that.
+struct Sum(u64);
+
+impl Sum {
+    fn add(&mut self, value: u64) {
+        self.0 = (self.0 ^ value).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 ^= self.0 >> 29;
+    }
+
+    fn all(&mut self, values: impl ExactSizeIterator<Item = u64>) {
+        self.add(values.len() as u64);
+        values.for_each(|value| self.add(value));
+    }
+
+    /// Everything that [`layout`] reads, except where photos and groups were before: from
+    /// there on, it would put them there again.
+    fn of(
+        photos: &Columns,
+        (fields, places, trips): (&[Field], &PlaceKeys, &[i64]),
+        shown: &[u32],
+        criteria: &[Criterion],
+        spacing: u8,
+    ) -> u64 {
+        let mut sum = Self(spacing as u64 + 1);
+        for criterion in criteria {
+            sum.all(
+                criterion
+                    .name()
+                    .bytes()
+                    .map(u64::from)
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            );
+        }
+        sum.all(shown.iter().map(|&row| row.into()));
+        sum.all(photos.id.iter().map(|id| id.0));
+        sum.all(photos.taken.iter().map(|&taken| taken as u64));
+        sum.all(photos.device.iter().map(|&device| device.into()));
+        sum.all(photos.folder.iter().map(|folder| folder.0 as u64));
+        let sizes = photos.width.iter().zip(&photos.height);
+        sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
+        sum.all(trips.iter().map(|&key| key as u64));
+        for (level, keys) in places {
+            if criteria.contains(&Criterion::Location(*level)) {
+                sum.all(keys.iter().map(|&key| key as u64));
+            }
+        }
+        for field in fields {
+            sum.add(field.id.into());
+            sum.all(field.keys.iter().map(|&key| key as u64));
+            sum.all(
+                field
+                    .members
+                    .iter()
+                    .map(|&(row, n)| (row as u64) << 32 | n as u64),
+            );
+        }
+        sum.0.max(1)
+    }
+}
+
+/// What [`layout`] reads of all photos, each in one piece. Only made when it is needed,
+/// because that is a copy.
+struct Whole {
+    id: Vec<PhotoId>,
+    taken: Vec<i64>,
+    device: Vec<u32>,
+    folder: Vec<FolderId>,
+    width: Vec<u32>,
+    height: Vec<u32>,
+}
+
+impl Whole {
+    fn of(photos: &Columns) -> Self {
+        Self {
+            id: photos.id.to_vec(),
+            taken: photos.taken.to_vec(),
+            device: photos.device.to_vec(),
+            folder: photos.folder.to_vec(),
+            width: photos.width.to_vec(),
+            height: photos.height.to_vec(),
+        }
+    }
+
+    fn photos<'a>(
+        &'a self,
+        fields: &'a [Field],
+        places: &'a PlaceKeys,
+        trips: &'a [i64],
+    ) -> Photos<'a> {
+        Photos {
+            fields,
+            places,
+            trips,
+            id: &self.id,
+            taken: &self.taken,
+            device: &self.device,
+            folder: &self.folder,
+            width: &self.width,
+            height: &self.height,
+        }
+    }
 }
 
 /// Whether stored thumbnails belong to this version of the file and are large enough.
@@ -261,6 +371,7 @@ pub(crate) fn build(
         views,
         search,
         bursts,
+        last,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let step = scope("layout: versions").of(snapshot.photos.len());
@@ -295,17 +406,7 @@ pub(crate) fn build(
     drop(step);
     let step = scope("layout: marks");
     let fields = used_fields(facts, &criteria, &best);
-    let input = Photos {
-        fields: &fields,
-        id: &photos.id,
-        taken: &photos.taken,
-        device: &photos.device,
-        folder: &photos.folder,
-        places: &located,
-        trips: &trip_keys,
-        width: &photos.width,
-        height: &photos.height,
-    };
+    let whole = || Whole::of(&photos);
     let share = spacing as f64 / 100.0;
     let all = duplicates.is_some();
     let marks = Arc::new(marks(facts, &best));
@@ -336,11 +437,27 @@ pub(crate) fn build(
         set_marks(scene, marks.clone());
     };
     let step = scope("layout: arrange").of(once.len());
+    let mut arranged = 0;
     let layout = match duplicates {
         // Close together, and without a trace in the places that are remembered.
-        None if searching => Layout::default(),
-        None => layout(input, &once, &criteria, slots, places, share),
-        Some(sets) => duplicate_layout(input, &shown, sets, share),
+        None if searching => Default::default(),
+        None => {
+            let other = (&fields[..], &*located, &trip_keys[..]);
+            arranged = Sum::of(&photos, other, &once, &criteria, spacing);
+            match last.filter(|(sum, _)| *sum == arranged) {
+                Some((_, same)) => same,
+                None => {
+                    let whole = whole();
+                    let input = whole.photos(&fields, &located, &trip_keys);
+                    Arc::new(layout(input, &once, &criteria, slots, places, share))
+                }
+            }
+        }
+        Some(sets) => {
+            let whole = whole();
+            let input = whole.photos(&fields, &located, &trip_keys);
+            Arc::new(duplicate_layout(input, &shown, sets, share))
+        }
     };
     drop(step);
     let step = scope("layout: other windows").of(views.len());
@@ -389,6 +506,7 @@ pub(crate) fn build(
     scene.search = if searching { search } else { String::new() };
     scene.hints = hints;
     scene.bursts = bursts;
+    scene.arranged = arranged;
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -507,7 +625,7 @@ fn rows_with(facts: Facts, value: &Value, best: &HashMap<u32, u32>) -> Vec<u32> 
 
 /// Positions of some photos among all. Both lists are sorted.
 pub(crate) fn rows_of<'a>(
-    all: &'a [PhotoId],
+    all: &'a Column<PhotoId>,
     some: &'a [PhotoId],
 ) -> impl Iterator<Item = u32> + 'a {
     let mut from = 0;
@@ -518,10 +636,18 @@ pub(crate) fn rows_of<'a>(
             from += step;
             step *= 2;
         }
-        let end = (from + step + 1).min(all.len());
-        let found = all[from.min(end)..end].binary_search(photo);
-        from += found.unwrap_or_else(|next| next);
-        found.is_ok().then_some(from as u32)
+        // Between the two last steps.
+        let (mut first, mut end) = (from, (from + step + 1).min(all.len()));
+        while first < end {
+            let middle = first.midpoint(end);
+            if all[middle] < *photo {
+                first = middle + 1;
+            } else {
+                end = middle;
+            }
+        }
+        from = first;
+        (all.get(from) == Some(photo)).then_some(from as u32)
     })
 }
 
@@ -547,7 +673,7 @@ fn view_scene(
         .collect();
     rows.sort_unstable();
     rows.dedup();
-    fn pick<T: Copy>(column: &[T], rows: &[u32]) -> Vec<T> {
+    fn pick<T: Copy>(column: &impl Index<usize, Output = T>, rows: &[u32]) -> Vec<T> {
         rows.iter().map(|&row| column[row as usize]).collect()
     }
     let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
@@ -593,6 +719,7 @@ fn view_scene(
         placed.row = rows[placed.row as usize];
     }
     let criteria = view.criteria.clone();
+    let layout = Arc::new(layout);
     assemble(facts, criteria, layout, None, &view.title, epoch)
 }
 
@@ -657,9 +784,13 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
 }
 
 /// Keys for [`Photos::trips`], if they are needed.
-fn trip_keys(criteria: &[Criterion], trips: &Trips, taken: &[i64]) -> Vec<i64> {
+fn trip_keys<'a>(
+    criteria: &[Criterion],
+    trips: &Trips,
+    taken: impl IntoIterator<Item = &'a i64>,
+) -> Vec<i64> {
     if criteria.contains(&Criterion::Trip) {
-        taken.iter().map(|&taken| trips.key(taken)).collect()
+        taken.into_iter().map(|&taken| trips.key(taken)).collect()
     } else {
         Vec::new()
     }
@@ -808,7 +939,7 @@ impl Scene {
 fn assemble(
     facts: Facts,
     criteria: Vec<Criterion>,
-    layout: Layout,
+    layout: Arc<Layout>,
     duplicates: Option<&[DuplicateSet]>,
     title: &str,
     epoch: u32,
@@ -866,6 +997,7 @@ fn assemble(
         criteria,
         spacing: 100,
         layout,
+        arranged: 0,
         labels,
         base,
         places: Default::default(),
@@ -962,21 +1094,21 @@ mod tests {
         let mut rng = Rng(2);
         let photos = Columns {
             id: (1..=count as u64).map(PhotoId).collect(),
-            folder: vec![FolderId(1); count],
-            taken: vec![5; count],
-            device: vec![1; count],
-            location: vec![NO_LOCATION; count],
-            width: vec![6000; count],
-            height: vec![4000; count],
-            source_key: vec![0; count],
+            folder: vec![FolderId(1); count].into(),
+            taken: vec![5; count].into(),
+            device: vec![1; count].into(),
+            location: vec![NO_LOCATION; count].into(),
+            width: vec![6000; count].into(),
+            height: vec![4000; count].into(),
+            source_key: vec![0; count].into(),
             content: (0..count)
                 .map(|_| (rng.next_u64() as u128) << 64 | 1)
                 .collect(),
-            file_size: vec![1000; count],
-            fingerprint: vec![0; count],
-            picture: vec![0; count],
-            condition: vec![Condition::Unknown; count],
-            missing: vec![false; count],
+            file_size: vec![1000; count].into(),
+            fingerprint: vec![0; count].into(),
+            picture: vec![0; count].into(),
+            condition: vec![Condition::Unknown; count].into(),
+            missing: vec![false; count].into(),
         };
         Snapshot {
             photos: Arc::new(photos),
@@ -988,8 +1120,8 @@ mod tests {
     fn chooses_the_best_version() {
         let mut snapshot = library(7);
         let photos = Arc::make_mut(&mut snapshot.photos);
-        photos.picture = vec![1, 1, 1, 0, 0, 1, 0];
-        photos.width = vec![3000, 6000, 6000, 100, 100, 6000, 100];
+        photos.picture = vec![1, 1, 1, 0, 0, 1, 0].into();
+        photos.width = vec![3000, 6000, 6000, 100, 100, 6000, 100].into();
         photos.taken[1] = NO_DATE;
         photos.file_size[5] = 2000;
         // Row 6 is identical to row 0, but came after the last search.
@@ -1015,7 +1147,7 @@ mod tests {
     fn a_copy_tells_where_the_best_version_was_taken() {
         let mut snapshot = library(3);
         let at = [52_000_000, 13_000_000];
-        Arc::make_mut(&mut snapshot.photos).location = vec![NO_LOCATION, at, [1, 1]];
+        Arc::make_mut(&mut snapshot.photos).location = vec![NO_LOCATION, at, [1, 1]].into();
         let versions = HashMap::from([(0, vec![0, 1])]);
         let new = with_borrowed_facts(snapshot, &versions);
         assert_eq!(new.photos.location, [at, at, [1, 1]]);
@@ -1027,8 +1159,8 @@ mod tests {
     fn measure_a_million_photos() {
         let mut snapshot = library(1_000_000);
         let photos = Arc::make_mut(&mut snapshot.photos);
-        for (i, picture) in photos.picture[..100_000].iter_mut().enumerate() {
-            *picture = (i as u64 / 2) * 2 + 1;
+        for i in 0..100_000 {
+            photos.picture[i] = (i as u64 / 2) * 2 + 1;
         }
         let shown: Vec<u32> = (0..1_000_000).collect();
         let start = std::time::Instant::now();

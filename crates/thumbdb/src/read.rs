@@ -1,5 +1,6 @@
 use crate::files::read_at;
 use crate::format::{Kind, Location, Meta, CHECKSUM, TINY};
+use crate::table::Table;
 use crate::Error;
 use memories_core::{PhotoId, ThumbSize};
 use std::collections::HashMap;
@@ -48,7 +49,7 @@ impl Entry {
 
 #[derive(Default)]
 pub(crate) struct Contents {
-    pub entries: HashMap<PhotoId, Entry>,
+    pub entries: Table,
     pub small: HashMap<u32, Arc<File>>,
     pub large: HashMap<u32, Arc<File>>,
 }
