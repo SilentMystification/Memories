@@ -4,6 +4,8 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 
 ## 2026-12-25: location, keywords, zoom (branch `cloud/location-grouping`)
 - The user about the wheel, after trying it: "doing 2 zoom ins puts me in a a spot I'm not expecting. Perhaps we need to zoom in on the average of the mouse location and the photo center until it gets larger". Done like that.
+- The user explained it later: the first turn moves the picture away from under the mouse, so the second one is "outside of the picture" and does not zoom into it. So the picture must stay under the mouse at every turn. That comes before moving it to the middle. Constant: `MOUSE_INSIDE` in `ui/src/camera.rs`.
+- **The user builds locally and only needs work pushed to a branch.** No `dev/` branches for builds unless asked.
 - The user asked for "a keywords system that we can tag arbitrary things with that we can click on", for pictures "but we should be able to do it on more than that". Chosen by the assistant: photos and all groups on the screen can have them, a group passes them on to its photos, also later ones, and a click on a keyword shows everything that has it.
 - Location: one button and a slider from neighborhood to continent. Coordinates never leave the computer. GeoNames has to be named (CC BY 4.0).
 - Chosen by the assistant: districts and suburbs belong to the large city at the level "City", or the Eiffel Tower would be in "Paris 16 Passy".

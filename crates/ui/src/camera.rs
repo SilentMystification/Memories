@@ -67,6 +67,9 @@ const MAGNIFIED: f64 = 8.0;
 /// Until a photo has this share of its size in the whole window, the mouse counts as
 /// much as its middle, and from the second one on only its middle.
 const MOUSE_COUNTS: [f64; 2] = [0.2, 0.6];
+/// The mouse stays within this share of a photo that is zoomed in on: first while
+/// it is small, where the rest is for its tilt and drift, and then once it is large.
+const MOUSE_INSIDE: [f64; 2] = [0.6, 0.95];
 
 /// Seconds for the remaining distance to shrink to a third.
 const SMOOTHNESS: f64 = 0.075;
@@ -176,6 +179,9 @@ impl Camera {
     /// once it fills it. Then this returns false and does nothing: the user looks at
     /// a part of it.
     ///
+    /// It never moves away from under the mouse, or the next turn of the wheel would
+    /// be beside it. So it gets to the middle only as fast as it grows.
+    ///
     /// Starts from where the camera is heading, so quick turns of the wheel lead to
     /// the same place as slow ones.
     pub fn zoom_on(&mut self, at: Point, [x, y]: [f64; 2], size: [f64; 2], factor: f32) -> bool {
@@ -184,21 +190,28 @@ impl Camera {
             return false;
         }
         let from = self.goal().view;
+        let from_zoom = from.zoom;
         let zoom = (from.zoom * factor as f64).min(self.limits().1);
         let grown = zoom / from.zoom;
         // What is left of the way to the middle in pixels, if only the photo counted.
         let rest = (1.0 - zoom / fit).max(0.0) / (1.0 - from.zoom / fit).max(1e-9);
-        let left = grown.powi(-2).min(rest) / grown;
+        let left = grown.powi(-2).min(rest);
         let share =
             ((zoom / fit - MOUSE_COUNTS[0]) / (MOUSE_COUNTS[1] - MOUSE_COUNTS[0])).clamp(0.0, 1.0);
-        let photo = 0.5 + 0.5 * share * share * (3.0 - 2.0 * share);
+        let large = share * share * (3.0 - 2.0 * share);
+        let inside = MOUSE_INSIDE[0] + (MOUSE_INSIDE[1] - MOUSE_INSIDE[0]) * large;
         let middle = self.center();
-        let between = |from: f64, center: f64, i: usize| {
-            // Where the view would be if only the mouse counted.
-            let away = at[i] as f64 - middle[i];
-            let mouse = from + away * (grown - 1.0) / zoom;
-            let centered = center + (from - center) * left;
-            mouse + (centered - mouse) * photo
+        // All from the middle of the window, in pixels.
+        let goal = |from: f64, center: f64, i: usize| {
+            let mouse = at[i] as f64 - middle[i];
+            let before = (center - from) * from_zoom;
+            // Where the photo would be if only the mouse counted, and only the photo.
+            let (held, centered) = (mouse + (before - mouse) * grown, before * left);
+            let after = held + (centered - held) * (0.5 + 0.5 * large);
+            // Not past the middle.
+            let after = if after * before < 0.0 { 0.0 } else { after };
+            let most = size[i] / 2.0 * zoom * inside;
+            center - after.clamp(mouse - most, mouse + most) / zoom
         };
         self.fling = [0.0; 2];
         self.anchor = None;
@@ -206,8 +219,8 @@ impl Camera {
         self.flying = false;
         self.zoom_point = [x, y];
         self.target = View {
-            x: between(from.x, x, 0),
-            y: between(from.y, y, 1),
+            x: goal(from.x, x, 0),
+            y: goal(from.y, y, 1),
             zoom,
         };
         true
@@ -466,8 +479,9 @@ mod tests {
         };
         let mut before = off(&camera);
         assert!(before > 100.0);
+        let at = camera.to_window(photo[0], photo[1]);
         while {
-            let at = camera.to_window(photo[0], photo[1]);
+            // The mouse stays where it was, over the photo.
             camera.zoom_on(at, photo, [0.8, 0.6], 1.25)
         } {
             finish(&mut camera);
@@ -483,12 +497,12 @@ mod tests {
     /// halfway between the photo in the middle and the mouse where it was.
     #[test]
     fn a_small_photo_and_the_mouse_count_the_same() {
-        let photo = [120.0, -90.0];
-        let at = [700.0, 250.0];
+        let (photo, size) = ([120.0, -90.0], [200.0, 150.0]);
+        let at = camera().to_window(photo[0] + 25.0, photo[1] - 15.0);
         let zoom = |frames: usize| {
             let mut camera = camera();
             for _ in 0..2 {
-                assert!(camera.zoom_on(at, photo, [0.8, 0.6], 1.25));
+                assert!(camera.zoom_on(at, photo, size, 1.25));
                 (0..frames).for_each(|_| {
                     camera.update(1.0 / 120.0);
                 });
@@ -502,7 +516,7 @@ mod tests {
 
         let mut once = camera();
         let before = once.to_window(photo[0], photo[1]);
-        assert!(once.zoom_on(at, photo, [0.8, 0.6], 1.25));
+        assert!(once.zoom_on(at, photo, size, 1.25));
         finish(&mut once);
         let after = once.to_window(photo[0], photo[1]);
         for (i, middle) in [500.0, 400.0].into_iter().enumerate() {
@@ -512,6 +526,52 @@ mod tests {
                 (after[i] - (mouse + centered) / 2.0).abs() < 0.5,
                 "{after:?}"
             );
+        }
+    }
+
+    /// Wherever on a photo the mouse is, it is still there after every turn of the
+    /// wheel, and all the way in between.
+    #[test]
+    fn a_photo_never_leaves_the_mouse_while_zooming_in() {
+        let (photo, size) = ([120.0, -90.0], [0.8, 0.6]);
+        for quick in [1, 3] {
+            for (x, y) in [
+                (0.0, 0.0),
+                (0.38, 0.28),
+                (-0.38, 0.28),
+                (0.38, -0.28),
+                (-0.3, 0.0),
+            ] {
+                let mut camera = camera();
+                // The photo is as large as in a cloud, and far from the middle.
+                camera.view = View {
+                    x: photo[0] - 4.0,
+                    y: photo[1] + 3.0,
+                    zoom: 90.0,
+                };
+                camera.target = camera.view;
+                let at = camera.to_window(photo[0] + x, photo[1] + y);
+                let mut turns = 0;
+                loop {
+                    let more = (0..quick).all(|_| camera.zoom_on(at, photo, size, 1.25));
+                    for _ in 0..200 {
+                        camera.update(1.0 / 120.0);
+                        let [px, py] = camera.to_canvas(at);
+                        let on = [px - photo[0], py - photo[1]];
+                        assert!(
+                            on[0].abs() <= 0.4 && on[1].abs() <= 0.3,
+                            "{on:?} from {x} {y} after {turns} turns"
+                        );
+                    }
+                    if !more {
+                        break;
+                    }
+                    turns += 1;
+                    assert!(turns < 40);
+                }
+                let [px, py] = camera.to_window(photo[0], photo[1]);
+                assert!((px - 500.0).hypot(py - 400.0) < 1.0, "{px} {py}");
+            }
         }
     }
 

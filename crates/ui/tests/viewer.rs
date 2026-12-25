@@ -474,31 +474,41 @@ fn the_first_setup_can_be_opened_again() {
     assert_eq!(test.shared.folders().len(), 1);
 }
 
-/// Zooming in brings the photo under the mouse closer to the middle, and the same one with
-/// the next turn of the wheel, although others pass below the mouse.
+/// Zooming in brings the photo under the mouse to the middle, but never away from under
+/// the mouse, so that the next turn of the wheel is still on it. Also at its edge, and
+/// after small movements of the hand.
 #[test]
 fn the_wheel_zooms_in_on_the_photo_under_the_mouse() {
     let Some(mut test) = Test::new() else { return };
-    let photos = 0..9;
     let far = |t: &Test, i: usize| {
         let [x, y] = t.viewer.photo_position(i);
         (x - 400.0).hypot(y - 300.0)
     };
-    let photo = photos.max_by(|a, b| far(&test, *a).total_cmp(&far(&test, *b)));
-    let photo = photo.unwrap();
-    test.tap(Mouse, test.viewer.photo_position(photo));
-    assert_eq!(test.viewer.selected(), Some(photo));
+    let photo = (0..9)
+        .max_by(|a, b| far(&test, *a).total_cmp(&far(&test, *b)))
+        .unwrap();
     let start = far(&test, photo);
-    let at = test.viewer.photo_position(photo);
-    test.input(Input::Move(Mouse, 7, at));
-    for notch in 0..8 {
-        // The library changes meanwhile, as it does during an import.
-        if notch == 0 {
-            test.input(Input::Key(Key::Digit(3)));
-        }
-        test.input(Input::Wheel(at, 1.0));
-        test.until("stars", |t| !t.viewer.scene().marks.is_empty());
+    let [x, y] = test.viewer.photo_position(photo);
+    let mut at = [0.0; 2];
+    for edge in [0.0, 0.25] {
+        test.input(Input::Key(Key::Home));
         test.rest();
+        let [x, y] = if edge == 0.0 {
+            [x, y]
+        } else {
+            test.viewer.photo_position(photo)
+        };
+        // On the side that is away from the middle, which it would leave first.
+        let out = edge * test.viewer.view().zoom as f32 / start;
+        at = [x + (x - 400.0) * out, y + (y - 300.0) * out];
+        test.input(Input::Move(Mouse, 7, at));
+        test.rest();
+        for notch in 0..12 {
+            // One that is under the mouse gets a line.
+            assert_eq!(test.viewer.hovered(), Some(photo), "{edge} after {notch}");
+            test.input(Input::Wheel(at, 1.0));
+            test.rest();
+        }
     }
     assert!(far(&test, photo) < 0.2 * start, "{start}");
     // Once it fills the window, the mouse tells which part to see.
@@ -519,45 +529,41 @@ fn the_wheel_zooms_in_on_the_photo_under_the_mouse() {
     assert!((after[0] - before[0]).hypot(after[1] - before[1]) < 0.01);
 }
 
-/// The mouse is at the outer edge of a photo, so the photo leaves it on the way to the
-/// middle. Changes of the library, as during an import, must not make the wheel
-/// forget which one it was.
+/// The hand moves a little, so that the mouse is just beside the photo. Changes of the
+/// library, as during an import, must not make the wheel forget which one it was.
 #[test]
 fn the_wheel_keeps_its_photo_when_the_library_changes() {
     let Some(mut test) = Test::new() else { return };
-    let away = |t: &Test, i: usize| {
+    let from_middle = |t: &Test, i: usize| {
         let [x, y] = t.viewer.photo_position(i);
-        [x - 400.0, y - 300.0]
-    };
-    let far = |t: &Test, i: usize| {
-        let [x, y] = away(t, i);
-        x.hypot(y)
+        ([x, y], (x - 400.0).hypot(y - 300.0))
     };
     let photo = (0..9)
-        .max_by(|a, b| far(&test, *a).total_cmp(&far(&test, *b)))
+        .max_by(|a, b| {
+            let far = |i: usize| from_middle(&test, i).1;
+            far(*a).total_cmp(&far(*b))
+        })
         .unwrap();
     test.tap(Mouse, test.viewer.photo_position(photo));
     assert_eq!(test.viewer.selected(), Some(photo));
-    let ([x, y], [dx, dy]) = (test.viewer.photo_position(photo), away(&test, photo));
-    // Nearly a third of its longer side farther out than its middle.
-    let out = 0.27 * test.viewer.view().zoom as f32 / dx.hypot(dy);
-    let at = [x + dx * out, y + dy * out];
-    let start = far(&test, photo);
+    let ([x, y], far) = from_middle(&test, photo);
+    // So many pixels farther out than the photo.
+    let beyond = |by: f32| [x + (x - 400.0) / far * by, y + (y - 300.0) / far * by];
+    let edge = 0.27 * test.viewer.view().zoom as f32;
     test.input(Input::Key(Key::Digit(3)));
-    for _ in 0..4 {
-        test.input(Input::Wheel(at, 1.0));
-    }
+    test.input(Input::Wheel(beyond(edge), 1.0));
     test.until("stars", |t| !t.viewer.scene().marks.is_empty());
     test.rest();
-    for _ in 0..7 {
+    // Less than what counts as another place.
+    let at = beyond(edge + 23.0);
+    test.input(Input::Move(Mouse, 7, at));
+    test.rest();
+    assert_ne!(test.viewer.hovered(), Some(photo), "beside it");
+    for _ in 0..8 {
         test.input(Input::Wheel(at, 1.0));
         test.rest();
+        assert_eq!(test.viewer.hovered(), Some(photo));
     }
-    assert!(
-        far(&test, photo) < 0.3 * start,
-        "{} of {start}",
-        far(&test, photo)
-    );
 }
 
 #[test]

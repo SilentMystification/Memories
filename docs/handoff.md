@@ -12,11 +12,11 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
   - `growth_and_new_ones_change_little` was right: large new groups were put at the edge and wasted space. `settle.rs` now pushes the edge inwards (`draw_in`). The worst case grew 1.26 times instead of 1.52. Years inside a device needed up to 1.93 times the width of a new arrangement, now about 1.08.
   - The closest photo density (65%) moves photos a little more than the test allowed: half of them by 0.61 of a photo. Only that limit was raised.
 - `the_wheel_zooms_in_on_the_photo_under_the_mouse` never failed in the cloud, so the cause on the laptop is **not proven**. Found on the way and corrected: when the library changed during a zoom, for example at the end of an import, the wheel forgot its photo and took what was under the mouse by then (test: `the_wheel_keeps_its_photo_when_the_library_changes`).
-- The wheel zooms between the mouse and the middle of the photo while that is small.
+- The wheel zooms between the mouse and the middle of the photo while that is small, and the photo stays under the mouse at every turn.
 - Grouping by location, and keywords. See `docs/architecture.md`.
 
 **Not verified:**
-- Whether the new zoom feels right. Constant: `MOUSE_COUNTS` in `ui/src/camera.rs`.
+- Whether the new zoom feels right. Constants: `MOUSE_COUNTS` and `MOUSE_INSIDE` in `ui/src/camera.rs`.
 - Locations of real photos: only files made for the tests were read. For Canon CR3 the location comes from the box `CMT4`, tested with a file built like one. If GPS data of a RAW file is beyond its first 128 KB, it is not found, unless the preview has it.
 - Photos of the iOS library have no location yet; `AlbumPhoto` would have to carry it.
 - Speed on a real library.

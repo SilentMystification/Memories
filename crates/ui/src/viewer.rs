@@ -1939,6 +1939,11 @@ impl Viewer {
     }
 
     #[doc(hidden)]
+    pub fn hovered(&self) -> Option<usize> {
+        self.motion.hovered()
+    }
+
+    #[doc(hidden)]
     pub fn selected(&self) -> Option<usize> {
         self.selected
     }
