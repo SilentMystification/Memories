@@ -1,0 +1,16 @@
+[package]
+name = "memories-thumbdb"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+crc32fast.workspace = true
+memories-core.workspace = true
+
+[dev-dependencies]
+memories-testkit.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

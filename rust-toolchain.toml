@@ -1,0 +1,6 @@
+# Pinned so that a new Rust release cannot break the build by itself. Raise it
+# deliberately, together with fixes for new lints.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

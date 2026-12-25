@@ -1,0 +1,135 @@
+# Handoff: cloud/m1-engine
+
+Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
+
+## Faster originals: cloud/faster-originals
+Written 2026-12-25, after the first trial on the user's PC showed a long wait for the full resolution. `docs/architecture.md` describes what happens now.
+
+Measured on 4 cloud cores with lavapipe, a software GPU, synthetic JPEGs of 24 and 60 MP, best of 3 to 5. **This says nothing about a real GPU.** Milliseconds from the command until the original starts to show, with `zoom_speed`:
+
+| | Before | After |
+|---|---|---|
+| Opening a photo | 980 to 1040 | 210 to 400 |
+| Turning the wheel | 1380 to 1480 | 560 to 670 |
+
+The wheel turns a notch every 40 ms there, so the photo outgrows its thumbnail only after 510 to 600 ms; the original now shows 0 to 110 ms after that instead of 850 to 960 ms. The 0.18 s fade follows.
+
+One original on one thread, with `load_speed`: a 24 MP JPEG took 0.1 s to decode and 0.24 s more to convert and turn on its side; now 0.1 s altogether. At 60 MP it was 0.25 s and 0.6 s more; now 0.26 s.
+
+To do on a real PC: run both tools (see `docs/development.md`), and watch whether zooming stutters while a large original is copied to the GPU, which takes 24 MiB per frame.
+
+Not done:
+- Decoding one photo on several cores or on the GPU. It is what takes longest now. Restart markers are rare in camera files, so it needs a fast decoder of our own that guesses its way in, as `entropy.rs` does slowly.
+- A cache of decoded originals in RAM.
+- Larger or adaptive upload steps: a software GPU cannot show what costs a frame.
+
+Defaults that were chosen without asking: loading starts at 0.6 of the thumbnail's size; at most two photos while the view moves; a large photo is decoded for the window's longer side at least; neighbors of an open photo are loaded ahead; 1 GiB of originals on discrete GPUs; the fade stays linear and 0.18 s.
+
+## Try it first
+`cargo run --release -p memories-app`, then choose a folder. `docs/building.md` starts from an empty machine and ends with a list for the first test on a real GPU. `docs/development.md` has controls and tools.
+
+## Done
+| Part | State |
+|---|---|
+| Workspace | Passes fmt, clippy and tests. The untested code compiled as it was; formatting was the only failure. |
+| `codec` | Coefficients match zune-jpeg. CPU decoding, orientation, resizing in linear light, BC1. |
+| `scheduler` | Priorities, cancellation, batches, bounded queues. Submitting never waits for work. |
+| `thumbdb` | Append-only packs and index. Survives truncation at the tested points, damage and a lost index. |
+| `catalog` | SQLite with one writer thread; columns in memory. |
+| `cluster` | Nested groups, stable slots, no overlaps. |
+| `gpu`, GPU JPEG | Complete, from compressed file to BC1, and used for imports after a trial on the user's own photos. Correct on software GPUs; never run on a real one. |
+| `ingest`, `engine` | Scan, EXIF, RAW+JPEG pairing, offline drives, folder watching, moved photos, thumbnails, originals. |
+| `duplicates` | Finds identical, resized, recompressed and converted copies. Settings, then "Find duplicates". |
+| Damaged and missing files | The next best version is shown and marked. |
+| CI | Tests on three systems, builds as artifacts on pull requests, a release for each merge into `main`. The release step has never run. |
+| `ui`, `app` | Zoomable canvas, settings, five themes, touch, mouse and keyboard. |
+| Groups, tags, stars, colors | From the menu, with autocomplete. `Person: Anna` makes a field of its own to group by. |
+| Android, iOS | Built by CI, with tabs instead of windows. Both show photos on emulated phones. Never run on a real one. |
+| Adding photos | Drop files and folders onto a window, or use "Import photos": show, copy or move them. Dragging two files with a simulated mouse and copying them worked under X11. On Windows only copying was tried, under Wine; **dropping was not tried on Windows and macOS**. Under Wayland the window library does not support it. |
+| Welcome screen | Shown until there is a folder. **The text in `crates/ui/src/welcome.txt` is a placeholder for the user to write.** |
+| Docker build | `packaging/docker/build.sh` made the Windows and Linux programs here. `build.cmd` for Windows was not run. |
+| Notifications | Cards in the app; optionally those of the system, off by default. |
+
+## Checks that passed
+Linux x86-64, Rust 1.100.1, Mesa lavapipe (a software GPU):
+- `cargo fmt --all --check`
+- `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test --workspace`
+- The app opened a window under Xvfb and drew a library of 1,500 synthetic photos.
+- System notifications: under Xvfb, `notify-send` delivered them to a stand-in D-Bus service, only while another window was in front.
+- Windows, from Linux with MinGW, commit `7c7b24f`: `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings` and the release build. That program ran under Wine 9 with Vulkan (lavapipe): it opened its window, imported 60 synthetic photos and showed them, wrote `log.txt`, and explained a wrong option in a message. Wine needs fonts in `C:\Windows\Fonts`, or there is no text. Direct3D 12 was not part of this. The MSVC build in `building.md` was last done by CI, for `e2511fc`.
+- The Linux steps of `building.md` from a fresh clone, on a machine that had the tools already. The installation commands for Windows and macOS were not tried.
+
+CI for `cf2e0af`: lint, the tests on Windows and macOS, the builds and both phone trials passed. The Linux tests crashed in the Vulkan loader, which is solved, see "Decisions to know about".
+- Android: 60 photos on an emulator, it survives switching apps, and a long press opens the menu.
+- iOS simulator: 78 photos, of which 18 come from the Photos library; 12 copies are then hidden behind their best version. It survives switching apps. The access was granted by the script, so nobody has pressed "Allow" yet.
+
+## Measured
+4 virtual cores of an Intel Xeon at 2.3 GHz, release build. Nothing here says anything about GPU speed.
+
+| What | Result |
+|---|---|
+| Layout of 1M photos | 0.15 to 0.24 s depending on grouping |
+| Loading a catalog of 1M photos | 0.23 s |
+| Inserting 1M photos into the catalog | 6.0 s |
+| Thumbnails of one 24 MP JPEG on one core | 0.14 s: decoding 0.10 s, resizing and BC1 0.05 s |
+| Layout of 1M photos by tags, several per photo | 0.3 to 0.7 s |
+| Choosing the version to show, 1M photos | 0.16 s |
+| Comparing 1M fingerprints for duplicates | 9.6 s, without reading thumbnails |
+| Synchronization passes, synthetic 4:2:0 at quality 95 | 18 with 1024-bit subsequences, 10 with 2048 |
+
+At 0.14 s per photo, 1M photos need about 39 core-hours, or 5 hours on 8 such cores. That is why imports use the GPU. `gpu_speed` shows what yours can do.
+
+## Not verified
+- **Any real GPU**, and any speed on one. Everything was drawn by lavapipe. The user has since run a release build on Windows; the changes above were not tried there.
+- Windows and macOS: windows, folder dialog, touch, high-DPI screens. Touch was tested by feeding the viewer events, not with a touchscreen.
+- System notifications on Windows and macOS: the code compiles for both, but nobody has seen one.
+- Real photos, except one from an iPhone 14 Pro (HEIC) that came with another library. **No real RAW file of any camera was tested**, only files built like them.
+- The app with 1M photos. Only layout and catalog were measured at that size.
+- Direct3D 12 and Metal run only in CI, on the virtual or software GPUs of its machines.
+
+## Missing
+- Photos from the iOS library have no camera name, because that would mean reading each file. Their time is that of the phone's time zone.
+- On phones: system notifications, the system's keyboard (names are typed on keys of the app, without accents), choosing other folders, and compressed textures for GPUs without BC1.
+- System notifications appear under the name of PowerShell on Windows and of the Script Editor on macOS, because the app is not installed there. Their titles start with "Memories:". Clicking one does not open the app.
+- Thumbnails made before color profiles were supported are not made again. Delete the `thumbs` folder in the data directory to redo them; photos and their positions are kept.
+- On Windows, watching keeps an imported folder open, so a USB drive may refuse to eject while the app runs.
+- GPU decoding of originals for viewing, and of progressive files.
+- Selecting any set of photos. A photo or a whole group can be opened in a window or added to a group.
+- Stars and groups are only in the catalog. They are not read from or written to XMP, so Lightroom does not see them, and removing a folder from the library forgets them.
+- The memory slider. RAM and VRAM percentages are stored but not used; the UI has fixed cache sizes, so no slider is shown.
+- Wide-gamut screens: photos are converted to sRGB, so colors beyond it are clipped.
+- Color profiles based on lookup tables, and CMYK.
+- Developing RAW data. Only the preview inside a RAW file is shown.
+- Photos imported but not yet turned into thumbnails have no hash, so they are not recognized if they move before that.
+- Reclaiming space in ThumbDB after photos are removed or replaced.
+- Thumbnails on screen are not refreshed when the photo file changes, until they leave the cache.
+
+## Duplicates: limits
+- The limits were tuned on synthetic pictures. Please try them on real ones, burst shots above all.
+- Cropped, rotated or edited copies are not found, by intention.
+- A copy whose capture time was changed is not found.
+- Two burst shots of the same second that differ only in tiny details could be taken for copies.
+- Damage check, 200 synthetic JPEGs each: 512 lost bytes were found every time, 30 changed bytes in 64%, one changed bit in 22%. No false alarm on 36 intact files of other programs. In progressive JPEGs only a missing end is found, and not always.
+- A larger file that was deleted on purpose is marked as missing at its smaller copies until its folder is removed from the library.
+- The view does not update by itself. Search again after adding photos.
+- Converted copies are hidden behind the best version without being asked. If a burst shot is ever taken for a copy, it is hidden as well, until the marker is opened.
+
+## Decisions to know about
+- GPU objects have no debug names unless `WGPU_DEBUG=1`. With names, the Vulkan loader of Ubuntu 26.04 crashed when several threads used GPUs: `crates/gpu/tests/threads.rs` failed 8 of 8 times with them and never without. Only development builds were affected.
+- Small and large thumbnails are in separate packs, so zoomed-out views read little.
+- One worker per lane is kept free of import work, so viewing stays responsive.
+- `ThumbDb` starts a new pack after a crash instead of cutting the old one.
+- An empty folder that used to have photos counts as disconnected, not as everything deleted.
+- JPEGs with components named R, G, B go to the CPU decoder.
+
+## Decided by the user, 2026-12-24
+- The UI of this branch is the one to keep.
+- HEIC and lone RAW files are shown. Every picture appears once with a marker, in its version with the most pixels.
+- RAW files are recognized by content after they move.
+- The first grouping is year, then day.
+- Photos can be moved into the library, which removes the originals after a check. This is the only exception to the rule that photos are never changed.
+
+## Questions for the user
+1. Could you run `gpu_speed` and `disk_speed` on your machines? See `docs/development.md`. They decide the block size of the decoder, the number of parallel reads, and whether the second GPU helps.
+2. Do RAW files of your cameras show the right preview, upright and with date and camera?

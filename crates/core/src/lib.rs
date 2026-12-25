@@ -1,0 +1,17 @@
+//! Types shared by every Memories crate. No I/O, threads or GPU code here.
+
+pub mod job;
+pub mod settings;
+pub mod thumb;
+
+pub use job::Priority;
+pub use settings::Settings;
+pub use thumb::{PhotoSource, ThumbSize};
+
+/// Identifies a photo in the catalog. Stable across restarts and never reused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct PhotoId(pub u64);
+
+/// Identifies an imported root folder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FolderId(pub u32);

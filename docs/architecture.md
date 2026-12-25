@@ -1,0 +1,137 @@
+# Architecture
+
+```
+UI (render thread) --commands--> Engine --> Scheduler --> CPU workers / I/O / GPU 0..n
+       ^                           |
+       +---- snapshots, events ----+--> Catalog (metadata) + ThumbDB (pixels)
+```
+
+Cargo workspace; each crate has one owner at a time, so agents can work in parallel:
+
+| Crate | Responsibility |
+|---|---|
+| `core` | IDs, shared types, traits, errors, settings |
+| `scheduler` | Priorities, cancellation, batching, backpressure |
+| `gpu` | Device discovery, memory budgets, compute batches |
+| `codec` | JPEG parser, GPU JPEG decoder, CPU fallback, RAW previews, HEIC |
+| `catalog` | Photo metadata, folders, inferred values |
+| `thumbdb` | Packed thumbnail storage |
+| `ingest` | Scan, EXIF, change detection, RAW+JPEG pairing |
+| `cluster` | Nested grouping and scatter layout |
+| `duplicates` | Recognizing copies of the same picture |
+| `engine` | UI-independent API over everything above |
+| `ui` | Renderer, text, vector icons, widgets, photo canvas |
+| `app` | Executable, windows, native folder picker |
+| `testkit` | Synthetic libraries, image comparison, benchmarks |
+
+`engine` is the portable API the prompt asks about. It runs in-process, so it adds no serialization cost.
+
+**Scheduler.** Priority order: visible now, near the viewport, import, maintenance. Off-screen requests are cancelled. `wgpu` shares one queue per device between drawing and compute, so background GPU batches are kept to a few milliseconds.
+
+**Two GPUs.** One GPU renders. A second takes whole import batches, and every stage for a photo stays on one GPU. A short startup benchmark decides whether the second GPU is worth using. Single-GPU systems use the same path.
+
+**GPU JPEG decoder** (highest-risk component)
+1. CPU parses headers and packs many files into one upload.
+2. Shaders do parallel Huffman decoding (self-synchronizing subsequences, or restart markers when present), then DC prefix sum, dequantization, inverse DCT and color conversion.
+3. Thumbnails use a reduced-size inverse DCT, then resize and texture compression on the same GPU.
+4. Any validation failure sends that file to the CPU decoder. One bad file cannot fail its batch.
+
+Photos are decoded at 1/8, 1/4, 1/2 or full size, whichever just covers the largest thumbnail, and only the coefficients that size needs are kept. A 24 MP photo keeps 6 of 64 for 512 px.
+
+**Trusting a GPU.** For the first batch on each GPU, the CPU makes some of the same thumbnails. The GPU is used only if they look alike and it is faster than all CPU cores together. Anything it cannot handle, such as progressive or damaged files, goes to the CPU. Imports use their own `wgpu` device, so their submissions never hold a lock that drawing needs. With two GPUs, each takes whole batches.
+
+EXIF orientation is applied, and color profiles are converted to sRGB: embedded ones made of curves and a matrix, which covers Display P3, Adobe RGB and ProPhoto, and Adobe RGB that a camera marked only in EXIF.
+
+**ThumbDB.** Append-only pack files plus an index, written in large sequential blocks. Thumbnails are stored GPU-compressed (BC1), so viewing needs no decode step.
+
+The longest side is a power of two. The user picks the maximum, from 8 up to the hard cap `ThumbSize::MAX` (currently 1024). The default is 512. Every smaller power of two down to 8 px is stored too. Photos are never upscaled.
+
+| Maximum | Per 3:2 photo, all sizes | 100k photos | 1M photos |
+|---|---|---|---|
+| 256 px | about 29 KB | 3 GB | 29 GB |
+| 512 px | about 117 KB | 12 GB | 117 GB |
+| 1024 px | about 465 KB | 47 GB | 465 GB |
+
+The 8 px size always stays in memory; larger sizes stream in as needed.
+
+**Originals when zoomed in.** Once a photo covers more screen pixels than its largest thumbnail, the original file is decoded and replaces it. Decoding takes long, so it is chosen for where the camera is heading, not for what is on screen.
+- While the user zooms in or opens a photo, loading starts with the movement. The one or two photos nearest what is zoomed in on are asked for, and the one in the middle of it already from 0.6 of its thumbnail's size on.
+- A photo that is about to be large is decoded for the longest side of the window at least, because smaller decodes are hardly faster. A running load is not restarted when the zoom goes on; a sharper one follows it if needed.
+- Loads are cancelled when the view turns away or zooms back out. Panning and flinging start none; where they come to rest, the photos in view are loaded.
+- Once an opened photo is there, the ones before and after it are loaded at a lower priority, if there is room for them.
+- A JPEG is decoded straight to RGBA, and drawing applies the EXIF orientation. It is copied to the GPU over several frames and gets mipmaps there.
+- The original fades in over the thumbnail, which stays opaque until the original is, and both cover the same pixels. The fade takes 0.18 s from when the original is first drawn, also while the camera moves. A sharper original fades in over the softer one the same way.
+- Decoded originals live only in the cache on the GPU and are never stored on disk: up to 1 GiB on discrete GPUs, 512 MiB on others and 160 MiB on phones.
+- If the original is offline or unreadable, the largest thumbnail stays.
+
+**Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
+
+**Moved photos.** Every photo file is hashed (BLAKE3, 128 bits) while its thumbnails are made, when it is in memory anyway. A new file with the size of a photo whose own file is gone is hashed and compared. On a match the photo keeps its ID, slot and thumbnails, in whichever folder it is now. The user can also point a folder to a new location. RAW files of photos are hashed too, when nothing else is to be done, so one that is sorted into another folder finds its photo again.
+
+**Disk access.** Measured with `disk_speed` on the cloud machine's virtual drive, so repeat it on real ones:
+
+| Pattern | Finding | What the app does |
+|---|---|---|
+| Whole photos, 5 MB | Direct access, which bypasses the system's file cache, is up to 65% faster | Direct for imports, with normal reads as a fallback |
+| Thumbnails, 4 KB | 16 at a time are 2.7 times as fast as 2. Direct access gains nothing | 16 readers, normal access |
+| Photo headers, 128 KB | More at a time is faster | 16 readers |
+| Thumbnail packs | 1 GB/s with checksums, far more than decoding delivers | Large sequential writes, flushed once per commit |
+
+Import speed was the same with and without direct access, because decoding on the CPU is the limit: a 4-core machine then imported about 22 photos of 24 MP per second, which is 125 MB/s, and 32 since JPEGs are decoded at a reduced size. Drives will matter once the GPU decodes. Direct access still keeps a large import from emptying the file cache.
+
+**RAW.** The app shows the largest preview JPEG inside the file and does not develop sensor data. It reads the lists that TIFF-based formats and Fujifilm have, and searches the file if they name nothing large, as in Canon CR3. A RAW file next to a photo of the same name belongs to it and is not shown separately.
+
+**One photo per picture.** Files that show the same picture appear once, with their number in the corner; the menu opens all of them in a window. Damaged files come last. Otherwise the version shown has the most pixels. Of equally large ones, one with a date is preferred, then one in a connected folder, then the larger file, then the oldest in the catalog. If it lost its date or camera, it takes those of a copy, so it is grouped correctly. Identical files are known as soon as their thumbnails are made. Converted ones are searched for quietly when nothing else is to be done, and the result is stored.
+
+**HEIC.** Decoded on the CPU by `zune-heic`, pure Rust. Checked against libheif on 38 files made for the purpose: no value differed by more than 1 of 255. The hardware decoder of macOS is not used, because CI showed that it gives different pixels. Only the still picture is shown, without the gain map for HDR screens.
+
+**Adding photos.** Folders are shown where they are, and single files as well: the catalog then keeps their names with the folder, and the scan takes only those. The user can also have photos copied or moved into the library, by default `Pictures/Memories`. A photo, its RAW file and its `.xmp`, `.aae` or `.thm` file stay together under one name, which gets a number if it is taken. On one drive, moving gives the file a second name before the old one is removed. Between drives, the copy is written to a hidden file, compared with the original, and named only then. Everything else in a moved folder stays where it was. A folder inside one that is known is not added again.
+
+**Duplicates.** Equal content hashes are identical files. For resized, recompressed or converted copies, a 128-bit fingerprint of the 32 px thumbnail finds candidates, and comparing the 256 px thumbnails decides. Pairs with different capture times are never copies. Pictures that merely look alike, such as burst shots, are left out on purpose. The fingerprint is stored when the thumbnails are made, so a search reads only the thumbnails of candidates, and no originals. "Find duplicates" shows all versions, one group per picture; nothing is deleted.
+
+**Builds.** Work happens on branches. CI attaches builds for Windows, macOS and Linux to every pull request, and a merge into `main` publishes them as a GitHub release. The Rust version is pinned in `rust-toolchain.toml`.
+
+**Clusters.** An ordered list of criteria (for example device, then day) produces nested groups by sorting columns. Clusters are packed as circles, with photos on a jittered spiral seeded by photo ID. Each photo's slot is saved, and new photos take free outer slots so existing ones do not move.
+
+**Groups of the user.** Groups, tags, stars and colors are all values of a field: "Rome" in Group, "Anna" in Person, "★★★" in Rating. A field is a criterion like year or folder, goes through the same layout, and can be nested with the others in any order. A photo with several values of a field appears in each of their groups, and counts once in the groups around them. Rating and Color allow one value per photo. Values belong to a picture, not to a file: assigning gives them to all its versions, and a picture has the values of all of them. The catalog keeps the photos of each value as a sorted list, so a change copies only the lists it touches. Slots are saved per photo and place, so a photo keeps its position in every group it is in. Photo files are never written; these values exist only in the catalog.
+
+**One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner.
+
+**Memory.** Separate RAM and VRAM budgets with least-recently-used eviction. Initial defaults: 25% of RAM and 50% of VRAM.
+
+**UI.** The render thread does no file, database or lock-waiting work; it reads immutable snapshots. Photos are drawn instanced, with visibility culling and per-zoom tiers.
+
+**Movement.** Seen from a distance, groups sway slowly around their resting position, at most 5 logical pixels per second at their rim. They only turn, which keeps all distances, so nothing can overlap. Movement must never get in the way: it stops during any input and 2.5 seconds beyond, during flights, up close, and while a photo, menu or the settings are open. The group in the middle of the window stays in place. Controls react to hover and press, but their tappable area never changes. While only this is going on, the app draws 30 frames per second. It can be turned off.
+
+**Frame rates.** All movement is computed from the time that has passed, never per frame, so it has the same speed at 30, 144 or 360 frames per second. Tests compare rates from 10 to 360.
+
+**Falling back.** If a file cannot be opened or decoded, the next best version of the picture is loaded, then the RAW file of the shot, until nothing is left; then the thumbnail stays. What was learned is stored, so the next best takes its place in the library. A file that breaks after its import keeps its thumbnails and its place among its copies. Files with different copies, and photos the user opened, are checked for damage that decoders ignore, when nothing else is to be done. A repaired file is noticed by the next full scan. A thin line marks photos that are shown in place of a better one or are damaged, and the text of the open photo gives the reason. There are no messages about it.
+
+**Notifications.** Cards at the top right of the main window show work that takes longer than a second, results, problems, and folders that are disconnected or return. There is one card per topic: it changes from progress to result, and all problems share one, as do all folders. Notices that come without being asked for can be silenced for good; the settings bring them back. Progress and results close after 6 seconds, but not while the mouse is on them or no window of the app is in front; problems stay until closed. While work goes on without a card, a thin line along the top edge shows the rough progress; the settings have the numbers. The card returns with the result. If turned on in the settings, results and problems also go to the operating system, only while no window of the app is in front, and imports only if they took 10 seconds or were asked for. Linux uses `notify-send`, macOS `osascript`, Windows its toast interface.
+
+**A place for everything.** The user finds photos by where they are, so positions are kept as far as possible. A photo has a slot in its group, and the catalog also remembers where each group was. When photos are added, everything moves outwards by the same small factor to make room, and then each group takes the free place closest to its old one, large groups first. New groups go near the one before them in time. In a test that adds 600 photos from all over the years to 30,000, half of the photos move by less than 6% of the size of the library and 9 of 10 by less than 17%, mostly far less; packing the groups anew moved half of them by 50 to 75%. Another grouping has its own places. Only after many deletions, when the arrangement needs 1.7 times the space, it is made anew.
+
+**Albums.** Photos that are not files come from an `Album`, which lists them and gives pixels. In the catalog it looks like a folder. On iOS that is the library of the Photos app. Thumbnails use what is on the device; only opening a photo may download it from iCloud.
+
+**Phones.** Android and iOS run the same code; `crates/app/src/platform` holds what differs. They have one window, so views open in tabs only, and controls stay clear of the areas that the system covers. Android takes the surface away while another app is in front, and it is made again afterwards. There the app reads the folders DCIM and Pictures as files, with the permission to read images. On iOS it reads the library of the Photos app, and its own folder, which the Files app shows. Names are typed on keys drawn by the app.
+
+**Windows and tabs.** Photos and groups open in tabs, or in windows of their own where the system has windows. Every window can have tabs. The engine keeps one scene per view, so they follow changes of the library. All windows share one device, one set of images and one list of wanted images.
+
+**Navigation.** The whole window is one continuous pan/zoom canvas, from the entire library at a glance, through clouds and nested clusters, to a single photo. Zoom centers on the cursor. There are no separate pages for these levels. Controls float above the canvas and do not zoom. Touch and mouse with keyboard are equal: the same gestures come from fingers, mouse, trackpad and keys, a right click equals a long press, and tappable areas are at least 48 logical pixels. Photos and labels change level of detail with on-screen size, and a missing thumbnail shows the next smaller one, never a blank or a stall.
+
+**Assets.** Icons are vector shapes in code and gradients are shaders. Text is the exception: system fonts are loaded and rasterized at runtime. The app icon is the only bundled image.
+
+**Background themes** (outside / inside), dithered in the shader because dark gradients show banding:
+
+| Theme | Outside | Inside |
+|---|---|---|
+| Paper | `#FFFFFF` | `#C9CCD1` |
+| Midnight | `#0A1230` | `#2A1745` |
+| Ember | `#2E0A12` | `#24123A` |
+| Deep sea | `#06181F` | `#123A42` |
+| Graphite | `#0E0F11` | `#2A2C30` |
+
+Neighboring hues at similar darkness blend cleanly and keep attention on the photos. Strong color affects how photos look, so the single-photo view fades to neutral.
+
+**Dependencies.** `winit`, `wgpu`, `fontdb`, `swash`, `rusqlite` (bundled), `zune-jpeg`, `png`, an EXIF parser, and `rfd` for the native folder picker. `rfd` goes slightly beyond "foundations", but avoids writing a file browser.
+

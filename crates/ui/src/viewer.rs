@@ -1,0 +1,1589 @@
+//! One window: input in, frames out.
+
+use crate::bring::{self, Arrival};
+use crate::camera::{Camera, Frame, Movement};
+use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
+use crate::icons::Icon;
+use crate::menu::{ease, Choice, Menu};
+use crate::motion::{Motion, Turn};
+use crate::panel::{Change, Panel};
+use crate::photos::{
+    group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
+};
+use crate::picker::{Answer, Picker, Purpose};
+use crate::renderer::{FrameData, Globals, TurnData};
+use crate::shape::Shapes;
+use crate::shared::Shared;
+use crate::theme::{alpha, LABELS};
+use crate::welcome::{self, Start};
+use crate::widgets::{Interaction, Widgets, TARGET};
+use crate::{Point, Rect};
+use memories_engine::{
+    fields, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
+};
+use memories_gpu::wgpu;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Seconds without input before the photo cloud starts to drift again.
+const CALM: f64 = 2.5;
+/// Seconds that the first frame after a pause moves things on.
+const FIRST_STEP: f64 = 1.0 / 60.0;
+/// Longest step, in seconds. Down to four frames per second, movement keeps its
+/// speed.
+const LONGEST_STEP: f64 = 0.25;
+/// A canvas dragged by more than this share of the window's shortest side in a
+/// second is passing photos, not looking at them.
+const DRAGGED_FAST: f64 = 0.5;
+/// Seconds a message stays visible.
+const MESSAGE_TIME: f64 = 8.0;
+
+/// Identifiers of the floating buttons. The panel uses its own.
+const SETTINGS: u64 = 900;
+const ADD_FOLDER: u64 = 901;
+const SHOW_ALL: u64 = 902;
+const LEAVE_DUPLICATES: u64 = 904;
+/// Tabs count up from here.
+const TABS: u64 = 4000;
+const CLOSE_TAB: u64 = 3999;
+/// Height of the bar with the tabs, and least width of one, in logical pixels.
+const TAB_BAR: f32 = 60.0;
+const TAB_WIDTH: f32 = 120.0;
+
+/// What only the window system can do.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Action {
+    /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
+    /// is the new location of that folder.
+    PickFolder(Option<FolderId>),
+    /// Ask for a folder and pass it to [`Viewer::dropped`].
+    PickImport,
+    /// Ask for a folder and pass it to [`Shared::library_picked`].
+    PickLibrary,
+    /// Open a window with this title and give it [`Viewer::with_id`].
+    OpenWindow(ViewId, String),
+    /// The same, but as a tab of this window. It becomes the one in front.
+    OpenTab(ViewId, String),
+    /// By position, as in [`Viewer::set_tabs`].
+    SelectTab(usize),
+    CloseTab(usize),
+    /// The tab in front, or the window if it is the only one.
+    CloseWindow,
+    ToggleFullscreen,
+}
+
+/// When a window has to be drawn again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Next {
+    Now,
+    /// Only slow movement: thirty times per second is smooth enough, and saves
+    /// energy.
+    Soon,
+    /// Not before something happens.
+    OnChange,
+}
+
+/// A pointer that went down on a control instead of the canvas.
+struct UiPointer {
+    id: u64,
+    start: Point,
+    last: Point,
+    dragging: bool,
+}
+
+pub struct Viewer {
+    id: ViewId,
+    base: Base,
+    shapes: Shapes,
+
+    size: [f32; 2],
+    scale: f32,
+    /// Parts of the window that the system covers: left, top, right, bottom.
+    insets: [f32; 4],
+    /// The system can open more than one window.
+    windows: bool,
+    tabs: Tabs,
+    now: f64,
+    /// Nothing was moving in the last frame, so none followed it at once.
+    paused: bool,
+    camera: Camera,
+    /// The view of the last frame.
+    seen: crate::camera::View,
+    /// Until when the canvas counts as dragged quickly.
+    dragged_until: f64,
+    /// Originals asked for in the last frame, with their sizes.
+    loading: HashMap<PhotoId, u32>,
+    /// What the last frame drew.
+    drawn: Plan,
+    motion: Motion,
+    /// When the user last did anything.
+    last_input: f64,
+    /// See [`Viewer::set_input_time`].
+    input_time: f64,
+    /// Seconds of movement, for icons.
+    clock: f64,
+    gestures: Recognizer,
+    interaction: Interaction,
+    ui_pointer: Option<UiPointer>,
+    panel: Panel,
+    cursor: Point,
+
+    scene: Arc<Scene>,
+    /// The first scene with photos shows all of them; later ones do not move.
+    placed: bool,
+    /// Photo last flown to, as an index into the scene.
+    focused: Option<usize>,
+    message: Option<(String, f64)>,
+    /// Photo whose details are shown and whose path is on its way.
+    asked: Option<PhotoId>,
+    /// Opened by a right click or long press. Stays until it has faded out.
+    menu: Option<Menu>,
+    /// Asks for the name of a group. Stays until it has faded out.
+    picker: Option<Picker>,
+    /// Asks what to do with new files. Stays until it has faded out.
+    arrival: Option<Arrival>,
+    /// Files are held over the window, and how far the sign of that is visible.
+    hovering: bool,
+    hover_shown: f32,
+    /// The last thing used to point was a finger.
+    touch: bool,
+    actions: Vec<Action>,
+}
+
+#[derive(Default)]
+struct Tabs {
+    titles: Vec<String>,
+    active: usize,
+    open: bool,
+    /// 0 is hidden, 1 completely visible.
+    shown: f32,
+}
+
+impl Viewer {
+    /// The main window, showing the whole library.
+    pub fn new(shared: &Shared, size: [f32; 2], scale: f32) -> Self {
+        Self::with_id(shared, MAIN_VIEW, size, scale)
+    }
+
+    /// The window for an [`Action::OpenWindow`].
+    pub fn with_id(shared: &Shared, id: ViewId, size: [f32; 2], scale: f32) -> Self {
+        Self {
+            id,
+            base: Base::new(&shared.gpu),
+            shapes: Shapes::default(),
+            size,
+            scale,
+            insets: [0.0; 4],
+            windows: true,
+            tabs: Tabs::default(),
+            now: 0.0,
+            paused: true,
+            camera: Camera::new(size),
+            seen: Camera::new(size).view,
+            dragged_until: f64::MIN,
+            loading: HashMap::new(),
+            drawn: Plan::default(),
+            motion: Motion::default(),
+            last_input: f64::MIN,
+            input_time: 0.0,
+            clock: 0.0,
+            gestures: Recognizer::new(scale),
+            interaction: Interaction::default(),
+            ui_pointer: None,
+            panel: Panel::default(),
+            cursor: [size[0] / 2.0, size[1] / 2.0],
+            scene: Default::default(),
+            placed: false,
+            focused: None,
+            message: None,
+            asked: None,
+            menu: None,
+            picker: None,
+            arrival: None,
+            hovering: false,
+            hover_shown: 0.0,
+            touch: false,
+            actions: Vec::new(),
+        }
+    }
+
+    pub fn id(&self) -> ViewId {
+        self.id
+    }
+
+    fn is_main(&self) -> bool {
+        self.id == MAIN_VIEW
+    }
+
+    pub fn resize(&mut self, size: [f32; 2], scale: f32) {
+        self.size = size;
+        self.scale = scale;
+        self.gestures.scale = scale;
+        self.camera.resize(size);
+    }
+
+    /// Keeps controls away from the edges, where a phone has its camera and the
+    /// system its bars. Photos are still drawn there.
+    pub fn set_insets(&mut self, insets: [f32; 4]) {
+        self.insets = insets;
+        self.panel.insets = insets;
+    }
+
+    /// Whether the menu offers new windows besides new tabs.
+    pub fn allow_windows(&mut self, allowed: bool) {
+        self.windows = allowed;
+    }
+
+    /// The names of all tabs of the window, and which of them this one is.
+    pub fn set_tabs(&mut self, titles: &[&str], active: usize) {
+        let tabs = &mut self.tabs;
+        tabs.open = titles.len() > 1;
+        // The bar keeps its contents while it disappears.
+        if tabs.open && (tabs.active != active || tabs.titles != titles) {
+            tabs.titles = titles.iter().map(|title| title.to_string()).collect();
+            tabs.active = active;
+        }
+    }
+
+    /// A new tab does not make its bar appear again.
+    pub fn follow(&mut self, other: &Viewer) {
+        self.tabs.shown = other.tabs.shown;
+    }
+
+    /// The user holds files over the window, or does not any more.
+    pub fn set_hovering(&mut self, hovering: bool) {
+        self.hovering = hovering;
+    }
+
+    /// Asks what to do with these files and folders.
+    pub fn dropped(&mut self, paths: Vec<PathBuf>) {
+        self.hovering = false;
+        if paths.is_empty() {
+            return;
+        }
+        self.close_menu();
+        self.close_picker();
+        self.panel.open = false;
+        match self.arrival.as_mut().filter(|arrival| arrival.is_open()) {
+            Some(arrival) => arrival.add(paths),
+            None => self.arrival = Some(Arrival::new(paths)),
+        }
+    }
+
+    pub fn show_message(&mut self, text: String) {
+        // One line only.
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        self.message = Some((text, self.now + MESSAGE_TIME));
+    }
+
+    pub fn take_actions(&mut self) -> Vec<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
+    pub fn scene(&self) -> &Scene {
+        &self.scene
+    }
+
+    /// The path of a photo has arrived.
+    pub(crate) fn located(&mut self, photo: PhotoId, path: &Path, has_raw: bool) {
+        // Only if the details of that photo are still wanted.
+        if self.asked == Some(photo) {
+            let details = self.message.take().map(|(text, _)| text);
+            let mut path = path.display().to_string();
+            if has_raw {
+                path += " · with RAW file";
+            }
+            self.show_message(match details {
+                Some(text) => format!("{text} · {path}"),
+                None => path,
+            });
+            self.asked = None;
+        }
+    }
+
+    pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
+        let regrouped =
+            scene.criteria != self.scene.criteria || scene.duplicates != self.scene.duplicates;
+        let open_before = self.focused.map(|index| self.scene.photo_id(index));
+        let spot = |index: usize| {
+            let group = self.scene.base.get(index)?.group;
+            Some((self.scene.photo_id(index), self.motion.name(group)))
+        };
+        let focused = self.focused.and_then(spot);
+        // The same for an open menu, or it would close during every import.
+        let open = self.menu.as_ref().filter(|menu| menu.is_open());
+        let subject = open.map(|menu| {
+            let group = menu.group.and_then(|group| self.motion.name(group));
+            (menu.photo.map(spot), menu.group.map(|_| group))
+        });
+        self.base.set_scene(&shared.gpu, &scene);
+        self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
+        self.motion.set_scene(&scene);
+        // Keep the photo that was opened, wherever it is now.
+        let find = |(photo, group): (PhotoId, Option<u64>)| {
+            let places = |photo: PhotoId| {
+                let row = scene.snapshot.photos.position(photo)? as u32;
+                let photos = scene.layout.photos.iter().enumerate();
+                let places = photos.filter(move |(_, p)| p.row == row).map(|(i, _)| i);
+                // A photo can be in several groups. Stay in the same one.
+                let same = |i: &usize| self.motion.name(scene.base[*i].group) == group;
+                places.clone().find(same).or(places.min())
+            };
+            // Another file of the picture may have taken its place.
+            places(photo).or_else(|| {
+                let mut sets = scene.versions.iter();
+                let set = sets.find(|(_, files)| files.contains(&photo))?;
+                places(*set.0)
+            })
+        };
+        self.focused = focused.and_then(find);
+        let subject = subject.map(|(photo, group)| {
+            let photo = photo.map(|spot| spot.and_then(find));
+            (photo, group)
+        });
+        if let Some((photo, group)) = subject {
+            let group = group.map(|name| name.and_then(|name| self.motion.find(name)));
+            // Gone, or in another place because of a new grouping.
+            if regrouped || photo == Some(None) || group == Some(None) {
+                self.close_menu();
+            } else if let Some(menu) = &mut self.menu {
+                menu.renew(&scene, photo.flatten(), group.flatten());
+            }
+        }
+        if let Some(picker) = &mut self.picker {
+            picker.renew(&scene.snapshot.fields);
+        }
+        self.scene = scene;
+        if self.scene.base.is_empty() {
+            self.placed = false;
+        } else if !self.placed || (regrouped && self.focused.is_none()) {
+            if !self.is_main() && self.scene.base.len() == 1 {
+                self.open_photo(Some(0));
+            } else {
+                self.camera.show_all();
+            }
+            if !self.placed {
+                self.camera.jump();
+                self.seen = self.camera.view;
+            }
+            self.placed = true;
+        } else if regrouped {
+            self.open_photo(self.focused);
+        } else if let Some(index) = self.focused {
+            // Another file has taken its place, and is somewhere else. It shows
+            // the same, so the user should not notice the move.
+            if open_before != Some(self.scene.photo_id(index)) {
+                self.open_photo(Some(index));
+                self.camera.jump();
+                self.seen = self.camera.view;
+            }
+        }
+    }
+
+    /// When the next input happens, on the clock of [`Viewer::frame`]. Without it,
+    /// input counts as happening at the last frame, which can be long ago.
+    pub fn set_input_time(&mut self, now: f64) {
+        self.input_time = now;
+    }
+
+    pub fn input(&mut self, shared: &mut Shared, input: Input) {
+        self.last_input = self.now;
+        let time = self.now.max(self.input_time);
+        match input {
+            Input::Down(kind, id, at) => {
+                self.cursor = at;
+                self.touch = kind == PointerKind::Touch;
+                self.interaction.focus = None;
+                self.interaction.hover = (kind == PointerKind::Mouse).then_some(at);
+                if self.ui_pointer.is_some() {
+                    return;
+                }
+                if !self.gestures.is_active() && self.interaction.covers(at) {
+                    self.interaction.pressed = self.interaction.target_at(at);
+                    self.ui_pointer = Some(UiPointer {
+                        id,
+                        start: at,
+                        last: at,
+                        dragging: false,
+                    });
+                    return;
+                }
+                let gesture = self.gestures.down(kind, id, at, time);
+                self.gesture(gesture);
+            }
+            Input::Move(kind, id, at) => {
+                self.cursor = at;
+                self.interaction.hover = (kind == PointerKind::Mouse).then_some(at);
+                if let Some(pointer) = self.ui_pointer.as_mut().filter(|p| p.id == id) {
+                    let moved = (at[0] - pointer.start[0]).hypot(at[1] - pointer.start[1]);
+                    if !pointer.dragging && moved > 10.0 * self.scale {
+                        // Sliding scrolls instead of pressing.
+                        pointer.dragging = true;
+                        self.interaction.pressed = None;
+                    }
+                    if pointer.dragging {
+                        let dy = pointer.last[1] - at[1];
+                        if self
+                            .panel
+                            .rect(self.size, self.scale)
+                            .contains(pointer.start)
+                        {
+                            self.panel.scroll_by(dy);
+                        }
+                        pointer.last = at;
+                    }
+                    return;
+                }
+                for gesture in self.gestures.moved(id, at, time) {
+                    self.gesture(gesture);
+                }
+            }
+            Input::Up(kind, id, at) => {
+                if self.ui_pointer.as_ref().is_some_and(|p| p.id == id) {
+                    self.ui_pointer = None;
+                    let pressed = self.interaction.pressed.take();
+                    if pressed.is_some() && self.interaction.target_at(at) == pressed {
+                        self.interaction.clicked = pressed;
+                    }
+                } else if let Some(gesture) = self.gestures.up(id, at, time) {
+                    self.gesture(gesture);
+                }
+                if kind == PointerKind::Touch {
+                    self.interaction.hover = None;
+                }
+            }
+            Input::Cancel => {
+                self.gestures.cancel();
+                self.ui_pointer = None;
+                self.interaction.pressed = None;
+                self.interaction.hover = None;
+            }
+            Input::Wheel(at, notches) => {
+                if self.over_panel(at) {
+                    self.panel.scroll_by(-notches * 60.0 * self.scale);
+                } else {
+                    self.camera.zoom_to(at, 1.25f32.powf(notches));
+                }
+            }
+            Input::Scroll(dx, dy) => {
+                if self.over_panel(self.cursor) {
+                    self.panel.scroll_by(-dy);
+                } else {
+                    self.camera.pan(dx, dy);
+                }
+            }
+            Input::Magnify(at, factor) => self.camera.zoom_now(at, factor),
+            Input::Secondary(at) => {
+                if !self.interaction.covers(at) {
+                    self.gesture(Gesture::LongPress(at));
+                }
+            }
+            Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {}
+            Input::Key(key) => self.key(shared, key),
+            Input::Text(text) => {
+                let known = &self.scene.snapshot.fields;
+                if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
+                    picker.typed(&text, known);
+                }
+            }
+        }
+    }
+
+    fn over_panel(&self, at: Point) -> bool {
+        self.panel.is_visible() && self.panel.rect(self.size, self.scale).contains(at)
+    }
+
+    fn gesture(&mut self, gesture: Gesture) {
+        match gesture {
+            Gesture::Touch => self.camera.settle(),
+            Gesture::Pan(..) | Gesture::Zoom(..) if self.close_menu() => {}
+            Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
+            Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
+            Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
+            Gesture::Tap(at) => {
+                if self.close_arrival() || self.close_picker() || self.close_menu() {
+                    // Tapping beside the menu only closes it.
+                } else if self.panel.open {
+                    self.panel.open = false;
+                } else {
+                    self.tap(at);
+                }
+            }
+            Gesture::DoubleTap(at) => {
+                // The first tap may have opened a photo already.
+                if self.is_single() {
+                    self.camera.toggle_detail(at);
+                } else if self.focused.is_none() {
+                    self.camera.zoom_to(at, 2.5);
+                }
+            }
+            Gesture::LongPress(_) if self.close_arrival() || self.close_picker() => {}
+            Gesture::LongPress(at) => self.open_menu(at),
+        }
+    }
+
+    /// A window for one photo, which can be moved and enlarged freely.
+    fn is_single(&self) -> bool {
+        !self.is_main() && self.scene.base.len() == 1
+    }
+
+    /// Opens what was tapped, or goes back out from an open photo.
+    fn tap(&mut self, at: Point) {
+        let canvas = self.camera.to_canvas(at);
+        let photo = photo_at(&self.scene, &self.motion, canvas);
+        let large_enough = self.camera.view.zoom * 0.83 >= 24.0 * self.scale as f64;
+        match photo {
+            // There is nowhere else to go.
+            _ if self.is_single() => {}
+            Some(index) if self.focused == Some(index) => self.go_out(),
+            Some(index) if large_enough => self.open_photo(Some(index)),
+            _ => {
+                self.focused = None;
+                // The innermost group that is not already as large as the window.
+                let mut group = group_at(&self.scene, &self.motion, canvas);
+                while let Some(index) = group {
+                    let parent = self.scene.layout.groups[index as usize].parent;
+                    let visible = |i: u32| {
+                        let radius = self.scene.layout.groups[i as usize].radius;
+                        radius * self.camera.view.zoom > 24.0 * self.scale as f64
+                    };
+                    // Too small to aim at: take the group around it.
+                    if visible(index) || !self.scene.layout.groups.get(parent as usize).is_some() {
+                        break;
+                    }
+                    group = Some(parent);
+                }
+                if let Some(index) = group {
+                    self.show_group(index);
+                }
+            }
+        }
+    }
+
+    /// For the photo and the innermost group at a place in the window.
+    fn open_menu(&mut self, at: Point) {
+        self.camera.settle();
+        let canvas = self.camera.to_canvas(at);
+        let photo = photo_at(&self.scene, &self.motion, canvas);
+        // A group of everything would only repeat this window.
+        let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
+        self.menu = Menu::new(at, &self.scene, photo, group, self.windows);
+        self.interaction.focus = None;
+    }
+
+    /// Returns whether a menu was open.
+    fn close_menu(&mut self) -> bool {
+        let open = self.menu.as_mut().filter(|menu| menu.is_open());
+        let found = open.is_some();
+        if let Some(menu) = open {
+            menu.close();
+        }
+        found
+    }
+
+    /// Letters go to [`Input::Text`] now instead of being shortcuts.
+    pub fn wants_text(&self) -> bool {
+        self.picker.as_ref().is_some_and(Picker::is_open)
+    }
+
+    fn close_arrival(&mut self) -> bool {
+        let open = self.arrival.as_mut().filter(|arrival| arrival.is_open());
+        let found = open.is_some();
+        if let Some(arrival) = open {
+            arrival.close();
+        }
+        found
+    }
+
+    fn close_picker(&mut self) -> bool {
+        let open = self.picker.as_mut().filter(|picker| picker.is_open());
+        let found = open.is_some();
+        if let Some(picker) = open {
+            picker.close();
+        }
+        found
+    }
+
+    /// Returns whether the picker uses this key.
+    fn picker_key(&mut self, shared: &mut Shared, key: Key) -> bool {
+        let known = &self.scene.snapshot.fields;
+        let Some(picker) = &mut self.picker else {
+            return false;
+        };
+        match key {
+            Key::Escape => picker.close(),
+            Key::Backspace => picker.erase(known),
+            Key::Up | Key::Down => picker.select(key == Key::Down),
+            Key::Tab(_) => picker.complete(known),
+            Key::Enter => {
+                if let Some(answer) = picker.answer() {
+                    self.answer(shared, answer);
+                }
+            }
+            // Would do something behind it.
+            _ => {}
+        }
+        true
+    }
+
+    fn answer(&mut self, shared: &mut Shared, answer: Answer) {
+        self.close_picker();
+        match answer {
+            Answer::Assign {
+                photos,
+                field,
+                value,
+            } => {
+                let what = match photos.len() {
+                    1 => "Photo".to_owned(),
+                    count => format!("{count} photos"),
+                };
+                shared.notices.confirm(&format!("{what} added to {value}"));
+                shared.engine.assign(photos, &field, &value);
+            }
+            Answer::Rename(value, name) => shared.engine.rename_value(value, &name),
+        }
+    }
+
+    fn pick(&mut self, purpose: Purpose, title: String, text: String) {
+        let known = &self.scene.snapshot.fields;
+        self.picker = Some(Picker::new(purpose, title, text, known, self.touch));
+        self.interaction.focus = None;
+    }
+
+    fn pick_for_photo(&mut self, index: usize) {
+        let photos = vec![self.scene.photo_id(index)];
+        let title = "Add photo to a group".into();
+        self.pick(Purpose::Assign(photos), title, String::new());
+    }
+
+    /// 0 takes the stars away.
+    fn set_stars(&mut self, shared: &Shared, index: usize, stars: u8) {
+        let photos = vec![self.scene.photo_id(index)];
+        match stars {
+            0 => shared.engine.clear(photos, fields::RATING),
+            _ => {
+                let value = "★".repeat(stars.min(5).into());
+                shared.engine.assign(photos, "Rating", &value);
+            }
+        }
+    }
+
+    fn set_color(&mut self, shared: &Shared, index: usize, color: Option<u8>) {
+        let photos = vec![self.scene.photo_id(index)];
+        let colors = self.scene.snapshot.fields.values_of(fields::COLOR);
+        match color.and_then(|n| colors.get(n as usize)) {
+            None => shared.engine.clear(photos, fields::COLOR),
+            Some(value) => shared.engine.assign(photos, "Color", &value.name),
+        }
+    }
+
+    fn choose(&mut self, shared: &mut Shared, choice: Choice) {
+        let window = matches!(choice, Choice::PhotoWindow(_) | Choice::GroupWindow(_));
+        match choice {
+            Choice::AssignPhoto(index) => self.pick_for_photo(index),
+            Choice::AssignGroup(index) => {
+                let photos = self.scene.photos_in(index);
+                let name = &self.scene.labels[index as usize];
+                let title = format!("Add {} photos of {name} to a group", photos.len());
+                self.pick(Purpose::Assign(photos), title, String::new());
+            }
+            Choice::Unassign(index, value) => {
+                let photos = vec![self.scene.photo_id(index)];
+                shared.engine.unassign(photos, value);
+            }
+            Choice::Rename(value) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let name = known.map(|v| v.name.clone()).unwrap_or_default();
+                self.pick(Purpose::Rename(value), format!("Rename {name}"), name);
+            }
+            Choice::Delete(value) => shared.engine.remove_value(value),
+            Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
+            Choice::Color(index, color) => self.set_color(shared, index, color),
+            Choice::Photo(index) => self.open_photo(Some(index)),
+            Choice::PhotoWindow(index) | Choice::PhotoTab(index) => {
+                let view = View {
+                    title: self.photo_text(index),
+                    photos: vec![self.scene.photo_id(index)],
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, window);
+            }
+            Choice::Details(index) => {
+                self.show_message(self.photo_text(index));
+                let photo = self.scene.photo_id(index);
+                self.asked = Some(photo);
+                shared.engine.locate(photo);
+            }
+            Choice::Copies(index) => {
+                let view = View {
+                    title: "Versions".into(),
+                    photos: self.scene.copies_of(index),
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, window);
+            }
+            Choice::Group(index) => {
+                self.focused = None;
+                self.show_group(index);
+            }
+            Choice::GroupWindow(index) | Choice::GroupTab(index) => {
+                let group = &self.scene.layout.groups[index as usize];
+                let photos = self.scene.photos_in(index);
+                // What is grouped inside stays grouped.
+                let inner = self.scene.criteria.iter().skip(group.depth as usize);
+                let view = View {
+                    title: self.scene.labels[index as usize].clone(),
+                    photos,
+                    criteria: inner.copied().collect(),
+                };
+                self.open_view(shared, view, window);
+            }
+        }
+    }
+
+    fn open_view(&mut self, shared: &mut Shared, view: View, window: bool) {
+        let id = shared.new_view();
+        let title = view.title.clone();
+        self.actions.push(if window {
+            Action::OpenWindow(id, title)
+        } else {
+            Action::OpenTab(id, title)
+        });
+        shared.engine.open_view(id, view);
+    }
+
+    fn show_group(&mut self, index: u32) {
+        let group = &self.scene.layout.groups[index as usize];
+        let turn = &self.motion.turns[index as usize];
+        let (x, y, size) = (turn.x, turn.y, group.radius * 2.1);
+        self.camera.fly_to(x, y, size, size);
+    }
+
+    fn open_photo(&mut self, index: Option<usize>) {
+        self.focused = index;
+        if let Some(photo) = index.and_then(|i| self.scene.base.get(i)) {
+            let [x, y] = self.motion.photo(&self.scene, index.unwrap_or(0));
+            self.camera
+                .fly_to(x, y, photo.width as f64, photo.height as f64);
+        }
+    }
+
+    /// One level up: from a photo to its group, from a group to its parent.
+    fn go_out(&mut self) {
+        let target = self.camera.target();
+        if self.focused.take().is_some() {
+            if let Some(group) = group_at(&self.scene, &self.motion, [target.x, target.y]) {
+                return self.show_group(group);
+            }
+        }
+        // The smallest group around the view that is larger than the window.
+        let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
+        let mut group = group_at(&self.scene, &self.motion, [target.x, target.y]);
+        while let Some(index) = group {
+            let entry = &self.scene.layout.groups[index as usize];
+            if entry.radius * 2.0 > window * 1.05 {
+                return self.show_group(index);
+            }
+            group = (index > 0).then_some(entry.parent);
+        }
+        self.camera.show_all();
+    }
+
+    /// There is nothing further out to go to.
+    fn shows_all(&self) -> bool {
+        let target = self.camera.target();
+        let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
+        self.scene.base.len() <= 1 || self.camera.extent * 2.0 <= window * 1.05
+    }
+
+    fn photo_text(&self, index: usize) -> String {
+        let snapshot = &self.scene.snapshot;
+        let row = self.scene.layout.photos[index].row as usize;
+        let photos = &snapshot.photos;
+        let mut parts = Vec::new();
+        let taken = photos.taken[row];
+        if let Some(day) = Criterion::Day.date_label(day_of(taken)) {
+            let minutes = taken.rem_euclid(86_400) / 60;
+            parts.push(format!("{day} {:02}:{:02}", minutes / 60, minutes % 60));
+        }
+        parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
+        parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
+        let values = self.scene.values(index);
+        parts.extend(values.iter().map(|value| value.name.clone()));
+        let copies = self.scene.copies[index];
+        if copies > 1 {
+            let kind = if self.scene.is_identical(index) {
+                "identical files"
+            } else {
+                "versions, this is the best"
+            };
+            parts.push(format!("{copies} {kind}"));
+        }
+        parts.extend(self.scene.troubles.get(&photos.id[row]).map(|trouble| {
+            let text = match trouble {
+                Trouble::Damaged => "this file is damaged",
+                Trouble::OtherDamaged => "shown instead of a damaged file",
+                Trouble::LargerMissing => "shown instead of a larger file that is missing",
+                Trouble::NotConnected => "the best file is not connected",
+            };
+            text.to_owned()
+        }));
+        parts.join(" · ")
+    }
+
+    fn key(&mut self, shared: &mut Shared, key: Key) {
+        let center = [self.size[0] / 2.0, self.size[1] / 2.0];
+        let step = 0.25 * self.size[0].min(self.size[1]);
+        match key {
+            Key::Left | Key::Right if self.focused.is_some() && !self.is_single() => {
+                let index = self.focused.unwrap_or(0);
+                let next = if key == Key::Left {
+                    index.checked_sub(1)
+                } else {
+                    Some(index + 1).filter(|i| *i < self.scene.base.len())
+                };
+                if next.is_some() {
+                    self.open_photo(next);
+                }
+            }
+            Key::Left => self.camera.glide(-step, 0.0),
+            Key::Right => self.camera.glide(step, 0.0),
+            Key::Up => self.camera.glide(0.0, -step),
+            Key::Down => self.camera.glide(0.0, step),
+            Key::Plus => self.camera.zoom_to(center, 1.6),
+            Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
+            Key::Digit(n) if self.focused.is_some() => {
+                let index = self.focused.unwrap_or(0);
+                match n.checked_sub(6) {
+                    None => self.set_stars(shared, index, n),
+                    // The same key again takes it away.
+                    Some(color) => {
+                        let mark = self.scene.marks.get(&self.scene.photo_id(index));
+                        let same = mark.is_some_and(|mark| mark.color == Some(color));
+                        self.set_color(shared, index, (!same).then_some(color));
+                    }
+                }
+            }
+            Key::AddToGroup => {
+                if let Some(index) = self.focused {
+                    self.pick_for_photo(index);
+                }
+            }
+            Key::NextTab(backwards) if self.tabs.open => {
+                let count = self.tabs.titles.len();
+                let step = if backwards { count - 1 } else { 1 };
+                let next = (self.tabs.active + step) % count;
+                self.actions.push(Action::SelectTab(next));
+            }
+            Key::CloseTab if !self.is_main() => self.actions.push(Action::CloseWindow),
+            Key::Digit(1..) | Key::Backspace | Key::NextTab(_) | Key::CloseTab => {}
+            Key::Home | Key::Digit(0) => {
+                self.focused = None;
+                self.camera.show_all();
+            }
+            Key::Escape if self.close_arrival() || self.close_menu() => {}
+            Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
+            Key::Escape if self.panel.open => self.panel.open = false,
+            Key::Escape if !self.is_main() && self.shows_all() => {
+                self.actions.push(Action::CloseWindow);
+            }
+            Key::Escape => self.go_out(),
+            Key::Menu => {
+                let at = self.focused.map(|index| self.photo_position(index));
+                self.open_menu(at.unwrap_or(center));
+            }
+            Key::Enter => match self.interaction.focus {
+                Some(id) => self.interaction.clicked = Some(id),
+                // Opens the photo in the middle, for use without a pointer.
+                None => {
+                    let photo =
+                        nearest_photo(&self.scene, &self.motion, self.camera.to_canvas(center));
+                    self.open_photo(photo);
+                }
+            },
+            Key::Tab(backwards) => {
+                self.interaction.move_focus(backwards);
+                if let Some(rect) = self.interaction.focused_rect() {
+                    if self.panel.open {
+                        self.panel.reveal(rect, self.size, self.scale);
+                    }
+                }
+            }
+            // The rest concerns the whole library.
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            _ if !self.is_main() => {}
+            Key::Settings => self.panel.open = !self.panel.open,
+            Key::AddFolder => self.actions.push(Action::PickFolder(None)),
+            Key::Rescan => shared.rescan(),
+            Key::FindDuplicates => shared.engine.find_duplicates(),
+        }
+    }
+
+    /// Draws one frame. `now` is in seconds and never decreases. Returns when
+    /// the next one is needed without new input or events.
+    pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
+        // Everything moves by the time that has passed, so its speed does not
+        // depend on the frame rate. After a pause that time says nothing, and
+        // the limit is for when the whole computer was stuck.
+        let longest = if self.paused {
+            FIRST_STEP
+        } else {
+            LONGEST_STEP
+        };
+        let seconds = (now - self.now).clamp(0.0, longest);
+        self.now = now;
+        if let Some(gesture) = self.gestures.tick(now) {
+            self.gesture(gesture);
+        }
+        self.camera.frame = self.is_single().then(|| Frame {
+            center: self.motion.photo(&self.scene, 0),
+            size: [self.scene.base[0].width, self.scene.base[0].height].map(f64::from),
+            pixels: self.scene.photo_size(0).0 as f64,
+        });
+        let mut busy = self.camera.update(seconds);
+        let moving = busy;
+        busy |= self.camera.is_pinching();
+        busy |= self.panel.update(seconds);
+        if let Some(menu) = &mut self.menu {
+            busy |= menu.update(seconds);
+        }
+        self.menu.take_if(|menu| menu.is_gone());
+        if let Some(picker) = &mut self.picker {
+            busy |= picker.update(seconds);
+        }
+        self.picker.take_if(|picker| picker.is_gone());
+        if let Some(arrival) = &mut self.arrival {
+            busy |= arrival.update(seconds);
+        }
+        self.arrival.take_if(|arrival| arrival.is_gone());
+        let goal = self.hovering as u32 as f32;
+        let step = (seconds / 0.15) as f32;
+        self.hover_shown += (goal - self.hover_shown).clamp(-step, step);
+        busy |= self.hover_shown != goal;
+        busy |= self.gestures.is_waiting();
+        let goal = self.tabs.open as u32 as f32;
+        let step = (seconds / 0.2) as f32;
+        self.tabs.shown += (goal - self.tabs.shown).clamp(-step, step);
+        busy |= self.tabs.shown != goal;
+        // Nothing moves away while the user aims, reads or watches a flight.
+        // The cursor of the picker blinks.
+        let waiting = now - self.last_input < CALM || self.picker.is_some();
+        let held = moving
+            || !shared.preferences.motion
+            || now - self.last_input < CALM
+            || self.panel.open
+            || self.interaction.focus.is_some()
+            || self.menu.is_some()
+            || self.picker.is_some()
+            || self.arrival.is_some()
+            || self.hovering
+            || self.focused.is_some()
+            || self.gestures.is_active();
+        let drifting = self
+            .motion
+            .update(&self.scene, &mut self.camera, self.scale, seconds, held);
+        if shared.preferences.motion {
+            self.clock += seconds;
+        }
+        busy |= self.interaction.animate(seconds);
+        if self.is_main() {
+            let turning = shared.preferences.motion;
+            shared.notices.update(seconds, &self.interaction, turning);
+        }
+
+        shared.text.begin_frame();
+        self.shapes.clear();
+        self.draw_groups(shared);
+        let shapes_below = self.shapes.list.len() as u32;
+        self.draw_troubles(shared);
+        self.draw_copies(shared);
+        self.draw_marks(shared);
+        self.draw_labels(shared);
+        self.draw_controls(shared);
+        let mut waiting = waiting;
+        if self.is_main() {
+            // Only known after drawing, which sets their size.
+            busy |= shared.notices.is_moving();
+            waiting |= shared.notices.is_waiting(shared.preferences.motion);
+        }
+        if shared.text.changed {
+            shared
+                .renderer
+                .upload_glyphs(&shared.gpu, &shared.text.pixels);
+            shared.text.changed = false;
+        }
+
+        let movement = self.movement(seconds, now);
+        busy |= now < self.dragged_until;
+        let goal = self.camera.goal();
+        let look = Look {
+            camera: &self.camera,
+            motion: &self.motion,
+            size: self.size,
+            cursor: self.cursor,
+            max: shared.preferences.settings.max_thumb,
+            whole: self.is_single(),
+            goal: &goal,
+            movement,
+            asked: &self.loading,
+            focused: self.focused,
+            now,
+        };
+        let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
+        busy |= plan.busy;
+        busy |= shared.want(self.id, &plan.wants, now);
+        let originals = plan.wants.iter().filter_map(|want| match want.source {
+            Source::Original(px) => Some((want.photo, px)),
+            Source::Thumb(_) => None,
+        });
+        self.loading = originals.collect();
+        if let Some((_, until)) = &self.message {
+            if now >= *until {
+                self.message = None;
+            }
+            busy = true;
+        }
+
+        let theme = shared.theme();
+        let view = self.camera.view;
+        let globals = Globals {
+            size: self.size,
+            scale: self.scale,
+            padding: 0.0,
+            outside: theme.outside,
+            inside: theme.inside,
+            outline: theme.outline(),
+            zoom: view.zoom as f32,
+            stride: plan.stride,
+            enlarge: plan.enlarge,
+            neutral: self.neutral(),
+        };
+        shared.renderer.upload_quads(&shared.gpu, &plan.quads);
+        let draws = shared
+            .photos
+            .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
+        let turn = |t: &Turn| TurnData {
+            center: [(t.x - view.x) as f32, (t.y - view.y) as f32],
+            direction: [t.cos as f32, t.sin as f32],
+        };
+        let turns: Vec<TurnData> = self.motion.turns.iter().map(turn).collect();
+        let frame = FrameData {
+            globals,
+            turns: &turns,
+            shapes: &self.shapes.list,
+            shapes_below,
+            base: draws.0.map(|group| (group, &plan.base[..])),
+            draws: &draws.1,
+        };
+        shared.renderer.render(&shared.gpu, target, &frame);
+        self.drawn = plan;
+        self.paused = !busy && !drifting && !waiting;
+        if busy {
+            Next::Now
+        } else if drifting || waiting {
+            Next::Soon
+        } else {
+            Next::OnChange
+        }
+    }
+
+    /// The camera's movement, or that the canvas is dragged across many photos,
+    /// which the camera follows without moving on its own.
+    fn movement(&mut self, seconds: f64, now: f64) -> Movement {
+        let (view, seen) = (self.camera.view, self.seen);
+        self.seen = view;
+        let movement = self.camera.movement();
+        if movement != Movement::Rest {
+            return movement;
+        }
+        let moved = (view.x - seen.x).hypot(view.y - seen.y) * view.zoom;
+        if moved > DRAGGED_FAST * self.camera.shortest_side() * seconds && moved > 1.0 {
+            self.dragged_until = now + 0.1;
+        }
+        if now < self.dragged_until {
+            Movement::Panning
+        } else {
+            Movement::Rest
+        }
+    }
+
+    /// 0 with many photos in view, 1 when one of them fills the window.
+    fn neutral(&self) -> f32 {
+        let shortest = self.size[0].min(self.size[1]).max(1.0);
+        let share = self.camera.view.zoom as f32 * 0.83 / shortest;
+        let t = ((share - 0.35) / 0.4).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Soft discs behind each group.
+    fn draw_groups(&mut self, shared: &mut Shared) {
+        let ink = shared.theme().ink;
+        let (scale, shapes) = (self.scale, &mut self.shapes);
+        let largest = 2.0 * self.size[0].max(self.size[1]);
+        visit_groups(
+            &self.scene,
+            &self.motion,
+            &self.camera,
+            self.size,
+            0.0,
+            |index, at, radius| {
+                if radius < 10.0 * scale {
+                    return false;
+                }
+                // Rings much larger than the window are not recognizable as such.
+                let visible = (1.0 - radius / largest).clamp(0.0, 1.0);
+                if index > 0 && visible > 0.0 {
+                    let fill = alpha(ink, 0.012 * visible);
+                    let ring = alpha(ink, 0.1 * visible);
+                    shapes.circle(at, radius, fill, scale.max(1.0), ring);
+                }
+                true
+            },
+        );
+    }
+
+    /// A thin line around photos that are not shown as they should be. The text
+    /// of an open photo tells why. There are no messages about it, because one
+    /// broken disk can concern thousands of photos.
+    fn draw_troubles(&mut self, shared: &mut Shared) {
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if self.scene.troubles.is_empty() || zoom * 0.83 < 24.0 * s {
+            return;
+        }
+        let color = alpha(shared.theme().caution, 0.8);
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let open = self.focused == Some(index);
+            match self.scene.troubles.get(&self.scene.photo_id(index)) {
+                None => continue,
+                // A card tells about the drive, and thumbnails are as good as ever.
+                Some(Trouble::NotConnected) if !open => continue,
+                Some(_) => {}
+            }
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let line = 2.0 * s;
+            let rect = Rect::new(x - w / 2.0, y - h / 2.0, w, h).inset(-line / 2.0);
+            self.shapes
+                .bordered(rect, 0.0, alpha(color, 0.0), line, color);
+        }
+    }
+
+    /// How many files show the same picture, in the corner of a photo.
+    fn draw_copies(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        // Only where the number is readable and does not hide the photo.
+        if zoom * 0.83 < 70.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let copies = self.scene.copies[index];
+            if copies < 2 {
+                continue;
+            }
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let text = format!("×{copies}");
+            let size = 13.0 * s;
+            let width = shared.text.width(&text, size) + 14.0 * s;
+            let pill = Rect::new(
+                x + photo.width * zoom / 2.0 - width - 5.0 * s,
+                y - photo.height * zoom / 2.0 + 5.0 * s,
+                width,
+                22.0 * s,
+            );
+            let color = alpha(theme.surface, 0.8);
+            self.shapes.rounded(pill, 11.0 * s, color);
+            let at = pill.x + 7.0 * s;
+            let middle = pill.center()[1];
+            shared
+                .text
+                .draw(&mut self.shapes, &text, at, middle, size, theme.ink);
+        }
+    }
+
+    /// Stars and color, in the lower left corner of a photo.
+    fn draw_marks(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if self.scene.marks.is_empty() || zoom * 0.83 < 70.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
+                continue;
+            };
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let (size, dot) = (11.0 * s, 14.0 * s);
+            let text = "★".repeat(mark.stars.into());
+            let stars = shared.text.width(&text, size);
+            let color = mark.color.and_then(|n| LABELS.get(n as usize));
+            let dots = if color.is_some() { dot } else { 0.0 };
+            let between = if color.is_some() && mark.stars > 0 {
+                3.0 * s
+            } else {
+                0.0
+            };
+            let pill = Rect::new(
+                x - photo.width * zoom / 2.0 + 5.0 * s,
+                y + photo.height * zoom / 2.0 - 25.0 * s,
+                dots + between + stars + 10.0 * s,
+                20.0 * s,
+            );
+            if pill.w > photo.width * zoom - 5.0 * s {
+                continue;
+            }
+            self.shapes
+                .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+            let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+            if let Some(color) = color {
+                let at = [left + dot / 2.0, middle];
+                self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
+            }
+            let left = left + dots + between;
+            let shapes = &mut self.shapes;
+            shared
+                .text
+                .draw(shapes, &text, left, middle, size, theme.ink);
+        }
+    }
+
+    fn draw_labels(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let (s, size) = (self.scale, self.size);
+        let mut labels = Vec::new();
+        visit_groups(
+            &self.scene,
+            &self.motion,
+            &self.camera,
+            size,
+            0.0,
+            |index, at, radius| {
+                if radius < 34.0 * s {
+                    return false;
+                }
+                if index > 0 {
+                    labels.push((index, at, radius));
+                }
+                true
+            },
+        );
+        // Large groups first: they win where labels would overlap.
+        labels.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let mut occupied: Vec<Rect> = Vec::new();
+        for (index, at, radius) in labels {
+            let group = &self.scene.layout.groups[index as usize];
+            let height = (radius * 0.16).clamp(12.0 * s, 26.0 * s);
+            let y = at[1] - radius - height * 0.8;
+            if y < 0.0 || y > size[1] {
+                continue;
+            }
+            let count = group.count;
+            let text = format!("{}  {count}", self.scene.labels[index as usize]);
+            let width = shared.text.width(&text, height);
+            let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
+            if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
+                continue;
+            }
+            shared.text.draw(
+                &mut self.shapes,
+                &text,
+                rect.x,
+                y,
+                height,
+                alpha(theme.ink, 0.88),
+            );
+            occupied.push(rect);
+        }
+    }
+
+    fn draw_controls(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let (s, [w, h]) = (self.scale, self.size);
+        let photo_text = self.focused.map(|index| self.photo_text(index));
+        let failed = shared.fatal.is_some();
+        // An empty library, not one that is still being read.
+        let empty = shared.is_ready() && shared.folders().is_empty();
+        let library = shared.library_folder().to_owned();
+        let mut ui = Widgets::new(
+            &mut self.shapes,
+            &mut shared.text,
+            &mut self.interaction,
+            theme,
+            s,
+        );
+        let (margin, target) = (12.0 * s, TARGET * s);
+        let mut pick = false;
+        let mut silence = Vec::new();
+        let [left, top, right, below] = self.insets;
+        let bar = ease(self.tabs.shown) * TAB_BAR * s;
+        let bottom = below + bar;
+        let place = |n: f32| {
+            let x = left + margin + n * (target + 8.0 * s);
+            Rect::new(x, top + margin, target, target)
+        };
+        let main = self.id == MAIN_VIEW;
+        if main {
+            pick |= ui.icon_button(ADD_FOLDER, place(0.0), Icon::AddFolder);
+        }
+        if bar > 0.0 {
+            let area = Rect::new(0.0, h - bottom, w, bottom);
+            let action = self.tabs.draw(&mut ui, area, [left, right]);
+            self.actions.extend(action);
+        }
+        let show_all = place(main as u32 as f32);
+        if ui.icon_button(SHOW_ALL, show_all, Icon::ShowAll) {
+            self.focused = None;
+            self.camera.show_all();
+        }
+        // The question about new files needs the same place.
+        if main && !failed && empty && self.arrival.is_none() {
+            let first = top + 2.0 * margin + target;
+            let room = h - bottom - margin - first;
+            let area = Rect::new(left, first, w - left - right, room);
+            // Phones keep all photos in one place already.
+            let import = !cfg!(any(target_os = "android", target_os = "ios"));
+            match welcome::draw(&mut ui, area, import) {
+                None => {}
+                Some(Start::Folder) => pick = true,
+                Some(Start::Import) => self.actions.push(Action::PickImport),
+            }
+        }
+
+        if self.scene.duplicates {
+            let sets = self.scene.layout.groups.len().saturating_sub(1);
+            let label = format!("{sets} duplicated   ·   Show all photos");
+            let x = place(2.0).x;
+            let width = (260.0 * s).min(w - right - x - target - 2.0 * margin);
+            let rect = Rect::new(x, top + margin, width, target);
+            ui.surface(rect, 14.0);
+            if ui.button(LEAVE_DUPLICATES, rect, None, &label, false) {
+                shared.engine.show_all_photos();
+            }
+        }
+
+        // One line at the bottom: errors first, then messages, then the photo.
+        let message = self.message.as_ref().map(|(text, _)| text.clone());
+        let line = shared.fatal.clone().or(message).or(photo_text);
+        if let Some(text) = line {
+            let padding = 16.0 * s;
+            let width = ui
+                .text
+                .width(&text, 14.0 * s)
+                .min(w - left - right - 2.0 * (margin + padding));
+            let rect = Rect::new(
+                (w - width) / 2.0 - padding,
+                h - bottom - margin - 40.0 * s,
+                width + 2.0 * padding,
+                40.0 * s,
+            );
+            ui.surface(rect, 20.0);
+            ui.label(
+                &text,
+                rect.x + padding,
+                rect.center()[1],
+                width + 1.0,
+                14.0,
+                1.0,
+            );
+        }
+
+        let gear = Rect::new(w - right - margin - target, top + margin, target, target);
+        // Turns slowly, like the cloud.
+        let angle = (self.clock * 0.15 % std::f64::consts::TAU) as f32;
+        if main && !self.panel.open && ui.turning_button(SETTINGS, gear, Icon::Settings, angle) {
+            self.panel.open = true;
+        }
+        if main {
+            // Below the gear, and beside the settings while there is room.
+            let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
+            let first = top + margin + target + 8.0 * s;
+            let last = h - bottom - 2.0 * margin - 40.0 * s;
+            let start = left + margin;
+            let area = Rect::new(start, first, end - start, last - first);
+            shared.notices.draw_line(&mut ui, top, w);
+            silence = shared.notices.draw(&mut ui, area);
+        }
+        let change = if self.panel.is_visible() {
+            self.panel.draw(
+                &mut ui,
+                [w, h],
+                &shared.preferences,
+                &self.scene.snapshot,
+                &shared.progress,
+                [Some(&shared.gpu.info.name), shared.importer.as_ref()],
+            )
+        } else {
+            None
+        };
+        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
+        let choice = self
+            .menu
+            .as_mut()
+            .and_then(|menu| menu.draw(&mut ui, inside));
+        let known = &self.scene.snapshot.fields;
+        let picker = self.picker.as_mut();
+        let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+        let arrival = self.arrival.as_mut();
+        let arrived = arrival.and_then(|arrival| arrival.draw(&mut ui, inside, &library));
+        if self.hover_shown > 0.0 {
+            let line = 4.0 * s;
+            let color = alpha(theme.accent, 0.9 * self.hover_shown);
+            let frame = Rect::new(0.0, 0.0, w, h).inset(line);
+            let veil = alpha(theme.surface, 0.35 * self.hover_shown);
+            ui.shapes.bordered(frame, 16.0 * s, veil, line, color);
+            let text = "Drop to add to Memories";
+            let wide = ui.text.width(text, 20.0 * s);
+            let left = (w - wide) / 2.0;
+            let shown = self.hover_shown;
+            ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
+        }
+        ui.finish();
+        if let Some(answer) = answer {
+            self.answer(shared, answer);
+        }
+        match arrived {
+            None => {}
+            Some(bring::Answer::Bring(paths, how)) => shared.bring(paths, how),
+            Some(bring::Answer::Place) => self.actions.push(Action::PickLibrary),
+        }
+        if !silence.is_empty() {
+            shared.silence(silence);
+        }
+        if let Some(choice) = choice {
+            self.close_menu();
+            self.choose(shared, choice);
+        }
+        match change {
+            None => {}
+            Some(Change::Close) => self.panel.open = false,
+            Some(Change::Preferences(new)) => {
+                shared.set_preferences(new);
+            }
+            Some(Change::AddFolder) => pick = true,
+            Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::Rescan) => shared.rescan(),
+            Some(Change::FindDuplicates) => {
+                self.panel.open = false;
+                shared.engine.find_duplicates();
+            }
+            Some(Change::EnableFolder(id, on)) => shared.engine.set_folder_enabled(id, on),
+            Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
+            Some(Change::ForgetFolder(id)) => shared.engine.remove_folder(id),
+        }
+        if pick {
+            self.actions.push(Action::PickFolder(None));
+        }
+    }
+
+    /// For tests: what was drawn for a photo in the last frame, bottom first.
+    #[doc(hidden)]
+    pub fn layers(&self, index: usize) -> Vec<(Layer, f32)> {
+        let layers = self.drawn.layers(self.photo_position(index));
+        layers
+            .iter()
+            .map(|(layer, quad)| (*layer, quad.alpha))
+            .collect()
+    }
+
+    /// For tests: whether the camera moves on its own.
+    #[doc(hidden)]
+    pub fn is_heading(&self) -> bool {
+        self.camera.view != self.camera.target()
+    }
+
+    /// For tests: center and zoom of the canvas.
+    #[doc(hidden)]
+    pub fn view(&self) -> crate::camera::View {
+        self.camera.view
+    }
+
+    /// For tests: where a photo is in the window.
+    #[doc(hidden)]
+    pub fn photo_position(&self, index: usize) -> Point {
+        let [x, y] = self.motion.photo(&self.scene, index);
+        self.camera.to_window(x, y)
+    }
+
+    #[doc(hidden)]
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|(text, _)| text.as_str())
+    }
+
+    #[doc(hidden)]
+    pub fn focused(&self) -> Option<usize> {
+        self.focused
+    }
+
+    /// For tests: every tappable area of the last frame.
+    #[doc(hidden)]
+    pub fn target_rect(&self, id: u64) -> Option<Rect> {
+        self.interaction.rect_of(id)
+    }
+}
+
+impl Tabs {
+    /// `sides` is what the system covers to the left and right.
+    fn draw(&self, ui: &mut Widgets, area: Rect, sides: [f32; 2]) -> Option<Action> {
+        let s = ui.scale;
+        let (gap, row) = (6.0 * s, TARGET * s);
+        ui.inert = !self.open;
+        ui.surface(area, 0.0);
+        let inside = area.w - sides[0] - sides[1] - gap;
+        // As many as fit, always with the one in front.
+        let count = self.titles.len().max(1);
+        let fitting = ((inside / (TAB_WIDTH * s)) as usize).clamp(1, count);
+        let first = (self.active + 1).saturating_sub(fitting);
+        let step = (inside / fitting as f32).min(260.0 * s);
+        let mut action = None;
+        for (i, title) in self.titles.iter().enumerate().skip(first).take(fitting) {
+            let x = sides[0] + gap + (i - first) as f32 * step;
+            let rect = Rect::new(x, area.y + gap, step - gap, row);
+            let front = i == self.active;
+            let (clicked, reaction) = ui.target(TABS + i as u64, rect);
+            let (shape, highlight) = ui.alive(rect, reaction);
+            let fill = if front { 0.16 } else { 0.05 };
+            let color = alpha(ui.theme.ink, fill + highlight);
+            ui.shapes.rounded(shape, 12.0 * s, color);
+            // The library is always there.
+            let closes = front && i > 0;
+            let room = if closes {
+                rect.w - row
+            } else {
+                rect.w - 12.0 * s
+            };
+            let opacity = if front { 1.0 } else { 0.75 };
+            let (x, y) = (rect.x + 12.0 * s, rect.center()[1]);
+            ui.label(title, x, y, room - 12.0 * s, 14.0, opacity);
+            if clicked && !front {
+                action = Some(Action::SelectTab(i));
+            }
+            if closes {
+                let close = Rect::new(rect.x + rect.w - row, rect.y, row, row);
+                if ui.plain_button(CLOSE_TAB, close, Icon::Close) {
+                    action = Some(Action::CloseTab(i));
+                }
+            }
+        }
+        ui.inert = false;
+        action
+    }
+}
+
+fn day_of(taken: i64) -> i64 {
+    if taken == i64::MIN {
+        i64::MAX
+    } else {
+        taken.div_euclid(86_400)
+    }
+}

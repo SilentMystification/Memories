@@ -1,0 +1,13 @@
+# What a new user sees before there are any photos.
+#
+# Edit this file freely. Lines that start with # are not shown. The first line
+# is the heading, and every other line is a paragraph of its own, which is broken
+# to fit the window. The buttons follow below. Build again to see the changes.
+#
+# PLACEHOLDER: the text below is not final.
+
+Welcome to Memories
+
+Choose a folder to see its photos where they are, or import photos to keep them together in one library.
+You can also drop files and folders here at any time.
+Memories never changes your photos.

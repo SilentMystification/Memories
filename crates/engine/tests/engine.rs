@@ -1,0 +1,1319 @@
+use memories_codec::image::Image;
+use memories_engine::{
+    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, PhotoId,
+    Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Want, MAIN_VIEW,
+};
+use memories_testkit::exif::Exif;
+use memories_testkit::photo::{jpeg, JpegSpec};
+use memories_testkit::raw;
+use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+fn write_photo(path: &Path, seed: u64, day: u32) {
+    let file = jpeg(&JpegSpec {
+        width: 300,
+        height: 200,
+        seed,
+        exif: Some(Exif {
+            make: "Test",
+            model: ["One", "Two"][seed as usize % 2],
+            taken: &format!("2024:06:{day:02} 12:00:{:02}", seed % 60),
+            orientation: if seed == 0 { 6 } else { 1 },
+        }),
+        ..Default::default()
+    });
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, file).unwrap();
+}
+
+/// Renames a folder as soon as no scan is reading it. Windows refuses before.
+/// If the engine kept folders open for longer, this would fail.
+fn rename(from: &Path, to: &Path) {
+    let start = Instant::now();
+    while let Err(error) = fs::rename(from, to) {
+        assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Collects what a UI would remember.
+struct Ui {
+    engine: Engine,
+    woken: Receiver<()>,
+    scene: Arc<Scene>,
+    progress: Progress,
+    preferences: Option<Preferences>,
+    thumbs: HashMap<PhotoId, memories_engine::Thumb>,
+    originals: Vec<memories_engine::Original>,
+    unreadable: Vec<PhotoId>,
+    views: HashMap<u32, Arc<Scene>>,
+    tiny_lines: usize,
+    with_raw: Vec<PhotoId>,
+    located: HashMap<PhotoId, std::path::PathBuf>,
+    problems: Vec<String>,
+    duplicates_found: Vec<usize>,
+    brought: Vec<(Bring, Brought)>,
+    importer: Vec<String>,
+}
+
+impl Ui {
+    fn start(data: &Path) -> Self {
+        Self::with_gpus(data, GpuImport::Off)
+    }
+
+    fn with_gpus(data: &Path, gpus: GpuImport) -> Self {
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        Self::with_engine(Engine::start(data.to_owned(), gpus, waker), woken)
+    }
+
+    fn with_engine(engine: Engine, woken: Receiver<()>) -> Self {
+        Self {
+            engine,
+            woken,
+            scene: Default::default(),
+            progress: Progress::default(),
+            preferences: None,
+            thumbs: HashMap::new(),
+            originals: Vec::new(),
+            unreadable: Vec::new(),
+            views: HashMap::new(),
+            tiny_lines: 0,
+            with_raw: Vec::new(),
+            located: HashMap::new(),
+            problems: Vec::new(),
+            duplicates_found: Vec::new(),
+            brought: Vec::new(),
+            importer: Vec::new(),
+        }
+    }
+
+    fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        loop {
+            while let Some(event) = self.engine.poll() {
+                match event {
+                    Event::Preferences(p) => self.preferences = Some(p),
+                    Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
+                    Event::Scene(id, scene) => drop(self.views.insert(id, scene)),
+                    Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
+                    Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
+                    Event::Original(original) => self.originals.push(original),
+                    Event::Unreadable(photo) => self.unreadable.push(photo),
+                    Event::Located(photo, path, has_raw) => {
+                        self.located.insert(photo, path);
+                        self.with_raw.extend(has_raw.then_some(photo));
+                    }
+                    Event::Brought(how, result) => self.brought.push((how, result)),
+                    Event::DuplicatesFound(count) => self.duplicates_found.push(count),
+                    Event::Importer(text) => self.importer.push(text),
+                    Event::Progress(progress) => self.progress = progress,
+                    Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
+                }
+            }
+            if condition(self) {
+                return;
+            }
+            let waited = start.elapsed() < Duration::from_secs(30);
+            assert!(waited, "timed out: {what}; {:?}", self.progress);
+            let _ = self.woken.recv_timeout(Duration::from_millis(50));
+        }
+    }
+
+    fn until_imported(&mut self, count: usize) {
+        self.until("import", |ui| {
+            ui.scene.base.len() == count && ui.progress.is_idle()
+        });
+    }
+}
+
+fn want(photo: PhotoId, source: Source) -> Want {
+    Want {
+        photo,
+        source,
+        rank: 0,
+        near: false,
+    }
+}
+
+#[test]
+fn imports_shows_and_remembers() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..12 {
+        write_photo(
+            &photos.join(format!("{}/{i:02}.jpg", i % 3)),
+            i,
+            1 + i as u32 % 4,
+        );
+    }
+    fs::write(photos.join("broken.jpg"), b"\xFF\xD8 not a photo").unwrap();
+    let before = listing(&photos);
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 12);
+    ui.until_imported(12);
+    assert_eq!(ui.progress.failed, 1);
+    assert!(ui.tiny_lines > 0);
+    assert_eq!(ui.scene.labels[0], "All photos");
+    assert!(ui.scene.labels.contains(&"2024-06-03".to_owned()));
+
+    // Loads what is wanted, including an original larger than any thumbnail.
+    let ids: Vec<PhotoId> = (0..12).map(|i| ui.scene.photo_id(i)).collect();
+    let size = ThumbSize::new(64).unwrap();
+    let mut wants: Vec<Want> = ids
+        .iter()
+        .map(|&id| want(id, Source::Thumb(size)))
+        .collect();
+    let first = ui.scene.snapshot.photos.id[0];
+    wants.push(want(first, Source::Original(300)));
+    ui.engine.want(wants);
+    ui.until("images", |ui| {
+        ui.thumbs.len() == 12 && ui.originals.len() == 1
+    });
+    assert_eq!(ui.thumbs[&first].size, size);
+    let original = &ui.originals[0];
+    // Photo 0 is stored on its side, and turned when it is drawn.
+    assert_eq!((original.width, original.height), (300, 200));
+    assert_eq!(original.orientation, 6);
+    assert!(original.full);
+
+    // A list that was sent before the original was received still names it,
+    // which must not decode it again.
+    let again = vec![want(first, Source::Original(300))];
+    ui.engine.want(again.clone());
+    ui.engine.want(again.clone());
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("nothing", |_| true);
+    assert_eq!(ui.originals.len(), 1);
+    // Once it was left out, it can be asked for again.
+    ui.engine.want(Vec::new());
+    ui.engine.want(again);
+    ui.until("the original again", |ui| ui.originals.len() == 2);
+
+    // Grouping by device gives two groups below the root.
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.criteria = vec![Criterion::Device];
+    preferences.theme = "Ember".into();
+    preferences.system_notices = true;
+    preferences.silenced = vec!["import".into(), "The disk is full".into()];
+    ui.engine.set_preferences(preferences.clone());
+    ui.until("grouping", |ui| ui.scene.criteria == [Criterion::Device]);
+    assert_eq!(ui.scene.labels, ["All photos", "Test One", "Test Two"]);
+    let positions = ui.scene.layout.photos.clone();
+    assert_eq!(ui.problems, Vec::<String>::new());
+    drop(ui);
+    assert_eq!(listing(&photos), before, "photo files must not change");
+
+    // A second start shows the same without making anything again.
+    let mut ui = Ui::start(&data);
+    ui.until("scene", |ui| ui.scene.base.len() == 12);
+    assert_eq!(ui.preferences, Some(preferences));
+    assert_eq!(ui.scene.layout.photos, positions);
+    ui.until_imported(12);
+    assert_eq!(ui.progress.thumbs_done, 0);
+}
+
+fn listing(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = Vec::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            out.extend(listing(&path));
+        } else {
+            out.push((path.clone(), fs::read(&path).unwrap()));
+        }
+    }
+    out.sort();
+    out
+}
+
+#[test]
+fn single_files_and_folders_are_shown_where_they_are() {
+    let dir = tempfile::tempdir().unwrap();
+    let (some, trip) = (dir.path().join("some"), dir.path().join("trip"));
+    for i in 0..4 {
+        write_photo(&some.join(format!("{i}.jpg")), i, 1);
+    }
+    write_photo(&some.join("inside/5.jpg"), 5, 1);
+    write_photo(&trip.join("6.jpg"), 6, 1);
+    let before = listing(dir.path());
+    let mut ui = Ui::start(&dir.path().join("data"));
+    let into = dir.path().join("library");
+    let dropped = vec![some.join("1.jpg"), trip, some.join("2.jpg")];
+    ui.engine.bring(dropped, Bring::Reference, into.clone());
+    ui.until_imported(3);
+    assert!(!into.exists() && ui.brought.is_empty());
+    let photos = [some.clone(), dir.path().join("trip")].map(|path| listing(&path));
+    assert_eq!(photos.concat(), before);
+    // The others beside them are not taken, only what is new in the folder.
+    write_photo(&dir.path().join("trip/7.jpg"), 7, 1);
+    ui.engine.rescan();
+    ui.until_imported(4);
+    // Until the whole folder is added.
+    ui.engine.add_folder(some.clone());
+    ui.until_imported(7);
+    // One inside is part of it.
+    ui.engine.add_folder(some.join("inside"));
+    write_photo(&dir.path().join("trip/8.jpg"), 8, 1);
+    ui.engine.rescan();
+    ui.until_imported(8);
+    assert_eq!(ui.scene.snapshot.folders.len(), 2);
+    assert_eq!(ui.scene.snapshot.photos.len(), 8);
+
+    let nothing = vec![dir.path().join("data/catalog.db")];
+    ui.engine.bring(nothing, Bring::Reference, into);
+    ui.until("the answer", |ui| !ui.problems.is_empty());
+}
+
+#[test]
+fn photos_are_copied_and_moved_into_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, into) = (dir.path().join("card"), dir.path().join("library"));
+    for i in 0..30 {
+        write_photo(&from.join(format!("{i}.jpg")), i, 1);
+    }
+    let before = listing(&from);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine
+        .bring(vec![from.clone()], Bring::Copy, into.clone());
+    ui.until("copying", |ui| ui.brought.len() == 1);
+    ui.until_imported(30);
+    assert_eq!(ui.brought[0].0, Bring::Copy);
+    assert_eq!(ui.brought[0].1.photos, 30);
+    assert_eq!(listing(&from), before);
+    let bytes = |files: Vec<(std::path::PathBuf, Vec<u8>)>| -> Vec<Vec<u8>> {
+        files.into_iter().map(|(_, bytes)| bytes).collect()
+    };
+    assert_eq!(bytes(listing(&into.join("card"))), bytes(before));
+
+    // Photos that are shown already are the same ones after they have moved.
+    let desk = dir.path().join("desk");
+    write_photo(&desk.join("a.jpg"), 40, 2);
+    write_photo(&desk.join("b.jpg"), 41, 2);
+    ui.engine.add_folder(desk.clone());
+    // A photo is only recognized after a move once its thumbnails are made, and
+    // the last report of progress may be older than these two.
+    ui.until("their thumbnails", |ui| ui.progress.thumbs_done == 32);
+    ui.until_imported(32);
+    let scene = ui.scene.clone();
+    let photos = &scene.snapshot.photos;
+    let id = *photos.id.iter().max().unwrap();
+    ui.engine.assign(vec![id], "Group", "Desk");
+    let marked = |ui: &Ui| {
+        let values = &ui.scene.snapshot.fields.values;
+        values.iter().any(|v| v.name == "Desk")
+    };
+    ui.until("the group", marked);
+    let files = vec![desk.join("a.jpg"), desk.join("b.jpg")];
+    // One request follows the other, and the second finds nothing left.
+    ui.engine.bring(files, Bring::Move, into.clone());
+    ui.engine
+        .bring(vec![desk.clone()], Bring::Move, into.clone());
+    ui.until("moving", |ui| ui.brought.len() == 3);
+    assert_eq!((ui.brought[1].1.photos, ui.brought[2].1.photos), (2, 0));
+    assert!(listing(&desk).is_empty());
+    let inside = |ui: &Ui| {
+        ui.engine.locate(id);
+        let path = ui.located.get(&id);
+        path.is_some_and(|path| path.starts_with(dir.path().join("library")))
+    };
+    ui.until("the new place", inside);
+    ui.until_imported(32);
+    assert!(marked(&ui));
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+#[test]
+fn a_view_shows_its_photos_and_follows_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 2);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(6);
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let view = View {
+        title: "Chosen".into(),
+        photos: vec![ids[4], ids[1], ids[2]],
+        criteria: vec![Criterion::Day],
+    };
+    ui.engine.open_view(7, view);
+    ui.until("the view", |ui| ui.views.contains_key(&7));
+    let scene = ui.views[&7].clone();
+    let mut shown: Vec<PhotoId> = (0..3).map(|i| scene.photo_id(i)).collect();
+    shown.sort_unstable();
+    assert_eq!(shown, [ids[1], ids[2], ids[4]]);
+    assert_eq!(scene.labels, ["Chosen", "2024-06-01", "2024-06-02"]);
+    assert_eq!(ui.scene.base.len(), 6, "the main view is not affected");
+
+    fs::remove_file(photos.join("2.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until("the change", |ui| ui.views[&7].base.len() == 2);
+    ui.engine.close_view(7);
+    ui.until("the main view", |ui| ui.scene.base.len() == 5);
+    ui.views.clear();
+    fs::remove_file(photos.join("4.jpg")).unwrap();
+    ui.engine.rescan();
+    ui.until("another change", |ui| ui.scene.base.len() == 4);
+    assert!(ui.views.is_empty());
+}
+
+#[test]
+fn follows_changes_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..3 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1);
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let id = ui.scene.snapshot.photos.id[1];
+
+    fs::remove_file(photos.join("0.jpg")).unwrap();
+    write_photo(&photos.join("new.jpg"), 9, 2);
+    ui.engine.rescan();
+    ui.until("changes", |ui| {
+        let photos = &ui.scene.snapshot.photos;
+        ui.scene.base.len() == 3 && photos.len() == 4 && ui.progress.is_idle()
+    });
+
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.set_folder_enabled(folder, false);
+    ui.until("hidden", |ui| ui.scene.base.is_empty());
+    ui.engine.set_folder_enabled(folder, true);
+    ui.until("shown", |ui| ui.scene.base.len() == 3);
+    assert!(ui.scene.snapshot.photos.position(id).is_some());
+
+    // The drive disappears: photos stay, marked offline.
+    rename(&photos, &dir.path().join("elsewhere"));
+    ui.engine.rescan();
+    ui.until("offline", |ui| ui.scene.snapshot.folders[0].offline);
+    assert_eq!(ui.scene.base.len(), 3);
+
+    let epoch = ui.scene.epoch;
+    ui.engine.remove_folder(folder);
+    ui.until("removed", |ui| ui.scene.snapshot.folders.is_empty());
+    assert!(ui.scene.base.is_empty() && ui.scene.epoch > epoch);
+}
+
+/// Photos are recognized by their contents wherever they turn up.
+#[test]
+fn finds_photos_again_after_everything_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..8 {
+        write_photo(
+            &photos.join(format!("old/{}/{i}.jpg", i % 2)),
+            i,
+            1 + i as u32 % 2,
+        );
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    let before = ui.scene.clone();
+
+    // Another structure and other names. One is also copied.
+    for i in 0..8 {
+        let from = photos.join(format!("old/{}/{i}.jpg", i % 2));
+        let to = photos.join(format!("sorted/{}/deep/holiday {i}.JPG", i / 3));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(from, to).unwrap();
+    }
+    fs::copy(
+        photos.join("sorted/0/deep/holiday 1.JPG"),
+        photos.join("sorted/copy.jpg"),
+    )
+    .unwrap();
+    ui.engine.rescan();
+    ui.until("the move", |ui| {
+        ui.scene.base.len() == 8
+            && ui.scene.copies.iter().sum::<u32>() == 9
+            && ui.progress.is_idle()
+            && ui.progress.thumbs_done == 9
+    });
+    let known = &ui.scene.snapshot.photos;
+    assert_eq!(known.len(), 9, "eight moved photos and one real copy");
+    assert_eq!(known.id[..8], before.snapshot.photos.id[..]);
+    assert!(!known.missing.contains(&true));
+
+    // The root gets a new name, and the user says where it is.
+    let elsewhere = dir.path().join("elsewhere");
+    rename(&photos, &elsewhere);
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.move_folder(folder, elsewhere.clone());
+    let photos = elsewhere;
+    ui.until("the remapped folder", |ui| {
+        ui.scene.snapshot.folders[0].path == photos && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.base.len(), 8);
+
+    // It gets another name and is simply added again.
+    let renamed = dir.path().join("renamed");
+    rename(&photos, &renamed);
+    ui.engine.add_folder(renamed);
+    ui.until("the new root", |ui| {
+        let snapshot = &ui.scene.snapshot;
+        let new = snapshot.folders.get(1).map(|f| f.id);
+        ui.progress.is_idle() && snapshot.photos.folder.iter().all(|f| Some(*f) == new)
+    });
+    assert_eq!(ui.scene.snapshot.photos.len(), 9);
+    assert_eq!(ui.progress.thumbs_done, 9, "no thumbnail was made again");
+    // Originals open from the new place.
+    let photo = ui.scene.snapshot.photos.id[3];
+    ui.engine.want(vec![want(photo, Source::Original(300))]);
+    ui.until("original", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn finds_identical_and_converted_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), i * 31 + 1, 1 + i as u32);
+    }
+    fs::create_dir(photos.join("copies")).unwrap();
+    fs::copy(photos.join("1.jpg"), photos.join("copies/same.jpg")).unwrap();
+    // The third photo, saved again as a smaller PNG without its metadata.
+    let original = memories_codec::image::decode(&fs::read(photos.join("3.jpg")).unwrap());
+    let small = original.unwrap().shrunk(200, 133);
+    let mut encoder = png::Encoder::new(
+        fs::File::create(photos.join("copies/other.png")).unwrap(),
+        200,
+        133,
+    );
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&small.rgb).unwrap();
+    writer.finish().unwrap();
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
+    ui.until("the import", |ui| {
+        ui.scene.base.len() == 6 && ui.progress.is_idle()
+    });
+    ui.engine.find_duplicates();
+    ui.until("duplicates", |ui| ui.scene.duplicates);
+    assert_eq!(ui.duplicates_found, [2]);
+    let mut labels = ui.scene.labels.clone();
+    labels.sort();
+    assert_eq!(labels, ["Converted", "Duplicates", "Identical"]);
+    let shown: Vec<PhotoId> = (0..ui.scene.base.len())
+        .map(|i| ui.scene.photo_id(i))
+        .collect();
+    shown.iter().for_each(|&photo| ui.engine.locate(photo));
+    ui.until("paths", |ui| ui.located.len() == 4);
+    let mut paths: Vec<_> = ui.located.values().cloned().collect();
+    paths.sort();
+    let expected = ["1.jpg", "3.jpg", "copies/other.png", "copies/same.jpg"];
+    assert_eq!(paths, expected.map(|path| photos.join(path)));
+
+    ui.engine.show_all_photos();
+    ui.until("all photos", |ui| !ui.scene.duplicates);
+    assert_eq!(ui.scene.base.len(), 6, "every picture is shown once");
+
+    // Finding none is a result as well, not a problem.
+    ui.engine.remove_folder(ui.scene.snapshot.folders[0].id);
+    ui.engine.find_duplicates();
+    ui.until("no duplicates", |ui| ui.duplicates_found == [2, 0]);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn a_second_instance_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut first = Ui::start(dir.path());
+    first.until("start", |ui| ui.preferences.is_some());
+    let mut second = Ui::start(dir.path());
+    second.until("refusal", |ui| !ui.problems.is_empty());
+    assert!(second.problems[0].contains("another process"));
+}
+
+/// The same library, imported with and without a GPU.
+#[test]
+fn a_gpu_makes_the_same_thumbnails() {
+    if memories_gpu::Gpu::for_test().is_none() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..40 {
+        write_photo(&photos.join(format!("{i:02}.jpg")), i, 1);
+    }
+    // Progressive files are beyond the GPU decoder, damaged ones beyond any.
+    let progressive = jpeg(&JpegSpec {
+        progressive: true,
+        ..Default::default()
+    });
+    fs::write(photos.join("90.jpg"), progressive).unwrap();
+    let mut damaged = fs::read(photos.join("05.jpg")).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle..middle + 30].fill(0x55);
+    fs::write(photos.join("91.jpg"), damaged).unwrap();
+
+    let mut results = Vec::new();
+    for gpus in [GpuImport::Off, GpuImport::Any] {
+        let mut ui = Ui::with_gpus(&dir.path().join(format!("{gpus:?}")), gpus);
+        ui.engine.add_folder(photos.clone());
+        ui.until("thumbnails", |ui| {
+            ui.progress.thumbs_done >= 41 && ui.progress.is_idle()
+        });
+        // The damaged file is recognized as a copy soon after the import.
+        ui.until("scene", |ui| {
+            ui.scene.snapshot.photos.len() == 42 && ui.scene.base.len() == 41
+        });
+        // Each GPU that imports says so, and there can be more than one.
+        assert_eq!(
+            ui.importer.is_empty(),
+            gpus == GpuImport::Off,
+            "{:?}",
+            ui.importer
+        );
+        let ids = ui.scene.snapshot.photos.id.clone();
+        let size = ThumbSize::new(256).unwrap();
+        let wants = ids[..41].iter().map(|&id| want(id, Source::Thumb(size)));
+        ui.engine.want(wants.collect());
+        ui.until("images", |ui| ui.thumbs.len() == 41);
+        let thumbs = ids[..41].iter().map(|id| ui.thumbs[id].clone());
+        results.push(thumbs.collect::<Vec<_>>());
+    }
+    for (i, (cpu, gpu)) in results[0].iter().zip(&results[1]).enumerate() {
+        assert_eq!((cpu.width, cpu.height), (gpu.width, gpu.height));
+        let decode =
+            |t: &memories_engine::Thumb| memories_codec::bc1::decode(&t.bc1, t.width, t.height);
+        let (mean, _) = memories_duplicates::difference(&decode(cpu), &decode(gpu));
+        assert!(mean < 3.0, "photo {i} differs by {mean}");
+    }
+}
+
+/// How fast a new folder appears, before any thumbnail is made.
+///
+/// Run with: cargo test --release -p memories-engine -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_reading_headers() {
+    const PHOTOS: usize = 16_000;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("0.jpg"), 1, 1);
+    let mut file = fs::read(photos.join("0.jpg")).unwrap();
+    // Data after the image is ignored, but makes the header read full size.
+    file.resize(200 << 10, 0);
+    for i in 0..PHOTOS {
+        let path = photos.join(format!("{}/{i}.jpg", i % 40));
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // Different sizes, or each would look like a moved copy of the others.
+        file.push(0);
+        fs::write(path, &file).unwrap();
+    }
+    let _ = std::process::Command::new("sync").status();
+    let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+    let mut ui = Ui::start(&data);
+    let start = Instant::now();
+    ui.engine.add_folder(photos);
+    ui.until("the scan", |ui| ui.progress.files_left > 0);
+    let scan = start.elapsed();
+    // Reported ten times per second, while layouts come twice per second.
+    ui.until("headers", |ui| ui.progress.files_left == 0);
+    let speed = PHOTOS as f64 / (start.elapsed() - scan).as_secs_f64();
+    println!("headers: scan {scan:?}, then {speed:.0} photos/s, cold cache: {cold}");
+}
+
+#[test]
+#[ignore = "measurement"]
+fn measure_importing_24_megapixel_photos() {
+    const PHOTOS: u64 = 80;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    let mut file = jpeg(&JpegSpec {
+        width: 6000,
+        height: 4000,
+        ..Default::default()
+    });
+    for i in 0..PHOTOS {
+        file.push(0);
+        fs::write(photos.join(format!("{i}.jpg")), &file).unwrap();
+    }
+    let _ = std::process::Command::new("sync").status();
+    let cold = fs::write("/proc/sys/vm/drop_caches", "3").is_ok();
+    let mut ui = Ui::start(&data);
+    let start = Instant::now();
+    ui.engine.add_folder(photos);
+    ui.until("import", |ui| ui.progress.thumbs_done == PHOTOS as usize);
+    let speed = PHOTOS as f64 / start.elapsed().as_secs_f64();
+    println!("import: {speed:.1} photos/s, cold cache: {cold}");
+}
+
+#[test]
+fn raw_files_are_shown_and_found_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("both.jpg"), 3, 1);
+    let preview = jpeg(&JpegSpec {
+        width: 1200,
+        height: 800,
+        ..Default::default()
+    });
+    let small = &preview[..0];
+    let paired = raw::file(raw::Layout::Strip, small, &preview, 1);
+    fs::write(photos.join("both.cr2"), &paired).unwrap();
+    let alone = raw::file(raw::Layout::Cr3, small, &preview, 8);
+    fs::write(photos.join("alone.cr3"), &alone).unwrap();
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 2);
+    ui.until_imported(2);
+    let known = ui.scene.snapshot.photos.clone();
+    let row = (0..2)
+        .find(|&row| known.width[row] == 800)
+        .expect("the upright one");
+    assert_eq!(known.height[row], 1200);
+    let (single, both) = (known.id[row], known.id[1 - row]);
+    ui.engine.want(vec![want(single, Source::Original(1200))]);
+    ui.until("the preview", |ui| !ui.originals.is_empty());
+    // As stored, with the turn that drawing applies.
+    let preview = &ui.originals[0];
+    assert_eq!((preview.width, preview.height), (1200, 800));
+    assert!(preview.orientation == 8 && preview.full);
+
+    // The RAW file of a pair is sorted into another folder. Give the engine a
+    // moment, because it hashes such files only when it has nothing else to do.
+    let mut found = false;
+    for attempt in 0..50 {
+        std::thread::sleep(Duration::from_millis(100));
+        let catalog = memories_catalog::Catalog::open(&data.join("catalog.db")).unwrap();
+        found = !catalog
+            .same_raw_size(paired.len() as u64)
+            .unwrap()
+            .is_empty();
+        if found {
+            break;
+        }
+        assert!(attempt < 49, "the RAW file was never hashed");
+    }
+    assert!(found);
+    fs::create_dir(photos.join("raw")).unwrap();
+    fs::rename(photos.join("both.cr2"), photos.join("raw/renamed.cr2")).unwrap();
+    fs::rename(photos.join("alone.cr3"), photos.join("raw/alone.cr3")).unwrap();
+    for _ in 0..2 {
+        ui.engine.rescan();
+        ui.until("the scan", |ui| ui.progress.is_idle());
+        std::thread::sleep(Duration::from_millis(300));
+        ui.until("the end", |ui| ui.progress.is_idle());
+    }
+    let after = &ui.scene.snapshot.photos;
+    assert_eq!(after.id, known.id, "no new photo appeared");
+    assert_eq!(after.missing, [false, false]);
+    ui.engine.locate(both);
+    ui.until("the path", |ui| ui.located.contains_key(&both));
+    assert_eq!(ui.with_raw, [both]);
+}
+
+#[test]
+fn identical_files_are_shown_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..4 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1);
+    }
+    for name in ["x.jpg", "y.jpg"] {
+        fs::copy(photos.join("2.jpg"), photos.join(name)).unwrap();
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 6);
+    ui.until("one of each", |ui| {
+        ui.scene.base.len() == 4 && ui.progress.is_idle()
+    });
+    let index = (0..4)
+        .find(|&i| ui.scene.copies[i] == 3)
+        .expect("one with copies");
+    assert_eq!(ui.scene.copies.iter().sum::<u32>(), 6);
+    let copies = ui.scene.copies_of(index);
+    assert_eq!(copies.len(), 3);
+    assert_eq!(ui.scene.photo_id(index), copies[0]);
+
+    // All of them can be seen in a view, and one takes the place of another.
+    let view = View {
+        title: "Copies".into(),
+        photos: copies.clone(),
+        criteria: Vec::new(),
+    };
+    ui.engine.open_view(1, view);
+    ui.until("the copies", |ui| {
+        ui.views.get(&1).is_some_and(|v| v.base.len() == 3)
+    });
+    ui.engine.locate(copies[0]);
+    ui.until("the path", |ui| ui.located.contains_key(&copies[0]));
+    fs::remove_file(&ui.located[&copies[0]]).unwrap();
+    ui.engine.rescan();
+    ui.until("the next copy", |ui| {
+        ui.scene.copies.iter().sum::<u32>() == 5 && ui.scene.base.len() == 4
+    });
+}
+
+#[test]
+fn the_best_version_of_a_picture_is_shown() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..4 {
+        write_photo(&photos.join(format!("{i}.jpg")), 40 + i, 1 + i as u32);
+    }
+    let decode = |name: &str| {
+        let file = fs::read(photos.join(name)).unwrap();
+        memories_codec::image::decode(&file).unwrap()
+    };
+    // Photo 1 as a larger picture that lost its date, as after editing, and
+    // photo 2 as a smaller one.
+    let small = decode("1.jpg");
+    let mut large = memories_codec::image::Image::new(small.width * 2, small.height * 2);
+    for (i, pixel) in large.rgb.chunks_mut(3).enumerate() {
+        let (x, y) = (
+            i as u32 % (small.width * 2) / 2,
+            i as u32 / (small.width * 2) / 2,
+        );
+        let at = ((y * small.width + x) * 3) as usize;
+        pixel.copy_from_slice(&small.rgb[at..at + 3]);
+    }
+    let save = |name: &str, image: &memories_codec::image::Image| {
+        let file = fs::File::create(photos.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(file, image.width, image.height);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&image.rgb).unwrap();
+        writer.finish().unwrap();
+    };
+    save("large.png", &large);
+    save("small.png", &decode("2.jpg").shrunk(150, 100));
+
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 6);
+    // Without being asked.
+    ui.until("one of each", |ui| ui.scene.base.len() == 4);
+    let mut shown = Vec::new();
+    for index in 0..4 {
+        let copies = ui.scene.copies_of(index);
+        assert_eq!(copies.len() as u32, ui.scene.copies[index]);
+        assert_eq!(copies[0], ui.scene.photo_id(index));
+        if copies.len() == 2 {
+            assert!(!ui.scene.is_identical(index));
+            shown.push(ui.scene.photo_size(index));
+            ui.engine.locate(copies[0]);
+        }
+    }
+    shown.sort_unstable();
+    assert_eq!(shown, [(300, 200), (600, 400)]);
+    ui.until("the paths", |ui| ui.located.len() == 2);
+    let mut names: Vec<_> = ui
+        .located
+        .values()
+        .map(|p| p.file_name().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["2.jpg", "large.png"]);
+    // The large one took the date of its copy, so no group is without one.
+    assert!(!ui
+        .scene
+        .labels
+        .iter()
+        .any(|label| label.contains("Unknown")));
+
+    // Without the best version the other one is back.
+    fs::remove_file(photos.join("large.png")).unwrap();
+    ui.engine.rescan();
+    ui.until("the smaller one", |ui| {
+        ui.scene.base.len() == 4 && ui.scene.copies.iter().sum::<u32>() == 5
+    });
+    assert!((0..4).all(|index| ui.scene.photo_size(index) == (300, 200)));
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Changes the contents, but not what a scan can see.
+fn damage(path: &Path, change: impl Fn(&mut Vec<u8>)) {
+    let modified = fs::metadata(path).unwrap().modified().unwrap();
+    let mut file = fs::read(path).unwrap();
+    change(&mut file);
+    fs::write(path, file).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.set_modified(modified).unwrap();
+}
+
+/// Pictures of 600 x 400 as PNG, 450 x 300 as JPEG and 300 x 200 as PNG, all of
+/// the same.
+fn three_versions(photos: &Path) {
+    fs::create_dir_all(photos).unwrap();
+    let file = jpeg(&JpegSpec {
+        width: 600,
+        height: 400,
+        seed: 77,
+        quality: 95,
+        ..Default::default()
+    });
+    let large = memories_codec::image::decode(&file).unwrap();
+    let save = |name: &str, width, height| {
+        let image = large.shrunk(width, height);
+        let file = fs::File::create(photos.join(name)).unwrap();
+        let mut encoder = png::Encoder::new(file, width, height);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&image.rgb).unwrap();
+        writer.finish().unwrap();
+    };
+    save("large.png", 600, 400);
+    save("middle.png", 450, 300);
+    save("small.png", 300, 200);
+}
+
+fn trouble(ui: &Ui) -> Option<Trouble> {
+    ui.scene.troubles.get(&ui.scene.photo_id(0)).copied()
+}
+
+#[test]
+fn damaged_files_give_way_to_the_next_best() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    three_versions(&photos);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    assert_eq!(ui.scene.photo_size(0), (600, 400));
+    assert_eq!(trouble(&ui), None);
+
+    // Nobody knows about the damage until the photo is opened. The next best
+    // file is shown at once, and takes its place.
+    let break_png = |file: &mut Vec<u8>| {
+        let middle = file.len() / 2;
+        file[middle..middle + 40].fill(0x55);
+    };
+    let best = ui.scene.photo_id(0);
+    damage(&photos.join("large.png"), break_png);
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the substitute", |ui| !ui.originals.is_empty());
+    let shown = &ui.originals[0];
+    assert_eq!((shown.photo, shown.substitute), (best, true));
+    assert_eq!((shown.width, shown.height), (450, 300));
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::OtherDamaged));
+    assert_eq!(ui.scene.copies, [3], "all are still known");
+
+    // Damage that a scan notices. The file is still known as the same picture.
+    let middle = photos.join("middle.png");
+    let mut file = fs::read(&middle).unwrap();
+    break_png(&mut file);
+    file.push(0);
+    fs::write(&middle, file).unwrap();
+    ui.engine.rescan();
+    ui.until("the small one", |ui| ui.scene.photo_size(0) == (300, 200));
+    assert_eq!(ui.scene.copies, [3]);
+
+    // Not even its header is left, which nobody has to open to find out.
+    fs::write(&middle, b"broken").unwrap();
+    ui.engine.rescan();
+    ui.until("the scan", |ui| ui.progress.failed > 0);
+    assert_eq!(ui.scene.photo_size(0), (300, 200));
+
+    // The last one is gone too. What was seen before stays visible.
+    let last = ui.scene.photo_id(0);
+    fs::remove_file(photos.join("small.png")).unwrap();
+    ui.originals.clear();
+    ui.engine.want(vec![want(last, Source::Original(300))]);
+    ui.until("nothing left", |ui| ui.unreadable.contains(&last));
+    ui.until("a damaged one", |ui| ui.scene.photo_size(0) == (600, 400));
+    assert_eq!(trouble(&ui), Some(Trouble::Damaged));
+    assert!(ui.originals.is_empty());
+    let shown = ui.scene.photo_id(0);
+    let thumb = want(shown, Source::Thumb(ThumbSize::new(256).unwrap()));
+    ui.engine.want(vec![thumb]);
+    ui.until("a thumbnail", |ui| ui.thumbs.contains_key(&shown));
+    assert_eq!(ui.problems, Vec::<String>::new(), "no messages about it");
+}
+
+#[test]
+fn a_repaired_file_is_the_best_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    three_versions(&photos);
+    let large = photos.join("large.png");
+    let good = fs::read(&large).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    let best = ui.scene.photo_id(0);
+    damage(&large, |file| file.truncate(file.len() / 2));
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    // Restored from a backup, with the date it had.
+    damage(&large, |file| file.clone_from(&good));
+    ui.engine.rescan();
+    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
+    assert_eq!(trouble(&ui), None);
+
+    // A file without a readable header is noticed by the scan.
+    fs::write(&large, b"broken").unwrap();
+    ui.engine.rescan();
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::OtherDamaged));
+    fs::write(&large, &good).unwrap();
+    ui.engine.rescan();
+    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
+
+    // Missing files are noticed when they are opened, too.
+    fs::remove_file(&large).unwrap();
+    ui.engine.want(Vec::new());
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
+    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
+    // Another search does not forget what it was.
+    ui.engine.find_duplicates();
+    ui.until("the search", |ui| ui.scene.duplicates);
+    assert_eq!(ui.scene.base.len(), 2, "only files that exist");
+    ui.engine.show_all_photos();
+    ui.until("all photos", |ui| !ui.scene.duplicates);
+    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
+}
+
+#[test]
+fn damage_that_decoders_ignore_is_found_among_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 5, 1);
+    let mut file = fs::read(photos.join("a.jpg")).unwrap();
+    // Only the lowest rows. With more, it would hardly be the same picture.
+    let start = file.len() * 97 / 100;
+    file[start..start + 60].fill(0);
+    // The damaged one is older in the catalog, and otherwise just as good.
+    fs::rename(photos.join("a.jpg"), photos.join("b.jpg")).unwrap();
+    fs::write(photos.join("a.jpg"), file).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the good one", |ui| {
+        ui.scene.base.len() == 1 && trouble(ui) == Some(Trouble::OtherDamaged)
+    });
+    let shown = ui.scene.photo_id(0);
+    ui.engine.locate(shown);
+    ui.until("the path", |ui| ui.located.contains_key(&shown));
+    assert_eq!(ui.located[&shown], photos.join("b.jpg"));
+}
+
+#[test]
+fn a_copy_that_gets_damaged_is_still_known_as_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 5, 1);
+    fs::copy(photos.join("a.jpg"), photos.join("b.jpg")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.snapshot.photos.picture.iter().all(|p| *p != 0)
+    });
+    let shown = ui.scene.photo_id(0);
+    ui.engine.locate(shown);
+    ui.until("the path", |ui| ui.located.contains_key(&shown));
+    // Half of the picture is lost, so by its looks it is another one now.
+    let path = &ui.located[&shown];
+    let file = fs::read(path).unwrap();
+    fs::write(path, &file[..file.len() / 2]).unwrap();
+    ui.engine.rescan();
+    ui.until("the other one", |ui| {
+        ui.scene.photo_id(0) != shown && trouble(ui) == Some(Trouble::OtherDamaged)
+    });
+    assert_eq!((ui.scene.base.len(), ui.scene.copies[0]), (1, 2));
+}
+
+#[test]
+fn a_disconnected_drive_is_replaced_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, home) = (dir.path().join("drive"), dir.path().join("home"));
+    three_versions(&drive);
+    fs::create_dir(&home).unwrap();
+    fs::rename(drive.join("small.png"), home.join("small.png")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(drive.clone());
+    ui.engine.add_folder(home);
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    let best = ui.scene.photo_id(0);
+    let away = dir.path().join("away");
+    // Windows refuses while the folder is being read.
+    let start = Instant::now();
+    while let Err(error) = fs::rename(&drive, &away) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the substitute", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.originals[0].width, 300);
+    // Opening it is enough to notice.
+    ui.until("the reason", |ui| {
+        trouble(ui) == Some(Trouble::NotConnected)
+    });
+    assert_eq!(
+        ui.scene.photo_id(0),
+        best,
+        "its thumbnail is still the best"
+    );
+}
+
+#[test]
+fn groups_of_the_user_work_like_all_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..6 {
+        write_photo(&photos.join(format!("{i}.jpg")), 60 + i, 1 + i as u32 % 2);
+    }
+    fs::copy(photos.join("2.jpg"), photos.join("copy.jpg")).unwrap();
+    let data = dir.path().join("data");
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| {
+        ui.scene.base.len() == 6 && ui.scene.copies.contains(&2) && ui.progress.is_idle()
+    });
+    let copied = ui.scene.copies.iter().position(|n| *n == 2).unwrap();
+    let copied = ui.scene.photo_id(copied);
+    let other = |ui: &Ui, n: usize| {
+        let ids = (0..ui.scene.base.len()).map(|i| ui.scene.photo_id(i));
+        ids.filter(|id| *id != copied).nth(n).unwrap()
+    };
+    let (a, b) = (other(&ui, 0), other(&ui, 1));
+    ui.engine.assign(vec![copied, a], "Group", "Rome");
+    ui.engine.assign(vec![a, b], "Group", "Best of");
+    ui.engine.assign(vec![copied], "Person", "Anna");
+    ui.engine.assign(vec![copied], "Rating", "★★★★");
+    ui.until("the values", |ui| {
+        ui.scene
+            .marks
+            .get(&copied)
+            .is_some_and(|mark| mark.stars == 4)
+    });
+    let fields = ui.scene.snapshot.fields.clone();
+    let person = fields
+        .fields
+        .iter()
+        .find(|f| f.name == "Person")
+        .unwrap()
+        .id;
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.criteria = vec![Criterion::Field(fields::GROUP), Criterion::Field(person)];
+    ui.engine.set_preferences(preferences.clone());
+    let sizes = |ui: &Ui, depth: u8| -> Vec<(String, u32)> {
+        let groups = ui.scene.layout.groups.iter().zip(&ui.scene.labels);
+        groups
+            .filter(|(group, _)| group.depth == depth)
+            .map(|(group, label)| (label.clone(), group.count))
+            .collect()
+    };
+    ui.until("groups", |ui| ui.scene.criteria == preferences.criteria);
+    let expected = [("Best of", 2), ("Rome", 2), ("No group", 3)];
+    let expected = expected.map(|(name, count)| (name.to_owned(), count));
+    assert_eq!(sizes(&ui, 1), expected);
+    assert_eq!(ui.scene.layout.groups[0].count, 6, "each photo counts once");
+    assert_eq!(ui.scene.base.len(), 7, "one is in two groups");
+    let inside: Vec<String> = sizes(&ui, 2).into_iter().map(|(name, _)| name).collect();
+    assert_eq!(inside, ["No person", "Anna", "No person", "No person"]);
+
+    // The copy takes over when the file that was shown is gone.
+    ui.engine.locate(copied);
+    ui.until("the path", |ui| ui.located.contains_key(&copied));
+    fs::remove_file(&ui.located[&copied]).unwrap();
+    ui.engine.rescan();
+    ui.until("the copy", |ui| ui.scene.copies.iter().all(|n| *n == 1));
+    assert_eq!(sizes(&ui, 1), expected);
+    let index = (0..7).find(|&i| ui.scene.values(i).len() == 3).unwrap();
+    assert_ne!(ui.scene.photo_id(index), copied);
+
+    // Everything is still there after a restart.
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() == 7);
+    assert_eq!(sizes(&ui, 1), expected);
+    // Without its last value, a field is no longer there to group by.
+    let anna = fields.values.iter().find(|v| v.name == "Anna").unwrap().id;
+    ui.engine.remove_value(anna);
+    ui.until("one criterion", |ui| ui.scene.criteria.len() == 1);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Photos that exist only as pixels.
+#[derive(Default)]
+struct FakeAlbum {
+    allowed: AtomicBool,
+    photos: Mutex<Vec<AlbumPhoto>>,
+    /// Longest sides asked for as originals.
+    originals: Mutex<Vec<u32>>,
+}
+
+impl Album for FakeAlbum {
+    fn root(&self) -> &Path {
+        Path::new("Photos library")
+    }
+
+    fn list(&self) -> Option<Vec<AlbumPhoto>> {
+        let allowed = self.allowed.load(Relaxed);
+        allowed.then(|| self.photos.lock().unwrap().clone())
+    }
+
+    fn image(&self, id: &str, longest: u32, original: bool) -> Option<Image> {
+        let photos = self.photos.lock().unwrap();
+        let photo = photos.iter().find(|photo| photo.id == id)?;
+        if original {
+            self.originals.lock().unwrap().push(longest);
+        }
+        // Of the second, only a tiny version is on the device.
+        let longest = if id.starts_with("b") && !original {
+            100
+        } else {
+            longest
+        };
+        let scale = longest as f32 / photo.width.max(photo.height) as f32;
+        let side = |side: u32| ((side as f32 * scale) as u32).max(1);
+        let mut image = Image::new(side(photo.width), side(photo.height));
+        image.rgb.fill(id.as_bytes()[0]);
+        Some(image)
+    }
+}
+
+#[test]
+fn an_album_without_files_works_like_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let photo = |id: &str, day: i64| AlbumPhoto {
+        id: id.into(),
+        modified: 1,
+        taken: Some(day * 86_400),
+        width: 4000,
+        height: 3000,
+    };
+    let album = Arc::new(FakeAlbum::default());
+    *album.photos.lock().unwrap() = vec![photo("a/L0/001", 1), photo("b/L0/001", 2)];
+    let (sender, woken) = channel();
+    let waker = Arc::new(move || {
+        let _ = sender.send(());
+    });
+    let engine = Engine::with_album(
+        dir.path().join("data"),
+        GpuImport::Off,
+        Some(album.clone()),
+        waker,
+    );
+    let mut ui = Ui::with_engine(engine, woken);
+    ui.engine.add_folder(album.root().to_owned());
+    ui.until("the folder", |ui| ui.scene.snapshot.folders.len() == 1);
+    assert_eq!(ui.scene.base.len(), 0, "not allowed yet");
+    album.allowed.store(true, Relaxed);
+    ui.engine.rescan();
+    ui.until("both photos", |ui| {
+        ui.scene.base.len() == 2 && ui.progress.thumbs_done == 2 && ui.progress.is_idle()
+    });
+    let ids = ui.scene.snapshot.photos.id.clone();
+    let size = ThumbSize::new(256).unwrap();
+    let small = ThumbSize::new(64).unwrap();
+    ui.engine.want(vec![
+        want(ids[0], Source::Thumb(size)),
+        want(ids[1], Source::Thumb(small)),
+    ]);
+    ui.until("thumbnails", |ui| ui.thumbs.len() == 2);
+    assert_eq!(
+        (ui.thumbs[&ids[0]].width, ui.thumbs[&ids[0]].height),
+        (256, 192)
+    );
+    ui.engine.want(vec![want(ids[1], Source::Original(1000))]);
+    ui.until("the original", |ui| !ui.originals.is_empty());
+    let original = &ui.originals[0];
+    assert_eq!(
+        (original.width, original.height, original.full),
+        (1000, 750, false)
+    );
+    assert_eq!(*album.originals.lock().unwrap(), [1000], "only when opened");
+
+    // Edited, deleted and new ones. Nothing else is made again.
+    let made = ui.progress.thumbs_done;
+    {
+        let mut photos = album.photos.lock().unwrap();
+        photos[0].modified = 2;
+        photos[1] = photo("c/L0/001", 3);
+    }
+    ui.engine.rescan();
+    ui.until("the changes", |ui| {
+        let photos = &ui.scene.snapshot.photos;
+        photos.missing == [false, true, false] && ui.progress.thumbs_done == made + 2
+    });
+    ui.engine.rescan();
+    ui.until("quiet", |ui| ui.progress.is_idle());
+
+    // Without permission, photos stay as those of a disconnected drive do.
+    album.allowed.store(false, Relaxed);
+    ui.engine.rescan();
+    ui.until("no access", |ui| ui.scene.snapshot.folders[0].offline);
+    assert_eq!(ui.scene.base.len(), 2);
+    assert_eq!(ui.progress.thumbs_done, made + 2);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn groups_stay_where_the_user_remembers_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    // Every second day.
+    for i in 0..12 {
+        write_photo(&photos.join(format!("{i}.jpg")), 200 + i, 1 + 2 * i as u32);
+    }
+    let places = |ui: &Ui| -> HashMap<PhotoId, (f32, f32)> {
+        let scene = &ui.scene;
+        let photos = scene.layout.photos.iter().enumerate();
+        photos
+            .map(|(i, p)| (scene.photo_id(i), (p.x, p.y)))
+            .collect()
+    };
+    let moved = |old: &HashMap<PhotoId, (f32, f32)>, new: &HashMap<PhotoId, (f32, f32)>| {
+        let distance = old
+            .iter()
+            .map(|(id, (x, y))| (new[id].0 - x).hypot(new[id].1 - y));
+        distance.fold(0.0, f32::max)
+    };
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(12);
+    let before = places(&ui);
+    drop(ui);
+    // A photo from between the others, found after a restart.
+    write_photo(&photos.join("new.jpg"), 300, 2);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() >= 12);
+    ui.until_imported(13);
+    let after = places(&ui);
+    let radius = ui.scene.layout.groups[0].radius as f32;
+    assert!(
+        moved(&before, &after) < 0.25 * radius,
+        "{before:?} {after:?}"
+    );
+
+    // Hiding a folder and showing it again brings everything back.
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.set_folder_enabled(folder, false);
+    ui.until("nothing", |ui| ui.scene.base.is_empty());
+    ui.engine.set_folder_enabled(folder, true);
+    ui.until("all", |ui| ui.scene.base.len() == 13);
+    assert!(moved(&after, &places(&ui)) < 0.01 * radius);
+}

@@ -1,0 +1,1199 @@
+//! Which photos are visible, which images they are drawn with, and which
+//! images are missing.
+
+use crate::camera::{Camera, Movement};
+use crate::motion::Motion;
+use crate::originals::{self, Candidate};
+use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Renderer, Shrinker};
+use crate::Point;
+use memories_codec::bc1;
+use memories_engine::{
+    Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE, TINY_LINE_BYTES,
+};
+use memories_gpu::{wgpu, Gpu};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::ops::Range;
+
+/// Photos larger than this many pixels are drawn one by one. Smaller ones come
+/// from the base layer, which always holds the whole library.
+const DETAIL_PX: f64 = 12.0;
+/// The base layer stays visible below the others up to this size.
+const BASE_PX: f64 = 64.0;
+/// Below this size only some of the photos are drawn, but larger, so that the
+/// whole library at a glance costs no more than a part of it.
+const SMALLEST_PX: f64 = 1.5;
+/// Seconds for a sharper image to replace a softer one.
+const FADE: f64 = 0.18;
+/// Seconds for which an image counts as still on screen. Several windows take
+/// turns drawing.
+const IN_USE: f64 = 0.25;
+/// Bytes uploaded per frame. More would delay the frame.
+const UPLOAD_BUDGET: usize = 8 << 20;
+/// Limits for decoded originals on the GPU.
+const MAX_ORIGINALS: usize = 32;
+/// Most originals that are loaded for one view.
+const MAX_REQUESTED: usize = 12;
+
+/// Bytes of originals to keep on a GPU of this kind.
+fn original_limit(kind: wgpu::DeviceType) -> u64 {
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        // Phones end apps that take too much.
+        160 << 20
+    } else if kind == wgpu::DeviceType::DiscreteGpu {
+        // Room for a few photos of 60 megapixels with all their pixels.
+        1 << 30
+    } else {
+        // Shares its memory with everything else.
+        512 << 20
+    }
+}
+/// Bytes of originals copied to the GPU per frame.
+const ORIGINAL_BUDGET: usize = 24 << 20;
+const LAYERS: u32 = 3;
+
+/// Whether the GPU can draw BC1 directly. If not, it is unpacked first.
+#[derive(Clone, Copy, PartialEq)]
+struct Format {
+    compressed: bool,
+}
+
+impl Format {
+    fn texture(self) -> wgpu::TextureFormat {
+        if self.compressed {
+            wgpu::TextureFormat::Bc1RgbaUnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        }
+    }
+
+    /// Uploads BC1 data to a block-aligned place.
+    fn write(
+        self,
+        gpu: &Gpu,
+        texture: &wgpu::Texture,
+        [x, y, layer]: [u32; 3],
+        [width, height]: [u32; 2],
+        bc1: &[u8],
+    ) {
+        let (blocks_x, blocks_y) = (width.div_ceil(4), height.div_ceil(4));
+        let (size, row, unpacked);
+        let data = if self.compressed {
+            size = [blocks_x * 4, blocks_y * 4];
+            row = blocks_x * 8;
+            bc1
+        } else {
+            size = [width, height];
+            row = width * 4;
+            let image = bc1::decode(bc1, width, height);
+            let pixels = image.rgb.as_chunks::<3>().0.iter();
+            unpacked = pixels
+                .flat_map(|p| [p[0], p[1], p[2], 255])
+                .collect::<Vec<u8>>();
+            &unpacked
+        };
+        gpu.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: layer },
+                aspect: wgpu::TextureAspect::All,
+            },
+            data,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
+fn atlas(gpu: &Gpu, label: &str, format: Format, side: [u32; 2], layers: u32) -> wgpu::Texture {
+    gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: side[0],
+            height: side[1],
+            depth_or_array_layers: layers,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: format.texture(),
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    })
+}
+
+struct Slot {
+    index: u32,
+    width: u32,
+    height: u32,
+    last_used: f64,
+    loaded: f64,
+}
+
+/// Images of one [`ThumbSize`], in equal square places of one texture.
+struct Tier {
+    px: u32,
+    side: u32,
+    texture: wgpu::Texture,
+    group: Option<(u32, wgpu::BindGroup)>,
+    slots: HashMap<PhotoId, Slot>,
+    free: Vec<u32>,
+}
+
+impl Tier {
+    fn new(gpu: &Gpu, size: ThumbSize, format: Format) -> Self {
+        // Unpacked images need eight times the memory.
+        let side = if format.compressed { 4096 } else { 2048 };
+        let per_line = side / size.px();
+        Self {
+            px: size.px(),
+            side,
+            texture: atlas(gpu, "thumbnails", format, [side; 2], LAYERS),
+            group: None,
+            slots: HashMap::new(),
+            free: (0..per_line * per_line * LAYERS).rev().collect(),
+        }
+    }
+
+    fn place(&self, index: u32) -> [u32; 3] {
+        let per_line = self.side / self.px;
+        let line = index / per_line;
+        [
+            index % per_line * self.px,
+            line % per_line * self.px,
+            line / per_line,
+        ]
+    }
+
+    /// Finds room, evicting images that no window has just drawn.
+    fn allocate(&mut self, now: f64) -> Option<u32> {
+        if self.free.is_empty() {
+            let mut old: Vec<(f64, PhotoId)> = self
+                .slots
+                .iter()
+                .filter(|(_, slot)| now - slot.last_used > IN_USE)
+                .map(|(photo, slot)| (slot.last_used, *photo))
+                .collect();
+            // Several at once, so that this search is rare.
+            let count = (old.len() / 4).max(1).min(old.len());
+            old.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            for (_, photo) in &old[..count] {
+                self.free
+                    .extend(self.slots.remove(photo).map(|slot| slot.index));
+            }
+        }
+        self.free.pop()
+    }
+
+    fn quad(&self, slot: &Slot) -> (Texels, u32) {
+        let [x, y, layer] = self.place(slot.index);
+        let corner = [x, y].map(|v| v as f32);
+        let size = [slot.width, slot.height].map(|v| v as f32);
+        (Texels::part(corner, size, self.side as f32), layer)
+    }
+}
+
+/// The part of a texture that is one image.
+#[derive(Clone, Copy)]
+struct Texels {
+    uv: [f32; 4],
+    bounds: [f32; 4],
+}
+
+impl Texels {
+    const WHOLE: Self = Self {
+        uv: [0.0, 0.0, 1.0, 1.0],
+        bounds: [0.0, 0.0, 1.0, 1.0],
+    };
+
+    /// An image of `size` pixels at `corner` of a square atlas of `side` pixels.
+    /// It covers its place exactly, as an original does, so that one can fade
+    /// into the other without moving. Sampling stays half a pixel inside.
+    fn part([x, y]: [f32; 2], [w, h]: [f32; 2], side: f32) -> Self {
+        Self {
+            uv: [x, y, x + w, y + h].map(|v| v / side),
+            bounds: [x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5].map(|v| v / side),
+        }
+    }
+}
+
+struct Texture {
+    texture: wgpu::Texture,
+    group: Option<(u32, wgpu::BindGroup)>,
+    /// EXIF orientation of the stored pixels.
+    orientation: u32,
+}
+
+impl Texture {
+    /// With the smaller versions, which add a third.
+    fn bytes(texture: &wgpu::Texture) -> u64 {
+        texture.width() as u64 * texture.height() as u64 * 16 / 3
+    }
+}
+
+struct Sharp {
+    image: Texture,
+    /// The softer original that this one is fading in over.
+    old: Option<Texture>,
+    longest: u32,
+    full: bool,
+    /// See [`Original::substitute`].
+    substitute: bool,
+    last_used: f64,
+    /// When it was first drawn, which is when it starts to fade in.
+    shown: Option<f64>,
+}
+
+impl Sharp {
+    fn bytes(&self) -> u64 {
+        let old = self
+            .old
+            .as_ref()
+            .map_or(0, |old| Texture::bytes(&old.texture));
+        Texture::bytes(&self.image.texture) + old
+    }
+
+    /// Drawn in one of the last frames.
+    fn on_screen(&self, now: f64) -> bool {
+        self.shown.is_some() && now - self.last_used <= IN_USE
+    }
+}
+
+/// A decoded photo on its way to the GPU.
+struct Arriving {
+    original: Original,
+    texture: wgpu::Texture,
+    /// Copied so far.
+    rows: u32,
+}
+
+impl Arriving {
+    fn is_complete(&self) -> bool {
+        self.rows == self.original.height
+    }
+}
+
+/// The base layer of one window.
+pub struct Base {
+    buffer: Growing,
+    /// Made for this generation of the 8 px atlas.
+    group: Option<(u32, wgpu::BindGroup)>,
+}
+
+impl Base {
+    pub fn new(gpu: &Gpu) -> Self {
+        Self {
+            buffer: Growing::new(gpu, "base layer"),
+            group: None,
+        }
+    }
+
+    pub fn set_scene(&mut self, gpu: &Gpu, scene: &Scene) {
+        if self.buffer.write(gpu, bytes_of(&scene.base)) {
+            self.group = None;
+        }
+    }
+}
+
+/// Images on the GPU, used by all windows.
+pub struct Photos {
+    format: Format,
+    tiers: HashMap<ThumbSize, Tier>,
+    originals: HashMap<PhotoId, Sharp>,
+    /// Bytes of originals to keep at most.
+    limit: u64,
+    arriving: VecDeque<Arriving>,
+    shrinker: Shrinker,
+    unreadable: HashSet<PhotoId>,
+    pending: VecDeque<(PhotoId, Thumb)>,
+    tiny: wgpu::Texture,
+    tiny_group: Option<([u32; 2], wgpu::BindGroup)>,
+    /// Changes when `tiny` is replaced by a larger texture.
+    tiny_generation: u32,
+    /// Kept until a scene with the same epoch arrives.
+    tiny_pending: Vec<TinyLines>,
+    epoch: u32,
+}
+
+/// How the scene is looked at.
+pub struct Look<'a> {
+    pub camera: &'a Camera,
+    pub motion: &'a Motion,
+    pub size: [f32; 2],
+    pub cursor: Point,
+    /// Largest stored thumbnail.
+    pub max: ThumbSize,
+    /// Load all pixels, even if fewer are needed now.
+    pub whole: bool,
+    /// Where the camera is heading, and how.
+    pub goal: &'a Camera,
+    pub movement: Movement,
+    /// Originals asked for in the last frame, with their sizes.
+    pub asked: &'a HashMap<PhotoId, u32>,
+    /// The photo that was opened, as an index into the scene.
+    pub focused: Option<usize>,
+    pub now: f64,
+}
+
+/// Images to draw this frame, by texture.
+#[derive(Default)]
+pub struct Plan {
+    pub quads: Vec<PhotoQuad>,
+    batches: Vec<(Images, Range<u32>)>,
+    pub base: Vec<Range<u32>>,
+    pub stride: u32,
+    pub enlarge: f32,
+    pub wants: Vec<Want>,
+    /// Images are still fading in or waiting to be uploaded.
+    pub busy: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Images {
+    Tiny,
+    Tier(ThumbSize),
+    /// Below [`Images::Original`], while that one fades in.
+    Previous(PhotoId),
+    Original(PhotoId),
+}
+
+/// What is drawn for a photo, for tests.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Layer {
+    Tiny,
+    Thumb(u32),
+    /// A softer original that a sharper one is fading in over.
+    Previous,
+    Original,
+}
+
+impl Plan {
+    /// What is drawn at a window position of a photo's center, bottom first.
+    pub fn layers(&self, center: Point) -> Vec<(Layer, PhotoQuad)> {
+        let mut found = Vec::new();
+        for (images, range) in &self.batches {
+            let layer = match images {
+                Images::Tiny => Layer::Tiny,
+                Images::Tier(size) => Layer::Thumb(size.px()),
+                Images::Previous(_) => Layer::Previous,
+                Images::Original(_) => Layer::Original,
+            };
+            let quads = &self.quads[range.start as usize..range.end as usize];
+            let here =
+                |q: &&PhotoQuad| (q.center[0] - center[0]).hypot(q.center[1] - center[1]) < 0.01;
+            found.extend(quads.iter().filter(here).map(|q| (layer, *q)));
+        }
+        found
+    }
+}
+
+/// Lines per layer of the 8 px atlas.
+const TINY_LINES: u32 = 512;
+
+impl Photos {
+    pub fn new(gpu: &Gpu) -> Self {
+        let features = gpu.device.features();
+        let format = Format {
+            compressed: features.contains(wgpu::Features::TEXTURE_COMPRESSION_BC),
+        };
+        Self {
+            format,
+            tiers: HashMap::new(),
+            originals: HashMap::new(),
+            limit: original_limit(gpu.info.device_type),
+            arriving: VecDeque::new(),
+            shrinker: Shrinker::new(gpu),
+            unreadable: HashSet::new(),
+            pending: VecDeque::new(),
+            tiny: atlas(gpu, "tiny", format, [TINY_LINE * 8; 2], 1),
+            tiny_group: None,
+            tiny_generation: 0,
+            tiny_pending: Vec::new(),
+            epoch: 0,
+        }
+    }
+
+    /// Prepares for scenes with this [`Scene::epoch`].
+    pub fn set_epoch(&mut self, gpu: &Gpu, epoch: u32) {
+        self.epoch = epoch;
+        // Files may be back, or in another place.
+        self.unreadable.clear();
+        for lines in std::mem::take(&mut self.tiny_pending) {
+            self.add_tiny(gpu, lines);
+        }
+    }
+
+    pub fn add_tiny(&mut self, gpu: &Gpu, lines: TinyLines) {
+        if lines.epoch != self.epoch {
+            if lines.epoch > self.epoch {
+                self.tiny_pending.push(lines);
+            }
+            return;
+        }
+        let count = (lines.bytes.len() / TINY_LINE_BYTES) as u32;
+        let layers = (lines.first + count).div_ceil(TINY_LINES);
+        if layers > self.tiny.depth_or_array_layers() {
+            // Room for as much again, copying what is there.
+            let layers = layers
+                .next_power_of_two()
+                .min(gpu.device.limits().max_texture_array_layers);
+            let new = atlas(gpu, "tiny", self.format, [TINY_LINE * 8; 2], layers);
+            let mut encoder = gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_texture_to_texture(
+                self.tiny.as_image_copy(),
+                new.as_image_copy(),
+                self.tiny.size(),
+            );
+            gpu.queue.submit([encoder.finish()]);
+            self.tiny = new;
+            self.tiny_generation += 1;
+        }
+        for (i, bytes) in lines
+            .bytes
+            .as_chunks::<TINY_LINE_BYTES>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let line = lines.first + i as u32;
+            let layer = line / TINY_LINES;
+            if layer < self.tiny.depth_or_array_layers() {
+                let place = [0, line % TINY_LINES * 8, layer];
+                self.format
+                    .write(gpu, &self.tiny, place, [TINY_LINE * 8, 8], bytes);
+            }
+        }
+    }
+
+    pub fn add_thumbs(&mut self, thumbs: Vec<(PhotoId, Thumb)>) {
+        self.pending.extend(thumbs);
+    }
+
+    pub fn add_original(&mut self, gpu: &Gpu, original: Original) {
+        let longest = original.width.max(original.height);
+        // A second answer to a request that was sent twice brings nothing.
+        let held = self.have(original.photo);
+        let substitute = self
+            .originals
+            .get(&original.photo)
+            .is_some_and(|sharp| sharp.substitute);
+        if !substitute && held.is_some_and(|(held, _)| held >= longest) {
+            return;
+        }
+        // A sharper version makes one that has not started superfluous.
+        self.arriving
+            .retain(|a| a.original.photo != original.photo || a.rows > 0);
+        self.arriving.push_back(Arriving {
+            texture: original_texture(gpu, original.width, original.height),
+            original,
+            rows: 0,
+        });
+    }
+
+    /// Longest side of the original that is here or on its way, and whether it
+    /// cannot get any sharper.
+    fn have(&self, photo: PhotoId) -> Option<(u32, bool)> {
+        let arriving = self.arriving.iter().map(|a| &a.original);
+        let arriving = arriving
+            .filter(|o| o.photo == photo)
+            .map(|o| (o.width.max(o.height), o.full));
+        let held = self.originals.get(&photo);
+        arriving.chain(held.map(|s| (s.longest, s.full))).max()
+    }
+
+    /// Copies a part of the next original. All at once would hold up the window,
+    /// as large ones have hundreds of megabytes. Those that are complete take
+    /// their place.
+    fn upload_originals(&mut self, gpu: &Gpu, now: f64) {
+        if let Some(next) = self.arriving.iter_mut().find(|a| !a.is_complete()) {
+            let Original {
+                width,
+                height,
+                rgba,
+                ..
+            } = &next.original;
+            let row = *width as usize * 4;
+            let rows = (ORIGINAL_BUDGET / row).max(1) as u32;
+            let rows = rows.min(height - next.rows);
+            gpu.queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &next.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: next.rows,
+                        z: 0,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &rgba[next.rows as usize * row..][..rows as usize * row],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row as u32),
+                    rows_per_image: None,
+                },
+                wgpu::Extent3d {
+                    width: *width,
+                    height: rows,
+                    depth_or_array_layers: 1,
+                },
+            );
+            next.rows += rows;
+            if next.is_complete() {
+                self.shrinker.run(gpu, &next.texture);
+            }
+        }
+        let mut i = 0;
+        while i < self.arriving.len() {
+            let next = &self.arriving[i];
+            let photo = next.original.photo;
+            // One fade at a time, so that never more than two are kept.
+            let fading = self.originals.get(&photo).is_some_and(|sharp| {
+                sharp.on_screen(now) && sharp.shown.is_some_and(|t| fade(t, now) < 1.0)
+            });
+            let first = !self
+                .arriving
+                .iter()
+                .take(i)
+                .any(|a| a.original.photo == photo);
+            if next.is_complete() && first && !fading {
+                if let Some(done) = self.arriving.remove(i) {
+                    self.keep_original(done, now);
+                }
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    fn keep_original(
+        &mut self,
+        Arriving {
+            original, texture, ..
+        }: Arriving,
+        now: f64,
+    ) {
+        let photo = original.photo;
+        let previous = self.originals.remove(&photo);
+        let mut sharp = Sharp {
+            image: Texture {
+                texture,
+                group: None,
+                orientation: original.orientation.into(),
+            },
+            old: None,
+            longest: original.width.max(original.height),
+            full: original.full,
+            substitute: original.substitute,
+            last_used: now,
+            shown: None,
+        };
+        if let Some(previous) = previous.filter(|p| p.shown.is_some()) {
+            let both = sharp.bytes() + Texture::bytes(&previous.image.texture);
+            if !previous.on_screen(now) {
+                sharp.shown = previous.shown;
+            } else if both <= self.limit {
+                // Fades in over the softer one.
+                sharp.old = Some(previous.image);
+            } else {
+                // No room for both. Fading in from the thumbnail again would
+                // look worse than the change.
+                sharp.shown = Some(now - FADE);
+            }
+        }
+        self.originals.insert(photo, sharp);
+        loop {
+            let total: u64 = self.originals.values().map(Sharp::bytes).sum();
+            if self.originals.len() <= MAX_ORIGINALS && total <= self.limit {
+                break;
+            }
+            // Those on screen go last, and of the others the longest unused.
+            let oldest = self
+                .originals
+                .iter()
+                .filter(|(other, _)| **other != photo)
+                .min_by(|(_, a), (_, b)| {
+                    let key = |s: &Sharp| (s.on_screen(now), s.last_used);
+                    let (a, b) = (key(a), key(b));
+                    a.0.cmp(&b.0).then(a.1.total_cmp(&b.1))
+                })
+                .map(|(photo, _)| *photo);
+            let Some(oldest) = oldest else { break };
+            self.originals.remove(&oldest);
+        }
+    }
+
+    /// Files shown in place of others are loaded again, in case those are back.
+    pub fn forget_substitutes(&mut self) {
+        self.originals.retain(|_, sharp| !sharp.substitute);
+    }
+
+    pub fn set_unreadable(&mut self, photo: PhotoId) {
+        self.unreadable.insert(photo);
+    }
+
+    /// Longest side of the original on the GPU.
+    pub fn original_size(&self, photo: PhotoId) -> Option<u32> {
+        self.originals.get(&photo).map(|sharp| sharp.longest)
+    }
+
+    /// How much of the original shows, once it has been drawn.
+    pub fn original_opacity(&self, photo: PhotoId, now: f64) -> Option<f32> {
+        let sharp = self.originals.get(&photo)?;
+        let shown = sharp.shown?;
+        Some(sharp.old.as_ref().map_or(fade(shown, now), |_| 1.0))
+    }
+
+    /// The originals to load for where the camera is heading.
+    fn want_originals(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
+        let Look {
+            camera,
+            goal,
+            motion,
+            size,
+            cursor,
+            max,
+            whole,
+            movement,
+            asked,
+            ..
+        } = *look;
+        let zoom = goal.view.zoom;
+        if zoom * 0.83 < DETAIL_PX {
+            return;
+        }
+        let heading = matches!(movement, Movement::ZoomingIn | Movement::Flying);
+        let focus = if heading {
+            camera.zoom_point()
+        } else {
+            goal.to_canvas(cursor)
+        };
+        let mut candidates = Vec::new();
+        let [w, h] = size;
+        for index in visible_leaves(scene, motion, goal, size, 0.0)
+            .into_iter()
+            .flatten()
+        {
+            let index = index as usize;
+            let base = &scene.base[index];
+            let longest = base.width.max(base.height) * zoom as f32;
+            // Too small for anything to do, which most are when far out.
+            let pixels = scene.photo_size(index);
+            let pixels = pixels.0.max(pixels.1);
+            let stored = stored_size(max, pixels).px();
+            if !whole && longest <= stored as f32 * originals::LEAD {
+                continue;
+            }
+            let [x, y] = motion.photo(scene, index);
+            let center = goal.to_window(x, y);
+            let half = [base.width, base.height].map(|side| side / 2.0);
+            if (center[0] - w / 2.0).abs() >= w / 2.0 + half[0] * zoom as f32
+                || (center[1] - h / 2.0).abs() >= h / 2.0 + half[1] * zoom as f32
+            {
+                continue;
+            }
+            let photo = scene.photo_id(index);
+            if self.unreadable.contains(&photo) {
+                continue;
+            }
+            let beside = |at: f64, side: f32| (at.abs() - side as f64).max(0.0);
+            let off = beside(focus[0] - x, half[0]).hypot(beside(focus[1] - y, half[1]));
+            candidates.push(Candidate {
+                photo,
+                longest,
+                off: (off * zoom) as f32,
+                pixels,
+                stored,
+                have: self.have(photo),
+            });
+        }
+        let requests =
+            originals::choose(&mut candidates, movement, whole, size, asked, MAX_REQUESTED);
+        wants.extend(requests.into_iter().map(|request| Want {
+            photo: request.photo,
+            source: Source::Original(request.px),
+            rank: request.rank,
+            near: false,
+        }));
+        if !matches!(movement, Movement::ZoomingOut | Movement::Panning) && !whole {
+            self.want_neighbors(scene, look, wants);
+        }
+    }
+
+    /// The photos before and after an open one, so that going to them is
+    /// immediate. Only once the open one is there, and only if there is room for
+    /// them: otherwise they would push each other out and be decoded again.
+    fn want_neighbors(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
+        let Some(open) = look.focused.filter(|&i| i < scene.base.len()) else {
+            return;
+        };
+        let base = &scene.base[open];
+        let [w, h] = look.size;
+        let longest = base.width.max(base.height) * look.goal.view.zoom as f32;
+        // Still open, and not left by zooming out.
+        if longest < w.min(h) / 2.0 || self.have(scene.photo_id(open)).is_none() {
+            return;
+        }
+        let px = (w.max(h) as u32).next_power_of_two();
+        let held = self.originals.values().map(Sharp::bytes).sum::<u64>();
+        let arriving = self.arriving.iter();
+        let mut used = held + arriving.map(|a| Texture::bytes(&a.texture)).sum::<u64>();
+        let neighbors = [open.checked_add(1), open.checked_sub(1)];
+        for index in neighbors.into_iter().flatten() {
+            if index >= scene.base.len() {
+                continue;
+            }
+            let photo = scene.photo_id(index);
+            let (width, height) = scene.photo_size(index);
+            let all = width.max(height);
+            if all <= stored_size(look.max, all).px()
+                || self.unreadable.contains(&photo)
+                || self.have(photo).is_some()
+                || wants
+                    .iter()
+                    .any(|want| want.photo == photo && matches!(want.source, Source::Original(_)))
+            {
+                continue;
+            }
+            // The smallest size that a JPEG is decoded to, which is enough.
+            let mut divisor = 1;
+            while divisor < 8 && all / (divisor * 2) >= px {
+                divisor *= 2;
+            }
+            let pixels = (width / divisor) as u64 * (height / divisor) as u64;
+            used += pixels * 16 / 3;
+            if used > self.limit {
+                break;
+            }
+            wants.push(Want {
+                photo,
+                source: Source::Original(look.asked.get(&photo).copied().unwrap_or(px)),
+                rank: MAX_REQUESTED as u32,
+                near: true,
+            });
+        }
+    }
+
+    fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {
+        let mut budget = UPLOAD_BUDGET;
+        while budget > 0 {
+            let Some((photo, thumb)) = self.pending.pop_front() else {
+                return;
+            };
+            budget = budget.saturating_sub(thumb.bc1.len());
+            let format = self.format;
+            let tier = self
+                .tiers
+                .entry(thumb.size)
+                .or_insert_with(|| Tier::new(gpu, thumb.size, format));
+            let index = match tier.slots.get(&photo) {
+                Some(slot) => slot.index,
+                None => match tier.allocate(now) {
+                    Some(index) => index,
+                    // Everything is on screen. The softer image has to do.
+                    None => continue,
+                },
+            };
+            let place = tier.place(index);
+            let size = [thumb.width, thumb.height];
+            format.write(gpu, &tier.texture, place, size, &thumb.bc1);
+            tier.slots.insert(
+                photo,
+                Slot {
+                    index,
+                    width: thumb.width,
+                    height: thumb.height,
+                    last_used: now,
+                    loaded: now,
+                },
+            );
+        }
+    }
+
+    /// Decides what to draw and what to load.
+    pub fn plan(&mut self, gpu: &Gpu, scene: &Scene, look: &Look) -> Plan {
+        let Look {
+            camera,
+            motion,
+            size,
+            cursor,
+            max,
+            now,
+            ..
+        } = *look;
+        self.upload_thumbs(gpu, now);
+        self.upload_originals(gpu, now);
+        let zoom = camera.view.zoom;
+        let mut plan = Plan {
+            stride: 1,
+            enlarge: 1.0,
+            busy: !self.pending.is_empty() || !self.arriving.is_empty(),
+            ..Default::default()
+        };
+        // A typical photo is 0.83 long, for a diagonal of 1.
+        let typical = zoom * 0.83;
+        if typical < SMALLEST_PX {
+            let stride = (SMALLEST_PX / typical).powi(2).ceil().min(4096.0);
+            plan.stride = stride as u32;
+            plan.enlarge = stride.sqrt() as f32;
+        }
+        self.want_originals(scene, look, &mut plan.wants);
+        let detail = typical >= DETAIL_PX;
+        let margin = if detail { 0.25 } else { 0.0 };
+        let ranges = visible_leaves(scene, motion, camera, size, margin);
+        if typical < BASE_PX {
+            plan.base = ranges
+                .iter()
+                .map(|r| r.start.div_ceil(plan.stride)..r.end.div_ceil(plan.stride))
+                .filter(|range| !range.is_empty())
+                .collect();
+        }
+        if !detail {
+            return plan;
+        }
+
+        // Softer images first, then those fading in on top of them.
+        let mut below: Vec<(Images, PhotoQuad)> = Vec::new();
+        let mut above: Vec<(Images, PhotoQuad)> = Vec::new();
+        let [w, h] = size;
+        for index in ranges.into_iter().flatten() {
+            let index = index as usize;
+            let base = &scene.base[index];
+            let [x, y] = motion.photo(scene, index);
+            let center = camera.to_window(x, y);
+            let quad_size = [base.width * zoom as f32, base.height * zoom as f32];
+            let outside = |scale: f32| {
+                (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
+                    || (center[1] - h / 2.0).abs() > h * scale + quad_size[1] / 2.0
+            };
+            if outside(0.5 + margin as f32) {
+                continue;
+            }
+            let near = outside(0.5);
+            let photo = scene.photo_id(index);
+            let pixels = scene.photo_size(index);
+            let longest = quad_size[0].max(quad_size[1]);
+            let rank = (center[0] - cursor[0]).hypot(center[1] - cursor[1]) as u32;
+            let (best, _) = best_size(max, pixels, longest);
+            let want = |source| Want {
+                photo,
+                source,
+                rank,
+                near,
+            };
+            if best > ThumbSize::MIN
+                && !self
+                    .tiers
+                    .get(&best)
+                    .is_some_and(|tier| tier.slots.contains_key(&photo))
+            {
+                plan.wants.push(want(Source::Thumb(best)));
+            }
+            if near {
+                continue;
+            }
+
+            let quad = |texels: Texels, layer, alpha, turn| PhotoQuad {
+                center,
+                size: quad_size,
+                uv: texels.uv,
+                layer,
+                alpha,
+                turn,
+                padding: 0,
+                bounds: texels.bounds,
+            };
+            let mut covered = false;
+            if let Some(sharp) = self.originals.get_mut(&photo) {
+                sharp.last_used = now;
+                let alpha = fade(*sharp.shown.get_or_insert(now), now);
+                covered = alpha == 1.0;
+                plan.busy |= !covered;
+                if covered {
+                    sharp.old = None;
+                }
+                if let Some(old) = &sharp.old {
+                    let under = quad(Texels::WHOLE, 0, 1.0, old.orientation);
+                    above.push((Images::Previous(photo), under));
+                    // Nothing else is needed below it.
+                    covered = true;
+                }
+                let turn = sharp.image.orientation;
+                above.push((Images::Original(photo), quad(Texels::WHOLE, 0, alpha, turn)));
+            }
+            // The best size, then sharper ones, then ever softer ones.
+            let sharper = ThumbSize::MAX.ladder().filter(|s| *s >= best);
+            let mut softer: Vec<ThumbSize> = best.ladder().filter(|s| *s < best).collect();
+            softer.reverse();
+            for tier_size in sharper.chain(softer) {
+                if covered {
+                    break;
+                }
+                let Some(tier) = self.tiers.get_mut(&tier_size) else {
+                    continue;
+                };
+                let Some(slot) = tier.slots.get_mut(&photo) else {
+                    continue;
+                };
+                slot.last_used = now;
+                let alpha = fade(slot.loaded, now);
+                let (texels, layer) = tier.quad(&tier.slots[&photo]);
+                let item = (Images::Tier(tier_size), quad(texels, layer, alpha, 1));
+                if alpha == 1.0 {
+                    below.push(item);
+                    covered = true;
+                } else {
+                    plan.busy = true;
+                    above.push(item);
+                }
+            }
+            if !covered {
+                let texels = tiny_texels(base.slot, base.tiny_size);
+                let layer = base.slot / (TINY_LINE * TINY_LINES);
+                if layer < self.tiny.depth_or_array_layers() {
+                    below.push((Images::Tiny, quad(texels, layer, 1.0, 1)));
+                }
+            }
+        }
+        for mut items in [below, above] {
+            // Photos do not overlap, so only the order of textures matters:
+            // small thumbnails first and originals last.
+            items.sort_by_key(|(images, _)| match images {
+                Images::Tiny => (0, 0),
+                Images::Tier(size) => (size.px(), 0),
+                Images::Previous(photo) => (u32::MAX - 1, photo.0),
+                Images::Original(photo) => (u32::MAX, photo.0),
+            });
+            for group in items.chunk_by(|a, b| a.0 == b.0) {
+                let start = plan.quads.len() as u32;
+                plan.quads.extend(group.iter().map(|(_, quad)| *quad));
+                plan.batches
+                    .push((group[0].0, start..plan.quads.len() as u32));
+            }
+        }
+        plan
+    }
+
+    /// Bind groups for a plan. Its quads must have been uploaded.
+    pub fn draws<'a>(
+        &'a mut self,
+        gpu: &Gpu,
+        renderer: &Renderer,
+        plan: &Plan,
+        base: &'a mut Base,
+    ) -> (Option<&'a wgpu::BindGroup>, Vec<Draw<'a>>) {
+        let generation = renderer.generation;
+        let refresh = |group: &mut Option<(u32, wgpu::BindGroup)>, texture: &wgpu::Texture| {
+            if group.as_ref().is_none_or(|(made, _)| *made != generation) {
+                *group = Some((generation, renderer.image_group(gpu, texture, None)));
+            }
+        };
+        let atlas = self.tiny_generation;
+        if base.group.as_ref().is_none_or(|(made, _)| *made != atlas) {
+            let group = renderer.image_group(gpu, &self.tiny, Some(&base.buffer.buffer));
+            base.group = Some((atlas, group));
+        }
+        let current = [generation, atlas];
+        if self
+            .tiny_group
+            .as_ref()
+            .is_none_or(|(made, _)| *made != current)
+        {
+            let group = renderer.image_group(gpu, &self.tiny, None);
+            self.tiny_group = Some((current, group));
+        }
+        for (images, _) in &plan.batches {
+            match images {
+                Images::Tiny => {}
+                Images::Tier(size) => {
+                    if let Some(tier) = self.tiers.get_mut(size) {
+                        refresh(&mut tier.group, &tier.texture);
+                    }
+                }
+                Images::Previous(photo) => {
+                    let old = self.originals.get_mut(photo).and_then(|s| s.old.as_mut());
+                    if let Some(old) = old {
+                        refresh(&mut old.group, &old.texture);
+                    }
+                }
+                Images::Original(photo) => {
+                    if let Some(sharp) = self.originals.get_mut(photo) {
+                        refresh(&mut sharp.image.group, &sharp.image.texture);
+                    }
+                }
+            }
+        }
+        let group = |images: &Images| match images {
+            Images::Tiny => self.tiny_group.as_ref().map(|(_, group)| group),
+            Images::Tier(size) => Some(&self.tiers.get(size)?.group.as_ref()?.1),
+            Images::Previous(photo) => {
+                let old = self.originals.get(photo)?.old.as_ref()?;
+                Some(&old.group.as_ref()?.1)
+            }
+            Images::Original(photo) => Some(&self.originals.get(photo)?.image.group.as_ref()?.1),
+        };
+        let draws = plan.batches.iter().filter_map(|(images, quads)| {
+            Some(Draw {
+                images: group(images)?,
+                quads: quads.clone(),
+            })
+        });
+        (base.group.as_ref().map(|(_, group)| group), draws.collect())
+    }
+}
+
+fn fade(loaded: f64, now: f64) -> f32 {
+    ((now - loaded) / FADE).clamp(0.0, 1.0) as f32
+}
+
+/// The largest thumbnail that is stored for a photo of this longest side.
+/// Photos are not enlarged, so sizes beyond it are not.
+fn stored_size(max: ThumbSize, photo: u32) -> ThumbSize {
+    max.ladder().find(|size| size.px() >= photo).unwrap_or(max)
+}
+
+/// The thumbnail to use for a photo that covers `longest` pixels, and whether
+/// the original has more to offer.
+fn best_size(max: ThumbSize, (w, h): (u32, u32), longest: f32) -> (ThumbSize, bool) {
+    let photo = w.max(h);
+    let stored = stored_size(max, photo);
+    match max.source_for(longest) {
+        memories_engine::PhotoSource::Thumb(size) => (size.min(stored), false),
+        memories_engine::PhotoSource::Original => (stored, photo > stored.px()),
+    }
+}
+
+fn tiny_texels(slot: u32, size: u32) -> Texels {
+    let side = (TINY_LINE * 8) as f32;
+    let x = (slot % TINY_LINE * 8) as f32;
+    let y = (slot / TINY_LINE % TINY_LINES * 8) as f32;
+    let (w, h) = ((size & 255) as f32, (size >> 8 & 255) as f32);
+    Texels::part([x, y], [w, h], side)
+}
+
+/// Calls `visit` for every group in the window, outer groups first, with its
+/// center and radius in pixels. Returning false skips what is inside.
+pub fn visit_groups(
+    scene: &Scene,
+    motion: &Motion,
+    camera: &Camera,
+    size: [f32; 2],
+    margin: f64,
+    mut visit: impl FnMut(u32, Point, f32) -> bool,
+) {
+    let groups = &scene.layout.groups;
+    let mut index = 0;
+    while let Some(group) = groups.get(index) {
+        let center = camera.to_window(motion.turns[index].x, motion.turns[index].y);
+        let radius = (group.radius * camera.view.zoom) as f32;
+        let [w, h] = size.map(|side| side * (0.5 + margin as f32));
+        // Distance from the window to the center of the circle.
+        let dx = ((center[0] - size[0] / 2.0).abs() - w).max(0.0);
+        let dy = ((center[1] - size[1] / 2.0).abs() - h).max(0.0);
+        let visible = dx.hypot(dy) <= radius;
+        index = if visible && visit(index as u32, center, radius) {
+            index + 1
+        } else {
+            group.end as usize
+        };
+    }
+}
+
+/// Ranges of photos whose group is at least partly visible.
+pub fn visible_leaves(
+    scene: &Scene,
+    motion: &Motion,
+    camera: &Camera,
+    size: [f32; 2],
+    margin: f64,
+) -> Vec<Range<u32>> {
+    let mut ranges: Vec<Range<u32>> = Vec::new();
+    visit_groups(scene, motion, camera, size, margin, |index, _, _| {
+        if scene.layout.is_leaf(index) {
+            let photos = scene.layout.groups[index as usize].photos.clone();
+            match ranges.last_mut() {
+                Some(last) if last.end == photos.start => last.end = photos.end,
+                _ => ranges.push(photos),
+            }
+        }
+        true
+    });
+    ranges
+}
+
+/// The photo at a canvas position.
+pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
+    let groups = &scene.layout.groups;
+    let mut index = 0;
+    while let Some(group) = groups.get(index) {
+        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
+        if inside && scene.layout.is_leaf(index as u32) {
+            let photos = group.photos.start as usize..group.photos.end as usize;
+            return photos.into_iter().find(|&i| {
+                let ([px, py], p) = (motion.photo(scene, i), &scene.base[i]);
+                (px - x).abs() <= p.width as f64 / 2.0 && (py - y).abs() <= p.height as f64 / 2.0
+            });
+        }
+        index = if inside {
+            index + 1
+        } else {
+            group.end as usize
+        };
+    }
+    None
+}
+
+/// The photo closest to a canvas position.
+pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
+    let distance = |i: &usize| {
+        let [px, py] = motion.photo(scene, *i);
+        (px - x).hypot(py - y)
+    };
+    (0..scene.base.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+}
+
+/// The innermost group at a canvas position.
+pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32> {
+    let groups = &scene.layout.groups;
+    let (mut index, mut found) = (0, None);
+    while let Some(group) = groups.get(index) {
+        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
+        if inside {
+            found = Some(index as u32);
+        }
+        index = if inside {
+            index + 1
+        } else {
+            group.end as usize
+        };
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asks_only_for_sizes_that_exist() {
+        let size = |px| ThumbSize::new(px).unwrap();
+        let max = size(512);
+        assert_eq!(best_size(max, (6000, 4000), 100.0), (size(128), false));
+        assert_eq!(best_size(max, (6000, 4000), 900.0), (max, true));
+        assert_eq!(best_size(max, (300, 200), 100.0), (size(128), false));
+        // The 512 px thumbnail already has every pixel of this photo.
+        assert_eq!(best_size(max, (300, 200), 900.0), (max, false));
+        assert_eq!(best_size(max, (20, 10), 900.0), (size(32), false));
+    }
+}

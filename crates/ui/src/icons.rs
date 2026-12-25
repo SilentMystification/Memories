@@ -1,0 +1,108 @@
+//! Icons as strokes. `r` is half the icon's size, `angle` turns it clockwise.
+
+use crate::shape::Shapes;
+use crate::theme::Color;
+use crate::Point;
+use std::f32::consts::{PI, TAU};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    Settings,
+    AddFolder,
+    ShowAll,
+    Rescan,
+    Close,
+    Check,
+    Plus,
+    Minus,
+    Warning,
+    /// Removes the last letter.
+    Erase,
+}
+
+pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
+    let (sin, cos) = angle.sin_cos();
+    let width = (r * 0.2).max(1.2);
+    let mut path = |points: &[[f32; 2]]| {
+        for pair in points.windows(2) {
+            let at = |[x, y]: [f32; 2]| {
+                [
+                    center[0] + (x * cos - y * sin) * r,
+                    center[1] + (x * sin + y * cos) * r,
+                ]
+            };
+            shapes.line(at(pair[0]), at(pair[1]), width, color);
+        }
+    };
+    let arc = |radius: f32, from: f32, to: f32| -> Vec<[f32; 2]> {
+        (0..=24)
+            .map(|i| from + (to - from) * i as f32 / 24.0)
+            .map(|angle| [radius * angle.cos(), radius * angle.sin()])
+            .collect()
+    };
+    match icon {
+        Icon::Settings => {
+            path(&arc(0.32, 0.0, TAU));
+            // Eight teeth: two radii, joined.
+            let outline: Vec<[f32; 2]> = (0..=32)
+                .map(|i| {
+                    let angle = (i as f32 - 0.5) / 32.0 * TAU;
+                    let radius = if i % 4 < 2 { 0.98 } else { 0.74 };
+                    [radius * angle.cos(), radius * angle.sin()]
+                })
+                .collect();
+            path(&outline);
+        }
+        Icon::AddFolder => {
+            path(&[
+                [0.1, 0.72],
+                [-0.95, 0.72],
+                [-0.95, -0.68],
+                [-0.3, -0.68],
+                [-0.08, -0.4],
+                [0.95, -0.4],
+                [0.95, 0.0],
+            ]);
+            path(&[[0.65, 0.25], [0.65, 0.95]]);
+            path(&[[0.3, 0.6], [1.0, 0.6]]);
+        }
+        Icon::ShowAll => {
+            for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                let (x, y) = (x * 0.85, y * 0.85);
+                path(&[[x * 0.35, y], [x, y], [x, y * 0.35]]);
+            }
+            path(&arc(0.18, 0.0, TAU));
+        }
+        Icon::Rescan => {
+            path(&arc(0.78, -0.25 * PI, 1.4 * PI));
+            path(&[[0.05, -0.62], [0.58, -0.56], [0.62, -1.0]]);
+        }
+        Icon::Close => {
+            path(&[[-0.65, -0.65], [0.65, 0.65]]);
+            path(&[[0.65, -0.65], [-0.65, 0.65]]);
+        }
+        Icon::Check => path(&[[-0.7, 0.05], [-0.2, 0.55], [0.75, -0.55]]),
+        Icon::Plus => {
+            path(&[[-0.75, 0.0], [0.75, 0.0]]);
+            path(&[[0.0, -0.75], [0.0, 0.75]]);
+        }
+        Icon::Minus => path(&[[-0.75, 0.0], [0.75, 0.0]]),
+        Icon::Erase => {
+            path(&[
+                [-1.0, 0.0],
+                [-0.45, -0.6],
+                [1.0, -0.6],
+                [1.0, 0.6],
+                [-0.45, 0.6],
+                [-1.0, 0.0],
+            ]);
+            path(&[[0.0, -0.25], [0.5, 0.25]]);
+            path(&[[0.5, -0.25], [0.0, 0.25]]);
+        }
+        Icon::Warning => {
+            path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);
+            path(&[[0.0, -0.25], [0.0, 0.25]]);
+            path(&[[0.0, 0.5], [0.0, 0.55]]);
+        }
+    }
+}

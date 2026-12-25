@@ -1,0 +1,47 @@
+[package]
+name = "memories-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+default-run = "memories"
+
+[lib]
+name = "memories_app"
+
+[[bin]]
+name = "memories"
+path = "src/main.rs"
+
+[dependencies]
+memories-engine.workspace = true
+memories-gpu.workspace = true
+memories-ui.workspace = true
+png.workspace = true
+winit.workspace = true
+
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+rfd.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+winit = { workspace = true, features = ["android-native-activity"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+block2.workspace = true
+memories-codec.workspace = true
+objc2.workspace = true
+objc2-core-foundation.workspace = true
+objc2-core-graphics.workspace = true
+objc2-foundation.workspace = true
+objc2-metal.workspace = true
+objc2-photos.workspace = true
+objc2-ui-kit.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

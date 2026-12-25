@@ -1,0 +1,520 @@
+use memories_catalog::{
+    fields, Catalog, Condition, Error, Found, NewPhoto, RawFile, Relink, NO_DATE, NO_DEVICE,
+};
+use memories_core::{FolderId, PhotoId};
+use memories_testkit::catalog::synthetic_catalog;
+use std::time::Instant;
+
+fn photo(path: &str) -> NewPhoto {
+    NewPhoto {
+        path: path.into(),
+        raw: None,
+        file_size: 1000,
+        modified: 5,
+        taken: Some(1_700_000_000),
+        device: Some("Camera One".into()),
+        width: 6000,
+        height: 4000,
+    }
+}
+
+#[test]
+fn survives_a_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/photos".into()).wait().unwrap();
+    assert_eq!(catalog.add_folder("/photos".into()).wait().unwrap(), folder);
+    let mut plain = photo("sub/b.jpg");
+    (plain.taken, plain.device) = (None, None);
+    let ids = catalog
+        .put_photos(folder, vec![photo("a.jpg"), plain])
+        .wait()
+        .unwrap();
+    catalog.save_setting("theme".into(), "ember".into());
+    let before = catalog.snapshot();
+    assert_eq!(before.photos.id, ids);
+    assert_eq!(before.photos.taken, [1_700_000_000, NO_DATE]);
+    assert_eq!(before.photos.device[1], NO_DEVICE);
+    assert_eq!(
+        before.device_name(before.photos.device[0]),
+        Some("Camera One")
+    );
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    let after = catalog.snapshot();
+    assert_eq!(after.photos, before.photos);
+    assert_eq!(after.folders, before.folders);
+    assert_eq!(after.devices, before.devices);
+    assert_eq!(catalog.setting("theme").unwrap().as_deref(), Some("ember"));
+    let file = catalog.photo_path(ids[1]).unwrap();
+    assert_eq!(file, std::path::Path::new("/photos").join("sub/b.jpg"));
+}
+
+#[test]
+fn updating_a_file_keeps_its_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    let files = catalog.files(folder).unwrap();
+    let gone = vec![files[0].clone()];
+    catalog.set_missing(folder, gone, true).wait().unwrap();
+    let old = catalog.snapshot();
+    assert_eq!(old.shown(), [1]);
+    let mut changed = photo("a");
+    changed.modified = 6;
+    let again = catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    assert_eq!(again, [ids[0]]);
+    let new = catalog.snapshot();
+    assert_eq!(new.shown(), [0, 1]);
+    assert_ne!(new.photos.source_key[0], old.photos.source_key[0]);
+    assert!(new.version > old.version);
+    assert_eq!(catalog.files(folder).unwrap()[0].modified, 6);
+}
+
+#[test]
+fn folders_can_be_disabled_offline_or_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    catalog.put_photos(a, vec![photo("1")]).wait().unwrap();
+    let id = catalog.put_photos(b, vec![photo("1")]).wait().unwrap()[0];
+    catalog.set_folder_enabled(a, false).wait().unwrap();
+    catalog.set_folder_offline(b, true).wait().unwrap();
+    assert_eq!(
+        catalog.snapshot().shown(),
+        [1],
+        "offline photos stay visible"
+    );
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    let folders = catalog.snapshot().folders;
+    assert_eq!((folders[0].enabled, folders[0].offline), (false, false));
+    assert_eq!((folders[1].enabled, folders[1].offline), (true, true));
+    catalog
+        .save_slots("x".into(), vec![(id, 0, 3)])
+        .wait()
+        .unwrap();
+    catalog.remove_folder(b).wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.len(), 1);
+    assert_eq!(catalog.slots("x").unwrap(), []);
+    // IDs are not reused, or old thumbnails would appear on new photos.
+    let next = catalog.put_photos(a, vec![photo("2")]).wait().unwrap()[0];
+    assert!(next > id);
+}
+
+#[test]
+fn a_failed_command_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let bad = catalog.put_photos(FolderId(99), vec![photo("x")]);
+    let good = catalog.put_photos(folder, vec![photo("y")]);
+    assert!(matches!(bad.wait(), Err(Error::Database(_))));
+    let good = good.wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.id, good);
+    assert_eq!(catalog.files(folder).unwrap().len(), 1);
+    assert!(matches!(
+        catalog.set_folder_enabled(FolderId(99), true).wait(),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        catalog.photo_path(PhotoId(99)),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn moved_files_keep_their_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    let ids = catalog.put_photos(a, vec![photo("1"), photo("2")]);
+    let ids = ids.wait().unwrap();
+    assert_eq!(catalog.same_size(1000).unwrap(), [], "no hash yet");
+    let key = catalog.snapshot().photos.source_key[0];
+    let hashes = vec![(ids[0], key, [7; 16]), (ids[1], key + 1, [8; 16])];
+    catalog.set_hashes(hashes).wait().unwrap();
+    // The second hash belongs to another version of the file.
+    let known = catalog.same_size(1000).unwrap();
+    assert_eq!(known.len(), 1);
+    let stale = catalog.files(a).unwrap();
+
+    let link = |path: &str| Relink {
+        known: known[0].clone(),
+        folder: b,
+        path: path.into(),
+        raw: None,
+        modified: 99,
+    };
+    // Two copies were found. Only one can be the moved photo.
+    let done = catalog.relink(vec![link("x/new"), link("y/new")]).wait();
+    assert_eq!(done.unwrap(), [true, false]);
+    // A scan that started before the move does not hide the photo again.
+    catalog.set_missing(a, stale, true).wait().unwrap();
+    let after = catalog.snapshot().photos;
+    assert_eq!((after.folder[0], after.missing[0]), (b, false));
+    assert_eq!(after.source_key[0], key, "thumbnails stay valid");
+    assert!(after.missing[1]);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, after);
+
+    // Changed contents need a new hash.
+    catalog.put_photos(b, vec![photo("x/new")]).wait().unwrap();
+    assert_eq!(catalog.same_size(1000).unwrap(), []);
+}
+
+#[test]
+fn slots_are_kept_per_layout() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    catalog.save_slots(
+        "day".into(),
+        vec![
+            (ids[1], 0, 4),
+            (ids[0], 0, 2),
+            (ids[0], 7, 5),
+            (PhotoId(99), 0, 1),
+        ],
+    );
+    catalog
+        .save_slots("device".into(), vec![(ids[0], 0, 9)])
+        .wait()
+        .unwrap();
+    let mut day = catalog.slots("day").unwrap();
+    day.sort_unstable();
+    assert_eq!(day, [(ids[0], 0, 2), (ids[0], 7, 5), (ids[1], 0, 4)]);
+    assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 0, 9)]);
+    assert!(catalog.places("day").unwrap().is_empty());
+    for data in [vec![1, 2], vec![3]] {
+        let saved = catalog.save_places("day".into(), data.clone());
+        saved.wait().unwrap();
+        assert_eq!(catalog.places("day").unwrap(), data);
+    }
+}
+
+#[test]
+fn raw_files_can_move_to_another_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let a = catalog.add_folder("/a".into()).wait().unwrap();
+    let b = catalog.add_folder("/b".into()).wait().unwrap();
+    let raw = |path: &str, modified| RawFile {
+        path: path.into(),
+        file_size: 30_000,
+        modified,
+    };
+    let mut both = photo("1.jpg");
+    both.raw = Some(raw("1.nef", 3));
+    let id = catalog.put_photos(a, vec![both.clone()]).wait().unwrap()[0];
+    let waiting = catalog.unhashed_raw_files(PhotoId(0), 9).unwrap();
+    let expected = std::path::Path::new("/a").join("1.nef");
+    assert_eq!(waiting, [(id, expected, raw("1.nef", 3))]);
+    // The hash of an older version of the file is not taken.
+    catalog
+        .set_raw_hash(id, raw("1.nef", 2), [1; 16])
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.same_raw_size(30_000).unwrap(), []);
+    catalog
+        .set_raw_hash(id, raw("1.nef", 3), [9; 16])
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.unhashed_raw_files(PhotoId(0), 9).unwrap(), []);
+    assert_eq!(catalog.same_raw_size(30_000).unwrap()[0].id, id);
+
+    let moved = |hash| vec![(id, hash, b, raw("raw/1.nef", 4))];
+    assert_eq!(catalog.attach_raw(moved([8; 16])).wait().unwrap(), [false]);
+    assert_eq!(catalog.attach_raw(moved([9; 16])).wait().unwrap(), [true]);
+    assert_eq!(catalog.raw_files(a).unwrap(), []);
+    assert_eq!(catalog.raw_files(b).unwrap(), [(id, raw("raw/1.nef", 4))]);
+    // A scan of the photo's own folder finds no RAW file there, and forgets
+    // nothing because of that.
+    both.raw = None;
+    catalog.put_photos(a, vec![both]).wait().unwrap();
+    assert_eq!(catalog.raw_files(b).unwrap().len(), 1);
+    assert!(catalog.has_raw(id).unwrap());
+    assert_eq!(catalog.files(a).unwrap()[0].raw, None);
+}
+
+#[test]
+fn remembers_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, ["a", "b", "c", "d"].map(photo).to_vec());
+    let ids = ids.wait().unwrap();
+    let print = u128::MAX - 5;
+    catalog
+        .set_fingerprints(vec![(ids[1], print)])
+        .wait()
+        .unwrap();
+    let first = vec![vec![ids[0], ids[2]]];
+    assert!(catalog.set_pictures(first.clone()).wait().unwrap());
+    assert!(!catalog.set_pictures(first).wait().unwrap(), "nothing new");
+    // A new search replaces the sets of the last one.
+    let second = vec![vec![ids[1], ids[2], ids[3]]];
+    assert!(catalog.set_pictures(second).wait().unwrap());
+    let photos = catalog.snapshot().photos;
+    assert_eq!(photos.picture, [0, ids[1].0, ids[1].0, ids[1].0]);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, photos);
+    assert_eq!(photos.fingerprint, [0, print, 0, 0]);
+    // A file with new contents has to be compared again. Until they are known,
+    // or if they cannot be read, it is still the same picture.
+    let mut changed = photo("b");
+    changed.modified = 77;
+    catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!((photos.content[1], photos.picture[1]), (0, ids[1].0));
+    let hashes = vec![(ids[1], photos.source_key[1], [7; 16])];
+    catalog.set_hashes(hashes).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!(photos.picture[1], 0);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, photos);
+}
+
+#[test]
+fn remembers_damage_until_the_file_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    let key = catalog.snapshot().photos.source_key[0];
+    let found = |photo, source_key, condition| Found {
+        photo,
+        source_key,
+        before: Condition::Unknown,
+        condition,
+    };
+    let conditions = vec![
+        found(ids[0], key, Condition::Damaged),
+        found(ids[1], key ^ 1, Condition::Unreadable),
+    ];
+    catalog.set_conditions(conditions).wait().unwrap();
+    // A look that began earlier and took longer does not count any more.
+    let late = vec![found(ids[0], key, Condition::Good)];
+    catalog.set_conditions(late).wait().unwrap();
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    let known = catalog.snapshot().photos.condition.clone();
+    // The second one was about an older version of the file.
+    assert_eq!(known, [Condition::Damaged, Condition::Unknown]);
+    let mut changed = photo("a");
+    changed.modified = 77;
+    catalog.put_photos(folder, vec![changed]).wait().unwrap();
+    assert_eq!(catalog.snapshot().photos.condition[0], Condition::Unknown);
+}
+
+#[test]
+fn photos_get_values_in_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, ["a", "b", "c"].map(photo).to_vec());
+    let ids = ids.wait().unwrap();
+    let assign = |photos: &[PhotoId], field: &str, value: &str| {
+        let reply = catalog.assign(photos.to_vec(), field, value);
+        reply.wait().unwrap()
+    };
+    let photos_of = |value: u32| {
+        let fields = catalog.snapshot().fields;
+        fields.value(value).map(|v| v.photos.to_vec())
+    };
+    let rome = assign(&[ids[1], ids[0], ids[1]], "Group", " Rome ");
+    assert_eq!(
+        assign(&[ids[2]], "group", "ROME"),
+        rome,
+        "case does not matter"
+    );
+    assert_eq!(photos_of(rome).unwrap(), ids);
+    // Several groups at a time, but one rating.
+    let trips = assign(&[ids[0]], "Group", "Trips");
+    let three = assign(&ids, "Rating", "★★★");
+    let five = assign(&[ids[1]], "Rating", "★★★★★");
+    assert_eq!(photos_of(three).unwrap(), [ids[0], ids[2]]);
+    assert_eq!(photos_of(five).unwrap(), [ids[1]]);
+    catalog.clear(vec![ids[0]], fields::RATING).wait().unwrap();
+    assert_eq!(photos_of(three).unwrap(), [ids[2]]);
+    // A field of the user exists as long as it has values.
+    let anna = assign(&[ids[0]], "Person", "Anna");
+    let person = catalog.snapshot().fields.value(anna).unwrap().field;
+    let empty = catalog.assign(vec![ids[0]], "Person", "  ").wait();
+    assert!(matches!(empty, Err(Error::NotFound)));
+
+    catalog.unassign(vec![ids[2]], rome).wait().unwrap();
+    assert_eq!(photos_of(rome).unwrap(), [ids[0], ids[1]]);
+    let known = catalog.snapshot().fields;
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().fields, known);
+
+    catalog.rename_value(rome, "Italy").wait().unwrap();
+    assert_eq!(catalog.snapshot().fields.value(rome).unwrap().name, "Italy");
+    // Two with the same name become one.
+    catalog.rename_value(trips, "italy").wait().unwrap();
+    let fields = catalog.snapshot().fields;
+    assert_eq!(fields.value(trips), None);
+    assert_eq!(*fields.value(rome).unwrap().photos, [ids[0], ids[1]]);
+    catalog.remove_value(anna).wait().unwrap();
+    assert_eq!(catalog.snapshot().fields.field(person), None);
+    catalog.remove_value(rome).wait().unwrap();
+    let left = catalog.snapshot();
+    assert!(left.fields.field(fields::GROUP).is_some());
+    assert_eq!(left.photos.len(), 3);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().fields, left.fields);
+}
+
+#[test]
+fn upgrades_the_first_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    catalog.put_photos(folder, vec![photo("a")]).wait().unwrap();
+    let before = catalog.snapshot();
+    let photo = before.photos.id[0];
+    let empty = before.fields.clone();
+    drop(catalog);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(
+        "ALTER TABLE folder DROP COLUMN only;
+         DROP TABLE place;
+         DROP TABLE member;
+         DROP TABLE value;
+         DROP TABLE field;
+         DROP TABLE slot;
+         CREATE TABLE slot (
+             layout TEXT NOT NULL,
+             photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+             slot INTEGER NOT NULL,
+             PRIMARY KEY (layout, photo)
+         ) STRICT, WITHOUT ROWID;
+         CREATE INDEX slot_photo ON slot(photo);
+         INSERT INTO slot VALUES ('day', 1, 12);
+         DROP INDEX photo_size;
+         DROP INDEX photo_raw;
+         ALTER TABLE photo DROP COLUMN raw_folder;
+         ALTER TABLE photo DROP COLUMN raw_size;
+         ALTER TABLE photo DROP COLUMN raw_modified;
+         ALTER TABLE photo DROP COLUMN raw_hash;
+         ALTER TABLE photo DROP COLUMN fingerprint;
+         ALTER TABLE photo DROP COLUMN picture;
+         ALTER TABLE photo DROP COLUMN condition;
+         ALTER TABLE photo DROP COLUMN hash;
+         ALTER TABLE photo DROP COLUMN source_key;
+         PRAGMA user_version = 1;",
+    )
+    .unwrap();
+    drop(db);
+    for _ in 0..2 {
+        let catalog = Catalog::open(&path).unwrap();
+        assert_eq!(catalog.snapshot().photos, before.photos);
+        assert_eq!(catalog.snapshot().fields, empty);
+        assert_eq!(catalog.snapshot().folders, before.folders);
+        assert_eq!(catalog.slots("day").unwrap(), [(photo, 0, 12)]);
+    }
+}
+
+#[test]
+fn single_files_of_a_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    let add = |list| catalog.add_files("/p".into(), names(list)).wait().unwrap();
+    let folder = add(&["b.jpg", "a.jpg"]);
+    assert_eq!(add(&["c.jpg", "a.jpg"]), folder);
+    let all = Some(names(&["a.jpg", "b.jpg", "c.jpg"]));
+    assert_eq!(catalog.snapshot().folders[0].only, all);
+    drop(catalog);
+
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().folders[0].only, all);
+    // The whole folder includes them, and stays whole.
+    assert_eq!(catalog.add_folder("/p".into()).wait().unwrap(), folder);
+    assert_eq!(catalog.snapshot().folders[0].only, None);
+    let reply = catalog.add_files("/p".into(), names(&["d.jpg"]));
+    assert_eq!(reply.wait().unwrap(), folder);
+    assert_eq!(catalog.snapshot().folders[0].only, None);
+}
+
+#[test]
+fn refuses_a_newer_format() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    drop(Catalog::open(&path).unwrap());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 99).unwrap();
+    drop(db);
+    assert!(matches!(Catalog::open(&path), Err(Error::NewerFormat(99))));
+}
+
+/// Run with: cargo test --release -p memories-catalog -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_a_million_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let photos: Vec<NewPhoto> = synthetic_catalog(1_000_000, 12, 1)
+        .iter()
+        .map(|p| NewPhoto {
+            path: format!("{}/IMG_{:07}.jpg", p.taken / 86_400, p.id),
+            taken: Some(p.taken),
+            device: Some(format!("Camera {}", p.device)),
+            width: p.width,
+            height: p.height,
+            ..photo("")
+        })
+        .collect();
+    let start = Instant::now();
+    let replies: Vec<_> = photos
+        .chunks(1000)
+        .map(|chunk| catalog.put_photos(folder, chunk.to_vec()))
+        .collect();
+    for reply in replies {
+        reply.wait().unwrap();
+    }
+    println!("insert: {:?}", start.elapsed());
+    drop(catalog);
+    let start = Instant::now();
+    let catalog = Catalog::open(&path).unwrap();
+    println!("load: {:?}", start.elapsed());
+    let start = Instant::now();
+    assert_eq!(catalog.snapshot().shown().len(), 1_000_000);
+    println!("shown: {:?}", start.elapsed());
+
+    let ids = catalog.snapshot().photos.id.clone();
+    let start = Instant::now();
+    catalog.assign(ids.clone(), "Group", "All").wait().unwrap();
+    println!("1M photos into a group: {:?}", start.elapsed());
+    let start = Instant::now();
+    catalog
+        .assign(ids[..1].to_vec(), "Rating", "★")
+        .wait()
+        .unwrap();
+    println!("one more star: {:?}", start.elapsed());
+}

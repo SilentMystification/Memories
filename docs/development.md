@@ -1,0 +1,78 @@
+# Development
+
+To set up a machine first, see `building.md`.
+
+## Quick changes
+`cargo run -p memories-app` rebuilds only the crates that changed. On the 4-core cloud machine that took 3 s after an edit in `ui` and 1 s after one in `cluster`. The dev profile optimizes our code lightly, dependencies fully, and keeps only line numbers for debugging.
+
+**Shaders reload while the app runs.** Save a file in `crates/ui/src/shaders` and a development build shows it within half a second. Errors go to the terminal and the old shader stays.
+
+To check on every save: `cargo install bacon`, then `bacon clippy` or `bacon test`.
+
+## Try it without your own photos
+```
+cargo run --release -p memories-testkit --example make_library -- /tmp/photos 1500
+cargo run -p memories-app -- --data-dir /tmp/library /tmp/photos
+```
+`--data-dir` keeps test data apart from your real library.
+
+## The welcome screen
+The text that new users see is in `crates/ui/src/welcome.txt`. It is a placeholder. Only that file has to be edited: the first line is the heading, the others are paragraphs. To see it, start with a new `--data-dir`.
+
+## See the UI without a window
+```
+cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys settings
+```
+This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
+
+## GPU tests
+They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
+
+## Builds
+Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+
+## Measurements
+```
+cargo test --release -p memories-cluster -- --ignored --nocapture
+cargo test --release -p memories-engine -- --ignored --nocapture --test-threads=1
+cargo test --release -p memories-thumbdb -- --ignored --nocapture
+cargo run --release -p memories-codec --example gpu_speed -- PHOTOS/*.jpg
+cargo run --release -p memories-testkit --example disk_speed -- FOLDER_ON_THE_DRIVE
+cargo test --release -p memories-catalog -- --ignored --nocapture
+cargo test --release -p memories-codec -- --ignored --nocapture
+cargo test --release -p memories-duplicates -- --ignored --nocapture
+cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
+cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
+cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
+```
+
+`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
+
+## Controls
+| | Touch | Mouse | Keys |
+|---|---|---|---|
+| Move | drag, flick | drag | arrows |
+| Zoom | pinch | wheel | + and - |
+| Open photo or group | tap | click | Enter |
+| In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
+| Next photo | | | left, right |
+| Back out, or close an extra window | tap the open photo | click it | Escape |
+| Menu: open, new window, details | long press | right click | M or the menu key |
+| Stars, color of the open photo | menu | menu | 0 to 5, 6 to 9 |
+| Add the open photo to a group | menu | menu | G |
+| Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
+| Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
+| Show everything | button | button | Home |
+| Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
+| Full screen | | | F11 or F |
+| Reach any control | | | Tab, Enter |
+
+## Phones
+`memories --one-window` behaves like the app on a phone, in a window on a computer.
+
+- Android: `packaging/android/build.sh memories.apk` needs the Android SDK and NDK. `adb logcat -s Memories` shows errors.
+- iPhone and iPad: `packaging/ios/build.sh memories.ipa` needs a Mac with Xcode. The result is not signed, so sign it with your own Apple account to install it.
+
+`packaging/*/try.sh` starts the app in an emulator with synthetic photos and takes pictures of the screen. CI does this for every pull request and keeps the pictures as artifacts.
+
+For Android builds that can replace each other, make a key once with `keytool -genkeypair` and set `ANDROID_KEYSTORE` and `ANDROID_KEYSTORE_PASSWORD`. Without them, every build has another key, and Android only installs it after the old one was removed, together with its library.

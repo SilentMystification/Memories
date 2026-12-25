@@ -1,0 +1,227 @@
+use memories_catalog::{FileRecord, RawFile};
+use memories_core::PhotoId;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::UNIX_EPOCH;
+
+const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "heic", "heif", "hif"];
+const RAW: [&str; 14] = [
+    "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
+    "srw",
+];
+
+/// A photo file on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FoundFile {
+    pub path: String,
+    /// RAW file of the same name next to it, from the same shot.
+    pub raw: Option<RawFile>,
+    pub file_size: u64,
+    /// Nanoseconds since 1970.
+    pub modified: i64,
+    /// It is a RAW file, shown through its preview.
+    pub is_raw: bool,
+}
+
+#[derive(Debug, Default)]
+pub struct Scan {
+    /// Sorted by path.
+    pub files: Vec<FoundFile>,
+    /// Relative directories that could not be read. Photos in them are not
+    /// assumed to be gone. An empty string is the folder itself.
+    pub unreadable: Vec<String>,
+}
+
+/// Whether the name is that of a photo or RAW file.
+pub fn is_photo(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    let known = |e: &str| PHOTOS.contains(&e) || RAW.contains(&e);
+    // Hidden files include the "._" companions macOS writes.
+    !name.starts_with('.') && extension.is_some_and(|e| known(&e))
+}
+
+/// Lists all photos below `root`. Symbolic links to directories are not
+/// followed, because they can form loops. Stops early when `cancelled`.
+pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
+    list(root, true, cancelled)
+}
+
+/// Finds some files directly in `root`, by their names.
+pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -> Scan {
+    let mut out = list(root, false, cancelled);
+    let names: HashSet<&String> = names.iter().collect();
+    out.files.retain(|file| {
+        let raw = file.raw.as_ref().map(|raw| &raw.path);
+        names.contains(&file.path) || raw.is_some_and(|raw| names.contains(raw))
+    });
+    out
+}
+
+fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
+    let mut out = Scan::default();
+    let mut pending = vec![String::new()];
+    while let Some(directory) = pending.pop() {
+        if cancelled() {
+            break;
+        }
+        let entries = std::fs::read_dir(root.join(&directory));
+        let Ok(entries) = entries else {
+            out.unreadable.push(directory);
+            continue;
+        };
+        let mut photos = Vec::new();
+        let mut raw = HashMap::new();
+        for entry in entries {
+            let Ok(entry) = entry else {
+                out.unreadable.push(directory.clone());
+                break;
+            };
+            // Names that are not Unicode cannot be stored in the catalog.
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            // Hidden files include the "._" companions macOS writes.
+            if name.starts_with('.') {
+                continue;
+            }
+            let path = if directory.is_empty() {
+                name.clone()
+            } else {
+                format!("{directory}/{name}")
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if deep {
+                    pending.push(path);
+                }
+                continue;
+            }
+            let Some((stem, extension)) = path.rsplit_once('.') else {
+                continue;
+            };
+            let extension = extension.to_ascii_lowercase();
+            let is_raw = RAW.contains(&extension.as_str());
+            if !is_raw && !PHOTOS.contains(&extension.as_str()) {
+                continue;
+            }
+            // Follows a link to a file.
+            let Ok(info) = std::fs::metadata(entry.path()) else {
+                continue;
+            };
+            let stem = stem.to_lowercase();
+            let file = RawFile {
+                path,
+                file_size: info.len(),
+                modified: modified(&info),
+            };
+            if is_raw {
+                raw.insert(stem, file);
+            } else {
+                photos.push((stem, file));
+            }
+        }
+        let found = |file: RawFile, raw, is_raw| FoundFile {
+            path: file.path,
+            raw,
+            file_size: file.file_size,
+            modified: file.modified,
+            is_raw,
+        };
+        for (stem, file) in photos {
+            let own = raw.remove(&stem);
+            out.files.push(found(file, own, false));
+        }
+        let alone = raw.into_values().map(|file| found(file, None, true));
+        out.files.extend(alone);
+    }
+    out.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    out
+}
+
+/// Nanoseconds since 1970.
+fn modified(info: &std::fs::Metadata) -> i64 {
+    info.modified()
+        .ok()
+        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_nanos() as i64)
+}
+
+/// What a scan means for the catalog.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// New or modified. Their metadata must be read.
+    pub updated: Vec<FoundFile>,
+    pub gone: Vec<FileRecord>,
+    /// Listed as missing, but back again unchanged.
+    pub returned: Vec<FileRecord>,
+    /// The drive seems to be disconnected. Nothing else is reported then.
+    pub offline: bool,
+}
+
+/// `attached` are RAW files in this folder that belong to photos, wherever
+/// those are.
+pub fn compare(scan: Scan, known: &[FileRecord], attached: &[(PhotoId, RawFile)]) -> Changes {
+    // A disconnected drive often leaves an empty directory at its mount point.
+    let nothing_left = scan.files.is_empty() && known.iter().any(|file| !file.missing);
+    if scan.unreadable.iter().any(String::is_empty) || nothing_left {
+        return Changes {
+            offline: true,
+            ..Default::default()
+        };
+    }
+    let mut known: HashMap<&str, &FileRecord> = known
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    // A RAW file is shown by itself only if there is no photo of it.
+    let present: HashSet<&str> = scan.files.iter().map(|file| file.path.as_str()).collect();
+    let gone: HashSet<PhotoId> = known
+        .values()
+        .filter(|file| !present.contains(file.path.as_str()))
+        .map(|file| file.id)
+        .collect();
+    let attached: HashMap<&str, &RawFile> = attached
+        .iter()
+        .filter(|(photo, _)| !gone.contains(photo))
+        .map(|(_, raw)| (raw.path.as_str(), raw))
+        .collect();
+    let belongs = |file: &FoundFile| {
+        let raw = attached.get(file.path.as_str()).filter(|_| file.is_raw);
+        raw.is_some_and(|raw| (raw.file_size, raw.modified) == (file.file_size, file.modified))
+    };
+    let belongs: Vec<bool> = scan.files.iter().map(belongs).collect();
+    drop(present);
+    let mut out = Changes::default();
+    for (file, belongs) in scan.files.into_iter().zip(belongs) {
+        if belongs {
+            continue;
+        }
+        match known.remove(file.path.as_str()) {
+            Some(old)
+                if (old.file_size, old.modified) == (file.file_size, file.modified)
+                    // One that is not here any more may only have moved.
+                    && (file.raw.is_none() || old.raw == file.raw) =>
+            {
+                if old.missing {
+                    out.returned.push(old.clone());
+                }
+            }
+            _ => out.updated.push(file),
+        }
+    }
+    let unknown = |path: &str| {
+        scan.unreadable.iter().any(|directory| {
+            path.strip_prefix(directory.as_str())
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    };
+    out.gone = known
+        .into_values()
+        .filter(|file| !file.missing && !unknown(&file.path))
+        .cloned()
+        .collect();
+    out.gone.sort_unstable_by_key(|file| file.id);
+    out
+}

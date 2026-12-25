@@ -1,0 +1,1100 @@
+//! Jobs that run on scheduler workers.
+
+use crate::album::{self, Album, AlbumPhoto};
+use crate::bring::{self, Bring, Brought, Shot};
+use crate::coordinator::Command;
+use crate::disk::{read_cached, read_once};
+use crate::duplicates::{self, DuplicateSet};
+use crate::gpu_import::{Importers, Prepared};
+use crate::scene::{self, Built, Request};
+use crate::{Event, Original, Waker};
+use memories_catalog::{
+    Catalog, Columns, Condition, ContentHash, Error, Found, Known, NewPhoto, RawFile, Relink,
+    Snapshot,
+};
+use memories_cluster::{layout_name, Places, Slot};
+use memories_codec::color::Profile;
+use memories_codec::image::{self, Health, Rgba};
+use memories_codec::jpeg::{entropy, Header};
+use memories_codec::raw;
+use memories_core::{FolderId, PhotoId, ThumbSize};
+use memories_ingest::{compare, read_metadata, scan, scan_files, FoundFile, Metadata, Scan};
+use memories_scheduler::{Job, Lane, Task};
+use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex, PoisonError};
+
+/// Longest side of a decoded original, unless the UI can show more. All GPUs
+/// support this texture size.
+pub(crate) const MAX_ORIGINAL: u32 = 8192;
+
+#[derive(Clone)]
+pub(crate) struct Events {
+    pub sender: Sender<Event>,
+    pub waker: Waker,
+}
+
+impl Events {
+    pub fn send(&self, event: Event) {
+        let _ = self.sender.send(event);
+        (self.waker)();
+    }
+}
+
+/// Reports changes in the folders. `None` if the system cannot do that.
+pub(crate) type Watched = Arc<Mutex<Option<RecommendedWatcher>>>;
+
+/// Sorted.
+pub(crate) type Slots = Arc<Vec<Slot>>;
+
+/// What a layout has to keep: where photos are in their groups, and where those
+/// groups are.
+pub(crate) type Kept = (Slots, Arc<Places>);
+
+pub(crate) enum Work {
+    Scan(FolderId),
+    Metadata(FolderId, Vec<FoundFile>),
+    /// Lists what has to be done to add these files and folders.
+    Plan(Vec<PathBuf>, Bring, PathBuf),
+    /// Copies these photos, or moves them.
+    Bring(Vec<Shot>, bool),
+    Layout {
+        request: Request,
+        /// `None` reads them from the catalog.
+        kept: Option<Kept>,
+    },
+    Duplicates(Snapshot),
+    /// Looks for damage in these files.
+    Check(Vec<PhotoId>),
+    /// Hashes some RAW files of photos after this one.
+    HashRaw(PhotoId),
+    Thumbnail {
+        photo: PhotoId,
+        source_key: u64,
+        max: ThumbSize,
+        /// A GPU could not do it.
+        cpu_only: bool,
+    },
+    Original {
+        photo: PhotoId,
+        /// Other files of the same picture, the best first.
+        others: Vec<PhotoId>,
+        px: u32,
+        cancelled: Arc<AtomicBool>,
+    },
+}
+
+/// Finished thumbnails on their way to the disk.
+pub(crate) struct Store {
+    photo: PhotoId,
+    source_key: u64,
+    size: (u32, u32),
+    max: ThumbSize,
+    levels: Vec<Vec<u8>>,
+    hash: ContentHash,
+}
+
+/// What jobs need. Shared by all workers.
+pub(crate) struct Context {
+    pub catalog: Arc<Catalog>,
+    pub reader: Reader,
+    pub store: Lane<Store>,
+    pub importers: Arc<Importers>,
+    pub gpus: Lane<GpuJob>,
+    pub commands: Mutex<Sender<Command>>,
+    pub events: Mutex<Events>,
+    pub watcher: Watched,
+    /// Longest side of a decoded original.
+    pub max_original: Arc<AtomicU32>,
+    pub album: Option<Arc<dyn Album>>,
+}
+
+impl Context {
+    fn done(&self, command: Command) {
+        let commands = self.commands.lock();
+        let _ = commands
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(command);
+    }
+
+    fn event(&self, event: Event) {
+        let events = self.events.lock();
+        events.unwrap_or_else(PoisonError::into_inner).send(event);
+    }
+
+    pub fn run(&self, job: Job<Work>) {
+        let cancelled = || job.is_cancelled();
+        match &job.item {
+            Work::Scan(folder) => self.scan(*folder, &cancelled),
+            Work::Metadata(folder, files) => {
+                let result = self.metadata(*folder, files, &cancelled);
+                self.done(Command::MetadataRead(files.len(), result));
+            }
+            Work::Plan(paths, how, into) => {
+                if *how == Bring::Reference {
+                    let (folders, files) = bring::sort(paths);
+                    let nothing = folders.is_empty() && files.is_empty();
+                    for folder in folders {
+                        self.done(Command::AddFolder(folder));
+                    }
+                    for (folder, names) in files {
+                        self.done(Command::AddFiles(folder, names));
+                    }
+                    if nothing {
+                        self.event(Event::Problem(
+                            "There are no photos in what you added".into(),
+                        ));
+                    }
+                    let nothing = Brought::default();
+                    self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
+                } else {
+                    let (shots, result) = bring::plan(paths, into, &cancelled);
+                    self.done(Command::Planned(*how, into.clone(), shots, result));
+                }
+            }
+            Work::Bring(shots, remove) => {
+                let mut result = Brought::default();
+                for shot in shots {
+                    // What is left stays where it is.
+                    if !cancelled() {
+                        result.add(bring::bring(shot, *remove));
+                    }
+                }
+                self.done(Command::Brought(result));
+            }
+            Work::Layout { request, kept } => {
+                let kept = kept.clone().unwrap_or_else(|| {
+                    let name = layout_name(&request.criteria);
+                    let saved = self.catalog.slots(&name);
+                    let saved = saved.unwrap_or_default().into_iter();
+                    let mut slots: Vec<Slot> = saved
+                        .map(|(photo, place, slot)| Slot { photo, place, slot })
+                        .collect();
+                    slots.sort_unstable();
+                    let places = self.catalog.places(&name).unwrap_or_default();
+                    (Arc::new(slots), Arc::new(unpack_places(&places)))
+                });
+                let Built {
+                    scene,
+                    views,
+                    missing,
+                    unchecked,
+                } = scene::build(request.clone(), (&kept.0, &kept.1), &self.reader);
+                self.done(Command::LayoutReady {
+                    scene: Arc::new(scene),
+                    views,
+                    kept,
+                    missing,
+                    unchecked,
+                });
+            }
+            Work::Duplicates(snapshot) => {
+                let progress = |left| self.done(Command::Comparing(left));
+                let search = || duplicates::find(snapshot, &self.reader, &progress, &cancelled);
+                let found = self.guarded(search).map(|found| {
+                    let photos = |set: &DuplicateSet| set.photos.clone();
+                    let pictures = found.sets.iter().map(photos).collect();
+                    let stored = self.catalog.set_fingerprints(found.prints).wait();
+                    let stored = stored.and_then(|()| self.catalog.set_pictures(pictures).wait());
+                    if let Err(error) = stored {
+                        self.event(Event::Problem(error.to_string()));
+                    }
+                    if !found.suspects.is_empty() {
+                        self.done(Command::Suspects(found.suspects));
+                    }
+                    let present = found.sets.into_iter();
+                    present
+                        .filter_map(|set| set.present(&snapshot.photos))
+                        .collect()
+                });
+                self.done(Command::DuplicatesFound(found));
+            }
+            Work::Check(photos) => {
+                let changed = self.check(photos, &cancelled);
+                self.done(Command::Checked(changed));
+            }
+            Work::HashRaw(after) => {
+                let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
+                self.done(Command::RawHashed(last));
+            }
+            Work::Thumbnail {
+                photo,
+                source_key,
+                max,
+                cpu_only,
+            } => {
+                let target = Target {
+                    photo: *photo,
+                    source_key: *source_key,
+                    max: *max,
+                };
+                let made = self.guarded(|| {
+                    let path = self.catalog.photo_path(*photo).ok()?;
+                    if let Some((album, id)) = album::find(&self.album, &path) {
+                        let store = self.album_thumbnail(target, album, &id)?;
+                        return Some(Made::Finished(store));
+                    }
+                    let file = read_once(&path)?;
+                    if self.became_damaged(*photo, &file) {
+                        return None;
+                    }
+                    if !cpu_only && self.importers.usable() {
+                        if let Some(job) = prepare(target, &file) {
+                            return Some(Made::Prepared(Box::new(job)));
+                        }
+                    }
+                    let made = self.guarded(|| thumbnail(target, &file));
+                    if made.is_none() {
+                        self.found_unreadable(*photo);
+                    }
+                    let made = made.or_else(|| {
+                        // The RAW file of the same shot has a preview.
+                        let raw = read_once(&self.catalog.raw_path(*photo).ok()??)?;
+                        let hash = content_hash(&file);
+                        thumbnail(target, &raw).map(|store| Store { hash, ..store })
+                    });
+                    Some(Made::Finished(made?))
+                });
+                // Submitting fails only while shutting down.
+                match made {
+                    Some(Made::Prepared(gpu_job)) => {
+                        let weight = gpu_job.prepared.scan.byte_len() as u64;
+                        let task = Task::new(job.priority, *gpu_job).weight(weight);
+                        let _ = self.gpus.submit_blocking(task);
+                    }
+                    Some(Made::Finished(store)) => {
+                        let task = Task::new(job.priority, store);
+                        let _ = self.store.submit_blocking(task);
+                    }
+                    None => self.done(Command::ThumbFailed(*photo)),
+                }
+            }
+            Work::Original {
+                photo,
+                others,
+                px,
+                cancelled,
+            } => {
+                let stop = || cancelled.load(Relaxed) || job.is_cancelled();
+                let original = self.any_original(*photo, others, *px, &stop);
+                match original {
+                    Some(original) => self.event(Event::Original(original)),
+                    None if stop() => {}
+                    None => self.event(Event::Unreadable(*photo)),
+                }
+                // A cancelled load is off the list already. What is on it by now
+                // belongs to a newer one.
+                if !cancelled.load(Relaxed) {
+                    self.done(Command::OriginalDone(*photo, *px));
+                }
+            }
+        }
+    }
+
+    /// Photo files are untrusted. A decoder that panics counts as a failure of
+    /// that photo, and is still reported, so nothing waits for it forever.
+    fn guarded<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+    }
+
+    fn scan(&self, folder: FolderId, cancelled: &dyn Fn() -> bool) {
+        let result = self.try_scan(folder, cancelled);
+        let files = match result {
+            Ok(found) => found,
+            // The folder was removed while its scan was waiting.
+            Err(Error::NotFound) => Default::default(),
+            Err(error) => {
+                self.event(Event::Problem(error.to_string()));
+                Default::default()
+            }
+        };
+        self.done(Command::Scanned { folder, files });
+    }
+
+    fn try_scan(
+        &self,
+        folder: FolderId,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<FoundFile>, Error> {
+        let snapshot = self.catalog.snapshot();
+        let entry = snapshot.folder(folder).ok_or(Error::NotFound)?;
+        let known = self.catalog.files(folder)?;
+        let album = self.album.as_ref().filter(|a| a.root() == entry.path);
+        let listed = album.map(|album| album.list().unwrap_or_default());
+        let found = match &listed {
+            Some(photos) => album_scan(photos),
+            None => match &entry.only {
+                Some(names) => scan_files(&entry.path, names, cancelled),
+                None => scan(&entry.path, cancelled),
+            },
+        };
+        if cancelled() {
+            return Ok(Default::default());
+        }
+        let attached = self.catalog.raw_files(folder)?;
+        let changes = compare(found, &known, &attached);
+        if changes.offline != entry.offline {
+            self.catalog
+                .set_folder_offline(folder, changes.offline)
+                .wait()?;
+        }
+        if !changes.gone.is_empty() {
+            self.catalog
+                .set_missing(folder, changes.gone, true)
+                .wait()?;
+        }
+        if !changes.returned.is_empty() {
+            let returned = changes.returned;
+            self.catalog.set_missing(folder, returned, false).wait()?;
+        }
+        if let Some(photos) = listed {
+            self.put_album(folder, &photos, &changes.updated)?;
+            return Ok(Default::default());
+        }
+        if !changes.offline {
+            let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(watcher) = watcher.as_mut() {
+                // Watching is a convenience; some network drives do not support it.
+                let mode = match entry.only {
+                    Some(_) => RecursiveMode::NonRecursive,
+                    None => RecursiveMode::Recursive,
+                };
+                let _ = watcher.watch(&entry.path, mode);
+            }
+        }
+        Ok(changes.updated)
+    }
+
+    /// The list says all there is to know, so no file has to be read.
+    fn put_album(
+        &self,
+        folder: FolderId,
+        photos: &[AlbumPhoto],
+        updated: &[FoundFile],
+    ) -> Result<(), Error> {
+        let known: HashMap<&str, &AlbumPhoto> = photos
+            .iter()
+            .map(|photo| (photo.id.as_str(), photo))
+            .collect();
+        for chunk in updated.chunks(1000) {
+            let new = chunk.iter().filter_map(|file| {
+                let photo = known.get(file.path.as_str())?;
+                Some(NewPhoto {
+                    path: file.path.clone(),
+                    raw: None,
+                    file_size: file.file_size,
+                    modified: file.modified,
+                    taken: photo.taken,
+                    device: None,
+                    width: photo.width,
+                    height: photo.height,
+                })
+            });
+            self.catalog.put_photos(folder, new.collect()).wait()?;
+        }
+        Ok(())
+    }
+
+    fn album_thumbnail(&self, target: Target, album: &dyn Album, id: &str) -> Option<Store> {
+        let photos = self.catalog.snapshot().photos;
+        let row = photos.position(target.photo)?;
+        let image = album.image(id, target.max.px(), false)?;
+        let mut size = (photos.width[row], photos.height[row]);
+        let largest = sizes(size, target.max).last().copied()?;
+        if image.width < largest.0 || image.height < largest.1 {
+            // Only a small version is on the device.
+            size = (image.width, image.height);
+        }
+        // There is no file. This stands for the photo in its present state.
+        let name = format!("{id} {}", target.source_key);
+        Some(Store {
+            photo: target.photo,
+            source_key: target.source_key,
+            size,
+            max: target.max,
+            levels: image::thumbnails(&image, &sizes(size, target.max), None),
+            hash: content_hash(name.as_bytes()),
+        })
+    }
+
+    fn album_original(
+        &self,
+        photo: PhotoId,
+        (album, id): (&dyn Album, String),
+        px: u32,
+    ) -> Option<Original> {
+        let photos = self.catalog.snapshot().photos;
+        let row = photos.position(photo)?;
+        let whole = photos.width[row].max(photos.height[row]);
+        let most = self.max_original.load(Relaxed);
+        let wanted = px.min(whole).min(most);
+        let image = self.guarded(|| album.image(&id, wanted, true))?;
+        let longest = image.width.max(image.height);
+        Some(Original {
+            photo,
+            width: image.width,
+            height: image.height,
+            orientation: 1,
+            rgba: Rgba::from(&image).pixels,
+            substitute: false,
+            // One smaller than asked for is all there is.
+            full: longest >= whole.min(most) || longest < wanted,
+        })
+    }
+
+    /// Returns how many files could not be read.
+    fn metadata(
+        &self,
+        folder: FolderId,
+        files: &[FoundFile],
+        cancelled: &dyn Fn() -> bool,
+    ) -> usize {
+        let snapshot = self.catalog.snapshot();
+        let Some(root) = snapshot.folder(folder).map(|f| f.path.clone()) else {
+            return 0;
+        };
+        let mut photos = Vec::with_capacity(files.len());
+        let mut unreadable = Vec::new();
+        let mut moved = 0;
+        // Identical files must not all claim the same photo.
+        let mut claimed = HashSet::new();
+        let mut pending: Vec<&FoundFile> = files.iter().collect();
+        while !pending.is_empty() {
+            let mut links = Vec::new();
+            for file in std::mem::take(&mut pending) {
+                if cancelled() {
+                    return 0;
+                }
+                if file.is_raw && self.attach_raw(&snapshot, folder, &root, file) {
+                    // A photo has got its RAW file back.
+                    moved += 1;
+                    continue;
+                }
+                if let Some(known) = self.recognize(&snapshot, folder, &root, file, &claimed) {
+                    claimed.insert(known.id);
+                    links.push((file, known));
+                    continue;
+                }
+                let read = || read_metadata(&root.join(&file.path)).ok();
+                match self.guarded(read) {
+                    Some(metadata) => photos.push(new_photo(file, metadata)),
+                    None => unreadable.push(file.path.as_str()),
+                }
+            }
+            let found = links.len();
+            // Another job may have been faster. Those files get another look, in
+            // which the photos claimed so far no longer count.
+            pending = self.relink(folder, links);
+            moved += found - pending.len();
+        }
+        let failed = files.len() - photos.len() - moved;
+        self.broken_since(folder, &unreadable);
+        if let Err(error) = self.catalog.put_photos(folder, photos).wait() {
+            self.event(Event::Problem(error.to_string()));
+        }
+        failed
+    }
+
+    /// Files whose headers cannot be read never become photos, but some may have
+    /// been good before.
+    fn broken_since(&self, folder: FolderId, paths: &[&str]) {
+        if paths.is_empty() {
+            return;
+        }
+        let known = self.catalog.files(folder).unwrap_or_default();
+        let broken = known.iter().filter(|f| paths.contains(&f.path.as_str()));
+        // It may only have been locked for a moment. Then it is good.
+        let broken: Vec<PhotoId> = broken.map(|file| file.id).collect();
+        if self.check(&broken, &|| false) {
+            self.done(Command::DamageFound);
+        }
+    }
+
+    /// Recognizes the RAW file of a photo that was moved away from it. Returns
+    /// false if this is not one.
+    fn attach_raw(
+        &self,
+        snapshot: &Snapshot,
+        folder: FolderId,
+        root: &Path,
+        file: &FoundFile,
+    ) -> bool {
+        let mut candidates = self
+            .catalog
+            .same_raw_size(file.file_size)
+            .unwrap_or_default();
+        candidates.retain(|known| {
+            let old = snapshot
+                .folder(known.folder)
+                .map(|f| f.path.join(&known.path));
+            !old.is_some_and(|old| matches!(old.try_exists(), Ok(true)))
+        });
+        if candidates.is_empty() {
+            return false;
+        }
+        let Some(bytes) = read_once(&root.join(&file.path)) else {
+            return false;
+        };
+        let hash = content_hash(&bytes);
+        let raw = RawFile {
+            path: file.path.clone(),
+            file_size: file.file_size,
+            modified: file.modified,
+        };
+        let same = candidates.iter().filter(|known| known.hash == hash);
+        let found: Vec<_> = same
+            .map(|known| (known.id, hash, folder, raw.clone()))
+            .collect();
+        let attached = self.catalog.attach_raw(found).wait().unwrap_or_default();
+        attached.contains(&true)
+    }
+
+    /// Returns the last photo it worked on, or `None` if there are no more.
+    fn hash_raw_files(&self, after: PhotoId, cancelled: &dyn Fn() -> bool) -> Option<PhotoId> {
+        const BATCH: u32 = 8;
+        let files = self.catalog.unhashed_raw_files(after, BATCH).ok()?;
+        let last = files.last()?.0;
+        for (photo, path, raw) in files {
+            if cancelled() {
+                return None;
+            }
+            // One that cannot be read is skipped until the next scan.
+            if let Some(bytes) = read_once(&path) {
+                let hash = content_hash(&bytes);
+                self.catalog.set_raw_hash(photo, raw, hash).wait().ok()?;
+            }
+        }
+        Some(last)
+    }
+
+    /// The photo whose file this is, if it was moved, renamed or only touched.
+    /// Reads the file only if a photo of the same size is a candidate.
+    fn recognize(
+        &self,
+        snapshot: &Snapshot,
+        folder: FolderId,
+        root: &Path,
+        file: &FoundFile,
+        claimed: &HashSet<PhotoId>,
+    ) -> Option<Known> {
+        let mut candidates = self.catalog.same_size(file.file_size).ok()?;
+        candidates.retain(|known| {
+            if claimed.contains(&known.id) {
+                return false;
+            }
+            if (known.folder, &known.path) == (folder, &file.path) {
+                return true;
+            }
+            // A photo that can still be reached was copied, not moved.
+            let old = snapshot
+                .folder(known.folder)
+                .map(|f| f.path.join(&known.path));
+            old.is_some_and(|old| !matches!(old.try_exists(), Ok(true)))
+        });
+        if candidates.is_empty() {
+            return None;
+        }
+        let hash = content_hash(&read_once(&root.join(&file.path))?);
+        candidates.into_iter().find(|known| known.hash == hash)
+    }
+
+    /// Returns the files that did not get the photo they were recognized as.
+    fn relink<'a>(
+        &self,
+        folder: FolderId,
+        moved: Vec<(&'a FoundFile, Known)>,
+    ) -> Vec<&'a FoundFile> {
+        if moved.is_empty() {
+            return Vec::new();
+        }
+        let links = moved.iter().map(|(file, known)| Relink {
+            known: known.clone(),
+            folder,
+            path: file.path.clone(),
+            raw: file.raw.clone(),
+            modified: file.modified,
+        });
+        let done = match self.catalog.relink(links.collect()).wait() {
+            Ok(done) => done,
+            Err(error) => {
+                self.event(Event::Problem(error.to_string()));
+                vec![false; moved.len()]
+            }
+        };
+        let pairs = moved.into_iter().zip(done);
+        pairs
+            .filter(|(_, done)| !done)
+            .map(|((file, _), _)| file)
+            .collect()
+    }
+
+    /// Tries one file of a picture after the other until one can be shown.
+    fn any_original(
+        &self,
+        photo: PhotoId,
+        others: &[PhotoId],
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
+        let read = |path: &Path| read_cached(path).ok();
+        for &candidate in [photo].iter().chain(others) {
+            if stop() {
+                return None;
+            }
+            let path = self.catalog.photo_path(candidate).ok();
+            let in_album = path.as_deref().and_then(|p| album::find(&self.album, p));
+            if let Some(found) = in_album {
+                // It may be a download that failed, which says nothing about it.
+                match self.album_original(candidate, found, px) {
+                    None => continue,
+                    Some(original) => {
+                        return Some(Original {
+                            photo,
+                            substitute: candidate != photo,
+                            ..original
+                        });
+                    }
+                }
+            }
+            match path.and_then(|path| read(&path)) {
+                None => self.done(Command::FileGone(candidate)),
+                Some(file) => {
+                    let original = self.guarded(|| self.original(photo, &file, px, stop));
+                    if let Some(original) = original {
+                        let substitute = candidate != photo;
+                        return Some(Original {
+                            substitute,
+                            ..original
+                        });
+                    }
+                    if stop() {
+                        return None;
+                    }
+                    self.found_unreadable(candidate);
+                }
+            }
+            let raw = self.catalog.raw_path(candidate).ok().flatten();
+            let file = raw.and_then(|path| read(&path));
+            let original = file.and_then(|f| self.guarded(|| self.original(photo, &f, px, stop)));
+            if let Some(original) = original {
+                return Some(Original {
+                    substitute: true,
+                    ..original
+                });
+            }
+        }
+        None
+    }
+
+    /// A photo that has copies was changed, and not for the better. It keeps the
+    /// thumbnails of when it was good, and stays known as the same picture.
+    fn became_damaged(&self, photo: PhotoId, file: &[u8]) -> bool {
+        let photos = self.catalog.snapshot().photos;
+        let changed = |row: &usize| photos.content[*row] == 0 && photos.picture[*row] != 0;
+        let known = photos.position(photo).filter(changed);
+        if known.is_none() || self.reader.info(photo).is_none() {
+            return false;
+        }
+        let health = self.guarded(|| Some(image::check(picture(file)?)));
+        if health != Some(Health::Damaged) {
+            // Unreadable ones are noticed by whoever tries to decode them.
+            return false;
+        }
+        if self.set_conditions(&photos, vec![(photo, Condition::Damaged)]) {
+            self.done(Command::DamageFound);
+        }
+        true
+    }
+
+    /// Remembers it, so that another file takes the place of this one.
+    fn found_unreadable(&self, photo: PhotoId) {
+        // A check that began when the file was still good may be faster.
+        for _ in 0..3 {
+            let known = self.catalog.snapshot().photos;
+            let bad = |row: usize| known.condition[row] == Condition::Unreadable;
+            if known.position(photo).is_none_or(bad) {
+                return;
+            }
+            if self.set_conditions(&known, vec![(photo, Condition::Unreadable)]) {
+                self.done(Command::DamageFound);
+            }
+        }
+    }
+
+    /// `known` is from before the files were read. Returns whether that makes a
+    /// difference.
+    fn set_conditions(&self, known: &Columns, conditions: Vec<(PhotoId, Condition)>) -> bool {
+        let found = conditions.into_iter().filter_map(|(photo, condition)| {
+            let row = known.position(photo)?;
+            let before = known.condition[row];
+            (before != condition).then_some(Found {
+                photo,
+                source_key: known.source_key[row],
+                before,
+                condition,
+            })
+        });
+        let found: Vec<Found> = found.collect();
+        if found.is_empty() {
+            return false;
+        }
+        // Good and unknown ones are treated alike.
+        let matters = found
+            .iter()
+            .any(|found| found.condition.is_bad() || found.before.is_bad());
+        if let Err(error) = self.catalog.set_conditions(found).wait() {
+            self.event(Event::Problem(error.to_string()));
+            return false;
+        }
+        matters
+    }
+
+    fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {
+        let known = self.catalog.snapshot().photos;
+        let mut found = Vec::new();
+        for &photo in photos {
+            if cancelled() {
+                break;
+            }
+            let path = self.catalog.photo_path(photo).ok();
+            // One that is gone is noticed by the next scan.
+            let Some(file) = path.and_then(|path| read_once(&path)) else {
+                continue;
+            };
+            let health = self.guarded(|| Some(image::check(picture(&file)?)));
+            let condition = match health {
+                Some(Health::Good) => Condition::Good,
+                Some(Health::Damaged) => Condition::Damaged,
+                Some(Health::Unreadable) | None => Condition::Unreadable,
+            };
+            found.push((photo, condition));
+        }
+        self.set_conditions(&known, found)
+    }
+
+    fn original(
+        &self,
+        photo: PhotoId,
+        file: &[u8],
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
+        let metadata = Metadata::parse(file)?;
+        let picture = picture(file)?;
+        let whole = metadata.width.max(metadata.height);
+        let most = self.max_original.load(Relaxed);
+        // A JPEG too large for the GPU is decoded at a size that is not, which
+        // is much faster than shrinking all of it.
+        let mut fitting = whole;
+        while fitting > most {
+            fitting = fitting.div_ceil(2);
+        }
+        let mut image = image::decode_rgba(picture, px.min(fitting)).ok()?;
+        if stop() {
+            return None;
+        }
+        // Halve as long as enough pixels remain.
+        let longest = image.width.max(image.height);
+        let mut divisor = 1;
+        while longest / (divisor * 2) >= px || longest / divisor > most {
+            divisor *= 2;
+        }
+        if divisor > 1 {
+            let reduced = image.to_rgb().shrunk(
+                (image.width / divisor).max(1),
+                (image.height / divisor).max(1),
+            );
+            image = Rgba::from(&reduced);
+        }
+        if let Some(profile) = profile(file, &metadata) {
+            profile.apply_rgba(&mut image);
+        }
+        Some(Original {
+            photo,
+            width: image.width,
+            height: image.height,
+            // Drawing turns it, which costs nothing.
+            orientation: metadata.orientation.clamp(1, 8),
+            rgba: image.pixels,
+            substitute: false,
+            full: longest / divisor >= whole || longest / divisor * 2 > most,
+        })
+    }
+}
+
+/// Twenty bytes for each group: its name, then position and radius.
+pub(crate) fn pack_places(places: &Places) -> Vec<u8> {
+    let group = |(name, place): (&u64, &[f32; 3])| {
+        let place = place.iter().flat_map(|v| v.to_le_bytes());
+        name.to_le_bytes()
+            .into_iter()
+            .chain(place)
+            .collect::<Vec<u8>>()
+    };
+    places.iter().flat_map(group).collect()
+}
+
+fn unpack_places(data: &[u8]) -> Places {
+    let number = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+    let groups = data.as_chunks::<20>().0.iter().map(|b| {
+        let (name, place) = b.split_at(8);
+        let name = name.iter().rev().fold(0, |n, &b| n << 8 | b as u64);
+        (
+            name,
+            [number(place), number(&place[4..]), number(&place[8..])],
+        )
+    });
+    // Whatever happened to the file, nothing must end up at no place at all.
+    groups
+        .filter(|(_, place)| place.iter().all(|v| v.is_finite()) && place[2] > 0.0)
+        .collect()
+}
+
+/// An album in the form that a folder is compared in.
+fn album_scan(photos: &[AlbumPhoto]) -> Scan {
+    let files = photos.iter().map(|photo| FoundFile {
+        path: photo.id.clone(),
+        raw: None,
+        // Unknown. This much is enough to notice changes.
+        file_size: photo.width as u64 * photo.height as u64,
+        modified: photo.modified,
+        is_raw: false,
+    });
+    let mut files: Vec<FoundFile> = files.collect();
+    files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+    Scan {
+        files,
+        unreadable: Vec::new(),
+    }
+}
+
+/// Which thumbnails to make.
+#[derive(Clone, Copy)]
+pub(crate) struct Target {
+    photo: PhotoId,
+    source_key: u64,
+    max: ThumbSize,
+}
+
+/// A photo waiting for a GPU.
+pub(crate) struct GpuJob {
+    target: Target,
+    size: (u32, u32),
+    hash: ContentHash,
+    prepared: Prepared,
+}
+
+/// What a worker did with a photo file.
+enum Made {
+    Prepared(Box<GpuJob>),
+    Finished(Store),
+}
+
+fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
+    stored_sizes(size.0, size.1, max)
+        .map(|s| s.fit(size.0, size.1))
+        .collect()
+}
+
+/// `None` if the GPU decoder does not support the file.
+fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
+    let picture = picture(file)?;
+    let header = Header::parse(picture).ok()?;
+    let scan = entropy::Scan::new(&header, picture).ok()?;
+    let metadata = Metadata::parse(file)?;
+    let size = (metadata.width, metadata.height);
+    Some(GpuJob {
+        target,
+        size,
+        hash: content_hash(file),
+        prepared: Prepared {
+            photo: target.photo,
+            header,
+            scan,
+            orientation: metadata.orientation,
+            profile: profile(file, &metadata),
+            sizes: sizes(size, target.max),
+        },
+    })
+}
+
+/// Makes thumbnails on the CPU.
+fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
+    let decoded = decode(file, target.max.px())?;
+    let size = decoded.size;
+    Some(Store {
+        photo: target.photo,
+        source_key: target.source_key,
+        size,
+        max: target.max,
+        levels: image::thumbnails(
+            &decoded.image,
+            &sizes(size, target.max),
+            decoded.profile.as_ref(),
+        ),
+        hash: content_hash(file),
+    })
+}
+
+/// Handler of the GPU lane.
+pub(crate) struct GpuLane {
+    pub importers: Arc<Importers>,
+    pub catalog: Arc<Catalog>,
+    pub store: Lane<Store>,
+    pub commands: Mutex<Sender<Command>>,
+    pub events: Mutex<Events>,
+}
+
+impl GpuLane {
+    pub fn run(&self, jobs: Vec<Job<GpuJob>>) {
+        let photos: Vec<&Prepared> = jobs.iter().map(|job| &job.item.prepared).collect();
+        let cpu = |photo: &Prepared| {
+            let file = read_once(&self.catalog.photo_path(photo.photo).ok()?)?;
+            let longest = photo.sizes.last().map_or(1, |(w, h)| *w.max(h));
+            let decoded = decode(&file, longest)?;
+            let profile = decoded.profile.as_ref();
+            Some(image::thumbnails(&decoded.image, &photo.sizes, profile))
+        };
+        let report = |text| {
+            let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
+            events.send(Event::Importer(text));
+        };
+        let made = self.importers.run(&photos, &cpu, &report);
+        for (job, levels) in jobs.into_iter().zip(made) {
+            let priority = job.priority;
+            let GpuJob {
+                target, size, hash, ..
+            } = job.item;
+            match levels {
+                Some(levels) => {
+                    let store = Store {
+                        photo: target.photo,
+                        source_key: target.source_key,
+                        size,
+                        max: target.max,
+                        levels,
+                        hash,
+                    };
+                    let _ = self.store.submit_blocking(Task::new(priority, store));
+                }
+                None => {
+                    let commands = self.commands.lock();
+                    let _ = commands
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .send(Command::GpuDeclined(target.photo, priority));
+                }
+            }
+        }
+    }
+}
+
+/// What can be shown of a file: itself, or the preview in a RAW file.
+fn picture(file: &[u8]) -> Option<&[u8]> {
+    if raw::is_raw(file) {
+        raw::preview(file)
+    } else {
+        Some(file)
+    }
+}
+
+/// The color space of a photo, unless it is sRGB.
+fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
+    let marked = || metadata.adobe_rgb.then(Profile::adobe_rgb).flatten();
+    Profile::embedded(picture(file)?).or_else(marked)
+}
+
+/// A photo file decoded for a certain size.
+struct Decoded {
+    /// Upright, in the color space of the file. Can be smaller than the photo.
+    image: image::Image,
+    profile: Option<Profile>,
+    /// Size of the whole photo.
+    size: (u32, u32),
+}
+
+/// `longest` is how many pixels the longest side has to have.
+fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
+    let metadata = Metadata::parse(file)?;
+    let image = image::decode_reduced(picture(file)?, longest).ok()?;
+    Some(Decoded {
+        image: image.oriented(metadata.orientation),
+        profile: profile(file, &metadata),
+        size: (metadata.width, metadata.height),
+    })
+}
+
+/// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the
+/// catalog, so it must never change.
+fn content_hash(file: &[u8]) -> ContentHash {
+    let hash = blake3::hash(file);
+    std::array::from_fn(|i| hash.as_bytes()[i])
+}
+
+fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
+    NewPhoto {
+        path: file.path.clone(),
+        raw: file.raw.clone(),
+        file_size: file.file_size,
+        modified: file.modified,
+        taken: metadata.taken,
+        device: metadata.device,
+        width: metadata.width,
+        height: metadata.height,
+    }
+}
+
+/// Handler of the storage lane, which has one worker.
+pub(crate) fn store(
+    db: &Mutex<ThumbDb>,
+    catalog: &Catalog,
+    jobs: Vec<Job<Store>>,
+    commands: &Mutex<Sender<Command>>,
+    events: &Mutex<Events>,
+) {
+    let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
+    let photos: Vec<PhotoId> = jobs.iter().map(|job| job.item.photo).collect();
+    // Hashes first: a photo with thumbnails is not read again, so stopping in
+    // between must not leave it without a hash.
+    let hashes = jobs.iter().map(|job| {
+        let item = &job.item;
+        (item.photo, item.source_key, item.hash)
+    });
+    let prints = jobs.iter().map(|job| {
+        let item = &job.item;
+        let sizes = sizes(item.size, item.max);
+        (item.photo, duplicates::fingerprint(&sizes, &item.levels))
+    });
+    let hashed = catalog.set_hashes(hashes.collect());
+    let described = catalog.set_fingerprints(prints.collect());
+    if let Err(error) = hashed.wait().and(described.wait()) {
+        let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+        events.send(Event::Problem(error.to_string()));
+    }
+    let mut result = Ok(());
+    for job in &jobs {
+        let item = &job.item;
+        let levels: Vec<&[u8]> = item.levels.iter().map(Vec::as_slice).collect();
+        let put = db.put(item.photo, item.source_key, item.size, item.max, &levels);
+        result = result.and(put);
+    }
+    let result = result.and(db.commit());
+    let stored = match result {
+        Ok(()) => photos.into_iter().map(Command::ThumbStored).collect(),
+        Err(error) => {
+            let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+            events.send(Event::Problem(error.to_string()));
+            photos
+                .into_iter()
+                .map(Command::ThumbFailed)
+                .collect::<Vec<_>>()
+        }
+    };
+    let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+    for command in stored {
+        let _ = commands.send(command);
+    }
+}

@@ -1,0 +1,333 @@
+//! Turns fingers, mouse and trackpad into the same few gestures.
+
+use crate::Point;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PointerKind {
+    Mouse,
+    Touch,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Key {
+    Left,
+    Right,
+    Up,
+    Down,
+    Plus,
+    Minus,
+    Home,
+    Escape,
+    Enter,
+    /// `true` with shift, which goes backwards.
+    Tab(bool),
+    /// Opens the menu of the photo in the middle.
+    Menu,
+    Settings,
+    AddFolder,
+    Rescan,
+    FindDuplicates,
+    Fullscreen,
+    /// Removes the last letter.
+    Backspace,
+    /// Adds the open photo to a group.
+    AddToGroup,
+    /// `true` goes backwards.
+    NextTab(bool),
+    CloseTab,
+    /// Stars from 0 to 5, then colors from 6.
+    Digit(u8),
+}
+
+/// From the window system. Positions are physical pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    Down(PointerKind, u64, Point),
+    Move(PointerKind, u64, Point),
+    Up(PointerKind, u64, Point),
+    /// The system took the pointer away, or the window lost focus.
+    Cancel,
+    /// Mouse wheel, in notches. Up is positive.
+    Wheel(Point, f32),
+    /// Two fingers sliding on a trackpad, in pixels.
+    Scroll(f32, f32),
+    /// Pinching on a trackpad. Above 1 means larger.
+    Magnify(Point, f32),
+    /// Right mouse button. Does the same as a long press.
+    Secondary(Point),
+    Key(Key),
+    /// Letters, while [`crate::Viewer::wants_text`] is true.
+    Text(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gesture {
+    /// A pointer went down on the canvas.
+    Touch,
+    Pan(f32, f32),
+    /// Center and factor.
+    Zoom(Point, f32),
+    /// Pixels per second when the last finger left.
+    Fling(f32, f32),
+    Tap(Point),
+    DoubleTap(Point),
+    LongPress(Point),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Pointer {
+    id: u64,
+    at: Point,
+}
+
+/// Seconds.
+const DOUBLE_TAP: f64 = 0.3;
+const LONG_PRESS: f64 = 0.5;
+/// How far back the speed of a flick is measured.
+const FLICK: f64 = 0.08;
+/// Movement that still counts as a tap, in logical pixels.
+const SLOP_TOUCH: f32 = 12.0;
+const SLOP_MOUSE: f32 = 4.0;
+
+#[derive(Default)]
+pub struct Recognizer {
+    pointers: Vec<Pointer>,
+    pub scale: f32,
+    start: Point,
+    started: f64,
+    slop: f32,
+    /// Moved too far, used two fingers, or already reported a long press.
+    not_a_tap: bool,
+    /// Reported a long press. The finger does nothing more until it is lifted,
+    /// because it never rests completely.
+    held: bool,
+    last_tap: Option<(f64, Point)>,
+    /// Recent positions of the center of all pointers.
+    trail: Vec<(f64, Point)>,
+}
+
+fn distance(a: Point, b: Point) -> f32 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+impl Recognizer {
+    /// `scale` is the number of physical pixels per logical pixel.
+    pub fn new(scale: f32) -> Self {
+        Self {
+            scale,
+            ..Default::default()
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.pointers.is_empty()
+    }
+
+    /// Center of all pointers and their mean distance from it.
+    fn spread(&self) -> (Point, f32) {
+        let n = self.pointers.len().max(1) as f32;
+        let sum = |i: usize| self.pointers.iter().map(|p| p.at[i]).sum::<f32>() / n;
+        let center = [sum(0), sum(1)];
+        let radius = self
+            .pointers
+            .iter()
+            .map(|p| distance(p.at, center))
+            .sum::<f32>()
+            / n;
+        (center, radius)
+    }
+
+    pub fn down(&mut self, kind: PointerKind, id: u64, at: Point, now: f64) -> Gesture {
+        self.pointers.retain(|p| p.id != id);
+        if self.pointers.is_empty() {
+            self.start = at;
+            self.started = now;
+            self.not_a_tap = false;
+            self.held = false;
+            self.slop = self.scale.max(1.0)
+                * match kind {
+                    PointerKind::Touch => SLOP_TOUCH,
+                    PointerKind::Mouse => SLOP_MOUSE,
+                };
+        } else {
+            self.not_a_tap = true;
+            self.held = false;
+        }
+        self.pointers.push(Pointer { id, at });
+        // The center jumps when a finger is added, which is not a movement.
+        self.trail.clear();
+        Gesture::Touch
+    }
+
+    pub fn moved(&mut self, id: u64, at: Point, now: f64) -> Vec<Gesture> {
+        let Some(i) = self.pointers.iter().position(|p| p.id == id) else {
+            return Vec::new();
+        };
+        let (old_center, old_radius) = self.spread();
+        if !self.not_a_tap {
+            if distance(at, self.start) <= self.slop {
+                return Vec::new();
+            }
+            self.not_a_tap = true;
+        }
+        // The first movement past the slop is reported from the start, so the
+        // canvas stays under the finger.
+        self.pointers[i].at = at;
+        if self.held {
+            return Vec::new();
+        }
+        let (center, radius) = self.spread();
+        self.trail.push((now, center));
+        self.trail.retain(|(time, _)| now - time <= FLICK);
+        let mut out = vec![Gesture::Pan(
+            center[0] - old_center[0],
+            center[1] - old_center[1],
+        )];
+        if self.pointers.len() > 1 && old_radius > 1.0 && radius > 1.0 {
+            out.push(Gesture::Zoom(center, radius / old_radius));
+        }
+        out
+    }
+
+    pub fn up(&mut self, id: u64, at: Point, now: f64) -> Option<Gesture> {
+        // It was long enough, but no frame came in time to say so.
+        if let Some(late) = self.tick(now) {
+            self.pointers.retain(|p| p.id != id);
+            return Some(late);
+        }
+        let i = self.pointers.iter().position(|p| p.id == id)?;
+        self.pointers.remove(i);
+        let trail = std::mem::take(&mut self.trail);
+        if !self.pointers.is_empty() {
+            return None;
+        }
+        if !self.not_a_tap {
+            let double = self.last_tap.take().is_some_and(|(time, place)| {
+                now - time <= DOUBLE_TAP && distance(place, at) <= 3.0 * self.slop
+            });
+            if double {
+                return Some(Gesture::DoubleTap(at));
+            }
+            self.last_tap = Some((now, at));
+            return Some(Gesture::Tap(at));
+        }
+        let (&(from, a), &(to, b)) = trail.first().zip(trail.last())?;
+        // A finger that rested before lifting did not flick.
+        if to - from < 0.01 || now - to > FLICK {
+            return None;
+        }
+        let seconds = (to - from) as f32;
+        let speed = [(b[0] - a[0]) / seconds, (b[1] - a[1]) / seconds];
+        (speed[0].hypot(speed[1]) > 60.0).then_some(Gesture::Fling(speed[0], speed[1]))
+    }
+
+    pub fn cancel(&mut self) {
+        self.pointers.clear();
+        self.trail.clear();
+        self.last_tap = None;
+    }
+
+    /// Call every frame. Reports a long press while the finger is still down.
+    pub fn tick(&mut self, now: f64) -> Option<Gesture> {
+        let pressing = self.pointers.len() == 1 && !self.not_a_tap;
+        if !pressing || now - self.started < LONG_PRESS {
+            return None;
+        }
+        (self.not_a_tap, self.held) = (true, true);
+        Some(Gesture::LongPress(self.start))
+    }
+
+    /// A long press may still happen, so frames are needed.
+    pub fn is_waiting(&self) -> bool {
+        self.pointers.len() == 1 && !self.not_a_tap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PointerKind::{Mouse, Touch};
+
+    #[test]
+    fn taps() {
+        let mut r = Recognizer::default();
+        r.down(Touch, 1, [100.0, 100.0], 0.0);
+        assert_eq!(r.moved(1, [106.0, 103.0], 0.05), []);
+        let tap = Some(Gesture::Tap([106.0, 103.0]));
+        assert_eq!(r.up(1, [106.0, 103.0], 0.1), tap);
+        r.down(Touch, 2, [104.0, 100.0], 0.2);
+        let double = Some(Gesture::DoubleTap([104.0, 100.0]));
+        assert_eq!(r.up(2, [104.0, 100.0], 0.25), double);
+        // A third tap starts over.
+        r.down(Touch, 3, [104.0, 100.0], 0.3);
+        assert!(matches!(
+            r.up(3, [104.0, 100.0], 0.35),
+            Some(Gesture::Tap(_))
+        ));
+    }
+
+    #[test]
+    fn nothing_follows_a_long_press() {
+        let mut r = Recognizer::new(1.0);
+        r.down(Touch, 1, [5.0, 5.0], 0.0);
+        assert!(r.tick(0.6).is_some());
+        assert_eq!(r.moved(1, [5.0, 5.0], 0.65), []);
+        assert_eq!(r.moved(1, [60.0, 5.0], 0.7), []);
+        assert_eq!(r.up(1, [80.0, 5.0], 0.71), None);
+        // The next one works as usual.
+        r.down(Touch, 1, [5.0, 5.0], 1.0);
+        assert_eq!(r.moved(1, [60.0, 5.0], 1.1).len(), 1);
+    }
+
+    #[test]
+    fn long_presses_do_not_need_a_frame() {
+        let mut r = Recognizer::new(1.0);
+        r.down(Touch, 1, [5.0, 5.0], 0.0);
+        let press = Some(Gesture::LongPress([5.0, 5.0]));
+        assert_eq!(r.up(1, [6.0, 5.0], 0.9), press);
+        assert!(!r.is_active());
+    }
+
+    #[test]
+    fn long_press_is_not_a_tap() {
+        let mut r = Recognizer::default();
+        r.down(Touch, 1, [5.0, 5.0], 0.0);
+        assert_eq!(r.tick(0.4), None);
+        assert_eq!(r.tick(0.6), Some(Gesture::LongPress([5.0, 5.0])));
+        assert_eq!(r.tick(0.7), None);
+        assert_eq!(r.up(1, [5.0, 5.0], 0.8), None);
+    }
+
+    #[test]
+    fn drag_and_flick() {
+        let mut r = Recognizer::default();
+        r.down(Mouse, 0, [0.0, 0.0], 0.0);
+        // Nothing is lost to the slop.
+        assert_eq!(r.moved(0, [10.0, 0.0], 0.01), [Gesture::Pan(10.0, 0.0)]);
+        r.moved(0, [20.0, 0.0], 0.02);
+        r.moved(0, [30.0, 0.0], 0.03);
+        let Some(Gesture::Fling(x, y)) = r.up(0, [30.0, 0.0], 0.035) else {
+            panic!("expected a flick");
+        };
+        assert!((x - 1000.0).abs() < 1.0 && y == 0.0, "{x}");
+        // Holding still before letting go stops the canvas.
+        r.down(Mouse, 0, [0.0, 0.0], 1.0);
+        r.moved(0, [50.0, 0.0], 1.1);
+        assert_eq!(r.up(0, [50.0, 0.0], 1.5), None);
+    }
+
+    #[test]
+    fn pinch() {
+        let mut r = Recognizer::default();
+        r.down(Touch, 1, [100.0, 100.0], 0.0);
+        r.down(Touch, 2, [200.0, 100.0], 0.01);
+        let out = r.moved(2, [300.0, 100.0], 0.02);
+        let expected = [Gesture::Pan(50.0, 0.0), Gesture::Zoom([200.0, 100.0], 2.0)];
+        assert_eq!(out, expected);
+        // Lifting one finger neither taps nor moves the canvas.
+        assert_eq!(r.up(1, [100.0, 100.0], 0.03), None);
+        assert_eq!(r.moved(2, [301.0, 100.0], 0.04), [Gesture::Pan(1.0, 0.0)]);
+        r.cancel();
+        assert!(!r.is_active());
+    }
+}

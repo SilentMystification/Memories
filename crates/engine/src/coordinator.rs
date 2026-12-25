@@ -1,0 +1,1171 @@
+//! The thread that owns the engine's state and decides what to do next.
+
+use crate::bring::{Bring, Brought, Shot};
+use crate::duplicates::DuplicateSet;
+use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
+use crate::scene::{Request, Scene, View};
+use crate::tiny::TinyAtlas;
+use crate::work::{self, Context, Events, GpuLane, Kept, Watched, Work};
+use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
+use memories_catalog::{Catalog, Condition};
+use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
+use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
+use memories_ingest::FoundFile;
+use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
+use memories_thumbdb::{Options, Reader, ThumbDb};
+use notify::Watcher as _;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+/// Files whose metadata is read by one job and stored in one command.
+const METADATA_BATCH: usize = 64;
+/// Drives answer many small requests at once much faster than one by one. These
+/// threads mostly wait, so their number does not depend on the processor. See
+/// "Disk access" in docs/architecture.md for the measurements.
+const PARALLEL_READS: usize = 16;
+/// Jobs that copy or move photos at the same time, and photos in each. More would
+/// only slow down drives with moving parts.
+const PARALLEL_COPIES: usize = 4;
+const SHOTS_IN_JOB: usize = 8;
+/// Shortest time between two layouts while photos keep arriving.
+const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
+/// Shortest time between two searches for copies that nobody asked for.
+const SEARCH_INTERVAL: Duration = Duration::from_secs(20);
+/// Time between layouts during an import that only makes thumbnails.
+const HASH_INTERVAL: Duration = Duration::from_secs(10);
+/// Files checked for damage at a time.
+const CHECK_BATCH: usize = 8;
+/// Shortest time between progress reports and between tiny image updates.
+const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Quiet time after a change on disk before the folder is scanned again.
+const WATCH_DELAY: Duration = Duration::from_secs(3);
+
+pub(crate) enum Command {
+    AddFolder(PathBuf),
+    AddFiles(PathBuf, Vec<String>),
+    Bring(Vec<PathBuf>, Bring, PathBuf),
+    MoveFolder(FolderId, PathBuf),
+    RemoveFolder(FolderId),
+    EnableFolder(FolderId, bool),
+    Rescan,
+    FindDuplicates,
+    ShowAllPhotos,
+    OpenView(ViewId, View),
+    CloseView(ViewId),
+    Locate(PhotoId),
+    Assign(Vec<PhotoId>, String, String),
+    Unassign(Vec<PhotoId>, u32),
+    Clear(Vec<PhotoId>, u32),
+    RenameValue(u32, String),
+    RemoveValue(u32),
+    SetPreferences(Preferences),
+    Want(Vec<Want>),
+    Quit,
+
+    // From jobs.
+    /// What has to be copied or moved into this folder, and what is not a photo.
+    Planned(Bring, PathBuf, Vec<Shot>, Brought),
+    /// Some of it is done.
+    Brought(Brought),
+    Scanned {
+        folder: FolderId,
+        files: Vec<FoundFile>,
+    },
+    /// The last photo of which the RAW file was hashed. `None` after all.
+    RawHashed(Option<PhotoId>),
+    /// Files in the job, and how many of them failed.
+    MetadataRead(usize, usize),
+    LayoutReady {
+        scene: Arc<Scene>,
+        views: Vec<(ViewId, Arc<Scene>)>,
+        kept: Kept,
+        missing: Vec<PhotoId>,
+        unchecked: Vec<PhotoId>,
+    },
+    /// A check for damage has ended, and changed what is known.
+    Checked(bool),
+    /// Photos that are copies of others if they are damaged.
+    Suspects(Vec<PhotoId>),
+    /// Outside of a check.
+    DamageFound,
+    /// The file of this photo could not be opened.
+    FileGone(PhotoId),
+    /// Photos left to compare.
+    Comparing(usize),
+    /// `None` if the search failed or was cancelled.
+    DuplicatesFound(Option<Vec<DuplicateSet>>),
+    ThumbStored(PhotoId),
+    ThumbFailed(PhotoId),
+    /// A GPU could not make these thumbnails. The CPU has to.
+    GpuDeclined(PhotoId, Priority),
+    /// Photo and size of a read, and whether it was there.
+    ThumbRead(PhotoId, ThumbSize, bool),
+    /// Photo and requested size.
+    OriginalDone(PhotoId, u32),
+    /// Files changed below these paths.
+    DiskChanged(Vec<PathBuf>),
+}
+
+struct Loading {
+    ticket: Ticket,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+impl Loading {
+    fn cancel(&self) {
+        self.ticket.cancel();
+        if let Some(stop) = &self.stop {
+            stop.store(true, Relaxed);
+        }
+    }
+}
+
+/// Photos on their way into the library.
+struct Bringing {
+    how: Bring,
+    into: PathBuf,
+    waiting: VecDeque<Shot>,
+    /// Jobs that have not reported yet.
+    jobs: usize,
+    photos: usize,
+    result: Brought,
+}
+
+struct Coordinator {
+    events: Events,
+    catalog: Arc<Catalog>,
+    reader: Reader,
+    watcher: Watched,
+    work: Lane<Work>,
+    /// Only for [`Work::Metadata`].
+    headers: Lane<Work>,
+    reads: Lane<(PhotoId, ThumbSize)>,
+    preferences: Preferences,
+    /// Import jobs submitted at a time. The rest waits here, not in the queue.
+    import_limit: usize,
+    importers: Arc<Importers>,
+
+    scene: Arc<Scene>,
+    kept: HashMap<String, Kept>,
+    epoch: u32,
+    /// Shown instead of all photos.
+    duplicates: Option<Arc<Vec<DuplicateSet>>>,
+    /// Shown in windows of their own.
+    views: Vec<(ViewId, Arc<View>)>,
+    searching: bool,
+    /// The user asked for the result, so show it.
+    show_found: bool,
+    /// Photos have changed since the last search for copies.
+    search_due: bool,
+    last_search: Option<Instant>,
+    layout_running: bool,
+    layout_needed: bool,
+    /// New hashes can reveal identical files, which are shown once.
+    hashes_new: bool,
+    last_layout: Option<Instant>,
+
+    tiny: TinyAtlas,
+    tiny_changed: bool,
+
+    scanning: HashSet<FolderId>,
+    /// Folders to scan at a given time.
+    scan_at: HashMap<FolderId, Instant>,
+    /// RAW files of photos after this one may need a hash. Done when idle.
+    raw_after: Option<PhotoId>,
+    hashing_raw: bool,
+    files: VecDeque<(FolderId, Vec<FoundFile>)>,
+    file_jobs: usize,
+    files_in_jobs: usize,
+    /// Photos being copied or moved into the library, one request at a time.
+    bringing: Option<Bringing>,
+    to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf)>,
+    planning: bool,
+
+    missing: VecDeque<PhotoId>,
+    making: HashSet<PhotoId>,
+    failed: HashSet<PhotoId>,
+
+    /// Files that need a look for damage. Done when idle.
+    to_check: VecDeque<PhotoId>,
+    checking: bool,
+    /// Photos not to be checked, and not to be looked for, a second time before
+    /// the next full scan.
+    checked: HashSet<PhotoId>,
+    gone: HashSet<PhotoId>,
+
+    wanted: HashMap<(PhotoId, Source), Want>,
+    loading: HashMap<(PhotoId, Source), Loading>,
+    /// Originals that were answered and are still on the list of wants, which may
+    /// have been sent before the answer was received.
+    answered: HashSet<(PhotoId, Source)>,
+
+    progress: Progress,
+    reported: Progress,
+    last_report: Instant,
+}
+
+pub(crate) fn run(
+    data_dir: PathBuf,
+    gpus: GpuImport,
+    commands: Sender<Command>,
+    inbox: Receiver<Command>,
+    events: Events,
+    max_original: Arc<AtomicU32>,
+    album: Option<Arc<dyn Album>>,
+) {
+    let opened = open(&data_dir);
+    let (catalog, db) = match opened {
+        Ok(opened) => opened,
+        Err(message) => return events.send(Event::Fatal(message)),
+    };
+    let catalog = Arc::new(catalog);
+    let reader = db.reader();
+    let preferences = load_preferences(&catalog);
+    events.send(Event::Preferences(preferences.clone()));
+
+    let mut scheduler = Scheduler::new();
+    let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
+    let store = {
+        let (db, commands) = (Mutex::new(db), Mutex::new(commands.clone()));
+        let catalog = catalog.clone();
+        let events = Mutex::new(events.clone());
+        let config = LaneConfig::new("store", 1, cores * 2).batches(64, u64::MAX);
+        scheduler.add_lane(config, move |jobs| {
+            work::store(&db, &catalog, jobs, &commands, &events)
+        })
+    };
+    let reads = {
+        let (reader, commands) = (reader.clone(), Mutex::new(commands.clone()));
+        let events = Mutex::new(events.clone());
+        let config = LaneConfig::new("read", PARALLEL_READS, 100_000).batches(16, u64::MAX);
+        scheduler.add_lane(config, move |jobs: Vec<Job<(PhotoId, ThumbSize)>>| {
+            read_thumbs(&reader, &jobs, &commands, &events)
+        })
+    };
+    let watcher = {
+        let commands = Mutex::new(commands.clone());
+        notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // Our own reading must not trigger another scan.
+            let relevant = |event: &notify::Event| !event.kind.is_access();
+            if let Some(event) = event.ok().filter(relevant) {
+                let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+                let _ = commands.send(Command::DiskChanged(event.paths));
+            }
+        })
+    };
+    let watcher: Watched = Arc::new(Mutex::new(watcher.ok()));
+    let importers = Arc::new(Importers::new(gpus, cores));
+    let gpus = {
+        let handler = GpuLane {
+            importers: importers.clone(),
+            catalog: catalog.clone(),
+            store: store.clone(),
+            commands: Mutex::new(commands.clone()),
+            events: Mutex::new(events.clone()),
+        };
+        let mut config = LaneConfig::new("gpu", PARALLEL_BATCHES, BATCH_PHOTOS)
+            .batches(BATCH_PHOTOS, BATCH_BYTES);
+        config.background_workers = PARALLEL_BATCHES;
+        scheduler.add_lane(config, move |jobs| handler.run(jobs))
+    };
+    let context = Arc::new(Context {
+        importers: importers.clone(),
+        gpus,
+        catalog: catalog.clone(),
+        reader: reader.clone(),
+        store,
+        commands: Mutex::new(commands),
+        events: Mutex::new(events.clone()),
+        watcher: watcher.clone(),
+        max_original,
+        album,
+    });
+    let headers = {
+        let context = context.clone();
+        let mut config = LaneConfig::new("headers", PARALLEL_READS, 1000);
+        // Nothing the user waits for runs here, so no worker is kept free.
+        config.background_workers = PARALLEL_READS;
+        scheduler.add_lane(config, move |jobs: Vec<Job<Work>>| {
+            jobs.into_iter().for_each(|job| context.run(job))
+        })
+    };
+    // One more than the cores, because reading files leaves the CPU idle.
+    let work = scheduler.add_lane(
+        LaneConfig::new("work", cores + 1, 100_000),
+        move |jobs: Vec<Job<Work>>| jobs.into_iter().for_each(|job| context.run(job)),
+    );
+
+    Coordinator {
+        events,
+        catalog,
+        reader,
+        watcher,
+        work,
+        headers,
+        reads,
+        preferences,
+        import_limit: cores * 2,
+        importers,
+        scene: Default::default(),
+        kept: HashMap::new(),
+        epoch: 1,
+        duplicates: None,
+        views: Vec::new(),
+        searching: false,
+        show_found: false,
+        search_due: false,
+        last_search: None,
+        layout_running: false,
+        layout_needed: true,
+        hashes_new: false,
+        last_layout: None,
+        tiny: TinyAtlas::default(),
+        tiny_changed: false,
+        scanning: HashSet::new(),
+        scan_at: HashMap::new(),
+        raw_after: None,
+        hashing_raw: false,
+        files: VecDeque::new(),
+        file_jobs: 0,
+        files_in_jobs: 0,
+        bringing: None,
+        to_bring: VecDeque::new(),
+        planning: false,
+        missing: VecDeque::new(),
+        making: HashSet::new(),
+        failed: HashSet::new(),
+        to_check: VecDeque::new(),
+        checking: false,
+        checked: HashSet::new(),
+        gone: HashSet::new(),
+        wanted: HashMap::new(),
+        loading: HashMap::new(),
+        answered: HashSet::new(),
+        progress: Progress::default(),
+        reported: Progress::default(),
+        last_report: Instant::now(),
+    }
+    .run(&inbox);
+    // Workers stop here. The catalog finishes its writes when dropped.
+    drop(scheduler);
+}
+
+fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
+    std::fs::create_dir_all(data_dir)
+        .map_err(|error| format!("Cannot create {}: {error}", data_dir.display()))?;
+    // The thumbnail database is locked first, so a second instance of the app
+    // stops before it touches the catalog.
+    let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
+        .map_err(|error| error.to_string())?;
+    let catalog = Catalog::open(&data_dir.join("catalog.db")).map_err(|error| error.to_string())?;
+    Ok((catalog, db))
+}
+
+fn read_thumbs(
+    reader: &Reader,
+    jobs: &[Job<(PhotoId, ThumbSize)>],
+    commands: &Mutex<Sender<Command>>,
+    events: &Mutex<Events>,
+) {
+    let wanted: Vec<_> = jobs.iter().map(|job| job.item).collect();
+    let mut found = Vec::new();
+    let mut done = Vec::new();
+    for ((photo, size), result) in wanted.iter().zip(reader.read_many(&wanted)) {
+        let thumb = result.ok().flatten();
+        done.push(Command::ThumbRead(*photo, *size, thumb.is_some()));
+        found.extend(thumb.map(|thumb| (*photo, thumb)));
+    }
+    if !found.is_empty() {
+        let events = events.lock().unwrap_or_else(PoisonError::into_inner);
+        events.send(Event::Thumbs(found));
+    }
+    let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
+    for command in done {
+        let _ = commands.send(command);
+    }
+}
+
+fn load_preferences(catalog: &Catalog) -> Preferences {
+    let mut out = Preferences::default();
+    let get = |name| catalog.setting(name).ok().flatten();
+    let number = |name| get(name).and_then(|value| value.parse::<u32>().ok());
+    if let Some(size) = number("max_thumb").and_then(ThumbSize::new) {
+        out.settings.max_thumb = size;
+    }
+    if let Some(percent) = number("ram_percent").filter(|n| (1..=90).contains(n)) {
+        out.settings.ram_percent = percent as u8;
+    }
+    if let Some(percent) = number("vram_percent").filter(|n| (1..=90).contains(n)) {
+        out.settings.vram_percent = percent as u8;
+    }
+    if let Some(names) = get("criteria") {
+        let criteria = names.split('/').filter_map(Criterion::from_name);
+        out.criteria = criteria.take(MAX_LEVELS).collect();
+    }
+    if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
+        out.motion = motion;
+    }
+    if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
+        out.system_notices = on;
+    }
+    if let Some(names) = get("silenced") {
+        let names = names.lines().map(str::to_owned);
+        out.silenced = names.filter(|name| !name.is_empty()).collect();
+    }
+    if let Some(path) = get("library").filter(|path| !path.is_empty()) {
+        out.library = Some(path.into());
+    }
+    if let Some(theme) = get("theme") {
+        out.theme = theme;
+    }
+    out
+}
+
+impl Coordinator {
+    fn run(mut self, inbox: &Receiver<Command>) {
+        self.rescan();
+        loop {
+            self.schedule();
+            let command = match self.next_deadline() {
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
+            };
+            match command {
+                Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
+                Ok(command) => self.handle(command),
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            // Take what else has arrived, so that work is planned once for all.
+            for command in inbox.try_iter().take(10_000) {
+                if matches!(command, Command::Quit) {
+                    return;
+                }
+                self.handle(command);
+            }
+        }
+    }
+
+    fn next_deadline(&self) -> Option<Instant> {
+        let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
+        if self.layout_needed && !self.layout_running {
+            deadlines.extend(self.last_layout.map(|at| at + LAYOUT_INTERVAL));
+        }
+        if self.search_due && !self.searching {
+            deadlines.extend(self.last_search.map(|at| at + SEARCH_INTERVAL));
+        }
+        if self.tiny_changed || self.progress != self.reported {
+            deadlines.push(self.last_report + REPORT_INTERVAL);
+        }
+        deadlines.into_iter().min()
+    }
+
+    fn handle(&mut self, command: Command) {
+        match command {
+            Command::AddFolder(path) => self.add(path, None),
+            Command::AddFiles(folder, names) => self.add(folder, Some(names)),
+            Command::Bring(paths, how, into) => {
+                self.to_bring.push_back((paths, how, into));
+            }
+            Command::Planned(how, into, shots, result) => {
+                self.bringing = Some(Bringing {
+                    how,
+                    into,
+                    jobs: 0,
+                    photos: shots.iter().map(Shot::photos).sum(),
+                    waiting: shots.into(),
+                    result,
+                });
+            }
+            Command::Brought(result) => {
+                if let Some(bringing) = &mut self.bringing {
+                    bringing.jobs -= 1;
+                    bringing.result.add(result);
+                }
+            }
+            Command::MoveFolder(folder, path) => {
+                self.stop_watching(folder);
+                let result = self.catalog.move_folder(folder, path).wait();
+                self.failed.clear();
+                self.scan_at.insert(folder, Instant::now());
+                self.after(result);
+            }
+            Command::RemoveFolder(folder) => {
+                self.stop_watching(folder);
+                self.files.retain(|(owner, _)| *owner != folder);
+                self.scan_at.remove(&folder);
+                let result = self.catalog.remove_folder(folder).wait();
+                self.after(result);
+            }
+            Command::EnableFolder(folder, enabled) => {
+                let result = self.catalog.set_folder_enabled(folder, enabled).wait();
+                self.after(result);
+            }
+            Command::Rescan => self.rescan(),
+            Command::FindDuplicates => {
+                self.show_found = true;
+                // One that runs already may have missed the latest photos.
+                self.search_due |= self.searching;
+                if !self.searching {
+                    self.search(Priority::Import);
+                }
+                self.progress.comparing = 1;
+            }
+            Command::Comparing(left) => {
+                if self.show_found {
+                    self.progress.comparing = left.max(1);
+                }
+            }
+            Command::DuplicatesFound(found) => {
+                self.searching = false;
+                if self.show_found && self.search_due {
+                    return self.search(Priority::Import);
+                }
+                self.progress.comparing = 0;
+                self.layout_needed = true;
+                if !std::mem::take(&mut self.show_found) {
+                    return;
+                }
+                if let Some(sets) = &found {
+                    self.events.send(Event::DuplicatesFound(sets.len()));
+                }
+                match found {
+                    Some(sets) if sets.is_empty() => {}
+                    Some(sets) => {
+                        self.duplicates = Some(Arc::new(sets));
+                        self.changed_by_user();
+                    }
+                    None => {}
+                }
+            }
+            Command::ShowAllPhotos => {
+                self.duplicates = None;
+                self.changed_by_user();
+            }
+            Command::OpenView(id, view) => {
+                self.views.push((id, Arc::new(view)));
+                self.changed_by_user();
+            }
+            Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::Assign(photos, field, value) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.assign(photos, &field, &value).wait();
+                self.after(result.map(drop));
+            }
+            Command::Unassign(photos, value) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.unassign(photos, value).wait();
+                self.after(result);
+            }
+            Command::Clear(photos, field) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.clear(photos, field).wait();
+                self.after(result);
+            }
+            Command::RenameValue(value, name) => {
+                let result = self.catalog.rename_value(value, &name).wait();
+                self.after(result);
+            }
+            Command::RemoveValue(value) => {
+                let result = self.catalog.remove_value(value).wait();
+                self.after(result);
+            }
+            Command::Locate(photo) => {
+                if let Ok(path) = self.catalog.photo_path(photo) {
+                    let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
+                    self.events.send(Event::Located(photo, path, has_raw));
+                }
+            }
+            Command::SetPreferences(preferences) => self.set_preferences(preferences),
+            Command::Want(wants) => self.set_wanted(wants),
+            Command::Quit => unreachable!("handled by the loop"),
+            Command::Checked(changed) => {
+                self.checking = false;
+                self.layout_needed |= changed;
+                if changed {
+                    // Damage explains why a photo differs from its copies.
+                    (self.search_due, self.last_search) = (true, None);
+                }
+            }
+            Command::Suspects(photos) => {
+                let new = photos.into_iter().filter(|p| !self.checked.contains(p));
+                self.to_check.extend(new);
+            }
+            Command::DamageFound => self.layout_needed = true,
+            Command::FileGone(photo) => {
+                let snapshot = &self.scene.snapshot;
+                let row = snapshot.photos.position(photo);
+                let folder = row.and_then(|row| snapshot.folder(snapshot.photos.folder[row]));
+                let folder = folder.filter(|folder| !folder.offline).map(|f| f.id);
+                // Once only: the scan may find it where it cannot be read.
+                if let Some(folder) = folder.filter(|_| self.gone.insert(photo)) {
+                    self.scan_at.insert(folder, Instant::now());
+                }
+            }
+            Command::RawHashed(last) => {
+                self.hashing_raw = false;
+                self.raw_after = last;
+            }
+            Command::Scanned { folder, files } => {
+                self.scanning.remove(&folder);
+                self.raw_after = Some(PhotoId(0));
+                for chunk in files.chunks(METADATA_BATCH) {
+                    self.files.push_back((folder, chunk.to_vec()));
+                }
+                // The scan may have marked photos as missing or returned.
+                self.layout_needed = true;
+            }
+            Command::MetadataRead(files, failed) => {
+                self.file_jobs -= 1;
+                self.files_in_jobs -= files;
+                self.progress.failed += failed;
+                self.layout_needed = true;
+            }
+            Command::LayoutReady {
+                scene,
+                views,
+                kept,
+                missing,
+                unchecked,
+            } => {
+                self.layout_ready(scene, kept, missing);
+                // Photos the user has opened may be waiting as well.
+                let known: HashSet<PhotoId> = unchecked.iter().copied().collect();
+                self.to_check.retain(|photo| !known.contains(photo));
+                let new = unchecked.into_iter();
+                let new = new.filter(|photo| !self.checked.contains(photo));
+                self.to_check.extend(new);
+                for (id, scene) in views {
+                    self.events.send(Event::Scene(id, scene));
+                }
+                self.send_tiny();
+            }
+            Command::ThumbStored(photo) => {
+                self.making.remove(&photo);
+                self.progress.thumbs_done += 1;
+                self.hashes_new = true;
+                self.search_due = true;
+                let photos = &self.scene.snapshot.photos;
+                if let Some(slot) = photos.position(photo) {
+                    self.tiny.set(slot, photo, &self.reader);
+                    self.tiny_changed = true;
+                }
+                let waiting: Vec<Want> = self
+                    .wanted
+                    .values()
+                    .filter(|want| want.photo == photo)
+                    .copied()
+                    .collect();
+                waiting.into_iter().for_each(|want| self.load(want));
+            }
+            Command::ThumbFailed(photo) => {
+                self.making.remove(&photo);
+                self.failed.insert(photo);
+                self.progress.failed += 1;
+            }
+            Command::GpuDeclined(photo, priority) => {
+                self.making.remove(&photo);
+                self.make_with(photo, priority, 0, true);
+            }
+            Command::ThumbRead(photo, size, found) => {
+                let key = (photo, Source::Thumb(size));
+                self.loading.remove(&key);
+                if found {
+                    self.wanted.remove(&key);
+                } else if let Some(want) = self.wanted.get(&key) {
+                    // Damaged or not made yet. Make it, ahead of the import.
+                    let priority = priority(want);
+                    self.make(photo, priority, want.rank);
+                }
+            }
+            Command::OriginalDone(photo, px) => {
+                let key = (photo, Source::Original(px));
+                self.loading.remove(&key);
+                self.wanted.remove(&key);
+                self.answered.insert(key);
+                // The user looks at it, so it is worth knowing.
+                let photos = &self.scene.snapshot.photos;
+                let row = photos.position(photo);
+                let unknown = row.is_some_and(|i| photos.condition[i] == Condition::Unknown);
+                if unknown && !self.checked.contains(&photo) {
+                    self.to_check.push_front(photo);
+                }
+            }
+            Command::DiskChanged(paths) => {
+                let snapshot = self.catalog.snapshot();
+                for folder in snapshot.folders.iter() {
+                    if paths.iter().any(|path| path.starts_with(&folder.path)) {
+                        self.scan_at.insert(folder.id, Instant::now() + WATCH_DELAY);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Windows keeps a watched folder open, which would get in the user's way.
+    fn stop_watching(&self, folder: FolderId) {
+        let snapshot = self.catalog.snapshot();
+        let mut watcher = self.watcher.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((watcher, folder)) = watcher.as_mut().zip(snapshot.folder(folder)) {
+            // Fails if it was never watched.
+            let _ = watcher.unwatch(&folder.path);
+        }
+    }
+
+    /// Another file of a picture may be shown one day, and has to be in the same
+    /// groups then.
+    fn all_versions(&self, mut photos: Vec<PhotoId>) -> Vec<PhotoId> {
+        let versions = &self.scene.versions;
+        let others = photos.iter().filter_map(|photo| versions.get(photo));
+        let others: Vec<PhotoId> = others.flatten().copied().collect();
+        photos.extend(others);
+        photos
+    }
+
+    fn problem(&self, error: impl std::fmt::Display) {
+        self.events.send(Event::Problem(error.to_string()));
+    }
+
+    fn after(&mut self, result: Result<(), memories_catalog::Error>) {
+        match result {
+            Ok(()) => self.changed_by_user(),
+            Err(error) => self.problem(error),
+        }
+    }
+
+    /// Shows the result at once instead of waiting for the usual interval.
+    fn changed_by_user(&mut self) {
+        self.layout_needed = true;
+        self.last_layout = None;
+    }
+
+    fn rescan(&mut self) {
+        // Give files that failed another chance.
+        self.failed.clear();
+        self.checked.clear();
+        self.gone.clear();
+        self.progress.failed = 0;
+        for folder in self.catalog.snapshot().folders.iter() {
+            self.scan_at.insert(folder.id, Instant::now());
+        }
+        self.layout_needed = true;
+    }
+
+    fn set_preferences(&mut self, new: Preferences) {
+        let old = std::mem::replace(&mut self.preferences, new);
+        let new = &self.preferences;
+        let values = [
+            ("max_thumb", new.settings.max_thumb.px().to_string()),
+            ("ram_percent", new.settings.ram_percent.to_string()),
+            ("vram_percent", new.settings.vram_percent.to_string()),
+            ("criteria", layout_name(&new.criteria)),
+            ("theme", new.theme.clone()),
+            ("motion", new.motion.to_string()),
+            ("system_notices", new.system_notices.to_string()),
+            ("silenced", new.silenced.join("\n")),
+            (
+                "library",
+                new.library
+                    .as_ref()
+                    .map_or(String::new(), |path| path.to_string_lossy().into()),
+            ),
+        ];
+        for (name, value) in values {
+            // Not waited for. A lost preference is not worth a message.
+            self.catalog.save_setting(name.into(), value);
+        }
+        if (old.criteria != new.criteria) || (old.settings.max_thumb != new.settings.max_thumb) {
+            self.changed_by_user();
+        }
+    }
+
+    fn layout_ready(&mut self, scene: Arc<Scene>, kept: Kept, missing: Vec<PhotoId>) {
+        self.layout_running = false;
+        let name = layout_name(&scene.criteria);
+        let (slots, places) = kept;
+        let places = self.keep_places(&name, &scene, places);
+        let new = scene.layout.new_slots.clone();
+        let slots = if new.is_empty() {
+            slots
+        } else {
+            let mut all = Arc::unwrap_or_clone(slots);
+            // A photo that lost its slot to another one gets a second entry.
+            let replaced: HashSet<_> = new.iter().map(|s| (s.photo, s.place)).collect();
+            all.retain(|slot| !replaced.contains(&(slot.photo, slot.place)));
+            all.extend(&new);
+            all.sort_unstable();
+            let new = new.iter().map(|s| (s.photo, s.place, s.slot)).collect();
+            self.catalog.save_slots(name.clone(), new);
+            Arc::new(all)
+        };
+        self.kept.insert(name, (slots, places));
+
+        self.missing = missing
+            .into_iter()
+            .filter(|photo| !self.making.contains(photo) && !self.failed.contains(photo))
+            .collect();
+        self.tiny
+            .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
+        self.scene = scene.clone();
+        self.events.send(Event::Scene(MAIN_VIEW, scene));
+    }
+
+    /// Remembers where the groups are now. Those that are not shown keep the
+    /// place they had, for when they come back.
+    fn keep_places(&self, name: &str, scene: &Scene, old: Arc<Places>) -> Arc<Places> {
+        let known = |(group, place): &(u64, [f32; 3])| old.get(group) == Some(place);
+        // Duplicates are shown in another layout.
+        if scene.duplicates || scene.layout.places().all(|group| known(&group)) {
+            return old;
+        }
+        let groups = scene.layout.groups.len();
+        let mut all = Arc::unwrap_or_clone(old);
+        if all.len() > 3 * groups + 10_000 {
+            all.clear();
+        }
+        all.extend(scene.layout.places());
+        self.catalog
+            .save_places(name.to_owned(), work::pack_places(&all));
+        Arc::new(all)
+    }
+
+    fn send_tiny(&mut self) {
+        self.tiny_changed = false;
+        for lines in self.tiny.take_changes() {
+            self.events.send(Event::Tiny(lines));
+        }
+    }
+
+    /// Starts whatever can run now. Import work is submitted in small amounts,
+    /// so its order can still change and shutting down is quick.
+    fn schedule(&mut self) {
+        let now = Instant::now();
+        let due: Vec<FolderId> = self
+            .scan_at
+            .iter()
+            .filter(|(folder, at)| **at <= now && !self.scanning.contains(folder))
+            .map(|(folder, _)| *folder)
+            .collect();
+        for folder in due {
+            self.scan_at.remove(&folder);
+            if self
+                .submit(Work::Scan(folder), Priority::Import, 0)
+                .is_some()
+            {
+                self.scanning.insert(folder);
+            }
+        }
+        // A folder being scanned must not be due in the past, or this would spin.
+        for folder in &self.scanning {
+            if let Some(at) = self.scan_at.get_mut(folder) {
+                *at = (*at).max(now + WATCH_DELAY);
+            }
+        }
+
+        self.schedule_bringing();
+        while self.file_jobs < 2 * PARALLEL_READS {
+            let Some((folder, files)) = self.files.pop_front() else {
+                break;
+            };
+            // Metadata goes before thumbnails: it makes photos appear.
+            let count = files.len();
+            let work = Work::Metadata(folder, files);
+            if self
+                .headers
+                .submit(Task::new(Priority::Import, work))
+                .is_ok()
+            {
+                self.file_jobs += 1;
+                self.files_in_jobs += count;
+            }
+        }
+        // A GPU works on many photos at a time.
+        let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
+        let limit = self.import_limit + self.importers.usable() as usize * batches;
+        while self.making.len() < limit {
+            let Some(photo) = self.missing.pop_front() else {
+                break;
+            };
+            self.make(photo, Priority::Import, 1);
+        }
+
+        let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
+        if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
+            let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
+            self.hashing_raw = submitted.is_some();
+        }
+
+        if idle && !self.checking && !self.to_check.is_empty() {
+            let count = self.to_check.len().min(CHECK_BATCH);
+            let photos: Vec<PhotoId> = self.to_check.drain(..count).collect();
+            self.checked.extend(&photos);
+            let submitted = self.submit(Work::Check(photos), Priority::Maintenance, 0);
+            self.checking = submitted.is_some();
+        }
+
+        // Quietly, so that every picture is shown once and at its best.
+        let rested = |at: Instant| at.elapsed() >= SEARCH_INTERVAL;
+        if idle && self.search_due && !self.searching && self.last_search.is_none_or(rested) {
+            self.search(Priority::Maintenance);
+        }
+
+        let long_ago = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= HASH_INTERVAL);
+        if self.hashes_new && (idle || long_ago) {
+            self.hashes_new = false;
+            self.layout_needed = true;
+        }
+        let waited = self
+            .last_layout
+            .is_none_or(|at| at.elapsed() >= LAYOUT_INTERVAL);
+        if self.layout_needed && !self.layout_running && waited {
+            self.start_layout();
+        }
+
+        self.progress = Progress {
+            folders_scanning: self.scanning.len(),
+            bringing: match &self.bringing {
+                None => [self.planning as usize + self.to_bring.len(); 2],
+                Some(b) => {
+                    let done = b.result.photos + b.result.known + b.result.failed;
+                    [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
+                }
+            },
+            files_left: self
+                .files
+                .iter()
+                .map(|(_, files)| files.len())
+                .sum::<usize>()
+                + self.files_in_jobs,
+            thumbs_left: self.missing.len() + self.making.len(),
+            ..self.progress
+        };
+        if self.last_report.elapsed() >= REPORT_INTERVAL {
+            if self.tiny_changed {
+                self.last_report = now;
+                self.send_tiny();
+            }
+            if self.progress != self.reported {
+                self.last_report = now;
+                self.reported = self.progress;
+                self.events.send(Event::Progress(self.progress));
+            }
+        }
+    }
+
+    /// Adds a folder, or some files directly in it.
+    fn add(&mut self, path: PathBuf, names: Option<Vec<String>>) {
+        // Every photo would be there twice if a folder around it is known.
+        let snapshot = self.catalog.snapshot();
+        let around = |f: &&memories_catalog::Folder| {
+            f.only.is_none() && f.enabled && path != f.path && path.starts_with(&f.path)
+        };
+        let known = snapshot.folders.iter().find(around).map(|f| f.id);
+        let folder = match (known, names) {
+            (Some(folder), _) => Ok(folder),
+            (None, None) => self.catalog.add_folder(path).wait(),
+            (None, Some(names)) => self.catalog.add_files(path, names).wait(),
+        };
+        match folder {
+            Ok(folder) => {
+                self.scan_at.insert(folder, Instant::now());
+                self.changed_by_user();
+            }
+            Err(error) => self.problem(error),
+        }
+    }
+
+    /// Copies and moves files. One request follows the other, so that all of them
+    /// see which names are taken.
+    fn schedule_bringing(&mut self) {
+        if self.bringing.is_none() && !self.planning {
+            let Some((paths, how, into)) = self.to_bring.pop_front() else {
+                return;
+            };
+            let work = Work::Plan(paths, how, into);
+            let task = Task::new(Priority::Import, work);
+            self.planning = self.headers.submit(task).is_ok();
+        }
+        let Some(bringing) = &mut self.bringing else {
+            return;
+        };
+        self.planning = false;
+        while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
+            let count = bringing.waiting.len().min(SHOTS_IN_JOB);
+            let shots = bringing.waiting.drain(..count).collect();
+            let work = Work::Bring(shots, bringing.how == Bring::Move);
+            let task = Task::new(Priority::Import, work);
+            if self.headers.submit(task).is_err() {
+                return;
+            }
+            bringing.jobs += 1;
+        }
+        if bringing.jobs > 0 {
+            return;
+        }
+        let Some(done) = self.bringing.take() else {
+            return;
+        };
+        if done.how != Bring::Reference && done.result.photos + done.result.known > 0 {
+            self.handle(Command::AddFolder(done.into));
+            // The places they came from have changed as well.
+            if done.how == Bring::Move {
+                for folder in self.catalog.snapshot().folders.iter() {
+                    self.scan_at.insert(folder.id, Instant::now());
+                }
+            }
+        }
+        if done.how != Bring::Reference || done.result.failed > 0 {
+            self.events.send(Event::Brought(done.how, done.result));
+        }
+        if !self.to_bring.is_empty() {
+            self.schedule_bringing();
+        }
+    }
+
+    /// Looks for copies of the same picture.
+    fn search(&mut self, priority: Priority) {
+        let work = Work::Duplicates(self.catalog.snapshot());
+        self.searching = self.submit(work, priority, 0).is_some();
+        self.search_due = false;
+        self.last_search = Some(Instant::now());
+    }
+
+    fn start_layout(&mut self) {
+        let snapshot = self.catalog.snapshot();
+        let (old, new) = (&self.scene.snapshot.photos.id, &snapshot.photos.id);
+        // Rows are only ever appended, except when a folder is removed.
+        let appended = match old.last() {
+            None => true,
+            Some(last) => new.get(old.len() - 1) == Some(last),
+        };
+        if !appended {
+            self.epoch += 1;
+        }
+        // A field may have gone with its last value.
+        let exists = |criterion: &&Criterion| match criterion {
+            Criterion::Field(id) => snapshot.fields.field(*id).is_some(),
+            _ => true,
+        };
+        let criteria = self.preferences.criteria.iter().filter(exists);
+        let criteria: Vec<Criterion> = criteria.copied().collect();
+        let kept = self.kept.get(&layout_name(&criteria)).cloned();
+        let request = Request {
+            snapshot,
+            criteria,
+            epoch: self.epoch,
+            max: self.preferences.settings.max_thumb,
+            duplicates: self.duplicates.clone(),
+            views: self.views.clone(),
+        };
+        let work = Work::Layout { request, kept };
+        if self.submit(work, Priority::Visible, 0).is_some() {
+            self.layout_running = true;
+            self.layout_needed = false;
+            self.last_layout = Some(Instant::now());
+        }
+    }
+
+    fn submit(&self, work: Work, priority: Priority, rank: u32) -> Option<Ticket> {
+        // Everything submitted here is limited well below the capacity, so this
+        // fails only while shutting down.
+        let task = Task::new(priority, work).rank(rank);
+        self.work.submit(task).ok()
+    }
+
+    /// Makes a photo's thumbnails unless that is already happening.
+    fn make(&mut self, photo: PhotoId, priority: Priority, rank: u32) {
+        self.make_with(photo, priority, rank, false);
+    }
+
+    fn make_with(&mut self, photo: PhotoId, priority: Priority, rank: u32, cpu_only: bool) {
+        let photos = &self.scene.snapshot.photos;
+        let Some(row) = photos.position(photo) else {
+            return;
+        };
+        if self.making.contains(&photo) || self.failed.contains(&photo) {
+            return;
+        }
+        let max = self.preferences.settings.max_thumb;
+        let work = Work::Thumbnail {
+            photo,
+            source_key: photos.source_key[row],
+            max,
+            cpu_only,
+        };
+        if self.submit(work, priority, rank).is_some() {
+            self.making.insert(photo);
+            if priority > Priority::Import {
+                self.missing.retain(|other| *other != photo);
+            }
+        }
+    }
+
+    fn set_wanted(&mut self, wants: Vec<Want>) {
+        self.wanted = wants
+            .into_iter()
+            .map(|want| ((want.photo, want.source), want))
+            .collect();
+        self.loading.retain(|key, loading| {
+            let keep = self.wanted.contains_key(key);
+            if !keep {
+                loading.cancel();
+            }
+            keep
+        });
+        self.answered.retain(|key| self.wanted.contains_key(key));
+        let wants: Vec<Want> = self.wanted.values().copied().collect();
+        wants.into_iter().for_each(|want| self.load(want));
+    }
+
+    fn load(&mut self, want: Want) {
+        let key = (want.photo, want.source);
+        if self.loading.contains_key(&key) || self.answered.contains(&key) {
+            return;
+        }
+        let loading = match want.source {
+            Source::Thumb(size) => {
+                if self.making.contains(&want.photo) {
+                    // Loaded when finished.
+                    return;
+                }
+                let task = Task::new(priority(&want), (want.photo, size)).rank(want.rank);
+                self.reads
+                    .submit(task)
+                    .ok()
+                    .map(|ticket| Loading { ticket, stop: None })
+            }
+            Source::Original(px) => {
+                let stop = Arc::new(AtomicBool::new(false));
+                let others = self.scene.versions.get(&want.photo);
+                let others = others.map_or(&[][..], |all| &all[1..]);
+                let work = Work::Original {
+                    photo: want.photo,
+                    others: others.to_vec(),
+                    px,
+                    cancelled: stop.clone(),
+                };
+                self.submit(work, priority(&want), want.rank)
+                    .map(|ticket| Loading {
+                        ticket,
+                        stop: Some(stop),
+                    })
+            }
+        };
+        if let Some(loading) = loading {
+            self.loading.insert(key, loading);
+        }
+    }
+}
+
+fn priority(want: &Want) -> Priority {
+    if want.near {
+        Priority::NearViewport
+    } else {
+        Priority::Visible
+    }
+}

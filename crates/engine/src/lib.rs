@@ -1,0 +1,330 @@
+//! Everything the app does, without a user interface.
+//!
+//! [`Engine`] methods only send a message, and [`Engine::poll`] never waits, so
+//! all of them are safe on the UI thread. One coordinator thread owns the state
+//! and gives the work to a [`memories_scheduler::Scheduler`].
+
+mod album;
+mod bring;
+mod coordinator;
+mod disk;
+mod duplicates;
+mod gpu_import;
+mod scene;
+mod tiny;
+mod work;
+
+pub use album::{Album, AlbumPhoto};
+pub use bring::{Bring, Brought};
+pub use duplicates::DuplicateSet;
+pub use gpu_import::GpuImport;
+pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
+pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
+pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
+pub use memories_thumbdb::Thumb;
+pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
+pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+
+use coordinator::Command;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
+use std::thread::JoinHandle;
+
+/// Identifies what one window shows.
+pub type ViewId = u32;
+
+/// Shows the whole library.
+pub const MAIN_VIEW: ViewId = 0;
+
+/// Called whenever an event is waiting, from any thread.
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
+
+/// Choices that are remembered between runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Preferences {
+    pub settings: Settings,
+    /// What photos are grouped by, outermost first.
+    pub criteria: Vec<Criterion>,
+    /// Name of the background theme. Only the UI interprets it.
+    pub theme: String,
+    /// The photo cloud moves slowly when seen from a distance.
+    pub motion: bool,
+    /// Also tells the operating system what happened while no window is in
+    /// front.
+    pub system_notices: bool,
+    /// Notices the user does not want to see again. Only the UI interprets them.
+    pub silenced: Vec<String>,
+    /// Where photos are copied or moved to, if the user has chosen a place.
+    pub library: Option<PathBuf>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            settings: Settings::default(),
+            criteria: vec![Criterion::Year, Criterion::Day],
+            theme: "Midnight".into(),
+            motion: true,
+            system_notices: false,
+            silenced: Vec::new(),
+            library: None,
+        }
+    }
+}
+
+/// Background work, for display.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Progress {
+    pub folders_scanning: usize,
+    /// Photos left to copy or move, and all of the running ones.
+    pub bringing: [usize; 2],
+    /// Files whose metadata has not been read yet.
+    pub files_left: usize,
+    pub thumbs_left: usize,
+    /// Thumbnails made since the app started.
+    pub thumbs_done: usize,
+    /// Photos not yet compared by the search for duplicates.
+    pub comparing: usize,
+    /// Photos that could not be read.
+    pub failed: usize,
+}
+
+impl Progress {
+    pub fn is_idle(&self) -> bool {
+        self.folders_scanning
+            + self.bringing[0]
+            + self.files_left
+            + self.thumbs_left
+            + self.comparing
+            == 0
+    }
+}
+
+/// Pixels of a photo file, reduced to about the requested size.
+#[derive(Clone, Debug)]
+pub struct Original {
+    pub photo: PhotoId,
+    pub width: u32,
+    pub height: u32,
+    /// EXIF orientation, 1 to 8, by which the pixels have to be turned to be
+    /// upright. Drawing does that for nothing; turning them first takes long.
+    pub orientation: u16,
+    /// sRGB with an opaque fourth channel.
+    pub rgba: Vec<u8>,
+    /// Cannot get any sharper.
+    pub full: bool,
+    /// From another file of the same picture, because this one could not be read.
+    pub substitute: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    /// Sent once at the start.
+    Preferences(Preferences),
+    /// New photos, groups or positions, for [`MAIN_VIEW`] or one from
+    /// [`Engine::open_view`].
+    Scene(ViewId, Arc<Scene>),
+    /// 8 px images for [`BasePhoto::slot`].
+    Tiny(TinyLines),
+    Thumbs(Vec<(PhotoId, Thumb)>),
+    Original(Original),
+    /// The wanted original cannot be read, and neither can any other file of the
+    /// same picture. Keep showing the thumbnail.
+    Unreadable(PhotoId),
+    Progress(Progress),
+    /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
+    Located(PhotoId, PathBuf, bool),
+    /// Photos were copied or moved into the library.
+    Brought(Bring, Brought),
+    /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
+    /// sent if the search was stopped.
+    DuplicatesFound(usize),
+    /// What makes thumbnails now, or why a GPU does not.
+    Importer(String),
+    /// Something the user should know, such as a full disk.
+    Problem(String),
+    /// The library cannot be opened. No more events follow.
+    Fatal(String),
+}
+
+/// One image the UI would like to draw but does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Want {
+    pub photo: PhotoId,
+    pub source: Source,
+    /// Lower is loaded first, for example the distance to the cursor.
+    pub rank: u32,
+    /// Outside the window but close to it.
+    pub near: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Source {
+    Thumb(ThumbSize),
+    /// The photo file, with its longest side at least this many pixels.
+    Original(u32),
+}
+
+pub struct Engine {
+    commands: Sender<Command>,
+    events: Receiver<Event>,
+    thread: Option<JoinHandle<()>>,
+    max_original: Arc<AtomicU32>,
+}
+
+impl Engine {
+    /// Opens or creates the library stored in `data_dir`. Returns at once;
+    /// failures arrive as [`Event::Fatal`].
+    pub fn start(data_dir: PathBuf, gpus: GpuImport, waker: Waker) -> Self {
+        Self::with_album(data_dir, gpus, None, waker)
+    }
+
+    /// Also gives access to photos that are not files. Add the album's root like
+    /// a folder to see them.
+    pub fn with_album(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        waker: Waker,
+    ) -> Self {
+        let (commands, inbox) = channel();
+        let (sender, events) = channel();
+        let own = commands.clone();
+        let max_original = Arc::new(AtomicU32::new(work::MAX_ORIGINAL));
+        let shared = max_original.clone();
+        let thread = std::thread::Builder::new()
+            .name("engine".into())
+            .spawn(move || {
+                let events = work::Events { sender, waker };
+                coordinator::run(data_dir, gpus, own, inbox, events, shared, album)
+            })
+            .expect("the OS can start a thread");
+        Self {
+            commands,
+            events,
+            thread: Some(thread),
+            max_original,
+        }
+    }
+
+    /// Longest side in pixels of what [`Source::Original`] may give. Larger
+    /// photos are made smaller. 8192 if this is never called.
+    pub fn set_largest_original(&self, pixels: u32) {
+        self.max_original.store(pixels, Relaxed);
+    }
+
+    /// The next event, if one is waiting.
+    pub fn poll(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+
+    fn send(&self, command: Command) {
+        // Fails only after a fatal error, which was reported.
+        let _ = self.commands.send(command);
+    }
+
+    pub fn add_folder(&self, path: PathBuf) {
+        self.send(Command::AddFolder(path));
+    }
+
+    /// Adds files and folders. Copies and moves them into the folder `into`, which
+    /// belongs to the library then.
+    pub fn bring(&self, paths: Vec<PathBuf>, how: Bring, into: PathBuf) {
+        self.send(Command::Bring(paths, how, into));
+    }
+
+    /// Tells where a folder is now, after it was moved or renamed. Its photos
+    /// are recognized there even if the structure inside changed as well.
+    pub fn move_folder(&self, folder: FolderId, path: PathBuf) {
+        self.send(Command::MoveFolder(folder, path));
+    }
+
+    /// Forgets a folder. Its files are not touched.
+    pub fn remove_folder(&self, folder: FolderId) {
+        self.send(Command::RemoveFolder(folder));
+    }
+
+    pub fn set_folder_enabled(&self, folder: FolderId, enabled: bool) {
+        self.send(Command::EnableFolder(folder, enabled));
+    }
+
+    /// Looks for new, changed and deleted files in all folders.
+    pub fn rescan(&self) {
+        self.send(Command::Rescan);
+    }
+
+    /// Searches for copies of the same picture, then shows only those, one group
+    /// per picture. Nothing is deleted.
+    pub fn find_duplicates(&self) {
+        self.send(Command::FindDuplicates);
+    }
+
+    /// Goes back from duplicates to all photos.
+    pub fn show_all_photos(&self) {
+        self.send(Command::ShowAllPhotos);
+    }
+
+    /// Shows some photos apart from the others, as [`Event::Scene`] with this ID.
+    /// It follows changes of the library until it is closed.
+    pub fn open_view(&self, id: ViewId, view: View) {
+        debug_assert_ne!(id, MAIN_VIEW);
+        self.send(Command::OpenView(id, view));
+    }
+
+    pub fn close_view(&self, id: ViewId) {
+        self.send(Command::CloseView(id));
+    }
+
+    /// Gives photos a value in a field, for example a group, a tag or stars. Both
+    /// are created if they are new. All files of the same pictures get it.
+    pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+        self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Takes a value away again. See [`Value::id`].
+    pub fn unassign(&self, photos: Vec<PhotoId>, value: u32) {
+        self.send(Command::Unassign(photos, value));
+    }
+
+    /// Takes all values of a field away. See [`Field::id`].
+    pub fn clear(&self, photos: Vec<PhotoId>, field: u32) {
+        self.send(Command::Clear(photos, field));
+    }
+
+    /// Two values of a field with the same name become one.
+    pub fn rename_value(&self, value: u32, name: &str) {
+        self.send(Command::RenameValue(value, name.into()));
+    }
+
+    /// Forgets a value. The photos stay.
+    pub fn remove_value(&self, value: u32) {
+        self.send(Command::RemoveValue(value));
+    }
+
+    /// Asks where the file of a photo is.
+    pub fn locate(&self, photo: PhotoId) {
+        self.send(Command::Locate(photo));
+    }
+
+    pub fn set_preferences(&self, preferences: Preferences) {
+        self.send(Command::SetPreferences(preferences));
+    }
+
+    /// Replaces the list of wanted images. Loads that are no longer in it are
+    /// cancelled, so send the complete list whenever the view changes.
+    pub fn want(&self, wants: Vec<Want>) {
+        self.send(Command::Want(wants));
+    }
+}
+
+impl Drop for Engine {
+    /// Waits for running jobs, at most about as long as decoding one photo.
+    fn drop(&mut self) {
+        self.send(Command::Quit);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}

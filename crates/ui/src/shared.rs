@@ -1,0 +1,345 @@
+//! What all windows have in common: the engine, images on the GPU, fonts and
+//! settings.
+
+use crate::notices::{Activity, Notice, Notices, SystemNotice};
+use crate::photos::Photos;
+use crate::renderer::{Renderer, Shaders};
+use crate::text::{Fonts, Text};
+use crate::theme::{by_name, Theme};
+use crate::viewer::Viewer;
+use memories_engine::{
+    Bring, Engine, Event, Folder, FolderId, PhotoId, Preferences, Progress, Scene, Source, ViewId,
+    Want, MAIN_VIEW,
+};
+use memories_gpu::{wgpu, Gpu};
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Shortest time between two lists of wanted images, in seconds.
+const WANT_INTERVAL: f64 = 0.05;
+
+pub struct Shared {
+    pub(crate) gpu: Gpu,
+    pub(crate) engine: Engine,
+    pub(crate) renderer: Renderer,
+    pub(crate) photos: Photos,
+    pub(crate) text: Text,
+    pub(crate) preferences: Preferences,
+    pub(crate) progress: Progress,
+    pub(crate) notices: Notices,
+    activity: Activity,
+    /// What the main window shows.
+    library: Arc<Scene>,
+    pub(crate) fatal: Option<String>,
+    /// What makes thumbnails, if not simply the processor.
+    pub(crate) importer: Option<String>,
+    wants: BTreeMap<ViewId, Vec<Want>>,
+    wants_changed: bool,
+    wants_sent: f64,
+    /// Originals in the last list that was sent.
+    originals_sent: HashSet<(PhotoId, Source)>,
+    last_view: ViewId,
+    /// Where photos are copied to if the user has not chosen a place.
+    usual_library: PathBuf,
+}
+
+impl Shared {
+    /// `format` is the format of the textures passed to [`Viewer::frame`].
+    pub fn new(gpu: Gpu, engine: Engine, format: wgpu::TextureFormat) -> Self {
+        // A phone has not enough memory for the largest photos.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            engine.set_largest_original(gpu.device.limits().max_texture_dimension_2d);
+        }
+        Self {
+            renderer: Renderer::new(&gpu, format),
+            photos: Photos::new(&gpu),
+            gpu,
+            engine,
+            text: Text::default(),
+            preferences: Preferences::default(),
+            progress: Progress::default(),
+            notices: Notices::default(),
+            activity: Activity::default(),
+            library: Default::default(),
+            fatal: None,
+            importer: None,
+            wants: BTreeMap::new(),
+            wants_changed: false,
+            wants_sent: f64::MIN,
+            originals_sent: HashSet::new(),
+            last_view: MAIN_VIEW,
+            usual_library: "Memories".into(),
+        }
+    }
+
+    pub fn set_fonts(&mut self, fonts: Fonts) {
+        self.text.set_fonts(fonts);
+    }
+
+    /// Takes a folder chosen for [`crate::Action::PickFolder`].
+    pub fn folder_picked(&mut self, folder: Option<FolderId>, path: PathBuf) {
+        self.activity.asked(&mut self.notices);
+        match folder {
+            Some(folder) => self.engine.move_folder(folder, path),
+            None => self.engine.add_folder(path),
+        }
+    }
+
+    /// Where photos are copied to unless the user chooses another place.
+    pub fn set_usual_library(&mut self, path: PathBuf) {
+        self.usual_library = path;
+    }
+
+    /// Takes a folder chosen for [`crate::Action::PickLibrary`].
+    pub fn library_picked(&mut self, path: PathBuf) {
+        let mut new = self.preferences.clone();
+        new.library = Some(path);
+        self.set_preferences(new);
+    }
+
+    pub(crate) fn library_folder(&self) -> &Path {
+        let chosen = self.preferences.library.as_ref();
+        chosen.unwrap_or(&self.usual_library)
+    }
+
+    pub(crate) fn bring(&mut self, paths: Vec<PathBuf>, how: Bring) {
+        if how == Bring::Reference {
+            self.activity.asked(&mut self.notices);
+        }
+        let library = self.library_folder().to_owned();
+        self.engine.bring(paths, how, library);
+    }
+
+    pub(crate) fn rescan(&mut self) {
+        self.activity.asked(&mut self.notices);
+        self.engine.rescan();
+    }
+
+    /// Looks for changes in all folders, without telling that it does.
+    pub fn look_again(&self) {
+        self.engine.rescan();
+    }
+
+    /// Tells the user about something that went wrong outside the engine.
+    pub fn report_problem(&mut self, text: &str) {
+        self.notices.problem(text);
+    }
+
+    /// Whether one of the windows is in front. Notices wait for the user, and are
+    /// only passed to the system while this is `false`.
+    pub fn set_active(&mut self, active: bool) {
+        self.notices.active = active;
+    }
+
+    /// What the operating system should show since the last call.
+    pub fn take_system_notices(&mut self) -> Vec<SystemNotice> {
+        self.notices.take_outbox(self.preferences.system_notices)
+    }
+
+    /// What the user is being told, oldest first.
+    pub fn notices(&self) -> impl Iterator<Item = &Notice> {
+        self.notices.iter()
+    }
+
+    /// What is in the library is known.
+    pub fn is_ready(&self) -> bool {
+        self.library.epoch > 0
+    }
+
+    pub fn folders(&self) -> &[Folder] {
+        &self.library.snapshot.folders
+    }
+
+    /// When to call [`Shared::poll`] again even if the engine has no news.
+    pub fn due(&self) -> Option<f64> {
+        self.activity.due()
+    }
+
+    /// Does not show these notices any more.
+    pub(crate) fn silence(&mut self, names: Vec<String>) {
+        let mut new = self.preferences.clone();
+        new.silenced.extend(names);
+        new.silenced.sort();
+        new.silenced.dedup();
+        self.set_preferences(new);
+    }
+
+    pub(crate) fn set_preferences(&mut self, new: Preferences) {
+        if new.system_notices && !self.preferences.system_notices {
+            self.notices.confirm_system();
+        }
+        self.notices.silenced = new.silenced.clone();
+        self.preferences = new.clone();
+        self.engine.set_preferences(new);
+    }
+
+    /// Reloads shaders from the source directory, for development. Returns a
+    /// message for the user.
+    pub fn reload_shaders(&mut self) -> &'static str {
+        let result = Shaders::from_source_dir()
+            .map_err(|error| error.to_string())
+            .and_then(|shaders| self.renderer.replace_shaders(&self.gpu, &shaders));
+        match result {
+            Ok(()) => "Shaders reloaded",
+            Err(error) => {
+                eprintln!("{error}");
+                "Shader error, see the terminal"
+            }
+        }
+    }
+
+    pub fn progress(&self) -> Progress {
+        self.progress
+    }
+
+    pub fn preferences(&self) -> &Preferences {
+        &self.preferences
+    }
+
+    /// For tests: the originals last asked of the engine, with their sizes.
+    #[doc(hidden)]
+    pub fn originals_asked(&self) -> Vec<(PhotoId, u32)> {
+        let sizes = self
+            .originals_sent
+            .iter()
+            .filter_map(|(photo, source)| match source {
+                Source::Original(px) => Some((*photo, *px)),
+                Source::Thumb(_) => None,
+            });
+        let mut asked: Vec<_> = sizes.collect();
+        asked.sort_by_key(|(photo, px)| (photo.0, *px));
+        asked
+    }
+
+    /// For tests: an original as if the engine had decoded it.
+    #[doc(hidden)]
+    pub fn give_original(&mut self, original: memories_engine::Original) {
+        self.photos.add_original(&self.gpu, original);
+    }
+
+    /// For tests: longest side of the original that is ready to be drawn.
+    #[doc(hidden)]
+    pub fn original_size(&self, photo: memories_engine::PhotoId) -> Option<u32> {
+        self.photos.original_size(photo)
+    }
+
+    /// For tests and measurements: how much of the original of a photo shows.
+    #[doc(hidden)]
+    pub fn original_opacity(&self, photo: memories_engine::PhotoId, now: f64) -> Option<f32> {
+        self.photos.original_opacity(photo, now)
+    }
+
+    pub(crate) fn theme(&self) -> &'static Theme {
+        by_name(&self.preferences.theme)
+    }
+
+    pub(crate) fn new_view(&mut self) -> ViewId {
+        self.last_view += 1;
+        self.last_view
+    }
+
+    /// Takes the engine's news and passes them to the windows they concern.
+    /// Call before drawing, and also while no window can draw. `now` is as for [`Viewer::frame`].
+    pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
+        while let Some(event) = self.engine.poll() {
+            match event {
+                Event::Preferences(preferences) => {
+                    self.notices.silenced = preferences.silenced.clone();
+                    self.preferences = preferences;
+                }
+                Event::Scene(id, scene) => {
+                    self.photos.set_epoch(&self.gpu, scene.epoch);
+                    if id == MAIN_VIEW {
+                        let old = std::mem::replace(&mut self.library, scene.clone());
+                        // The real files may be back.
+                        if old.snapshot.folders != scene.snapshot.folders
+                            || old.troubles != scene.troubles
+                        {
+                            self.photos.forget_substitutes();
+                        }
+                        self.activity.library(&scene.snapshot);
+                    }
+                    if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {
+                        window.set_scene(self, scene);
+                    }
+                }
+                Event::Tiny(lines) => self.photos.add_tiny(&self.gpu, lines),
+                Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
+                Event::Original(original) => self.photos.add_original(&self.gpu, original),
+                Event::Unreadable(photo) => self.photos.set_unreadable(photo),
+                Event::Progress(progress) => self.progress = progress,
+                Event::Located(photo, path, has_raw) => {
+                    for window in windows.iter_mut() {
+                        window.located(photo, &path, has_raw);
+                    }
+                }
+                Event::Importer(text) => self.importer = Some(text),
+                Event::Brought(how, result) => {
+                    self.progress.bringing = [0; 2];
+                    self.activity.brought(how, &result, &mut self.notices);
+                }
+                Event::DuplicatesFound(count) => {
+                    // Reported a moment later as well.
+                    self.progress.comparing = 0;
+                    self.activity.duplicates_found(count, &mut self.notices);
+                }
+                Event::Problem(text) => {
+                    self.activity.failed();
+                    self.notices.problem(&text);
+                }
+                Event::Fatal(text) => self.fatal = Some(text),
+            }
+        }
+        self.activity.update(now, &self.progress, &mut self.notices);
+    }
+
+    /// Call for tabs that are not in front. They need no images.
+    pub fn hide(&mut self, window: &Viewer) {
+        self.wants_changed |= self.wants.remove(&window.id()).is_some();
+    }
+
+    /// Call when a window or tab has closed.
+    pub fn close(&mut self, window: &Viewer) {
+        if window.id() != MAIN_VIEW {
+            self.engine.close_view(window.id());
+        }
+        self.wants_changed |= self.wants.remove(&window.id()).is_some();
+        self.send_wants(f64::MAX);
+    }
+
+    /// Asks for the images one window needs, together with those of the others.
+    /// Returns whether another frame is needed to send them.
+    pub(crate) fn want(&mut self, window: ViewId, wants: &[Want], now: f64) -> bool {
+        if self.wants.get(&window).map_or(&[][..], Vec::as_slice) != wants {
+            self.wants.insert(window, wants.to_vec());
+            self.wants_changed = true;
+        }
+        self.send_wants(now)
+    }
+
+    fn send_wants(&mut self, now: f64) -> bool {
+        let original = |want: &&Want| matches!(want.source, Source::Original(_));
+        // The user waits for an original, so asking for one does not.
+        let urgent = self.wants_changed
+            && self
+                .wants
+                .values()
+                .flatten()
+                .filter(original)
+                .any(|want| !self.originals_sent.contains(&(want.photo, want.source)));
+        if self.wants_changed && (urgent || now - self.wants_sent >= WANT_INTERVAL) {
+            let wants: Vec<Want> = self.wants.values().flatten().copied().collect();
+            let originals = wants.iter().filter(original);
+            self.originals_sent = originals.map(|w| (w.photo, w.source)).collect();
+            self.engine.want(wants);
+            self.wants_changed = false;
+            self.wants_sent = if now == f64::MAX {
+                self.wants_sent
+            } else {
+                now
+            };
+        }
+        self.wants_changed
+    }
+}

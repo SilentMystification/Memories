@@ -1,0 +1,161 @@
+# Branches and pull requests: checks, tests, and builds to download from the run.
+# main: the same, then a GitHub release with those builds.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  # A newer push replaces the run of a pull request, but never a release.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the version in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+      # A software Vulkan driver, so that shaders are tested on at least one system.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+          echo MEMORIES_REQUIRE_GPU=1 >> "$GITHUB_ENV"
+      # Report every failure on a system at once.
+      - run: cargo test --workspace --no-fail-fast
+
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows-x64
+          - os: macos-latest
+            name: macos-arm64
+          # The oldest runner, so that the program also starts on older systems.
+          - os: ubuntu-22.04
+            name: linux-x64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p memories-app
+      - name: Package
+        run: |
+          mkdir package
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/memories.exe LICENSE package/
+            (cd package && 7z a "../memories-${{ matrix.name }}.zip" .)
+          else
+            cp target/release/memories LICENSE package/
+            tar -czf "memories-${{ matrix.name }}.tar.gz" -C package .
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memories-${{ matrix.name }}
+          path: memories-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The trials on emulated phones can fail long after building.
+          cache-on-failure: true
+      - run: packaging/android/build.sh memories-android.apk arm64-v8a x86_64
+        env:
+          VERSION_CODE: ${{ github.run_number }}
+          VERSION_NAME: 0.1.${{ github.run_number }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memories-android
+          path: memories-android.apk
+          if-no-files-found: error
+      # Starts it on an emulated phone and takes pictures of it.
+      - run: sudo apt-get install -y imagemagick > /dev/null
+      - run: packaging/android/try.sh memories-android.apk pictures
+        timeout-minutes: 15
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-android
+          path: pictures
+
+  ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The trials on emulated phones can fail long after building.
+          cache-on-failure: true
+      - run: packaging/ios/build.sh memories-ios-unsigned.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memories-ios-unsigned
+          path: memories-ios-unsigned.ipa
+          if-no-files-found: error
+      - run: packaging/ios/build.sh simulator/Memories.app simulator
+      - run: packaging/ios/try.sh simulator/Memories.app pictures
+        timeout-minutes: 15
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures-ios
+          path: pictures
+
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [lint, test, build, android, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: builds
+          pattern: memories-*
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "build-${{ github.run_number }}" builds/* \
+            --target "$GITHUB_SHA" \
+            --title "Build ${{ github.run_number }}" \
+            --generate-notes
