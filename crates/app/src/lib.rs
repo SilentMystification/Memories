@@ -20,6 +20,8 @@ Folders given here are added to the library.
   --drop PATH         Add a file or folder as if it was dropped onto the window
   --data-dir DIR      Keep the library somewhere else
   --one-window        Behave as on a phone, where there is only one window
+  --profile FILE      Record the speed from the start to the end of the program,
+                      for ui.perfetto.dev
   --screenshot FILE   Draw one PNG without a window, then quit
   --size WxH          Size of the screenshot (default 1280x800)
   --keys LIST         Keys to press before the screenshot, separated by commas:
@@ -34,6 +36,7 @@ struct Arguments {
     dropped: Vec<PathBuf>,
     data_dir: Option<PathBuf>,
     screenshot: Option<PathBuf>,
+    profile: Option<PathBuf>,
     size: Option<[u32; 2]>,
     keys: Vec<Key>,
     one_window: bool,
@@ -74,6 +77,7 @@ fn parse(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argu
                 let path = std::path::absolute(value()?).map_err(|e| e.to_string())?;
                 out.dropped.push(path);
             }
+            "--profile" => out.profile = Some(value()?.into()),
             "--screenshot" => out.screenshot = Some(value()?.into()),
             "--size" => {
                 let text = value()?.to_string_lossy().into_owned();
@@ -121,6 +125,21 @@ fn default_data_dir() -> Option<PathBuf> {
 
 fn run() -> Result<(), String> {
     let arguments = parse(std::env::args_os().skip(1))?;
+    let Some(file) = arguments.profile.clone() else {
+        return open(arguments);
+    };
+    memories_profile::start();
+    let result = open(arguments);
+    // F4 may have ended and saved it.
+    if memories_profile::is_on() {
+        memories_profile::stop();
+        let saved = memories_profile::collect().save_as(&file);
+        saved.map_err(|error| format!("cannot write {}: {error}", file.display()))?;
+    }
+    result
+}
+
+fn open(arguments: Arguments) -> Result<(), String> {
     let usual = default_data_dir();
     let chosen = arguments.data_dir.clone().or_else(|| usual.clone());
     let chosen = chosen.ok_or("no place to keep the library; use --data-dir")?;
@@ -185,8 +204,11 @@ mod tests {
         assert_eq!(a.size, Some([300, 200]));
         assert_eq!(a.keys, [Key::Enter, Key::Tab(false), Key::Debug]);
         assert!(a.folders[0].is_absolute() && a.folders[0].ends_with("photos"));
+        let a = arguments(&["--profile", "speed.json"]).unwrap();
+        assert_eq!(a.profile, Some("speed.json".into()));
         for bad in [
             &["--size"][..],
+            &["--profile"],
             &["--size", "0x9"],
             &["--keys", "what"],
             &["--wat"],

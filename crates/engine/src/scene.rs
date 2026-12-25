@@ -6,7 +6,8 @@ use memories_catalog::{
 };
 use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
 use memories_core::{FolderId, PhotoId, ThumbSize};
-use memories_thumbdb::Reader;
+use memories_profile::scope;
+use memories_thumbdb::{Info, Reader};
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -238,6 +239,12 @@ pub(crate) struct Request {
     pub bursts: bool,
 }
 
+/// Whether stored thumbnails belong to this version of the file and are large enough.
+pub(crate) fn is_current(info: &Info, source_key: u64, max: ThumbSize) -> bool {
+    let small = info.max < max && info.width.max(info.height) > info.max.px();
+    info.source_key == source_key && !small
+}
+
 pub(crate) fn build(
     request: Request,
     (slots, places): (&[Slot], &Places),
@@ -256,6 +263,7 @@ pub(crate) fn build(
         bursts,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
+    let step = scope("layout: versions").of(snapshot.photos.len());
     let shown = snapshot.shown();
     let (once, versions) = without_copies(&snapshot, &shown);
     let snapshot = with_borrowed_facts(snapshot, &versions);
@@ -265,6 +273,8 @@ pub(crate) fn build(
         let views = views.iter().flat_map(|(_, view)| &view.criteria);
         criteria.iter().chain(views)
     };
+    drop(step);
+    let step = scope("layout: places and trips");
     let located = Arc::new(place_keys(&snapshot, used()));
     let trips = Arc::new(if needs_trips(&snapshot, used()) {
         Trips::find(&photos)
@@ -272,6 +282,8 @@ pub(crate) fn build(
         Trips::default()
     });
     let trip_keys = trip_keys(&criteria, &trips, &photos.taken);
+    drop(step);
+    let step = scope("layout: saved searches");
     let mut facts = Facts {
         snapshot: &snapshot,
         places: &located,
@@ -280,6 +292,8 @@ pub(crate) fn build(
     };
     let searches = Arc::new(run_searches(facts, files));
     facts.searches = &searches;
+    drop(step);
+    let step = scope("layout: marks");
     let fields = used_fields(facts, &criteria, &best);
     let input = Photos {
         fields: &fields,
@@ -295,10 +309,12 @@ pub(crate) fn build(
     let share = spacing as f64 / 100.0;
     let all = duplicates.is_some();
     let marks = Arc::new(marks(facts, &best));
+    drop(step);
     let searching = !all && !search.trim().is_empty();
     let mut once = once;
     let mut hints = Vec::new();
     if searching {
+        let _scope = scope("layout: search");
         let search::Found {
             rows: found,
             hints: names,
@@ -319,12 +335,15 @@ pub(crate) fn build(
         scene.trips = trips.clone();
         set_marks(scene, marks.clone());
     };
+    let step = scope("layout: arrange").of(once.len());
     let layout = match duplicates {
         // Close together, and without a trace in the places that are remembered.
         None if searching => Layout::default(),
         None => layout(input, &once, &criteria, slots, places, share),
         Some(sets) => duplicate_layout(input, &shown, sets, share),
     };
+    drop(step);
+    let step = scope("layout: other windows").of(views.len());
     let views = views
         .iter()
         .map(|(id, view)| {
@@ -333,6 +352,8 @@ pub(crate) fn build(
             (*id, Arc::new(scene))
         })
         .collect();
+    drop(step);
+    let step = scope("layout: missing thumbnails");
     let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
     let missing = shown
         .iter()
@@ -342,9 +363,7 @@ pub(crate) fn build(
             None => true,
             Some(info) => {
                 // Making thumbnails is also what hashes a photo.
-                photos.content[row] == 0
-                    || info.source_key != photos.source_key[row]
-                    || (info.max < max && info.width.max(info.height) > info.max.px())
+                photos.content[row] == 0 || !is_current(&info, photos.source_key[row], max)
             }
         })
         .map(|row| photos.id[row])
@@ -353,6 +372,8 @@ pub(crate) fn build(
         .filter(|&row| !offline.iter().any(|f| f.id == photos.folder[row]))
         .map(|row| photos.id[row])
         .collect();
+    drop(step);
+    let _scope = scope("layout: scene");
     let mut scene = if searching {
         let found = View {
             title: "Found".into(),

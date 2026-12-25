@@ -9,6 +9,7 @@ fontdb.workspace = true
 memories-codec.workspace = true
 memories-engine.workspace = true
 memories-gpu.workspace = true
+memories-profile.workspace = true
 swash.workspace = true
 
 [dev-dependencies]

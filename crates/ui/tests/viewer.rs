@@ -221,8 +221,10 @@ impl Test {
             let Some(rect) = rect.filter(|rect| rect.h < 47.0) else {
                 return;
             };
-            let up = rect.y < SIZE[1] as f32 / 2.0;
-            let notches = if up { 0.5 } else { -0.5 };
+            let below = rect.y - SIZE[1] as f32 / 2.0;
+            // Quickly while it is far away.
+            let notches = if below.abs() > 600.0 { 2.0 } else { 0.5 };
+            let notches = if below < 0.0 { notches } else { -notches };
             self.input(Input::Wheel([700.0, 300.0], notches));
             self.rest();
         }
@@ -2378,6 +2380,42 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
     assert!(test.viewer.target_rect(TABS).is_none());
 }
 
+/// The recorder belongs to the whole process, so this is the only test that uses it.
+#[test]
+fn the_speed_is_recorded_and_saved() {
+    const RECORD: u64 = 48;
+    let Some(mut test) = Test::new() else { return };
+    let folder = test._dir.path().join("data").join("profiles");
+    // Once with F4, once with a finger.
+    for (number, key) in [(1, true), (2, false)] {
+        if key {
+            test.input(Input::Key(Key::Profile));
+            test.until("a notice", |t| t.titles().contains(&"Recording the speed"));
+            test.input(Input::Key(Key::Rescan));
+            test.frame();
+            test.input(Input::Key(Key::Profile));
+        } else {
+            test.input(Input::Key(Key::Settings));
+            test.rest();
+            test.tap_control(Touch, RECORD);
+            test.until("a notice", |t| t.titles().contains(&"Recording the speed"));
+            test.input(Input::Key(Key::Rescan));
+            test.tap_control(Touch, RECORD);
+        }
+        test.until("the file", |t| t.titles().contains(&"Recording saved"));
+        let file = folder.join(format!("profile-{number}.json"));
+        let path = file.display().to_string();
+        assert!(test.shared.notices().any(|n| n.note == path), "{path}");
+        let trace = std::fs::read_to_string(&file).unwrap();
+        for part in ["frame", "frame: plan", "take news", "engine: command"] {
+            assert!(trace.contains(&format!("{{\"name\":\"{part}\"")), "{part}");
+        }
+        // It may be sent to somebody.
+        assert!(!trace.contains(".jpg") && !trace.contains("photos/"));
+        assert!(file.with_extension("txt").exists());
+    }
+}
+
 #[test]
 fn the_debug_overlay_measures_only_while_it_is_on() {
     let Some(mut test) = Test::with_pixels() else {
@@ -3415,7 +3453,12 @@ fn everything_fits_into_every_window() {
     let mut wrong = Vec::new();
     let mut check = |test: &mut Test, what: &str, size: [f32; 2], scrolls: bool| {
         test.rest();
+        let mut seen = std::collections::HashSet::new();
         for (id, rect) in test.viewer.targets() {
+            // One would answer for the other.
+            if !seen.insert(id) {
+                wrong.push(format!("{what}: two controls have the number {id}"));
+            }
             // What is scrolled away has no size.
             let hidden = rect.w <= 0.0 || rect.h <= 0.0;
             let inside = rect.x >= -0.5

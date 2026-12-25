@@ -14,6 +14,7 @@ use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_codec::{bc1, image::Image};
 use memories_core::PhotoId;
 use memories_gpu::Gpu;
+use memories_profile::scope;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
@@ -198,6 +199,7 @@ impl Importers {
 
     /// Waits for a GPU. `None` if there is none left to use.
     fn take_turn(&self, importers: &[Importer]) -> Option<usize> {
+        let _scope = scope("wait for a free GPU");
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
         let index = loop {
             if !self.usable() {
@@ -268,6 +270,7 @@ impl Importers {
 
 impl Importer {
     fn make(&self, photos: &[&Prepared]) -> Made {
+        let _scope = scope("GPU: make thumbnails").of(photos.len());
         let batch: Vec<Photo> = photos
             .iter()
             .map(|p| Photo {

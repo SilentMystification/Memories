@@ -131,6 +131,7 @@ impl Ui {
                         self.steps.extend(done);
                     }
                     Event::Importer(text) => self.importer.push(text),
+                    Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
                 }
@@ -347,6 +348,39 @@ fn photos_are_copied_and_moved_into_the_library() {
     ui.until_imported(32);
     assert!(marked(&ui));
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+/// A layout lists the photos without thumbnails. Some get theirs before it is ready.
+#[test]
+fn every_thumbnail_is_made_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..200 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 28);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.until("start", |ui| ui.preferences.is_some());
+    let mut preferences = ui.preferences.clone().unwrap();
+    ui.engine.add_folder(photos);
+    // Arranges them all the time.
+    let mut spacing = 100;
+    let start = Instant::now();
+    while ui.scene.base.len() < 200 || !ui.progress.is_idle() {
+        assert!(
+            start.elapsed() < Duration::from_secs(60),
+            "{:?}",
+            ui.progress
+        );
+        spacing = if spacing == 100 { 110 } else { 100 };
+        preferences.spacing = spacing;
+        ui.engine.set_preferences(preferences.clone());
+        let step = Instant::now();
+        ui.until("a moment", |_| step.elapsed().as_millis() >= 5);
+    }
+    // The last report may be older than the last thumbnail.
+    ui.until("all", |ui| ui.progress.thumbs_done >= 200);
+    ui.until_imported(200);
+    assert_eq!(ui.progress.thumbs_done, 200);
 }
 
 #[test]

@@ -39,6 +39,8 @@ pub enum Change {
     Place,
     /// Show or hide the debug overlay.
     Overlay(bool),
+    /// Record the speed, or end that.
+    Record,
     /// Show what a new user sees.
     Setup,
 }
@@ -70,6 +72,7 @@ const BURSTS: Id = 43;
 const UNDO: Id = 44;
 const PROMPTS: Id = 60;
 const PLACE: Id = 46;
+const RECORD: Id = 48;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
 
@@ -84,6 +87,8 @@ pub struct Shown<'a> {
     pub asked: [bool; Prompt::ALL.len()],
     /// Where the library is, if that can be changed.
     pub place: Option<&'a Path>,
+    /// The speed is being recorded.
+    pub recording: bool,
 }
 
 impl Panel {
@@ -556,6 +561,12 @@ impl Panel {
         let note = "Memory, threads, GPUs and disks";
         if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
             change = Some(Change::Overlay(!self.overlay));
+        }
+        y += toggle.h + gap;
+        let toggle = Rect::new(left, y, width, 56.0 * s);
+        let note = "Turned off, it saves a file for developers";
+        if ui.toggle(RECORD, toggle, "Record the speed", note, shared.recording) {
+            change = Some(Change::Record);
         }
         y += toggle.h + 2.0 * gap + below;
         self.drawer.end(y, window[1]);

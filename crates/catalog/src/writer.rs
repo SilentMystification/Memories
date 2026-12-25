@@ -3,6 +3,7 @@ use crate::columns::{
 };
 use crate::{fields, Error};
 use memories_core::{FolderId, PhotoId};
+use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
@@ -927,6 +928,7 @@ impl Drop for Catalog {
 impl Writer {
     fn run(mut self, inbox: &Receiver<Command>, published: &RwLock<Snapshot>) {
         while let Ok(first) = inbox.recv() {
+            let _scope = scope("catalog: write");
             let start = Instant::now();
             let begun = self.db.execute_batch("BEGIN IMMEDIATE");
             let mut finish = Vec::new();
@@ -939,9 +941,11 @@ impl Writer {
                     None
                 };
             }
+            let commit = scope("catalog: commit").of(finish.len());
             let result = begun
                 .and_then(|()| self.db.execute_batch("COMMIT"))
                 .map_err(Error::from);
+            drop(commit);
             if result.is_err() {
                 // Memory is ahead of the disk now. Return to what is stored.
                 let _ = self.db.execute_batch("ROLLBACK");

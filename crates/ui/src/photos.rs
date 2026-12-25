@@ -13,6 +13,7 @@ use memories_engine::{
     TINY_LINE, TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
+use memories_profile::scope;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -543,6 +544,7 @@ impl Photos {
     /// as large ones have hundreds of megabytes. Those that are complete take
     /// their place.
     fn upload_originals(&mut self, gpu: &Gpu, now: f64) {
+        let _scope = scope("frame: upload originals");
         if let Some(next) = self.arriving.iter_mut().find(|a| !a.is_complete()) {
             let Original {
                 width,
@@ -859,6 +861,7 @@ impl Photos {
     }
 
     fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {
+        let _scope = scope("frame: upload thumbnails");
         let mut budget = UPLOAD_BUDGET;
         while budget > 0 {
             let Some((photo, thumb)) = self.pending.pop_front() else {
@@ -896,6 +899,7 @@ impl Photos {
 
     /// Decides what to draw and what to load.
     pub fn plan(&mut self, gpu: &Gpu, scene: &Scene, look: &Look) -> Plan {
+        let _scope = scope("frame: plan");
         let Look {
             camera,
             motion,

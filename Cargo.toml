@@ -18,6 +18,7 @@ memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
 memories-places = { path = "crates/places" }
+memories-profile = { path = "crates/profile" }
 memories-ui = { path = "crates/ui" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }
@@ -78,3 +79,9 @@ opt-level = 2
 inherits = "release"
 lto = "off"
 incremental = true
+
+# For samplers such as `samply` or Visual Studio, which need the names of functions.
+# See "Finding what is slow" in `docs/development.md`.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

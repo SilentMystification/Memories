@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 memories-engine.workspace = true
 memories-gpu.workspace = true
+memories-profile.workspace = true
 memories-ui.workspace = true
 png.workspace = true
 winit.workspace = true

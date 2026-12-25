@@ -281,7 +281,11 @@ impl Notices {
 
     /// Confirms something that is not visible otherwise.
     pub fn confirm(&mut self, title: &str) {
-        self.done(Topic::Change, title, String::new(), false, None);
+        self.confirm_with(title, String::new());
+    }
+
+    pub fn confirm_with(&mut self, title: &str, note: String) {
+        self.done(Topic::Change, title, note, false, None);
     }
 
     /// Work ended without a result worth mentioning.

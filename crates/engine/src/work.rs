@@ -21,6 +21,7 @@ use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{compare, read_metadata, scan, scan_files, FoundFile, Metadata, Scan};
+use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -83,6 +84,8 @@ pub(crate) type LastOriginal = Arc<Mutex<Option<(f32, u32, u32)>>>;
 pub(crate) enum Work {
     /// Measures for the debug overlay.
     Sample(Arc<Mutex<Option<Sampler>>>),
+    /// Writes down what was recorded.
+    SaveProfile,
     /// `true` if the user has just added it.
     Scan(FolderId, bool),
     Metadata(FolderId, Vec<FoundFile>),
@@ -121,6 +124,27 @@ pub(crate) enum Work {
     },
 }
 
+impl Work {
+    /// For recordings of the speed.
+    fn name(&self) -> &'static str {
+        match self {
+            Work::Sample(_) => "measure the computer",
+            Work::SaveProfile => "save the recording",
+            Work::Scan(..) => "scan a folder",
+            Work::Metadata(..) => "read metadata",
+            Work::Plan(..) => "plan an import",
+            Work::Bring(..) => "copy photos",
+            Work::Layout { .. } => "layout",
+            Work::Duplicates(_) => "find duplicates",
+            Work::Check(_) => "check for damage",
+            Work::HashRaw(_) => "hash RAW files",
+            Work::Locate(_) => "read locations",
+            Work::Thumbnail { .. } => "thumbnail",
+            Work::Original { .. } => "original",
+        }
+    }
+}
+
 /// Finished thumbnails on their way to the disk.
 pub(crate) struct Store {
     photo: PhotoId,
@@ -133,6 +157,8 @@ pub(crate) struct Store {
 
 /// What jobs need. Shared by all workers.
 pub(crate) struct Context {
+    /// Folder for recordings of the speed.
+    pub profiles: PathBuf,
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
     pub store: Lane<Store>,
@@ -187,8 +213,14 @@ impl Context {
     }
 
     pub fn run(&self, job: Job<Work>) {
+        let _scope = scope(job.item.name());
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::SaveProfile => {
+                let saved = memories_profile::collect().save_into(&self.profiles);
+                let saved = saved.map_err(|error| error.to_string());
+                self.event(Event::Profiled(saved));
+            }
             Work::Sample(sampler) => {
                 let mut sampler = sampler.lock().unwrap_or_else(PoisonError::into_inner);
                 let stats = sampler.get_or_insert_with(Sampler::new).sample();
@@ -196,6 +228,7 @@ impl Context {
             }
             Work::Scan(folder, chosen) => self.scan(*folder, *chosen, &cancelled),
             Work::Metadata(folder, files) => {
+                let _scope = scope("read metadata of files").of(files.len());
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
             }
@@ -664,11 +697,15 @@ impl Context {
                     moved += 1;
                     continue;
                 }
-                if let Some(known) = self.recognize(&snapshot, folder, &root, file, &claimed) {
+                let looking = scope("metadata: known already?");
+                let known = self.recognize(&snapshot, folder, &root, file, &claimed);
+                drop(looking);
+                if let Some(known) = known {
                     claimed.insert(known.id);
                     links.push((file, known));
                     continue;
                 }
+                let _scope = scope("metadata: read a file");
                 let read = || read_metadata(&root.join(&file.path)).ok();
                 match self.guarded(read) {
                     Some(metadata) => photos.push(new_photo(file, metadata)),
@@ -1125,6 +1162,7 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 
 /// `None` if the GPU decoder does not support the file.
 fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
+    let _scope = scope("prepare for the GPU");
     let picture = picture(file)?;
     let header = Header::parse(picture).ok()?;
     let scan = entropy::Scan::new(&header, picture).ok()?;
@@ -1149,6 +1187,7 @@ fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
 fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
     let decoded = decode(file, target.max.px())?;
     let size = decoded.size;
+    let _scope = scope("make all sizes");
     Some(Store {
         photo: target.photo,
         source_key: target.source_key,
@@ -1174,6 +1213,7 @@ pub(crate) struct GpuLane {
 
 impl GpuLane {
     pub fn run(&self, jobs: Vec<Job<GpuJob>>) {
+        let _scope = scope("GPU batch").of(jobs.len());
         let photos: Vec<&Prepared> = jobs.iter().map(|job| &job.item.prepared).collect();
         let cpu = |photo: &Prepared| {
             let file = read_once(&self.catalog.photo_path(photo.photo).ok()?)?;
@@ -1241,6 +1281,7 @@ struct Decoded {
 
 /// `longest` is how many pixels the longest side has to have.
 fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
+    let _scope = scope("decode");
     let metadata = Metadata::parse(file)?;
     let image = image::decode_reduced(picture(file)?, longest).ok()?;
     Some(Decoded {
@@ -1279,6 +1320,7 @@ pub(crate) fn store(
     commands: &Mutex<Sender<Command>>,
     events: &Mutex<Events>,
 ) {
+    let _scope = scope("store thumbnails").of(jobs.len());
     let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
     let photos: Vec<PhotoId> = jobs.iter().map(|job| job.item.photo).collect();
     // Hashes first: a photo with thumbnails is not read again, so stopping in

@@ -65,6 +65,21 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 
 `load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
 
+## Finding what is slow
+**Inside the program.** Press F4, do what is slow, press F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
+- The `.json` file is a time line of all threads. Drag it into https://ui.perfetto.dev, which reads it in the browser, or `chrome://tracing`.
+- The `.txt` file beside it is a table: how often each part ran, its total, mean and longest time, and "own", which leaves out the parts inside it.
+
+`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. F4 ends and saves such a recording early, in the folder of the library.
+
+Any build can do it. Measure speed with `--release`. While nothing is recorded, a measured part costs less than a nanosecond, and about 70 while it is, on the cloud machine. A recording contains the names of parts of the program, thread names, times and numbers, but no names of files, places or people, so it can be sent to others.
+
+To measure another part, add `let _scope = memories_profile::scope("name");` at the start of a block. `.of(count)` notes how many things it is about. Use fixed names only, and not for parts that take less than a microsecond.
+
+Not in it: the time that a GPU takes to draw. "frame: draw" is only the processor's share. "GPU: make thumbnails" includes waiting for the GPU. Each thread keeps its first 524,288 parts, about ten minutes of drawing without a pause; the table says how many had no room. What still runs at the end is left out.
+
+**Down to single functions.** `cargo build --profile profiling -p memories-app` is a release with the names of functions. Start `target/profiling/memories` with a sampler, such as `samply record` (all systems) or the Performance Profiler of Visual Studio.
+
 ## Controls
 | | Touch | Mouse | Keys |
 |---|---|---|---|
@@ -93,6 +108,7 @@ cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHO
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
 | Debug overlay | end of the settings | end of the settings | F3 |
+| Record the speed; the same again saves it | end of the settings | end of the settings | F4 |
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.

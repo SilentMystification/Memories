@@ -38,6 +38,9 @@ pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use things::{PlaceKeys, Searches};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
+
+/// Folder for recordings of the speed, inside that of the library.
+pub const PROFILES: &str = "profiles";
 #[doc(hidden)]
 pub use volumes::{ListVolumes, Volume};
 
@@ -205,6 +208,8 @@ pub enum Event {
     },
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
+    /// Answer to [`Engine::save_profile`]: the file, or why there is none.
+    Profiled(Result<PathBuf, String>),
     /// Something the user should know, such as a full disk.
     Problem(String),
     /// The library cannot be opened. No more events follow.
@@ -432,14 +437,21 @@ impl Engine {
         self.send(Command::SetPreferences(preferences));
     }
 
-    /// Replaces the list of wanted images. Loads that are no longer in it are
-    /// cancelled, so send the complete list whenever the view changes.
     /// Sends [`Event::Stats`] once a second while on. Nothing is measured while
     /// off.
     pub fn watch_stats(&self, on: bool) {
         self.send(Command::WatchStats(on));
     }
 
+    /// Ends the recording that `memories_profile::start` began, and saves it in the
+    /// folder [`PROFILES`] of the library. What was asked for before is still part of
+    /// it. [`Event::Profiled`] tells where it is.
+    pub fn save_profile(&self) {
+        self.send(Command::SaveProfile);
+    }
+
+    /// Replaces the list of wanted images. Loads that are no longer in it are
+    /// cancelled, so send the complete list whenever the view changes.
     pub fn want(&self, wants: Vec<Want>) {
         self.send(Command::Want(wants));
     }

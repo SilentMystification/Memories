@@ -5,7 +5,7 @@ use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
-use crate::scene::{Request, Scene, View};
+use crate::scene::{self, Request, Scene, View};
 use crate::stats::{Sampler, Stats};
 use crate::things;
 use crate::tiny::TinyAtlas;
@@ -16,6 +16,7 @@ use memories_catalog::{fields, Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
+use memories_profile::scope;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
@@ -81,6 +82,7 @@ pub(crate) enum Command {
     Step(bool),
     Want(Vec<Want>),
     WatchStats(bool),
+    SaveProfile,
     Sampled(Box<Stats>),
     Quit,
 
@@ -231,6 +233,8 @@ struct Coordinator {
 
     missing: VecDeque<PhotoId>,
     making: HashSet<PhotoId>,
+    /// Got their thumbnails since the last layout began, which may not know it.
+    made: HashSet<PhotoId>,
     failed: HashSet<PhotoId>,
 
     /// Files that need a look for damage. Done when idle.
@@ -327,6 +331,7 @@ pub(crate) fn run(
     };
     let last_original = LastOriginal::default();
     let context = Arc::new(Context {
+        profiles: data_dir.join(crate::PROFILES),
         last_original: last_original.clone(),
         importers: importers.clone(),
         gpus,
@@ -399,6 +404,7 @@ pub(crate) fn run(
         planning: false,
         missing: VecDeque::new(),
         making: HashSet::new(),
+        made: HashSet::new(),
         failed: HashSet::new(),
         to_check: VecDeque::new(),
         checking: false,
@@ -435,6 +441,7 @@ fn read_thumbs(
     commands: &Mutex<Sender<Command>>,
     events: &Mutex<Events>,
 ) {
+    let _scope = scope("read thumbnails").of(jobs.len());
     let wanted: Vec<_> = jobs.iter().map(|job| job.item).collect();
     let mut found = Vec::new();
     let mut done = Vec::new();
@@ -564,6 +571,7 @@ impl Coordinator {
     }
 
     fn handle(&mut self, command: Command) {
+        let _scope = scope("engine: command");
         let Some(name) = self.name_of(&command) else {
             return self.act(command);
         };
@@ -814,6 +822,10 @@ impl Coordinator {
             }
             Command::Step(undo) => self.step(undo),
             Command::Want(wants) => self.set_wanted(wants),
+            Command::SaveProfile => {
+                memories_profile::stop();
+                self.submit(Work::SaveProfile, Priority::Visible, 0);
+            }
             Command::WatchStats(false) => self.watch = None,
             Command::WatchStats(true) => {
                 self.watch.get_or_insert_with(|| Watch {
@@ -911,6 +923,9 @@ impl Coordinator {
             }
             Command::ThumbStored(photo) => {
                 self.making.remove(&photo);
+                if self.layout_running {
+                    self.made.insert(photo);
+                }
                 self.progress.thumbs_done += 1;
                 self.hashes_new = true;
                 self.search_due = true;
@@ -1141,9 +1156,21 @@ impl Coordinator {
         self.slots.insert(name, slots);
         self.places.insert(places_name, places);
 
+        // Making them again would only cost time. A file that has changed since is
+        // another matter.
+        let made = std::mem::take(&mut self.made);
+        let (photos, max) = (&scene.snapshot.photos, self.preferences.settings.max_thumb);
+        let is_made = |photo: &PhotoId| {
+            made.contains(photo)
+                && photos.position(*photo).is_some_and(|row| {
+                    let info = self.reader.info(*photo);
+                    info.is_some_and(|info| scene::is_current(&info, photos.source_key[row], max))
+                })
+        };
         self.missing = missing
             .into_iter()
             .filter(|photo| !self.making.contains(photo) && !self.failed.contains(photo))
+            .filter(|photo| !is_made(photo))
             .collect();
         self.tiny
             .extend(scene.epoch, &scene.snapshot.photos.id, &self.reader);
@@ -1183,6 +1210,7 @@ impl Coordinator {
     /// Starts whatever can run now. Import work is submitted in small amounts,
     /// so its order can still change and shutting down is quick.
     fn schedule(&mut self) {
+        let _scope = scope("engine: schedule");
         let now = Instant::now();
         let due: Vec<FolderId> = self
             .scan_at

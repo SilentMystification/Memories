@@ -4,6 +4,7 @@ use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{wgpu, Gpu};
+use memories_profile::scope;
 use memories_ui::{Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -779,7 +780,9 @@ impl Running {
             viewer.set_off_screen(platform::off_screen(&open.window));
         }
         viewer.set_tabs(&titles, open.active);
+        let wait = scope("wait for the screen");
         let current = surface.get_current_texture();
+        drop(wait);
         let state = match &current {
             Current::Success(_) => "ready",
             Current::Suboptimal(_) => "suboptimal",
@@ -816,7 +819,9 @@ impl Running {
             open.typing = typing;
         }
         open.window.pre_present_notify();
+        let present = scope("present");
         self.gpu.queue.present(texture);
+        drop(present);
         open.next = match next {
             _ if !open.is_drawn(self.in_front) => None,
             Next::Now | Next::Smooth => {
@@ -1103,6 +1108,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::F1 => Key::Help,
             NamedKey::F2 => Key::Rename,
             NamedKey::F3 => Key::Debug,
+            NamedKey::F4 => Key::Profile,
             NamedKey::F5 => Key::Rescan,
             NamedKey::F11 => Key::Fullscreen,
             _ => return None,

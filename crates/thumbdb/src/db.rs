@@ -5,6 +5,7 @@ use crate::format::*;
 use crate::read::{Contents, Entry, Reader};
 use crate::Error;
 use memories_core::{PhotoId, ThumbSize};
+use memories_profile::scope;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
@@ -283,6 +284,7 @@ impl ThumbDb {
         if pending.is_empty() {
             return Ok(());
         }
+        let _scope = scope("thumbnails: commit").of(pending.len());
         let mut locations = vec![[Location::NONE; 2]; pending.len()];
         for kind in Kind::ALL {
             let written = self.write_packs(kind, &pending, &mut locations);

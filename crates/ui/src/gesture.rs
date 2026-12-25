@@ -30,6 +30,8 @@ pub enum Key {
     Fullscreen,
     /// Shows or hides the debug overlay.
     Debug,
+    /// Records the speed, or ends that.
+    Profile,
     /// Removes the last letter.
     Backspace,
     /// Adds the open photo to a group.

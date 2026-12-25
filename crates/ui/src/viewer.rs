@@ -28,6 +28,7 @@ use memories_engine::{
     fields, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
+use memories_profile::scope;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -404,6 +405,7 @@ impl Viewer {
     }
 
     pub(crate) fn set_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
+        let _scope = scope("take a new scene").of(scene.base.len());
         let regrouped = scene.criteria != self.scene.criteria
             || scene.duplicates != self.scene.duplicates
             || scene.search != self.scene.search;
@@ -1568,6 +1570,7 @@ impl Viewer {
             Key::Redo => shared.engine.redo(),
             Key::Help => self.toggle_help(),
             Key::Debug => shared.set_overlay(!shared.overlay.is_on()),
+            Key::Profile => shared.toggle_recording(),
             // The rest concerns the whole library.
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             _ if !self.is_main() => {}
@@ -1582,7 +1585,9 @@ impl Viewer {
     /// Draws one frame. `now` is in seconds and never decreases. Returns when
     /// the next one is needed without new input or events.
     pub fn frame(&mut self, shared: &mut Shared, target: &wgpu::TextureView, now: f64) -> Next {
+        let _scope = scope("frame");
         let started = shared.overlay.frame_started();
+        let moving_things = scope("frame: move");
         // Everything moves by the time that has passed, so its speed does not
         // depend on the frame rate. After a pause that time says nothing, and
         // the limit is for when the whole computer was stuck.
@@ -1676,6 +1681,8 @@ impl Viewer {
             shared.notices.update(seconds, &self.interaction, turning);
         }
 
+        drop(moving_things);
+        let step = scope("frame: labels");
         shared.text.begin_frame();
         self.shapes.clear();
         self.draw_groups(shared);
@@ -1685,7 +1692,10 @@ impl Viewer {
         self.draw_marks(shared);
         self.draw_selection(shared);
         self.draw_labels(shared);
+        drop(step);
+        let step = scope("frame: controls");
         self.draw_controls(shared);
+        drop(step);
         let mut waiting = waiting;
         if self.is_main() {
             // Only known after drawing, which sets their size.
@@ -1760,6 +1770,7 @@ impl Viewer {
             labels: LABELS,
             glow: GLOW,
         };
+        let step = scope("frame: draw").of(plan.quads.len());
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
         let draws = shared
             .photos
@@ -1779,6 +1790,7 @@ impl Viewer {
             draws: &draws.photos,
         };
         shared.renderer.render(&shared.gpu, target, &frame);
+        drop(step);
         self.drawn = plan;
         self.paused = !busy && !drifting && !waiting;
         shared.overlay.frame_ended(started);
@@ -2141,6 +2153,7 @@ impl Viewer {
         };
         let setup = !known.is_empty();
         let asked = Prompt::ALL.map(|prompt| shared.asks(prompt));
+        let recording = shared.is_recording();
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -2279,6 +2292,7 @@ impl Viewer {
                 importer: shared.importer.as_deref(),
                 asked,
                 place: shared.place.as_deref(),
+                recording,
             };
             let snapshot = &self.scene.snapshot;
             self.panel
@@ -2366,6 +2380,7 @@ impl Viewer {
             Some(Change::EnableFolder(id, on)) => shared.engine.set_folder_enabled(id, on),
             Some(Change::FindFolder(id)) => self.actions.push(Action::PickFolder(Some(id))),
             Some(Change::Overlay(on)) => shared.set_overlay(on),
+            Some(Change::Record) => shared.toggle_recording(),
             Some(Change::Setup) => {
                 self.setup = true;
                 self.panel.drawer.open = false;

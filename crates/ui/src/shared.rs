@@ -14,6 +14,7 @@ use memories_engine::{
     Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
+use memories_profile::scope;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -48,6 +49,8 @@ pub struct Shared {
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
     pub(crate) overlay: Overlay,
+    /// A recording of the speed has ended and is being written.
+    saving_recording: bool,
     /// See [`Shared::set_hidden`].
     hidden: bool,
     activity: Activity,
@@ -89,6 +92,7 @@ impl Shared {
             progress: Progress::default(),
             notices: Notices::default(),
             overlay: Overlay::default(),
+            saving_recording: false,
             hidden: false,
             activity: Activity::default(),
             library: Default::default(),
@@ -336,6 +340,25 @@ impl Shared {
         self.engine.watch_stats(on && !self.hidden);
     }
 
+    pub(crate) fn is_recording(&self) -> bool {
+        memories_profile::is_on() && !self.saving_recording
+    }
+
+    /// Starts to record how long everything takes, or ends that and saves it.
+    pub(crate) fn toggle_recording(&mut self) {
+        if self.saving_recording {
+            // The next one would take away what is being written.
+        } else if memories_profile::is_on() {
+            self.saving_recording = true;
+            self.engine.save_profile();
+        } else {
+            memories_profile::start();
+            let note = "Do what is slow. Then press F4, or the switch in the settings.";
+            self.notices
+                .confirm_with("Recording the speed", note.into());
+        }
+    }
+
     /// Whether no window can be seen, for example because all are minimized. The
     /// debug overlay does not measure then. Everything else goes on.
     pub fn set_hidden(&mut self, hidden: bool) {
@@ -371,6 +394,7 @@ impl Shared {
     /// Takes the engine's news and passes them to the windows they concern.
     /// Call before drawing, and also while no window can draw. `now` is as for [`Viewer::frame`].
     pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
+        let _scope = scope("take news");
         while let Some(event) = self.engine.poll() {
             match event {
                 Event::Preferences(preferences) => {
@@ -410,6 +434,19 @@ impl Shared {
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),
+                Event::Profiled(result) => {
+                    self.saving_recording = false;
+                    match result {
+                        Ok(path) => {
+                            let path = path.display().to_string();
+                            self.notices.confirm_with("Recording saved", path);
+                        }
+                        Err(error) => {
+                            let text = format!("The recording could not be saved: {error}");
+                            self.notices.problem(&text);
+                        }
+                    }
+                }
                 Event::Brought(how, result) => {
                     self.progress.bringing = [0; 2];
                     self.activity.brought(how, &result, &mut self.notices);
