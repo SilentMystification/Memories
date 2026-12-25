@@ -10,7 +10,7 @@ use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
-use memories_catalog::{Catalog, Condition};
+use memories_catalog::{fields, Catalog, Condition};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
@@ -63,6 +63,9 @@ pub(crate) enum Command {
     CloseView(ViewId),
     Locate(PhotoId),
     Assign(Vec<PhotoId>, String, String),
+    /// A thing and a keyword.
+    Tag(String, String),
+    Untag(String, u32),
     Unassign(Vec<PhotoId>, u32),
     Clear(Vec<PhotoId>, u32),
     RenameValue(u32, String),
@@ -86,6 +89,9 @@ pub(crate) enum Command {
     FolderMoved(PathBuf, PathBuf),
     /// The last photo of which the RAW file was hashed. `None` after all.
     RawHashed(Option<PhotoId>),
+    /// The last photo of which the location was looked for, `None` after all, and
+    /// whether any was found.
+    LocationsRead(Option<PhotoId>, bool),
     /// Files in the job, and how many of them failed.
     MetadataRead(usize, usize),
     LayoutReady {
@@ -201,6 +207,9 @@ struct Coordinator {
     /// RAW files of photos after this one may need a hash. Done when idle.
     raw_after: Option<PhotoId>,
     hashing_raw: bool,
+    /// The same for photos of which the location was never looked for.
+    locate_after: Option<PhotoId>,
+    locating: bool,
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
@@ -367,6 +376,8 @@ pub(crate) fn run(
         scan_at: HashMap::new(),
         raw_after: None,
         hashing_raw: false,
+        locate_after: None,
+        locating: false,
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,
@@ -609,6 +620,14 @@ impl Coordinator {
                 let result = self.catalog.assign(photos, &field, &value).wait();
                 self.after(result.map(drop));
             }
+            Command::Tag(thing, keyword) => {
+                let result = self.catalog.tag(thing, fields::KEYWORD, &keyword).wait();
+                self.after(result.map(drop));
+            }
+            Command::Untag(thing, value) => {
+                let result = self.catalog.untag(thing, value).wait();
+                self.after(result);
+            }
             Command::Unassign(photos, value) => {
                 let photos = self.all_versions(photos);
                 let result = self.catalog.unassign(photos, value).wait();
@@ -689,9 +708,16 @@ impl Coordinator {
                 self.hashing_raw = false;
                 self.raw_after = last;
             }
+            Command::LocationsRead(last, found) => {
+                self.locating = false;
+                self.locate_after = last;
+                // Shown together with the next hashes, not after every few photos.
+                self.hashes_new |= found;
+            }
             Command::Scanned { folder, files } => {
                 self.scanning.remove(&folder);
                 self.raw_after = Some(PhotoId(0));
+                self.locate_after = Some(PhotoId(0));
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
                 }
@@ -1048,6 +1074,10 @@ impl Coordinator {
         if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
             let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
             self.hashing_raw = submitted.is_some();
+        }
+        if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
+            let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
+            self.locating = submitted.is_some();
         }
 
         if idle && !self.checking && !self.to_check.is_empty() {

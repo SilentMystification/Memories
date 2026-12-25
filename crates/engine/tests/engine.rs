@@ -1,8 +1,8 @@
 use memories_codec::image::Image;
 use memories_engine::{
-    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, ListVolumes,
-    PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Volume, Want,
-    MAIN_VIEW,
+    fields, Album, AlbumPhoto, Bring, Brought, Criterion, Engine, Event, GpuImport, Level,
+    ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble, View, Volume,
+    Want, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -16,6 +16,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 fn write_photo(path: &Path, seed: u64, day: u32) {
+    write_photo_at(path, seed, day, None);
+}
+
+fn write_photo_at(path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
     let file = jpeg(&JpegSpec {
         width: 300,
         height: 200,
@@ -25,6 +29,7 @@ fn write_photo(path: &Path, seed: u64, day: u32) {
             model: ["One", "Two"][seed as usize % 2],
             taken: &format!("2024:06:{day:02} 12:00:{:02}", seed % 60),
             orientation: if seed == 0 { 6 } else { 1 },
+            gps,
         }),
         ..Default::default()
     });
@@ -350,6 +355,7 @@ fn a_view_shows_its_photos_and_follows_changes() {
     let view = View {
         title: "Chosen".into(),
         photos: vec![ids[4], ids[1], ids[2]],
+        value: None,
         criteria: vec![Criterion::Day],
     };
     ui.engine.open_view(7, view);
@@ -758,6 +764,7 @@ fn identical_files_are_shown_once() {
     let view = View {
         title: "Copies".into(),
         photos: copies.clone(),
+        value: None,
         criteria: Vec::new(),
     };
     ui.engine.open_view(1, view);
@@ -1158,6 +1165,220 @@ fn groups_of_the_user_work_like_all_others() {
     ui.engine.remove_value(anna);
     ui.until("one criterion", |ui| ui.scene.criteria.len() == 1);
     assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Names and sizes of the groups at a depth.
+fn sizes(scene: &Scene, depth: u8) -> Vec<(&str, u32)> {
+    let groups = scene.layout.groups.iter().zip(&scene.labels);
+    let groups = groups.filter(|(group, _)| group.depth == depth);
+    let mut sizes: Vec<_> = groups.map(|(g, name)| (name.as_str(), g.count)).collect();
+    sizes.sort_unstable();
+    sizes
+}
+
+fn group_by(ui: &mut Ui, criteria: &[Criterion]) {
+    let mut new = ui.preferences.clone().unwrap();
+    new.criteria = criteria.to_vec();
+    ui.engine.set_preferences(new.clone());
+    ui.preferences = Some(new);
+    ui.until("the grouping", |ui| ui.scene.criteria == criteria);
+}
+
+const KREUZBERG: [f64; 2] = [52.4990, 13.4030];
+const PARIS: [f64; 2] = [48.8566, 2.3522];
+const SYDNEY: [f64; 2] = [-33.8688, 151.2093];
+
+fn photos_of_a_journey(photos: &Path) {
+    let places = [
+        Some(KREUZBERG),
+        Some(KREUZBERG),
+        Some(PARIS),
+        Some(SYDNEY),
+        None,
+    ];
+    for (i, at) in places.into_iter().enumerate() {
+        let path = photos.join(format!("{i}.jpg"));
+        write_photo_at(&path, i as u64, 1 + i as u32, at);
+    }
+}
+
+#[test]
+fn photos_are_grouped_by_where_they_were_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    photos_of_a_journey(&photos);
+    let before = listing(&photos);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(5);
+    let city = [Criterion::Location(Level::City)];
+    group_by(&mut ui, &city);
+    let expected = [
+        ("Berlin", 2),
+        ("Paris", 1),
+        ("Sydney", 1),
+        ("Unknown place", 1),
+    ];
+    assert_eq!(sizes(&ui.scene, 1), expected);
+    // One level inside another.
+    let nested = [Level::Continent, Level::Country].map(Criterion::Location);
+    group_by(&mut ui, &nested);
+    let expected = [("Europe", 3), ("Oceania", 1), ("Unknown place", 1)];
+    assert_eq!(sizes(&ui.scene, 1), expected);
+    let countries = [
+        ("Australia", 1),
+        ("France", 1),
+        ("Germany", 2),
+        ("Unknown place", 1),
+    ];
+    assert_eq!(sizes(&ui.scene, 2), countries);
+    // The same in a view of only some photos.
+    let view = View {
+        title: "Some".into(),
+        photos: ui.scene.snapshot.photos.id[1..3].to_vec(),
+        value: None,
+        criteria: vec![Criterion::Location(Level::Country)],
+    };
+    ui.engine.open_view(3, view);
+    ui.until("the view", |ui| ui.views.contains_key(&3));
+    assert_eq!(sizes(&ui.views[&3], 1), [("France", 1), ("Germany", 1)]);
+
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the start", |ui| ui.scene.base.len() == 5);
+    assert_eq!(ui.scene.criteria, nested);
+    assert_eq!(sizes(&ui.scene, 2), countries);
+    assert_eq!(listing(&photos), before);
+}
+
+/// Libraries from before have no locations. They are read when nothing else is to be
+/// done, without changing anything else.
+#[test]
+fn an_older_library_learns_where_its_photos_were_taken() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    photos_of_a_journey(&photos);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
+    ui.until_imported(5);
+    group_by(&mut ui, &[Criterion::Location(Level::Country)]);
+    let known = ui.scene.snapshot.photos.clone();
+    drop(ui);
+
+    let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE photo DROP COLUMN latitude;
+         ALTER TABLE photo DROP COLUMN longitude;
+         ALTER TABLE photo DROP COLUMN located;
+         DROP TABLE tagged;
+         DELETE FROM field WHERE name = 'Keyword';
+         PRAGMA user_version = 9;",
+    )
+    .unwrap();
+    drop(db);
+    let before = listing(&photos);
+    let mut ui = Ui::start(&data);
+    ui.until("the locations", |ui| sizes(&ui.scene, 1).len() == 4);
+    let expected = [
+        ("Australia", 1),
+        ("France", 1),
+        ("Germany", 2),
+        ("Unknown place", 1),
+    ];
+    assert_eq!(sizes(&ui.scene, 1), expected);
+    assert_eq!(ui.scene.snapshot.photos, known);
+    assert_eq!(ui.progress.thumbs_done, 0, "nothing is made again");
+    assert_eq!(listing(&photos), before);
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+#[test]
+fn everything_can_have_keywords() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    photos_of_a_journey(&photos);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(5);
+    let country = Criterion::Location(Level::Country);
+    group_by(&mut ui, &[country, Criterion::Day]);
+    let find = |ui: &Ui, name: &str| {
+        let group = ui.scene.labels.iter().position(|label| label == name);
+        group
+            .map(|group| ui.scene.thing(group as u32).unwrap())
+            .unwrap()
+    };
+    assert_eq!(ui.scene.thing(0), None, "not everything together");
+    // A country, a day in a country, and a photo.
+    let (germany, day) = (find(&ui, "Germany"), find(&ui, "2024-06-03"));
+    ui.engine.tag(germany.clone(), "Home");
+    ui.engine.tag(day, "Holiday");
+    let last = *ui.scene.snapshot.photos.id.last().unwrap();
+    ui.engine.assign(vec![last], fields::KEYWORD, "holiday");
+    let words = |ui: &Ui| -> Vec<(u64, String)> {
+        let photos = 0..ui.scene.base.len();
+        let mut words: Vec<_> = photos
+            .flat_map(|i| {
+                let id = ui.scene.photo_id(i).0;
+                let words = ui.scene.keywords(i).into_iter();
+                words.map(move |value| (id, value.name.clone()))
+            })
+            .collect();
+        words.sort();
+        words
+    };
+    ui.until("the keywords", |ui| words(ui).len() == 4);
+    let holidays: Vec<_> = words(&ui)
+        .into_iter()
+        .filter(|w| w.1 == "Holiday")
+        .collect();
+    assert_eq!(holidays.len(), 2);
+    let group = ui
+        .scene
+        .labels
+        .iter()
+        .position(|label| label == "Germany")
+        .unwrap();
+    assert_eq!(ui.scene.keywords_of(group as u32)[0].name, "Home");
+
+    // They are a grouping like others, and what groups stand for does not depend on
+    // the grouping of the moment.
+    let field = ui.scene.snapshot.fields.keywords().unwrap();
+    group_by(&mut ui, &[Criterion::Field(field)]);
+    let expected = [("Holiday", 2), ("Home", 2), ("No keyword", 1)];
+    assert_eq!(sizes(&ui.scene, 1), expected);
+
+    // All that have one, also those that come later.
+    let values = ui.scene.snapshot.fields.values_of(field);
+    let home = values.iter().find(|v| v.name == "Home").unwrap().id;
+    let view = View {
+        title: "Home".into(),
+        photos: Vec::new(),
+        value: Some(home),
+        criteria: Vec::new(),
+    };
+    ui.engine.open_view(4, view);
+    ui.until("the view", |ui| ui.views.contains_key(&4));
+    assert_eq!(ui.views[&4].base.len(), 2);
+    write_photo_at(&photos.join("new.jpg"), 50, 20, Some(KREUZBERG));
+    ui.engine.rescan();
+    ui.until("the new photo", |ui| ui.views[&4].base.len() == 3);
+    assert_eq!(sizes(&ui.scene, 1)[1], ("Home", 3));
+
+    // Groups of keywords can have keywords, even in a circle.
+    let (home_group, holiday) = (find(&ui, "Home"), find(&ui, "Holiday"));
+    ui.engine.tag(home_group, "Holiday");
+    ui.engine.tag(holiday.clone(), "Home");
+    ui.until("the circle", |ui| sizes(&ui.scene, 1)[0] == ("Holiday", 5));
+    assert_eq!(sizes(&ui.scene, 1)[1], ("Home", 5));
+    ui.engine.untag(holiday, home);
+    ui.until("no circle", |ui| sizes(&ui.scene, 1)[1] == ("Home", 3));
+    ui.engine.untag(germany, home);
+    ui.until("no home", |ui| {
+        sizes(&ui.scene, 1).iter().all(|s| s.0 != "Home")
+    });
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
 /// Photos that exist only as pixels.

@@ -1,6 +1,6 @@
 use memories_catalog::{
     fields, Catalog, Condition, Error, Found, NewPhoto, OnVolume, RawFile, Relink, NO_DATE,
-    NO_DEVICE,
+    NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -14,6 +14,7 @@ fn photo(path: &str) -> NewPhoto {
         modified: 5,
         taken: Some(1_700_000_000),
         device: Some("Camera One".into()),
+        location: Some([52_500_000, -13_400_000]),
         width: 6000,
         height: 4000,
     }
@@ -444,6 +445,10 @@ fn upgrades_the_first_format() {
         "ALTER TABLE folder DROP COLUMN only;
          ALTER TABLE folder DROP COLUMN volume;
          ALTER TABLE folder DROP COLUMN volume_path;
+         ALTER TABLE photo DROP COLUMN latitude;
+         ALTER TABLE photo DROP COLUMN longitude;
+         ALTER TABLE photo DROP COLUMN located;
+         DROP TABLE tagged;
          DROP TABLE place;
          DROP TABLE member;
          DROP TABLE value;
@@ -474,11 +479,130 @@ fn upgrades_the_first_format() {
     drop(db);
     for _ in 0..2 {
         let catalog = Catalog::open(&path).unwrap();
-        assert_eq!(catalog.snapshot().photos, before.photos);
+        // Where it was taken is read again from the file.
+        let mut expected = memories_catalog::Columns::clone(&before.photos);
+        expected.location = vec![NO_LOCATION];
+        assert_eq!(*catalog.snapshot().photos, expected);
+        assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 1);
         assert_eq!(catalog.snapshot().fields, empty);
         assert_eq!(catalog.snapshot().folders, before.folders);
         assert_eq!(catalog.slots("day").unwrap(), [(photo, 0, 12)]);
     }
+}
+
+/// A library of the version before, with values of the user, one of which has the name
+/// of the new field.
+#[test]
+fn upgrades_a_library_without_locations_and_keywords() {
+    for own in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.db");
+        let catalog = Catalog::open(&path).unwrap();
+        let folder = catalog.add_folder("/p".into()).wait().unwrap();
+        let photos = vec![photo("a"), photo("b"), photo("c")];
+        let ids = catalog.put_photos(folder, photos).wait().unwrap();
+        let field = if own { "KEYWORD" } else { "Person" };
+        catalog
+            .assign(ids[..1].to_vec(), "Group", "Rome")
+            .wait()
+            .unwrap();
+        catalog
+            .save_slots("day".into(), vec![(ids[1], 0, 7)])
+            .wait()
+            .unwrap();
+        drop(catalog);
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE photo DROP COLUMN latitude;
+             ALTER TABLE photo DROP COLUMN longitude;
+             ALTER TABLE photo DROP COLUMN located;
+             DROP TABLE tagged;
+             DELETE FROM field WHERE name = 'Keyword';
+             PRAGMA user_version = 9;",
+        )
+        .unwrap();
+        db.execute("INSERT INTO field (name) VALUES (?1)", [field])
+            .unwrap();
+        db.execute(
+            "INSERT INTO value (field, name) SELECT id, 'Anna' FROM field WHERE name = ?1",
+            [field],
+        )
+        .unwrap();
+        drop(db);
+
+        let catalog = Catalog::open(&path).unwrap();
+        let snapshot = catalog.snapshot();
+        let names = |snapshot: &memories_catalog::Snapshot| -> Vec<String> {
+            let values = snapshot.fields.values.iter();
+            values.skip(10).map(|value| value.name.clone()).collect()
+        };
+        assert_eq!(names(&snapshot), ["Rome", "Anna"]);
+        assert_eq!(*snapshot.fields.values[10].photos, ids[..1]);
+        let keywords = snapshot.fields.keywords().unwrap();
+        assert_eq!(snapshot.fields.values_of(keywords).len(), own as usize);
+        assert_eq!(catalog.slots("day").unwrap(), [(ids[1], 0, 7)]);
+
+        // The files are looked at once, in small parts.
+        assert_eq!(*snapshot.photos.location, [NO_LOCATION; 3]);
+        let first = catalog.unlocated(PhotoId(0), 2).unwrap();
+        assert_eq!(first[1].path, std::path::Path::new("/p").join("b"));
+        assert_eq!(catalog.unlocated(first[1].photo, 2).unwrap().len(), 1);
+        let at = Some([1, 2]);
+        let found = vec![
+            (ids[0], first[0].source_key, at),
+            (ids[1], first[1].source_key, None),
+            // This one has changed meanwhile.
+            (ids[2], 5, at),
+        ];
+        catalog.set_locations(found).wait().unwrap();
+        for _ in 0..2 {
+            let now = catalog.snapshot().photos.location.clone();
+            assert_eq!(now, [[1, 2], NO_LOCATION, NO_LOCATION]);
+            let left = catalog.unlocated(PhotoId(0), 9).unwrap();
+            assert_eq!(left.iter().map(|p| p.photo).collect::<Vec<_>>(), ids[2..]);
+        }
+        drop(catalog);
+        let catalog = Catalog::open(&path).unwrap();
+        assert_eq!(catalog.snapshot().photos.location[0], [1, 2]);
+        assert_eq!(names(&catalog.snapshot()), ["Rome", "Anna"]);
+    }
+}
+
+#[test]
+fn anything_can_have_a_keyword() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let field = catalog.snapshot().fields.keywords().unwrap();
+    let tag = |thing: &str, word: &str| {
+        let tagged = catalog.tag(thing.into(), fields::KEYWORD, word);
+        tagged.wait().unwrap()
+    };
+    let beach = tag("day=5", "Beach");
+    assert_eq!(tag("day=5", " beach "), beach, "the same again");
+    assert_eq!(tag("device=2", "beach"), beach);
+    let sea = tag("day=5", "Sea");
+    tag("day=9", "Sea");
+    let things = |catalog: &Catalog, value| {
+        let snapshot = catalog.snapshot();
+        let value = snapshot.fields.value(value);
+        value.map(|value| value.things.to_vec())
+    };
+    assert_eq!(things(&catalog, beach).unwrap(), ["day=5", "device=2"]);
+    // Two become one, with all that they had.
+    catalog.rename_value(sea, "BEACH").wait().unwrap();
+    assert_eq!(things(&catalog, sea), None);
+    let all = ["day=5", "day=9", "device=2"];
+    assert_eq!(things(&catalog, beach).unwrap(), all);
+    catalog.untag("day=9".into(), beach).wait().unwrap();
+    let left = catalog.snapshot().fields.clone();
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().fields, left);
+    // The field stays without any keyword, unlike those that the user makes.
+    catalog.remove_value(beach).wait().unwrap();
+    assert_eq!(catalog.snapshot().fields.keywords(), Some(field));
+    assert!(catalog.tag("day=1".into(), "Keyword", " ").wait().is_err());
 }
 
 #[test]

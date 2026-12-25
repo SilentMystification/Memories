@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 pub const NO_DATE: i64 = i64::MIN;
 pub const NO_DEVICE: u32 = u32::MAX;
+pub const NO_LOCATION: [i32; 2] = [i32::MIN; 2];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Folder {
@@ -71,6 +72,8 @@ pub struct Columns {
     pub taken: Vec<i64>,
     /// [`Device::id`], or [`NO_DEVICE`].
     pub device: Vec<u32>,
+    /// Latitude and longitude in millionths of a degree, or [`NO_LOCATION`].
+    pub location: Vec<[i32; 2]>,
     /// Size as displayed, after applying orientation.
     pub width: Vec<u32>,
     pub height: Vec<u32>,
@@ -94,6 +97,7 @@ pub(crate) struct Row {
     pub folder: FolderId,
     pub taken: i64,
     pub device: u32,
+    pub location: [i32; 2],
     pub width: u32,
     pub height: u32,
     pub source_key: u64,
@@ -125,6 +129,7 @@ impl Columns {
                 self.folder[i] = row.folder;
                 self.taken[i] = row.taken;
                 self.device[i] = row.device;
+                self.location[i] = row.location;
                 self.width[i] = row.width;
                 self.height[i] = row.height;
                 self.source_key[i] = row.source_key;
@@ -141,6 +146,7 @@ impl Columns {
                 self.folder.push(row.folder);
                 self.taken.push(row.taken);
                 self.device.push(row.device);
+                self.location.push(row.location);
                 self.width.push(row.width);
                 self.height.push(row.height);
                 self.source_key.push(row.source_key);
@@ -164,6 +170,7 @@ impl Columns {
         filter(&mut self.folder, &keep);
         filter(&mut self.taken, &keep);
         filter(&mut self.device, &keep);
+        filter(&mut self.location, &keep);
         filter(&mut self.width, &keep);
         filter(&mut self.height, &keep);
         filter(&mut self.source_key, &keep);

@@ -10,7 +10,7 @@ use crate::panel::{criterion_name, Change, Panel};
 use crate::photos::{
     group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
 };
-use crate::picker::{Answer, Picker, Purpose};
+use crate::picker::{Answer, Picker, Purpose, Target};
 use crate::renderer::{FrameData, Globals};
 use crate::shape::Shapes;
 use crate::shared::Shared;
@@ -790,8 +790,25 @@ impl Viewer {
     }
 
     fn answer(&mut self, shared: &mut Shared, answer: Answer) {
-        self.close_picker();
+        if let Answer::AddKeyword(..) | Answer::RemoveKeyword(..) = answer {
+            // Stays open for more of them, and shows what there is.
+            if let Some(picker) = &mut self.picker {
+                picker.clear(&self.scene.snapshot.fields);
+            }
+        } else {
+            self.close_picker();
+        }
         match answer {
+            Answer::AddKeyword(Target::Photo(files), name) => {
+                shared.engine.assign(files, fields::KEYWORD, &name);
+            }
+            Answer::AddKeyword(Target::Thing(thing), name) => shared.engine.tag(thing, &name),
+            Answer::RemoveKeyword(Target::Photo(files), value) => {
+                shared.engine.unassign(files, value);
+            }
+            Answer::RemoveKeyword(Target::Thing(thing), value) => {
+                shared.engine.untag(thing, value);
+            }
             Answer::Assign {
                 photos,
                 field,
@@ -818,6 +835,12 @@ impl Viewer {
         let photos = vec![self.scene.photo_id(index)];
         let title = "Add photo to a group".into();
         self.pick(Purpose::Assign(photos), title, String::new());
+    }
+
+    fn pick_keywords(&mut self, index: usize) {
+        let target = Target::Photo(self.scene.copies_of(index));
+        let title = "Keywords of this photo".into();
+        self.pick(Purpose::Keywords(target), title, String::new());
     }
 
     /// 0 takes the stars away.
@@ -855,6 +878,24 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::TagPhoto(index) => self.pick_keywords(index),
+            Choice::TagGroup(index) => {
+                let title = format!("Keywords of {}", self.scene.labels[index as usize]);
+                if let Some(thing) = self.scene.thing(index) {
+                    let purpose = Purpose::Keywords(Target::Thing(thing));
+                    self.pick(purpose, title, String::new());
+                }
+            }
+            Choice::Keyword(value) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let view = View {
+                    title: known.map_or(String::new(), |value| value.name.clone()),
+                    photos: Vec::new(),
+                    value: Some(value),
+                    criteria: self.scene.criteria.clone(),
+                };
+                self.open_view(shared, view, window);
+            }
             Choice::Rename(value) => {
                 let known = self.scene.snapshot.fields.value(value);
                 let name = known.map(|v| v.name.clone()).unwrap_or_default();
@@ -868,6 +909,7 @@ impl Viewer {
                 let view = View {
                     title: self.photo_text(index),
                     photos: vec![self.scene.photo_id(index)],
+                    value: None,
                     criteria: Vec::new(),
                 };
                 self.open_view(shared, view, window);
@@ -882,6 +924,7 @@ impl Viewer {
                 let view = View {
                     title: "Versions".into(),
                     photos: self.scene.copies_of(index),
+                    value: None,
                     criteria: Vec::new(),
                 };
                 self.open_view(shared, view, window);
@@ -898,6 +941,7 @@ impl Viewer {
                 let view = View {
                     title: self.scene.labels[index as usize].clone(),
                     photos,
+                    value: None,
                     criteria: inner.copied().collect(),
                 };
                 self.open_view(shared, view, window);
@@ -1031,6 +1075,11 @@ impl Viewer {
                         let same = mark.is_some_and(|mark| mark.color == Some(color));
                         self.set_color(shared, index, (!same).then_some(color));
                     }
+                }
+            }
+            Key::Keywords => {
+                if let Some(index) = self.subject() {
+                    self.pick_keywords(index);
                 }
             }
             Key::AddToGroup => {

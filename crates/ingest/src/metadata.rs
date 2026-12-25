@@ -1,4 +1,4 @@
-use exif::{In, Tag, Value};
+use exif::{Context, In, Tag, Value};
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
 use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
@@ -21,6 +21,8 @@ pub struct Metadata {
     /// Seconds since 1970 in the camera's local time.
     pub taken: Option<i64>,
     pub device: Option<String>,
+    /// Latitude and longitude in millionths of a degree.
+    pub location: Option<[i32; 2]>,
     /// Marked as Adobe RGB. Cameras often do not embed a profile then.
     pub adobe_rgb: bool,
 }
@@ -93,10 +95,17 @@ impl Metadata {
                 .or_else(|error| error.distill_partial_result(|_| {}))
                 .ok()
         });
-        match exif {
-            Some(exif) => Self::new(dimensions(&picture)?, Some(exif)),
-            None => Self::parse(&picture),
+        let Some(exif) = exif else {
+            return Self::parse(&picture);
+        };
+        let mut out = Self::new(dimensions(&picture)?, Some(exif))?;
+        if out.location.is_none() && raw::is_cr3(head) {
+            out.location = cr3_location(head);
         }
+        if out.location.is_none() {
+            out.location = Self::parse(&picture).and_then(|preview| preview.location);
+        }
+        Some(out)
     }
 
     /// From the start of a file, or all of it. HEIC and RAW files have to be
@@ -125,6 +134,7 @@ impl Metadata {
             orientation: 1,
             taken: None,
             device: None,
+            location: None,
             adobe_rgb: false,
         };
         // Missing or damaged EXIF is common and leaves these fields unknown.
@@ -142,10 +152,57 @@ impl Metadata {
             .into_iter()
             .find_map(|tag| seconds(ascii(field(tag)?)?));
         out.device = device_name(field(Tag::Make), field(Tag::Model));
+        let gps = [
+            Tag::GPSLatitudeRef,
+            Tag::GPSLatitude,
+            Tag::GPSLongitudeRef,
+            Tag::GPSLongitude,
+        ];
+        out.location = location(gps.map(field));
         let index = field(Tag::InteroperabilityIndex).and_then(ascii);
         out.adobe_rgb = index.is_some_and(|name| name.starts_with(b"R03"));
         Some(out)
     }
+}
+
+/// The box with the location holds a TIFF file of its own, whose first directory has
+/// what is in a directory for GPS elsewhere.
+fn cr3_location(head: &[u8]) -> Option<[i32; 2]> {
+    let name = head.windows(4).position(|name| name == b"CMT4")?;
+    let mut reader = exif::Reader::new();
+    reader.continue_on_error(true);
+    let exif = reader
+        .read_raw(head[name + 4..].to_vec())
+        .or_else(|error| error.distill_partial_result(|_| {}))
+        .ok()?;
+    let field = |number| exif.get_field(Tag(Context::Tiff, number), In::PRIMARY);
+    location([1, 2, 3, 4].map(|number| field(number).map(|field| &field.value)))
+}
+
+/// From the directions and degrees of latitude and longitude, in this order.
+/// Devices that did not know it write zeros, or a fraction of zero.
+fn location([south, latitude, west, longitude]: [Option<&Value>; 4]) -> Option<[i32; 2]> {
+    let degrees = |value: Option<&Value>, most: f64| {
+        let Value::Rational(parts) = value? else {
+            return None;
+        };
+        let mut sum = 0.0;
+        for (part, unit) in parts.iter().zip([1.0, 60.0, 3600.0]) {
+            if part.denom == 0 {
+                return None;
+            }
+            sum += part.to_f64() / unit;
+        }
+        (!parts.is_empty() && sum <= most).then_some(sum)
+    };
+    let sign = |value: Option<&Value>, plus: u8, minus: u8| {
+        let first = ascii(value?)?.first()?.to_ascii_uppercase();
+        (first == plus || first == minus).then_some(if first == minus { -1.0 } else { 1.0 })
+    };
+    let latitude = degrees(latitude, 90.0)? * sign(south, b'N', b'S')?;
+    let longitude = degrees(longitude, 180.0)? * sign(west, b'E', b'W')?;
+    let at = [latitude, longitude].map(|v| (v * 1e6).round() as i32);
+    (at != [0, 0]).then_some(at)
 }
 
 fn ascii(value: &Value) -> Option<&[u8]> {
@@ -214,6 +271,7 @@ mod tests {
                 model,
                 taken,
                 orientation,
+                gps: None,
             }),
             ..Default::default()
         })
@@ -228,6 +286,7 @@ mod tests {
             orientation: 6,
             taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
             device: Some("NIKON D750".into()),
+            location: None,
             adobe_rgb: false,
         };
         assert_eq!(Metadata::parse(&file), Some(expected));
@@ -235,6 +294,64 @@ mod tests {
         let result = Metadata::parse(&file).unwrap();
         assert_eq!(result.device.as_deref(), Some("Canon EOS R5"));
         assert_eq!(result.taken, None);
+    }
+
+    #[test]
+    fn reads_the_location() {
+        for (at, expected) in [
+            ([52.4997, 13.4034], Some([52_499_700, 13_403_400])),
+            ([-33.8568, -70.5], Some([-33_856_800, -70_500_000])),
+            ([0.0, 0.0], None),
+            ([95.0, 10.0], None),
+            ([5.0, 181.0], None),
+        ] {
+            let file = jpeg(&JpegSpec {
+                exif: Some(Exif {
+                    make: "Test",
+                    model: "One",
+                    taken: "2024:06:03 12:30:05",
+                    orientation: 1,
+                    gps: Some(at),
+                }),
+                ..Default::default()
+            });
+            let result = Metadata::parse(&file).unwrap();
+            assert_eq!(result.location, expected, "{at:?}");
+            assert!(result.taken.is_some(), "the rest is still read");
+        }
+    }
+
+    #[test]
+    fn damaged_locations_are_none() {
+        let part = |num, denom| exif::Rational { num, denom };
+        let number = |parts: &[(u32, u32)]| {
+            Value::Rational(parts.iter().map(|&(a, b)| part(a, b)).collect())
+        };
+        let text = |text: &[u8]| Value::Ascii(vec![text.to_vec()]);
+        let (north, east) = (text(b"N"), text(b"E"));
+        let good = number(&[(12, 1), (30, 1), (0, 1)]);
+        let read = |a: &Value, b: &Value, c: &Value, d: &Value| {
+            location([Some(a), Some(b), Some(c), Some(d)])
+        };
+        let expected = Some([12_500_000, 12_500_000]);
+        assert_eq!(read(&north, &good, &east, &good), expected);
+        // Only degrees with a fraction, as some phones write.
+        let decimal = number(&[(125_000, 10_000)]);
+        assert_eq!(read(&north, &decimal, &east, &good), expected);
+        for bad in [
+            number(&[]),
+            number(&[(0, 0), (0, 0), (0, 0)]),
+            number(&[(u32::MAX, 1), (u32::MAX, 1), (u32::MAX, 1)]),
+            text(b"12"),
+        ] {
+            assert_eq!(read(&north, &bad, &east, &good), None);
+        }
+        assert_eq!(read(&text(b""), &good, &east, &good), None);
+        assert_eq!(read(&text(b"X"), &good, &east, &good), None);
+        assert_eq!(
+            location([None, Some(&good), Some(&east), Some(&good)]),
+            None
+        );
     }
 
     /// Three directories, each pointing to the next, as cameras write them.
@@ -285,6 +402,7 @@ mod tests {
             orientation: 1,
             taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
             device: Some("Apple iPhone 15 Pro".into()),
+            location: None,
             adobe_rgb: false,
         };
         assert_eq!(read_metadata(Path::new(path)).unwrap(), expected);
@@ -312,6 +430,8 @@ mod tests {
             assert_eq!((result.width, result.height), size, "{layout:?}");
             assert_eq!(result.device.is_some(), known, "{layout:?}");
             assert_eq!(result.taken.is_some(), known, "{layout:?}");
+            let place = (layout == Layout::Cr3).then_some([52_500_000, -13_400_000]);
+            assert_eq!(result.location, place, "{layout:?}");
         }
     }
 

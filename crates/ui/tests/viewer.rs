@@ -1,7 +1,7 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
 use memories_engine::{
-    fields, Criterion, Engine, GpuImport, GpuLoad, Memory, Original, Stats, Transfer,
+    fields, Criterion, Engine, GpuImport, GpuLoad, Level, Memory, Original, Stats, Transfer,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -1517,6 +1517,108 @@ fn photos_get_stars_and_colors() {
     assert_eq!(test.viewer.focused(), Some(open));
 }
 
+const LOCATION: u64 = 15;
+const TAG_PHOTO: u64 = 950;
+const TAG_GROUP: u64 = 951;
+const KEYWORDS: u64 = 960;
+const GROUP_KEYWORDS: u64 = 970;
+
+#[test]
+fn a_slider_sets_how_fine_locations_are() {
+    let Some(mut test) = Test::new() else { return };
+    let slider = LOCATION + 1;
+    let level = |t: &Test| {
+        let criteria = &t.shared.preferences().criteria;
+        criteria.iter().find_map(|criterion| match criterion {
+            Criterion::Location(level) => Some(*level),
+            _ => None,
+        })
+    };
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SETTINGS);
+        assert!(test.viewer.target_rect(slider).is_none());
+        test.tap_control(kind, LOCATION);
+        assert_eq!(level(&test), Some(Level::Town));
+        test.until("one group", |t| t.viewer.scene().criteria.len() == 3);
+        let unknown = "Unknown place".to_owned();
+        assert!(test.viewer.scene().labels.contains(&unknown));
+        for (share, expected) in [(0.99, Level::Continent), (0.01, Level::Neighborhood)] {
+            let rect = test.viewer.target_rect(slider).unwrap();
+            assert!(rect.h >= 48.0 && rect.w >= 100.0);
+            test.tap(kind, [rect.x + rect.w * share, rect.y + rect.h / 2.0]);
+            assert_eq!(level(&test), Some(expected), "{kind:?}");
+        }
+        // The other criteria are still there, and the same button turns it off.
+        assert_eq!(test.shared.preferences().criteria.len(), 3);
+        test.tap_control(kind, LOCATION);
+        assert_eq!(level(&test), None);
+        test.tap_control(kind, CLOSE);
+    }
+}
+
+#[test]
+fn photos_and_groups_get_keywords() {
+    let Some(mut test) = Test::new() else { return };
+    let names = |values: Vec<&memories_engine::Value>| -> Vec<String> {
+        values.iter().map(|value| value.name.clone()).collect()
+    };
+    let words = move |t: &Test, i: usize| names(t.viewer.scene().keywords(i));
+    let write = |t: &mut Test, text: &str| {
+        t.input(Input::Text(text.into()));
+        t.input(Input::Key(Key::Enter));
+    };
+    // Several, one after the other. The same one again is taken away.
+    let at = test.viewer.photo_position(2);
+    test.menu(Touch, at);
+    test.tap_control(Touch, TAG_PHOTO);
+    write(&mut test, "Beach: north");
+    test.until("the first", |t| words(t, 2) == ["Beach: north"]);
+    write(&mut test, "Sun");
+    test.until("the second", |t| words(t, 2).len() == 2);
+    write(&mut test, "sun");
+    test.until("one less", |t| words(t, 2) == ["Beach: north"]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.viewer.wants_text());
+
+    // The group around the photos, so that all of them have it.
+    let at = test.viewer.photo_position(2);
+    test.menu(Mouse, at);
+    test.tap_control(Mouse, TAG_GROUP);
+    write(&mut test, "Holiday");
+    test.until("all", |t| {
+        (0..9).all(|i| words(t, i).contains(&"Holiday".into()))
+    });
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+
+    // Tapping one shows all that have it, in a tab.
+    for (kind, id, count) in [(Touch, KEYWORDS, 1), (Mouse, GROUP_KEYWORDS, 9)] {
+        let at = test.viewer.photo_position(2);
+        test.menu(kind, at);
+        // The tab has to be there before the engine answers.
+        let button = test.center(id);
+        test.input(Input::Down(kind, 7, button));
+        test.input(Input::Up(kind, 7, button));
+        test.frame();
+        let actions = test.viewer.take_actions();
+        let [Action::OpenTab(view, title)] = &actions[..] else {
+            panic!("{actions:?}");
+        };
+        assert_eq!(title, ["Beach: north", "Holiday"][(count == 9) as usize]);
+        let tab = Viewer::with_id(&test.shared, *view, SIZE.map(|v| v as f32), 1.0);
+        test.windows.push(tab);
+        test.until("the tab", |t| {
+            t.windows.last().unwrap().scene().base.len() == count
+        });
+    }
+    // The key for the selected photo.
+    let at = test.viewer.photo_position(4);
+    test.tap(Mouse, at);
+    test.input(Input::Key(Key::Keywords));
+    assert!(test.viewer.wants_text());
+}
+
 const PHOTO_TAB: u64 = 908;
 const GROUP_TAB: u64 = 909;
 const TABS: u64 = 4000;
@@ -2340,6 +2442,8 @@ fn try_everything(test: &mut Test) {
         Menu,
         Escape,
         AddToGroup,
+        Escape,
+        Keywords,
         Escape,
         Digit(0),
         Digit(3),

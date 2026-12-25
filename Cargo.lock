@@ -971,6 +971,7 @@ name = "memories-cluster"
 version = "0.1.0"
 dependencies = [
  "memories-core",
+ "memories-places",
  "memories-testkit",
 ]
 
@@ -1011,11 +1012,13 @@ dependencies = [
  "memories-duplicates",
  "memories-gpu",
  "memories-ingest",
+ "memories-places",
  "memories-scheduler",
  "memories-testkit",
  "memories-thumbdb",
  "notify",
  "png",
+ "rusqlite",
  "tempfile",
  "windows",
 ]

@@ -12,6 +12,7 @@ mod settle;
 mod tight;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
+pub use memories_places::Level;
 pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING, TILT};
 
 use memories_core::{FolderId, PhotoId};
@@ -34,6 +35,9 @@ pub struct Photos<'a> {
     /// `u32::MAX` when unknown.
     pub device: &'a [u32],
     pub folder: &'a [FolderId],
+    /// Keys of the places at the levels among the criteria, or [`NO_KEY`]. At one
+    /// that is not here, no photo has a place.
+    pub places: &'a [(Level, Vec<i64>)],
     /// Pixels. Only their relation matters.
     pub width: &'a [u32],
     pub height: &'a [u32],
@@ -205,11 +209,25 @@ pub fn layout(
             _ => None,
         })
         .collect();
+    let located: Vec<Option<&[i64]>> = criteria
+        .iter()
+        .map(|criterion| match criterion {
+            Criterion::Location(level) => {
+                let known = photos.places.iter().find(|(other, _)| other == level);
+                known.map(|(_, keys)| keys.as_slice())
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(located.iter().flatten().all(|keys| keys.len() == count));
     let mut sorted: Vec<Sorted> = Vec::with_capacity(count);
     for i in 0..count {
         let mut keys = [0; MAX_LEVELS];
-        for (key, criterion) in keys.iter_mut().zip(criteria) {
-            *key = criterion.key(photos.taken[i], photos.device[i], photos.folder[i]);
+        for ((key, criterion), located) in keys.iter_mut().zip(criteria).zip(&located) {
+            *key = match located {
+                Some(keys) => keys[i],
+                None => criterion.key(photos.taken[i], photos.device[i], photos.folder[i]),
+            };
         }
         let first = sorted.len();
         sorted.push(Sorted {

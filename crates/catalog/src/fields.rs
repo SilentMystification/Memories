@@ -32,6 +32,18 @@ INSERT INTO value (field, name) VALUES
     (3, 'Red'), (3, 'Yellow'), (3, 'Green'), (3, 'Blue'), (3, 'Purple');
 ";
 
+/// Keywords are a field like others, but anything can have them: see
+/// [`Value::things`]. The user may have made a field with this name before.
+pub const KEYWORDS: &str = "
+INSERT OR IGNORE INTO field (name) VALUES ('Keyword');
+CREATE TABLE tagged (
+    value INTEGER NOT NULL REFERENCES value(id) ON DELETE CASCADE,
+    thing TEXT NOT NULL,
+    PRIMARY KEY (value, thing)
+) STRICT, WITHOUT ROWID;
+";
+pub const KEYWORD: &str = "Keyword";
+
 /// Fields that every library has.
 pub const GROUP: u32 = 1;
 pub const RATING: u32 = 2;
@@ -55,6 +67,9 @@ pub struct Value {
     pub name: String,
     /// Sorted. Can include photos that no longer exist.
     pub photos: Arc<Vec<PhotoId>>,
+    /// Other things that have it, such as a day or a place. Sorted. Only the engine
+    /// knows what the text means.
+    pub things: Arc<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -72,6 +87,14 @@ impl Fields {
     pub fn value(&self, id: u32) -> Option<&Value> {
         let i = self.values.binary_search_by_key(&id, |v| v.id).ok()?;
         Some(&self.values[i])
+    }
+
+    /// The field for keywords.
+    pub fn keywords(&self) -> Option<u32> {
+        let mut fields = self.fields.iter();
+        fields
+            .find(|field| field.name.eq_ignore_ascii_case(KEYWORD))
+            .map(|field| field.id)
     }
 
     /// Values of a field in the order they are shown in.
@@ -142,6 +165,34 @@ impl Catalog {
         })
     }
 
+    /// Gives a value to something else than photos. Creates it like
+    /// [`Catalog::assign`].
+    pub fn tag(&self, thing: String, field: &str, value: &str) -> Reply<u32> {
+        let names = cleaned(field).zip(cleaned(value));
+        self.command(move |w| {
+            let (field, value) = names.ok_or(Error::NotFound)?;
+            let id = w.assign(&[], field, value)?;
+            let sql = "INSERT OR IGNORE INTO tagged (value, thing) VALUES (?1, ?2)";
+            w.db.execute(sql, params![id, thing])?;
+            w.change_things(id, |things| {
+                if let Err(at) = things.binary_search(&thing) {
+                    things.insert(at, thing);
+                }
+            });
+            Ok(id)
+        })
+    }
+
+    /// Takes it away again.
+    pub fn untag(&self, thing: String, value: u32) -> Reply<()> {
+        self.command(move |w| {
+            let sql = "DELETE FROM tagged WHERE value = ?1 AND thing = ?2";
+            w.db.execute(sql, params![value, thing])?;
+            w.change_things(value, |things| things.retain(|other| *other != thing));
+            Ok(())
+        })
+    }
+
     /// Takes a value away from photos.
     pub fn unassign(&self, mut photos: Vec<PhotoId>, value: u32) -> Reply<()> {
         self.command(move |w| {
@@ -204,11 +255,19 @@ impl Catalog {
                 "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, photo FROM member WHERE value = ?2",
                 params![other, value],
             )?;
+            w.db.execute(
+                "INSERT OR IGNORE INTO tagged (value, thing) SELECT ?1, thing FROM tagged WHERE value = ?2",
+                params![other, value],
+            )?;
             w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
             let fields = Arc::make_mut(&mut w.state.fields);
             fields.values.retain(|v| v.id != value);
             if let Some(known) = fields.values_mut().find(|v| v.id == other) {
                 add(&mut known.photos, &old.photos);
+                let things = Arc::make_mut(&mut known.things);
+                things.extend(old.things.iter().cloned());
+                things.sort_unstable();
+                things.dedup();
             }
             Ok(())
         })
@@ -220,7 +279,8 @@ impl Catalog {
         self.command(move |w| {
             let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
             w.db.execute("DELETE FROM value WHERE id = ?1", [value])?;
-            let last = w.state.fields.values_of(field).len() == 1 && field > COLOR;
+            let fixed = field <= COLOR || w.state.fields.keywords() == Some(field);
+            let last = w.state.fields.values_of(field).len() == 1 && !fixed;
             if last {
                 w.db.execute("DELETE FROM field WHERE id = ?1", [field])?;
             }
@@ -233,6 +293,13 @@ impl Catalog {
 }
 
 impl Writer {
+    fn change_things(&mut self, value: u32, change: impl FnOnce(&mut Vec<String>)) {
+        let fields = Arc::make_mut(&mut self.state.fields);
+        if let Some(known) = fields.values_mut().find(|known| known.id == value) {
+            change(Arc::make_mut(&mut known.things));
+        }
+    }
+
     fn drop_members(&self, photos: &[PhotoId], values: &[u32]) -> Result<(), Error> {
         let sql = "DELETE FROM member WHERE value = ?1 AND photo = ?2";
         let mut delete = self.db.prepare_cached(sql)?;
@@ -293,6 +360,7 @@ impl Writer {
                 field: field.id,
                 name,
                 photos: Default::default(),
+                things: Default::default(),
             });
         }
         for known in fields.values_mut() {
@@ -325,6 +393,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
                 field: r.get(1)?,
                 name: r.get(2)?,
                 photos: Default::default(),
+                things: Default::default(),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -332,6 +401,11 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
     for value in &mut values {
         let photos = select.query_map([value.id], |r| Ok(PhotoId(r.get::<_, i64>(0)? as u64)))?;
         value.photos = Arc::new(photos.collect::<Result<_, _>>()?);
+    }
+    let mut select = db.prepare("SELECT thing FROM tagged WHERE value = ?1 ORDER BY thing")?;
+    for value in &mut values {
+        let things = select.query_map([value.id], |r| r.get(0))?;
+        value.things = Arc::new(things.collect::<Result<_, _>>()?);
     }
     Ok(Fields { fields, values })
 }

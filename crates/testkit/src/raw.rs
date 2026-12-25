@@ -91,6 +91,24 @@ pub fn file(layout: Layout, small: &[u8], large: &[u8], orientation: u16) -> Vec
             out.extend((inner.len() as u32 + 8).to_be_bytes());
             out.extend(b"CMT1");
             out.extend(inner);
+            // The location: 52° 30' N, 13° 24' W, which is in the Atlantic.
+            let mut gps = b"II*\0\x08\0\0\0".to_vec();
+            let numbers = 8 + 2 + 4 * 12 + 4;
+            let letter = |letter: u8| u32::from(letter);
+            let entries = [
+                (1, 2, 2, letter(b'N')),
+                (2, 5, 3, numbers),
+                (3, 2, 2, letter(b'W')),
+                (4, 5, 3, numbers + 24),
+            ];
+            gps.extend(directory(&entries, 0));
+            for (number, of) in [(52u32, 1u32), (30, 1), (0, 1), (13, 1), (24, 1), (0, 1)] {
+                gps.extend(number.to_le_bytes());
+                gps.extend(of.to_le_bytes());
+            }
+            out.extend((gps.len() as u32 + 8).to_be_bytes());
+            out.extend(b"CMT4");
+            out.extend(gps);
             place(&mut out);
             return out;
         }

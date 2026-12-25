@@ -6,7 +6,7 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{fields, Fields, PhotoId};
+use memories_engine::{fields, Fields, PhotoId, Value};
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
@@ -29,7 +29,30 @@ const LONGEST: usize = 80;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
     Assign(Vec<PhotoId>),
+    /// Choosing one that is there already takes it away.
+    Keywords(Target),
     Rename(u32),
+}
+
+/// What gets a keyword.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    /// All files of a photo.
+    Photo(Vec<PhotoId>),
+    /// A group, as [`memories_engine::Scene::thing`] names it.
+    Thing(String),
+}
+
+impl Target {
+    fn has(&self, value: &Value) -> bool {
+        match self {
+            Self::Photo(files) => {
+                let known = &value.photos;
+                files.iter().any(|file| known.binary_search(file).is_ok())
+            }
+            Self::Thing(thing) => value.things.binary_search(thing).is_ok(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -39,6 +62,8 @@ pub enum Answer {
         field: String,
         value: String,
     },
+    AddKeyword(Target, String),
+    RemoveKeyword(Target, u32),
     Rename(u32, String),
 }
 
@@ -49,6 +74,8 @@ struct Suggestion {
     field: String,
     value: String,
     new: bool,
+    /// The value, if what this is about has it already.
+    given: Option<u32>,
 }
 
 pub struct Picker {
@@ -109,6 +136,7 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                     field: field.name.clone(),
                     value: value.name.clone(),
                     new: false,
+                    given: None,
                 },
             ));
         }
@@ -131,8 +159,43 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                 field,
                 value,
                 new: true,
+                given: None,
             });
         }
+    }
+    out
+}
+
+/// Those that it has come first. Any text can be a keyword, also with a colon.
+fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggestion> {
+    let typed = text.trim().to_lowercase();
+    let values = known.values_of(known.keywords().unwrap_or(0));
+    let exists = values.iter().any(|v| v.name.to_lowercase() == typed);
+    let mut found: Vec<((bool, u8), Suggestion)> = Vec::new();
+    for value in values {
+        let Some(fit) = fit(&value.name, &value.name, &typed) else {
+            continue;
+        };
+        let given = target.has(value).then_some(value.id);
+        let suggestion = Suggestion {
+            label: value.name.clone(),
+            field: fields::KEYWORD.into(),
+            value: value.name.clone(),
+            new: false,
+            given,
+        };
+        found.push(((given.is_none(), fit), suggestion));
+    }
+    found.sort_by_key(|(order, _)| *order);
+    let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
+    if !exists && !typed.is_empty() {
+        out.push(Suggestion {
+            label: String::new(),
+            field: fields::KEYWORD.into(),
+            value: text.trim().to_owned(),
+            new: true,
+            given: None,
+        });
     }
     out
 }
@@ -156,8 +219,9 @@ impl Picker {
 
     /// The text or the known names have changed.
     pub fn renew(&mut self, known: &Fields) {
-        self.suggestions = match self.purpose {
+        self.suggestions = match &self.purpose {
             Purpose::Assign(_) => suggest(known, &self.text),
+            Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::Rename(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
@@ -199,6 +263,12 @@ impl Picker {
         self.edited(known);
     }
 
+    /// For the next name.
+    pub fn clear(&mut self, known: &Fields) {
+        self.text.clear();
+        self.edited(known);
+    }
+
     fn edited(&mut self, known: &Fields) {
         (self.selected, self.idle) = (0, 0.0);
         self.renew(known);
@@ -232,6 +302,14 @@ impl Picker {
                     photos: photos.clone(),
                     field: chosen.field.clone(),
                     value: chosen.value.clone(),
+                })
+            }
+            Purpose::Keywords(target) => {
+                let chosen = self.suggestions.get(row)?;
+                let target = target.clone();
+                Some(match chosen.given {
+                    Some(value) => Answer::RemoveKeyword(target, value),
+                    None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
             Purpose::Rename(value) => {
@@ -316,10 +394,10 @@ impl Picker {
         let end = ui.text.width(shown_text, size);
         let text_x = left + 12.0 * s;
         if shown_text.is_empty() {
-            let hint = if rename {
-                "New name"
-            } else {
-                "Name, or for example Person: Anna"
+            let hint = match self.purpose {
+                Purpose::Rename(_) => "New name",
+                Purpose::Keywords(_) => "Keyword",
+                Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
         } else {
@@ -343,8 +421,11 @@ impl Picker {
             } else {
                 let suggestion = &self.suggestions[first + i];
                 let label = match suggestion {
+                    s if s.given.is_some() => format!("✓  {}", s.label),
                     s if !s.new => s.label.clone(),
-                    s if s.field == "Group" => format!("Create “{}”", s.value),
+                    s if ["Group", fields::KEYWORD].contains(&s.field.as_str()) => {
+                        format!("Create “{}”", s.value)
+                    }
                     s => format!("Create “{}” in “{}”", s.value, s.field),
                 };
                 let icon = suggestion.new.then_some(Icon::Plus);
@@ -399,7 +480,7 @@ impl Picker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_engine::{Field, Value};
+    use memories_engine::Field;
 
     fn known() -> Fields {
         let field = |id, name: &str, exclusive| Field {
@@ -412,6 +493,7 @@ mod tests {
             field,
             name: name.into(),
             photos: Default::default(),
+            things: Default::default(),
         };
         Fields {
             fields: vec![
@@ -464,6 +546,50 @@ mod tests {
         // Colors are as they are.
         assert_eq!(labels("color: x"), [""; 0]);
         assert_eq!(labels("City: Rome"), ["+City/Rome"]);
+    }
+
+    #[test]
+    fn keywords_can_be_given_and_taken_away() {
+        let mut known = known();
+        known.fields.push(Field {
+            id: 9,
+            name: "Keyword".into(),
+            exclusive: false,
+        });
+        for (id, name, thing) in [
+            (10, "Beach", ""),
+            (11, "Sea: calm", "day=5"),
+            (12, "Sun", ""),
+        ] {
+            known.values.push(Value {
+                id,
+                field: 9,
+                name: name.into(),
+                photos: Default::default(),
+                things: std::sync::Arc::new(vec![thing.to_owned()]),
+            });
+        }
+        let target = Target::Thing("day=5".into());
+        let purpose = Purpose::Keywords(target.clone());
+        let mut picker = Picker::new(purpose, "Keywords".into(), String::new(), &known, false);
+        let labels = |picker: &Picker| -> Vec<String> {
+            let names = picker.suggestions.iter().map(|s| s.value.clone());
+            names.collect()
+        };
+        // What it has is first, and nothing but keywords.
+        assert_eq!(labels(&picker), ["Sea: calm", "Beach", "Sun"]);
+        let gone = Answer::RemoveKeyword(target.clone(), 11);
+        assert_eq!(picker.answer(), Some(gone));
+        picker.select(true);
+        let add = |name: &str| Some(Answer::AddKeyword(target.clone(), name.into()));
+        assert_eq!(picker.answer(), add("Beach"));
+        picker.typed("sea", &known);
+        assert_eq!(labels(&picker), ["Sea: calm", "sea"]);
+        picker.typed(": rough ", &known);
+        assert_eq!(picker.answer(), add("sea: rough"));
+        picker.clear(&known);
+        picker.typed("BEACH", &known);
+        assert_eq!(labels(&picker), ["Beach"], "not a second one");
     }
 
     #[test]

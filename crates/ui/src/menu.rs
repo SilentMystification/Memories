@@ -49,6 +49,11 @@ pub enum Choice {
     AssignGroup(u32),
     /// Take a value from a photo.
     Unassign(usize, u32),
+    /// Choose keywords of a photo, or of a group.
+    TagPhoto(usize),
+    TagGroup(u32),
+    /// Everything that has this keyword.
+    Keyword(u32),
     Rename(u32),
     Delete(u32),
     /// 0 takes them away.
@@ -73,6 +78,13 @@ const GROUP_TAB: Id = 909;
 const UNASSIGN: Id = 920;
 const STARS: Id = 930;
 const COLORS: Id = 940;
+const TAG_PHOTO: Id = 950;
+const TAG_GROUP: Id = 951;
+/// One for each keyword of the photo, then of the group.
+const KEYWORDS: Id = 960;
+const GROUP_KEYWORDS: Id = 970;
+/// More of them are only in the details, or the menu would fill the window.
+const MOST_KEYWORDS: usize = 4;
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
@@ -146,6 +158,7 @@ impl Menu {
             }
             let choice = Choice::AssignPhoto(index);
             add(ASSIGN_PHOTO, "Add photo to group…", choice);
+            add(TAG_PHOTO, "Keywords of photo…", Choice::TagPhoto(index));
             // Only the groups it is in here, which the user sees.
             for (level, value) in values_around(scene, index).into_iter().enumerate() {
                 let name = scene.snapshot.fields.value(value).map(|v| v.name.as_str());
@@ -154,6 +167,11 @@ impl Menu {
                 add(id, &label, Choice::Unassign(index, value));
             }
             if index < scene.layout.photos.len() {
+                let keywords = scene.keywords(index).into_iter().take(MOST_KEYWORDS);
+                for (id, value) in (KEYWORDS..).zip(keywords) {
+                    let label = format!("# {}", value.name);
+                    entries.push(Entry::Button(id, label, Choice::Keyword(value.id)));
+                }
                 let mark = scene.marks.get(&scene.photo_id(index));
                 let mark = mark.copied().unwrap_or_default();
                 entries.push(Entry::Stars(index, mark.stars));
@@ -174,6 +192,14 @@ impl Menu {
             }
             let choice = Choice::AssignGroup(index);
             add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            if scene.thing(index).is_some() {
+                let label = format!("Keywords of {name}…");
+                add(TAG_GROUP, label, Choice::TagGroup(index));
+                let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
+                for (id, value) in (GROUP_KEYWORDS..).zip(keywords) {
+                    add(id, format!("# {}", value.name), Choice::Keyword(value.id));
+                }
+            }
             if let Some(value) = own_value(scene, index) {
                 add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
                 add(

@@ -50,6 +50,7 @@ impl Library {
             taken: &self.taken[..count],
             device: &self.device[..count],
             folder: &self.folder[..count],
+            places: &[],
             width: &self.width[..count],
             height: &self.height[..count],
             fields: &self.fields,

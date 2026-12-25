@@ -925,6 +925,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "+" | "=" => Key::Plus,
             "-" => Key::Minus,
             "g" | "G" => Key::AddToGroup,
+            "k" | "K" => Key::Keywords,
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 Key::Digit(digit.as_bytes()[0] - b'0')
             }

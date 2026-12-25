@@ -103,6 +103,8 @@ pub(crate) enum Work {
     Check(Vec<PhotoId>),
     /// Hashes some RAW files of photos after this one.
     HashRaw(PhotoId),
+    /// Looks where some photos after this one were taken.
+    Locate(PhotoId),
     Thumbnail {
         photo: PhotoId,
         source_key: u64,
@@ -305,6 +307,11 @@ impl Context {
             Work::HashRaw(after) => {
                 let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
                 self.done(Command::RawHashed(last));
+            }
+            Work::Locate(after) => {
+                let mut found = false;
+                let last = self.guarded(|| self.find_locations(*after, &mut found, &cancelled));
+                self.done(Command::LocationsRead(last, found));
             }
             Work::Thumbnail {
                 photo,
@@ -570,6 +577,7 @@ impl Context {
                     modified: file.modified,
                     taken: photo.taken,
                     device: None,
+                    location: None,
                     width: photo.width,
                     height: photo.height,
                 })
@@ -749,6 +757,39 @@ impl Context {
             }
         }
         Some(last)
+    }
+
+    /// For photos that were imported before locations were read. Returns the last one
+    /// it looked at, or `None` if there are no more.
+    fn find_locations(
+        &self,
+        after: PhotoId,
+        found: &mut bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<PhotoId> {
+        const BATCH: u32 = 64;
+        let photos = self.catalog.unlocated(after, BATCH).ok()?;
+        let last = photos.last()?.photo;
+        let mut known = Vec::new();
+        for photo in photos {
+            if cancelled() {
+                break;
+            }
+            let location = if album::find(&self.album, &photo.path).is_some() {
+                None
+            } else {
+                // One that cannot be read now is tried again after the next scan.
+                let read = || memories_ingest::read_metadata(&photo.path).ok();
+                let Some(metadata) = self.guarded(read) else {
+                    continue;
+                };
+                metadata.location
+            };
+            *found |= location.is_some();
+            known.push((photo.photo, photo.source_key, location));
+        }
+        self.catalog.set_locations(known).wait().ok()?;
+        (!cancelled()).then_some(last)
     }
 
     /// The photo whose file this is, if it was moved, renamed or only touched.
@@ -1222,6 +1263,7 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
         modified: file.modified,
         taken: metadata.taken,
         device: metadata.device,
+        location: metadata.location,
         width: metadata.width,
         height: metadata.height,
     }

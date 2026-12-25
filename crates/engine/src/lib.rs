@@ -12,6 +12,7 @@ mod duplicates;
 mod gpu_import;
 mod scene;
 mod stats;
+mod things;
 mod tiny;
 mod volumes;
 mod work;
@@ -22,12 +23,15 @@ pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
 pub use memories_cluster::{
-    liveliness, tilt, Criterion, Group, Layout, DRIFT, GROUP_DRIFT, MAX_LEVELS, ROCKING, TILT,
+    liveliness, tilt, Criterion, Group, Layout, Level, DRIFT, GROUP_DRIFT, MAX_LEVELS, ROCKING,
+    TILT,
 };
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
+pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
+pub use things::PlaceKeys;
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 #[doc(hidden)]
 pub use volumes::{ListVolumes, Volume};
@@ -335,6 +339,17 @@ impl Engine {
     /// are created if they are new. All files of the same pictures get it.
     pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
         self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Gives a keyword to a group, as [`Scene::thing`] names it. All photos have it that
+    /// belong there, also later.
+    pub fn tag(&self, thing: String, keyword: &str) {
+        self.send(Command::Tag(thing, keyword.into()));
+    }
+
+    /// Takes a keyword away from a group.
+    pub fn untag(&self, thing: String, value: u32) {
+        self.send(Command::Untag(thing, value));
     }
 
     /// Takes a value away again. See [`Value::id`].

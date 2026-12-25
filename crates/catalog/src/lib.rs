@@ -9,10 +9,12 @@ mod columns;
 pub mod fields;
 mod writer;
 
-pub use columns::{Columns, Condition, Device, Folder, OnVolume, Snapshot, NO_DATE, NO_DEVICE};
+pub use columns::{
+    Columns, Condition, Device, Folder, OnVolume, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
+};
 pub use fields::{Field, Fields, Value};
 pub use writer::{
-    Catalog, ContentHash, FileRecord, Found, Known, NewPhoto, RawFile, Relink, Reply,
+    Catalog, ContentHash, FileRecord, Found, Known, NewPhoto, RawFile, Relink, Reply, Unlocated,
 };
 
 #[derive(Clone, Debug)]

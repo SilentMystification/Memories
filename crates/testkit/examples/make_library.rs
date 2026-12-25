@@ -49,6 +49,7 @@ fn main() {
                             model,
                             taken: &taken,
                             orientation: 1,
+                            gps: None,
                         }),
                         ..Default::default()
                     });

@@ -7,7 +7,8 @@ use crate::theme::{alpha, Hsv, Own, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    Criterion, FolderId, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
+    Criterion, FolderId, Level, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
+    PLACES_CREDIT,
 };
 
 /// Logical pixels.
@@ -63,6 +64,8 @@ pub struct Panel {
 const FOLDERS: Id = 1000;
 /// The background that the user mixes, two buttons and three sliders.
 const OWN: Id = 36;
+/// The button. The slider has the next number.
+const LOCATION: Id = 15;
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = 1 << 20;
 
@@ -158,7 +161,15 @@ impl Panel {
         // Groups and tags of the user work like all others.
         let fields = snapshot.fields.fields.iter();
         let own = fields.map(|field| (100 + field.id as Id, Criterion::Field(field.id)));
-        let all: Vec<(Id, Criterion)> = (10..).zip(Criterion::ALL).chain(own).collect();
+        // One button for location. The slider below says how fine it is.
+        let is_place = |criterion: &Criterion| matches!(criterion, Criterion::Location(_));
+        let place = preferences.criteria.iter().find(|c| is_place(c)).copied();
+        let location = (
+            LOCATION,
+            place.unwrap_or(Criterion::Location(Level::default())),
+        );
+        let usual = (10..).zip(Criterion::ALL).chain([location]);
+        let all: Vec<(Id, Criterion)> = usual.chain(own).collect();
         for (i, &(id, criterion)) in all.iter().enumerate() {
             let rect = Rect::new(
                 left + (i % columns) as f32 * (cell + gap),
@@ -181,6 +192,25 @@ impl Panel {
             }
         }
         y += all.len().div_ceil(columns) as f32 * (target + gap);
+        if let Some(Criterion::Location(level)) = place {
+            let now = Level::ALL.iter().position(|other| *other == level);
+            let now = now.unwrap_or(0);
+            let room = 104.0 * s;
+            let middle = y + target / 2.0;
+            ui.label(level_name(level), left, middle, room, 13.0, 0.85);
+            let slider = Rect::new(left + room, y, (width - room).max(target), target);
+            let chosen = ui.slider(LOCATION + 1, slider, Level::ALL.len(), now);
+            if chosen != now {
+                let new_level = Criterion::Location(Level::ALL[chosen]);
+                set(&|new| {
+                    let places = new.criteria.iter_mut().filter(|c| is_place(c));
+                    places.for_each(|criterion| *criterion = new_level);
+                });
+            }
+            y += target;
+            ui.label(PLACES_CREDIT, left, y + 6.0 * s, width, 12.0, 0.7);
+            y += 14.0 * s + gap;
+        }
 
         heading(ui, &mut y, "Photo Density");
         let note = "How densely packed the Photos in a Cloud are packed";
@@ -533,7 +563,19 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Year => "Year",
         Criterion::Month => "Month",
         Criterion::Day => "Day",
+        Criterion::Location(_) => "Location",
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
+    }
+}
+
+fn level_name(level: Level) -> &'static str {
+    match level {
+        Level::Neighborhood => "Neighborhood",
+        Level::Town => "Town",
+        Level::City => "City",
+        Level::State => "State",
+        Level::Country => "Country",
+        Level::Continent => "Continent",
     }
 }
 

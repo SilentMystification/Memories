@@ -1,4 +1,5 @@
 use memories_core::FolderId;
+use memories_places::Level;
 use std::borrow::Cow;
 
 /// Key of photos for which a criterion is unknown. Sorts last.
@@ -12,12 +13,14 @@ pub enum Criterion {
     Year,
     Month,
     Day,
+    /// Where photos were taken.
+    Location(Level),
     /// A field of the user, by its number in the catalog.
     Field(u32),
 }
 
 impl Criterion {
-    /// Those that every library has.
+    /// Those that every library has, except the levels of location.
     pub const ALL: [Self; 5] = [
         Self::Device,
         Self::Folder,
@@ -34,25 +37,30 @@ impl Criterion {
             Self::Year => "year",
             Self::Month => "month",
             Self::Day => "day",
+            Self::Location(level) => return format!("location:{}", level.name()).into(),
             Self::Field(id) => return format!("field:{id}").into(),
         };
         name.into()
     }
 
     pub fn from_name(name: &str) -> Option<Self> {
+        if let Some(level) = name.strip_prefix("location:") {
+            return Level::from_name(level).map(Self::Location);
+        }
         match name.strip_prefix("field:") {
             Some(id) => id.parse().ok().map(Self::Field),
             None => Self::ALL.into_iter().find(|c| c.name() == name),
         }
     }
 
-    /// The key of a photo, except for fields, which can have several.
-    pub(crate) fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
+    /// The key of a photo, except for fields, which can have several, and locations,
+    /// which have to be looked up.
+    pub fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
         match self {
             Self::Device if device == u32::MAX => NO_KEY,
             Self::Device => device.into(),
             Self::Folder => folder.0.into(),
-            Self::Field(_) => NO_KEY,
+            Self::Field(_) | Self::Location(_) => NO_KEY,
             _ if taken == i64::MIN => NO_KEY,
             _ => {
                 let day = taken.div_euclid(86_400);
@@ -67,13 +75,13 @@ impl Criterion {
     }
 
     /// Text for a date key, for example `2024-06-03`. `None` for unknown keys
-    /// and for devices, folders and fields, whose names the catalog has.
+    /// and for all but dates, whose names the catalog has.
     pub fn date_label(self, key: i64) -> Option<String> {
         if key == NO_KEY {
             return None;
         }
         match self {
-            Self::Device | Self::Folder | Self::Field(_) => None,
+            Self::Device | Self::Folder | Self::Location(_) | Self::Field(_) => None,
             Self::Year => Some(format!("{key}")),
             Self::Month => Some(format!(
                 "{}-{:02}",

@@ -1,5 +1,5 @@
 use crate::columns::{
-    Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE,
+    Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use crate::{fields, Error};
 use memories_core::{FolderId, PhotoId};
@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 9;
+const FORMAT: i64 = 10;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -45,6 +45,11 @@ CREATE TABLE photo (
     modified INTEGER NOT NULL,
     taken INTEGER,
     device INTEGER REFERENCES device(id),
+    -- Millionths of a degree. NULL without a location.
+    latitude INTEGER,
+    longitude INTEGER,
+    -- Whether its location was looked for.
+    located INTEGER NOT NULL DEFAULT 0,
     width INTEGER NOT NULL,
     height INTEGER NOT NULL,
     -- Identifies the version of the file that thumbnails were made from.
@@ -104,8 +109,19 @@ pub struct NewPhoto {
     pub modified: i64,
     pub taken: Option<i64>,
     pub device: Option<String>,
+    /// Latitude and longitude in millionths of a degree.
+    pub location: Option<[i32; 2]>,
     pub width: u32,
     pub height: u32,
+}
+
+/// A photo of which nobody knows yet whether it has a location.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unlocated {
+    pub photo: PhotoId,
+    pub path: PathBuf,
+    /// Of the file as it is known.
+    pub source_key: u64,
 }
 
 /// Hash of a whole photo file.
@@ -193,8 +209,9 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => db.execute_batch(&format!(
-                "BEGIN; {SCHEMA} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
-                fields::SCHEMA
+                "BEGIN; {SCHEMA} {} {} {PLACES} PRAGMA user_version = {FORMAT}; COMMIT;",
+                fields::SCHEMA,
+                fields::KEYWORDS
             ))?,
             1..FORMAT => {
                 let steps = [
@@ -206,6 +223,7 @@ impl Catalog {
                     add_places,
                     add_single_files,
                     add_volumes,
+                    add_locations,
                 ];
                 for upgrade in &steps[format as usize - 1..] {
                     upgrade(&db)?;
@@ -796,6 +814,56 @@ impl Catalog {
         })
     }
 
+    /// Photos after this one of which it is not known whether they have a location,
+    /// in order. Reads the disk.
+    pub fn unlocated(&self, after: PhotoId, limit: u32) -> Result<Vec<Unlocated>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT photo.id, folder.path, photo.path, source_key FROM photo
+                 JOIN folder ON folder.id = photo.folder
+                 WHERE NOT located AND NOT missing AND NOT folder.offline AND photo.id > ?2
+                 ORDER BY photo.id LIMIT ?1",
+            )?;
+            let rows = select.query_map(params![limit, after.0 as i64], |r| {
+                let root = PathBuf::from(r.get::<_, String>(1)?);
+                Ok(Unlocated {
+                    photo: PhotoId(r.get::<_, i64>(0)? as u64),
+                    path: root.join(r.get::<_, String>(2)?),
+                    source_key: r.get::<_, i64>(3)? as u64,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// Stores where photos were taken, or that it is not known, for files that have
+    /// not changed since `source_key` was theirs.
+    pub fn set_locations(&self, found: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Reply<()> {
+        self.command(move |w| {
+            let mut update = w.db.prepare_cached(
+                "UPDATE photo SET latitude = ?1, longitude = ?2, located = 1
+                 WHERE id = ?3 AND source_key = ?4",
+            )?;
+            let mut new = Vec::new();
+            for (photo, source_key, at) in found {
+                let [latitude, longitude] = [0, 1].map(|i| at.map(|at| at[i]));
+                let key = source_key as i64;
+                let changed = update.execute(params![latitude, longitude, photo.0 as i64, key])?;
+                new.extend(at.filter(|_| changed > 0).map(|at| (photo, at)));
+            }
+            drop(update);
+            if !new.is_empty() {
+                let photos = Arc::make_mut(&mut w.state.photos);
+                for (photo, at) in new {
+                    if let Some(row) = photos.position(photo) {
+                        photos.location[row] = at;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
     pub fn has_raw(&self, photo: PhotoId) -> Result<bool, Error> {
         self.query(|db| {
             let sql = "SELECT raw_path IS NOT NULL FROM photo WHERE id = ?1";
@@ -963,13 +1031,15 @@ impl Writer {
             .db
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
         let mut insert = self.db.prepare_cached(
-            "INSERT INTO photo (folder, path, file_size, modified, taken, device, width, height, source_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+            "INSERT INTO photo (folder, path, file_size, modified, taken, device, width, height, source_key,
+                                latitude, longitude, located)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1)
              ON CONFLICT (folder, path) DO UPDATE SET
                 file_size = excluded.file_size,
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
                 height = excluded.height, source_key = excluded.source_key,
+                latitude = excluded.latitude, longitude = excluded.longitude, located = 1,
                 hash = NULL, condition = 0, missing = 0
              RETURNING id",
         )?;
@@ -1001,7 +1071,9 @@ impl Writer {
                     device,
                     photo.width,
                     photo.height,
-                    source_key as i64
+                    source_key as i64,
+                    photo.location.map(|at| at[0]),
+                    photo.location.map(|at| at[1]),
                 ],
                 |r| r.get(0),
             )?;
@@ -1015,6 +1087,7 @@ impl Writer {
                 folder,
                 taken: photo.taken.unwrap_or(NO_DATE),
                 device: device.unwrap_or(NO_DEVICE),
+                location: photo.location.unwrap_or(NO_LOCATION),
                 width: photo.width,
                 height: photo.height,
                 source_key,
@@ -1137,6 +1210,22 @@ fn add_volumes(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 9, which knew neither where photos were taken nor keywords of
+/// anything but photos. The locations are read from the files later.
+fn add_locations(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN latitude INTEGER;
+         ALTER TABLE photo ADD COLUMN longitude INTEGER;
+         ALTER TABLE photo ADD COLUMN located INTEGER NOT NULL DEFAULT 0;
+         {}
+         PRAGMA user_version = 10;
+         COMMIT;",
+        fields::KEYWORDS
+    ))?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1236,7 +1325,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut photos = Columns::default();
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
-                file_size, fingerprint, picture, condition
+                file_size, fingerprint, picture, condition, latitude, longitude
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1259,6 +1348,10 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .map_or(0, u128::from_le_bytes),
             picture: r.get::<_, Option<i64>>(11)?.unwrap_or(0) as u64,
             condition: Condition::from_number(r.get(12)?),
+            location: r
+                .get::<_, Option<i32>>(13)?
+                .zip(r.get(14)?)
+                .map_or(NO_LOCATION, |(latitude, longitude)| [latitude, longitude]),
         });
     }
     Ok(Snapshot {

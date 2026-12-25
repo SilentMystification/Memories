@@ -34,6 +34,8 @@ pub enum Key {
     Backspace,
     /// Adds the open photo to a group.
     AddToGroup,
+    /// Shows the keywords of the open photo.
+    Keywords,
     /// `true` goes backwards.
     NextTab(bool),
     CloseTab,
