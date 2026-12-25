@@ -125,10 +125,12 @@ impl Catalog {
             let sql = "SELECT id FROM source WHERE id = ?1";
             let known: Option<u32> = w.db.query_row(sql, [id], |r| r.get(0)).optional()?;
             known.ok_or(Error::NotFound)?;
-            let changed = w.apply_source(id, &seen.into_iter().collect(), given)?;
-            let sql = "UPDATE source SET stamp = ?1 WHERE id = ?2";
-            w.db.execute(sql, params![stamp, id])?;
-            Ok(changed)
+            w.or_as_before(|w| {
+                let changed = w.apply_source(id, &seen.into_iter().collect(), given)?;
+                let sql = "UPDATE source SET stamp = ?1 WHERE id = ?2";
+                w.db.execute(sql, params![stamp, id])?;
+                Ok(changed)
+            })
         })
     }
 }

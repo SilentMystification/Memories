@@ -9,9 +9,9 @@
 
 use crate::Error;
 use rusqlite::{params, Connection, OptionalExtension};
+use std::collections::HashMap;
 
-/// `kind` of a thing.
-const VALUE: i64 = 1;
+/// `kind` of a thing. Values have 1.
 const GROUP: i64 = 2;
 const SEARCH: i64 = 3;
 
@@ -119,12 +119,17 @@ impl Thing {
         Self::Group(conditions)
     }
 
-    /// Whether a value is part of what it is.
+    /// The values that are part of what it is.
+    pub(crate) fn values(&self) -> impl Iterator<Item = u32> + '_ {
+        let conditions = match self {
+            Self::Group(conditions) => &conditions[..],
+            Self::Search(_) => &[],
+        };
+        conditions.iter().filter_map(Clause::value)
+    }
+
     pub(crate) fn needs(&self, value: u32) -> bool {
-        match self {
-            Self::Group(conditions) => conditions.iter().any(|c| c.value() == Some(value)),
-            Self::Search(_) => false,
-        }
+        self.values().any(|other| other == value)
     }
 
     /// From the text that formats up to 12 had, such as `device=3/field:4=17`.
@@ -156,14 +161,17 @@ fn find(db: &Connection, thing: &Thing) -> Result<Option<i64>, Error> {
     match thing {
         Thing::Search(words) => {
             // Large and small letters are the same to the search, but not to the user.
-            let sql = "SELECT id FROM thing WHERE kind = ?1 AND name = ?2 COLLATE BINARY";
+            // `kind != 1` lets the database use the index that leaves out all values.
+            let sql = "SELECT id FROM thing
+                       WHERE kind = ?1 AND kind != 1 AND name = ?2 COLLATE BINARY";
             let mut select = db.prepare_cached(sql)?;
             Ok(select
                 .query_row(params![SEARCH, words], |r| r.get(0))
                 .optional()?)
         }
         Thing::Group(wanted) => {
-            let mut select = db.prepare_cached("SELECT id FROM thing WHERE kind = ?1")?;
+            let sql = "SELECT id FROM thing WHERE kind = ?1 AND kind != 1";
+            let mut select = db.prepare_cached(sql)?;
             let mut rows = select.query([GROUP])?;
             while let Some(r) = rows.next()? {
                 let id = r.get(0)?;
@@ -177,9 +185,13 @@ fn find(db: &Connection, thing: &Thing) -> Result<Option<i64>, Error> {
 }
 
 fn make(db: &Connection, thing: &Thing) -> Result<i64, Error> {
-    if let Some(id) = find(db, thing)? {
-        return Ok(id);
+    match find(db, thing)? {
+        Some(id) => Ok(id),
+        None => create(db, thing),
     }
+}
+
+fn create(db: &Connection, thing: &Thing) -> Result<i64, Error> {
     let (kind, name) = match thing {
         Thing::Search(words) => (SEARCH, words.as_str()),
         Thing::Group(_) => (GROUP, ""),
@@ -209,9 +221,13 @@ fn make(db: &Connection, thing: &Thing) -> Result<i64, Error> {
 
 /// Gives a value to a thing.
 pub(crate) fn link(db: &Connection, thing: &Thing, value: u32) -> Result<(), Error> {
-    let source = make(db, thing)?;
+    connect(db, make(db, thing)?, value)
+}
+
+fn connect(db: &Connection, source: i64, value: u32) -> Result<(), Error> {
     let sql = "INSERT OR IGNORE INTO link (kind, source, target) VALUES (?1, ?2, ?3)";
-    db.execute(sql, params![HAS, source, value])?;
+    db.prepare_cached(sql)?
+        .execute(params![HAS, source, value])?;
     Ok(())
 }
 
@@ -225,10 +241,11 @@ pub(crate) fn unlink(db: &Connection, thing: &Thing, value: u32) -> Result<(), E
     Ok(())
 }
 
-fn forget_unlinked(db: &Connection) -> Result<(), Error> {
-    let sql = "DELETE FROM thing WHERE kind != ?1
-               AND NOT EXISTS (SELECT 1 FROM link WHERE source = thing.id)";
-    db.execute(sql, [VALUE])?;
+/// Forgets what has nothing any more, except for values.
+pub(crate) fn forget_unlinked(db: &Connection) -> Result<(), Error> {
+    let sql = "DELETE FROM thing WHERE kind != 1
+               AND NOT EXISTS (SELECT 1 FROM link WHERE kind = ?1 AND source = thing.id)";
+    db.execute(sql, [HAS])?;
     Ok(())
 }
 
@@ -238,10 +255,17 @@ pub(crate) fn replace<'a>(
     all: impl Iterator<Item = (u32, &'a [Thing])>,
 ) -> Result<(), Error> {
     db.execute("DELETE FROM link WHERE kind = ?1", [HAS])?;
-    db.execute("DELETE FROM thing WHERE kind != ?1", [VALUE])?;
+    db.execute("DELETE FROM thing WHERE kind != 1", [])?;
+    // Nothing is there now, so nothing has to be looked for.
+    let mut made: HashMap<&Thing, i64> = HashMap::new();
     for (value, things) in all {
         for thing in things {
-            link(db, thing, value)?;
+            let source = match made.get(thing) {
+                Some(id) => *id,
+                None => create(db, thing)?,
+            };
+            made.insert(thing, source);
+            connect(db, source, value)?;
         }
     }
     Ok(())
@@ -312,12 +336,8 @@ fn convert(db: &Connection) -> Result<(), Error> {
         let Some(thing) = Thing::from_text(&text) else {
             continue;
         };
-        let needed = match &thing {
-            Thing::Group(conditions) => conditions.iter().filter_map(Clause::value).collect(),
-            Thing::Search(_) => Vec::new(),
-        };
         let mut whole = true;
-        for value in needed {
+        for value in thing.values() {
             whole &= exists(value)?;
         }
         if whole {

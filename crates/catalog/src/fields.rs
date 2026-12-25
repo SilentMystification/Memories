@@ -199,8 +199,15 @@ impl Catalog {
         let names = cleaned(field).zip(cleaned(value));
         self.command(move |w| {
             let (field, value) = names.ok_or(Error::NotFound)?;
-            let id = w.assign(&[], field, value)?;
-            graph::link(&w.db, &thing, id)?;
+            // A group of a value that was deleted a moment ago.
+            if !thing.values().all(|v| w.state.fields.value(v).is_some()) {
+                return Err(Error::NotFound);
+            }
+            let id = w.or_as_before(|w| {
+                let id = w.assign(&[], field, value)?;
+                graph::link(&w.db, &thing, id)?;
+                Ok(id)
+            })?;
             w.change_things(id, |things| {
                 if let Err(at) = things.binary_search(&thing) {
                     things.insert(at, thing);
@@ -324,11 +331,17 @@ impl Catalog {
             }
             // Names that are given up come first, because another value may need them.
             let known = |value: &Value| now.value(value.id).cloned();
-            for value in &target.values {
-                if known(value).is_some_and(|old| old.name != value.name) {
-                    let sql = "UPDATE thing SET name = ?1 WHERE id = ?2";
-                    db.execute(sql, params![value.name, value.id])?;
-                }
+            // Two may even have changed theirs, so all of them get one first that is longer
+            // than any other can be.
+            let renamed = |value: &&Value| known(value).is_some_and(|old| old.name != value.name);
+            let renamed: Vec<&Value> = target.values.iter().filter(renamed).collect();
+            let sql = "UPDATE thing SET name = ?1 WHERE id = ?2";
+            for value in &renamed {
+                let free = format!("{:0>1$}", value.id, LONGEST + 1);
+                db.execute(sql, params![free, value.id])?;
+            }
+            for value in &renamed {
+                db.execute(sql, params![value.name, value.id])?;
             }
             let mut take = db.prepare_cached("DELETE FROM member WHERE value = ?1 AND photo = ?2")?;
             let mut give = db.prepare_cached(
@@ -370,6 +383,7 @@ impl Catalog {
         self.command(move |w| {
             let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
             w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
+            graph::forget_unlinked(&w.db)?;
             let fixed = field <= COLOR
                 || [w.state.fields.keywords(), w.state.fields.flags()].contains(&Some(field));
             let last = w.state.fields.values_of(field).len() == 1 && !fixed;
@@ -394,6 +408,20 @@ impl Writer {
     fn store_things(&self) -> Result<(), Error> {
         let values = self.state.fields.values.iter();
         graph::replace(&self.db, values.map(|value| (value.id, &value.things[..])))
+    }
+
+    /// For commands of several steps: if a later one fails, the changes that the earlier
+    /// ones made in memory are taken back, as those on the disk are.
+    pub(crate) fn or_as_before<T>(
+        &mut self,
+        run: impl FnOnce(&mut Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let before = self.state.fields.clone();
+        let result = run(self);
+        if result.is_err() {
+            self.state.fields = before;
+        }
+        result
     }
 
     fn change_things(&mut self, value: u32, change: impl FnOnce(&mut Vec<Thing>)) {
