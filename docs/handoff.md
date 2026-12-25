@@ -2,6 +2,27 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## In progress: cloud/living-cloud
+Written 2026-12-25, at the end of a day on the user's laptop (i7-11800H, RTX 3050 and Intel UHD, 1920x1200 at 60 Hz). The user tried each build and said what to change. The sections "Clusters" and "Movement" in `docs/architecture.md` and "a living cloud" in `memory.md` say what was decided.
+
+**To do next, in this order:**
+
+1. **Group by location.** Asked for by the user, nothing of it is written yet. Wanted: use the GPS data in the photos, resolve it to the nearest city or town, and a slider for how fine it is. The plan:
+   - `ingest/metadata.rs`: read `GPSLatitude`, `GPSLongitude` and their `Ref`, as millionths of a degree. No location for exactly 0, 0, for values out of range and for a denominator of 0. Canon CR3 keeps it in the box `CMT4`.
+   - `catalog`: format 10 with `latitude`, `longitude` and `located` (0 for photos that nobody looked at yet), a column in `Columns`, and an upgrade step. Photos that are known already need another look at their headers: a job like `Work::HashRaw`, only when idle, that asks for a new layout when it found something.
+   - A new crate `places` with the towns built in, so that **no coordinate ever leaves the computer**. Data: `cities1000.zip`, `admin1CodesASCII.txt` and `countryInfo.txt` from https://download.geonames.org/export/dump/ (172,513 places, about 5 MB as a compact table sorted by cells of one degree). The licence is CC BY 4.0: name GeoNames in the settings and in the documents. Write the program that makes the table as an example of the crate.
+   - Steps of the slider: Neighborhood (all places), Town (without `PPLX`), City (nearest with 100,000 people in the same country), State (admin1), Country, Continent. Farther than 200 km from any place, or without GPS data: "Unknown place".
+   - `Criterion::Location(level)`, named `location:town` and so on in saved data. The settings show one button "Location", and the slider below it while it is chosen. `with_borrowed_facts` in `scene.rs` should also take the location from copies, as messengers remove it.
+   - Look up each place once per rounded coordinate: a million photos must not make the layout much slower.
+2. **The last viewed photos in memory.** The user asked for about 512 MB, so that zooming out and in again reads nothing from the disk. Found out: the GPU keeps originals already (1 GiB on discrete GPUs, 512 MiB on integrated ones, at most 32), and coming back does not load again. What still reads the file a second time is zooming in further than the size it was decoded for. Idea: decode the open photo completely in the background once it is shown. **The user has not been told this yet.** Add a test that coming back asks for nothing.
+3. **Speed on the Intel GPU.** The user wants to know how it performs alone. `MEMORIES_GPU=intel` chooses it, also for `zoom_speed`. The numbers have to be measured on the laptop, not in the cloud. The RTX 3050 needed 119 to 151 ms until an opened 24 MP photo showed, and 246 ms for 60 MP. Smooth Animation draws all frames now and takes several samples per pixel: watch its load there.
+4. **A rating shows its glow "immediately".** The photo shakes at once as an answer, but the delay of the glow itself was never measured.
+
+**Known:**
+- Two engine tests, `a_copy_of_a_disk_takes_its_place` and `folders_are_found_when_their_disk_gets_another_letter`, fail on this laptop with "Access is denied" when a folder is renamed. They fail the same way on `main` without these changes.
+- Photos and clouds get new places once with this version.
+- The strength of shaking and breathing was lowered several times at the user's wish ("subtle, not in your face"). Constants: `HOVERED`, `CLICKED`, `OPENED`, `BREATH`, `GROUP_BREATH` in `ui/src/motion.rs`, `SHAKE` in `ui/src/widgets.rs`.
+
 ## Cloud, marks, background and edge cases
 Written 2026-12-25. See "Movement", "In the background", "Marks" and "No duplicates" in `docs/architecture.md`.
 

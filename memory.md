@@ -2,6 +2,18 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-25: a living cloud (branch `cloud/living-cloud`)
+- Goal in the user's words: "the screen is never truly still and theres lots of visual feedback to the user's interactions", but "subtle not in yo face". **Movement belongs to the distance: "when we focus in we shouldnt distract the user with motion".**
+- One click selects a photo at any zoom, and the keys act on it. A double click enlarges it to the largest thumbnail size. A double click beside photos does nothing.
+- The wheel zooms in on the middle of the photo under the mouse. Once that fills the window, it zooms around the mouse, to see a part of it (chosen by the assistant, the user was told).
+- A photo under the mouse gets an outline and shakes once, slower and slower. A click is stronger, a double click the strongest. Buttons do the same, except those inside the settings.
+- Settings, "Animation": "Disable All Movement" turns off and greys out "Animated Movement" and "Animated Breathing". What answers in its place, such as the shaking, stays on.
+- Photo Density with Min and Max. Photos must not overlap at any density.
+- Clouds, and the photos in them, use their space well: no lines, no branches, no large holes, but no regular pattern either.
+- Names of groups are bold, counts italic. The user chooses the font and mixes own background colors.
+- A debug section can show the first-time setup again, filled with what is set up.
+- Builds first, tests after: the user does not want to wait for tests before trying something.
+
 ## 2026-12-25: cloud, marks, background
 - The user wants each photo to drift back and forth around its own spot, not to turn around a point, and computed efficiently. More chaos in the places, and a slight tilt that straightens while zooming in.
 - Color label: outline of that color. Stars: a glow behind the photo that grows with the rating. Both gone when the original replaces the thumbnail.
