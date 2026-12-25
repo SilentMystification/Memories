@@ -70,3 +70,10 @@ lto = "thin"
 # This is also the level that its authors recommend.
 [profile.release.package.libsqlite3-sys]
 opt-level = 2
+
+# Optimized like a release, but quick to build again after a small change. For
+# trying things out; see `docs/development.md`.
+[profile.quick]
+inherits = "release"
+lto = "off"
+incremental = true

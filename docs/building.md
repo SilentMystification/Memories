@@ -110,7 +110,7 @@ Complete CI runs of pull request #1 keep builds for all systems at the bottom of
 It holds the catalog, the thumbnails and `log.txt`. To start over, quit the app and delete the folder. Photos are never in it and are never changed, but **groups, tags, stars and colors exist only there**.
 
 ## How long it takes
-Cargo compiles on all processors by itself, and nothing has to be set. On 4 cores a complete release build took under 2 minutes; its longest step, the final optimization, kept 3.6 of them busy. `cargo build --release -p memories-app --timings` writes a chart of what waited for what. To leave room for other programs, use `cargo build -j 4`.
+Cargo compiles on all processors by itself, and nothing has to be set. On 4 cores a complete release build took under 2 minutes; its longest step, the final optimization, kept 3.6 of them busy. Another build of 105 s kept 3.8 of 4 busy on average, and fewer than four jobs ran for only 4 s, at the end. The one part that cannot be divided is SQLite, a single C file of about 60 s, and the rest is compiled beside it. `cargo build --release -p memories-app --timings` writes a chart of what waited for what. To leave room for other programs, use `cargo build -j 4`.
 
 ## If something goes wrong
 - **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` has the reason for a crash, the GPU that was chosen and what the first frames did. Each start replaces it. Set `MEMORIES_LOG=1` to see the same in the terminal.
