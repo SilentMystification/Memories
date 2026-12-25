@@ -765,6 +765,7 @@ impl Photos {
         }));
         if !matches!(movement, Movement::ZoomingOut | Movement::Panning) && !whole {
             self.want_neighbors(scene, look, wants);
+            self.want_all_of_it(scene, look, wants);
         }
     }
 
@@ -820,6 +821,41 @@ impl Photos {
                 near: true,
             });
         }
+    }
+
+    /// All pixels of the open photo, once it is there and nothing moves. Zooming in,
+    /// out and in again then never reads its file a second time. Not for one that
+    /// would push out most of the others that were viewed.
+    fn want_all_of_it(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
+        let open = look.focused.filter(|&i| i < scene.base.len());
+        let Some(open) = open.filter(|_| look.movement == Movement::Rest) else {
+            return;
+        };
+        let base = &scene.base[open];
+        let longest = base.width.max(base.height) * look.goal.view.zoom as f32;
+        let photo = scene.photo_id(open);
+        let (width, height) = scene.photo_size(open);
+        let all = width.max(height);
+        let some = self.have(photo);
+        let more = some.is_some_and(|(longest, full)| !full && longest < all);
+        // With its smaller versions, which take a third more.
+        let bytes = width as u64 * height as u64 * 16 / 3;
+        if longest < look.size[0].min(look.size[1]) / 2.0
+            || !more
+            || bytes > self.limit / 4
+            || wants
+                .iter()
+                .any(|want| want.photo == photo && matches!(want.source, Source::Original(_)))
+        {
+            return;
+        }
+        wants.push(Want {
+            photo,
+            source: Source::Original(all),
+            // After the neighbors, which show sooner.
+            rank: MAX_REQUESTED as u32 + 1,
+            near: true,
+        });
     }
 
     fn upload_thumbs(&mut self, gpu: &Gpu, now: f64) {

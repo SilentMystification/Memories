@@ -519,6 +519,47 @@ fn the_wheel_zooms_in_on_the_photo_under_the_mouse() {
     assert!((after[0] - before[0]).hypot(after[1] - before[1]) < 0.01);
 }
 
+/// The mouse is at the outer edge of a photo, so the photo leaves it on the way to the
+/// middle. Changes of the library, as during an import, must not make the wheel
+/// forget which one it was.
+#[test]
+fn the_wheel_keeps_its_photo_when_the_library_changes() {
+    let Some(mut test) = Test::new() else { return };
+    let away = |t: &Test, i: usize| {
+        let [x, y] = t.viewer.photo_position(i);
+        [x - 400.0, y - 300.0]
+    };
+    let far = |t: &Test, i: usize| {
+        let [x, y] = away(t, i);
+        x.hypot(y)
+    };
+    let photo = (0..9)
+        .max_by(|a, b| far(&test, *a).total_cmp(&far(&test, *b)))
+        .unwrap();
+    test.tap(Mouse, test.viewer.photo_position(photo));
+    assert_eq!(test.viewer.selected(), Some(photo));
+    let ([x, y], [dx, dy]) = (test.viewer.photo_position(photo), away(&test, photo));
+    // Nearly a third of its longer side farther out than its middle.
+    let out = 0.27 * test.viewer.view().zoom as f32 / dx.hypot(dy);
+    let at = [x + dx * out, y + dy * out];
+    let start = far(&test, photo);
+    test.input(Input::Key(Key::Digit(3)));
+    for _ in 0..4 {
+        test.input(Input::Wheel(at, 1.0));
+    }
+    test.until("stars", |t| !t.viewer.scene().marks.is_empty());
+    test.rest();
+    for _ in 0..7 {
+        test.input(Input::Wheel(at, 1.0));
+        test.rest();
+    }
+    assert!(
+        far(&test, photo) < 0.3 * start,
+        "{} of {start}",
+        far(&test, photo)
+    );
+}
+
 #[test]
 fn the_user_mixes_a_background() {
     let Some(mut test) = Test::new() else { return };
@@ -2431,6 +2472,54 @@ fn the_neighbors_of_an_open_photo_are_made_ready() {
     }
     assert!(alphas.windows(2).all(|a| a[0] <= a[1]), "{alphas:?}");
     assert_eq!(alphas.last(), Some(&1.0));
+}
+
+/// The photos that were viewed last stay in memory, with all of their pixels.
+#[test]
+fn coming_back_to_a_photo_reads_nothing_again() {
+    let Some(mut test) = Test::new() else { return };
+    let known: Vec<_> = (0..9).map(|i| test.viewer.scene().photo_id(i)).collect();
+    let file = jpeg(&JpegSpec {
+        width: 3000,
+        height: 2000,
+        seed: 77,
+        ..Default::default()
+    });
+    std::fs::write(test.photos.join("large.jpg"), file).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the large photo", |t| {
+        t.viewer.scene().base.len() == 10 && t.shared.progress().thumbs_left == 0
+    });
+    test.quiet();
+    test.rest();
+    let scene = test.viewer.scene();
+    let large = (0..10)
+        .find(|&i| !known.contains(&scene.photo_id(i)))
+        .unwrap();
+    let photo = scene.photo_id(large);
+    let at = test.viewer.photo_position(large);
+    test.double_tap(Mouse, at);
+    assert_eq!(test.viewer.focused(), Some(large));
+    // First what the window needs, then the rest, without zooming in.
+    test.until("some of it", |t| t.shared.original_size(photo).is_some());
+    test.until("all of it", |t| t.shared.original_size(photo) == Some(3000));
+
+    for _ in 0..2 {
+        test.input(Input::Key(Key::Home));
+        for _ in 0..90 {
+            test.unheard();
+            assert_eq!(test.asked(large), [0; 0], "zooming out");
+        }
+        for _ in 0..30 {
+            test.wheel(large, 1.0);
+            for _ in 0..3 {
+                test.unheard();
+                assert_eq!(test.asked(large), [0; 0], "zooming in");
+            }
+        }
+        assert!(test.longest(large) > 2000.0, "{}", test.longest(large));
+        assert_eq!(test.shared.original_size(photo), Some(3000));
+    }
 }
 
 /// Every key, and a tap, a long press and the wheel all over the window.

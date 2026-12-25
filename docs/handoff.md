@@ -11,7 +11,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
   - Two tests used a position from before a photo drifted, or looked for a shake after it was over.
   - `growth_and_new_ones_change_little` was right: large new groups were put at the edge and wasted space. `settle.rs` now pushes the edge inwards (`draw_in`). The worst case grew 1.26 times instead of 1.52. Years inside a device needed up to 1.93 times the width of a new arrangement, now about 1.08.
   - The closest photo density (65%) moves photos a little more than the test allowed: half of them by 0.61 of a photo. Only that limit was raised.
-- `the_wheel_zooms_in_on_the_photo_under_the_mouse` never failed in the cloud, so the cause on the laptop is **not proven**. Found on the way and corrected: when the library changed during a zoom, for example at the end of an import, the wheel forgot its photo and took the one that was under the mouse by then.
+- `the_wheel_zooms_in_on_the_photo_under_the_mouse` never failed in the cloud, so the cause on the laptop is **not proven**. Found on the way and corrected: when the library changed during a zoom, for example at the end of an import, the wheel forgot its photo and took what was under the mouse by then (test: `the_wheel_keeps_its_photo_when_the_library_changes`).
 - The wheel zooms between the mouse and the middle of the photo while that is small.
 - Grouping by location, and keywords. See `docs/architecture.md`.
 
@@ -32,7 +32,7 @@ Written 2026-12-25, at the end of a day on the user's laptop (i7-11800H, RTX 305
 **To do next, in this order:**
 
 1. **Group by location.** Done, see "In progress: cloud/location-grouping".
-2. **The last viewed photos in memory.** The user asked for about 512 MB, so that zooming out and in again reads nothing from the disk. Found out: the GPU keeps originals already (1 GiB on discrete GPUs, 512 MiB on integrated ones, at most 32), and coming back does not load again. What still reads the file a second time is zooming in further than the size it was decoded for. Idea: decode the open photo completely in the background once it is shown. **The user has not been told this yet.** Add a test that coming back asks for nothing.
+2. **The last viewed photos in memory.** Done. The GPU kept them already. New: an opened photo is decoded completely in the background once it is at rest, unless it needs more than a quarter of the memory for originals. Test: `coming_back_to_a_photo_reads_nothing_again`. **Not verified on the laptop:** a 24 MP photo takes 128 MB, so the Intel GPU (512 MiB) keeps about 4 of them completely, and the RTX 3050 (1 GiB) about 8. Whether the extra decoding can be noticed was not tried.
 3. **Speed on the Intel GPU.** The user wants to know how it performs alone. `MEMORIES_GPU=intel` chooses it, also for `zoom_speed`. The numbers have to be measured on the laptop, not in the cloud. The RTX 3050 needed 119 to 151 ms until an opened 24 MP photo showed, and 246 ms for 60 MP. Smooth Animation draws all frames now and takes several samples per pixel: watch its load there.
 4. **A rating shows its glow "immediately".** The photo shakes at once as an answer, but the delay of the glow itself was never measured.
 
