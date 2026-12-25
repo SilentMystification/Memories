@@ -753,6 +753,73 @@ fn refuses_a_newer_format() {
     assert!(matches!(Catalog::open(&path), Err(Error::NewerFormat(99))));
 }
 
+#[test]
+fn goes_back_to_a_backup() {
+    use memories_catalog::backup::{back_up, backups, restore, Reason, CATALOG};
+    let dir = tempfile::tempdir().unwrap();
+    let (library, folder) = (dir.path().join("library"), dir.path().join("backups"));
+    std::fs::create_dir(&library).unwrap();
+    let path = library.join(CATALOG);
+    let catalog = Catalog::open(&path).unwrap();
+    let photos = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog
+        .put_photos(photos, vec![photo("a"), photo("b")])
+        .wait()
+        .unwrap();
+    catalog.assign(ids.clone(), "Group", "Rome").wait().unwrap();
+    let then = catalog.snapshot();
+
+    // While it is open, and with changes that are not in the main file yet.
+    let backup = back_up(&path, &folder, Reason::Usual).unwrap();
+    let new = catalog.put_photos(photos, vec![photo("c")]).wait().unwrap()[0];
+    let rome = then
+        .fields
+        .values
+        .iter()
+        .find(|v| v.name == "Rome")
+        .unwrap()
+        .id;
+    catalog.remove_value(rome).wait().unwrap();
+    drop(catalog);
+
+    restore(&library, &folder, &backup).unwrap();
+    let catalog = Catalog::open(&path).unwrap();
+    let now = catalog.snapshot();
+    assert_eq!((&now.photos, &now.fields), (&then.photos, &then.fields));
+    // The number of a photo that is gone now is not given to another one.
+    let other = catalog.put_photos(photos, vec![photo("d")]).wait().unwrap()[0];
+    assert!(other > new, "{other:?} {new:?}");
+    drop(catalog);
+
+    // And back again.
+    let before = backups(&folder);
+    let before = before.iter().find(|b| b.reason == Reason::Restore).unwrap();
+    restore(&library, &folder, &before.path).unwrap();
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos.len(), 3);
+    drop(catalog);
+
+    // What is no backup changes nothing.
+    let whole = std::fs::read(&backup).unwrap();
+    let bad = dir.path().join("bad.db");
+    let mut damaged = whole.clone();
+    damaged[4096..12_288].fill(7);
+    for bytes in [&b"nothing"[..], &[], &whole[..whole.len() / 2], &damaged] {
+        std::fs::write(&bad, bytes).unwrap();
+        let state = std::fs::read(&path).unwrap();
+        assert!(restore(&library, &folder, &bad).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), state);
+    }
+    // A damaged library is no reason not to.
+    std::fs::write(&path, "damaged").unwrap();
+    restore(&library, &folder, &backup).unwrap();
+    assert_eq!(Catalog::open(&path).unwrap().snapshot().photos.len(), 2);
+    assert_eq!(
+        std::fs::read(library.join("catalog-damaged.db")).unwrap(),
+        b"damaged"
+    );
+}
+
 /// What another program says is followed, but never against the user.
 #[test]
 fn a_source_is_followed_and_the_user_is_right() {
@@ -867,7 +934,40 @@ fn measure_a_million_photos() {
     let start = Instant::now();
     assert_eq!(catalog.snapshot().shown().len(), 1_000_000);
     println!("shown: {:?}", start.elapsed());
+    let memory = || {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let line = status.lines().find(|line| line.starts_with("VmRSS"));
+        line.unwrap_or("memory unknown").to_owned()
+    };
+    println!("open: {}", memory());
+    let kept: Vec<_> = (0..5)
+        .map(|i| {
+            let photo = catalog.snapshot().photos.id[i];
+            catalog.assign(vec![photo], "Group", "Rome").wait().unwrap();
+            catalog.snapshot()
+        })
+        .collect();
+    println!(
+        "{} snapshots kept, groups changed: {}",
+        kept.len(),
+        memory()
+    );
+    let kept: Vec<_> = (0..5)
+        .map(|i| {
+            let new = photo(&format!("new {i}"));
+            catalog.put_photos(folder, vec![new]).wait().unwrap();
+            catalog.snapshot()
+        })
+        .collect();
+    println!("{} snapshots kept, photos added: {}", kept.len(), memory());
+    drop(kept);
+    println!("none kept: {}", memory());
     let ids = catalog.snapshot().photos.id.clone();
+    let start = Instant::now();
+    let reason = memories_catalog::backup::Reason::Usual;
+    let backup = memories_catalog::backup::back_up(&path, dir.path(), reason).unwrap();
+    let size = std::fs::metadata(backup).unwrap().len() >> 20;
+    println!("backup: {size} MB, {:?}", start.elapsed());
     let source = catalog.add_source("/l.lrcat".into(), true).wait().unwrap();
     let all = || {
         let some = |field: &str, value: &str, nth: usize| Given {

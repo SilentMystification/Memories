@@ -138,6 +138,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Add the selected or open photo to a group | menu | menu | G |
 | Undo, do it again | top of the settings | top of the settings | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
+| Back up, go back to a backup | "Backup" in the settings | the same | S, then Tab |
 | Import from Lightroom, once or linked | button in the settings, or drop the catalog | the same | S, then Tab |
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |

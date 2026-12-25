@@ -25,9 +25,11 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 
 - **Lightroom:** a catalog is imported once or stays linked, as the user chooses. See "Lightroom" in `docs/architecture.md`.
 - The catalog has format 12 now.
+- **Backups:** one each day and before each change of the format, by hand, also into a second folder, and the way back. See "Backups" in `docs/architecture.md`.
 - **The log** is in one place, with levels for the console and the file. See "The log" in `docs/development.md`. It replaces the `log.txt` that was always written.
 
 **Not verified:**
+- Choosing a second folder or a file for backups with the dialog of the system.
 - The console on Windows (`crates/log/src/console.rs`), and the logs of Android and iOS. The code for Windows compiles, the others were not compiled.
 - **A real Lightroom catalog.** All tests use catalogs made by `crates/lightroom/src/sample.rs`, after a public description of older versions. The user has Lightroom Classic but no catalog at hand now. To try first: the numbers in the notice after the import, color labels, collections, and whether `-wal` files stay after Lightroom is closed, which would block the import.
 - Paths of real catalogs on Windows and macOS, above all names with accents on macOS, which can be written in two ways.
@@ -43,6 +45,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - Speed on a real library.
 
 **Known limits:**
+- **Memory.** Asked by the user: what happens if there is not enough for all snapshots? The system swaps, then ends the program; saved data is safe. Measured with 1M photos, only the catalog: about 400 MB open (with the test itself), nothing more for snapshots after changes of groups, 137 MB for each one after photos were added, because `Columns` is copied as a whole. The layout and the index of the thumbnails were not measured. To do, in this order: a limit in bytes for the history of undo (200 states now), `Columns` in blocks that are shared, and giving memory back when there is little.
 - Taking over what Lightroom says took 19 s for 1M photos and 2.3M values, once. The engine does nothing else during that: photos can be looked at, but new thumbnails wait. When nothing has changed it took 0.9 s.
 - Which places are only parts of a city comes from data of 2020, so newer ones count as towns. See "The table of places" in `docs/building.md`.
 - `draw_in` took 1 to 2 s for 330 groups in one level that were very loose, on a worker and not the UI. Usual cases took milliseconds.

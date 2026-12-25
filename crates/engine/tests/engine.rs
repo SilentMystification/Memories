@@ -4,6 +4,7 @@ use memories_engine::{
     Lightroom, ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble,
     View, Volume, Want, MAIN_VIEW,
 };
+use memories_engine::{restore_backup, Backup, Reason};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -71,6 +72,7 @@ struct Ui {
     steps: Vec<String>,
     lightroom: Vec<Lightroom>,
     linked: Vec<(u32, std::path::PathBuf)>,
+    backups: Vec<Backup>,
 }
 
 impl Ui {
@@ -109,6 +111,7 @@ impl Ui {
             steps: Vec::new(),
             lightroom: Vec::new(),
             linked: Vec::new(),
+            backups: Vec::new(),
         }
     }
 
@@ -138,6 +141,7 @@ impl Ui {
                     Event::Importer(text) => self.importer.push(text),
                     Event::Lightroom(news) => self.lightroom.push(news),
                     Event::Linked(all) => self.linked = all,
+                    Event::Backups(all, _) => self.backups = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
@@ -577,6 +581,62 @@ fn something_else_than_a_lightroom_catalog_is_refused() {
     ui.until("another", |ui| {
         ui.problems.len() == 2 && ui.linked.is_empty()
     });
+}
+
+#[test]
+fn there_is_a_backup_each_day_and_one_can_go_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    (0..3).for_each(|i| write_photo(&photos.join(format!("{i}.jpg")), i, 1));
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    ui.until("the first one", |ui| ui.backups.len() == 1);
+    drop(ui);
+
+    // Not at each start.
+    let second = dir.path().join("other disk/backups");
+    let mut ui = Ui::start(&data);
+    ui.until_imported(3);
+    let ids = ui.scene.snapshot.photos.id.to_vec();
+    ui.engine.assign(ids, "Group", "Rome");
+    let rome = |ui: &Ui| {
+        ui.scene
+            .snapshot
+            .fields
+            .values
+            .iter()
+            .any(|v| v.name == "Rome")
+    };
+    ui.until("a group", rome);
+    assert_eq!(ui.backups.len(), 1);
+    // Their names have seconds.
+    std::thread::sleep(Duration::from_millis(1100));
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.backup = Some(second.clone());
+    ui.engine.set_preferences(preferences);
+    ui.engine.back_up();
+    ui.until("another one", |ui| ui.backups.len() == 2);
+    let [with, without] = &ui.backups[..] else {
+        panic!()
+    };
+    let (with, without) = (with.path.clone(), without.path.clone());
+    let copy = second.join(with.file_name().unwrap());
+    assert_eq!(fs::read(&copy).unwrap(), fs::read(&with).unwrap());
+    drop(ui);
+
+    restore_backup(&data, &without).unwrap();
+    let mut ui = Ui::start(&data);
+    ui.until_imported(3);
+    assert!(!rome(&ui));
+    assert_eq!(ui.progress.thumbs_done, 0, "thumbnails are still good");
+    let reasons: Vec<Reason> = ui.backups.iter().map(|b| b.reason).collect();
+    assert_eq!(reasons, [Reason::Restore, Reason::Usual, Reason::Usual]);
+    drop(ui);
+    restore_backup(&data, &copy).unwrap();
+    let mut ui = Ui::start(&data);
+    ui.until("the group again", rome);
+    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
 #[test]
@@ -1530,6 +1590,7 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     assert_eq!(sizes(&ui.scene, 1), expected);
     assert_eq!(ui.scene.snapshot.photos, known);
     assert_eq!(ui.progress.thumbs_done, 0, "nothing is made again");
+    assert!(ui.backups.iter().any(|b| b.reason == Reason::Upgrade));
     assert_eq!(listing(&photos), before);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
@@ -1611,8 +1672,9 @@ fn everything_can_have_keywords() {
     let (home_group, holiday) = (find(&ui, "Home"), find(&ui, "Holiday"));
     ui.engine.tag(home_group, "Holiday");
     ui.engine.tag(holiday.clone(), "Home");
-    ui.until("the circle", |ui| sizes(&ui.scene, 1)[0] == ("Holiday", 5));
-    assert_eq!(sizes(&ui.scene, 1)[1], ("Home", 5));
+    // One of them can be shown before the other.
+    let circle = [("Holiday", 5), ("Home", 5)];
+    ui.until("the circle", |ui| sizes(&ui.scene, 1)[..2] == circle);
     ui.engine.untag(holiday, home);
     ui.until("no circle", |ui| sizes(&ui.scene, 1)[1] == ("Home", 3));
     ui.engine.untag(germany, home);

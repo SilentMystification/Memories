@@ -8,6 +8,7 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Value};
+use std::path::PathBuf;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
@@ -107,6 +108,8 @@ pub enum Answer {
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
+    /// Goes back to this backup.
+    Restore(PathBuf),
     /// Everything stays as it is.
     Nothing,
 }

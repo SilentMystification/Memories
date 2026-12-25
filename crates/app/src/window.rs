@@ -2,7 +2,7 @@
 
 use crate::system::SystemNotices;
 use crate::{place, platform};
-use memories_engine::{Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
+use memories_engine::{restore_backup, Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
 use memories_profile::scope;
@@ -36,6 +36,10 @@ enum UserEvent {
     Import(WindowId, PathBuf),
     /// Where photos are copied to.
     Library(PathBuf),
+    /// Another folder for backups.
+    BackupFolder(PathBuf),
+    /// A backup to go back to, if the user is sure.
+    Backup(WindowId, PathBuf),
     /// A folder for the library itself.
     Place(PathBuf),
     /// How much of the library is copied, and where to.
@@ -352,6 +356,19 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Import(id, path));
                     });
                 }
+                Action::PickBackupFolder => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::BackupFolder(path));
+                    });
+                }
+                Action::PickBackup => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_backup(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Backup(id, path));
+                    });
+                }
+                Action::Restore(backup) => return running.go_back(backup),
                 Action::PickLibrary => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -470,7 +487,10 @@ impl Running {
     /// The user has picked a folder for the library. Opens the one that is there, or
     /// else takes the present one along.
     fn place_picked(&mut self, picked: &Path) {
-        if matches!(self.shared.absence(), Some(Absence::Copying(..))) {
+        if matches!(
+            self.shared.absence(),
+            Some(Absence::Copying(..) | Absence::Restoring)
+        ) {
             return;
         }
         let photos: Vec<PathBuf> = self
@@ -525,6 +545,23 @@ impl Running {
                     UserEvent::Moved(from, text)
                 }
             });
+        });
+    }
+
+    /// Closes the library, puts a backup in the place of its catalog, and opens it again.
+    fn go_back(&mut self, backup: PathBuf) {
+        let old = self.exchange(Engine::idle());
+        self.shared.set_absence(Some(Absence::Restoring));
+        let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            // Closes the files.
+            drop(old);
+            let text = match restore_backup(&folder, &backup) {
+                Ok(()) => "The library is as it was in the backup".into(),
+                Err(error) => format!("Nothing has changed. The backup cannot be used: {error}"),
+            };
+            info!("{}: {text}", backup.display());
+            let _ = proxy.send_event(UserEvent::Moved(folder, text));
         });
     }
 
@@ -903,6 +940,12 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Library(path) => running.shared.library_picked(path),
+            UserEvent::BackupFolder(path) => running.shared.backup_picked(Some(path)),
+            UserEvent::Backup(window, path) => {
+                if let Some(open) = running.window(window) {
+                    open.viewer().ask_to_restore(path, None);
+                }
+            }
             UserEvent::Place(path) => running.place_picked(&path),
             UserEvent::Copied(folder, share) => {
                 running

@@ -172,6 +172,15 @@ pub fn draw_absence(
         answer,
     };
     let (heading, text, buttons) = match absence {
+        Absence::Restoring => (
+            "Going back to the backup",
+            [
+                "This takes a moment.".into(),
+                "The state until now is backed up first.".into(),
+                "Please leave Memories open.".into(),
+            ],
+            Vec::new(),
+        ),
         Absence::Missing(path) => (
             "Where is your library?",
             [

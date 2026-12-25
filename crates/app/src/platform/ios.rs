@@ -52,6 +52,8 @@ pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 pub fn pick_lightroom(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
+pub fn pick_backup(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
+
 pub fn photo_folders() -> Vec<PathBuf> {
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let own = home.map(|home| home.join("Documents"));

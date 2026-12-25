@@ -42,6 +42,20 @@ pub use things::{PlaceKeys, Searches};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
 
+pub use memories_catalog::backup::{Backup, Reason};
+
+/// Folder for backups, inside that of the library.
+pub const BACKUPS: &str = "backups";
+
+/// Goes back to a backup. The library must not be open, and nobody may wait for this in
+/// the user interface. The present state is backed up first.
+pub fn restore_backup(library: &Path, backup: &Path) -> Result<(), String> {
+    let folder = library.join(BACKUPS);
+    let done = memories_catalog::backup::restore(library, &folder, backup);
+    memories_catalog::backup::tidy(&folder);
+    done.map_err(|error| error.to_string())
+}
+
 /// Folder for recordings of the speed, inside that of the library.
 pub const PROFILES: &str = "profiles";
 #[doc(hidden)]
@@ -49,7 +63,7 @@ pub use volumes::{ListVolumes, Volume};
 
 use coordinator::Command;
 use memories_log::Levels;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
@@ -97,6 +111,8 @@ pub struct Preferences {
     pub skipped: Vec<String>,
     /// Where photos are copied or moved to, if the user has chosen a place.
     pub library: Option<PathBuf>,
+    /// Another folder that gets each backup too, best on another disk.
+    pub backup: Option<PathBuf>,
     /// What is logged. Only the UI interprets it.
     pub log: Levels,
 }
@@ -132,6 +148,7 @@ impl Default for Preferences {
             silenced: Vec::new(),
             skipped: Vec::new(),
             library: None,
+            backup: None,
             log: Levels::OFF,
         }
     }
@@ -223,6 +240,9 @@ pub enum Event {
     /// The catalogs of Lightroom that are linked, with their numbers. At the start and
     /// after each change.
     Linked(Vec<(u32, PathBuf)>),
+    /// All backups in the folder of the library, the latest first. At the start, and when
+    /// there is a new one. `true` if the user has asked for that.
+    Backups(Vec<Backup>, bool),
     /// Answer to [`Engine::save_profile`]: the file, or why there is none.
     Profiled(Result<PathBuf, String>),
     /// Something the user should know, such as a full disk.
@@ -346,6 +366,11 @@ impl Engine {
     /// The catalog is only read, and what the user changes here stays.
     pub fn import_lightroom(&self, catalog: PathBuf, linked: bool) {
         self.send(Command::Lightroom(catalog, linked));
+    }
+
+    /// Makes a backup now. There is one each day anyway.
+    pub fn back_up(&self) {
+        self.send(Command::BackUp);
     }
 
     /// Follows a catalog of [`Event::Linked`] no more. What it has given stays.

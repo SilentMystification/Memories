@@ -2381,6 +2381,41 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
     assert!(test.viewer.target_rect(TABS).is_none());
 }
 
+#[test]
+fn backups_are_made_and_restored_from_the_settings() {
+    const NOW: u64 = 70;
+    const FILE: u64 = 71;
+    const FOLDER: u64 = 72;
+    const RESTORE: u64 = 1 << 23;
+    const YES: u64 = 3011;
+    let Some(mut test) = Test::new() else { return };
+    let second = test.photos.with_file_name("second");
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Touch, FOLDER);
+    assert_eq!(test.viewer.take_actions(), [Action::PickBackupFolder]);
+    test.shared.backup_picked(Some(second.clone()));
+    test.until("a backup", |t| t.titles().contains(&"Backup made"));
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 1);
+    test.tap_control(Mouse, FOLDER);
+    assert_eq!(test.shared.preferences().backup, None);
+    test.quiet();
+    test.tap_control(Touch, NOW);
+    test.until("another one", |t| t.titles().contains(&"Backup made"));
+    assert_eq!(std::fs::read_dir(&second).unwrap().count(), 1);
+    test.tap_control(Mouse, FILE);
+    assert_eq!(test.viewer.take_actions(), [Action::PickBackup]);
+
+    // Asks first.
+    test.tap_control(Touch, RESTORE);
+    assert!(test.viewer.take_actions().is_empty());
+    test.tap_control(Touch, YES);
+    let [Action::Restore(path)] = &test.viewer.take_actions()[..] else {
+        panic!("nothing is restored");
+    };
+    assert!(path.exists());
+}
+
 /// The levels belong to the whole process, so this is the only test that changes them.
 #[test]
 fn the_log_has_two_levels() {

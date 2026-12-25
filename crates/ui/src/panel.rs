@@ -7,11 +7,12 @@ use crate::theme::{alpha, Hsv, Own, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    Criterion, FolderId, Level, Preferences, Progress, Snapshot, ThumbSize, MAX_LEVELS,
-    PLACES_CREDIT,
+    Backup, Criterion, FolderId, Level, Preferences, Progress, Reason, Snapshot, ThumbSize,
+    MAX_LEVELS, PLACES_CREDIT,
 };
 use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// Logical pixels.
 const WIDTH: f32 = 400.0;
@@ -31,6 +32,13 @@ pub enum Change {
     Lightroom,
     /// Follow this one no more.
     Unlink(u32),
+    BackUp,
+    /// Choose another folder for backups, or have none.
+    BackupFolder(bool),
+    /// Choose the file of a backup.
+    PickBackup,
+    /// Go back to one of those that are listed.
+    Restore(usize),
     Rescan,
     FindDuplicates,
     EnableFolder(FolderId, bool),
@@ -85,6 +93,12 @@ const LOG: Id = 56;
 const FONTS: Id = 1 << 20;
 /// Catalogs of Lightroom count up from here.
 const LINKED: Id = 1 << 22;
+/// So do backups.
+const BACKUPS: Id = 1 << 23;
+/// More of them would only be in the way.
+const MOST_BACKUPS: usize = 6;
+/// Four buttons.
+const BACKUP: Id = 70;
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
@@ -101,6 +115,8 @@ pub struct Shown<'a> {
     pub recording: bool,
     /// Catalogs of Lightroom that are followed.
     pub linked: &'a [(u32, PathBuf)],
+    /// The latest first.
+    pub backups: &'a [Backup],
 }
 
 impl Panel {
@@ -580,6 +596,61 @@ impl Panel {
             ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
             y += 24.0 * s;
         }
+        heading(ui, &mut y, "Backup");
+        let last = shared.backups.iter().find(|b| b.reason == Reason::Usual);
+        let text = last.map_or("No backup yet".into(), |last| {
+            format!("Last one {}", ago(last.made.elapsed().unwrap_or_default()))
+        });
+        let note = "Each day: groups, stars, keywords and settings, not your photos";
+        ui.two_lines(left, y + target / 2.0, width, &text, note);
+        y += target + gap;
+        let desktop = !cfg!(any(target_os = "android", target_os = "ios"));
+        let wide = if desktop { half } else { width };
+        let now = Rect::new(left, y, wide, target);
+        if ui.button(BACKUP, now, None, "Back up now", false) {
+            change = Some(Change::BackUp);
+        }
+        if desktop {
+            let file = Rect::new(left + half + gap, y, half, target);
+            if ui.button(BACKUP + 1, file, None, "Restore from a file", false) {
+                change = Some(Change::PickBackup);
+            }
+            y += target + gap;
+            let label = "Also into another folder";
+            let button = 104.0 * s;
+            let second = preferences.backup.as_ref();
+            let note = second.map_or("Best on another disk".into(), |path| {
+                path.display().to_string()
+            });
+            let (middle, room) = (y + target / 2.0, width - button - gap);
+            ui.two_lines(left, middle, room, label, &note);
+            let rect = Rect::new(left + width - button, y, button, target);
+            let name = if second.is_some() {
+                "Stop"
+            } else {
+                "Choose…"
+            };
+            if ui.button(BACKUP + 2, rect, None, name, false) {
+                change = Some(Change::BackupFolder(second.is_none()));
+            }
+        }
+        y += target + gap;
+        for (i, backup) in shared.backups.iter().take(MOST_BACKUPS).enumerate() {
+            let button = 104.0 * s;
+            let note = match backup.reason {
+                Reason::Usual => "",
+                Reason::Upgrade => "Before a new version",
+                Reason::Restore => "Before you went back to another one",
+            };
+            let (middle, room) = (y + target / 2.0, width - button - gap);
+            ui.two_lines(left, middle, room, &backup.date, note);
+            let rect = Rect::new(left + width - button, y, button, target);
+            if ui.button(BACKUPS + i as Id, rect, None, "Restore", false) {
+                change = Some(Change::Restore(i));
+            }
+            y += target + gap;
+        }
+
         heading(ui, &mut y, "Debug");
         let setup = Rect::new(left, y, width, target);
         if ui.button(33, setup, None, "Show first-time setup", false) {
@@ -639,6 +710,19 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Location(_) => "Location",
         Criterion::Trip => "Trip",
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
+    }
+}
+
+fn ago(time: Duration) -> String {
+    let some = |count: u64, name: &str| {
+        let end = if count == 1 { "" } else { "s" };
+        format!("{count} {name}{end} ago")
+    };
+    match time.as_secs() / 60 {
+        0 => "just now".into(),
+        minutes @ 1..60 => some(minutes, "minute"),
+        minutes @ 60..1440 => some(minutes / 60, "hour"),
+        minutes => some(minutes / 1440, "day"),
     }
 }
 

@@ -5,6 +5,7 @@
 //! transaction. After each transaction a new immutable [`Snapshot`] is
 //! published; readers keep using the one they have.
 
+pub mod backup;
 mod columns;
 pub mod fields;
 mod sources;

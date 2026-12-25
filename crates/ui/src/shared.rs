@@ -10,8 +10,8 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences, Progress, Scene,
-    Source, ViewId, Want, MAIN_VIEW,
+    Backup, Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences, Progress,
+    Scene, Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -30,6 +30,8 @@ pub enum Absence {
     Missing(PathBuf),
     /// It is copied to this folder, and how much of it is done.
     Copying(PathBuf, f64),
+    /// It goes back to a backup.
+    Restoring,
 }
 
 pub struct Shared {
@@ -53,6 +55,8 @@ pub struct Shared {
     /// A recording of the speed has ended and is being written.
     saving_recording: bool,
     log_is_given: bool,
+    /// The latest first.
+    pub(crate) backups: Vec<Backup>,
     /// Catalogs of Lightroom that are followed.
     pub(crate) linked: Vec<(u32, PathBuf)>,
     /// See [`Shared::set_hidden`].
@@ -131,6 +135,7 @@ impl Shared {
             overlay: Overlay::default(),
             saving_recording: false,
             log_is_given: false,
+            backups: Vec::new(),
             linked: Vec::new(),
             hidden: false,
             activity: Activity::default(),
@@ -379,6 +384,20 @@ impl Shared {
         self.engine.watch_stats(on && !self.hidden);
     }
 
+    /// The user has picked another folder that gets the backups too, or none. The first one
+    /// is made at once.
+    pub fn backup_picked(&mut self, folder: Option<PathBuf>) {
+        let some = folder.is_some();
+        let new = Preferences {
+            backup: folder,
+            ..self.preferences.clone()
+        };
+        self.set_preferences(new);
+        if some {
+            self.engine.back_up();
+        }
+    }
+
     /// The program was started with levels for the log. They count until the user
     /// chooses others.
     pub fn keep_log_levels(&mut self) {
@@ -494,6 +513,15 @@ impl Shared {
                 }
                 Event::Importer(text) => self.importer = Some(text),
                 Event::Linked(all) => self.linked = all,
+                Event::Backups(all, asked) => {
+                    self.backups = all;
+                    if asked {
+                        let last = self.backups.first();
+                        let path = last.map(|b| b.path.display().to_string());
+                        self.notices
+                            .confirm_with("Backup made", path.unwrap_or_default());
+                    }
+                }
                 Event::Lightroom(news) => {
                     let (title, note) = lightroom_news(&news);
                     self.notices.confirm_with(&title, note);

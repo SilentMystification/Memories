@@ -12,8 +12,8 @@ use crate::things;
 use crate::tiny::TinyAtlas;
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
-use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, MAIN_VIEW};
-use memories_catalog::{fields, Catalog, Condition, Source as Origin};
+use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW};
+use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
 use memories_ingest::FoundFile;
@@ -53,6 +53,10 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
 const WATCH_DELAY: Duration = Duration::from_secs(3);
+/// Time between two backups.
+const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// After one that has failed.
+const BACKUP_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// Time between two looks whether a linked catalog of Lightroom has changed.
 const LINK_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -90,6 +94,9 @@ pub(crate) enum Command {
     Want(Vec<Want>),
     WatchStats(bool),
     SaveProfile,
+    BackUp,
+    /// Whether that was possible.
+    BackedUp(bool),
     Sampled(Box<Stats>),
     Quit,
 
@@ -257,6 +264,8 @@ struct Coordinator {
     look_at: Instant,
     /// The user knows that these cannot be read.
     told: HashSet<u32>,
+    back_up_at: Instant,
+    backing_up: bool,
     failed: HashSet<PhotoId>,
 
     /// Files that need a look for damage. Done when idle.
@@ -297,7 +306,16 @@ pub(crate) fn run(
     outside: Outside,
 ) {
     let started = Instant::now();
+    // Also if the library cannot be opened, because then they are needed.
+    let known = backup::backups(&data_dir.join(BACKUPS));
+    let last = known.iter().find(|b| b.reason == backup::Reason::Usual);
+    // The clock may have been wrong.
+    let age = last.map_or(BACKUP_INTERVAL, |b| b.made.elapsed().unwrap_or_default());
     let opened = open(&data_dir);
+    events.send(Event::Backups(
+        backup::backups(&data_dir.join(BACKUPS)),
+        false,
+    ));
     let (catalog, db) = match opened {
         Ok(opened) => opened,
         Err(message) => return events.send(Event::Fatal(message)),
@@ -367,7 +385,7 @@ pub(crate) fn run(
     };
     let last_original = LastOriginal::default();
     let context = Arc::new(Context {
-        profiles: data_dir.join(crate::PROFILES),
+        library: data_dir.clone(),
         last_original: last_original.clone(),
         importers: importers.clone(),
         gpus,
@@ -458,6 +476,8 @@ pub(crate) fn run(
         answered: HashSet::new(),
         watch: None,
         last_original,
+        back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
+        backing_up: false,
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),
@@ -475,7 +495,16 @@ fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
     // stops before it touches the catalog.
     let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
         .map_err(|error| error.to_string())?;
-    let catalog = Catalog::open(&data_dir.join("catalog.db")).map_err(|error| error.to_string())?;
+    let path = data_dir.join(backup::CATALOG);
+    if path.exists() && (1..Catalog::FORMAT).contains(&backup::format(&path).unwrap_or(0)) {
+        let folder = data_dir.join(BACKUPS);
+        match backup::back_up(&path, &folder, backup::Reason::Upgrade) {
+            Ok(made) => info!("backup before the upgrade: {}", made.display()),
+            Err(error) => return Err(format!("No backup before the upgrade is possible: {error}")),
+        }
+        backup::tidy(&folder);
+    }
+    let catalog = Catalog::open(&path).map_err(|error| error.to_string())?;
     Ok((catalog, db))
 }
 
@@ -552,6 +581,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
         out.library = Some(path.into());
     }
+    if let Some(path) = get("backup").filter(|path| !path.is_empty()) {
+        out.backup = Some(path.into());
+    }
     out.font = get("font").unwrap_or_default();
     let level = |name| get(name).and_then(|value| value.parse().ok());
     out.log = Levels {
@@ -619,6 +651,9 @@ impl Coordinator {
         }
         if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
             deadlines.push(self.look_at);
+        }
+        if !self.backing_up && self.is_settled() && !self.scene.snapshot.photos.id.is_empty() {
+            deadlines.push(self.back_up_at);
         }
         let watch = self.watch.as_ref().filter(|w| !w.busy);
         deadlines.extend(watch.map(|watch| watch.next));
@@ -897,6 +932,16 @@ impl Coordinator {
                 memories_profile::stop();
                 self.submit(Work::SaveProfile, Priority::Visible, 0);
             }
+            Command::BackUp => {
+                if !self.backing_up {
+                    self.back_up(true);
+                }
+            }
+            Command::BackedUp(done) => {
+                self.backing_up = false;
+                let wait = if done { BACKUP_INTERVAL } else { BACKUP_AGAIN };
+                self.back_up_at = Instant::now() + wait;
+            }
             Command::WatchStats(false) => self.watch = None,
             Command::WatchStats(true) => {
                 self.watch.get_or_insert_with(|| Watch {
@@ -1143,6 +1188,16 @@ impl Coordinator {
         self.events.send(Event::Problem(error.to_string()));
     }
 
+    fn back_up(&mut self, asked: bool) {
+        let work = Work::BackUp(self.preferences.backup.clone(), asked);
+        let priority = if asked {
+            Priority::Visible
+        } else {
+            Priority::Maintenance
+        };
+        self.backing_up = self.submit(work, priority, 0).is_some();
+    }
+
     /// No photos are on their way from the disk into the catalog.
     fn is_settled(&self) -> bool {
         self.scanning.is_empty() && self.file_jobs == 0 && self.files.is_empty()
@@ -1288,6 +1343,10 @@ impl Coordinator {
     fn set_preferences(&mut self, new: Preferences) {
         let old = std::mem::replace(&mut self.preferences, new);
         let new = &self.preferences;
+        let text = |path: &Option<PathBuf>| {
+            let path = path.as_ref();
+            path.map_or(String::new(), |path| path.to_string_lossy().into())
+        };
         let values = [
             ("max_thumb", new.settings.max_thumb.px().to_string()),
             ("ram_percent", new.settings.ram_percent.to_string()),
@@ -1306,12 +1365,8 @@ impl Coordinator {
             ("log_console", new.log.console.to_string()),
             ("log_file", new.log.file.to_string()),
             ("skipped", new.skipped.join("\n")),
-            (
-                "library",
-                new.library
-                    .as_ref()
-                    .map_or(String::new(), |path| path.to_string_lossy().into()),
-            ),
+            ("library", text(&new.library)),
+            ("backup", text(&new.backup)),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.
@@ -1447,6 +1502,12 @@ impl Coordinator {
                 self.files_in_jobs += count;
             }
         }
+        // Not in the middle of an import, and not of nothing.
+        let photos = !self.scene.snapshot.photos.id.is_empty();
+        if self.back_up_at <= now && !self.backing_up && photos && self.is_settled() {
+            self.back_up(false);
+        }
+
         // Its photos have to be here first.
         let due = self.sources_due || self.look_at <= now;
         if due && !self.sources.is_empty() && !self.reading_sources && self.is_settled() {

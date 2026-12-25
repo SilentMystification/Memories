@@ -188,3 +188,12 @@ A catalog (`.lrcat`) can be imported once or stay linked. The user chooses. Phot
 - It is one action for Ctrl+Z.
 
 Adobe does not document the format. The tables and columns were compared with the description in the crate `lrcat-extractor` by Hubert Figuière, which covers Lightroom 4 and 6. Nothing of its code is used.
+
+## Backups
+Only `catalog.db` is backed up: groups, stars, keywords, settings and where photos are. Thumbnails are made again, and photos are the user's own files.
+
+- **When:** once a day while the app runs and no import is at work, when the user asks for it, before the catalog is changed to a new format, and before going back to a backup. If the one before a new format cannot be made, the library is not opened.
+- **How:** SQLite writes a copy of one moment (`VACUUM INTO`) while the catalog is in use. The copy is read and checked, then it gets its name. 1M photos: 0.4 s, 106 MB without hashes and groups.
+- **Where:** `backups` in the folder of the library, as `memories-2026-12-25-143205.db`. The user can choose a second folder, which gets a copy of each daily one.
+- **Kept:** the latest 5, the latest of each of 4 months, and the latest 3 of those before something risky. Only files with exactly such names are ever deleted.
+- **Going back:** the app closes the library, checks the file, backs up the present state, puts the file in its place and opens the library again. If the present catalog is damaged, it is kept as `catalog-damaged.db`. Numbers of photos are never used twice, or thumbnails would show up at the wrong ones.

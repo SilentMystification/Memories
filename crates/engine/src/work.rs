@@ -10,8 +10,8 @@ use crate::lightroom::{self, Outcome};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
-use crate::{Event, Original, Waker};
-use memories_catalog::Source as Origin;
+use crate::{Event, Original, Waker, BACKUPS, PROFILES};
+use memories_catalog::{backup, Source as Origin};
 use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
     RawFile, Relink, Snapshot,
@@ -106,6 +106,8 @@ pub(crate) enum Work {
     Sample(Arc<Mutex<Option<Sampler>>>),
     /// Writes down what was recorded.
     SaveProfile,
+    /// Also into this folder. `true` if the user has asked for it.
+    BackUp(Option<PathBuf>, bool),
     /// `true` if the user has just added it.
     Scan(FolderId, bool),
     Metadata(FolderId, Vec<FoundFile>),
@@ -152,6 +154,7 @@ impl Work {
         match self {
             Work::Sample(_) => "measure the computer",
             Work::SaveProfile => "save the recording",
+            Work::BackUp(..) => "backup",
             Work::Scan(..) => "scan a folder",
             Work::Metadata(..) => "read metadata",
             Work::Plan(..) => "plan an import",
@@ -180,8 +183,8 @@ pub(crate) struct Store {
 
 /// What jobs need. Shared by all workers.
 pub(crate) struct Context {
-    /// Folder for recordings of the speed.
-    pub profiles: PathBuf,
+    /// The folder of the library.
+    pub library: PathBuf,
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
     pub store: Lane<Store>,
@@ -247,8 +250,19 @@ impl Context {
     fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::BackUp(second, asked) => {
+                let made = self.back_up(second.as_deref());
+                if let Err(error) = &made {
+                    let text = format!("The backup has failed: {error}");
+                    self.event(Event::Problem(text));
+                } else {
+                    let all = backup::backups(&self.library.join(BACKUPS));
+                    self.event(Event::Backups(all, *asked));
+                }
+                self.done(Command::BackedUp(made.is_ok()));
+            }
             Work::SaveProfile => {
-                let saved = memories_profile::collect().save_into(&self.profiles);
+                let saved = memories_profile::collect().save_into(&self.library.join(PROFILES));
                 let saved = saved.map_err(|error| error.to_string());
                 self.event(Event::Profiled(saved));
             }
@@ -477,6 +491,31 @@ impl Context {
     /// that photo, and is still reported, so nothing waits for it forever.
     fn guarded<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+    }
+
+    fn back_up(&self, second: Option<&Path>) -> Result<(), String> {
+        let folder = self.library.join(BACKUPS);
+        let catalog = self.library.join(backup::CATALOG);
+        let made = backup::back_up(&catalog, &folder, backup::Reason::Usual);
+        let made = made.map_err(|error| error.to_string())?;
+        info!("backup {}", made.display());
+        backup::tidy(&folder);
+        let Some(second) = second else {
+            return Ok(());
+        };
+        // Under another name until it is whole.
+        let to = second.join(made.file_name().unwrap_or_default());
+        let part = to.with_extension("part");
+        let copied = std::fs::create_dir_all(second)
+            .and_then(|()| std::fs::copy(&made, &part))
+            .and_then(|_| std::fs::rename(&part, &to));
+        if let Err(error) = copied {
+            let _ = std::fs::remove_file(&part);
+            let place = second.display();
+            return Err(format!("nothing could be written to {place}: {error}"));
+        }
+        backup::tidy(second);
+        Ok(())
     }
 
     fn scan(&self, folder: FolderId, chosen: bool, cancelled: &dyn Fn() -> bool) {

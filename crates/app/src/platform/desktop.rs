@@ -99,6 +99,15 @@ pub fn pick_lightroom(window: &Window, done: impl FnOnce(PathBuf) + Send + 'stat
     pass_on(dialog.pick_file(), done);
 }
 
+/// The same for a backup of the library.
+pub fn pick_backup(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static) {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Choose a backup")
+        .add_filter("Backup of Memories", &["db"])
+        .set_parent(window);
+    pass_on(dialog.pick_file(), done);
+}
+
 /// Waits for a dialog in another thread. It is created before, as macOS requires.
 fn pass_on(
     dialog: impl Future<Output = Option<rfd::FileHandle>> + Send + 'static,

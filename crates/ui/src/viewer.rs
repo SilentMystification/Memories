@@ -25,8 +25,8 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Criterion, FolderId, PhotoId, Scene, Source, Trouble, View,
-    ViewId, MAIN_VIEW,
+    fields, is_lightroom_catalog, Backup, Criterion, FolderId, PhotoId, Scene, Source, Trouble,
+    View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -88,6 +88,12 @@ pub enum Action {
     PickImport,
     /// Ask for a catalog of Lightroom, then pass it to [`Viewer::dropped`].
     PickLightroom,
+    /// Ask for a folder, then call [`Shared::backup_picked`].
+    PickBackupFolder,
+    /// Ask for a backup, then call [`Viewer::ask_to_restore`].
+    PickBackup,
+    /// Close the library, go back to this backup, and open it again.
+    Restore(PathBuf),
     /// Ask for a folder and pass it to [`Shared::library_picked`].
     PickLibrary,
     /// Ask for a folder for the library itself.
@@ -1027,6 +1033,7 @@ impl Viewer {
             Answer::Nothing => {}
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
+            Answer::Restore(backup) => self.actions.push(Action::Restore(backup)),
             Answer::ForgetFolder(folder) => shared.engine.remove_folder(folder),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
@@ -1098,6 +1105,22 @@ impl Viewer {
             title.into(),
             String::new(),
         );
+    }
+
+    pub fn ask_to_restore(&mut self, backup: PathBuf, date: Option<&str>) {
+        let name = || backup.file_name().unwrap_or_default().to_string_lossy();
+        let when = date.map_or_else(|| name().into_owned(), str::to_owned);
+        let question = Question {
+            prompt: None,
+            text: format!("Go back to the backup {when}?"),
+            note: "Groups, stars and settings will be as they were then. The state of now is kept as a backup",
+            no: "Cancel",
+            yes: "Go back",
+        };
+        let then = Box::new(Answer::Restore(backup));
+        self.panel.drawer.open = false;
+        let title = "Restore a backup?".into();
+        self.pick(Purpose::Sure(question, then), title, String::new());
     }
 
     fn ask_to_forget(&mut self, folder: FolderId) {
@@ -2312,6 +2335,7 @@ impl Viewer {
                 place: shared.place.as_deref(),
                 recording,
                 linked: &shared.linked,
+                backups: &shared.backups,
             };
             let snapshot = &self.scene.snapshot;
             self.panel
@@ -2395,6 +2419,15 @@ impl Viewer {
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
             Some(Change::Lightroom) => self.actions.push(Action::PickLightroom),
+            Some(Change::BackUp) => shared.engine.back_up(),
+            Some(Change::BackupFolder(true)) => self.actions.push(Action::PickBackupFolder),
+            Some(Change::BackupFolder(false)) => shared.backup_picked(None),
+            Some(Change::PickBackup) => self.actions.push(Action::PickBackup),
+            Some(Change::Restore(index)) => {
+                if let Some(Backup { path, date, .. }) = shared.backups.get(index) {
+                    self.ask_to_restore(path.clone(), Some(date));
+                }
+            }
             Some(Change::Unlink(catalog)) => shared.engine.unlink(catalog),
             Some(Change::Rescan) => shared.rescan(),
             Some(Change::FindDuplicates) => {

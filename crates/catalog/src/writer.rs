@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-const FORMAT: i64 = 12;
+pub(crate) const FORMAT: i64 = 12;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -200,6 +200,9 @@ pub(crate) struct Writer {
 }
 
 impl Catalog {
+    /// The format that this version writes.
+    pub const FORMAT: i64 = FORMAT;
+
     pub fn open(path: &Path) -> Result<Self, Error> {
         let db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
