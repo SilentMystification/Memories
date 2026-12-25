@@ -59,6 +59,11 @@ impl Interaction {
         busy
     }
 
+    /// Those of the last frame.
+    pub fn targets(&self) -> &[(Id, Rect)] {
+        &self.targets
+    }
+
     pub fn target_at(&self, at: Point) -> Option<Id> {
         let hit = |(_, rect): &&(Id, Rect)| rect.contains(at);
         self.targets.iter().rev().find(hit).map(|(id, _)| *id)

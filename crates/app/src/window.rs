@@ -19,6 +19,9 @@ use winit::window::{Fullscreen, Window, WindowId};
 const MOUSE: u64 = u64::MAX;
 /// Between frames that show only slow movement.
 const SLOW_FRAME: Duration = Duration::from_millis(33);
+/// How long a window behind another program goes on after its last input. Long
+/// enough for what was moving to come to rest.
+const WIND_DOWN: Duration = Duration::from_secs(1);
 /// How often development builds look for edited shaders.
 const SHADER_CHECK: Duration = Duration::from_millis(500);
 
@@ -58,6 +61,10 @@ struct OpenWindow {
     noted: Option<(&'static str, usize)>,
     /// When to draw again if nothing happens before.
     next: Option<Instant>,
+    /// Drawn until then even if another program is in front.
+    awake_until: Option<Instant>,
+    /// Completely covered, as far as the system tells.
+    occluded: bool,
 }
 
 struct Tab {
@@ -65,7 +72,27 @@ struct Tab {
     viewer: Viewer,
 }
 
+/// Whether a window is drawn when something in it changes. In the background it is
+/// not: the engine goes on with its work, and the picture stays as it was.
+fn is_drawn(hidden: bool, in_front: bool, awake_until: Option<Instant>, now: Instant) -> bool {
+    !hidden && (in_front || awake_until.is_some_and(|until| now < until))
+}
+
 impl OpenWindow {
+    /// Minimized or covered, so nobody sees what is drawn.
+    fn is_hidden(&self) -> bool {
+        self.occluded || self.window.is_minimized() == Some(true)
+    }
+
+    fn is_drawn(&self, in_front: bool) -> bool {
+        is_drawn(self.is_hidden(), in_front, self.awake_until, Instant::now())
+    }
+
+    /// The user does something with it, perhaps without bringing it to the front.
+    fn wake(&mut self) {
+        self.awake_until = Some(Instant::now() + WIND_DOWN);
+    }
+
     fn viewer(&mut self) -> &mut Viewer {
         &mut self.tabs[self.active].viewer
     }
@@ -76,6 +103,11 @@ struct Running {
     proxy: EventLoopProxy<UserEvent>,
     /// Another app is in front, on a phone. Drawing is not allowed then.
     asleep: bool,
+    /// One of the windows has the focus. Also `true` if the system never tells, and
+    /// on phones, where `asleep` says it.
+    in_front: bool,
+    /// Measurement of the debug overlay that was drawn last.
+    measured: Option<u32>,
     instance: wgpu::Instance,
     gpu: Gpu,
     /// Of every window, because the pipelines are made for it.
@@ -162,7 +194,10 @@ fn text(error: impl std::fmt::Display) -> String {
 }
 
 fn create_window(event_loop: &ActiveEventLoop, title: &str) -> Result<Arc<Window>, String> {
-    let attributes = platform::window_attributes().with_title(title);
+    let screens = event_loop.primary_monitor();
+    let screen = screens.or_else(|| event_loop.available_monitors().next());
+    let screen = screen.map(|screen| screen.size().to_logical(screen.scale_factor()));
+    let attributes = platform::window_attributes(screen).with_title(title);
     Ok(Arc::new(
         event_loop.create_window(attributes).map_err(text)?,
     ))
@@ -238,6 +273,8 @@ impl App {
         let mut running = Running {
             proxy: self.proxy.clone(),
             asleep: false,
+            in_front: true,
+            measured: None,
             system,
             one_window: self.one_window,
             phone: Phone::New,
@@ -378,6 +415,8 @@ impl Running {
             dropped: Vec::new(),
             noted: None,
             next: None,
+            awake_until: None,
+            occluded: false,
         });
     }
 
@@ -473,16 +512,37 @@ impl Running {
         }
     }
 
-    fn redraw_all(&self) {
-        self.windows
-            .iter()
-            .for_each(|open| open.window.request_redraw());
+    /// Draws all windows again that are drawn at all. In the background only the
+    /// debug overlay goes on, once for each measurement, because its numbers are
+    /// often about other programs.
+    fn redraw_all(&mut self) {
+        let measured = self.shared.measurements();
+        let new = measured.is_some() && measured != self.measured;
+        self.measured = measured;
+        for open in &self.windows {
+            if open.is_drawn(self.in_front || new) {
+                open.window.request_redraw();
+            }
+        }
+    }
+
+    fn set_in_front(&mut self, in_front: bool) {
+        // The focus says nothing about other apps on phones.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            self.in_front = in_front;
+        }
+        if in_front {
+            self.redraw_all();
+        } else {
+            self.windows.iter_mut().for_each(OpenWindow::wake);
+        }
     }
 
     fn input(&mut self, id: WindowId, input: Input, now: f64) {
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
             open.viewer().set_input_time(now);
             open.viewer().input(&mut self.shared, input);
+            open.wake();
             open.window.request_redraw();
         }
     }
@@ -531,6 +591,9 @@ impl Running {
         let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
             return;
         };
+        if open.is_hidden() {
+            return;
+        }
         let Some(surface) = &open.surface else { return };
         // Known only after the window has appeared, and different when a phone
         // is turned.
@@ -544,6 +607,9 @@ impl Running {
         }
         let viewer = &mut open.tabs[open.active].viewer;
         viewer.set_insets(insets);
+        if viewer.has_popup() {
+            viewer.set_off_screen(platform::off_screen(&open.window));
+        }
         viewer.set_tabs(&titles, open.active);
         let current = surface.get_current_texture();
         let state = match &current {
@@ -584,6 +650,7 @@ impl Running {
         open.window.pre_present_notify();
         self.gpu.queue.present(texture);
         open.next = match next {
+            _ if !open.is_drawn(self.in_front) => None,
             Next::Now => {
                 open.window.request_redraw();
                 None
@@ -693,17 +760,28 @@ impl ApplicationHandler<UserEvent> for App {
             // Notices waited for the user.
             WindowEvent::Focused(true) => {
                 open.window.request_redraw();
+                running.set_in_front(true);
                 running.came_back();
                 return;
+            }
+            WindowEvent::Occluded(occluded) => {
+                open.occluded = occluded;
+                return open.window.request_redraw();
             }
             WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled => {
                 let hovering = matches!(event, WindowEvent::HoveredFile(_));
                 open.viewer().set_hovering(hovering);
+                // The other program that they come from is in front.
+                open.wake();
                 return open.window.request_redraw();
             }
             // See `about_to_wait`, when all of them have arrived.
             WindowEvent::DroppedFile(path) => return open.dropped.push(path),
-            WindowEvent::Focused(false) | WindowEvent::CursorLeft { .. } => Input::Cancel,
+            WindowEvent::Focused(false) => {
+                running.input(id, Input::Cancel, now);
+                return running.set_in_front(false);
+            }
+            WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
                 open.cursor = point(position);
                 Input::Move(mouse, MOUSE, open.cursor)
@@ -775,6 +853,8 @@ impl ApplicationHandler<UserEvent> for App {
             wake = Some(now + SHADER_CHECK);
         }
         if let Some(running) = &mut self.running {
+            let hidden = running.windows.iter().all(OpenWindow::is_hidden);
+            running.shared.set_hidden(hidden);
             let time = self.start.elapsed().as_secs_f64();
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);
@@ -790,6 +870,7 @@ impl ApplicationHandler<UserEvent> for App {
             if !open.dropped.is_empty() {
                 let paths = std::mem::take(&mut open.dropped);
                 open.viewer().dropped(paths);
+                open.wake();
                 open.window.focus_window();
                 open.window.request_redraw();
             }
@@ -850,4 +931,22 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
         },
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_in_the_background_are_not_drawn() {
+        let now = Instant::now();
+        let later = Some(now + WIND_DOWN);
+        assert!(is_drawn(false, true, None, now));
+        assert!(!is_drawn(false, false, None, now));
+        // What was moving comes to rest, and the wheel works on it.
+        assert!(is_drawn(false, false, later, now));
+        assert!(!is_drawn(false, false, later, now + WIND_DOWN));
+        // Minimized or covered.
+        assert!(!is_drawn(true, true, later, now));
+    }
 }

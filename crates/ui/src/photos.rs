@@ -9,7 +9,8 @@ use crate::renderer::{bytes_of, original_texture, Draw, Growing, PhotoQuad, Rend
 use crate::Point;
 use memories_codec::bc1;
 use memories_engine::{
-    Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE, TINY_LINE_BYTES,
+    BasePhoto, Original, PhotoId, Scene, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE,
+    TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -288,23 +289,48 @@ impl Arriving {
 /// The base layer of one window.
 pub struct Base {
     buffer: Growing,
-    /// Made for this generation of the 8 px atlas.
-    group: Option<(u32, wgpu::BindGroup)>,
+    /// Those with stars, once more.
+    glowing: Growing,
+    count: u32,
+    /// Made for this generation of the 8 px atlas, for each of the two.
+    group: Option<(u32, [wgpu::BindGroup; 2])>,
 }
 
 impl Base {
     pub fn new(gpu: &Gpu) -> Self {
         Self {
             buffer: Growing::new(gpu, "base layer"),
+            glowing: Growing::new(gpu, "glow"),
+            count: 0,
             group: None,
         }
     }
 
     pub fn set_scene(&mut self, gpu: &Gpu, scene: &Scene) {
-        if self.buffer.write(gpu, bytes_of(&scene.base)) {
+        let stars = |photo: &&BasePhoto| photo.tiny_size >> 19 & 7 > 0;
+        let glowing: Vec<BasePhoto> = scene.base.iter().filter(stars).copied().collect();
+        self.count = glowing.len() as u32;
+        let moved = [
+            self.buffer.write(gpu, bytes_of(&scene.base)),
+            self.glowing.write(gpu, bytes_of(&glowing)),
+        ];
+        if moved.contains(&true) {
             self.group = None;
         }
     }
+
+    fn glow(&self) -> Option<(&wgpu::BindGroup, u32)> {
+        let (_, [_, glowing]) = self.group.as_ref()?;
+        (self.count > 0).then_some((glowing, self.count))
+    }
+}
+
+/// Bind groups to draw a plan with.
+pub struct Draws<'a> {
+    pub base: Option<&'a wgpu::BindGroup>,
+    /// With the number of photos.
+    pub glow: Option<(&'a wgpu::BindGroup, u32)>,
+    pub photos: Vec<Draw<'a>>,
 }
 
 /// Images on the GPU, used by all windows.
@@ -692,10 +718,7 @@ impl Photos {
         };
         let mut candidates = Vec::new();
         let [w, h] = size;
-        for index in visible_leaves(scene, motion, goal, size, 0.0)
-            .into_iter()
-            .flatten()
-        {
+        for index in visible_leaves(scene, goal, size, 0.0).into_iter().flatten() {
             let index = index as usize;
             let base = &scene.base[index];
             let longest = base.width.max(base.height) * zoom as f32;
@@ -862,7 +885,7 @@ impl Photos {
         self.want_originals(scene, look, &mut plan.wants);
         let detail = typical >= DETAIL_PX;
         let margin = if detail { 0.25 } else { 0.0 };
-        let ranges = visible_leaves(scene, motion, camera, size, margin);
+        let ranges = visible_leaves(scene, camera, size, margin);
         if typical < BASE_PX {
             plan.base = ranges
                 .iter()
@@ -883,6 +906,7 @@ impl Photos {
             let base = &scene.base[index];
             let [x, y] = motion.photo(scene, index);
             let center = camera.to_window(x, y);
+            let angle = motion.angle(scene, index) as f32;
             let quad_size = [base.width * zoom as f32, base.height * zoom as f32];
             let outside = |scale: f32| {
                 (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
@@ -921,8 +945,8 @@ impl Photos {
                 uv: texels.uv,
                 layer,
                 alpha,
-                turn,
-                padding: 0,
+                turn: turn | (base.tiny_size >> 16 & 7) << 8,
+                angle,
                 bounds: texels.bounds,
             };
             let mut covered = false;
@@ -1003,7 +1027,7 @@ impl Photos {
         renderer: &Renderer,
         plan: &Plan,
         base: &'a mut Base,
-    ) -> (Option<&'a wgpu::BindGroup>, Vec<Draw<'a>>) {
+    ) -> Draws<'a> {
         let generation = renderer.generation;
         let refresh = |group: &mut Option<(u32, wgpu::BindGroup)>, texture: &wgpu::Texture| {
             if group.as_ref().is_none_or(|(made, _)| *made != generation) {
@@ -1012,8 +1036,9 @@ impl Photos {
         };
         let atlas = self.tiny_generation;
         if base.group.as_ref().is_none_or(|(made, _)| *made != atlas) {
-            let group = renderer.image_group(gpu, &self.tiny, Some(&base.buffer.buffer));
-            base.group = Some((atlas, group));
+            let group =
+                |buffer: &Growing| renderer.image_group(gpu, &self.tiny, Some(&buffer.buffer));
+            base.group = Some((atlas, [group(&base.buffer), group(&base.glowing)]));
         }
         let current = [generation, atlas];
         if self
@@ -1060,7 +1085,11 @@ impl Photos {
                 quads: quads.clone(),
             })
         });
-        (base.group.as_ref().map(|(_, group)| group), draws.collect())
+        Draws {
+            base: base.group.as_ref().map(|(_, [all, _])| all),
+            glow: base.glow(),
+            photos: draws.collect(),
+        }
     }
 }
 
@@ -1097,7 +1126,6 @@ fn tiny_texels(slot: u32, size: u32) -> Texels {
 /// center and radius in pixels. Returning false skips what is inside.
 pub fn visit_groups(
     scene: &Scene,
-    motion: &Motion,
     camera: &Camera,
     size: [f32; 2],
     margin: f64,
@@ -1106,7 +1134,7 @@ pub fn visit_groups(
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let center = camera.to_window(motion.turns[index].x, motion.turns[index].y);
+        let center = camera.to_window(group.x, group.y);
         let radius = (group.radius * camera.view.zoom) as f32;
         let [w, h] = size.map(|side| side * (0.5 + margin as f32));
         // Distance from the window to the center of the circle.
@@ -1124,13 +1152,12 @@ pub fn visit_groups(
 /// Ranges of photos whose group is at least partly visible.
 pub fn visible_leaves(
     scene: &Scene,
-    motion: &Motion,
     camera: &Camera,
     size: [f32; 2],
     margin: f64,
 ) -> Vec<Range<u32>> {
     let mut ranges: Vec<Range<u32>> = Vec::new();
-    visit_groups(scene, motion, camera, size, margin, |index, _, _| {
+    visit_groups(scene, camera, size, margin, |index, _, _| {
         if scene.layout.is_leaf(index) {
             let photos = scene.layout.groups[index as usize].photos.clone();
             match ranges.last_mut() {
@@ -1148,12 +1175,16 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
     let groups = &scene.layout.groups;
     let mut index = 0;
     while let Some(group) = groups.get(index) {
-        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
+        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
         if inside && scene.layout.is_leaf(index as u32) {
             let photos = group.photos.start as usize..group.photos.end as usize;
             return photos.into_iter().find(|&i| {
                 let ([px, py], p) = (motion.photo(scene, i), &scene.base[i]);
-                (px - x).abs() <= p.width as f64 / 2.0 && (py - y).abs() <= p.height as f64 / 2.0
+                // Turned back, so that the photo is upright.
+                let (sin, cos) = motion.angle(scene, i).sin_cos();
+                let (dx, dy) = (x - px, y - py);
+                (dx * cos + dy * sin).abs() <= p.width as f64 / 2.0
+                    && (dy * cos - dx * sin).abs() <= p.height as f64 / 2.0
             });
         }
         index = if inside {
@@ -1175,11 +1206,11 @@ pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option
 }
 
 /// The innermost group at a canvas position.
-pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32> {
+pub fn group_at(scene: &Scene, [x, y]: [f64; 2]) -> Option<u32> {
     let groups = &scene.layout.groups;
     let (mut index, mut found) = (0, None);
     while let Some(group) = groups.get(index) {
-        let inside = (motion.turns[index].x - x).hypot(motion.turns[index].y - y) <= group.radius;
+        let inside = (group.x - x).hypot(group.y - y) <= group.radius;
         if inside {
             found = Some(index as u32);
         }

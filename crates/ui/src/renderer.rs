@@ -12,7 +12,8 @@ use std::ops::Range;
 pub struct Globals {
     pub size: [f32; 2],
     pub scale: f32,
-    pub padding: f32,
+    /// Largest tilt of a photo now, in radians.
+    pub lean: f32,
     pub outside: [f32; 4],
     pub inside: [f32; 4],
     pub outline: [f32; 4],
@@ -20,6 +21,14 @@ pub struct Globals {
     pub stride: u32,
     pub enlarge: f32,
     pub neutral: f32,
+    /// Clock of the drifting photos, from 0 to 1.
+    pub time: f32,
+    /// How strongly the marks of the user show: 0 up close, 1 at a distance.
+    pub marks: f32,
+    pub padding: [f32; 2],
+    /// Of the outlines, sRGB.
+    pub labels: [[f32; 4]; 5],
+    pub glow: [f32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.
@@ -31,21 +40,14 @@ pub struct PhotoQuad {
     pub uv: [f32; 4],
     pub layer: u32,
     pub alpha: f32,
-    /// EXIF orientation by which the image is turned while it is drawn.
+    /// EXIF orientation by which the image is turned while it is drawn. In the next
+    /// byte, the color label counted from 1.
     pub turn: u32,
-    pub padding: u32,
+    /// By which the photo is tilted, clockwise in radians.
+    pub angle: f32,
     /// Where in the texture to sample at most, so that neighbors in an atlas do
     /// not show: left, top, right, bottom.
     pub bounds: [f32; 4],
-}
-
-/// Matches `Turn` in photos.wgsl.
-#[derive(Clone, Copy, Debug, Default)]
-#[repr(C)]
-pub struct TurnData {
-    /// Relative to the center of the view.
-    pub center: [f32; 2],
-    pub direction: [f32; 2],
 }
 
 /// Types made only of 32-bit numbers, without padding between them.
@@ -53,11 +55,11 @@ pub struct TurnData {
 /// # Safety
 /// Implementors must be `repr(C)` and have no padding or invalid bytes.
 pub unsafe trait Plain: Copy {}
-// SAFETY: all of these are `repr(C)` structs of f32 and u32 fields only.
+// SAFETY: all of these are `repr(C)` structs of f32 and u32 fields only, or arrays of f32.
 unsafe impl Plain for Globals {}
 unsafe impl Plain for PhotoQuad {}
 unsafe impl Plain for Shape {}
-unsafe impl Plain for TurnData {}
+unsafe impl Plain for [f32; 2] {}
 unsafe impl Plain for memories_engine::BasePhoto {}
 
 pub fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
@@ -108,6 +110,7 @@ impl Growing {
 struct Pipelines {
     background: wgpu::RenderPipeline,
     base: wgpu::RenderPipeline,
+    glow: wgpu::RenderPipeline,
     photo: wgpu::RenderPipeline,
     ui: wgpu::RenderPipeline,
 }
@@ -153,9 +156,9 @@ pub struct Renderer {
     /// Storage buffer, image array and sampler.
     images_layout: wgpu::BindGroupLayout,
     ui_layout: wgpu::BindGroupLayout,
-    turns_layout: wgpu::BindGroupLayout,
-    turns: Growing,
-    turns_group: wgpu::BindGroup,
+    centers_layout: wgpu::BindGroupLayout,
+    centers: Growing,
+    centers_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
     globals_group: wgpu::BindGroup,
     sampler: wgpu::Sampler,
@@ -178,10 +181,14 @@ pub struct FrameData<'a> {
     pub shapes: &'a [Shape],
     /// The first shapes go below the photos, the rest above.
     pub shapes_below: u32,
-    /// One per group of the scene. Used by the base layer.
-    pub turns: &'a [TurnData],
+    /// Center of each group of the scene, relative to that of the view. Used by
+    /// the base layer.
+    pub centers: &'a [[f32; 2]],
     /// Bind group and instance ranges of the base layer.
     pub base: Option<(&'a wgpu::BindGroup, &'a [Range<u32>])>,
+    /// Bind group and number of the photos with stars, whose glow is below all
+    /// photos.
+    pub glow: Option<(&'a wgpu::BindGroup, u32)>,
     pub draws: &'a [Draw<'a>],
 }
 
@@ -237,9 +244,9 @@ impl Renderer {
                 texture(1, wgpu::TextureViewDimension::D2),
             ],
         );
-        let turns_layout = layout("turns", &[buffer(0, storage)]);
-        let turns = Growing::new(gpu, "turns");
-        let turns_group = turns_group(gpu, &turns_layout, &turns.buffer);
+        let centers_layout = layout("centers", &[buffer(0, storage)]);
+        let centers = Growing::new(gpu, "centers");
+        let centers_group = centers_group(gpu, &centers_layout, &centers.buffer);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
             size: std::mem::size_of::<Globals>() as u64,
@@ -283,7 +290,7 @@ impl Renderer {
             gpu,
             format,
             &Shaders::default(),
-            [&globals_layout, &images_layout, &ui_layout, &turns_layout],
+            [&globals_layout, &images_layout, &ui_layout, &centers_layout],
         );
         Self {
             format,
@@ -291,9 +298,9 @@ impl Renderer {
             globals_layout,
             images_layout,
             ui_layout,
-            turns_layout,
-            turns,
-            turns_group,
+            centers_layout,
+            centers,
+            centers_group,
             globals,
             globals_group,
             sampler,
@@ -313,7 +320,7 @@ impl Renderer {
             &self.globals_layout,
             &self.images_layout,
             &self.ui_layout,
-            &self.turns_layout,
+            &self.centers_layout,
         ];
         let pipelines = pipelines(gpu, self.format, shaders, layouts);
         match memories_gpu::block_on(scope.pop()) {
@@ -380,8 +387,8 @@ impl Renderer {
         if self.shapes.write(gpu, bytes_of(frame.shapes)) {
             self.ui_group = ui_group(gpu, &self.ui_layout, &self.shapes.buffer, &self.glyphs);
         }
-        if self.turns.write(gpu, bytes_of(frame.turns)) {
-            self.turns_group = turns_group(gpu, &self.turns_layout, &self.turns.buffer);
+        if self.centers.write(gpu, bytes_of(frame.centers)) {
+            self.centers_group = centers_group(gpu, &self.centers_layout, &self.centers.buffer);
         }
         gpu.queue
             .write_buffer(&self.globals, 0, bytes_of(&[frame.globals]));
@@ -412,10 +419,16 @@ impl Renderer {
                 }
             };
             shape_range(&mut pass, 0..frame.shapes_below);
+            if let Some((group, count)) = frame.glow {
+                pass.set_pipeline(&self.pipelines.glow);
+                pass.set_bind_group(1, group, &[]);
+                pass.set_bind_group(2, &self.centers_group, &[]);
+                pass.draw(0..4, 0..count);
+            }
             if let Some((group, ranges)) = frame.base {
                 pass.set_pipeline(&self.pipelines.base);
                 pass.set_bind_group(1, group, &[]);
-                pass.set_bind_group(2, &self.turns_group, &[]);
+                pass.set_bind_group(2, &self.centers_group, &[]);
                 for range in ranges {
                     pass.draw(0..4, range.clone());
                 }
@@ -431,13 +444,17 @@ impl Renderer {
     }
 }
 
-fn turns_group(gpu: &Gpu, layout: &wgpu::BindGroupLayout, turns: &wgpu::Buffer) -> wgpu::BindGroup {
+fn centers_group(
+    gpu: &Gpu,
+    layout: &wgpu::BindGroupLayout,
+    centers: &wgpu::Buffer,
+) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("turns"),
+        label: Some("centers"),
         layout,
         entries: &[wgpu::BindGroupEntry {
             binding: 0,
-            resource: turns.as_entire_binding(),
+            resource: centers.as_entire_binding(),
         }],
     })
 }
@@ -470,7 +487,7 @@ fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     shaders: &Shaders,
-    [globals, images, ui, turns]: [&wgpu::BindGroupLayout; 4],
+    [globals, images, ui, centers]: [&wgpu::BindGroupLayout; 4],
 ) -> Pipelines {
     let module = |label, source: &str| {
         gpu.device
@@ -533,7 +550,13 @@ fn pipelines(
         base: pipeline(
             &photos,
             ["base_vertex", "base_fragment"],
-            &[images, turns],
+            &[images, centers],
+            strip,
+        ),
+        glow: pipeline(
+            &photos,
+            ["glow_vertex", "glow_fragment"],
+            &[images, centers],
             strip,
         ),
         photo: pipeline(

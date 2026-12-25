@@ -5,16 +5,16 @@ use crate::camera::{Camera, Frame, Movement};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer};
 use crate::icons::Icon;
 use crate::menu::{ease, Choice, Menu};
-use crate::motion::{Motion, Turn};
+use crate::motion::Motion;
 use crate::panel::{Change, Panel};
 use crate::photos::{
     group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
 };
 use crate::picker::{Answer, Picker, Purpose};
-use crate::renderer::{FrameData, Globals, TurnData};
+use crate::renderer::{FrameData, Globals};
 use crate::shape::Shapes;
 use crate::shared::Shared;
-use crate::theme::{alpha, LABELS};
+use crate::theme::{alpha, GLOW, LABELS};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
@@ -50,6 +50,27 @@ const CLOSE_TAB: u64 = 3999;
 /// Height of the bar with the tabs, and least width of one, in logical pixels.
 const TAB_BAR: f32 = 60.0;
 const TAB_WIDTH: f32 = 120.0;
+
+/// Logical size from which on everything grows with the window. Usual screens have
+/// less, and there the scale of the system is the right one.
+const LARGE: [f32; 2] = [2200.0, 1240.0];
+/// Controls have their full size in windows of this logical size and more, which are
+/// all that phones and computers normally have.
+const SMALL: f32 = 320.0;
+
+/// Pixels per logical pixel. The system's, but larger on very large screens that are
+/// not scaled, and smaller where controls would not fit into the window.
+fn fitting_scale([w, h]: [f32; 2], system: f32) -> f32 {
+    let system = if system.is_finite() && system > 0.0 {
+        system
+    } else {
+        1.0
+    };
+    let (w, h) = (w.max(1.0) / system, h.max(1.0) / system);
+    let grow = (w / LARGE[0]).min(h / LARGE[1]).max(1.0);
+    let shrink = (w.min(h) / SMALL).min(1.0);
+    system * grow * shrink
+}
 
 /// What only the window system can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +122,8 @@ pub struct Viewer {
     scale: f32,
     /// Parts of the window that the system covers: left, top, right, bottom.
     insets: [f32; 4],
+    /// Parts of the window beyond the edge of the screen, in the same order.
+    off_screen: [f32; 4],
     /// The system can open more than one window.
     windows: bool,
     tabs: Tabs,
@@ -170,6 +193,7 @@ impl Viewer {
 
     /// The window for an [`Action::OpenWindow`].
     pub fn with_id(shared: &Shared, id: ViewId, size: [f32; 2], scale: f32) -> Self {
+        let scale = fitting_scale(size, scale);
         Self {
             id,
             base: Base::new(&shared.gpu),
@@ -177,6 +201,7 @@ impl Viewer {
             size,
             scale,
             insets: [0.0; 4],
+            off_screen: [0.0; 4],
             windows: true,
             tabs: Tabs::default(),
             now: 0.0,
@@ -220,6 +245,7 @@ impl Viewer {
     }
 
     pub fn resize(&mut self, size: [f32; 2], scale: f32) {
+        let scale = fitting_scale(size, scale);
         self.size = size;
         self.scale = scale;
         self.gestures.scale = scale;
@@ -231,6 +257,17 @@ impl Viewer {
     pub fn set_insets(&mut self, insets: [f32; 4]) {
         self.insets = insets;
         self.panel.insets = insets;
+    }
+
+    /// A menu or question is open, for which [`Viewer::set_off_screen`] matters.
+    pub fn has_popup(&self) -> bool {
+        self.menu.is_some() || self.picker.is_some() || self.arrival.is_some()
+    }
+
+    /// Keeps menus and questions on the screen when the window is partly beyond its
+    /// edge. Everything else stays where it is in the window.
+    pub fn set_off_screen(&mut self, sides: [f32; 4]) {
+        self.off_screen = sides;
     }
 
     /// Whether the menu offers new windows besides new tabs.
@@ -311,18 +348,17 @@ impl Viewer {
         let open_before = self.focused.map(|index| self.scene.photo_id(index));
         let spot = |index: usize| {
             let group = self.scene.base.get(index)?.group;
-            Some((self.scene.photo_id(index), self.motion.name(group)))
+            Some((self.scene.photo_id(index), name(&self.scene, group)))
         };
         let focused = self.focused.and_then(spot);
         // The same for an open menu, or it would close during every import.
         let open = self.menu.as_ref().filter(|menu| menu.is_open());
         let subject = open.map(|menu| {
-            let group = menu.group.and_then(|group| self.motion.name(group));
+            let group = menu.group.and_then(|group| name(&self.scene, group));
             (menu.photo.map(spot), menu.group.map(|_| group))
         });
         self.base.set_scene(&shared.gpu, &scene);
         self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
-        self.motion.set_scene(&scene);
         // Keep the photo that was opened, wherever it is now.
         let find = |(photo, group): (PhotoId, Option<u64>)| {
             let places = |photo: PhotoId| {
@@ -330,7 +366,7 @@ impl Viewer {
                 let photos = scene.layout.photos.iter().enumerate();
                 let places = photos.filter(move |(_, p)| p.row == row).map(|(i, _)| i);
                 // A photo can be in several groups. Stay in the same one.
-                let same = |i: &usize| self.motion.name(scene.base[*i].group) == group;
+                let same = |i: &usize| name(&scene, scene.base[*i].group) == group;
                 places.clone().find(same).or(places.min())
             };
             // Another file of the picture may have taken its place.
@@ -346,7 +382,7 @@ impl Viewer {
             (photo, group)
         });
         if let Some((photo, group)) = subject {
-            let group = group.map(|name| name.and_then(|name| self.motion.find(name)));
+            let group = group.map(|name| name.and_then(|name| find_group(&scene, name)));
             // Gone, or in another place because of a new grouping.
             if regrouped || photo == Some(None) || group == Some(None) {
                 self.close_menu();
@@ -544,7 +580,7 @@ impl Viewer {
             _ => {
                 self.focused = None;
                 // The innermost group that is not already as large as the window.
-                let mut group = group_at(&self.scene, &self.motion, canvas);
+                let mut group = group_at(&self.scene, canvas);
                 while let Some(index) = group {
                     let parent = self.scene.layout.groups[index as usize].parent;
                     let visible = |i: u32| {
@@ -570,7 +606,7 @@ impl Viewer {
         let canvas = self.camera.to_canvas(at);
         let photo = photo_at(&self.scene, &self.motion, canvas);
         // A group of everything would only repeat this window.
-        let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
+        let group = group_at(&self.scene, canvas).filter(|index| *index > 0);
         self.menu = Menu::new(at, &self.scene, photo, group, self.windows);
         self.interaction.focus = None;
     }
@@ -759,8 +795,7 @@ impl Viewer {
 
     fn show_group(&mut self, index: u32) {
         let group = &self.scene.layout.groups[index as usize];
-        let turn = &self.motion.turns[index as usize];
-        let (x, y, size) = (turn.x, turn.y, group.radius * 2.1);
+        let (x, y, size) = (group.x, group.y, group.radius * 2.1);
         self.camera.fly_to(x, y, size, size);
     }
 
@@ -777,13 +812,13 @@ impl Viewer {
     fn go_out(&mut self) {
         let target = self.camera.target();
         if self.focused.take().is_some() {
-            if let Some(group) = group_at(&self.scene, &self.motion, [target.x, target.y]) {
+            if let Some(group) = group_at(&self.scene, [target.x, target.y]) {
                 return self.show_group(group);
             }
         }
         // The smallest group around the view that is larger than the window.
         let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
-        let mut group = group_at(&self.scene, &self.motion, [target.x, target.y]);
+        let mut group = group_at(&self.scene, [target.x, target.y]);
         while let Some(index) = group {
             let entry = &self.scene.layout.groups[index as usize];
             if entry.radius * 2.0 > window * 1.05 {
@@ -976,6 +1011,7 @@ impl Viewer {
         // The cursor of the picker blinks.
         let waiting = now - self.last_input < CALM || self.picker.is_some();
         let held = moving
+            || self.scene.base.is_empty()
             || !shared.preferences.motion
             || now - self.last_input < CALM
             || self.panel.open
@@ -986,9 +1022,7 @@ impl Viewer {
             || self.hovering
             || self.focused.is_some()
             || self.gestures.is_active();
-        let drifting = self
-            .motion
-            .update(&self.scene, &mut self.camera, self.scale, seconds, held);
+        let drifting = self.motion.update(&self.camera, self.scale, seconds, held);
         if shared.preferences.motion {
             self.clock += seconds;
         }
@@ -1053,10 +1087,12 @@ impl Viewer {
 
         let theme = shared.theme();
         let view = self.camera.view;
+        let [time, lean] = self.motion.globals();
+        let marks = self.marks_strength(shared.preferences.settings.max_thumb.px());
         let globals = Globals {
             size: self.size,
             scale: self.scale,
-            padding: 0.0,
+            lean,
             outside: theme.outside,
             inside: theme.inside,
             outline: theme.outline(),
@@ -1064,23 +1100,27 @@ impl Viewer {
             stride: plan.stride,
             enlarge: plan.enlarge,
             neutral: self.neutral(),
+            time,
+            marks,
+            padding: [0.0; 2],
+            labels: LABELS,
+            glow: GLOW,
         };
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
         let draws = shared
             .photos
             .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
-        let turn = |t: &Turn| TurnData {
-            center: [(t.x - view.x) as f32, (t.y - view.y) as f32],
-            direction: [t.cos as f32, t.sin as f32],
-        };
-        let turns: Vec<TurnData> = self.motion.turns.iter().map(turn).collect();
+        let groups = self.scene.layout.groups.iter();
+        let centers = groups.map(|group| [group.x - view.x, group.y - view.y].map(|v| v as f32));
+        let centers: Vec<[f32; 2]> = centers.collect();
         let frame = FrameData {
             globals,
-            turns: &turns,
+            centers: &centers,
             shapes: &self.shapes.list,
             shapes_below,
-            base: draws.0.map(|group| (group, &plan.base[..])),
-            draws: &draws.1,
+            base: draws.base.map(|group| (group, &plan.base[..])),
+            glow: draws.glow.filter(|_| marks > 0.0),
+            draws: &draws.photos,
         };
         shared.renderer.render(&shared.gpu, target, &frame);
         self.drawn = plan;
@@ -1115,6 +1155,15 @@ impl Viewer {
         }
     }
 
+    /// How strongly the outlines and glows of marked photos show. They would only be
+    /// in the way of a photo that is looked at, so they are gone when the original
+    /// takes the place of the largest thumbnail.
+    fn marks_strength(&self, largest: u32) -> f32 {
+        let share = self.camera.view.zoom as f32 * 0.83 / largest as f32;
+        let t = ((share - 0.25) / 0.6).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
     /// 0 with many photos in view, 1 when one of them fills the window.
     fn neutral(&self) -> f32 {
         let shortest = self.size[0].min(self.size[1]).max(1.0);
@@ -1130,7 +1179,6 @@ impl Viewer {
         let largest = 2.0 * self.size[0].max(self.size[1]);
         visit_groups(
             &self.scene,
-            &self.motion,
             &self.camera,
             self.size,
             0.0,
@@ -1160,7 +1208,7 @@ impl Viewer {
             return;
         }
         let color = alpha(shared.theme().caution, 0.8);
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        let ranges = visible_leaves(&self.scene, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             let open = self.focused == Some(index);
             match self.scene.troubles.get(&self.scene.photo_id(index)) {
@@ -1173,10 +1221,22 @@ impl Viewer {
             let photo = &self.scene.base[index];
             let (w, h) = (photo.width * zoom, photo.height * zoom);
             let line = 2.0 * s;
-            let rect = Rect::new(x - w / 2.0, y - h / 2.0, w, h).inset(-line / 2.0);
-            self.shapes
-                .bordered(rect, 0.0, alpha(color, 0.0), line, color);
+            // Turned like the photo.
+            let (w, h) = (w + line, h + line);
+            let corners = [[-w, -h], [w, -h], [w, h], [-w, h]];
+            let corners = corners.map(|[dx, dy]| self.beside(index, [x, y], dx / 2.0, dy / 2.0));
+            for i in 0..4 {
+                let (from, to) = (corners[i], corners[(i + 1) % 4]);
+                self.shapes.line(from, to, line, color);
+            }
         }
+    }
+
+    /// A point on a photo, which may be tilted. `dx` and `dy` are pixels from its
+    /// center `at` if it was upright.
+    fn beside(&self, index: usize, at: Point, dx: f32, dy: f32) -> Point {
+        let (sin, cos) = (self.motion.angle(&self.scene, index) as f32).sin_cos();
+        [at[0] + dx * cos - dy * sin, at[1] + dx * sin + dy * cos]
     }
 
     /// How many files show the same picture, in the corner of a photo.
@@ -1188,7 +1248,7 @@ impl Viewer {
         if zoom * 0.83 < 70.0 * s {
             return;
         }
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        let ranges = visible_leaves(&self.scene, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             let copies = self.scene.copies[index];
             if copies < 2 {
@@ -1199,12 +1259,9 @@ impl Viewer {
             let text = format!("×{copies}");
             let size = 13.0 * s;
             let width = shared.text.width(&text, size) + 14.0 * s;
-            let pill = Rect::new(
-                x + photo.width * zoom / 2.0 - width - 5.0 * s,
-                y - photo.height * zoom / 2.0 + 5.0 * s,
-                width,
-                22.0 * s,
-            );
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let [right, top] = self.beside(index, [x, y], w / 2.0 - 5.0 * s, 5.0 * s - h / 2.0);
+            let pill = Rect::new(right - width, top, width, 22.0 * s);
             let color = alpha(theme.surface, 0.8);
             self.shapes.rounded(pill, 11.0 * s, color);
             let at = pill.x + 7.0 * s;
@@ -1223,7 +1280,7 @@ impl Viewer {
         if self.scene.marks.is_empty() || zoom * 0.83 < 70.0 * s {
             return;
         }
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        let ranges = visible_leaves(&self.scene, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
                 continue;
@@ -1240,9 +1297,11 @@ impl Viewer {
             } else {
                 0.0
             };
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let [left, bottom] = self.beside(index, [x, y], 5.0 * s - w / 2.0, h / 2.0 - 5.0 * s);
             let pill = Rect::new(
-                x - photo.width * zoom / 2.0 + 5.0 * s,
-                y + photo.height * zoom / 2.0 - 25.0 * s,
+                left,
+                bottom - 20.0 * s,
                 dots + between + stars + 10.0 * s,
                 20.0 * s,
             );
@@ -1268,22 +1327,15 @@ impl Viewer {
         let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
         let mut labels = Vec::new();
-        visit_groups(
-            &self.scene,
-            &self.motion,
-            &self.camera,
-            size,
-            0.0,
-            |index, at, radius| {
-                if radius < 34.0 * s {
-                    return false;
-                }
-                if index > 0 {
-                    labels.push((index, at, radius));
-                }
-                true
-            },
-        );
+        visit_groups(&self.scene, &self.camera, size, 0.0, |index, at, radius| {
+            if radius < 34.0 * s {
+                return false;
+            }
+            if index > 0 {
+                labels.push((index, at, radius));
+            }
+            true
+        });
         // Large groups first: they win where labels would overlap.
         labels.sort_by(|a, b| b.2.total_cmp(&a.2));
         let mut occupied: Vec<Rect> = Vec::new();
@@ -1444,6 +1496,18 @@ impl Viewer {
         } else {
             None
         };
+        let [left, top, right, bottom] = {
+            let sides = [left, top, right, bottom];
+            let off: [f32; 4] = std::array::from_fn(|i| sides[i].max(self.off_screen[i]));
+            // With hardly anything left to see, the window counts.
+            let least = 2.0 * TARGET * s;
+            let enough = w - off[0] - off[2] > least && h - off[1] - off[3] > least;
+            if enough {
+                off
+            } else {
+                sides
+            }
+        };
         let inside = Rect::new(left, top, w - left - right, h - top - bottom);
         let choice = self
             .menu
@@ -1540,6 +1604,30 @@ impl Viewer {
         self.overlay
     }
 
+    /// For tests: by how much a photo is tilted, clockwise in radians.
+    #[doc(hidden)]
+    pub fn photo_angle(&self, index: usize) -> f64 {
+        self.motion.angle(&self.scene, index)
+    }
+
+    /// For tests: everything that can be tapped.
+    #[doc(hidden)]
+    pub fn targets(&self) -> &[(u64, Rect)] {
+        self.interaction.targets()
+    }
+
+    /// For tests: pixels per logical pixel.
+    #[doc(hidden)]
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// For tests: where the open menu is.
+    #[doc(hidden)]
+    pub fn menu_rect(&self) -> Option<Rect> {
+        self.menu.as_ref().map(|menu| menu.area)
+    }
+
     #[doc(hidden)]
     pub fn message(&self) -> Option<&str> {
         self.message.as_ref().map(|(text, _)| text.as_str())
@@ -1605,10 +1693,48 @@ impl Tabs {
     }
 }
 
+/// Identity of a group, which stays the same when the scene is replaced.
+fn name(scene: &Scene, group: u32) -> Option<u64> {
+    scene.layout.groups.get(group as usize).map(|g| g.name)
+}
+
+fn find_group(scene: &Scene, name: u64) -> Option<u32> {
+    let found = scene.layout.groups.iter().position(|g| g.name == name)?;
+    Some(found as u32)
+}
+
 fn day_of(taken: i64) -> i64 {
     if taken == i64::MIN {
         i64::MAX
     } else {
         taken.div_euclid(86_400)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn controls_have_a_usual_size_on_usual_screens() {
+        for (size, system) in [
+            ([1280.0, 800.0], 1.0),
+            ([1920.0, 1080.0], 1.0),
+            ([1920.0, 1080.0], 1.5),
+            ([3840.0, 2160.0], 2.0),
+            ([1080.0, 2340.0], 3.0),
+            ([320.0, 320.0], 1.0),
+        ] {
+            assert_eq!(fitting_scale(size, system), system, "{size:?}");
+        }
+        // 4K without scaling, 8K, and a very wide one that is not high.
+        assert!((1.7..1.8).contains(&fitting_scale([3840.0, 2160.0], 1.0)));
+        assert!((3.4..3.6).contains(&fitting_scale([7680.0, 4320.0], 1.0)));
+        assert_eq!(fitting_scale([5120.0, 1080.0], 1.0), 1.0);
+        assert_eq!(fitting_scale([160.0, 900.0], 1.0), 0.5);
+        for odd in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(fitting_scale([800.0, 600.0], odd), 1.0);
+        }
+        assert!(fitting_scale([0.0, 0.0], 1.0) > 0.0);
     }
 }

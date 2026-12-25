@@ -2,6 +2,17 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Cloud, marks, background and edge cases
+Written 2026-12-25. See "Movement", "In the background", "Marks" and "No duplicates" in `docs/architecture.md`.
+
+- The cloud needs about a fifth more width than before for the same photos, for the drift and the looser places. On the first start with this version, photos get new places inside their groups once. Constants: `DRIFT`, `ROOM` in `pattern.rs`; `TILT` in `motion.rs`; `GLOW_REACH` in `photos.wgsl`. Changing the first two moves all photos again.
+- A million photos in a single group take 3 s once per start, to make the pattern. Grouped by day: 0.2 s.
+- 30,000 small files were imported in 32 s on 4 cloud cores and drawn with 0.5 ms of processor time per frame, on a software GPU.
+- Background: under X11, the app used 100% of a core in front (software GPU), and 0% behind another window and minimized. **Not tried on Windows.**
+- Windows of any size: see "Any window size". The new size of the first window and menus in a window beyond the edge of the screen were not tried on Windows. The taskbar can still cover the lower edge of a window that was dragged below it.
+- Edge cases with tests: no, one and two photos while every key and gesture is used; empty, damaged, tiny and extremely long or wide files; names in other scripts; links in a circle; nested folders; folders removed during an import; empty, repeated and overlapping imports.
+- Bugs found that way and corrected: importing a folder together with something in it copied photos twice; adding the folder around a known one showed each photo as its own copy; folders whose name starts with a dot were imported but never shown.
+
 ## Removable disks
 Written 2026-12-25. Folders follow their disk to another drive letter or mount point; see "Removable disks" in `docs/architecture.md`. The catalog has format 9 now: **an older version of the app refuses to open a library that this one has opened.**
 

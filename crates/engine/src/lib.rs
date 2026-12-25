@@ -21,7 +21,7 @@ pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
 pub use gpu_import::GpuImport;
 pub use memories_catalog::{fields, Field, Fields, Folder, Snapshot, Value};
-pub use memories_cluster::{Criterion, Group, Layout, MAX_LEVELS};
+pub use memories_cluster::{Criterion, Group, Layout, DRIFT, MAX_LEVELS};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_thumbdb::Thumb;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};

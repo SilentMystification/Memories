@@ -9,18 +9,23 @@ mod photos;
 use memories_engine::Album;
 use std::path::PathBuf;
 use std::sync::Arc;
-use winit::dpi::PhysicalSize;
+use winit::dpi::{LogicalSize, PhysicalSize};
 use winit::window::{Window, WindowAttributes};
 
 pub const ONE_WINDOW: bool = true;
 
-pub fn window_attributes() -> WindowAttributes {
+pub fn window_attributes(_: Option<LogicalSize<f64>>) -> WindowAttributes {
     // Any size given here would be taken literally.
     Window::default_attributes()
 }
 
 pub fn drawable_size(window: &Window) -> PhysicalSize<u32> {
     window.outer_size()
+}
+
+/// A window is always all of the screen here.
+pub fn off_screen(_: &Window) -> [f32; 4] {
+    [0.0; 4]
 }
 
 pub fn insets(window: &Window) -> [f32; 4] {

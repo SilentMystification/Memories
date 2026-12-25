@@ -30,6 +30,8 @@ pub struct Shared {
     pub(crate) progress: Progress,
     pub(crate) notices: Notices,
     pub(crate) overlay: Overlay,
+    /// See [`Shared::set_hidden`].
+    hidden: bool,
     activity: Activity,
     /// What the main window shows.
     library: Arc<Scene>,
@@ -63,6 +65,7 @@ impl Shared {
             progress: Progress::default(),
             notices: Notices::default(),
             overlay: Overlay::default(),
+            hidden: false,
             activity: Activity::default(),
             library: Default::default(),
             fatal: None,
@@ -221,6 +224,12 @@ impl Shared {
         self.photos.add_original(&self.gpu, original);
     }
 
+    /// For tests: without looking for it in the settings.
+    #[doc(hidden)]
+    pub fn forget_folder(&self, folder: FolderId) {
+        self.engine.remove_folder(folder);
+    }
+
     /// For tests: a measurement as if the engine had made it.
     #[doc(hidden)]
     pub fn give_measurement(&mut self, stats: memories_engine::Stats, now: f64) {
@@ -242,7 +251,19 @@ impl Shared {
     /// Shows or hides the debug overlay in all windows.
     pub(crate) fn set_overlay(&mut self, on: bool) {
         self.overlay.set(on);
-        self.engine.watch_stats(on);
+        self.engine.watch_stats(on && !self.hidden);
+    }
+
+    /// Whether no window can be seen, for example because all are minimized. The
+    /// debug overlay does not measure then. Everything else goes on.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        if self.hidden != hidden {
+            self.hidden = hidden;
+            if self.overlay.is_on() {
+                // Starts anew, because rates over a pause would say little.
+                self.set_overlay(true);
+            }
+        }
     }
 
     /// The debug overlay is on, and does not know all of its numbers yet.
@@ -250,8 +271,8 @@ impl Shared {
         self.overlay.is_on() && self.overlay.samples() < 2
     }
 
-    /// For tests: measurements since the debug overlay was turned on, if it is.
-    #[doc(hidden)]
+    /// Measurements since the debug overlay was turned on, if it is. It has to be
+    /// drawn again when they change.
     pub fn measurements(&self) -> Option<u32> {
         self.overlay.is_on().then(|| self.overlay.samples())
     }

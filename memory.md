@@ -2,6 +2,14 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-25: cloud, marks, background
+- The user wants each photo to drift back and forth around its own spot, not to turn around a point, and computed efficiently. More chaos in the places, and a slight tilt that straightens while zooming in.
+- Color label: outline of that color. Stars: a glow behind the photo that grows with the rating. Both gone when the original replaces the thumbnail.
+- Minimized or in the background: no drawing at all. Work such as thumbnails goes on.
+- "I really want to avoid creating duplicates under any circumstances."
+- Menus must always be on the screen, and the interface must scale with any resolution.
+- Edge cases matter: none, some and lots of files, also in imports.
+
 ## 2026-12-25: removable disks
 - Decided by the user: try the drive letter or mount point first, and use the disk's UUID only if that fails.
 - "Fails" means: the folder is missing or empty, or none of its known photos are there.

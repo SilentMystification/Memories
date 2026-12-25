@@ -9,6 +9,8 @@ use memories_engine::{Criterion, Scene};
 
 pub struct Menu {
     at: Point,
+    /// Where it was drawn.
+    pub area: Rect,
     /// Indices into the scene that the entries were made for.
     pub photo: Option<usize>,
     pub group: Option<u32>,
@@ -97,6 +99,7 @@ impl Menu {
         let entries = Self::entries(scene, photo, group, windows);
         (!entries.is_empty()).then_some(Self {
             at,
+            area: Rect::default(),
             photo,
             group,
             entries,
@@ -228,6 +231,7 @@ impl Menu {
             width,
             height,
         );
+        self.area = area;
         ui.inert = self.closing;
         // Out of the point that was pressed.
         let effect = Effect {
