@@ -17,6 +17,7 @@ memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
+memories-places = { path = "crates/places" }
 memories-ui = { path = "crates/ui" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }

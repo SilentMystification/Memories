@@ -1041,6 +1041,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "memories-places"
+version = "0.1.0"
+
+[[package]]
 name = "memories-scheduler"
 version = "0.1.0"
 dependencies = [
