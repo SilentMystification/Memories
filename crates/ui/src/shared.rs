@@ -8,7 +8,7 @@ use crate::photos::Photos;
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Renderer, Shaders};
 use crate::stereo::Pairs;
-use crate::text::{Fonts, Text};
+use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
@@ -188,6 +188,15 @@ impl Shared {
         if fonts.family == self.font {
             self.text.set_fonts(fonts);
         }
+    }
+
+    /// Characters to look for now with [`More::find`], away from the UI thread.
+    pub fn take_missing(&mut self) -> Option<Vec<Missing>> {
+        self.text.take_missing()
+    }
+
+    pub fn add_fonts(&mut self, more: More) {
+        self.text.add_fonts(more);
     }
 
     /// The font to load now with [`Fonts::load`], away from the UI thread, if the

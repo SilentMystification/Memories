@@ -2,7 +2,7 @@
 
 use memories_engine::{Engine, GpuImport};
 use memories_gpu::{wgpu, Gpu};
-use memories_ui::{Fonts, Input, Key, Next, Shared, Viewer};
+use memories_ui::{Fonts, Input, Key, More, Next, Shared, Viewer};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,6 +58,10 @@ pub fn run(
             shared.poll(now, &mut [viewer]);
             if let Some(font) = shared.take_font_request() {
                 shared.set_fonts(Fonts::load(&font));
+            }
+            if let Some(missing) = shared.take_missing() {
+                shared.add_fonts(More::find(missing));
+                quiet = 0;
             }
             let mut busy = viewer.frame(shared, &view, now) == Next::Now;
             busy |= shared.is_measuring();

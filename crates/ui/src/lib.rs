@@ -53,7 +53,7 @@ pub use shared::{Absence, Shared};
 #[doc(hidden)]
 pub use start::StartScreen;
 pub use stereo::Mode as StereoMode;
-pub use text::Fonts;
+pub use text::{Fonts, Missing, More};
 pub use viewer::{Action, Next, Viewer};
 
 /// Such as 0.2.3 for a release. GitHub makes the last number.

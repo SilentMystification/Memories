@@ -3070,12 +3070,8 @@ impl Viewer {
             busy |= shared.notices.is_moving();
             waiting |= shared.notices.is_waiting(shared.preferences.moves());
         }
-        if shared.text.changed {
-            shared
-                .renderer
-                .upload_glyphs(&shared.gpu, &shared.text.pixels);
-            shared.text.changed = false;
-        }
+        let pages = shared.text.take_changes();
+        shared.renderer.upload_glyphs(&shared.gpu, pages);
 
         let movement = self.movement(seconds, now);
         busy |= now < self.dragged_until;

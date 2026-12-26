@@ -51,6 +51,8 @@ rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 swash = "0.2"
 tauri-winrt-notification = "0.8"
 tempfile = "3"
+unicode-bidi = "0.3"
+unicode-segmentation = "1"
 wgpu = "31"
 windows = "0.62"
 windows-core = "0.62"

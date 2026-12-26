@@ -3,6 +3,7 @@
 use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
+use crate::text::erase_last;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -555,7 +556,7 @@ impl Picker {
     }
 
     pub fn erase(&mut self, known: &Fields) {
-        self.text.pop();
+        erase_last(&mut self.text);
         self.edited(known);
     }
 
@@ -702,12 +703,7 @@ impl Picker {
         let (size, middle) = (16.0 * s, field.center()[1]);
         let room = inner - 28.0 * s;
         // The end stays visible, because that is where letters are added.
-        let mut shown_text = self.text.as_str();
-        while ui.text.width(shown_text, size) > room {
-            let mut rest = shown_text.chars();
-            rest.next();
-            shown_text = rest.as_str();
-        }
+        let shown_text = ui.text.last_part(&self.text, size, room);
         let end = ui.text.width(shown_text, size);
         let text_x = left + 12.0 * s;
         if shown_text.is_empty() {

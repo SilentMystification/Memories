@@ -10,6 +10,8 @@ struct Shape {
 
 @group(1) @binding(0) var<storage, read> shapes: array<Shape>;
 @group(1) @binding(1) var glyphs: texture_2d<f32>;
+// Emoji, in linear light.
+@group(1) @binding(2) var pictures: texture_2d<f32>;
 
 struct Varying {
     @builtin(position) position: vec4f,
@@ -27,7 +29,7 @@ fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Var
         low = min(shape.rect.xy, shape.rect.zw);
         high = max(shape.rect.xy, shape.rect.zw);
         margin = shape.params.y + 1.0;
-    } else if shape.params.x == 1.0 {
+    } else if shape.params.x == 1.0 || shape.params.x == 4.0 {
         // Text that moves is spread over two pixels at its edges.
         margin = shape.params.y;
     }
@@ -53,11 +55,33 @@ fn between(at: vec2f, atlas: vec4f) -> f32 {
     return sum;
 }
 
+// The same for a picture. Its colors count as much as they can be seen.
+fn picture_between(at: vec2f, atlas: vec4f) -> vec4f {
+    let first = floor(at);
+    let share = at - first;
+    var sum = vec4f();
+    for (var i = 0u; i < 4u; i++) {
+        let step = corner(i);
+        let texel = first + step;
+        if all(texel >= vec2f()) && all(texel < atlas.zw) {
+            let weight = mix(1.0 - share, share, step);
+            let color = textureLoad(pictures, vec2i(texel + atlas.xy), 0);
+            sum += weight.x * weight.y * vec4f(color.rgb * color.a, color.a);
+        }
+    }
+    return sum;
+}
+
 @fragment
 fn fragment(in: Varying) -> @location(0) vec4f {
     let shape = shapes[in.index];
     var color = shape.color;
     var coverage = 0.0;
+    if shape.params.x == 4.0 {
+        let inside = (in.at - shape.rect.xy) / shape.rect.zw * shape.extra.zw;
+        let picture = picture_between(inside - 0.5, shape.extra);
+        return vec4f(picture.rgb / max(picture.a, 1e-4), picture.a * color.a);
+    }
     if shape.params.x == 1.0 {
         // One to one, except while a menu grows or shrinks.
         let inside = (in.at - shape.rect.xy) / shape.rect.zw * shape.extra.zw;

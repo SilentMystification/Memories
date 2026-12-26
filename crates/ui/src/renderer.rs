@@ -1,7 +1,7 @@
 //! Pipelines, buffers and the order in which things are drawn.
 
 use crate::shape::Shape;
-use crate::text::ATLAS;
+use crate::text::{ATLAS, PICTURES};
 use memories_gpu::wgpu;
 use memories_gpu::Gpu;
 use std::ops::Range;
@@ -198,7 +198,8 @@ pub struct Renderer {
     sampler: wgpu::Sampler,
     quads: Growing,
     shapes: Growing,
-    glyphs: wgpu::Texture,
+    /// Letters, and pictures in color.
+    glyphs: [wgpu::Texture; 2],
     ui_group: wgpu::BindGroup,
     /// Changes when bind groups made with [`Renderer::image_group`] expire.
     pub generation: u32,
@@ -413,6 +414,7 @@ impl Renderer {
             &[
                 buffer(0, storage),
                 texture(1, wgpu::TextureViewDimension::D2),
+                texture(2, wgpu::TextureViewDimension::D2),
             ],
         );
         let centers_layout = layout("centers", &[buffer(0, storage)]);
@@ -454,21 +456,27 @@ impl Renderer {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let glyphs = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyphs"),
-            size: wgpu::Extent3d {
-                width: ATLAS,
-                height: ATLAS,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+        let page = |label, side, format| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let glyphs = [
+            page("glyphs", ATLAS, wgpu::TextureFormat::R8Unorm),
+            page("emoji", PICTURES, wgpu::TextureFormat::Rgba8UnormSrgb),
+        ];
         let shapes = Growing::new(gpu, "shapes");
         let ui_group = ui_group(gpu, &ui_layout, &shapes.buffer, &glyphs);
         let pipelines = pipelines(
@@ -605,17 +613,21 @@ impl Renderer {
         })
     }
 
-    pub fn upload_glyphs(&self, gpu: &Gpu, pixels: &[u8]) {
-        gpu.queue.write_texture(
-            self.glyphs.as_image_copy(),
-            pixels,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(ATLAS),
-                rows_per_image: None,
-            },
-            self.glyphs.size(),
-        );
+    /// Letters and pictures, as far as they have changed.
+    pub fn upload_glyphs(&self, gpu: &Gpu, pages: [Option<&[u8]>; 2]) {
+        for (texture, pixels) in self.glyphs.iter().zip(pages) {
+            let Some(pixels) = pixels else { continue };
+            gpu.queue.write_texture(
+                texture.as_image_copy(),
+                pixels,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pixels.len() as u32 / texture.height()),
+                    rows_per_image: None,
+                },
+                texture.size(),
+            );
+        }
     }
 
     /// Call before making bind groups for a frame with these quads.
@@ -722,7 +734,7 @@ fn ui_group(
     gpu: &Gpu,
     layout: &wgpu::BindGroupLayout,
     shapes: &wgpu::Buffer,
-    glyphs: &wgpu::Texture,
+    glyphs: &[wgpu::Texture; 2],
 ) -> wgpu::BindGroup {
     gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("ui"),
@@ -735,7 +747,13 @@ fn ui_group(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::TextureView(
-                    &glyphs.create_view(&Default::default()),
+                    &glyphs[0].create_view(&Default::default()),
+                ),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(
+                    &glyphs[1].create_view(&Default::default()),
                 ),
             },
         ],

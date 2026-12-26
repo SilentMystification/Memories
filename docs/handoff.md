@@ -33,7 +33,13 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
 **Next, in this order:**
-3. Not started, wanted by the user: similar photos (the best of many). After those, a trial with faces, only on the computer itself.
+3. **Importing from cameras and memory cards by itself**, wanted by the user on 2026-12-26, not started. When a removable device with a folder `DCIM` (or another sign of a camera) comes, a notice asks: import once, always import from this device, or ignore it. The device is known again by the identifier that `volumes.rs` in `engine` has for drives. Always copy, never move or delete by itself; photos that are in the library already are not copied again. The decisions can be seen and changed in the settings. A device that is there already at the start of the program counts too.
+
+   **Colors for groups**, wanted by the user on 2026-12-26, not started: a group can have a color. When photos are grouped by groups, its title has that color, with a thin outline so that it can be read on every background.
+
+   **Light and dark by the colors**, wanted by the user on 2026-12-26, not started: the background that the user chose decides whether the program looks like a light or a dark mode, with text, panels, shadows, lines and the title bar of the window.
+
+   Not started, wanted by the user: similar photos (the best of many). After those, a trial with faces, only on the computer itself.
 
 1. **What is left of the changes to photos:** crops from a catalog of Lightroom. Nobody has checked how it stores them, so nothing is taken over. To check with a real catalog on the laptop, with one photo each: only cropped, cropped and straightened, turned and cropped, and flipped. To look at: `orientation` in `Adobe_images` (it seems to have the turns of the user, as `AB`, `BC`, `CD`, `DA`), and `CropLeft`, `CropTop`, `CropRight`, `CropBottom`, `CropAngle` in `text` of `Adobe_imageDevelopSettings`. The questions: do they count from the stored or from the upright photo, and what do the corners mean if there is an angle? Then `compare` in `engine/src/lightroom.rs` can call `edits::plan`.
 

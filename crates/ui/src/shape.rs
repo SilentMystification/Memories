@@ -23,6 +23,7 @@ const BOX: f32 = 0.0;
 const GLYPH: f32 = 1.0;
 const LINE: f32 = 2.0;
 const SECTOR: f32 = 3.0;
+const PICTURE: f32 = 4.0;
 
 const EVERYWHERE: [f32; 4] = [-1e9, -1e9, 1e9, 1e9];
 
@@ -179,12 +180,21 @@ impl Shapes {
     }
 
     /// `moving` ones can be between two pixels.
-    pub fn glyph(&mut self, rect: Rect, atlas: [f32; 4], color: Color, moving: bool) {
+    /// Pictures have their own colors, and only take the opacity of this one.
+    pub fn glyph(
+        &mut self,
+        rect: Rect,
+        atlas: [f32; 4],
+        color: Color,
+        moving: bool,
+        picture: bool,
+    ) {
+        let kind = if picture { PICTURE } else { GLYPH };
         self.add(
             [rect.x, rect.y, rect.w, rect.h],
             color,
             atlas,
-            [GLYPH, moving as u32 as f32, 0.0, 1.0],
+            [kind, moving as u32 as f32, 0.0, 1.0],
         );
     }
 }

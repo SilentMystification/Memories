@@ -9,7 +9,8 @@ use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
 use memories_ui::Rect;
 use memories_ui::{
-    Absence, Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, StereoMode, Viewer,
+    Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, StereoMode,
+    Viewer,
 };
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -179,6 +180,11 @@ impl Test {
             busy |= viewer.frame(&mut self.shared, &view, self.now) == Next::Now;
         }
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(missing) = self.shared.take_missing() {
+            // On another thread in the program.
+            self.shared.add_fonts(More::find(missing));
+            busy = true;
+        }
         busy
     }
 
@@ -5024,6 +5030,11 @@ impl Test {
         })
     }
 
+    /// Whether this computer has a font for them.
+    fn has_emoji(&self) -> bool {
+        More::find(vec![('🎉', true)]).is_colorful()
+    }
+
     /// A tap after which the film goes on. [`Test::tap`] would wait for its end.
     fn touch_and_go(&mut self, kind: PointerKind, at: Point) {
         self.input(Input::Down(kind, 7, at));
@@ -6295,4 +6306,40 @@ fn photos_are_sorted_into_groups_by_number() {
     let mut expected = [first, fourth];
     expected.sort();
     assert_eq!(seen, expected);
+}
+
+#[test]
+fn names_can_have_any_characters() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let name = "Magfest 🎉 マグ שלום";
+    test.tap(Mouse, test.viewer.photo_position(0));
+    test.input(Input::Key(Key::AddToGroup));
+    test.input(Input::Text(name.into()));
+    // A picture of several characters goes with one press.
+    test.input(Input::Text("👩‍🚀".into()));
+    test.input(Input::Key(Key::Backspace));
+    test.rest();
+    // The emoji has colors, and the letters around it do not.
+    let pixels = test.bytes();
+    let vivid = |p: &&[u8]| p[0] > 200 && p[1] > 120 && p[2] < 90;
+    let colored = pixels.chunks(4).filter(vivid).count();
+    std::fs::write("/tmp/x.rgba", &pixels).unwrap();
+    if test.has_emoji() {
+        assert!(colored > 15, "{colored}");
+    }
+    test.input(Input::Key(Key::Enter));
+    let photo = test.viewer.scene().photo_id(0);
+    test.until("the group", |t| t.values(photo) == [name]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.viewer.show_message(
+        "العربية مُحَمَّد 12 · עִבְרִית · हिन्दी क्षत्रिय · ไทย ที่ · 中文 한국어 · 👨‍👩‍👧 🇩🇪 👍🏽 ❤️ 1️⃣ · Ελ Мо ™"
+            .into(),
+    );
+    for _ in 0..40 {
+        test.frame();
+    }
+    std::fs::write("/tmp/y.rgba", test.bytes()).unwrap();
 }

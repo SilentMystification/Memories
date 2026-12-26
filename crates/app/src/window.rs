@@ -10,7 +10,7 @@ use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
 use memories_profile::scope;
 use memories_ui::{
-    Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, StartScreen, Viewer,
+    Absence, Action, Fonts, Input, Key, More, Next, Point, PointerKind, Shared, StartScreen, Viewer,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -40,6 +40,8 @@ enum UserEvent {
     /// The engine has news.
     Wake,
     Fonts(Fonts),
+    /// For characters that the first ones lack.
+    MoreFonts(More),
     Folder(Option<FolderId>, PathBuf),
     /// A folder or a catalog of Lightroom to add in the way that the user chooses next.
     Import(WindowId, PathBuf),
@@ -1257,6 +1259,7 @@ impl ApplicationHandler<UserEvent> for App {
             }
             UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
+            UserEvent::MoreFonts(more) => running.shared.add_fonts(more),
             UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),
             UserEvent::Import(window, path) => {
                 if let Some(open) = running.window(window) {
@@ -1422,6 +1425,12 @@ impl ApplicationHandler<UserEvent> for App {
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);
                 running.redraw_all();
+            }
+            if let Some(missing) = running.shared.take_missing() {
+                let proxy = self.proxy.clone();
+                std::thread::spawn(move || {
+                    let _ = proxy.send_event(UserEvent::MoreFonts(More::find(missing)));
+                });
             }
             if let Some(font) = running.shared.take_font_request() {
                 let proxy = self.proxy.clone();

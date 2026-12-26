@@ -12,6 +12,8 @@ memories-gpu.workspace = true
 memories-log.workspace = true
 memories-profile.workspace = true
 swash.workspace = true
+unicode-bidi.workspace = true
+unicode-segmentation.workspace = true
 
 [dev-dependencies]
 memories-core.workspace = true
