@@ -299,26 +299,38 @@ mod tests {
                 std::thread::sleep(Duration::from_millis(1));
             }
         };
-        let picture = || loop {
-            if let Some(picture) = player.picture() {
-                return picture;
+        // Windows decodes a little differently.
+        let shows = |i: usize, longest: u32| {
+            let expected = image::decode_rgba(&pictures[i], longest).unwrap();
+            let start = Instant::now();
+            loop {
+                let picture = player.picture();
+                let same = picture.is_some_and(|picture| {
+                    let pairs = picture.rgba.iter().zip(&expected.pixels);
+                    let apart: u64 = pairs.map(|(a, b)| a.abs_diff(*b) as u64).sum();
+                    picture.width == longest && apart < 3 * expected.pixels.len() as u64
+                });
+                if same {
+                    return;
+                }
+                assert!(start.elapsed() < Duration::from_secs(20), "picture {i}");
+                std::thread::sleep(Duration::from_millis(1));
             }
-            std::thread::sleep(Duration::from_millis(1));
         };
-        let expected = |i: usize| image::decode_rgba(&pictures[i], 160).unwrap().pixels;
         until("the length", &|state| state.duration == 400);
-        assert_eq!(picture().rgba, expected(0));
+        shows(0, 160);
         player.ask(Ask::Seek(250));
-        assert_eq!(picture().rgba, expected(2));
+        shows(2, 160);
         player.ask(Ask::Longest(80));
-        assert_eq!(picture().width, 80);
+        shows(2, 80);
         player.ask(Ask::Longest(160));
         player.ask(Ask::Seek(0));
+        shows(0, 160);
         let start = Instant::now();
         player.ask(Ask::Play(true));
         until("the end", &|state| state.ended && !state.playing);
         assert!(start.elapsed() >= Duration::from_millis(390));
-        until("the end", &|state| state.position == 400);
+        until("the end", &|state| state.position >= 400);
         assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

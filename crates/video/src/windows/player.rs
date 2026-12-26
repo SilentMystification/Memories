@@ -347,7 +347,11 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                 }
                 if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 {
                     wishes.playing = false;
-                    stage.tell(|state| (state.playing, state.ended) = (false, true));
+                    stage.tell(|state| {
+                        (state.playing, state.ended) = (false, true);
+                        // The last picture began before.
+                        state.position = state.position.max(state.duration);
+                    });
                 }
             }
             if native.contains(&0) {

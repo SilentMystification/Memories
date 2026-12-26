@@ -14,7 +14,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - The timeline with a finger and with 1M photos, and how it looks in narrow windows.
 - "On this day" over midnight and after the computer slept.
 - Correcting the clock with a real camera, and whether other programs read the date in exported JPEGs.
-- **Playing videos on Windows was never run**, only compiled: sound, whether it stays in time, upright videos of phones, jumping, HEVC (Windows may need a package for it), and the use of the processor with a 4K file. The log says what decodes (`--log info`).
+- **Playing videos on Windows** was only run by the tests on GitHub: a small video of JPEGs without sound, decoded on the processor. The pictures and the time were right. Not tried: MP4 and HEVC (Windows may need a package for it), sound and whether it stays in time, upright videos of phones, a real GPU, and the use of the processor with a 4K file. The log says what decodes (`--log info`).
 - Opening a video in another program on macOS and Linux.
 - The warning about a nearly full disk, and its number, on Windows.
 - Sony RAW: whether the change from the preview to the developed photo is seen, noise at high ISO, and how long it takes (2.5 s for 24 megapixels was measured on a busy laptop, on one thread). Photos taken with the crop of APS-C, and with Adobe RGB.

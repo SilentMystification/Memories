@@ -5026,7 +5026,8 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
         let y = line.center()[1];
         test.drag(kind, [line.x + 0.8 * line.w, y], [line.x + 2.0, y]);
-        test.until("the start", |t| t.viewer.video().position == 0);
+        // Windows goes to that very millisecond, and not to a picture.
+        test.until("the start", |t| t.viewer.video().position < 100);
         test.until("the first picture", |t| (middle(t) - start).abs() < 8);
 
         let at = test.center(VIDEO_PLAY);
