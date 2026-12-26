@@ -1341,6 +1341,7 @@ mod tests {
                 shot: vec![Default::default(); 4].into(),
                 lens: vec![0; 4].into(),
                 notes: Default::default(),
+                faces: Default::default(),
                 captions: Default::default(),
             }),
             fields: Arc::new(Fields {

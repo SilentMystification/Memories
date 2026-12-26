@@ -1501,6 +1501,7 @@ mod tests {
             shot: vec![Default::default(); count].into(),
             lens: vec![0; count].into(),
             notes: Default::default(),
+            faces: Default::default(),
             captions: Default::default(),
         };
         Snapshot {
