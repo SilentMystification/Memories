@@ -3980,12 +3980,15 @@ fn filters_narrow_down_the_library() {
         test.until("all again", |t| t.shown() == 9);
         test.tap_control(kind, FIND_FLAGS + 2);
         test.until("without stars", |t| t.shown() == 7);
-        // Closing keeps it. Escape does not.
+        // Closing keeps it, also with Escape. Only then Escape shows all again.
         test.tap_control(kind, CLOSE_FINDER);
         assert!(!test.viewer.wants_text() && test.shown() == 7);
         assert!(test.viewer.target_rect(LEAVE_SEARCH).is_some());
         test.input(Input::Key(Key::Search));
         test.rest();
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        assert!(!test.viewer.wants_text() && test.shown() == 7);
         test.input(Input::Key(Key::Escape));
         test.until("all at the end", |t| t.shown() == 9);
         test.rest();

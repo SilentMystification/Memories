@@ -32,6 +32,8 @@ const MARGIN: f32 = 12.0;
 const GAP: f32 = 8.0;
 /// Of a line with text, at most, and at least if it is beside the buttons.
 const LINE: [f32; 2] = [320.0, 200.0];
+/// The width of notices.
+const NOTICES: f32 = 360.0;
 /// The most for what is searched for.
 const SEARCHED: f32 = 620.0;
 /// Least width with room for all buttons. In narrower windows, the bar with all months is
@@ -222,7 +224,9 @@ impl Toolbar<'_> {
                 // Not all photos are there, which must not be overlooked.
                 // Wider than the others, and below the buttons if there is more room.
                 let room = inside.w - 2.0 * margin;
-                let most = (SEARCHED * s).min(room);
+                // Notices are at the right.
+                let free = (room - (NOTICES + MARGIN) * s).max(LINE[0] * s);
+                let most = (SEARCHED * s).min(free).min(room);
                 let own = match beside >= most {
                     true => Rect { w: most, ..line },
                     false => Rect {
