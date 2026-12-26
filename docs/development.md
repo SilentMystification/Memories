@@ -130,7 +130,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
-| Search | button | button | ~, / or Ctrl+F |
+| Search, filter by stars, color or flag, and group | the caret at the top | the same | ~, / or Ctrl+F |
 | Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |
 | Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
@@ -145,10 +145,11 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Import from Lightroom, once or linked | button in the settings, or drop the catalog | the same | S, then Tab |
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
 | Show everything | button | button | Home |
+| Export as JPEG or PNG | long press | right click | M |
 | Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
 | Full screen | | | F11 or F |
-| Debug overlay | end of the settings | end of the settings | F3 |
-| Record the speed; the same again saves it | end of the settings | end of the settings | F4 |
+| Debug overlay | "System" in the settings | the same | F3 |
+| Record the speed; the same again saves it | "System" in the settings | the same | F4 |
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.

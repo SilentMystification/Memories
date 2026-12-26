@@ -23,6 +23,9 @@ pub enum Icon {
     Help,
     /// Choose several photos.
     Select,
+    /// Opens what is above, and closes it.
+    Down,
+    Up,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -71,6 +74,8 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             path(&[[0.65, 0.25], [0.65, 0.95]]);
             path(&[[0.3, 0.6], [1.0, 0.6]]);
         }
+        Icon::Down => path(&[[-0.8, -0.4], [0.0, 0.4], [0.8, -0.4]]),
+        Icon::Up => path(&[[-0.8, 0.4], [0.0, -0.4], [0.8, 0.4]]),
         Icon::ShowAll => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let (x, y) = (x * 0.85, y * 0.85);

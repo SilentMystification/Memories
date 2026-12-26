@@ -12,6 +12,12 @@ mod settle;
 mod tight;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
+
+/// The year of a time in seconds since 1970.
+pub fn year(seconds: i64) -> i64 {
+    criteria::civil(seconds.div_euclid(86_400)).0
+}
+
 pub use memories_places::Level;
 use memories_profile::scope;
 pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING, TILT};
@@ -47,6 +53,9 @@ pub struct Photos<'a> {
     /// The fields among the criteria. Others are ignored, and photos have no
     /// value in one that is not here.
     pub fields: &'a [Field],
+    /// Rows of files that show the same picture as another one, ascending. They are not
+    /// shown and, unlike what is only hidden, give up their slots.
+    pub copies: &'a [u32],
 }
 
 /// Values that the user has given to photos. A photo with several is in several
@@ -180,7 +189,8 @@ impl Sorted {
 /// that hiding and showing a folder changes nothing. `saved` holds the slots
 /// from earlier calls with the same criteria, sorted.
 ///
-/// A photo with a saved slot keeps its position within its group. Groups are sized
+/// A photo with a saved slot keeps its position within its group, unless so many others
+/// have left the group that it would stay far outside. Groups are sized
 /// in steps and start from where they are in `places`, so they move only as far as
 /// others need that have grown.
 ///
@@ -204,6 +214,10 @@ pub fn layout(
     let mut is_shown = vec![false; count];
     for &row in shown {
         is_shown[row as usize] = true;
+    }
+    let mut is_copy = vec![false; count];
+    for &row in photos.copies {
+        is_copy[row as usize] = !is_shown[row as usize];
     }
     // For each level: the field it is about, and how far its members were read.
     let mut fields: Vec<Option<(&Field, usize)>> = criteria
@@ -233,6 +247,14 @@ pub fn layout(
                 Some(keys) => keys[i],
                 None => criterion.key(photos.taken[i], photos.device[i], photos.folder[i]),
             };
+        }
+        if is_copy[i] {
+            for (field, read) in fields.iter_mut().flatten() {
+                while field.members.get(*read).is_some_and(|m| m.0 == i as u32) {
+                    *read += 1;
+                }
+            }
+            continue;
         }
         let first = sorted.len();
         sorted.push(Sorted {

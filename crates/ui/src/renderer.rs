@@ -36,6 +36,8 @@ pub struct Globals {
     /// Of the outlines, sRGB.
     pub labels: [[f32; 4]; 5],
     pub glow: [f32; 4],
+    /// How far every other photo of the base layer has faded, 0 to 1. The rest is unused.
+    pub far: [f32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.
@@ -363,7 +365,7 @@ impl Renderer {
                 texture(1, wgpu::TextureViewDimension::D2Array),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    visibility: both,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },

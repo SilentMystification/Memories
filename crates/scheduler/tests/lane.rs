@@ -148,6 +148,8 @@ fn a_running_job_sees_cancellation() {
     });
     let ticket = lane.submit(Task::new(Visible, ())).ok().unwrap();
     assert_eq!(reports.recv_timeout(WAIT), Ok("started"));
+    assert!(!ticket.withdraw(), "already running");
+    assert!(reports.recv_timeout(Duration::from_millis(50)).is_err());
     assert!(!ticket.cancel(), "already running");
     assert_eq!(reports.recv_timeout(WAIT), Ok("stopped"));
 }

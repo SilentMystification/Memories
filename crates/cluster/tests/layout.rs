@@ -55,6 +55,7 @@ impl Library {
             width: &self.width[..count],
             height: &self.height[..count],
             fields: &self.fields,
+            copies: &[],
         }
     }
 }
@@ -270,6 +271,40 @@ fn everything_stays_about_where_it_is() {
             last = Some(new);
         }
     }
+}
+
+#[test]
+fn copies_leave_no_gaps() {
+    let library = Library::new(2_000);
+    let old = library.layout(2_000, &[], &[]);
+    let mut saved = old.new_slots.clone();
+    saved.sort_unstable();
+    // As after an import of a folder and its backup.
+    let (some, copies): (Vec<u32>, Vec<u32>) = (0..2_000).partition(|i| i % 5 < 2);
+    let arrange = |saved: &[Slot]| {
+        let photos = Photos {
+            copies: &copies,
+            ..library.photos(2_000)
+        };
+        layout(photos, &some, &[], saved, &Places::new(), 1.0)
+    };
+    let new = arrange(&saved);
+    check(&library, &new, 800);
+    let fresh = arrange(&[]);
+    assert!(new.groups[0].radius <= fresh.groups[0].radius * 1.06);
+    assert!(new.groups[0].radius < old.groups[0].radius * 0.7);
+    // Only the outermost have moved, into the gaps.
+    let slot = |photo| saved.iter().find(|s| s.photo == photo).unwrap().slot;
+    let outside = some
+        .iter()
+        .filter(|&&i| slot(library.id[i as usize]) >= 800);
+    assert_eq!(new.new_slots.len(), outside.count());
+    // And nothing moves the next time.
+    let moved: HashSet<PhotoId> = new.new_slots.iter().map(|s| s.photo).collect();
+    saved.retain(|s| !moved.contains(&s.photo));
+    saved.extend(&new.new_slots);
+    saved.sort_unstable();
+    assert!(arrange(&saved).new_slots.is_empty());
 }
 
 #[test]

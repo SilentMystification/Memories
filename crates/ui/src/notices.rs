@@ -6,8 +6,11 @@ use crate::icons::{self, Icon};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Interaction, Widgets, TARGET};
+use crate::Point;
 use crate::Rect;
-use memories_engine::{Bring, Brought, Folder, FolderId, Progress, Snapshot};
+use memories_engine::{
+    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, Progress, Snapshot,
+};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -24,9 +27,13 @@ const NOTE_LINES: usize = 4;
 /// Seconds to appear, and to disappear.
 const OPENING: f64 = 0.24;
 const CLOSING: f64 = 0.16;
-/// Seconds that progress and results stay. After that, a thin line at the edge of
-/// the window shows the progress. Problems stay until they are closed.
+/// Seconds that progress and results stay. After that, a small line at the
+/// bottom left shows the progress. Problems stay until they are closed.
 const READING_TIME: f64 = 6.0;
+/// Seconds after which work that nobody waits for is mentioned.
+const NOTEWORTHY_QUIET: f64 = 2.0;
+/// Of the small line.
+pub(crate) const LINE_WIDTH: f32 = 420.0;
 /// More different problems than this are not worth remembering.
 const MAX_PROBLEMS: usize = 100;
 /// Identifier of the first close button.
@@ -76,6 +83,7 @@ enum Topic {
     Import,
     /// Copying or moving photos into the library.
     Bring,
+    Export,
     Duplicates,
     Folders,
     Problems,
@@ -129,8 +137,10 @@ pub struct Notices {
     cards: Vec<Card>,
     last_id: Id,
     /// Work that is going on, and how much of it is done if that is known.
-    ongoing: HashMap<Topic, Option<f32>>,
+    ongoing: HashMap<Topic, (Option<f32>, String)>,
     line: Line,
+    /// What goes on while nothing else does, and for how many seconds.
+    quiet: Option<(Background, f64)>,
     /// Work whose card has closed. Only its result is shown.
     closed: HashSet<Topic>,
     outbox: Vec<SystemNotice>,
@@ -146,9 +156,12 @@ pub struct Notices {
     angle: f32,
 }
 
-/// Rough progress, out of the way.
+/// Rough progress and what is going on, out of the way.
 #[derive(Default)]
 struct Line {
+    text: String,
+    /// Whether it is known that this ends soon, so that a bar makes sense.
+    bar: bool,
     /// Opacity, now and wanted.
     shown: [f32; 2],
     /// How far it reaches, now and wanted. `None` if that is not known.
@@ -163,6 +176,7 @@ impl Default for Notices {
             last_id: FIRST,
             ongoing: HashMap::new(),
             line: Line::default(),
+            quiet: None,
             closed: HashSet::new(),
             outbox: Vec::new(),
             seen: HashSet::new(),
@@ -193,7 +207,11 @@ impl Notices {
         done: Option<f32>,
         name: Option<&str>,
     ) {
-        self.ongoing.insert(topic, done);
+        let text = match &*note {
+            "" => title.to_owned(),
+            note => format!("{title}: {note}"),
+        };
+        self.ongoing.insert(topic, (done, text));
         let silenced = name.is_some_and(|name| self.is_silenced(name));
         if !silenced && !self.closed.contains(&topic) {
             self.show(topic, Kind::Working(done), title, note, &[]);
@@ -380,8 +398,22 @@ impl Notices {
             .retain(|card| !(card.closing && card.shown == 0.0));
         // Not while a card says the same.
         let working = |card: &Card| card.is_working() && !card.closing && card.visible;
-        let wanted = !self.ongoing.is_empty() && !self.cards.iter().any(working);
-        let known: Vec<f32> = self.ongoing.values().flatten().copied().collect();
+        if let Some((_, lasted)) = &mut self.quiet {
+            *lasted += seconds;
+        }
+        let quiet = self.quiet.filter(|(_, lasted)| *lasted >= NOTEWORTHY_QUIET);
+        let wanted = !self.ongoing.is_empty() || quiet.is_some();
+        let wanted = wanted && !self.cards.iter().any(working);
+        let known: Vec<f32> = self.ongoing.values().filter_map(|work| work.0).collect();
+        if wanted {
+            let mut all: Vec<&str> = self.ongoing.values().map(|work| &*work.1).collect();
+            all.sort_unstable();
+            if let (true, Some((what, _))) = (all.is_empty(), quiet) {
+                all.push(quietly(what));
+            }
+            self.line.bar = !self.ongoing.is_empty();
+            self.line.text = all.join("  ·  ");
+        }
         self.line.goal = match known.len() {
             0 => None,
             count => Some(known.iter().sum::<f32>() / count as f32),
@@ -418,31 +450,66 @@ impl Notices {
 
     /// Frames are needed for slow movement or to count the time.
     pub fn is_waiting(&self, turning: bool) -> bool {
-        let line = self.line.shown[1] > 0.0 && self.line.goal.is_none() && turning;
+        let turns = self.line.bar && self.line.goal.is_none();
+        let line = self.line.shown[1] > 0.0 && turns && turning;
         line || self.cards.iter().any(|card| {
             card.is_counting() && self.active || card.visible && card.is_working() && turning
         })
     }
 
-    /// Draws the thin line along the top of a window of this width, at `y`.
-    pub fn draw_line(&self, ui: &mut Widgets, y: f32, width: f32) {
+    /// Draws what is going on and how far it is, above and to the right of `corner`.
+    pub fn draw_line(&self, ui: &mut Widgets, corner: Point, width: f32) {
         let opacity = self.line.shown[0];
         if opacity == 0.0 {
             return;
         }
-        let height = 3.0 * ui.scale;
-        let (color, back) = (ui.theme.accent, ui.theme.ink);
-        let all = Rect::new(0.0, y, width, height);
-        ui.shapes.rounded(all, 0.0, alpha(back, 0.12 * opacity));
-        let part = match self.line.goal {
-            Some(_) => Rect::new(0.0, y, width * self.line.done.clamp(0.0, 1.0), height),
-            // Wanders from one side to the other.
-            None => {
-                let place = 0.5 - 0.5 * self.angle.cos();
-                Rect::new(0.8 * width * place, y, 0.2 * width, height)
-            }
+        let s = ui.scale;
+        let (padding, height) = (12.0 * s, 32.0 * s);
+        // Always as wide while there is a bar, or it would jump with each file.
+        let text = match self.line.bar {
+            true => LINE_WIDTH * s,
+            false => ui.text.width(&self.line.text, 13.0 * s) + s,
         };
-        ui.shapes.rounded(part, 0.0, alpha(color, 0.9 * opacity));
+        let width = (text + 2.0 * padding).min(width).max(0.0);
+        let rect = Rect::new(corner[0], corner[1] - height, width, height);
+        ui.shapes.effect(Effect {
+            origin: rect.center(),
+            scale: 1.0,
+            opacity,
+        });
+        // Nothing can be done with it, so touching it reaches the photos.
+        let inert = std::mem::replace(&mut ui.inert, true);
+        ui.surface(rect, 8.0);
+        let inside = width - 2.0 * padding;
+        let y = rect.y
+            + if self.line.bar {
+                13.0 * s
+            } else {
+                height / 2.0
+            };
+        ui.label(&self.line.text, rect.x + padding, y, inside, 13.0, 0.9);
+        let bar = Rect::new(rect.x + padding, rect.y + 24.0 * s, inside, 3.0 * s);
+        let (color, back) = (ui.theme.accent, ui.theme.ink);
+        if self.line.bar {
+            ui.shapes.rounded(bar, 1.5 * s, alpha(back, 0.15));
+        }
+        let part = match self.line.goal {
+            Some(_) => Rect {
+                w: inside * self.line.done.clamp(0.0, 1.0),
+                ..bar
+            },
+            // Wanders from one side to the other.
+            None => Rect {
+                x: bar.x + 0.8 * inside * (0.5 - 0.5 * self.angle.cos()),
+                w: 0.2 * inside,
+                ..bar
+            },
+        };
+        if self.line.bar {
+            ui.shapes.rounded(part, 1.5 * s, color);
+        }
+        ui.inert = inert;
+        ui.shapes.effect(Effect::NONE);
     }
 
     /// Draws the cards from the top right of `area` downwards. Returns the names
@@ -548,6 +615,15 @@ impl Notices {
     }
 }
 
+fn quietly(what: Background) -> &'static str {
+    match what {
+        Background::Duplicates => "Comparing photos to find duplicates",
+        Background::RawFiles => "Reading RAW files, to know them again if they are moved",
+        Background::Locations => "Reading where photos were taken",
+        Background::Damage => "Checking photos for damage",
+    }
+}
+
 /// Moves a value towards its goal, which it reaches.
 fn approach(value: &mut f32, goal: f32, step: f32, close: f32) {
     *value += (goal - *value) * step;
@@ -577,6 +653,8 @@ pub struct Activity {
     comparing: usize,
     /// Photos are being copied or moved.
     bringing: bool,
+    /// Photos are being exported.
+    exporting: bool,
 }
 
 struct Import {
@@ -613,6 +691,7 @@ impl Default for Activity {
             checked: false,
             comparing: 0,
             bringing: false,
+            exporting: false,
         }
     }
 }
@@ -678,6 +757,25 @@ impl Activity {
         notices.done(Topic::Bring, &title, note, true, None);
     }
 
+    pub fn exported(&mut self, format: ExportFormat, result: &Exported, notices: &mut Notices) {
+        self.exporting = false;
+        if result.failed > 0 {
+            let error = result.error.as_deref().unwrap_or_default();
+            let what = counted(result.failed, "photo");
+            notices.problem(&format!("{what} could not be exported: {error}"));
+        }
+        if result.done == 0 {
+            return notices.dismiss(Topic::Export);
+        }
+        let title = format!(
+            "{} exported as {}",
+            counted(result.done, "photo"),
+            format.name()
+        );
+        let note = result.folder.display().to_string();
+        notices.done(Topic::Export, &title, note, true, None);
+    }
+
     pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
         self.comparing = 0;
         let title = match count {
@@ -694,21 +792,35 @@ impl Activity {
     }
 
     pub fn update(&mut self, now: f64, progress: &Progress, notices: &mut Notices) {
+        let lasted = notices.quiet.map_or(0.0, |(_, lasted)| lasted);
+        notices.quiet = progress.background.map(|what| (what, lasted));
         self.update_import(now, progress, notices);
+        let named = |rest: String| named(progress, rest);
         let [left, all] = progress.bringing;
         if left > 0 {
             self.bringing = true;
             let done = 1.0 - left as f32 / all.max(1) as f32;
-            let note = format!("{} left", counted(left, "photo"));
-            notices.working(
-                Topic::Bring,
-                "Adding to the library",
-                note,
-                Some(done),
-                None,
-            );
+            let note = if progress.planning {
+                match progress.found {
+                    0 => "looking through what you added".into(),
+                    found => format!("{} found so far", counted(found, "photo")),
+                }
+            } else {
+                named(format!("{} left", counted(left, "photo")))
+            };
+            let done = (!progress.planning).then_some(done);
+            notices.working(Topic::Bring, "Adding to the library", note, done, None);
         } else if std::mem::take(&mut self.bringing) {
             notices.dismiss(Topic::Bring);
+        }
+        let [left, all] = progress.exporting;
+        if left > 0 {
+            self.exporting = true;
+            let done = 1.0 - left as f32 / all.max(1) as f32;
+            let note = named(format!("{} left", counted(left, "photo")));
+            notices.working(Topic::Export, "Exporting", note, Some(done), None);
+        } else if std::mem::take(&mut self.exporting) {
+            notices.dismiss(Topic::Export);
         }
         if progress.comparing > 0 {
             self.comparing = self.comparing.max(progress.comparing);
@@ -752,15 +864,30 @@ impl Activity {
         if !import.shown {
             return;
         }
+        let named = |rest: String| named(progress, rest);
+        let inside = |id: Option<FolderId>| {
+            let folder = self.folders.iter().find(|folder| Some(folder.id) == id);
+            let name = folder.and_then(|folder| folder.path.file_name());
+            name.map_or(String::new(), |name| {
+                format!(" in “{}”", name.to_string_lossy())
+            })
+        };
         let (title, note, done) = if progress.files_left > 0 {
-            let note = format!("{} left to read", counted(progress.files_left, "file"));
-            ("Adding photos", note, None)
+            let left = counted(progress.files_left, "file");
+            let note = named(format!("{left} left{}", inside(progress.reading)));
+            ("Importing: reading files", note, None)
         } else if progress.folders_scanning > 0 || !busy {
-            ("Looking for photos", String::new(), None)
+            let place = inside(progress.scanning);
+            let note = match progress.found {
+                0 => place.trim_start().to_owned(),
+                found => format!("{found} found so far{place}"),
+            };
+            ("Importing: looking for photos", note, None)
         } else {
             let left = progress.thumbs_left;
             let done = thumbs as f32 / (thumbs + left) as f32;
-            ("Making thumbnails", format!("{left} left"), Some(done))
+            let note = named(format!("{left} left"));
+            ("Importing: making thumbnails", note, Some(done))
         };
         // Keep the last text during short breaks.
         if busy || import.asked && thumbs == 0 {
@@ -843,6 +970,14 @@ impl Activity {
     }
 }
 
+/// With the name of the file that is worked on before the rest.
+fn named(progress: &Progress, rest: String) -> String {
+    match &*progress.file {
+        "" => rest,
+        file => format!("{file}, {rest}"),
+    }
+}
+
 fn counted(count: usize, noun: &str) -> String {
     let plural = if count == 1 { "" } else { "s" };
     format!("{count} {noun}{plural}")
@@ -854,13 +989,20 @@ mod tests {
 
     const IDLE: Progress = Progress {
         bringing: [0; 2],
+        exporting: [0; 2],
         folders_scanning: 0,
+        scanning: None,
+        found: 0,
+        planning: false,
+        reading: None,
         files_left: 0,
         thumbs_left: 0,
         thumbs_done: 0,
         comparing: 0,
         failed: 0,
         lightroom: false,
+        file: String::new(),
+        background: None,
     };
 
     fn titles(notices: &Notices) -> Vec<&str> {
@@ -889,12 +1031,12 @@ mod tests {
         activity.update(10.0, &reading, &mut notices);
         assert!(titles(&notices).is_empty(), "may be over in a moment");
         activity.update(11.5, &reading, &mut notices);
-        assert_eq!(titles(&notices), ["Adding photos"]);
+        assert_eq!(titles(&notices), ["Importing: reading files"]);
         activity.count(15);
         // A break between two kinds of work is not the end.
         activity.update(12.0, &IDLE, &mut notices);
         assert_eq!(activity.due(), Some(12.0 + SETTLE));
-        assert_eq!(titles(&notices), ["Adding photos"]);
+        assert_eq!(titles(&notices), ["Importing: reading files"]);
         let making = Progress {
             thumbs_left: 1,
             thumbs_done: 3,
@@ -942,6 +1084,75 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_says_where_it_is_and_what_it_has_found() {
+        let (mut activity, mut notices) = started();
+        activity.folders = Arc::new(vec![Folder {
+            only: None,
+            volume: None,
+            id: FolderId(1),
+            path: "/media/Holiday".into(),
+            enabled: true,
+            offline: false,
+        }]);
+        activity.asked(&mut notices);
+        let mut scanning = Progress {
+            folders_scanning: 1,
+            scanning: Some(FolderId(1)),
+            ..IDLE
+        };
+        let mut note = |progress: &Progress| {
+            activity.update(10.0, progress, &mut notices);
+            notices.iter().next().unwrap().note.clone()
+        };
+        assert_eq!(note(&scanning), "in “Holiday”");
+        scanning.found = 1200;
+        assert_eq!(note(&scanning), "1200 found so far in “Holiday”");
+        let reading = Progress {
+            files_left: 7,
+            reading: Some(FolderId(1)),
+            ..IDLE
+        };
+        assert_eq!(note(&reading), "7 files left in “Holiday”");
+        let making = Progress {
+            thumbs_left: 7,
+            file: "IMG_1.jpg".into(),
+            ..IDLE
+        };
+        assert_eq!(note(&making), "IMG_1.jpg, 7 left");
+        let planning = Progress {
+            bringing: [1; 2],
+            planning: true,
+            found: 3,
+            ..IDLE
+        };
+        activity.update(11.0, &planning, &mut notices);
+        let notes: Vec<&str> = notices.iter().map(|n| n.note.as_str()).collect();
+        assert!(notes.contains(&"3 photos found so far"), "{notes:?}");
+    }
+
+    #[test]
+    fn work_in_the_background_is_mentioned_if_it_lasts() {
+        let (mut activity, mut notices) = started();
+        let interaction = Interaction::default();
+        let quiet = Progress {
+            background: Some(Background::Duplicates),
+            ..IDLE
+        };
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+            activity.update(10.0, &quiet, &mut notices);
+            notices.update(1.0, &interaction, true);
+            lines.push(notices.line.shown[1]);
+        }
+        assert_eq!(lines, [0.0, 1.0, 1.0]);
+        assert!(notices.line.text.contains("duplicates") && titles(&notices).is_empty());
+        assert!(!notices.is_waiting(true), "nothing in it moves");
+        activity.update(20.0, &IDLE, &mut notices);
+        notices.update(1.0, &interaction, true);
+        assert_eq!(notices.line.shown[1], 0.0);
+    }
+
+    #[test]
     fn an_empty_result_is_only_told_to_those_who_asked() {
         let (mut activity, mut notices) = started();
         let scanning = Progress {
@@ -956,7 +1167,7 @@ mod tests {
         // Even if the engine was too fast to be seen working.
         activity.asked(&mut notices);
         activity.update(20.0, &IDLE, &mut notices);
-        assert_eq!(titles(&notices), ["Looking for photos"]);
+        assert_eq!(titles(&notices), ["Importing: looking for photos"]);
         activity.update(22.0, &IDLE, &mut notices);
         assert_eq!(titles(&notices), ["No new photos found"]);
     }
@@ -1048,6 +1259,7 @@ mod tests {
         run(&mut notices, 5.0, 0.6);
         assert!(titles(&notices).is_empty(), "out of the way");
         assert_eq!((notices.line.shown[0], notices.line.done), (1.0, 0.6));
+        assert_eq!(notices.line.text, "Work", "still says what it is");
         notices.done(Topic::Import, "Done", String::new(), false, None);
         assert_eq!(titles(&notices), ["Done"]);
         for _ in 0..40 {

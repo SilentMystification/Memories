@@ -22,6 +22,7 @@ struct Globals {
     shakes: array<vec4f, 4>,
     labels: array<vec4f, 5>, // Colors of outlines, sRGB.
     glow: vec4f,        // Color behind photos with stars, sRGB.
+    far: vec4f,         // How far every other photo has faded, 0 to 1.
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

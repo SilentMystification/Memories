@@ -11,7 +11,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - Test one crate: `cargo test -p memories-core`
 
 ## Rules
-- **Never modify the user's photos.** Open files outside our own data directory read-only. Never rename, move, delete or write beside them. The only exception is `crates/engine/src/bring.rs`, when the user chooses "Copy" or "Move into the library": it never replaces a file, and removes an original only after its copy was compared with it.
+- **Never modify the user's photos.** Open files outside our own data directory read-only. Never rename, move, delete or write beside them. The only exception is `crates/engine/src/bring.rs`, when the user chooses "Copy" or "Move into the library": it never replaces a file, and removes an original only after its copy was compared with it. Exporting (`crates/engine/src/export.rs`) writes only into a folder outside the library that the user chose, and never replaces a file.
 - **Never block the UI thread.** No file or database access, no waiting on locks, channels or the GPU. Send a command and read the latest snapshot.
 - **Heavy work goes through the scheduler** with a `Priority`. Do not start your own thread pools.
 - **Keep one photo's GPU stages on one GPU.** Avoid reading results back to the CPU between stages.

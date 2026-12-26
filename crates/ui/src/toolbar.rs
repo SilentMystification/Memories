@@ -52,6 +52,8 @@ pub struct Toolbar<'a> {
     pub found: u32,
     /// Only pictures with copies are shown, and how many.
     pub duplicates: Option<usize>,
+    /// Covered by what slides in from above.
+    pub finding: bool,
     pub panel_open: bool,
     /// Of the gear.
     pub angle: f32,
@@ -60,7 +62,7 @@ pub struct Toolbar<'a> {
 impl Toolbar<'_> {
     /// `inside` is the part of the window that nothing else covers.
     pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> Option<Tool> {
-        if self.setup {
+        if self.setup || self.finding {
             return None;
         }
         let s = ui.scale;
@@ -74,7 +76,6 @@ impl Toolbar<'_> {
         let left = [
             (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
             (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
-            (self.main && !self.empty, SEARCH, Icon::Search, Tool::Search),
             (
                 !self.single && !self.empty,
                 CHOOSE,
@@ -87,6 +88,23 @@ impl Toolbar<'_> {
                 tool = Some(what);
             }
             x += step;
+        }
+
+        // What slides in from above hangs in the middle, or beside the others if there is
+        // no room for it.
+        let mut middle = None;
+        if self.main && !self.empty {
+            let center = inside.x + (inside.w - target) / 2.0;
+            let free = center >= x && center + 3.0 * step <= inside.x + inside.w;
+            let at = if free { center } else { x };
+            if free {
+                middle = Some(center);
+            } else {
+                x += step;
+            }
+            if ui.icon_button(SEARCH, Rect::new(at, top, target, target), Icon::Down) {
+                tool = Some(Tool::Search);
+            }
         }
 
         // From the right.
@@ -105,7 +123,8 @@ impl Toolbar<'_> {
 
         // Beside the buttons, or below them if the window is narrow.
         let start = x + 4.0 * s;
-        let beside = question.x - 2.0 * margin - start;
+        let end = middle.unwrap_or(question.x - margin);
+        let beside = end - margin - start;
         let mut line = if beside >= LINE[1] * s {
             Rect::new(start, top, beside.min(LINE[0] * s), target)
         } else {

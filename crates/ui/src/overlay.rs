@@ -342,7 +342,7 @@ fn pie(shapes: &mut Shapes, center: [f32; 2], r: f32, rest: Color, slices: &[(f3
 }
 
 /// Counted in 1024s, as Windows does.
-fn bytes(count: u64) -> String {
+pub(crate) fn bytes(count: u64) -> String {
     amount(count as f64)
 }
 

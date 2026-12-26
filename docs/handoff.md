@@ -2,8 +2,25 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
-## In progress: cloud/location-grouping
-Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has format 13 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
+## Export, settings, imports and recovery
+Written 2026-12-26 on the user's laptop, on the branch `cloud/location-grouping`. See "Nothing is lost by a crash", "What the user looks at comes first", "Far out" and "Export" in `docs/architecture.md`, and `memory.md` for what the user asked for.
+
+**Checked on the laptop with copies of real data:**
+- The library of the user was upgraded from format 9 to 13 with all 1,654 photos, and with a backup before.
+- A real catalog of Lightroom Classic with 1,241 photos: 226 changed, which are the 226 that have a rating there. 138 were not found, all of them videos (`.mts`), which are not supported.
+- The two engine tests that failed on this laptop with "Access is denied" pass: Windows does not allow renaming a folder while something in it is watched, so tests with disks do not watch.
+
+**Not verified:**
+- Neighborhoods, cities and trips with real photos: only 2 of 1,654 have a location.
+- Photos of the iOS library have their location now. Those that were added before keep none until they change.
+- An interrupted import after a real power failure. Tests stand for it: a list with half of the work done, and closing in the middle.
+
+**Known limits:**
+- If the process ends between the removal of a photo and its RAW file while both are moved under a new number, such as "a (2)", the RAW file can get another number. Nothing is lost.
+- Quick Sync could decode JPEGs for thumbnails on Intel GPUs. Not tried.
+
+## Search, location and the catalog as a graph: cloud/location-grouping
+Written 2026-12-25 in the cloud. The catalog has format 13 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.
 
 **Done:**
 - All tests pass again. Causes of the failures of the day before:
@@ -39,7 +56,7 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - Very large libraries on a real GPU, and with little memory on a real computer. Shortage was only pretended in tests.
 - Choosing a second folder or a file for backups with the dialog of the system.
 - The console on Windows (`crates/log/src/console.rs`), and the logs of Android and iOS. The code for Windows compiles, the others were not compiled.
-- **A real Lightroom catalog.** All tests use catalogs made by `crates/lightroom/src/sample.rs`, after a public description of older versions. The user has Lightroom Classic but no catalog at hand now. To try first: the numbers in the notice after the import, color labels, collections, and whether `-wal` files stay after Lightroom is closed, which would block the import.
+- Lightroom: collections, color labels other than red, and whether `-wal` files stay after Lightroom is closed, which would block the import. The rest was tried with a real catalog.
 - Paths of real catalogs on Windows and macOS, above all names with accents on macOS, which can be written in two ways.
 - A recording of the speed on a real computer. The files were made and checked on Linux, but not looked at in Perfetto.
 - Choosing a library folder with the dialog of the system, and copying a library from inside the running program. The parts are tested, and the program itself was started with a missing library and with one in another folder, on Linux in a virtual screen.
@@ -49,11 +66,10 @@ Written 2026-12-25 in the cloud. Not merged, no pull request. The catalog has fo
 - With more than 5,000 chosen photos in view, only that many get a line, but all are chosen.
 - Whether the new zoom feels right. Constants: `MOUSE_COUNTS` and `MOUSE_INSIDE` in `ui/src/camera.rs`.
 - Locations of real photos: only files made for the tests were read. For Canon CR3 the location comes from the box `CMT4`, tested with a file built like one. If GPS data of a RAW file is beyond its first 128 KB, it is not found, unless the preview has it.
-- Photos of the iOS library have no location yet; `AlbumPhoto` would have to carry it.
 - Speed on a real library.
 
 **Known limits:**
-- **Very large libraries:** see that section in `docs/architecture.md`. Not done: a start with millions of photos arranges all of them again (16 s for 5 million), although their places are saved. After the very first start, the places of all photos are saved, and changes wait for that: 42 s with 10 million photos, probably a few with 1 million. Facts about photos are not left on the disk, so the memory grows with the library. The percentages for RAM and VRAM in the settings are still not used.
+- **Very large libraries:** see that section in `docs/architecture.md`. Not done: a start with millions of photos arranges all of them again (16 s for 5 million), although their places are saved. After the very first start, the places of all photos are saved, and changes wait for that: 42 s with 10 million photos, probably a few with 1 million. Facts about photos are not left on the disk, so the memory grows with the library.
 - Taking over what Lightroom says took 19 s for 1M photos and 2.3M values, once. The engine does nothing else during that: photos can be looked at, but new thumbnails wait. When nothing has changed it took 0.9 s.
 - Which places are only parts of a city comes from data of 2020, so newer ones count as towns. See "The table of places" in `docs/building.md`.
 - `draw_in` took 1 to 2 s for 330 groups in one level that were very loose, on a worker and not the UI. Usual cases took milliseconds.
@@ -70,7 +86,6 @@ Written 2026-12-25, at the end of a day on the user's laptop (i7-11800H, RTX 305
 4. **A rating shows its glow "immediately".** The photo shakes at once as an answer, but the delay of the glow itself was never measured.
 
 **Known:**
-- Two engine tests, `a_copy_of_a_disk_takes_its_place` and `folders_are_found_when_their_disk_gets_another_letter`, fail on this laptop with "Access is denied" when a folder is renamed. They fail the same way on `main` without these changes.
 - Photos and clouds get new places once with this version.
 - The strength of shaking and breathing was lowered several times at the user's wish ("subtle, not in your face"). Constants: `HOVERED`, `CLICKED`, `OPENED`, `BREATH`, `GROUP_BREATH` in `ui/src/motion.rs`, `SHAKE` in `ui/src/widgets.rs`.
 

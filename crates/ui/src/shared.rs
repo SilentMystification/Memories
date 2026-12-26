@@ -10,8 +10,8 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    fields, Backup, Bring, Engine, Event, Folder, FolderId, Lightroom, PhotoId, Preferences,
-    Progress, Scene, Shortage, Source, ViewId, Want, MAIN_VIEW,
+    fields, Backup, Bring, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
+    Preferences, Progress, Scene, Shortage, Source, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -189,6 +189,18 @@ impl Shared {
         self.set_preferences(new);
     }
 
+    /// Takes a folder chosen for [`crate::Action::PickExportFolder`].
+    pub fn export_picked(&mut self, what: Option<(Vec<PhotoId>, ExportFormat)>, path: PathBuf) {
+        match what {
+            Some((photos, format)) => self.engine.export(photos, format, path),
+            None => {
+                let mut new = self.preferences.clone();
+                new.export.folder = Some(path);
+                self.set_preferences(new);
+            }
+        }
+    }
+
     pub(crate) fn library_folder(&self) -> &Path {
         let chosen = self.preferences.library.as_ref();
         chosen.unwrap_or(&self.usual_library)
@@ -306,6 +318,7 @@ impl Shared {
             self.notices.confirm_system();
         }
         self.notices.silenced = new.silenced.clone();
+        self.photos.set_memory(new.settings.photo_memory);
         self.preferences = new.clone();
         self.engine.set_preferences(new);
     }
@@ -326,7 +339,7 @@ impl Shared {
     }
 
     pub fn progress(&self) -> Progress {
-        self.progress
+        self.progress.clone()
     }
 
     pub fn preferences(&self) -> &Preferences {
@@ -483,6 +496,7 @@ impl Shared {
                     if self.preferences.log != preferences.log && !self.log_is_given {
                         memories_log::set_levels(preferences.log);
                     }
+                    self.photos.set_memory(preferences.settings.photo_memory);
                     self.preferences = preferences;
                 }
                 Event::Scene(id, scene) => {
@@ -553,9 +567,22 @@ impl Shared {
                         }
                     }
                 }
+                Event::Resumed { added, exported } => {
+                    let what = match (added > 0, exported > 0) {
+                        (true, true) => "Adding photos and exporting were interrupted",
+                        (true, false) => "Adding photos was interrupted",
+                        _ => "Exporting was interrupted",
+                    };
+                    self.notices
+                        .confirm_with("Going on where it stopped", what.into());
+                }
                 Event::Brought(how, result) => {
                     self.progress.bringing = [0; 2];
                     self.activity.brought(how, &result, &mut self.notices);
+                }
+                Event::Exported(format, result) => {
+                    self.progress.exporting = [0; 2];
+                    self.activity.exported(format, &result, &mut self.notices);
                 }
                 Event::DuplicatesFound(count) => {
                     // Reported a moment later as well.

@@ -92,6 +92,14 @@ impl Album for Library {
     }
 }
 
+/// As the catalog keeps places. `None` for what is no place.
+fn millionths(latitude: f64, longitude: f64) -> Option<[i32; 2]> {
+    let valid = latitude.abs() <= 90.0 && longitude.abs() <= 180.0;
+    // Exactly there is what programs write that do not know better.
+    let known = valid && (latitude, longitude) != (0.0, 0.0);
+    known.then(|| [latitude, longitude].map(|degrees| (degrees * 1e6).round() as i32))
+}
+
 /// # Safety
 /// The asset must come from a fetch.
 unsafe fn describe(asset: &PHAsset, zone: &NSTimeZone) -> AlbumPhoto {
@@ -107,6 +115,10 @@ unsafe fn describe(asset: &PHAsset, zone: &NSTimeZone) -> AlbumPhoto {
                 .modificationDate()
                 .map_or(0, |date| (seconds(&date) * 1000.0) as i64),
             taken: asset.creationDate().map(local),
+            location: asset.location().and_then(|place| {
+                let at = place.coordinate();
+                millionths(at.latitude, at.longitude)
+            }),
             width: asset.pixelWidth() as u32,
             height: asset.pixelHeight() as u32,
         }

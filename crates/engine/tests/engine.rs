@@ -67,6 +67,8 @@ struct Ui {
     problems: Vec<String>,
     duplicates_found: Vec<usize>,
     brought: Vec<(Bring, Brought)>,
+    exported: Vec<memories_engine::Exported>,
+    resumed: Vec<[usize; 2]>,
     importer: Vec<String>,
     history: [Option<String>; 2],
     steps: Vec<String>,
@@ -107,6 +109,8 @@ impl Ui {
             problems: Vec::new(),
             duplicates_found: Vec::new(),
             brought: Vec::new(),
+            exported: Vec::new(),
+            resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
             steps: Vec::new(),
@@ -134,6 +138,8 @@ impl Ui {
                         self.located.insert(photo, path);
                         self.with_raw.extend(has_raw.then_some(photo));
                     }
+                    Event::Exported(_, result) => self.exported.push(result),
+                    Event::Resumed { added, exported } => self.resumed.push([added, exported]),
                     Event::Brought(how, result) => self.brought.push((how, result)),
                     Event::DuplicatesFound(count) => self.duplicates_found.push(count),
                     Event::History { undo, redo, done } => {
@@ -1037,6 +1043,39 @@ fn measure_importing_24_megapixel_photos() {
     ui.until("import", |ui| ui.progress.thumbs_done == PHOTOS as usize);
     let speed = PHOTOS as f64 / start.elapsed().as_secs_f64();
     println!("import: {speed:.1} photos/s, cold cache: {cold}");
+}
+
+/// Such a file has a JPEG for each eye. A camera often writes the first one as a file of
+/// its own as well.
+#[test]
+fn photos_in_3d_are_shown_like_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    let eye = |seed, width| {
+        jpeg(&JpegSpec {
+            width,
+            height: 480,
+            seed,
+            ..Default::default()
+        })
+    };
+    fs::create_dir(&photos).unwrap();
+    // The other eye is not what is shown, however large it is.
+    let both = [eye(1, 640), eye(2, 900)].concat();
+    fs::write(photos.join("HNI_0001.MPO"), both).unwrap();
+    fs::write(photos.join("HNI_0001.JPG"), eye(1, 640)).unwrap();
+    fs::write(
+        photos.join("HNI_0002.MPO"),
+        [eye(3, 640), eye(4, 640)].concat(),
+    )
+    .unwrap();
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 3);
+    ui.until("the copy", |ui| ui.scene.base.len() == 2);
+    assert_eq!(ui.scene.snapshot.photos.width.to_vec(), [640; 3]);
+    assert!(ui.scene.troubles.is_empty());
+    assert_eq!((ui.scene.numbers.photos, ui.scene.numbers.copies), (2, 1));
 }
 
 #[test]
@@ -1977,6 +2016,8 @@ fn an_album_without_files_works_like_a_folder() {
         id: id.into(),
         modified: 1,
         taken: Some(day * 86_400),
+        // Rome, for one of them.
+        location: (day == 1).then_some([41_902_800, 12_496_400]),
         width: 4000,
         height: 3000,
     };
@@ -2001,6 +2042,9 @@ fn an_album_without_files_works_like_a_folder() {
     ui.until("both photos", |ui| {
         ui.scene.base.len() == 2 && ui.progress.thumbs_done == 2 && ui.progress.is_idle()
     });
+    let known = ui.scene.snapshot.photos.location.iter();
+    let located = known.filter(|at| **at != memories_catalog::NO_LOCATION);
+    assert_eq!(located.count(), 1, "the album knows where it was");
     let ids = ui.scene.snapshot.photos.id.to_vec();
     let size = ThumbSize::new(256).unwrap();
     let small = ThumbSize::new(64).unwrap();
@@ -2559,4 +2603,258 @@ fn no_way_leads_to_duplicates() {
     assert_eq!(ui.scene.snapshot.photos.len(), 6);
     assert_eq!(ui.scene.copies, [1; 6]);
     assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn photos_are_exported_outside_the_library_only() {
+    use memories_engine::{ExportFormat, Exported};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    // The first one has to be turned.
+    for seed in 0..3 {
+        write_photo(&photos.join(format!("{seed}.jpg")), seed, 1);
+    }
+    fs::write(photos.join("broken.jpg"), b"\xff\xd8\xff nothing").unwrap();
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("1.jpg"), "mine").unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let listing = |folder: &Path| {
+        let entries = fs::read_dir(folder).unwrap().flatten();
+        let mut names: Vec<_> = entries
+            .map(|e| e.file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing(&photos);
+    let rows = ui.scene.snapshot.photos.clone();
+    let good: Vec<PhotoId> = (0..rows.len())
+        .filter(|&row| rows.width[row] > 0 && rows.width[row] <= 300)
+        .map(|row| rows.id[row])
+        .take(3)
+        .collect();
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.export.longest = 1024;
+    ui.engine.set_preferences(preferences);
+    let export = |ui: &mut Ui, format, folder: &Path| -> Exported {
+        ui.engine.export(good.clone(), format, folder.into());
+        let start = Instant::now();
+        loop {
+            assert!(start.elapsed() < Duration::from_secs(30), "no answer");
+            match ui.engine.poll() {
+                Some(Event::Exported(_, result)) => return result,
+                Some(_) => {}
+                None => std::thread::sleep(Duration::from_millis(2)),
+            }
+        }
+    };
+    let done = export(&mut ui, ExportFormat::Jpeg, &out);
+    assert_eq!((done.done, done.failed), (3, 0), "{:?}", done.error);
+    let done = export(&mut ui, ExportFormat::Png, &out);
+    assert_eq!((done.done, done.failed), (3, 0), "{:?}", done.error);
+    let expected = [
+        "0.jpg",
+        "0.png",
+        "1 (2).jpg",
+        "1.jpg",
+        "1.png",
+        "2.jpg",
+        "2.png",
+    ];
+    assert_eq!(listing(&out), expected);
+    assert_eq!(fs::read(out.join("1.jpg")).unwrap(), b"mine");
+    // Upright, and nothing about the camera.
+    let file = fs::read(out.join("0.png")).unwrap();
+    let decoder = png::Decoder::new(std::io::Cursor::new(&file));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (200, 300));
+    let file = fs::read(out.join("0.jpg")).unwrap();
+    assert!(!file.windows(4).any(|part| part == b"Exif"));
+
+    // Copies among the photos would be taken for new ones.
+    let refused = export(&mut ui, ExportFormat::Png, &photos);
+    assert_eq!((refused.done, refused.failed), (0, 3));
+    assert!(refused.error.unwrap().contains("library"));
+    assert_eq!(listing(&photos), before);
+}
+
+/// What a process would have left that has ended in the middle of its work.
+fn leave_unfinished(data: &Path, text: &str) {
+    fs::create_dir_all(data).unwrap();
+    let head = "memories: unfinished work, version 1";
+    fs::write(data.join("unfinished.txt"), format!("{head}\n{text}end\n")).unwrap();
+}
+
+#[test]
+fn moving_goes_on_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, card, into) = (
+        dir.path().join("data"),
+        dir.path().join("card"),
+        dir.path().join("photos"),
+    );
+    for seed in 0..12 {
+        write_photo(&card.join(format!("{seed}.jpg")), seed, 1);
+    }
+    let gone = dir.path().join("single.jpg");
+    let process = std::process::id() + 1;
+    // Three are there, one of them still under both names, and one is half there.
+    fs::create_dir_all(into.join("card")).unwrap();
+    for seed in 0..3 {
+        let name = format!("{seed}.jpg");
+        fs::copy(card.join(&name), into.join("card").join(&name)).unwrap();
+        if seed > 0 {
+            fs::remove_file(card.join(&name)).unwrap();
+        }
+    }
+    let half = into
+        .join("card")
+        .join(format!(".memories-{process}-5.part"));
+    fs::write(&half, b"half of it").unwrap();
+    let text = format!(
+        "move {process}\ninto {}\nfrom {}\nfrom {}\n",
+        into.display(),
+        card.display(),
+        gone.display()
+    );
+    leave_unfinished(&data, &text);
+    let mut ui = Ui::start(&data);
+    ui.until("the rest", |ui| !ui.brought.is_empty());
+    assert_eq!(ui.resumed, [[1, 0]]);
+    let (how, result) = &ui.brought[0];
+    assert_eq!((*how, result.photos, result.known), (Bring::Move, 9, 1));
+    assert_eq!(result.failed, 0, "{:?}", result.error);
+    ui.until_imported(12);
+    assert!(!half.exists());
+    assert_eq!(fs::read_dir(into.join("card")).unwrap().count(), 12);
+    assert_eq!(fs::read_dir(&card).unwrap().count(), 0);
+    drop(ui);
+    // Done, so the next start does nothing.
+    assert!(!data.join("unfinished.txt").exists());
+    let mut ui = Ui::start(&data);
+    ui.until_imported(12);
+    assert!(ui.resumed.is_empty() && ui.brought.is_empty());
+}
+
+#[test]
+fn closing_in_the_middle_loses_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, card) = (dir.path().join("data"), dir.path().join("card"));
+    for seed in 0..150 {
+        write_photo(&card.join(format!("{seed}.jpg")), seed, 1);
+    }
+    let into = dir.path().join("photos");
+    fs::create_dir(&into).unwrap();
+    let ui = Ui::start(&data);
+    ui.engine
+        .bring(vec![card.clone()], Bring::Copy, into.clone());
+    // As soon as the first of them are there.
+    let start = Instant::now();
+    let copied = || fs::read_dir(into.join("card")).map_or(0, |all| all.count());
+    while copied() == 0 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until_imported(150);
+    let names: Vec<String> = fs::read_dir(into.join("card"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(names.len(), 150, "no copy of a copy, and no leftovers");
+    assert!(names.iter().all(|name| !name.contains('(')));
+}
+
+#[test]
+fn an_import_without_its_target_does_not_go_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, card) = (dir.path().join("data"), dir.path().join("card"));
+    write_photo(&card.join("a.jpg"), 1, 1);
+    // As if its disk was not connected.
+    let into = dir.path().join("disk/photos");
+    let text = format!("move 1\ninto {}\nfrom {}\n", into.display(), card.display());
+    leave_unfinished(&data, &text);
+    let mut ui = Ui::start(&data);
+    ui.until("the reason", |ui| !ui.problems.is_empty());
+    assert!(ui.problems[0].contains("interrupted"), "{:?}", ui.problems);
+    assert!(card.join("a.jpg").exists() && !into.exists());
+}
+
+#[test]
+fn exporting_goes_on_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, photos) = (dir.path().join("data"), dir.path().join("photos"));
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    for seed in 0..3 {
+        write_photo(&photos.join(format!("{seed}.jpg")), seed, 1);
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
+    let format = memories_engine::ExportFormat::Jpeg;
+    ui.engine.export(vec![ids[0]], format, out.clone());
+    ui.until("the first", |ui| ui.exported.len() == 1);
+    drop(ui);
+    let process = std::process::id() + 1;
+    fs::write(out.join(format!(".memories-export-{process}-0.part")), b"x").unwrap();
+    // The first one was written, but that was not noted any more.
+    let mut text = format!("jpeg {process} 90 0\ninto {}\n", out.display());
+    ids.iter()
+        .for_each(|id| text += &format!("photo {}\n", id.0));
+    leave_unfinished(&data, &text);
+    let mut ui = Ui::start(&data);
+    ui.until("the rest", |ui| ui.exported.len() == 1);
+    assert_eq!(ui.resumed, [[0, 1]]);
+    assert_eq!((ui.exported[0].done, ui.exported[0].failed), (3, 0));
+    let mut names: Vec<String> = fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["0.jpg", "1.jpg", "2.jpg"]);
+}
+
+#[test]
+fn what_the_user_looks_at_is_made_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    const COUNT: u64 = 500;
+    for seed in 0..COUNT {
+        write_photo(&photos.join(format!("{seed:03}.jpg")), seed, 1);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos);
+    ui.until("all photos", |ui| ui.scene.base.len() == COUNT as usize);
+    let left = |ui: &Ui| ui.progress.thumbs_left;
+    ui.until("the start", |ui| {
+        left(ui) > 0 || ui.progress.thumbs_done > 0
+    });
+    // The whole library, in any order, and then some of it. The last ones that are
+    // asked for come first.
+    let want = |photo: PhotoId, rank| Want {
+        photo,
+        source: Source::Thumb(ThumbSize::MIN),
+        rank,
+        near: false,
+    };
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
+    let all = ids.iter().map(|&photo| want(photo, 5)).collect();
+    ui.engine.want(all);
+    let some: Vec<PhotoId> = ids.iter().rev().take(20).copied().collect();
+    ui.engine
+        .want(some.iter().map(|&photo| want(photo, 1)).collect());
+    ui.until("those", |ui| {
+        some.iter().all(|photo| ui.thumbs.contains_key(photo))
+    });
+    let done = ui.progress.thumbs_done;
+    assert!(done < COUNT as usize * 3 / 4, "{done} were made before");
+    ui.until("the rest", |ui| ui.progress.thumbs_done >= COUNT as usize);
+    ui.until("the end", |ui| ui.progress.is_idle());
+    assert_eq!(ui.progress.thumbs_done, COUNT as usize, "none twice");
 }

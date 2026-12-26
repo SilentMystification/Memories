@@ -16,6 +16,7 @@ use PointerKind::{Mouse, Touch};
 /// Identifiers from viewer.rs and panel.rs.
 const SETTINGS: u64 = 900;
 const CLOSE: u64 = 1;
+const SETTINGS_TABS: u64 = 80;
 const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
 /// Three for each folder.
@@ -28,7 +29,6 @@ const SMOOTH: u64 = 42;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;
 const OVERLAY: u64 = 28;
-const RESCAN: u64 = 51;
 const SPACING: u64 = 29;
 const FONT: u64 = 32;
 const FONTS: u64 = 1 << 20;
@@ -215,8 +215,22 @@ impl Test {
             .center()
     }
 
+    /// Opens the tab of the settings that has a control.
+    fn turn_to(&mut self, id: u64) {
+        for tab in SETTINGS_TABS..SETTINGS_TABS + 4 {
+            if self.viewer.target_rect(id).is_some() {
+                return;
+            }
+            if self.viewer.target_rect(tab).is_some() {
+                let at = self.center(tab);
+                self.tap(Mouse, at);
+            }
+        }
+    }
+
     /// Scrolls the settings, as the user would, until all of a control is visible.
     fn reveal(&mut self, id: u64) {
+        self.turn_to(id);
         for _ in 0..40 {
             let rect = self.viewer.target_rect(id);
             let Some(rect) = rect.filter(|rect| rect.h < 47.0) else {
@@ -244,12 +258,15 @@ fn everything_works_with_fingers_and_with_a_mouse() {
     let Some(mut test) = Test::new() else { return };
     for kind in [Touch, Mouse] {
         // Settings open, change something and close.
-        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, SEARCH);
         test.tap_control(kind, GROUP_BY_DEVICE);
         let grouped = |t: &Test| t.shared.preferences().criteria.contains(&Criterion::Device);
         assert!(grouped(&test));
         test.tap_control(kind, GROUP_BY_DEVICE);
         assert!(!grouped(&test));
+        test.tap_control(kind, CLOSE_FINDER);
+        assert!(test.viewer.target_rect(GROUP_BY_DEVICE).is_none());
+        test.tap_control(kind, SETTINGS);
         test.tap_control(kind, THEME_PAPER);
         assert_eq!(test.shared.preferences().theme, "Paper");
         test.tap_control(kind, CLOSE);
@@ -387,6 +404,41 @@ fn a_photo_shakes_once_under_the_mouse() {
     let still = test.viewer.photo_angle(4);
     test.input(Input::Move(Mouse, 7, [400.0, 300.0]));
     assert_eq!(widest(&mut test, still), 0.0, "it is looked at");
+}
+
+/// The numbers fade in once the whole library is in the window, wherever the user was
+/// before, and out again on the way to a photo.
+#[test]
+fn numbers_of_the_library_show_while_all_of_it_can_be_seen() {
+    let Some(mut test) = Test::new() else { return };
+    let numbers = test.viewer.scene().numbers;
+    assert_eq!((numbers.photos, numbers.copies), (9, 0));
+    assert!(numbers.size > 9 * 1000);
+    assert_eq!(test.viewer.numbers_shown(), 1.0);
+
+    // Into a corner, away from the middle.
+    let corner = [600.0, 200.0];
+    let mut seen = Vec::new();
+    test.input(Input::Magnify(corner, 6.0));
+    for _ in 0..60 {
+        test.frame();
+        seen.push(test.viewer.numbers_shown());
+    }
+    assert_eq!(seen.last(), Some(&0.0));
+    assert!(seen.windows(2).all(|two| (two[0] - two[1]).abs() < 0.2));
+    assert!(seen.iter().any(|shown| (0.2..0.8).contains(shown)));
+    test.rest();
+    let away = test.viewer.view();
+    assert!(away.x.hypot(away.y) * away.zoom > 100.0);
+
+    // And out again, with the mouse in that corner.
+    for _ in 0..12 {
+        test.input(Input::Wheel(corner, -1.0));
+        test.rest();
+    }
+    let view = test.viewer.view();
+    assert_eq!((view.x, view.y), (0.0, 0.0));
+    assert_eq!(test.viewer.numbers_shown(), 1.0);
 }
 
 #[test]
@@ -743,7 +795,7 @@ fn sliding_over_a_control_does_not_press_it() {
     let before = test.shared.preferences().clone();
     let view = test.viewer.view();
     let [x, y] = test.center(THEME_PAPER);
-    let scroll_from = test.center(RESCAN)[1];
+    let scroll_from = test.center(THEME_PAPER)[1];
     test.input(Input::Down(Touch, 1, [x, y]));
     test.input(Input::Move(Touch, 1, [x, y - 60.0]));
     test.frame();
@@ -755,7 +807,7 @@ fn sliding_over_a_control_does_not_press_it() {
     // The panel is taller than this window, so it scrolls.
     test.input(Input::Wheel([x, y], -3.0));
     test.frame();
-    assert!(test.center(RESCAN)[1] < scroll_from);
+    assert!(test.center(THEME_PAPER)[1] < scroll_from);
 }
 
 #[test]
@@ -1011,7 +1063,13 @@ fn colors_and_stars_show_from_a_distance_and_not_up_close() {
         let photo = t.viewer.scene().base[i];
         let (sin, cos) = (t.viewer.photo_angle(i) as f32).sin_cos();
         let up = photo.height * t.viewer.view().zoom as f32 / 2.0 + by;
-        let at = [x + up * sin, y - up * cos];
+        // Not at the very middle, where a button is above an open photo.
+        let along = if t.viewer.focused().is_some() {
+            60.0
+        } else {
+            0.0
+        };
+        let at = [x + up * sin + along * cos, y - up * cos + along * sin];
         let [r, g, b, _] = pixels[at[1] as usize * line + at[0] as usize].to_le_bytes();
         [r, g, b].map(i32::from)
     };
@@ -1268,7 +1326,11 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Key(Key::Rescan));
     test.frame();
-    assert_eq!(test.titles(), ["Looking for photos"], "answers at once");
+    assert_eq!(
+        test.titles(),
+        ["Importing: looking for photos"],
+        "answers at once"
+    );
     test.step = 0.2;
     test.until("result", |t| t.titles() == ["No new photos found"]);
     let [x, y] = test.center(test.card());
@@ -1527,12 +1589,12 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     test.step = 0.2;
     test.until("quiet", |t| t.titles().is_empty());
     test.step = 1.0 / 60.0;
-    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Touch, SEARCH);
     for criterion in [10 + 2, 10 + 4, GROUP_BY_GROUP] {
         // Year and day are on at first.
         test.tap_control(Touch, criterion);
     }
-    test.tap_control(Touch, CLOSE);
+    test.tap_control(Touch, CLOSE_FINDER);
     let expected = |list: &[(&str, u32)]| -> Vec<(String, u32)> {
         list.iter()
             .map(|(name, n)| (name.to_string(), *n))
@@ -1653,7 +1715,7 @@ fn a_slider_sets_how_fine_locations_are() {
         })
     };
     for kind in [Touch, Mouse] {
-        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, SEARCH);
         assert!(test.viewer.target_rect(slider).is_none());
         test.tap_control(kind, LOCATION);
         assert_eq!(level(&test), Some(Level::Town));
@@ -1661,6 +1723,7 @@ fn a_slider_sets_how_fine_locations_are() {
         let unknown = "Unknown place".to_owned();
         assert!(test.viewer.scene().labels.contains(&unknown));
         for (share, expected) in [(0.99, Level::Continent), (0.01, Level::Neighborhood)] {
+            test.reveal(slider);
             let rect = test.viewer.target_rect(slider).unwrap();
             assert!(rect.h >= 48.0 && rect.w >= 100.0);
             test.tap(kind, [rect.x + rect.w * share, rect.y + rect.h / 2.0]);
@@ -1670,7 +1733,7 @@ fn a_slider_sets_how_fine_locations_are() {
         assert_eq!(test.shared.preferences().criteria.len(), 3);
         test.tap_control(kind, LOCATION);
         assert_eq!(level(&test), None);
-        test.tap_control(kind, CLOSE);
+        test.tap_control(kind, CLOSE_FINDER);
     }
 }
 
@@ -1741,6 +1804,7 @@ const SEARCH: u64 = 1100;
 const SELECT: u64 = 1101;
 const CHOSEN: u64 = 1102;
 const LEAVE_SEARCH: u64 = 1103;
+const CLOSE_FINDER: u64 = 1155;
 const PICK: u64 = 952;
 const REJECT: u64 = 953;
 const ROWS: u64 = 3010;
@@ -1970,8 +2034,9 @@ fn changing_very_many_photos_asks_first() {
     let Some(mut test) = Test::new() else { return };
     for i in 9..200 {
         let file = jpeg(&JpegSpec {
-            width: 60,
-            height: 40,
+            // Of other shapes, or they would be taken for copies of each other.
+            width: 40 + (i % 14) as u16 * 12,
+            height: 40 + (i / 14) as u16 * 12,
             seed: i,
             ..Default::default()
         });
@@ -2329,11 +2394,11 @@ fn many_photos_are_chosen_by_drawing_around_them() {
         test.tap_control(kind, SELECT);
         let view = test.viewer.view();
         // Around the left half.
-        let line = [[20.0, 90.0], [400.0, 90.0], [400.0, 580.0], [20.0, 580.0]];
+        let line = [[20.0, 130.0], [400.0, 130.0], [400.0, 580.0], [20.0, 580.0]];
         let inside: Vec<usize> = (0..9)
             .filter(|&i| {
                 let [x, y] = test.viewer.photo_position(i);
-                x < 396.0 && (94.0..576.0).contains(&y)
+                x < 396.0 && (134.0..576.0).contains(&y)
             })
             .collect();
         assert!((1..9).contains(&inside.len()), "{inside:?}");
@@ -2883,6 +2948,8 @@ fn a_lightroom_catalog_is_imported_once_or_linked() {
         test.until("stars", |t| has(t, "★★★★★") && has(t, "Picked"));
     }
     test.tap_control(Mouse, SETTINGS);
+    // The stars are from the first import, so the second one may still be running.
+    test.until("the link", |t| t.viewer.target_rect(LINKED).is_some());
     test.tap_control(Mouse, LINKED);
     test.until("no link", |t| t.viewer.target_rect(LINKED).is_none());
     assert!(has(&test, "★★★★★"));
@@ -3673,7 +3740,7 @@ fn everything_fits_into_every_window() {
             test.input(Input::Key(Key::Escape));
             test.input(Input::Key(Key::Home));
             test.input(Input::Key(Key::Search));
-            check(&mut test, "the search", size, false);
+            check(&mut test, "the search", size, true);
             test.input(Input::Key(Key::Escape));
             test.input(Input::Key(Key::Select));
             check(&mut test, "choosing", size, false);
@@ -3694,4 +3761,157 @@ fn everything_fits_into_every_window() {
     assert!(test.viewer.scale() > 3.0);
     test.rest();
     assert!(test.viewer.target_rect(SETTINGS).unwrap().w > 3.0 * 48.0);
+}
+
+const FIND_STARS: u64 = 1130;
+const FIND_COLORS: u64 = 1140;
+const FIND_FLAGS: u64 = 1150;
+const FIND_CLEAR: u64 = 1156;
+
+#[test]
+fn filters_narrow_down_the_library() {
+    let Some(mut test) = Test::new() else { return };
+    // Four stars and red, two stars, and one that is picked.
+    for (index, keys) in [
+        (1, vec![Key::Digit(4), Key::Digit(6)]),
+        (3, vec![Key::Digit(2)]),
+        (5, vec![Key::Flag(true)]),
+    ] {
+        test.tap(Mouse, test.viewer.photo_position(index));
+        for key in keys {
+            test.input(Input::Key(key));
+        }
+        test.rest();
+    }
+    test.until("the marks", |t| t.viewer.scene().marks.len() == 3);
+    test.quiet();
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SEARCH);
+        test.tap_control(kind, FIND_STARS + 1);
+        test.until("two stars or more", |t| t.shown() == 2);
+        test.tap_control(kind, FIND_STARS + 2);
+        test.until("three or more", |t| t.shown() == 1);
+        test.tap_control(kind, FIND_COLORS);
+        test.until("and red", |t| t.viewer.scene().search.contains("color:red"));
+        assert_eq!(test.shown(), 1);
+        // The same again takes it away.
+        test.tap_control(kind, FIND_STARS + 2);
+        test.until("only red", |t| {
+            t.viewer.scene().search.trim() == "color:red"
+        });
+        test.tap_control(kind, FIND_COLORS + 1);
+        test.until("yellow", |t| t.shown() == 0);
+        test.tap_control(kind, FIND_COLORS + 1);
+        test.until("all", |t| t.shown() == 9);
+        test.tap_control(kind, FIND_FLAGS + 1);
+        test.until("rejected", |t| t.shown() == 0);
+        test.tap_control(kind, FIND_FLAGS);
+        test.until("picked instead", |t| t.shown() == 1);
+        test.tap_control(kind, FIND_CLEAR);
+        test.until("all again", |t| t.shown() == 9);
+        test.tap_control(kind, FIND_FLAGS + 2);
+        test.until("without stars", |t| t.shown() == 7);
+        // Closing keeps it. Escape does not.
+        test.tap_control(kind, CLOSE_FINDER);
+        assert!(!test.viewer.wants_text() && test.shown() == 7);
+        assert!(test.viewer.target_rect(LEAVE_SEARCH).is_some());
+        test.input(Input::Key(Key::Search));
+        test.rest();
+        test.input(Input::Key(Key::Escape));
+        test.until("all at the end", |t| t.shown() == 9);
+        test.rest();
+    }
+    // Without a pointer: to the first star of the filter, and press it.
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    for _ in 0..40 {
+        if test.viewer.focused_control() == Some(FIND_STARS) {
+            break;
+        }
+        test.input(Input::Key(Key::Tab(false)));
+        test.frame();
+    }
+    assert_eq!(test.viewer.focused_control(), Some(FIND_STARS));
+    test.input(Input::Key(Key::Enter));
+    test.until("one star or more", |t| t.shown() == 2);
+    // The key that opens it closes it as well.
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    assert!(!test.viewer.wants_text() && test.shown() == 2);
+}
+
+#[test]
+fn photos_are_exported_from_the_menu() {
+    use memories_engine::ExportFormat;
+    const EXPORT: u64 = 956;
+    const FOLDER: u64 = 84;
+    const EACH_TIME: u64 = 85;
+    let Some(mut test) = Test::new() else { return };
+    let out = test.photos.with_file_name("out");
+    std::fs::create_dir(&out).unwrap();
+    let files = |ending: &str| {
+        let entries = std::fs::read_dir(&out).unwrap().flatten();
+        entries
+            .filter(|e| e.path().extension().is_some_and(|other| other == ending))
+            .count()
+    };
+    for (kind, id, format, ending) in [
+        (Touch, EXPORT, ExportFormat::Jpeg, "jpg"),
+        (Mouse, EXPORT + 1, ExportFormat::Png, "png"),
+    ] {
+        let photo = test.viewer.scene().photo_id(2);
+        test.menu(kind, test.viewer.photo_position(2));
+        test.tap_control(kind, id);
+        // Without a folder, the user is asked.
+        let what = Some((vec![photo], format));
+        let asked = test.viewer.take_actions();
+        assert_eq!(asked, [Action::PickExportFolder(what.clone())]);
+        assert_eq!(files(ending), 0);
+        test.shared.export_picked(what, out.clone());
+        let title = format!("1 photo exported as {}", format.name());
+        test.until("the export", |t| t.titles().contains(&title.as_str()));
+        assert_eq!(files(ending), 1);
+        assert!(test.shared.preferences().export.folder.is_none());
+        test.quiet();
+    }
+    // With one, it goes ahead.
+    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Touch, FOLDER);
+    let asked = test.viewer.take_actions();
+    assert_eq!(asked, [Action::PickExportFolder(None)]);
+    test.shared.export_picked(None, out.clone());
+    test.tap_control(Touch, CLOSE);
+    test.menu(Mouse, test.viewer.photo_position(4));
+    test.tap_control(Mouse, EXPORT);
+    assert!(test.viewer.take_actions().is_empty());
+    test.until("the second", |_| files("jpg") == 2);
+    test.quiet();
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, EACH_TIME);
+    assert!(test.shared.preferences().export.folder.is_none());
+}
+
+#[test]
+fn the_new_settings_change_what_they_say() {
+    const SIZE_OF_EXPORTS: u64 = 86;
+    const QUALITY: u64 = 87;
+    const MEMORY: u64 = 88;
+    const IMPORTS: u64 = 89;
+    let Some(mut test) = Test::new() else { return };
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SETTINGS);
+        for (id, share) in [(SIZE_OF_EXPORTS, 0.01), (QUALITY, 0.99), (MEMORY, 0.99)] {
+            test.reveal(id);
+            let rect = test.viewer.target_rect(id).unwrap();
+            let at = [rect.x + rect.w * share, rect.center()[1]];
+            test.tap(kind, at);
+        }
+        let now = test.shared.preferences();
+        assert_eq!((now.export.longest, now.export.quality), (1024, 100));
+        assert_eq!(now.settings.photo_memory, 4096);
+        test.tap_control(kind, IMPORTS);
+        assert_eq!(test.viewer.take_actions(), [Action::PickLibrary]);
+        test.shared.change_preferences(Default::default());
+        test.tap_control(kind, CLOSE);
+    }
 }

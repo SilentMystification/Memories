@@ -312,6 +312,15 @@ impl Ticket {
     /// Returns true if the job was still queued and will therefore never run.
     /// A running job is asked to stop. Never waits.
     pub fn cancel(&self) -> bool {
+        let cancelled = self.withdraw();
+        if !cancelled {
+            let _ = self.state.compare_exchange(TAKEN, ABORTED, SeqCst, SeqCst);
+        }
+        cancelled
+    }
+
+    /// The same, but one that is running goes on undisturbed.
+    pub fn withdraw(&self) -> bool {
         let cancelled = self
             .state
             .compare_exchange(QUEUED, CANCELLED, SeqCst, SeqCst)
@@ -321,8 +330,6 @@ impl Ticket {
             self.shared.dead.fetch_add(1, SeqCst);
             self.shared.release(self.priority);
             (self.wake)();
-        } else {
-            let _ = self.state.compare_exchange(TAKEN, ABORTED, SeqCst, SeqCst);
         }
         cancelled
     }

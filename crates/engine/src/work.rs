@@ -5,10 +5,12 @@ use crate::bring::{self, Bring, Brought, Shot};
 use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
+use crate::export::{self, Export};
 use crate::gpu_import::{Importers, Prepared};
 use crate::lightroom::{self, Outcome};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
+use crate::unfinished;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin};
@@ -22,7 +24,9 @@ use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
-use memories_ingest::{compare, read_metadata, scan, scan_files, FoundFile, Metadata, Scan};
+use memories_ingest::{
+    compare, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
+};
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
@@ -30,7 +34,7 @@ use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -62,6 +66,7 @@ fn note(event: &Event) {
         Event::Unreadable(photo) => warn!("photo {} cannot be opened", photo.0),
         Event::Lightroom(news) => info!("Lightroom: {news:?}"),
         Event::Brought(how, result) => info!("import, {how:?}: {result:?}"),
+        Event::Exported(format, result) => info!("export, {format:?}: {result:?}"),
         Event::DuplicatesFound(count) => info!("{count} pictures have copies"),
         Event::Scene(view, scene) => debug!("view {view} has {} photos", scene.base.len()),
         Event::Progress(progress) => trace!("{progress:?}"),
@@ -112,9 +117,14 @@ pub(crate) enum Work {
     Scan(FolderId, bool),
     Metadata(FolderId, Vec<FoundFile>),
     /// Lists what has to be done to add these files and folders.
-    Plan(Vec<PathBuf>, Bring, PathBuf),
+    /// With the process that has begun it, if that was an earlier one.
+    Plan(Vec<PathBuf>, Bring, PathBuf, Option<u32>),
+    /// Removes what a process has left incomplete in this folder.
+    ClearUp(PathBuf, u32),
     /// Copies these photos, or moves them.
     Bring(Vec<Shot>, bool, PathBuf),
+    /// Writes a copy of a photo.
+    Export(PhotoId, Arc<Export>),
     Layout {
         request: Request,
         slots: Option<Slots>,
@@ -158,7 +168,9 @@ impl Work {
             Work::Scan(..) => "scan a folder",
             Work::Metadata(..) => "read metadata",
             Work::Plan(..) => "plan an import",
+            Work::ClearUp(..) => "clear up",
             Work::Bring(..) => "copy photos",
+            Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
             Work::Check(_) => "check for damage",
@@ -198,6 +210,10 @@ pub(crate) struct Context {
     pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+    /// See [`crate::Progress::found`].
+    pub found: Arc<AtomicUsize>,
+    /// See [`crate::Progress::file`].
+    pub file: Arc<Mutex<String>>,
 }
 
 /// Photos of which only the size is known, because their thumbnails are not made
@@ -226,6 +242,12 @@ fn shares_a_file(found: &Scan, known: &[FileRecord]) -> bool {
 }
 
 impl Context {
+    /// Tells the user what is being worked on.
+    fn begins(&self, file: &Path) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        *self.file.lock().unwrap_or_else(PoisonError::into_inner) = name.into_owned();
+    }
+
     fn done(&self, command: Command) {
         let commands = self.commands.lock();
         let _ = commands
@@ -277,7 +299,24 @@ impl Context {
                 let result = self.metadata(*folder, files, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
             }
-            Work::Plan(paths, how, into) => {
+            Work::ClearUp(folder, process) => unfinished::clear(folder, *process),
+            Work::Plan(paths, how, into, before) => {
+                let mut paths = paths.clone();
+                if before.is_some() {
+                    if *how == Bring::Move {
+                        paths.retain(|path| !unfinished::was_moved(path));
+                    }
+                    if *how != Bring::Reference && !into.is_dir() {
+                        // Making it anew could hide a disk that is not connected.
+                        self.event(Event::Problem(format!(
+                            "Adding photos was interrupted, and cannot go on because {} is \
+                             not there. Please add them again",
+                            into.display()
+                        )));
+                        paths.clear();
+                    }
+                }
+                let paths = paths.as_slice();
                 if *how == Bring::Reference {
                     let (folders, files) = bring::sort(paths);
                     let nothing = folders.is_empty() && files.is_empty();
@@ -287,7 +326,7 @@ impl Context {
                     for (folder, names) in files {
                         self.done(Command::AddFiles(folder, names));
                     }
-                    if nothing {
+                    if nothing && before.is_none() {
                         self.event(Event::Problem(
                             "There are no photos in what you added".into(),
                         ));
@@ -295,9 +334,30 @@ impl Context {
                     let nothing = Brought::default();
                     self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
                 } else {
-                    let (shots, result) = bring::plan(paths, into, &cancelled);
+                    let (shots, result) = bring::plan(paths, into, &cancelled, &|count| {
+                        self.found.fetch_add(count, Relaxed);
+                    });
+                    if let Some(process) = before {
+                        let folders: HashSet<&Path> = shots.iter().map(Shot::directory).collect();
+                        for folder in folders {
+                            unfinished::clear(folder, *process);
+                        }
+                    }
                     self.done(Command::Planned(*how, into.clone(), shots, result));
                 }
+            }
+            Work::Export(photo, how) => {
+                if let Ok(path) = self.catalog.photo_path(*photo) {
+                    self.begins(&path);
+                }
+                let result = if cancelled() {
+                    Err("it was stopped".into())
+                } else {
+                    // Whatever is wrong with one photo, the others follow.
+                    let result = self.guarded(|| Some(self.export(*photo, how)));
+                    result.unwrap_or_else(|| Err("it cannot be read".into()))
+                };
+                self.done(Command::Exported(*photo, result));
             }
             Work::Bring(shots, remove, into) => {
                 let mut result = Brought::default();
@@ -306,6 +366,9 @@ impl Context {
                 for shot in shots {
                     // What is left stays where it is.
                     if !cancelled() {
+                        if let Some(file) = shot.photo_files().next() {
+                            self.begins(file);
+                        }
                         let known = self.in_library(shot, into, &snapshot, &recent);
                         result.add(bring::bring(shot, *remove, &known));
                     }
@@ -415,6 +478,7 @@ impl Context {
                 };
                 let made = self.guarded(|| {
                     let path = self.catalog.photo_path(*photo).ok()?;
+                    self.begins(&path);
                     if let Some((album, id)) = album::find(&self.album, &path) {
                         let store = self.album_thumbnail(target, album, &id)?;
                         return Some(Made::Finished(store));
@@ -546,7 +610,9 @@ impl Context {
         let listed = album.map(|album| album.list().unwrap_or_default());
         let look = |entry: &Folder| match &entry.only {
             Some(names) => scan_files(&entry.path, names, cancelled),
-            None => scan(&entry.path, cancelled),
+            None => scan_counting(&entry.path, cancelled, &|count| {
+                self.found.fetch_add(count, Relaxed);
+            }),
         };
         let mut found = match &listed {
             Some(photos) => album_scan(photos),
@@ -695,7 +761,7 @@ impl Context {
                     modified: file.modified,
                     taken: photo.taken,
                     device: None,
-                    location: None,
+                    location: photo.location,
                     width: photo.width,
                     height: photo.height,
                 })
@@ -775,6 +841,7 @@ impl Context {
                 if cancelled() {
                     return 0;
                 }
+                self.begins(Path::new(&file.path));
                 if file.is_raw && self.attach_raw(&snapshot, folder, &root, file) {
                     // A photo has got its RAW file back.
                     moved += 1;
@@ -1097,6 +1164,32 @@ impl Context {
             return false;
         }
         matters
+    }
+
+    fn export(&self, photo: PhotoId, how: &Export) -> Result<(), String> {
+        let path = self.catalog.photo_path(photo);
+        let path = path.map_err(|error| error.to_string())?;
+        let folders = self.catalog.snapshot().folders;
+        let folders = folders.iter().map(|folder| folder.path.as_path());
+        let named = |error: String| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            format!("{name}: {error}")
+        };
+        if let Some(reason) = export::refusal(&how.folder, &path, folders) {
+            return Err(reason);
+        }
+        let file = read_once(&path).ok_or_else(|| named("it cannot be opened".into()))?;
+        let longest = match how.longest {
+            0 => u32::MAX,
+            pixels => pixels,
+        };
+        let decoded = decode(&file, longest);
+        drop(file);
+        let mut decoded = decoded.ok_or_else(|| named("it cannot be read".into()))?;
+        if let Some(profile) = &decoded.profile {
+            profile.apply(&mut decoded.image);
+        }
+        export::write(decoded.image, &path, how).map_err(named)
     }
 
     fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {

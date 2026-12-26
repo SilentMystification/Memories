@@ -3,6 +3,7 @@
 use crate::bring::{Bring, Brought, Shot};
 use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
+use crate::export::{Export, ExportChoices, ExportFormat, Exported};
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
@@ -10,21 +11,25 @@ use crate::memory::Shortage;
 use crate::scene::{self, Request, Scene, View};
 use crate::stats::{self, Memory, Sampler, Stats};
 use crate::tiny::TinyAtlas;
+use crate::unfinished::{Asked, Entry, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
-use crate::{Album, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW};
+use crate::{
+    Album, Background, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW,
+};
 use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin, Thing};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
-use memories_core::{FolderId, PhotoId, Priority, ThumbSize};
+use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter, Levels};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::cmp::Reverse;
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -39,6 +44,9 @@ const PARALLEL_READS: usize = 16;
 /// only slow down drives with moving parts.
 const PARALLEL_COPIES: usize = 4;
 const SHOTS_IN_JOB: usize = 8;
+/// Photos that are exported at the same time. Each needs up to a gigabyte while it is
+/// decoded completely.
+const PARALLEL_EXPORTS: usize = 2;
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
 /// Shortest time between two searches for copies that nobody asked for.
@@ -53,6 +61,10 @@ const REPORT_INTERVAL: Duration = Duration::from_millis(100);
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
 const WATCH_DELAY: Duration = Duration::from_secs(3);
+/// Time between two looks at how many photos were found, while there are scans.
+const COUNT_INTERVAL: Duration = Duration::from_millis(250);
+/// Time between two notes about which photos of an export are left.
+const LEFT_INTERVAL: Duration = Duration::from_secs(5);
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After one that has failed.
@@ -68,6 +80,7 @@ pub(crate) enum Command {
     AddFolder(PathBuf),
     AddFiles(PathBuf, Vec<String>),
     Bring(Vec<PathBuf>, Bring, PathBuf),
+    Export(Vec<PhotoId>, ExportFormat, PathBuf),
     MoveFolder(FolderId, PathBuf),
     RemoveFolder(FolderId),
     EnableFolder(FolderId, bool),
@@ -112,6 +125,8 @@ pub(crate) enum Command {
     Planned(Bring, PathBuf, Vec<Shot>, Brought),
     /// Some of it is done.
     Brought(Brought),
+    /// One photo is written, or why not.
+    Exported(PhotoId, Result<(), String>),
     Scanned {
         folder: FolderId,
         files: Vec<FoundFile>,
@@ -181,6 +196,37 @@ struct Bringing {
     jobs: usize,
     photos: usize,
     result: Brought,
+    request: Asking,
+}
+
+/// In the list of unfinished work, and the process that has begun it, if that was an
+/// earlier one.
+#[derive(Clone, Copy)]
+struct Asking {
+    id: u32,
+    before: Option<u32>,
+}
+
+/// When it was asked for, the latest first, whether it is outside the window, and its
+/// rank.
+type InLine = (Reverse<u64>, bool, u32);
+
+/// A thumbnail that is being made, or will be soon.
+struct Making {
+    ticket: Ticket,
+    priority: Priority,
+}
+
+/// Photos that are being exported.
+struct Exporting {
+    how: Arc<Export>,
+    waiting: VecDeque<PhotoId>,
+    /// In jobs that have not reported yet.
+    running: Vec<PhotoId>,
+    all: usize,
+    result: Exported,
+    /// In the list of unfinished work.
+    id: u32,
 }
 
 /// What is kept while the debug overlay is shown.
@@ -251,11 +297,29 @@ struct Coordinator {
     files_in_jobs: usize,
     /// Photos being copied or moved into the library, one request at a time.
     bringing: Option<Bringing>,
-    to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf)>,
-    planning: bool,
+    to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf, Asking)>,
+    /// The first one is running.
+    exporting: VecDeque<Exporting>,
+    planning: Option<Asking>,
+    unfinished: Unfinished,
+    /// When it was last told which photos of an export are left.
+    left_told: Instant,
+    /// See [`Progress::found`].
+    found: Arc<AtomicUsize>,
+    /// See [`Progress::file`].
+    file: Arc<Mutex<String>>,
+    /// When to look at that number again.
+    count_at: Instant,
 
     missing: VecDeque<PhotoId>,
-    making: HashSet<PhotoId>,
+    making: HashMap<PhotoId, Making>,
+    /// Those in `missing` that are made already, because the user looks at them.
+    ahead: HashSet<PhotoId>,
+    /// Thumbnails to make before all in `missing`, in this order.
+    line: BTreeSet<(InLine, PhotoId)>,
+    places_in_line: HashMap<PhotoId, InLine>,
+    /// How often the user interface has said what it wants.
+    asked: u64,
     /// Got their thumbnails since the last layout began, which may not know it.
     made: HashSet<PhotoId>,
     /// The last one with everything in it, not only what was searched for.
@@ -307,6 +371,8 @@ struct Coordinator {
 pub(crate) struct Outside {
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+    /// Notice changes in the folders at once.
+    pub watch: bool,
 }
 
 pub(crate) fn run(
@@ -381,7 +447,7 @@ pub(crate) fn run(
             }
         })
     };
-    let watcher: Watched = Arc::new(Mutex::new(watcher.ok()));
+    let watcher: Watched = Arc::new(Mutex::new(watcher.ok().filter(|_| outside.watch)));
     let importers = Arc::new(Importers::new(gpus, cores));
     let gpus = {
         let handler = GpuLane {
@@ -397,6 +463,8 @@ pub(crate) fn run(
         scheduler.add_lane(config, move |jobs| handler.run(jobs))
     };
     let last_original = LastOriginal::default();
+    let found = Arc::new(AtomicUsize::new(0));
+    let file = Arc::new(Mutex::new(String::new()));
     let context = Arc::new(Context {
         library: data_dir.clone(),
         last_original: last_original.clone(),
@@ -411,6 +479,8 @@ pub(crate) fn run(
         max_original,
         album: outside.album,
         volumes: outside.volumes,
+        found: found.clone(),
+        file: file.clone(),
     });
     let headers = {
         let context = context.clone();
@@ -468,9 +538,19 @@ pub(crate) fn run(
         files_in_jobs: 0,
         bringing: None,
         to_bring: VecDeque::new(),
-        planning: false,
+        exporting: VecDeque::new(),
+        planning: None,
+        unfinished: Unfinished::open(&data_dir),
+        left_told: Instant::now(),
+        found,
+        file,
+        count_at: Instant::now(),
         missing: VecDeque::new(),
-        making: HashSet::new(),
+        making: HashMap::new(),
+        ahead: HashSet::new(),
+        line: BTreeSet::new(),
+        places_in_line: HashMap::new(),
+        asked: 0,
         made: HashSet::new(),
         last_arranged: None,
         sources: Vec::new(),
@@ -557,11 +637,20 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(size) = number("max_thumb").and_then(ThumbSize::new) {
         out.settings.max_thumb = size;
     }
-    if let Some(percent) = number("ram_percent").filter(|n| (1..=90).contains(n)) {
-        out.settings.ram_percent = percent as u8;
+    if let Some(memory) = number("photo_memory") {
+        if Settings::PHOTO_MEMORY.contains(&memory) {
+            out.settings.photo_memory = memory;
+        }
     }
-    if let Some(percent) = number("vram_percent").filter(|n| (1..=90).contains(n)) {
-        out.settings.vram_percent = percent as u8;
+    out.export.folder = get("export_folder")
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from);
+    let quality = number("export_quality").and_then(|n| u8::try_from(n).ok());
+    if let Some(quality) = quality.filter(|n| ExportChoices::QUALITIES.contains(n)) {
+        out.export.quality = quality;
+    }
+    if let Some(longest) = number("export_longest").filter(|n| ExportChoices::SIZES.contains(n)) {
+        out.export.longest = longest;
     }
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
@@ -634,6 +723,7 @@ impl Coordinator {
     fn run(mut self, inbox: &Receiver<Command>) {
         self.rescan();
         self.sources_changed();
+        self.resume();
         loop {
             self.schedule();
             let command = match self.next_deadline() {
@@ -655,6 +745,50 @@ impl Coordinator {
         }
     }
 
+    /// Goes on with what an earlier process has not finished.
+    fn resume(&mut self) {
+        let (mut added, mut exported) = (0, 0);
+        for Entry { id, process, task } in self.unfinished.entries().to_vec() {
+            let before = Some(process);
+            match task {
+                Asked::Bring(paths, how, into) => {
+                    added += 1;
+                    let request = Asking { id, before };
+                    self.to_bring.push_back((paths, how, into, request));
+                }
+                Asked::Export(photos, how) => {
+                    exported += 1;
+                    let clear = Work::ClearUp(how.folder.clone(), process);
+                    let _ = self.headers.submit(Task::new(Priority::Import, clear));
+                    self.export(photos, how, id);
+                }
+            }
+        }
+        if added + exported > 0 {
+            info!("unfinished: {added} imports, {exported} exports");
+            self.events.send(Event::Resumed { added, exported });
+        }
+    }
+
+    /// The number of photos found changes without news.
+    fn is_counting(&self) -> bool {
+        !self.scanning.is_empty() || self.planning.is_some()
+    }
+
+    fn export(&mut self, photos: Vec<PhotoId>, how: Export, id: u32) {
+        self.exporting.push_back(Exporting {
+            all: photos.len(),
+            waiting: photos.into(),
+            running: Vec::new(),
+            result: Exported {
+                folder: how.folder.clone(),
+                ..Default::default()
+            },
+            how: Arc::new(how),
+            id,
+        });
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
         if self.layout_needed && !self.layout_running {
@@ -665,6 +799,9 @@ impl Coordinator {
         }
         if self.tiny_changed || self.progress != self.reported {
             deadlines.push(self.last_report + REPORT_INTERVAL);
+        }
+        if self.is_counting() {
+            deadlines.push(self.count_at);
         }
         if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
             deadlines.push(self.look_at);
@@ -784,9 +921,15 @@ impl Coordinator {
             Command::AddFolder(path) => self.add(path, None),
             Command::AddFiles(folder, names) => self.add(folder, Some(names)),
             Command::Bring(paths, how, into) => {
-                self.to_bring.push_back((paths, how, into));
+                let task = Asked::Bring(paths.clone(), how, into.clone());
+                let id = self.unfinished.add(task);
+                let request = Asking { id, before: None };
+                self.to_bring.push_back((paths, how, into, request));
             }
             Command::Planned(how, into, shots, result) => {
+                let Some(request) = self.planning.take() else {
+                    return;
+                };
                 self.bringing = Some(Bringing {
                     how,
                     into,
@@ -794,12 +937,37 @@ impl Coordinator {
                     photos: shots.iter().map(Shot::photos).sum(),
                     waiting: shots.into(),
                     result,
+                    request,
                 });
             }
             Command::Brought(result) => {
                 if let Some(bringing) = &mut self.bringing {
                     bringing.jobs -= 1;
                     bringing.result.add(result);
+                }
+            }
+            Command::Export(photos, format, folder) => {
+                let ExportChoices {
+                    quality, longest, ..
+                } = self.preferences.export;
+                let how = Export {
+                    format,
+                    folder,
+                    quality,
+                    longest,
+                    again: false,
+                };
+                let id = self
+                    .unfinished
+                    .add(Asked::Export(photos.clone(), how.clone()));
+                self.export(photos, how, id);
+            }
+            Command::Exported(photo, result) => {
+                if let Some(running) = self.exporting.front_mut() {
+                    if let Some(at) = running.running.iter().position(|p| *p == photo) {
+                        running.running.swap_remove(at);
+                    }
+                    running.result.add(result);
                 }
             }
             Command::MoveFolder(folder, path) => {
@@ -1065,6 +1233,7 @@ impl Coordinator {
             }
             Command::ThumbStored(photo) => {
                 self.making.remove(&photo);
+                self.leave_line(photo);
                 if self.layout_running {
                     self.made.insert(photo);
                 }
@@ -1099,10 +1268,9 @@ impl Coordinator {
                 self.loading.remove(&key);
                 if found {
                     self.wanted.remove(&key);
-                } else if let Some(want) = self.wanted.get(&key) {
+                } else if let Some(want) = self.wanted.get(&key).copied() {
                     // Damaged or not made yet. Make it, ahead of the import.
-                    let priority = priority(want);
-                    self.make(photo, priority, want.rank);
+                    self.bump(photo, &want);
                 }
             }
             Command::OriginalDone(photo, px) => {
@@ -1372,8 +1540,10 @@ impl Coordinator {
         };
         let values = [
             ("max_thumb", new.settings.max_thumb.px().to_string()),
-            ("ram_percent", new.settings.ram_percent.to_string()),
-            ("vram_percent", new.settings.vram_percent.to_string()),
+            ("photo_memory", new.settings.photo_memory.to_string()),
+            ("export_folder", text(&new.export.folder)),
+            ("export_quality", new.export.quality.to_string()),
+            ("export_longest", new.export.longest.to_string()),
             ("criteria", layout_name(&new.criteria)),
             ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),
@@ -1450,9 +1620,10 @@ impl Coordinator {
         };
         self.missing = missing
             .into_iter()
-            .filter(|photo| !self.making.contains(photo) && !self.failed.contains(photo))
+            .filter(|photo| !self.making.contains_key(photo) && !self.failed.contains(photo))
             .filter(|photo| !is_made(photo))
             .collect();
+        self.ahead.clear();
         self.tiny.extend(scene.epoch, scene.snapshot.photos.len());
         self.scene = scene.clone();
         self.events.send(Event::Scene(MAIN_VIEW, scene));
@@ -1499,6 +1670,10 @@ impl Coordinator {
             .filter(|(folder, at)| **at <= now && !self.scanning.contains(folder))
             .map(|(folder, _)| *folder)
             .collect();
+        // Counted from the beginning by those that start together.
+        if !due.is_empty() && !self.is_counting() {
+            self.found.store(0, Relaxed);
+        }
         for folder in due {
             self.scan_at.remove(&folder);
             let chosen = self.chosen.contains(&folder);
@@ -1517,9 +1692,13 @@ impl Coordinator {
             }
         }
 
+        if self.count_at <= now {
+            self.count_at = now + COUNT_INTERVAL;
+        }
         self.sample(now);
         self.look_at_memory(now);
         self.schedule_bringing();
+        self.schedule_export();
         while self.file_jobs < 2 * PARALLEL_READS {
             let Some((folder, files)) = self.files.pop_front() else {
                 break;
@@ -1557,11 +1736,14 @@ impl Coordinator {
         let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
         let limit = self.import_limit + self.importers.usable() as usize * batches;
         let limit = self.shortage.at_once(limit);
+        self.make_line();
         while self.making.len() < limit {
             let Some(photo) = self.missing.pop_front() else {
                 break;
             };
-            self.make(photo, Priority::Import, 1);
+            if !self.ahead.remove(&photo) {
+                self.make(photo, Priority::Import, 1);
+            }
         }
 
         let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
@@ -1604,23 +1786,51 @@ impl Coordinator {
 
         self.progress = Progress {
             folders_scanning: self.scanning.len(),
+            scanning: self.scanning.iter().min_by_key(|folder| folder.0).copied(),
+            found: self.found.load(Relaxed),
+            planning: self.planning.is_some(),
+            reading: self.files.front().map(|(folder, _)| *folder),
             bringing: match &self.bringing {
-                None => [self.planning as usize + self.to_bring.len(); 2],
+                None => [self.planning.is_some() as usize + self.to_bring.len(); 2],
                 Some(b) => {
                     let done = b.result.photos + b.result.known + b.result.failed;
                     [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
                 }
             },
+            exporting: self.exporting.iter().fold([0; 2], |[left, all], next| {
+                let done = next.result.done + next.result.failed;
+                [left + next.all - done, all + next.all]
+            }),
             files_left: self
                 .files
                 .iter()
                 .map(|(_, files)| files.len())
                 .sum::<usize>()
                 + self.files_in_jobs,
-            thumbs_left: self.missing.len() + self.making.len(),
+            thumbs_left: self.missing.len().saturating_sub(self.ahead.len()) + self.making.len(),
             lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
+            background: [
+                (self.searching, Background::Duplicates),
+                (self.checking, Background::Damage),
+                (self.locating, Background::Locations),
+                (self.hashing_raw, Background::RawFiles),
+            ]
+            .into_iter()
+            .find_map(|(running, what)| running.then_some(what)),
+            file: String::new(),
             ..self.progress
         };
+        let Progress {
+            files_left,
+            thumbs_left,
+            bringing,
+            exporting,
+            ..
+        } = &self.progress;
+        if files_left + thumbs_left + bringing[0] + exporting[0] > 0 {
+            let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
+            self.progress.file.clone_from(&file);
+        }
         if self.last_report.elapsed() >= REPORT_INTERVAL {
             if self.tiny_changed {
                 self.last_report = now;
@@ -1628,8 +1838,8 @@ impl Coordinator {
             }
             if self.progress != self.reported {
                 self.last_report = now;
-                self.reported = self.progress;
-                self.events.send(Event::Progress(self.progress));
+                self.reported = self.progress.clone();
+                self.events.send(Event::Progress(self.progress.clone()));
             }
         }
     }
@@ -1713,18 +1923,19 @@ impl Coordinator {
     /// Copies and moves files. One request follows the other, so that all of them
     /// see which names are taken.
     fn schedule_bringing(&mut self) {
-        if self.bringing.is_none() && !self.planning {
-            let Some((paths, how, into)) = self.to_bring.pop_front() else {
+        if self.bringing.is_none() && self.planning.is_none() {
+            let Some((paths, how, into, request)) = self.to_bring.pop_front() else {
                 return;
             };
-            let work = Work::Plan(paths, how, into);
+            let work = Work::Plan(paths, how, into, request.before);
             let task = Task::new(Priority::Import, work);
-            self.planning = self.headers.submit(task).is_ok();
+            if self.headers.submit(task).is_ok() {
+                self.planning = Some(request);
+            }
         }
         let Some(bringing) = &mut self.bringing else {
             return;
         };
-        self.planning = false;
         while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
             let count = bringing.waiting.len().min(SHOTS_IN_JOB);
             let shots = bringing.waiting.drain(..count).collect();
@@ -1742,7 +1953,13 @@ impl Coordinator {
         let Some(done) = self.bringing.take() else {
             return;
         };
-        if done.how != Bring::Reference && done.result.photos + done.result.known > 0 {
+        let Asking { id, before } = done.request;
+        let again = before.is_some();
+        let nothing = done.result == Brought::default();
+        // It may have stopped after the last photo and before this.
+        if done.how != Bring::Reference
+            && (done.result.photos + done.result.known > 0 || again && done.into.is_dir())
+        {
             self.handle(Command::AddFolder(done.into));
             // The places they came from have changed as well.
             if done.how == Bring::Move {
@@ -1751,11 +1968,44 @@ impl Coordinator {
                 }
             }
         }
-        if done.how != Bring::Reference || done.result.failed > 0 {
+        self.unfinished.done(id);
+        let news = done.how != Bring::Reference && !(again && nothing);
+        if news || done.result.failed > 0 {
             self.events.send(Event::Brought(done.how, done.result));
         }
         if !self.to_bring.is_empty() {
             self.schedule_bringing();
+        }
+    }
+
+    /// One request after the other, a few photos at a time.
+    fn schedule_export(&mut self) {
+        while let Some(running) = self.exporting.front_mut() {
+            while running.running.len() < PARALLEL_EXPORTS {
+                let Some(photo) = running.waiting.pop_front() else {
+                    break;
+                };
+                let work = Work::Export(photo, running.how.clone());
+                let task = Task::new(Priority::Import, work);
+                if self.headers.submit(task).is_err() {
+                    running.waiting.push_front(photo);
+                    return;
+                }
+                running.running.push(photo);
+            }
+            if !running.running.is_empty() {
+                if self.left_told.elapsed() >= LEFT_INTERVAL {
+                    let left = running.running.iter().chain(&running.waiting);
+                    self.unfinished.left(running.id, left.copied().collect());
+                    self.left_told = Instant::now();
+                }
+                return;
+            }
+            if let Some(done) = self.exporting.pop_front() {
+                self.unfinished.done(done.id);
+                let event = Event::Exported(done.how.format, done.result);
+                self.events.send(event);
+            }
         }
     }
 
@@ -1834,7 +2084,10 @@ impl Coordinator {
         let Some(row) = photos.position(photo) else {
             return;
         };
-        if self.making.contains(&photo) || self.failed.contains(&photo) {
+        if self.failed.contains(&photo) {
+            return;
+        }
+        if self.making.contains_key(&photo) {
             return;
         }
         let max = self.preferences.settings.max_thumb;
@@ -1844,11 +2097,60 @@ impl Coordinator {
             max,
             cpu_only,
         };
-        if self.submit(work, priority, rank).is_some() {
-            self.making.insert(photo);
-            if priority > Priority::Import {
-                self.missing.retain(|other| *other != photo);
+        self.leave_line(photo);
+        if let Some(ticket) = self.submit(work, priority, rank) {
+            self.making.insert(photo, Making { ticket, priority });
+        }
+    }
+
+    /// Moves a photo to the front of the line. Those asked for last come first, and
+    /// among them the lower ranks. Nothing is taken out: what the user looked at before
+    /// is next.
+    fn bump(&mut self, photo: PhotoId, want: &Want) {
+        if self.failed.contains(&photo) {
+            return;
+        }
+        if let Some(making) = self.making.get(&photo) {
+            // It is handed to the workers already. If it still waits there, it is moved
+            // forward among them.
+            if making.priority == Priority::Import && making.ticket.withdraw() {
+                self.making.remove(&photo);
+                self.make(photo, priority(want), want.rank);
             }
+            return;
+        }
+        let place = (Reverse(self.asked), want.near, want.rank);
+        if let Some(old) = self.places_in_line.insert(photo, place) {
+            self.line.remove(&(old, photo));
+        }
+        self.line.insert((place, photo));
+    }
+
+    fn leave_line(&mut self, photo: PhotoId) {
+        if let Some(place) = self.places_in_line.remove(&photo) {
+            self.line.remove(&(place, photo));
+        }
+    }
+
+    /// Hands what the user looks at to the workers, not much more than they can do at
+    /// once, so that what is asked for next does not have to wait for it.
+    fn make_line(&mut self) {
+        let making = self.making.values();
+        let mut busy = making.filter(|m| m.priority > Priority::Import).count();
+        while let Some(&((_, near, rank), photo)) = self.line.first() {
+            // The photo that the user points at does not wait at all.
+            if busy > self.import_limit / 2 && rank > 0 {
+                break;
+            }
+            self.leave_line(photo);
+            self.ahead.insert(photo);
+            let priority = if near {
+                Priority::NearViewport
+            } else {
+                Priority::Visible
+            };
+            self.make(photo, priority, rank);
+            busy += 1;
         }
     }
 
@@ -1865,6 +2167,7 @@ impl Coordinator {
             keep
         });
         self.answered.retain(|key| self.wanted.contains_key(key));
+        self.asked += 1;
         let wants: Vec<Want> = self.wanted.values().copied().collect();
         wants.into_iter().for_each(|want| self.load(want));
     }
@@ -1876,7 +2179,9 @@ impl Coordinator {
         }
         let loading = match want.source {
             Source::Thumb(size) => {
-                if self.making.contains(&want.photo) {
+                let waiting = self.places_in_line.contains_key(&want.photo);
+                if waiting || self.making.contains_key(&want.photo) {
+                    self.bump(want.photo, &want);
                     // Loaded when finished.
                     return;
                 }

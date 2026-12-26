@@ -2,6 +2,19 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-26: export, settings, imports
+- Menu of a photo: "export as jpeg and export as png". The settings have a tab for it.
+- Grouping belongs with the search, not in the settings: "something that slides out from the top", opened by a caret or a key, with "whatever else we can use to narrow down our photo library like colors and stars".
+- Settings in groups that are "visually distinct": UI, System, Library, and Export.
+- The user asked whether a cache in RAM is worth anything. Answer: little, because the GPU keeps what was opened and thumbnails are read fast. So there is only a limit for the memory of opened photos.
+- "an incomplete import or something where the system / application crashes mid operation should be recoverable next time we start."
+- Progress must say what it is doing, also during a scan.
+- **"we should display what the user is trying to look at ASAP instead of showing them a grey rectangle."** Clicking or zooming moves photos forward in the import, as "a priority queue" in which "things can be bumped up". "No point in stopping or removing existing work". Areas fill in random order.
+- Far out, photos must shrink and not "turn into static noise". Clouds must stay dense after copies are found, and the number beside a cloud is that of different pictures.
+- **Numbers of the library** at the bottom while "the whole library is zoomed out", fading in and out, and only then. Asked for: photos, duplicates, size, size of the duplicates, devices, days with photos. Added by the assistant: years and photos with stars. "Gradually center the whole field" while zooming out to that.
+- **Versions**: releases are named "Memories v0.2.3". 0 because it is a beta; the first true release will be 1. The second number is raised by hand for much that is new, the third by each release. The format of the catalog is not in it, because the user found that confusing, but is shown beside it.
+- Files for 3D (`.mpo`) are photos too. **RAW files must be developed** where the camera stored only a small preview: "Sony RAWs should just be read, we might need to implement a raw reader".
+
 ## 2026-12-25: location, keywords, zoom (branch `cloud/location-grouping`)
 - The user about the wheel, after trying it: "doing 2 zoom ins puts me in a a spot I'm not expecting. Perhaps we need to zoom in on the average of the mouse location and the photo center until it gets larger". Done like that.
 - The user explained it later: the first turn moves the picture away from under the mouse, so the second one is "outside of the picture" and does not zoom into it. So the picture must stay under the mouse at every turn. That comes before moving it to the middle. Constant: `MOUSE_INSIDE` in `ui/src/camera.rs`.

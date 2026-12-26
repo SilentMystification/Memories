@@ -25,6 +25,14 @@ const BASE_PX: f64 = 64.0;
 /// Below this size only some of the photos are drawn, but larger, so that the
 /// whole library at a glance costs no more than a part of it.
 const SMALLEST_PX: f64 = 1.5;
+/// Photos of a view that are looked at for whether they have a thumbnail, and most that
+/// are asked for at a time.
+const MOST_LOOKED_AT: usize = 4000;
+const MOST_UNMADE: usize = 256;
+/// From this size on, the file of a photo is loaded if it has no thumbnail yet.
+const WITHOUT_THUMB: f32 = 96.0;
+/// Lower ranks are for the photo that the user points at, and those around it.
+const FIRST_RANKS: u32 = 10_000;
 /// Seconds for a sharper image to replace a softer one.
 const FADE: f64 = 0.18;
 /// Seconds for which an image counts as still on screen. Several windows take
@@ -383,6 +391,9 @@ pub struct Photos {
     limit: u64,
     /// The same while the computer has enough memory.
     usual: u64,
+    /// What suits this kind of GPU.
+    fitting: u64,
+    shortage: Shortage,
     arriving: VecDeque<Arriving>,
     shrinker: Shrinker,
     unreadable: HashSet<PhotoId>,
@@ -415,6 +426,8 @@ pub struct Look<'a> {
     pub asked: &'a HashMap<PhotoId, u32>,
     /// The photo that was opened, as an index into the scene.
     pub focused: Option<usize>,
+    /// Thumbnails are still being made.
+    pub importing: bool,
     pub now: f64,
 }
 
@@ -425,6 +438,8 @@ pub struct Plan {
     batches: Vec<(Images, Range<u32>)>,
     pub base: Vec<Range<u32>>,
     pub stride: u32,
+    /// How far every other one of these has faded, 0 to 1.
+    pub fading: f32,
     pub enlarge: f32,
     pub wants: Vec<Want>,
     /// Images are still fading in or waiting to be uploaded.
@@ -485,6 +500,8 @@ impl Photos {
             originals: HashMap::new(),
             limit: original_limit(gpu.info.device_type),
             usual: original_limit(gpu.info.device_type),
+            fitting: original_limit(gpu.info.device_type),
+            shortage: Shortage::None,
             arriving: VecDeque::new(),
             shrinker: Shrinker::new(gpu),
             unreadable: HashSet::new(),
@@ -501,11 +518,21 @@ impl Photos {
     /// Keeps fewer originals while there is little memory. On a graphics card of its own as
     /// well, because the system moves what is there into the memory of the computer.
     pub fn set_shortage(&mut self, level: Shortage) {
+        self.shortage = level;
         self.limit = match level {
             Shortage::None => self.usual,
             Shortage::Low => self.usual / 4,
             Shortage::Severe => self.usual / 8,
         };
+    }
+
+    /// Megabytes that the user has chosen for originals, or 0 for what suits the GPU.
+    pub fn set_memory(&mut self, megabytes: u32) {
+        self.usual = match megabytes {
+            0 => self.fitting,
+            some => (some as u64) << 20,
+        };
+        self.set_shortage(self.shortage);
     }
 
     /// Prepares for scenes with this [`Scene::epoch`].
@@ -768,6 +795,56 @@ impl Photos {
     }
 
     /// The originals to load for where the camera is heading.
+    /// Whether there is anything to show for a photo.
+    fn has_thumb(&self, scene: &Scene, index: usize) -> bool {
+        let photo = scene.photo_id(index);
+        let row = scene.base[index].slot as usize;
+        let hashed = scene.snapshot.photos.content.get(row);
+        hashed.is_some_and(|content| *content != 0)
+            || self
+                .tiers
+                .values()
+                .any(|tier| tier.slots.contains_key(&photo))
+    }
+
+    /// Asks for some of the photos in view that have no thumbnail yet, so that they are
+    /// made before the others. For views in which photos are too small to be asked for
+    /// one by one.
+    fn want_unmade(
+        &self,
+        scene: &Scene,
+        look: &Look,
+        ranges: &[Range<u32>],
+        wants: &mut Vec<Want>,
+    ) {
+        let all: usize = ranges.iter().map(ExactSizeIterator::len).sum();
+        // From everywhere, and never more than a frame has time for.
+        let step = all.div_ceil(MOST_LOOKED_AT).max(1);
+        let zoom = look.camera.view.zoom as f32;
+        let first = wants.len();
+        for index in ranges.iter().cloned().flatten().step_by(step) {
+            let index = index as usize;
+            if self.has_thumb(scene, index) {
+                continue;
+            }
+            let [x, y] = look.motion.photo(scene, index);
+            let center = look.camera.to_window(x, y);
+            let [w, h] = look.size;
+            if !(0.0..w).contains(&center[0]) || !(0.0..h).contains(&center[1]) {
+                continue;
+            }
+            let longest = scene.base[index].width.max(scene.base[index].height) * zoom;
+            wants.push(Want {
+                photo: scene.photo_id(index),
+                source: Source::Thumb(ThumbSize::MIN),
+                rank: look.rank(scene, index, center, longest),
+                near: false,
+            });
+        }
+        wants[first..].sort_unstable_by_key(|want| (want.rank, want.photo));
+        wants.truncate(first + MOST_UNMADE);
+    }
+
     fn want_originals(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
         let Look {
             camera,
@@ -803,7 +880,13 @@ impl Photos {
             // Too small for anything to do, which most are when far out.
             let pixels = scene.photo_size(index);
             let pixels = pixels.0.max(pixels.1);
-            let stored = stored_size(max, pixels).px();
+            let mut stored = stored_size(max, pixels).px();
+            let photo = scene.photo_id(index);
+            if look.importing && longest >= WITHOUT_THUMB && !self.has_thumb(scene, index) {
+                // Nothing but a gray rectangle, so its file is worth loading. The
+                // thumbnail may be ready before.
+                stored = 0;
+            }
             if !whole && longest <= stored as f32 * originals::LEAD {
                 continue;
             }
@@ -815,7 +898,6 @@ impl Photos {
             {
                 continue;
             }
-            let photo = scene.photo_id(index);
             if self.unreadable.contains(&photo) {
                 continue;
             }
@@ -977,7 +1059,6 @@ impl Photos {
             camera,
             motion,
             size,
-            cursor,
             max,
             now,
             ..
@@ -997,9 +1078,7 @@ impl Photos {
         // A typical photo is 0.83 long, for a diagonal of 1.
         let typical = zoom * 0.83;
         if typical < SMALLEST_PX {
-            let stride = (SMALLEST_PX / typical).powi(2).ceil().min(4096.0);
-            plan.stride = stride as u32;
-            plan.enlarge = stride.sqrt() as f32;
+            (plan.stride, plan.fading, plan.enlarge) = thinned(typical);
         }
         self.want_originals(scene, look, &mut plan.wants);
         let detail = typical >= DETAIL_PX;
@@ -1013,6 +1092,9 @@ impl Photos {
                 .collect();
         }
         if !detail {
+            if look.importing {
+                self.want_unmade(scene, look, &ranges, &mut plan.wants);
+            }
             return plan;
         }
 
@@ -1039,7 +1121,7 @@ impl Photos {
             let photo = scene.photo_id(index);
             let pixels = scene.photo_size(index);
             let longest = quad_size[0].max(quad_size[1]);
-            let rank = (center[0] - cursor[0]).hypot(center[1] - cursor[1]) as u32;
+            let rank = look.rank(scene, index, center, longest);
             let (best, _) = best_size(max, pixels, longest);
             let want = |source| Want {
                 photo,
@@ -1211,6 +1293,55 @@ impl Photos {
     }
 }
 
+/// How the base layer is drawn if a typical photo has so many pixels: every so many
+/// photos, how far every other one of them has faded, and how much larger they are.
+/// What is drawn at one zoom contains what is drawn further out, so nothing appears or
+/// disappears at once, and the area that is covered stays the same.
+fn thinned(typical: f64) -> (u32, f32, f32) {
+    let spare = (SMALLEST_PX / typical).powi(2).clamp(1.0, 4096.0).log2();
+    let level = spare.floor();
+    let fading = spare - level;
+    let stride = 1 << level as u32;
+    let enlarge = (2.0 * stride as f64 / (2.0 - fading)).sqrt();
+    (stride, fading as f32, enlarge as f32)
+}
+
+/// Any order, but always the same for a photo.
+fn shuffled(photo: PhotoId) -> u32 {
+    (photo.0.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 40) as u32 % FIRST_RANKS
+}
+
+impl Look<'_> {
+    /// Which images are loaded or made first: that of the photo which was opened or is
+    /// under the mouse, then those around it, then what the view is zooming in on.
+    /// Within that they come in any order, so that a cloud fills everywhere at once.
+    fn rank(&self, scene: &Scene, index: usize, center: Point, longest: f32) -> u32 {
+        if self.focused == Some(index) {
+            return 0;
+        }
+        let from = match self.focused.filter(|&i| i < scene.base.len()) {
+            Some(open) => {
+                let [x, y] = self.motion.photo(scene, open);
+                self.camera.to_window(x, y)
+            }
+            None => self.cursor,
+        };
+        let distance = (center[0] - from[0]).hypot(center[1] - from[1]);
+        let around = (distance / longest.max(1.0)) as u32;
+        if around == 0 || self.focused.is_some() && around <= 3 {
+            return 1 + around;
+        }
+        let mut rank = FIRST_RANKS + shuffled(scene.photo_id(index));
+        if self.goal.view.zoom > self.camera.view.zoom * 1.1 {
+            let [x, y] = self.motion.photo(scene, index);
+            let [x, y] = self.goal.to_window(x, y);
+            let inside = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
+            rank += if inside { 0 } else { FIRST_RANKS };
+        }
+        rank
+    }
+}
+
 fn fade(loaded: f64, now: f64) -> f32 {
     ((now - loaded) / FADE).clamp(0.0, 1.0) as f32
 }
@@ -1367,5 +1498,37 @@ mod tests {
         // The 512 px thumbnail already has every pixel of this photo.
         assert_eq!(best_size(max, (300, 200), 900.0), (max, false));
         assert_eq!(best_size(max, (20, 10), 900.0), (size(32), false));
+    }
+
+    #[test]
+    fn far_out_photos_fade_and_none_appear_or_disappear_at_once() {
+        assert_eq!(thinned(SMALLEST_PX), (1, 0.0, 1.0));
+        let mut before = thinned(SMALLEST_PX);
+        for step in 1..3000 {
+            let typical = SMALLEST_PX * 0.998f64.powi(step);
+            let now = thinned(typical);
+            assert!(now.0.is_power_of_two() && (0.0..1.0).contains(&now.1));
+            // How strongly the photo with this number is drawn.
+            let strength = |(stride, fading, _): (u32, f32, f32), number: u32| match number
+                .is_multiple_of(stride)
+            {
+                false => 0.0,
+                true if (number / stride).is_multiple_of(2) => 1.0,
+                true => 1.0 - fading,
+            };
+            for number in 0..64 {
+                let change = strength(before, number) - strength(now, number);
+                assert!(
+                    (-0.001..0.02).contains(&change),
+                    "{number}: {before:?} {now:?}"
+                );
+            }
+            assert!((now.2 / before.2 - 1.0).abs() < 0.01);
+            // As much of the window is covered as if all of them were drawn.
+            let (stride, fading, enlarge) = now;
+            let drawn = (1.0 - fading / 2.0) / stride as f32 * enlarge * enlarge;
+            assert!(stride == 4096 || (drawn - 1.0).abs() < 0.001);
+            before = now;
+        }
     }
 }

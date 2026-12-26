@@ -70,6 +70,10 @@ pub(crate) struct Shot {
 }
 
 impl Shot {
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
     pub fn photos(&self) -> usize {
         let names = self.files.iter().filter_map(|file| name(file));
         let twins = self.twins.iter().map(Self::photos).sum::<usize>();
@@ -197,11 +201,13 @@ fn different(paths: &[PathBuf]) -> Vec<&PathBuf> {
 }
 
 /// Lists what has to be copied into `into`. Folders keep their names and
-/// everything inside them its place.
+/// everything inside them its place. `counted` hears how many photos were found, a folder
+/// at a time.
 pub(crate) fn plan(
     paths: &[PathBuf],
     into: &Path,
     cancelled: &dyn Fn() -> bool,
+    counted: &dyn Fn(usize),
 ) -> (Vec<Shot>, Brought) {
     let mut out = Vec::new();
     let mut result = Brought::default();
@@ -253,6 +259,9 @@ pub(crate) fn plan(
                 None => result.others += 1,
             }
         }
+        let files = shots.values().flatten();
+        let photos = files.filter(|file| name(file).is_some_and(is_photo));
+        counted(photos.count());
         for files in shots.into_values() {
             let first = files.first().and_then(|file| name(file));
             out.push(Shot {
@@ -484,7 +493,8 @@ fn copy(file: &Path, part: &Path, check: bool) -> io::Result<()> {
     Ok(())
 }
 
-fn name_copy(part: &Path, target: &Path) -> io::Result<()> {
+/// Gives a finished file its name. Never replaces another.
+pub(crate) fn name_copy(part: &Path, target: &Path) -> io::Result<()> {
     match fs::hard_link(part, target) {
         Ok(()) => fs::remove_file(part),
         Err(error) if error.kind() == ErrorKind::AlreadyExists => Err(error),
@@ -551,7 +561,7 @@ mod tests {
     }
 
     fn run(paths: &[PathBuf], into: &Path, remove: bool) -> Brought {
-        let (shots, mut result) = plan(paths, into, &|| false);
+        let (shots, mut result) = plan(paths, into, &|| false, &|_| {});
         shots
             .iter()
             .for_each(|shot| result.add(bring(shot, remove, &[])));
@@ -599,7 +609,7 @@ mod tests {
         write(&card.join("1.arw"), "raw sand");
         write(&card.join("2.jpg"), "sand");
         write(&card.join("2.arw"), "wet sand");
-        let (shots, _) = plan(std::slice::from_ref(&card), &into, &|| false);
+        let (shots, _) = plan(std::slice::from_ref(&card), &into, &|| false, &|_| {});
         let mut result = Brought::default();
         for shot in &shots {
             result.add(bring(shot, true, std::slice::from_ref(&old)));

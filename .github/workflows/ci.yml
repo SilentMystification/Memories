@@ -19,6 +19,29 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Such as 0.2.3. The first two parts are those in Cargo.toml, and are changed there. The
+  # last one is the next after that of the latest release with the same two.
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      format: ${{ steps.next.outputs.format }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: next
+        run: |
+          line=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1)
+          last=$(git ls-remote --tags --refs origin "v${line:?}.*" \
+            | sed -n "s|.*refs/tags/v$line\.\([0-9]*\)\$|\1|p" | sort -n | tail -1)
+          version=$line.$((${last:--1} + 1))
+          # Not a release, so another number tells which build it is.
+          if [ "$GITHUB_REF" != refs/heads/main ]; then
+            version=$version-dev.$GITHUB_RUN_NUMBER
+          fi
+          format=$(sed -n 's/.*const FORMAT: i64 = \([0-9]*\);/\1/p' crates/catalog/src/writer.rs)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "format=${format:?}" >> "$GITHUB_OUTPUT"
+
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -50,6 +73,9 @@ jobs:
       - run: cargo test --workspace --no-fail-fast
 
   build:
+    needs: version
+    env:
+      MEMORIES_VERSION: ${{ needs.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -87,6 +113,9 @@ jobs:
           if-no-files-found: error
 
   android:
+    needs: version
+    env:
+      MEMORIES_VERSION: ${{ needs.version.outputs.version }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +127,7 @@ jobs:
       - run: packaging/android/build.sh memories-android.apk arm64-v8a x86_64
         env:
           VERSION_CODE: ${{ github.run_number }}
-          VERSION_NAME: 0.1.${{ github.run_number }}
+          VERSION_NAME: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
           name: memories-android
@@ -115,6 +144,9 @@ jobs:
           path: pictures
 
   ios:
+    needs: version
+    env:
+      MEMORIES_VERSION: ${{ needs.version.outputs.version }}
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +156,8 @@ jobs:
           # The trials on emulated phones can fail long after building.
           cache-on-failure: true
       - run: packaging/ios/build.sh memories-ios-unsigned.ipa
+        env:
+          VERSION_CODE: ${{ github.run_number }}
       - uses: actions/upload-artifact@v4
         with:
           name: memories-ios-unsigned
@@ -140,7 +174,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [lint, test, build, android, ios]
+    needs: [version, lint, test, build, android, ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -154,8 +188,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+          FORMAT: ${{ needs.version.outputs.format }}
         run: |
-          gh release create "build-${{ github.run_number }}" builds/* \
+          gh release create "v$VERSION" builds/* \
             --target "$GITHUB_SHA" \
-            --title "Build ${{ github.run_number }}" \
+            --title "Memories v$VERSION" \
+            --notes "Catalog format $FORMAT. Older catalogs are upgraded, newer ones cannot be opened." \
             --generate-notes

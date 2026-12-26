@@ -84,6 +84,8 @@ pub struct Columns {
     /// the same.
     pub content: Column<u128>,
     pub file_size: Column<u64>,
+    /// Size of the RAW file that belongs to it, or 0 without one.
+    pub raw_size: Column<u64>,
     /// Describes the picture for finding converted copies, or 0 if unknown.
     pub fingerprint: Column<u128>,
     /// The first photo of the set of copies this one belongs to, or 0.
@@ -104,6 +106,7 @@ pub(crate) struct Row {
     pub source_key: u64,
     pub content: u128,
     pub file_size: u64,
+    pub raw_size: u64,
     pub fingerprint: u128,
     pub picture: u64,
     pub condition: Condition,
@@ -136,6 +139,7 @@ impl Columns {
                 self.source_key.set(i, row.source_key);
                 self.content.set(i, row.content);
                 self.file_size.set(i, row.file_size);
+                self.raw_size.set(i, row.raw_size);
                 self.fingerprint.set(i, row.fingerprint);
                 self.picture.set(i, row.picture);
                 self.condition.set(i, row.condition);
@@ -153,6 +157,7 @@ impl Columns {
                 self.source_key.push(row.source_key);
                 self.content.push(row.content);
                 self.file_size.push(row.file_size);
+                self.raw_size.push(row.raw_size);
                 self.fingerprint.push(row.fingerprint);
                 self.picture.push(row.picture);
                 self.condition.push(row.condition);
@@ -180,6 +185,7 @@ impl Columns {
         filter(&mut self.source_key, &keep);
         filter(&mut self.content, &keep);
         filter(&mut self.file_size, &keep);
+        filter(&mut self.raw_size, &keep);
         filter(&mut self.fingerprint, &keep);
         filter(&mut self.picture, &keep);
         filter(&mut self.condition, &keep);

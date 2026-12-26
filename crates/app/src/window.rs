@@ -2,7 +2,9 @@
 
 use crate::system::SystemNotices;
 use crate::{place, platform};
-use memories_engine::{restore_backup, Engine, FolderId, GpuImport, ViewId, MAIN_VIEW};
+use memories_engine::{
+    restore_backup, Engine, ExportFormat, FolderId, GpuImport, PhotoId, ViewId, MAIN_VIEW,
+};
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
 use memories_profile::scope;
@@ -38,6 +40,8 @@ enum UserEvent {
     Library(PathBuf),
     /// Another folder for backups.
     BackupFolder(PathBuf),
+    /// A folder for exports, and what to export into it.
+    ExportFolder(Option<(Vec<PhotoId>, ExportFormat)>, PathBuf),
     /// A backup to go back to, if the user is sure.
     Backup(WindowId, PathBuf),
     /// A folder for the library itself.
@@ -360,6 +364,12 @@ impl App {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
                         let _ = proxy.send_event(UserEvent::BackupFolder(path));
+                    });
+                }
+                Action::PickExportFolder(what) => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::ExportFolder(what, path));
                     });
                 }
                 Action::PickBackup => {
@@ -940,6 +950,7 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Library(path) => running.shared.library_picked(path),
+            UserEvent::ExportFolder(what, path) => running.shared.export_picked(what, path),
             UserEvent::BackupFolder(path) => running.shared.backup_picked(Some(path)),
             UserEvent::Backup(window, path) => {
                 if let Some(open) = running.window(window) {

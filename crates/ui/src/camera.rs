@@ -71,6 +71,11 @@ const MOUSE_COUNTS: [f64; 2] = [0.2, 0.6];
 /// it is small, where the rest is for its tilt and drift, and then once it is large.
 const MOUSE_INSIDE: [f64; 2] = [0.6, 0.95];
 
+/// How fast the view gets away from the middle of everything while zooming in from
+/// seeing all of it. With 1, no more than the empty canvas beside it would never be in
+/// the window. More lets a photo at the edge get to the middle of the window.
+const LEEWAY: f64 = 1.5;
+
 /// Seconds for the remaining distance to shrink to a third.
 const SMOOTHNESS: f64 = 0.075;
 const FLING_SMOOTHNESS: f64 = 0.32;
@@ -275,6 +280,13 @@ impl Camera {
         }
     }
 
+    /// Everything there is can be seen, and nothing of it is cut off.
+    pub fn sees_all(&self) -> bool {
+        let radius = self.extent * self.view.zoom;
+        let fits = |side: f32, off: f64| off.abs() * self.view.zoom + radius <= side as f64 / 2.0;
+        self.frame.is_none() && fits(self.size[0], self.view.x) && fits(self.size[1], self.view.y)
+    }
+
     pub fn shortest_side(&self) -> f64 {
         self.size[0].min(self.size[1]) as f64
     }
@@ -423,15 +435,26 @@ impl Camera {
             }
             return;
         }
-        let distance = self.view.x.hypot(self.view.y);
-        if distance > self.extent {
-            let scale = self.extent / distance;
-            self.view.x *= scale;
-            self.view.y *= scale;
-            if self.fling == [0.0; 2] && self.anchor.is_none() {
-                (self.target.x, self.target.y) = (self.view.x, self.view.y);
-            }
+        self.view = self.near_middle(self.view);
+        if self.fling == [0.0; 2] {
+            self.target = self.near_middle(self.target);
         }
+    }
+
+    /// The closer the view is to showing everything, the closer to the middle it has to
+    /// be. So zooming out always ends with everything in the middle of the window, and
+    /// it gets there on the way.
+    fn near_middle(&self, mut view: View) -> View {
+        let size = self.extent * 2.0;
+        let away = LEEWAY * (1.0 - self.fit(size, size) / view.zoom);
+        let reach = self.extent * away.clamp(0.0, 1.0);
+        let distance = view.x.hypot(view.y);
+        // Rounding must not look like a movement.
+        if distance > reach * (1.0 + 1e-9) {
+            view.x *= reach / distance;
+            view.y *= reach / distance;
+        }
+        view
     }
 }
 
@@ -596,6 +619,40 @@ mod tests {
         assert!((now[0] - at[0]).hypot(now[1] - at[1]) < 0.5, "{now:?}");
     }
 
+    /// However far off the view is, zooming out centers everything step by step.
+    #[test]
+    fn zooming_out_ends_in_the_middle() {
+        type Out = fn(&mut Camera);
+        let ways: [Out; 2] = [
+            |c| c.zoom_to([900.0, 100.0], 0.9),
+            |c| c.zoom_now([900.0, 100.0], 0.9),
+        ];
+        for out in ways {
+            let mut camera = camera();
+            let whole = camera.view.zoom;
+            assert!(camera.sees_all());
+            camera.fly_to(-300.0, 390.0, 60.0, 60.0);
+            finish(&mut camera);
+            assert!(!camera.sees_all());
+            let mut before = camera.view;
+            while camera.view.zoom > whole * 1.001 {
+                out(&mut camera);
+                finish(&mut camera);
+                let now = camera.view;
+                let off = |view: View| view.x.hypot(view.y);
+                // No jump: a tenth of the window at most for a turn of the wheel.
+                let moved = (off(before) - off(now)).abs() * now.zoom;
+                assert!(moved < 100.0, "{moved} at {}", now.zoom / whole);
+                before = now;
+            }
+            assert_eq!((camera.view.x, camera.view.y), (0.0, 0.0));
+            assert!(camera.sees_all());
+            // There is nothing to see elsewhere.
+            camera.pan(300.0, 0.0);
+            assert!(camera.sees_all());
+        }
+    }
+
     #[test]
     fn flying_arrives() {
         let mut camera = camera();
@@ -717,9 +774,10 @@ mod tests {
         camera.update(1.0 / 60.0);
         assert_eq!(camera.movement(), Movement::ZoomingOut);
         finish(&mut camera);
-        camera.fly_to(point[0] + 100.0, point[1], 1000.0, 1000.0);
+        // Seeing everything, there would be nowhere to go.
+        camera.fly_to(point[0] + 100.0, point[1], 300.0, 300.0);
         camera.jump();
-        camera.fly_to(point[0] - 100.0, point[1], 1000.0, 1000.0);
+        camera.fly_to(point[0] - 100.0, point[1], 300.0, 300.0);
         assert_eq!(camera.movement(), Movement::Flying);
         finish(&mut camera);
         camera.glide(300.0, 0.0);

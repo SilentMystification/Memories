@@ -30,7 +30,7 @@ pub const SHORTCUTS: [(&str, Rows); 5] = [
     (
         "Find",
         &[
-            (&["~", "/", "Ctrl F"], "Search"),
+            (&["~", "/", "Ctrl F"], "Search, filter and group"),
             (&["D"], "Find duplicates"),
         ],
     ),

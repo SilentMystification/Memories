@@ -934,7 +934,7 @@ dependencies = [
 
 [[package]]
 name = "memories-app"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "block2 0.6.2",
  "jni",
@@ -960,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "memories-catalog"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memories-core",
  "memories-log",
@@ -972,7 +972,7 @@ dependencies = [
 
 [[package]]
 name = "memories-cluster"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memories-core",
  "memories-places",
@@ -982,8 +982,9 @@ dependencies = [
 
 [[package]]
 name = "memories-codec"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "jpeg-encoder",
  "memories-core",
  "memories-gpu",
  "memories-testkit",
@@ -994,11 +995,11 @@ dependencies = [
 
 [[package]]
 name = "memories-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "memories-duplicates"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jpeg-encoder",
  "memories-codec",
@@ -1007,7 +1008,7 @@ dependencies = [
 
 [[package]]
 name = "memories-engine"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "memories-catalog",
@@ -1033,7 +1034,7 @@ dependencies = [
 
 [[package]]
 name = "memories-gpu"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memories-log",
  "pollster",
@@ -1042,7 +1043,7 @@ dependencies = [
 
 [[package]]
 name = "memories-ingest"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "kamadak-exif",
  "memories-catalog",
@@ -1054,7 +1055,7 @@ dependencies = [
 
 [[package]]
 name = "memories-lightroom"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -1062,7 +1063,7 @@ dependencies = [
 
 [[package]]
 name = "memories-log"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "log",
  "tempfile",
@@ -1071,25 +1072,25 @@ dependencies = [
 
 [[package]]
 name = "memories-places"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "memories-profile"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "memories-scheduler"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "memories-core",
 ]
 
 [[package]]
 name = "memories-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "jpeg-encoder",
  "png",
@@ -1097,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "memories-thumbdb"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "crc32fast",
  "memories-core",
@@ -1109,7 +1110,7 @@ dependencies = [
 
 [[package]]
 name = "memories-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fontdb",
  "memories-catalog",

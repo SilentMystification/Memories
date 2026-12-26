@@ -495,6 +495,9 @@ impl Catalog {
                 if let Some(i) = columns.position(link.known.id) {
                     columns.folder.set(i, link.folder);
                     columns.missing.set(i, false);
+                    if let Some(raw) = &link.raw {
+                        columns.raw_size.set(i, raw.file_size);
+                    }
                 }
             }
             Ok(done)
@@ -1124,6 +1127,11 @@ impl Writer {
                 source_key,
                 content: 0,
                 file_size: photo.file_size,
+                // Without one, the old stays, as in the database.
+                raw_size: match &photo.raw {
+                    Some(raw) => raw.file_size,
+                    None => row.map_or(0, |i| old.raw_size[i]),
+                },
                 fingerprint: row.map_or(0, |i| old.fingerprint[i]),
                 picture: row.map_or(0, |i| old.picture[i]),
                 condition: Condition::Unknown,
@@ -1374,7 +1382,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut photos = Columns::default();
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
-                file_size, fingerprint, picture, condition, latitude, longitude
+                file_size, fingerprint, picture, condition, latitude, longitude,
+                raw_size
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1392,6 +1401,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .map_or(0, u128::from_le_bytes),
             missing: r.get(8)?,
             file_size: r.get::<_, i64>(9)? as u64,
+            raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
             fingerprint: r
                 .get::<_, Option<ContentHash>>(10)?
                 .map_or(0, u128::from_le_bytes),

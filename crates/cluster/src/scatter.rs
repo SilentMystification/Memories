@@ -13,10 +13,13 @@ const MARGIN: f64 = 0.12;
 const MOST_CENTERED: usize = 2000;
 /// What stays free between two photos that drift towards each other.
 const GAP: f64 = 0.02;
+/// One free slot for so many photos is no reason to move any.
+const SPARE: usize = 12;
 
 /// Places a group's shown photos around the origin and returns its radius. `name`
 /// turns the pattern, so that no two groups look the same.
-/// Photos without a saved slot, in order of time, take slots outside all others.
+/// Photos without a saved slot, in order of time, take the lowest free slots, which
+/// usually are outside all others.
 pub(crate) fn fill(
     members: &[Sorted],
     name: u64,
@@ -46,15 +49,26 @@ pub(crate) fn fill(
     }
     let turn = (name >> 32) as f64 / 2f64.powi(32) * std::f64::consts::TAU;
     let (sin, cos) = turn.sin_cos();
-    let mut next = taken.last().map_or(0, |last| last.0.saturating_add(1));
-    let most = next as usize + slots.iter().filter(|slot| slot.is_none()).count();
+    // When photos have left, such as files that turned out to be copies, the outermost
+    // ones move into the gaps. The others stay.
+    let count = members.len();
+    let end = taken.last().map_or(0, |last| last.0 as usize + 1);
+    if end > count + count / SPARE {
+        for slot in &mut slots {
+            *slot = slot.filter(|slot| (*slot as usize) < count);
+        }
+    }
+    let mut used: Vec<u32> = slots.iter().flatten().copied().collect();
+    used.sort_unstable();
+    let most = used.last().map_or(0, |last| *last as usize + 1).max(count);
+    let mut used = used.into_iter().peekable();
+    let mut free = (0..=u32::MAX).filter(move |slot| used.next_if_eq(slot).is_none());
     let places = pattern::places(most);
     let clumps = Clumps::new(name);
     let mut at = Vec::with_capacity(members.len());
     for (photo, slot) in members.iter().zip(slots) {
         let slot = slot.unwrap_or_else(|| {
-            let slot = next;
-            next = next.saturating_add(1);
+            let slot = free.next().unwrap_or(u32::MAX);
             new_slots.push(Slot {
                 photo: photo.id,
                 place,

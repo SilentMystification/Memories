@@ -37,6 +37,8 @@ struct Varying {
     @location(4) @interpolate(flat) alpha: f32,
     @location(5) @interpolate(flat) bounds: vec4f,
     @location(6) @interpolate(flat) label: u32,
+    // Color of a photo that is too small for a picture, and how much of it to use.
+    @location(7) @interpolate(flat) overall: vec4f,
 }
 
 const SLOTS_PER_LINE = 512u;
@@ -138,9 +140,65 @@ fn in_buffer(photo: u32, v: u32) -> u32 {
     return photo - (v >> 2u) * u32(globals.breath.w);
 }
 
+// Rough color of a photo.
+fn glance(photo: BasePhoto) -> vec3f {
+    let line = photo.slot / SLOTS_PER_LINE;
+    let texels = vec2f(textureDimensions(images));
+    let lines = u32(texels.y) / 8u;
+    let corner_texel = vec2f(vec2u(photo.slot % SLOTS_PER_LINE, line % lines) * 8u);
+    let tiny = vec2f(f32(photo.tiny_size & 255u), f32((photo.tiny_size >> 8u) & 255u));
+    let near = (corner_texel + 0.3 * tiny) / texels;
+    let far = (corner_texel + 0.7 * tiny) / texels;
+    let layer = line / lines;
+    return 0.5 * (textureSampleLevel(images, smooth_sampler, near, layer, 0.0).rgb
+        + textureSampleLevel(images, smooth_sampler, far, layer, 0.0).rgb);
+}
+
+// Mean color of so many photos from this one on, or of some of them, as far as they
+// are in the same group.
+fn mean_color(first: u32, count: u32, group: u32) -> vec3f {
+    let some = min(count, 8u);
+    var sum = vec4f();
+    for (var n = 0u; n < some; n++) {
+        let place = first + n * (count / some);
+        if place < arrayLength(&base) {
+            let photo = base[place];
+            if photo.group == group {
+                sum += vec4f(glance(photo), 1.0);
+            }
+        }
+    }
+    return sum.rgb / max(sum.a, 1.0);
+}
+
+// Far out, a photo stands for those after it that are not drawn, and has their mean
+// color. Otherwise a cloud would look like noise that changes with every step of the
+// zoom. Every other one fades while its neighbor takes over its color, and is gone when
+// `stride` doubles.
+fn overall(photo: BasePhoto, number: u32, place: u32) -> vec4f {
+    let stride = globals.stride;
+    let fading = globals.far.x;
+    if stride == 1u && fading == 0.0 {
+        return vec4f();
+    }
+    let back = number % (2u * stride);
+    var next = vec3f();
+    if back <= place {
+        next = mean_color(place - back, 2u * stride, photo.group);
+    } else {
+        next = mean_color(place, stride, photo.group);
+    }
+    if stride == 1u {
+        // The picture itself fades into it.
+        return vec4f(next, fading);
+    }
+    return vec4f(mix(mean_color(place, stride, photo.group), next, fading), 1.0);
+}
+
 @vertex
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
-    let photo = base[in_buffer(i * globals.stride, v)];
+    let place = in_buffer(i * globals.stride, v);
+    let photo = base[place];
     let at = corner(v & 3u);
     var angle = tilt(photo.seed);
     var size = photo.size * globals.zoom * globals.enlarge * breath(photo);
@@ -167,14 +225,20 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.half_size = size * 0.5;
     out.layer = line / lines;
     out.label = extractBits(photo.tiny_size, 16u, 3u);
-    out.alpha = 1.0;
+    out.alpha = select(1.0, 1.0 - globals.far.x, (i & 1u) == 1u);
+    out.overall = overall(photo, i * globals.stride, place);
     out.bounds = vec4f(corner_texel + 0.5, corner_texel + max(tiny - 0.5, vec2f(0.5))) / texels.xyxy;
     return out;
 }
 
 @fragment
 fn base_fragment(in: Varying) -> @location(0) vec4f {
-    let color = sampled(in.uv, in.layer, dpdx(in.uv), dpdy(in.uv), in.bounds);
+    let across = dpdx(in.uv);
+    let down = dpdy(in.uv);
+    var color = in.overall.rgb;
+    if in.overall.a < 1.0 {
+        color = mix(sampled(in.uv, in.layer, across, down, in.bounds), color, in.overall.a);
+    }
     let inside = in.half_size - abs(in.from_center);
     let from_edge = min(inside.x, inside.y);
     var coverage = select(1.0, clamp(from_edge + 0.5, 0.0, 1.0), globals.lean > 0.0);
@@ -183,7 +247,7 @@ fn base_fragment(in: Varying) -> @location(0) vec4f {
         let part = clamp(inside + 0.5, vec2f(), min(2.0 * in.half_size, vec2f(1.0)));
         coverage = part.x * part.y;
     }
-    return vec4f(outlined(color, from_edge, in.half_size, in.label), coverage);
+    return vec4f(outlined(color, from_edge, in.half_size, in.label), in.alpha * coverage);
 }
 
 // Light behind photos with stars. How far it reaches grows with their number.

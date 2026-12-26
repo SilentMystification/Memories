@@ -4,7 +4,9 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-const PHOTOS: [&str; 6] = ["jpg", "jpeg", "png", "heic", "heif", "hif"];
+/// A file for 3D (`mpo`) is a JPEG for one eye with another one behind it for the other eye.
+/// The first one is shown.
+const PHOTOS: [&str; 7] = ["jpg", "jpeg", "mpo", "png", "heic", "heif", "hif"];
 const RAW: [&str; 14] = [
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
     "srw",
@@ -43,12 +45,17 @@ pub fn is_photo(name: &str) -> bool {
 /// Lists all photos below `root`. Symbolic links to directories are not
 /// followed, because they can form loops. Stops early when `cancelled`.
 pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
-    list(root, true, cancelled)
+    list(root, true, cancelled, &|_| {})
+}
+
+/// The same, and tells how many photos each directory has as soon as it was read.
+pub fn scan_counting(root: &Path, cancelled: &dyn Fn() -> bool, found: &dyn Fn(usize)) -> Scan {
+    list(root, true, cancelled, found)
 }
 
 /// Finds some files directly in `root`, by their names.
 pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -> Scan {
-    let mut out = list(root, false, cancelled);
+    let mut out = list(root, false, cancelled, &|_| {});
     let names: HashSet<&String> = names.iter().collect();
     out.files.retain(|file| {
         let raw = file.raw.as_ref().map(|raw| &raw.path);
@@ -57,7 +64,7 @@ pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -
     out
 }
 
-fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
+fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(usize)) -> Scan {
     let mut out = Scan::default();
     let mut pending = vec![String::new()];
     while let Some(directory) = pending.pop() {
@@ -129,12 +136,14 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool) -> Scan {
             modified: file.modified,
             is_raw,
         };
+        let before = out.files.len();
         for (stem, file) in photos {
             let own = raw.remove(&stem);
             out.files.push(found(file, own, false));
         }
         let alone = raw.into_values().map(|file| found(file, None, true));
         out.files.extend(alone);
+        counted(out.files.len() - before);
     }
     out.files.sort_unstable_by(|a, b| a.path.cmp(&b.path));
     out

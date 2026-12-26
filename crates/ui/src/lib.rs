@@ -9,9 +9,11 @@ mod appear;
 mod bring;
 pub mod camera;
 mod choosing;
+mod finder;
 pub mod gesture;
 mod help;
 mod icons;
+mod library;
 mod menu;
 mod motion;
 mod notices;
@@ -38,6 +40,12 @@ pub use photos::Layer;
 pub use shared::{Absence, Shared};
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};
+
+/// Such as 0.2.3 for a release. GitHub makes the last number.
+pub const VERSION: &str = match option_env!("MEMORIES_VERSION") {
+    Some(version) => version,
+    None => concat!(env!("CARGO_PKG_VERSION"), "-local"),
+};
 
 /// Position in physical pixels from the top left.
 pub type Point = [f32; 2];

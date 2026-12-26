@@ -3,12 +3,12 @@
 use crate::appear::Drawer;
 use crate::icons::Icon;
 use crate::prompts::Prompt;
-use crate::theme::{alpha, Hsv, Own, THEMES};
+use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    Backup, Criterion, FolderId, Level, Preferences, Progress, Reason, Snapshot, ThumbSize,
-    MAX_LEVELS, PLACES_CREDIT,
+    Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
+    ThumbSize,
 };
 use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
@@ -24,7 +24,7 @@ pub enum Change {
     /// `true` to undo, `false` to do it again.
     Step(bool),
     Close,
-    Preferences(Preferences),
+    Preferences(Box<Preferences>),
     AddFolder,
     /// Copy or move photos into the library.
     Import,
@@ -48,6 +48,10 @@ pub enum Change {
     ForgetFolder(FolderId),
     /// A question is asked again, or not.
     Ask(Prompt, bool),
+    /// Choose where imported photos go.
+    PickImports,
+    /// Choose where exported photos go.
+    ExportFolder,
     /// Choose where the library is.
     Place,
     /// Show or hide the debug overlay.
@@ -59,8 +63,50 @@ pub enum Change {
     Setup,
 }
 
+/// Kinds of settings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Ui,
+    System,
+    Library,
+    Export,
+}
+
+impl Tab {
+    const ALL: [Self; 4] = [Self::Ui, Self::System, Self::Library, Self::Export];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ui => "UI",
+            Self::System => "System",
+            Self::Library => "Library",
+            Self::Export => "Export",
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Ui => "UI Settings",
+            Self::System => "System Settings",
+            Self::Library => "Library Settings",
+            Self::Export => "Export Settings",
+        }
+    }
+
+    fn color(self) -> Color {
+        match self {
+            Self::Ui => LABELS[3],
+            Self::System => LABELS[4],
+            Self::Library => LABELS[2],
+            Self::Export => LABELS[1],
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Panel {
+    pub tab: Tab,
     pub drawer: Drawer,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
@@ -78,10 +124,6 @@ pub struct Panel {
 const FOLDERS: Id = 1 << 21;
 /// The background that the user mixes, two buttons and three sliders.
 const OWN: Id = 36;
-/// The button. The slider has the next number.
-const LOCATION: Id = 15;
-const TRIP: Id = 17;
-const BURSTS: Id = 43;
 /// Two buttons.
 const UNDO: Id = 44;
 const PROMPTS: Id = 60;
@@ -99,6 +141,12 @@ const BACKUPS: Id = 1 << 23;
 const MOST_BACKUPS: usize = 6;
 /// Four buttons.
 const BACKUP: Id = 70;
+/// One for each of [`Tab::ALL`].
+const TABS: Id = 80;
+/// Two buttons and two sliders.
+const EXPORT: Id = 84;
+const MEMORY: Id = 88;
+const IMPORTS: Id = 89;
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
@@ -111,6 +159,8 @@ pub struct Shown<'a> {
     pub asked: [bool; Prompt::ALL.len()],
     /// Where the library is, if that can be changed.
     pub place: Option<&'a Path>,
+    /// Where imported photos go.
+    pub imports: &'a Path,
     /// The speed is being recorded.
     pub recording: bool,
     /// Catalogs of Lightroom that are followed.
@@ -131,7 +181,7 @@ impl Panel {
 
     /// Scrolls so that the control with the keyboard focus is visible.
     pub fn reveal(&mut self, target: Rect, window: [f32; 2], scale: f32) {
-        let top = self.insets[1] + (TARGET + 2.0 * GAP) * scale;
+        let top = self.insets[1] + (2.0 * TARGET + 3.0 * GAP) * scale;
         if target.y < top {
             self.drawer.scroll_by(target.y - top);
         } else if target.y + target.h > window[1] {
@@ -165,12 +215,39 @@ impl Panel {
             change = Some(Change::Close);
         }
 
-        let top = above + target + 2.0 * gap;
+        // One tab for each kind of settings, each with its own color.
+        let count = Tab::ALL.len() as f32;
+        let wide = (width - gap * (count - 1.0)) / count;
+        for (i, tab) in Tab::ALL.into_iter().enumerate() {
+            let x = left + i as f32 * (wide + gap);
+            let rect = Rect::new(x, above + target + 2.0 * gap, wide, target);
+            if tab_button(ui, TABS + i as Id, rect, tab, self.tab == tab) {
+                self.tab = tab;
+                self.drawer.scroll_by(f32::MIN);
+            }
+        }
+        let tint = self.tab.color();
+        let top = above + 2.0 * target + 3.0 * gap;
+        let stripe = Rect::new(panel.x, top, 4.0 * s, window[1] - top);
+        ui.shapes.rounded(stripe, 0.0, tint);
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
         let mut y = self.drawer.start(top);
+        ui.label(self.tab.title(), left, y + 14.0 * s, width, 17.0, 1.0);
+        y += 32.0 * s;
         let heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
             *y += 14.0 * s;
-            ui.label(text, left, *y + 10.0 * s, width, 13.0, 0.7);
+            let line = Rect::new(left, *y - 5.0 * s, width, s.max(1.0));
+            ui.shapes.rounded(line, 0.0, alpha(tint, 0.45));
+            ui.shapes
+                .circle([left + 4.0 * s, *y + 10.0 * s], 4.0 * s, tint, 0.0, tint);
+            ui.label(
+                text,
+                left + 14.0 * s,
+                *y + 10.0 * s,
+                width - 14.0 * s,
+                13.0,
+                0.8,
+            );
             *y += 28.0 * s;
         };
         // What is not a preference.
@@ -178,7 +255,7 @@ impl Panel {
         let mut set = |edit: &dyn Fn(&mut Preferences)| {
             let mut new = preferences.clone();
             edit(&mut new);
-            change = Some(Change::Preferences(new));
+            change = Some(Change::Preferences(new.into()));
         };
 
         // Always there, or everything below would jump with the first change.
@@ -195,503 +272,526 @@ impl Panel {
             }
         }
         y += target;
-
-        heading(ui, &mut y, "Group photos by, in the order you tap");
-        let columns = 3;
-        let cell = (width - gap * (columns - 1) as f32) / columns as f32;
-        // Groups and tags of the user work like all others.
-        let fields = snapshot.fields.fields.iter();
-        let own = fields.map(|field| (100 + field.id as Id, Criterion::Field(field.id)));
-        // One button for location. The slider below says how fine it is.
-        let is_place = |criterion: &Criterion| matches!(criterion, Criterion::Location(_));
-        let place = preferences.criteria.iter().find(|c| is_place(c)).copied();
-        let location = (
-            LOCATION,
-            place.unwrap_or(Criterion::Location(Level::default())),
-        );
-        let trip = (TRIP, Criterion::Trip);
-        let usual = (10..).zip(Criterion::ALL).chain([location, trip]);
-        let all: Vec<(Id, Criterion)> = usual.chain(own).collect();
-        for (i, &(id, criterion)) in all.iter().enumerate() {
-            let rect = Rect::new(
-                left + (i % columns) as f32 * (cell + gap),
-                y + (i / columns) as f32 * (target + gap),
-                cell,
-                target,
-            );
-            let position = preferences.criteria.iter().position(|c| *c == criterion);
-            let name = criterion_name(criterion, snapshot);
-            let label = match position {
-                Some(n) => format!("{}  {name}", n + 1),
-                None => name.to_owned(),
-            };
-            if ui.button(id, rect, None, &label, position.is_some()) {
-                set(&|new| match position {
-                    Some(n) => drop(new.criteria.remove(n)),
-                    None if new.criteria.len() < MAX_LEVELS => new.criteria.push(criterion),
-                    None => {}
-                });
-            }
-        }
-        y += all.len().div_ceil(columns) as f32 * (target + gap);
-        if let Some(Criterion::Location(level)) = place {
-            let now = Level::ALL.iter().position(|other| *other == level);
-            let now = now.unwrap_or(0);
-            let room = 104.0 * s;
-            let middle = y + target / 2.0;
-            ui.label(level_name(level), left, middle, room, 13.0, 0.85);
-            let slider = Rect::new(left + room, y, (width - room).max(target), target);
-            let chosen = ui.slider(LOCATION + 1, slider, Level::ALL.len(), now);
-            if chosen != now {
-                let new_level = Criterion::Location(Level::ALL[chosen]);
-                set(&|new| {
-                    let places = new.criteria.iter_mut().filter(|c| is_place(c));
-                    places.for_each(|criterion| *criterion = new_level);
-                });
-            }
-            y += target;
-            ui.label(PLACES_CREDIT, left, y + 6.0 * s, width, 12.0, 0.7);
-            y += 14.0 * s + gap;
-        }
-
-        let toggle = Rect::new(left, y, width, 56.0 * s);
-        let (name, note) = (
-            "Bursts as one photo",
-            "Three or more in quick succession, the best on top",
-        );
-        if ui.toggle(BURSTS, toggle, name, note, preferences.bursts) {
-            set(&|new| new.bursts = !new.bursts);
-        }
-        y += toggle.h + gap;
-
-        heading(ui, &mut y, "Photo Density");
-        let note = "How densely packed the Photos in a Cloud are packed";
-        ui.label(note, left, y + 2.0 * s, width, 12.0, 0.7);
-        y += 14.0 * s;
-        let steps = Preferences::SPACINGS;
-        let now = steps.iter().position(|n| *n == preferences.spacing);
-        let now = now.unwrap_or(0);
-        let ends = ["Min", "Max"];
-        let mut room = ends.map(|text| ui.text.width(text, 13.0 * s) + 4.0 * s);
-        if width - room[0] - room[1] < 3.0 * target {
-            // The slider is more important in a tiny window.
-            room = [0.0; 2];
-        } else {
-            let middle = y + target / 2.0;
-            ui.label(ends[0], left, middle, width, 13.0, 0.85);
-            let at = left + width - room[1] + 4.0 * s;
-            ui.label(ends[1], at, middle, width, 13.0, 0.85);
-        }
-        let slider = Rect::new(left + room[0], y, width - room[0] - room[1], target);
-        let chosen = ui.slider(29, slider, steps.len(), now);
-        if chosen != now {
-            set(&|new| new.spacing = steps[chosen]);
-        }
-        y += target + gap;
-
-        heading(ui, &mut y, "Background");
-        let own = Own::from_name(&preferences.theme);
-        let ready = own.or(self.own).unwrap_or(Own::like(ui.theme));
-        let count = THEMES.len() + 1;
-        let columns = if (width + gap) / count as f32 >= target + gap {
-            count
-        } else {
-            count.div_ceil(2)
-        };
-        let cell = (width - gap * (columns - 1) as f32) / columns as f32;
-        for i in 0..count {
-            let (row, column) = (i / columns, i % columns);
-            let rect = Rect::new(
-                left + column as f32 * (cell + gap),
-                y + row as f32 * (target + gap),
-                cell,
-                target,
-            );
-            let known = THEMES.get(i);
-            let id = if known.is_some() { 20 + i as Id } else { OWN };
-            let (clicked, reaction) = ui.target(id, rect);
-            let (rect, _) = ui.alive(rect, reaction);
-            let theme = known.copied().unwrap_or_else(|| ready.theme());
-            let chosen = known.map_or(own.is_some(), |theme| theme.name == preferences.theme);
-            let (line, color) = if chosen {
-                (3.0 * s, ui.theme.accent)
-            } else {
-                (s.max(1.0), alpha(ui.theme.ink, 0.3))
-            };
-            ui.shapes
-                .bordered(rect, 12.0 * s, theme.outside, line, color);
-            let [x, middle] = rect.center();
-            ui.shapes
-                .circle([x, middle], 11.0 * s, theme.inside, 0.0, theme.inside);
-            if known.is_none() {
-                // Three dots: there is more to choose.
-                for dot in [-6.0, 0.0, 6.0] {
-                    let at = [x + dot * s, middle];
-                    ui.shapes.circle(at, 2.0 * s, theme.ink, 0.0, theme.ink);
+        match self.tab {
+            Tab::Ui => {
+                heading(ui, &mut y, "Photo Density");
+                let note = "How densely packed the Photos in a Cloud are packed";
+                ui.label(note, left, y + 2.0 * s, width, 12.0, 0.7);
+                y += 14.0 * s;
+                let steps = Preferences::SPACINGS;
+                let now = steps.iter().position(|n| *n == preferences.spacing);
+                let now = now.unwrap_or(0);
+                let ends = ["Min", "Max"];
+                let mut room = ends.map(|text| ui.text.width(text, 13.0 * s) + 4.0 * s);
+                if width - room[0] - room[1] < 3.0 * target {
+                    // The slider is more important in a tiny window.
+                    room = [0.0; 2];
+                } else {
+                    let middle = y + target / 2.0;
+                    ui.label(ends[0], left, middle, width, 13.0, 0.85);
+                    let at = left + width - room[1] + 4.0 * s;
+                    ui.label(ends[1], at, middle, width, 13.0, 0.85);
                 }
-            }
-            if clicked {
-                let name = known.map_or_else(|| ready.name(), |theme| theme.name.to_owned());
-                set(&|new| new.theme = name.clone());
-            }
-        }
-        y += count.div_ceil(columns) as f32 * (target + gap);
-        if let Some(own) = own {
-            self.own = Some(own);
-            let half = (width - gap) / 2.0;
-            for (i, name) in ["Middle", "Edge"].into_iter().enumerate() {
-                let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
-                if ui.button(OWN + 1 + i as Id, rect, None, name, self.edge == (i == 1)) {
-                    self.edge = i == 1;
-                }
-            }
-            y += target + gap;
-            let which = self.edge as usize;
-            for (part, name) in ["Color", "Strength", "Brightness"].into_iter().enumerate() {
-                let room = 84.0 * s;
-                ui.label(name, left, y + target / 2.0, room, 13.0, 0.85);
-                let slider = Rect::new(left + room, y, width - room, target);
-                let with = |step: usize| {
-                    let mut new = own;
-                    new.0[which].parts[part] = step as u8;
-                    new
-                };
-                let shown = |step: usize| {
-                    let mut color = with(step).0[which];
-                    if part == 0 {
-                        // Hues can be told apart even while the color is dark.
-                        color.parts[1..].copy_from_slice(&[40, 45]);
-                    }
-                    color.color()
-                };
-                let now = own.0[which].parts[part] as usize;
-                let steps = Hsv::STEPS[part] as usize + 1;
-                let chosen = ui.color_slider(OWN + 3 + part as Id, slider, steps, now, shown);
+                let slider = Rect::new(left + room[0], y, width - room[0] - room[1], target);
+                let chosen = ui.slider(29, slider, steps.len(), now);
                 if chosen != now {
-                    set(&|new| new.theme = with(chosen).name());
+                    set(&|new| new.spacing = steps[chosen]);
                 }
                 y += target + gap;
-            }
-        }
-
-        heading(ui, &mut y, "Animation");
-        type Switch = fn(&mut Preferences) -> &mut bool;
-        let still = preferences.still;
-        let switches: [(Id, &str, &str, bool, Switch); 4] = [
-            (
-                34,
-                "Disable All Movement",
-                "Photos, groups and clouds stay in place",
-                still,
-                |new| &mut new.still,
-            ),
-            (
-                25,
-                "Animated Movement",
-                "Photos, groups and clouds drift",
-                preferences.moves(),
-                |new| &mut new.motion,
-            ),
-            (
-                35,
-                "Animated Breathing",
-                "Everything slowly grows and shrinks a little",
-                preferences.breathes(),
-                |new| &mut new.breathing,
-            ),
-            (
-                42,
-                "Smooth Animation",
-                "Softer edges and more frames. Uses more power",
-                preferences.smooth,
-                |new| &mut new.smooth,
-            ),
-        ];
-        for (i, (id, name, note, on, switch)) in switches.into_iter().enumerate() {
-            let toggle = Rect::new(left, y, width, 56.0 * s);
-            y += toggle.h + gap;
-            // The first one decides about the next two.
-            if (1..=2).contains(&i) && still {
-                ui.disabled_toggle(toggle, name, note);
-            } else if ui.toggle(id, toggle, name, note, on) {
-                set(&|new| *switch(new) = !on);
-            }
-        }
-
-        // Phones have no way to show them yet.
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
-            let toggle = Rect::new(left, y, width, 56.0 * s);
-            let note = "When Memories is in the background";
-            let on = preferences.system_notices;
-            if ui.toggle(26, toggle, "System notifications", note, on) {
-                set(&|new| new.system_notices = !on);
-            }
-            y += toggle.h + gap;
-        }
-
-        heading(ui, &mut y, "Ask me before");
-        for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
-            let toggle = Rect::new(left, y, width, 56.0 * s);
-            let ([name, note], on) = (prompt.texts(), shared.asked[i]);
-            if ui.toggle(PROMPTS + i as Id, toggle, name, note, on) {
-                step = Some(Change::Ask(prompt, !on));
-            }
-            y += toggle.h + gap;
-        }
-
-        let silenced = preferences.silenced.len();
-        if silenced > 0 {
-            let show = Rect::new(left, y, width, target);
-            let label = format!("Show {silenced} hidden notifications again");
-            let label = match silenced {
-                1 => "Show hidden notification again",
-                _ => &label,
-            };
-            if ui.button(27, show, None, label, false) {
-                set(&|new| new.silenced.clear());
-            }
-            y += target + gap;
-        }
-
-        heading(ui, &mut y, "Font");
-        let usual = "Usual font of the system";
-        let font = &preferences.font;
-        let shown = if font.is_empty() { usual } else { font };
-        let button = Rect::new(left, y, width, target);
-        if ui.button(32, button, None, shown, self.fonts) {
-            self.fonts = !self.fonts;
-        }
-        y += target + gap;
-        if self.fonts {
-            let families = ui.text.families().to_vec();
-            let all = std::iter::once("").chain(families.iter().map(String::as_str));
-            for (i, name) in all.enumerate() {
-                let row = Rect::new(left, y, width, target);
-                y += target + 2.0 * s;
-                let label = if name.is_empty() { usual } else { name };
-                if ui.button(FONTS + i as Id, row, None, label, name == font) {
-                    set(&|new| new.font = name.to_owned());
+                heading(ui, &mut y, "Background");
+                let own = Own::from_name(&preferences.theme);
+                let ready = own.or(self.own).unwrap_or(Own::like(ui.theme));
+                let count = THEMES.len() + 1;
+                let columns = if (width + gap) / count as f32 >= target + gap {
+                    count
+                } else {
+                    count.div_ceil(2)
+                };
+                let cell = (width - gap * (columns - 1) as f32) / columns as f32;
+                for i in 0..count {
+                    let (row, column) = (i / columns, i % columns);
+                    let rect = Rect::new(
+                        left + column as f32 * (cell + gap),
+                        y + row as f32 * (target + gap),
+                        cell,
+                        target,
+                    );
+                    let known = THEMES.get(i);
+                    let id = if known.is_some() { 20 + i as Id } else { OWN };
+                    let (clicked, reaction) = ui.target(id, rect);
+                    let (rect, _) = ui.alive(rect, reaction);
+                    let theme = known.copied().unwrap_or_else(|| ready.theme());
+                    let chosen =
+                        known.map_or(own.is_some(), |theme| theme.name == preferences.theme);
+                    let (line, color) = if chosen {
+                        (3.0 * s, ui.theme.accent)
+                    } else {
+                        (s.max(1.0), alpha(ui.theme.ink, 0.3))
+                    };
+                    ui.shapes
+                        .bordered(rect, 12.0 * s, theme.outside, line, color);
+                    let [x, middle] = rect.center();
+                    ui.shapes
+                        .circle([x, middle], 11.0 * s, theme.inside, 0.0, theme.inside);
+                    if known.is_none() {
+                        // Three dots: there is more to choose.
+                        for dot in [-6.0, 0.0, 6.0] {
+                            let at = [x + dot * s, middle];
+                            ui.shapes.circle(at, 2.0 * s, theme.ink, 0.0, theme.ink);
+                        }
+                    }
+                    if clicked {
+                        let name =
+                            known.map_or_else(|| ready.name(), |theme| theme.name.to_owned());
+                        set(&|new| new.theme = name.clone());
+                    }
+                }
+                y += count.div_ceil(columns) as f32 * (target + gap);
+                if let Some(own) = own {
+                    self.own = Some(own);
+                    let half = (width - gap) / 2.0;
+                    for (i, name) in ["Middle", "Edge"].into_iter().enumerate() {
+                        let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
+                        if ui.button(OWN + 1 + i as Id, rect, None, name, self.edge == (i == 1)) {
+                            self.edge = i == 1;
+                        }
+                    }
+                    y += target + gap;
+                    let which = self.edge as usize;
+                    for (part, name) in ["Color", "Strength", "Brightness"].into_iter().enumerate()
+                    {
+                        let room = 84.0 * s;
+                        ui.label(name, left, y + target / 2.0, room, 13.0, 0.85);
+                        let slider = Rect::new(left + room, y, width - room, target);
+                        let with = |step: usize| {
+                            let mut new = own;
+                            new.0[which].parts[part] = step as u8;
+                            new
+                        };
+                        let shown = |step: usize| {
+                            let mut color = with(step).0[which];
+                            if part == 0 {
+                                // Hues can be told apart even while the color is dark.
+                                color.parts[1..].copy_from_slice(&[40, 45]);
+                            }
+                            color.color()
+                        };
+                        let now = own.0[which].parts[part] as usize;
+                        let steps = Hsv::STEPS[part] as usize + 1;
+                        let chosen =
+                            ui.color_slider(OWN + 3 + part as Id, slider, steps, now, shown);
+                        if chosen != now {
+                            set(&|new| new.theme = with(chosen).name());
+                        }
+                        y += target + gap;
+                    }
+                }
+                heading(ui, &mut y, "Animation");
+                type Switch = fn(&mut Preferences) -> &mut bool;
+                let still = preferences.still;
+                let switches: [(Id, &str, &str, bool, Switch); 4] = [
+                    (
+                        34,
+                        "Disable All Movement",
+                        "Photos, groups and clouds stay in place",
+                        still,
+                        |new| &mut new.still,
+                    ),
+                    (
+                        25,
+                        "Animated Movement",
+                        "Photos, groups and clouds drift",
+                        preferences.moves(),
+                        |new| &mut new.motion,
+                    ),
+                    (
+                        35,
+                        "Animated Breathing",
+                        "Everything slowly grows and shrinks a little",
+                        preferences.breathes(),
+                        |new| &mut new.breathing,
+                    ),
+                    (
+                        42,
+                        "Smooth Animation",
+                        "Softer edges and more frames. Uses more power",
+                        preferences.smooth,
+                        |new| &mut new.smooth,
+                    ),
+                ];
+                for (i, (id, name, note, on, switch)) in switches.into_iter().enumerate() {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    y += toggle.h + gap;
+                    // The first one decides about the next two.
+                    if (1..=2).contains(&i) && still {
+                        ui.disabled_toggle(toggle, name, note);
+                    } else if ui.toggle(id, toggle, name, note, on) {
+                        set(&|new| *switch(new) = !on);
+                    }
+                }
+                heading(ui, &mut y, "Font");
+                let usual = "Usual font of the system";
+                let font = &preferences.font;
+                let shown = if font.is_empty() { usual } else { font };
+                let button = Rect::new(left, y, width, target);
+                if ui.button(32, button, None, shown, self.fonts) {
+                    self.fonts = !self.fonts;
+                }
+                y += target + gap;
+                if self.fonts {
+                    let families = ui.text.families().to_vec();
+                    let all = std::iter::once("").chain(families.iter().map(String::as_str));
+                    for (i, name) in all.enumerate() {
+                        let row = Rect::new(left, y, width, target);
+                        y += target + 2.0 * s;
+                        let label = if name.is_empty() { usual } else { name };
+                        if ui.button(FONTS + i as Id, row, None, label, name == font) {
+                            set(&|new| new.font = name.to_owned());
+                        }
+                    }
+                    y += gap;
                 }
             }
-            y += gap;
-        }
+            Tab::System => {
+                // Phones have no way to show them yet.
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let note = "When Memories is in the background";
+                    let on = preferences.system_notices;
+                    if ui.toggle(26, toggle, "System notifications", note, on) {
+                        set(&|new| new.system_notices = !on);
+                    }
+                    y += toggle.h + gap;
+                }
+                heading(ui, &mut y, "Ask me before");
+                for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let ([name, note], on) = (prompt.texts(), shared.asked[i]);
+                    if ui.toggle(PROMPTS + i as Id, toggle, name, note, on) {
+                        step = Some(Change::Ask(prompt, !on));
+                    }
+                    y += toggle.h + gap;
+                }
+                let silenced = preferences.silenced.len();
+                if silenced > 0 {
+                    let show = Rect::new(left, y, width, target);
+                    let label = format!("Show {silenced} hidden notifications again");
+                    let label = match silenced {
+                        1 => "Show hidden notification again",
+                        _ => &label,
+                    };
+                    if ui.button(27, show, None, label, false) {
+                        set(&|new| new.silenced.clear());
+                    }
+                    y += target + gap;
+                }
+                heading(ui, &mut y, "Largest thumbnail");
+                let max = preferences.settings.max_thumb;
+                let sizes: Vec<ThumbSize> =
+                    ThumbSize::MAX.ladder().filter(|s| s.px() >= 128).collect();
+                let current = sizes.iter().position(|size| *size == max).unwrap_or(0);
+                let minus = Rect::new(left, y, target, target);
+                let plus = Rect::new(left + width - target, y, target, target);
+                let text = format!("{} px", max.px());
+                let middle = left + (width - ui.text.width(&text, 16.0 * s)) / 2.0;
+                ui.label(&text, middle, y + target / 2.0, width, 16.0, 1.0);
+                if ui.icon_button(30, minus, Icon::Minus) && current > 0 {
+                    set(&|new| new.settings.max_thumb = sizes[current - 1]);
+                }
+                if ui.icon_button(31, plus, Icon::Plus) && current + 1 < sizes.len() {
+                    set(&|new| new.settings.max_thumb = sizes[current + 1]);
+                }
+                y += target + gap;
 
-        heading(ui, &mut y, "Largest thumbnail");
-        let max = preferences.settings.max_thumb;
-        let sizes: Vec<ThumbSize> = ThumbSize::MAX.ladder().filter(|s| s.px() >= 128).collect();
-        let current = sizes.iter().position(|size| *size == max).unwrap_or(0);
-        let minus = Rect::new(left, y, target, target);
-        let plus = Rect::new(left + width - target, y, target, target);
-        let text = format!("{} px", max.px());
-        let middle = left + (width - ui.text.width(&text, 16.0 * s)) / 2.0;
-        ui.label(&text, middle, y + target / 2.0, width, 16.0, 1.0);
-        if ui.icon_button(30, minus, Icon::Minus) && current > 0 {
-            set(&|new| new.settings.max_thumb = sizes[current - 1]);
-        }
-        if ui.icon_button(31, plus, Icon::Plus) && current + 1 < sizes.len() {
-            set(&|new| new.settings.max_thumb = sizes[current + 1]);
-        }
-        y += target + gap;
+                heading(ui, &mut y, "Memory for opened photos");
+                let note = "On the graphics card. More of them open again at once";
+                ui.label(note, left, y + 2.0 * s, width, 12.0, 0.7);
+                y += 14.0 * s;
+                let steps = Settings::PHOTO_MEMORY;
+                let memory = preferences.settings.photo_memory;
+                let now = steps.iter().position(|n| *n == memory).unwrap_or(0);
+                let text = match memory {
+                    0 => "Automatic".to_owned(),
+                    some if some < 1024 => format!("{some} MB"),
+                    some => format!("{} GB", some / 1024),
+                };
+                let chosen = labeled_slider(ui, MEMORY, [left, y, width], &text, steps.len(), now);
+                if chosen != now {
+                    set(&|new| new.settings.photo_memory = steps[chosen]);
+                }
+                y += target + gap;
 
-        if let Some(place) = shared.place {
-            heading(ui, &mut y, "Library");
-            let button = 104.0 * s;
-            let middle = y + target / 2.0;
-            let note = "Groups, stars, keywords and thumbnails, not your photos";
-            let room = width - button - gap;
-            ui.two_lines(left, middle, room, &place.display().to_string(), note);
-            let rect = Rect::new(left + width - button, y, button, target);
-            if ui.button(PLACE, rect, None, "Change…", false) {
-                change = Some(Change::Place);
+                heading(ui, &mut y, "This computer");
+                let mut lines = vec![format!("Drawn by {}", shared.gpu)];
+                lines.extend(shared.importer.map(str::to_owned));
+                lines.push(format!("Memories {}", crate::VERSION));
+                lines.push(format!(
+                    "Catalog format {}",
+                    memories_engine::CATALOG_FORMAT
+                ));
+                for line in lines {
+                    ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
+                    y += 24.0 * s;
+                }
+                heading(ui, &mut y, "Debug");
+                let setup = Rect::new(left, y, width, target);
+                if ui.button(33, setup, None, "Show first-time setup", false) {
+                    change = Some(Change::Setup);
+                }
+                y += target + gap;
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = "Memory, threads, GPUs and disks";
+                if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
+                    change = Some(Change::Overlay(!self.overlay));
+                }
+                y += toggle.h + gap;
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = "Turned off, it saves a file for developers";
+                if ui.toggle(RECORD, toggle, "Record the speed", note, shared.recording) {
+                    change = Some(Change::Record);
+                }
+                y += toggle.h + gap;
+                let levels = memories_log::levels();
+                let mut chosen = levels;
+                let rows = [
+                    ("Log on the console", &mut chosen.console),
+                    ("Log in a file", &mut chosen.file),
+                ];
+                for (i, (name, level)) in rows.into_iter().enumerate() {
+                    let room = 150.0 * s;
+                    ui.two_lines(left, y + target / 2.0, room, name, level_words(*level));
+                    let slider = Rect::new(left + room, y, (width - room).max(target), target);
+                    let now = memories_log::ALL.iter().position(|other| other == level);
+                    let now = now.unwrap_or(0);
+                    let step = ui.slider(LOG + i as Id, slider, memories_log::ALL.len(), now);
+                    *level = memories_log::ALL[step];
+                    y += target + gap;
+                }
+                if chosen != levels {
+                    change = Some(Change::Log(chosen));
+                }
+                if let Some(path) = memories_log::path() {
+                    let text = path.display().to_string();
+                    ui.label(&text, left, y + 10.0 * s, width, 12.0, 0.7);
+                    y += 24.0 * s;
+                }
             }
-            y += target + gap;
-        }
-
-        heading(ui, &mut y, "Folders");
-        for (i, folder) in snapshot.folders.iter().enumerate() {
-            let id = FOLDERS + 3 * i as Id;
-            let row = 56.0 * s;
-            let toggle = Rect::new(left, y, width - target - gap, row);
-            let name = folder.path.file_name();
-            let name = name.map_or_else(
-                || folder.path.display().to_string(),
-                |name| name.to_string_lossy().into_owned(),
-            );
-            let note = if folder.offline {
-                "Not connected".to_owned()
-            } else {
-                folder.path.display().to_string()
-            };
-            if ui.toggle(id, toggle, &name, &note, folder.enabled) {
-                change = Some(Change::EnableFolder(folder.id, !folder.enabled));
-            }
-            let remove = Rect::new(
-                left + width - target,
-                y + (row - target) / 2.0,
-                target,
-                target,
-            );
-            if ui.icon_button(id + 1, remove, Icon::Close) {
-                change = Some(Change::ForgetFolder(folder.id));
-            }
-            y += row + gap;
-            if folder.offline {
+            Tab::Library => {
+                heading(ui, &mut y, "Photos");
+                let mut lines = vec![format!("{} photos", snapshot.photos.len())];
+                lines.extend(progress_text(shared.progress));
+                if shared.progress.failed > 0 {
+                    lines.push(format!("{} could not be read", shared.progress.failed));
+                }
+                for line in lines {
+                    ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
+                    y += 24.0 * s;
+                }
+                if let Some(place) = shared.place {
+                    heading(ui, &mut y, "Place of the library");
+                    let button = 104.0 * s;
+                    let middle = y + target / 2.0;
+                    let note = "Groups, stars, keywords and thumbnails, not your photos";
+                    let room = width - button - gap;
+                    ui.two_lines(left, middle, room, &place.display().to_string(), note);
+                    let rect = Rect::new(left + width - button, y, button, target);
+                    if ui.button(PLACE, rect, None, "Change…", false) {
+                        change = Some(Change::Place);
+                    }
+                    y += target + gap;
+                }
+                heading(ui, &mut y, "Folders");
+                for (i, folder) in snapshot.folders.iter().enumerate() {
+                    let id = FOLDERS + 3 * i as Id;
+                    let row = 56.0 * s;
+                    let toggle = Rect::new(left, y, width - target - gap, row);
+                    let name = folder.path.file_name();
+                    let name = name.map_or_else(
+                        || folder.path.display().to_string(),
+                        |name| name.to_string_lossy().into_owned(),
+                    );
+                    let note = if folder.offline {
+                        "Not connected".to_owned()
+                    } else {
+                        folder.path.display().to_string()
+                    };
+                    if ui.toggle(id, toggle, &name, &note, folder.enabled) {
+                        change = Some(Change::EnableFolder(folder.id, !folder.enabled));
+                    }
+                    let remove = Rect::new(
+                        left + width - target,
+                        y + (row - target) / 2.0,
+                        target,
+                        target,
+                    );
+                    if ui.icon_button(id + 1, remove, Icon::Close) {
+                        change = Some(Change::ForgetFolder(folder.id));
+                    }
+                    y += row + gap;
+                    if folder.offline {
+                        let find = Rect::new(left, y, width, target);
+                        if ui.button(id + 2, find, None, "Find folder", false) {
+                            change = Some(Change::FindFolder(folder.id));
+                        }
+                        y += target + gap;
+                    }
+                }
+                let half = (width - gap) / 2.0;
+                let add = Rect::new(left, y, half, target);
+                if ui.button(50, add, Some(Icon::AddFolder), "Add folder", false) {
+                    change = Some(Change::AddFolder);
+                }
+                let rescan = Rect::new(left + half + gap, y, half, target);
+                if ui.button(51, rescan, Some(Icon::Rescan), "Rescan", false) {
+                    change = Some(Change::Rescan);
+                }
+                y += target + gap;
+                // Phones keep all photos in one place already.
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    let import = Rect::new(left, y, width, target);
+                    if ui.button(53, import, None, "Import photos into the library", false) {
+                        change = Some(Change::Import);
+                    }
+                    y += target + gap;
+                    let import = Rect::new(left, y, width, target);
+                    if ui.button(54, import, None, "Import from Lightroom", false) {
+                        change = Some(Change::Lightroom);
+                    }
+                    y += target + gap;
+                }
+                for (i, (catalog, path)) in shared.linked.iter().enumerate() {
+                    let button = 104.0 * s;
+                    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+                    let label = format!("Linked with {name}");
+                    let (middle, room) = (y + target / 2.0, width - button - gap);
+                    ui.two_lines(left, middle, room, &label, &path.display().to_string());
+                    let rect = Rect::new(left + width - button, y, button, target);
+                    if ui.button(LINKED + i as Id, rect, None, "Unlink", false) {
+                        change = Some(Change::Unlink(*catalog));
+                    }
+                    y += target + gap;
+                }
                 let find = Rect::new(left, y, width, target);
-                if ui.button(id + 2, find, None, "Find folder", false) {
-                    change = Some(Change::FindFolder(folder.id));
+                if ui.button(52, find, None, "Find duplicates", false) {
+                    change = Some(Change::FindDuplicates);
                 }
                 y += target + gap;
-            }
-        }
-        let half = (width - gap) / 2.0;
-        let add = Rect::new(left, y, half, target);
-        if ui.button(50, add, Some(Icon::AddFolder), "Add folder", false) {
-            change = Some(Change::AddFolder);
-        }
-        let rescan = Rect::new(left + half + gap, y, half, target);
-        if ui.button(51, rescan, Some(Icon::Rescan), "Rescan", false) {
-            change = Some(Change::Rescan);
-        }
-        y += target + gap;
-        // Phones keep all photos in one place already.
-        if !cfg!(any(target_os = "android", target_os = "ios")) {
-            let import = Rect::new(left, y, width, target);
-            if ui.button(53, import, None, "Import photos into the library", false) {
-                change = Some(Change::Import);
-            }
-            y += target + gap;
-            let import = Rect::new(left, y, width, target);
-            if ui.button(54, import, None, "Import from Lightroom", false) {
-                change = Some(Change::Lightroom);
-            }
-            y += target + gap;
-        }
-        for (i, (catalog, path)) in shared.linked.iter().enumerate() {
-            let button = 104.0 * s;
-            let name = path.file_stem().unwrap_or_default().to_string_lossy();
-            let label = format!("Linked with {name}");
-            let (middle, room) = (y + target / 2.0, width - button - gap);
-            ui.two_lines(left, middle, room, &label, &path.display().to_string());
-            let rect = Rect::new(left + width - button, y, button, target);
-            if ui.button(LINKED + i as Id, rect, None, "Unlink", false) {
-                change = Some(Change::Unlink(*catalog));
-            }
-            y += target + gap;
-        }
-        let find = Rect::new(left, y, width, target);
-        if ui.button(52, find, None, "Find duplicates", false) {
-            change = Some(Change::FindDuplicates);
-        }
-        y += target + gap;
 
-        heading(ui, &mut y, "Library");
-        let mut lines = vec![format!("{} photos", snapshot.photos.len())];
-        lines.extend(progress_text(shared.progress));
-        if shared.progress.failed > 0 {
-            lines.push(format!("{} could not be read", shared.progress.failed));
-        }
-        lines.push(format!("Drawn by {}", shared.gpu));
-        lines.extend(shared.importer.map(str::to_owned));
-        for line in lines {
-            ui.label(&line, left, y + 10.0 * s, width, 14.0, 0.85);
-            y += 24.0 * s;
-        }
-        heading(ui, &mut y, "Backup");
-        let last = shared.backups.iter().find(|b| b.reason == Reason::Usual);
-        let text = last.map_or("No backup yet".into(), |last| {
-            format!("Last one {}", ago(last.made.elapsed().unwrap_or_default()))
-        });
-        let note = "Each day: groups, stars, keywords and settings, not your photos";
-        ui.two_lines(left, y + target / 2.0, width, &text, note);
-        y += target + gap;
-        let desktop = !cfg!(any(target_os = "android", target_os = "ios"));
-        let wide = if desktop { half } else { width };
-        let now = Rect::new(left, y, wide, target);
-        if ui.button(BACKUP, now, None, "Back up now", false) {
-            change = Some(Change::BackUp);
-        }
-        if desktop {
-            let file = Rect::new(left + half + gap, y, half, target);
-            if ui.button(BACKUP + 1, file, None, "Restore from a file", false) {
-                change = Some(Change::PickBackup);
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    let path = shared.imports.display().to_string();
+                    let note = "Where imported photos are copied to";
+                    if row_button(ui, IMPORTS, [left, y, width], [&path, note], "Change…") {
+                        change = Some(Change::PickImports);
+                    }
+                    y += target + gap;
+                }
+                heading(ui, &mut y, "Backup");
+                let last = shared.backups.iter().find(|b| b.reason == Reason::Usual);
+                let text = last.map_or("No backup yet".into(), |last| {
+                    format!("Last one {}", ago(last.made.elapsed().unwrap_or_default()))
+                });
+                let note = "Each day: groups, stars, keywords and settings, not your photos";
+                ui.two_lines(left, y + target / 2.0, width, &text, note);
+                y += target + gap;
+                let desktop = !cfg!(any(target_os = "android", target_os = "ios"));
+                let wide = if desktop { half } else { width };
+                let now = Rect::new(left, y, wide, target);
+                if ui.button(BACKUP, now, None, "Back up now", false) {
+                    change = Some(Change::BackUp);
+                }
+                if desktop {
+                    let file = Rect::new(left + half + gap, y, half, target);
+                    if ui.button(BACKUP + 1, file, None, "Restore from a file", false) {
+                        change = Some(Change::PickBackup);
+                    }
+                    y += target + gap;
+                    let label = "Also into another folder";
+                    let button = 104.0 * s;
+                    let second = preferences.backup.as_ref();
+                    let note = second.map_or("Best on another disk".into(), |path| {
+                        path.display().to_string()
+                    });
+                    let (middle, room) = (y + target / 2.0, width - button - gap);
+                    ui.two_lines(left, middle, room, label, &note);
+                    let rect = Rect::new(left + width - button, y, button, target);
+                    let name = if second.is_some() {
+                        "Stop"
+                    } else {
+                        "Choose…"
+                    };
+                    if ui.button(BACKUP + 2, rect, None, name, false) {
+                        change = Some(Change::BackupFolder(second.is_none()));
+                    }
+                }
+                y += target + gap;
+                for (i, backup) in shared.backups.iter().take(MOST_BACKUPS).enumerate() {
+                    let button = 104.0 * s;
+                    let note = match backup.reason {
+                        Reason::Usual => "",
+                        Reason::Upgrade => "Before a new version",
+                        Reason::Restore => "Before you went back to another one",
+                    };
+                    let (middle, room) = (y + target / 2.0, width - button - gap);
+                    ui.two_lines(left, middle, room, &backup.date, note);
+                    let rect = Rect::new(left + width - button, y, button, target);
+                    if ui.button(BACKUPS + i as Id, rect, None, "Restore", false) {
+                        change = Some(Change::Restore(i));
+                    }
+                    y += target + gap;
+                }
             }
-            y += target + gap;
-            let label = "Also into another folder";
-            let button = 104.0 * s;
-            let second = preferences.backup.as_ref();
-            let note = second.map_or("Best on another disk".into(), |path| {
-                path.display().to_string()
-            });
-            let (middle, room) = (y + target / 2.0, width - button - gap);
-            ui.two_lines(left, middle, room, label, &note);
-            let rect = Rect::new(left + width - button, y, button, target);
-            let name = if second.is_some() {
-                "Stop"
-            } else {
-                "Choose…"
-            };
-            if ui.button(BACKUP + 2, rect, None, name, false) {
-                change = Some(Change::BackupFolder(second.is_none()));
-            }
-        }
-        y += target + gap;
-        for (i, backup) in shared.backups.iter().take(MOST_BACKUPS).enumerate() {
-            let button = 104.0 * s;
-            let note = match backup.reason {
-                Reason::Usual => "",
-                Reason::Upgrade => "Before a new version",
-                Reason::Restore => "Before you went back to another one",
-            };
-            let (middle, room) = (y + target / 2.0, width - button - gap);
-            ui.two_lines(left, middle, room, &backup.date, note);
-            let rect = Rect::new(left + width - button, y, button, target);
-            if ui.button(BACKUPS + i as Id, rect, None, "Restore", false) {
-                change = Some(Change::Restore(i));
-            }
-            y += target + gap;
-        }
+            Tab::Export => {
+                heading(ui, &mut y, "Folder");
+                let folder = preferences.export.folder.as_ref();
+                let text = folder.map_or("Ask each time".into(), |path| path.display().to_string());
+                let note = "Outside of the library, or copies would show up as new photos";
+                if row_button(ui, EXPORT, [left, y, width], [&text, note], "Choose…") {
+                    step = Some(Change::ExportFolder);
+                }
+                y += target + gap;
+                if folder.is_some() {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(EXPORT + 1, rect, None, "Ask each time", false) {
+                        set(&|new| new.export.folder = None);
+                    }
+                    y += target + gap;
+                }
 
-        heading(ui, &mut y, "Debug");
-        let setup = Rect::new(left, y, width, target);
-        if ui.button(33, setup, None, "Show first-time setup", false) {
-            change = Some(Change::Setup);
-        }
-        y += target + gap;
-        let toggle = Rect::new(left, y, width, 56.0 * s);
-        let note = "Memory, threads, GPUs and disks";
-        if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
-            change = Some(Change::Overlay(!self.overlay));
-        }
-        y += toggle.h + gap;
-        let toggle = Rect::new(left, y, width, 56.0 * s);
-        let note = "Turned off, it saves a file for developers";
-        if ui.toggle(RECORD, toggle, "Record the speed", note, shared.recording) {
-            change = Some(Change::Record);
-        }
-        y += toggle.h + gap;
-        let levels = memories_log::levels();
-        let mut chosen = levels;
-        let rows = [
-            ("Log on the console", &mut chosen.console),
-            ("Log in a file", &mut chosen.file),
-        ];
-        for (i, (name, level)) in rows.into_iter().enumerate() {
-            let room = 150.0 * s;
-            ui.two_lines(left, y + target / 2.0, room, name, level_words(*level));
-            let slider = Rect::new(left + room, y, (width - room).max(target), target);
-            let now = memories_log::ALL.iter().position(|other| other == level);
-            let now = now.unwrap_or(0);
-            let step = ui.slider(LOG + i as Id, slider, memories_log::ALL.len(), now);
-            *level = memories_log::ALL[step];
-            y += target + gap;
-        }
-        if chosen != levels {
-            change = Some(Change::Log(chosen));
-        }
-        if let Some(path) = memories_log::path() {
-            let text = path.display().to_string();
-            ui.label(&text, left, y + 10.0 * s, width, 12.0, 0.7);
-            y += 24.0 * s;
+                heading(ui, &mut y, "Longest side");
+                let steps = ExportChoices::SIZES;
+                let longest = preferences.export.longest;
+                let now = steps.iter().position(|n| *n == longest).unwrap_or(0);
+                let text = match longest {
+                    0 => "Full size".to_owned(),
+                    pixels => format!("{pixels} px"),
+                };
+                let chosen =
+                    labeled_slider(ui, EXPORT + 2, [left, y, width], &text, steps.len(), now);
+                if chosen != now {
+                    set(&|new| new.export.longest = steps[chosen]);
+                }
+                y += target + gap;
+
+                heading(ui, &mut y, "Quality of JPEG");
+                let steps = ExportChoices::QUALITIES;
+                let quality = preferences.export.quality;
+                let now = steps.iter().position(|n| *n == quality).unwrap_or(0);
+                let text = format!("{quality} %");
+                let chosen =
+                    labeled_slider(ui, EXPORT + 3, [left, y, width], &text, steps.len(), now);
+                if chosen != now {
+                    set(&|new| new.export.quality = steps[chosen]);
+                }
+                y += target + gap;
+                for line in [
+                    "PNG keeps every pixel, and makes much larger files.",
+                    "Exports have no camera data, date or location in them.",
+                    "Of a RAW file without a JPEG, its preview is exported.",
+                ] {
+                    ui.label(line, left, y + 10.0 * s, width, 12.0, 0.7);
+                    y += 20.0 * s;
+                }
+            }
         }
         y += gap + below;
         self.drawer.end(y, window[1]);
@@ -712,7 +812,6 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
     }
 }
-
 fn ago(time: Duration) -> String {
     let some = |count: u64, name: &str| {
         let end = if count == 1 { "" } else { "s" };
@@ -737,15 +836,52 @@ fn level_words(level: LevelFilter) -> &'static str {
     }
 }
 
-fn level_name(level: Level) -> &'static str {
-    match level {
-        Level::Neighborhood => "Neighborhood",
-        Level::Town => "Town",
-        Level::City => "City",
-        Level::State => "State",
-        Level::Country => "Country",
-        Level::Continent => "Continent",
-    }
+/// A tab in its color. The one in front is filled.
+fn tab_button(ui: &mut Widgets, id: Id, rect: Rect, tab: Tab, front: bool) -> bool {
+    let s = ui.scale;
+    let (clicked, reaction) = ui.target(id, rect);
+    let (rect, highlight) = ui.alive(rect, reaction);
+    let fill = alpha(tab.color(), highlight + if front { 0.4 } else { 0.08 });
+    let line = if front { 2.0 * s } else { s.max(1.0) };
+    let color = alpha(tab.color(), if front { 1.0 } else { 0.5 });
+    ui.shapes.bordered(rect, 12.0 * s, fill, line, color);
+    let name = tab.name();
+    let width = ui.text.width(name, 14.0 * s).min(rect.w - 6.0 * s);
+    let [x, y] = rect.center();
+    ui.label(name, x - width / 2.0, y, width + 1.0, 14.0, 1.0);
+    clicked
+}
+
+/// What is chosen, and a slider beside it.
+fn labeled_slider(
+    ui: &mut Widgets,
+    id: Id,
+    [left, y, width]: [f32; 3],
+    text: &str,
+    steps: usize,
+    now: usize,
+) -> usize {
+    let (s, target) = (ui.scale, TARGET * ui.scale);
+    let room = 84.0 * s;
+    ui.label(text, left, y + target / 2.0, room, 13.0, 0.85);
+    let slider = Rect::new(left + room, y, (width - room).max(target), target);
+    ui.slider(id, slider, steps, now)
+}
+
+/// Two lines of text, and a button beside them.
+fn row_button(
+    ui: &mut Widgets,
+    id: Id,
+    [left, y, width]: [f32; 3],
+    [label, note]: [&str; 2],
+    button: &str,
+) -> bool {
+    let (s, target) = (ui.scale, TARGET * ui.scale);
+    let wide = 104.0 * s;
+    let room = width - wide - GAP * s;
+    ui.two_lines(left, y + target / 2.0, room, label, note);
+    let rect = Rect::new(left + width - wide, y, wide, target);
+    ui.button(id, rect, None, button, false)
 }
 
 /// What is going on in the background, if anything.

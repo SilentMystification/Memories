@@ -6,7 +6,7 @@ use crate::shape::Effect;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, Scene};
+use memories_engine::{Criterion, ExportFormat, Scene};
 
 pub struct Menu {
     at: Point,
@@ -50,6 +50,8 @@ pub enum Choice {
     AssignGroup(u32),
     /// Take a value from a photo.
     Unassign(usize, u32),
+    ExportPhoto(usize, ExportFormat),
+    ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
     TagPhoto(usize),
     TagGroup(u32),
@@ -88,11 +90,16 @@ const TAG_GROUP: Id = 951;
 const PICK: Id = 952;
 const REJECT: Id = 953;
 const BURST: Id = 954;
+/// One for each format.
+const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = 960;
 const GROUP_KEYWORDS: Id = 970;
 /// More of them are only in the details, or the menu would fill the window.
 const MOST_KEYWORDS: usize = 4;
+const FORMATS: [ExportFormat; 2] = [ExportFormat::Jpeg, ExportFormat::Png];
+/// Phones have no folders to choose from.
+const CAN_EXPORT: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
@@ -178,6 +185,12 @@ impl Menu {
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");
             add(TAG_PHOTO, &label, Choice::TagPhoto(index));
+            if CAN_EXPORT {
+                for (id, format) in (EXPORT..).zip(FORMATS) {
+                    let label = format!("Export {what} as {}", format.name());
+                    add(id, &label, Choice::ExportPhoto(index, format));
+                }
+            }
             // Only the groups it is in here, which the user sees.
             let around = values_around(scene, index).into_iter();
             for (level, value) in around.filter(|_| many < 2).enumerate() {
@@ -213,6 +226,13 @@ impl Menu {
             }
             let choice = Choice::AssignGroup(index);
             add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            // Beside a photo, the menu is long enough without it.
+            if CAN_EXPORT && photo.is_none() {
+                for (id, format) in (EXPORT..).zip(FORMATS) {
+                    let label = format!("Export {name} as {}", format.name());
+                    add(id, label, Choice::ExportGroup(index, format));
+                }
+            }
             if scene.thing(index).is_some() {
                 let label = format!("Keywords of {name}…");
                 add(TAG_GROUP, label, Choice::TagGroup(index));
@@ -355,7 +375,7 @@ impl Menu {
 }
 
 /// Five small targets in a row. Returns the one that was tapped.
-fn marks(
+pub fn marks(
     ui: &mut Widgets,
     first: Id,
     rect: Rect,

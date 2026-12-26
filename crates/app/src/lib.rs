@@ -174,7 +174,7 @@ fn open(arguments: Arguments) -> Result<(), String> {
     memories_log::set_levels(arguments.log);
     memories_log::fact(format!(
         "Memories {} on {} {}",
-        env!("CARGO_PKG_VERSION"),
+        memories_ui::VERSION,
         std::env::consts::OS,
         std::env::consts::ARCH
     ));

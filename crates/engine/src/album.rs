@@ -28,6 +28,8 @@ pub struct AlbumPhoto {
     pub modified: i64,
     /// Seconds since 1970 on the clock of the camera.
     pub taken: Option<i64>,
+    /// Latitude and longitude in millionths of a degree.
+    pub location: Option<[i32; 2]>,
     /// As displayed.
     pub width: u32,
     pub height: u32,

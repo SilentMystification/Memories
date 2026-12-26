@@ -9,22 +9,29 @@ mod bring;
 mod coordinator;
 mod disk;
 mod duplicates;
+mod export;
 mod gpu_import;
 mod history;
 mod lightroom;
 mod memory;
+mod numbers;
 mod scene;
 mod search;
 mod stats;
 mod things;
 mod tiny;
 mod trips;
+mod unfinished;
 mod volumes;
 mod work;
+
+/// The format of catalogs that this version writes.
+pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
 
 pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
 pub use duplicates::DuplicateSet;
+pub use export::{ExportChoices, ExportFormat, Exported};
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
@@ -39,6 +46,7 @@ pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use memory::Shortage;
+pub use numbers::Numbers;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
@@ -117,6 +125,7 @@ pub struct Preferences {
     pub library: Option<PathBuf>,
     /// Another folder that gets each backup too, best on another disk.
     pub backup: Option<PathBuf>,
+    pub export: ExportChoices,
     /// What is logged. Only the UI interprets it.
     pub log: Levels,
 }
@@ -153,19 +162,43 @@ impl Default for Preferences {
             skipped: Vec::new(),
             library: None,
             backup: None,
+            export: ExportChoices::default(),
             log: Levels::OFF,
         }
     }
 }
 
+/// Work that nobody waits for. It is done when nothing else is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Background {
+    /// Looks for files that show the same picture.
+    Duplicates,
+    /// Notes the contents of RAW files, to recognize them when they are moved.
+    RawFiles,
+    /// Reads where photos were taken.
+    Locations,
+    /// Looks for damaged files.
+    Damage,
+}
+
 /// Background work, for display.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
     pub folders_scanning: usize,
+    /// One of them.
+    pub scanning: Option<FolderId>,
+    /// Photos seen so far by the running scans, and in what the user is adding.
+    pub found: usize,
+    /// What the user is adding is looked through before it is copied or moved.
+    pub planning: bool,
     /// Photos left to copy or move, and all of the running ones.
     pub bringing: [usize; 2],
+    /// Photos left to export, and all of the running ones.
+    pub exporting: [usize; 2],
     /// Files whose metadata has not been read yet.
     pub files_left: usize,
+    /// The folder of the next of them.
+    pub reading: Option<FolderId>,
     pub thumbs_left: usize,
     /// Thumbnails made since the app started.
     pub thumbs_done: usize,
@@ -175,12 +208,17 @@ pub struct Progress {
     pub failed: usize,
     /// A catalog of Lightroom is being read, or will be when the folders are.
     pub lightroom: bool,
+    /// Name of the file that was begun last by any of this, or empty.
+    pub file: String,
+    /// Not part of [`Self::is_idle`].
+    pub background: Option<Background>,
 }
 
 impl Progress {
     pub fn is_idle(&self) -> bool {
         self.folders_scanning
             + self.bringing[0]
+            + self.exporting[0]
             + self.files_left
             + self.thumbs_left
             + self.comparing
@@ -225,8 +263,16 @@ pub enum Event {
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
     Located(PhotoId, PathBuf, bool),
+    /// This was not finished when the app last ran, and goes on now: how often photos
+    /// were to be added, and exported.
+    Resumed {
+        added: usize,
+        exported: usize,
+    },
     /// Photos were copied or moved into the library.
     Brought(Bring, Brought),
+    /// Answer to [`Engine::export`].
+    Exported(ExportFormat, Exported),
     /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
     /// sent if the search was stopped.
     DuplicatesFound(usize),
@@ -308,7 +354,7 @@ impl Engine {
         waker: Waker,
     ) -> Self {
         let volumes = volumes::of_this_computer();
-        Self::with_volumes(data_dir, gpus, album, volumes, waker)
+        Self::with_outside(data_dir, gpus, album, (volumes, true), waker)
     }
 
     /// For tests: with disks that can be exchanged.
@@ -320,7 +366,23 @@ impl Engine {
         volumes: ListVolumes,
         waker: Waker,
     ) -> Self {
-        let outside = coordinator::Outside { album, volumes };
+        // The disks are folders that get other names. Windows does not allow that
+        // while something in them is watched, unlike pulling out a real disk.
+        Self::with_outside(data_dir, gpus, album, (volumes, false), waker)
+    }
+
+    fn with_outside(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        (volumes, watch): (ListVolumes, bool),
+        waker: Waker,
+    ) -> Self {
+        let outside = coordinator::Outside {
+            album,
+            volumes,
+            watch,
+        };
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
@@ -372,6 +434,12 @@ impl Engine {
     /// The catalog is only read, and what the user changes here stays.
     pub fn import_lightroom(&self, catalog: PathBuf, linked: bool) {
         self.send(Command::Lightroom(catalog, linked));
+    }
+
+    /// Writes copies of these photos into a folder outside the library, with the quality
+    /// and size of [`Preferences::export`]. Never replaces a file.
+    pub fn export(&self, photos: Vec<PhotoId>, format: ExportFormat, folder: PathBuf) {
+        self.send(Command::Export(photos, format, folder));
     }
 
     /// For tests: as if the computer had this much memory.

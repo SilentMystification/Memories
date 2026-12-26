@@ -25,6 +25,10 @@ app=$work/Payload/Memories.app
 mkdir -p "$app"
 cp "target/$target/release/memories" "$app/memories"
 cp packaging/ios/Info.plist "$app/Info.plist"
+if [ -n "${MEMORIES_VERSION:-}" ]; then
+  plutil -replace CFBundleShortVersionString -string "${MEMORIES_VERSION%%-*}" "$app/Info.plist"
+  plutil -replace CFBundleVersion -string "${VERSION_CODE:-1}" "$app/Info.plist"
+fi
 plutil -insert CFBundleSupportedPlatforms -json "[\"$platform\"]" "$app/Info.plist"
 rm -rf "$output"
 if [ "${2:-}" = simulator ]; then

@@ -290,6 +290,11 @@ fn raw_files_can_move_to_another_folder() {
     assert_eq!(catalog.raw_files(b).unwrap().len(), 1);
     assert!(catalog.has_raw(id).unwrap());
     assert_eq!(catalog.files(a).unwrap()[0].raw, None);
+    // Its size counts for the size of the library, also after a restart.
+    assert_eq!(catalog.snapshot().photos.raw_size[0], 30_000);
+    drop(catalog);
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    assert_eq!(catalog.snapshot().photos.raw_size[0], 30_000);
 }
 
 #[test]

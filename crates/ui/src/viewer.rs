@@ -4,9 +4,11 @@ use crate::appear::ease;
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{Choosing, Lasso};
+use crate::finder::{Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
+use crate::library::Library;
 use crate::menu::{own_group, own_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{criterion_name, Change, Panel, Shown};
@@ -25,8 +27,8 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Backup, Criterion, FolderId, PhotoId, Scene, Source, Trouble,
-    View, ViewId, MAIN_VIEW,
+    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, PhotoId, Scene,
+    Source, Trouble, View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -92,6 +94,9 @@ pub enum Action {
     PickBackupFolder,
     /// Ask for a backup, then call [`Viewer::ask_to_restore`].
     PickBackup,
+    /// Ask for a folder for exports, then call [`Shared::export_picked`]. With photos,
+    /// they are exported into it, and otherwise it is kept for all exports.
+    PickExportFolder(Option<(Vec<PhotoId>, ExportFormat)>),
     /// Close the library, go back to this backup, and open it again.
     Restore(PathBuf),
     /// Ask for a folder and pass it to [`Shared::library_picked`].
@@ -208,6 +213,9 @@ pub struct Viewer {
     ui_pointer: Option<UiPointer>,
     panel: Panel,
     help: Help,
+    /// The library in numbers.
+    library: Library,
+    finder: Finder,
     cursor: Point,
 
     scene: Arc<Scene>,
@@ -291,6 +299,8 @@ impl Viewer {
             ui_pointer: None,
             panel: Panel::default(),
             help: Help::default(),
+            library: Library::default(),
+            finder: Finder::default(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
             placed: false,
@@ -632,7 +642,9 @@ impl Viewer {
                     }
                     if pointer.dragging {
                         let dy = pointer.last[1] - at[1];
-                        if self
+                        if self.finder.contains(pointer.start) {
+                            self.finder.drawer.scroll_by(dy);
+                        } else if self
                             .panel
                             .rect(self.size, self.scale)
                             .contains(pointer.start)
@@ -681,7 +693,9 @@ impl Viewer {
                 self.interaction.hover = None;
             }
             Input::Wheel(at, notches) => {
-                if self.over_panel(at) {
+                if self.finder.contains(at) {
+                    self.finder.drawer.scroll_by(-notches * 60.0 * self.scale);
+                } else if self.over_panel(at) {
                     self.panel.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_help(at) {
                     self.help.drawer.scroll_by(-notches * 60.0 * self.scale);
@@ -690,7 +704,9 @@ impl Viewer {
                 }
             }
             Input::Scroll(dx, dy) => {
-                if self.over_panel(self.cursor) {
+                if self.finder.contains(self.cursor) {
+                    self.finder.drawer.scroll_by(-dy);
+                } else if self.over_panel(self.cursor) {
                     self.panel.drawer.scroll_by(-dy);
                 } else if self.over_help(self.cursor) {
                     self.help.drawer.scroll_by(-dy);
@@ -1030,8 +1046,27 @@ impl Viewer {
                 }
                 picker.close();
             }
+            // The same key closes it, and what was found stays.
+            Key::Search if picker.is_search() => picker.close(),
             Key::Backspace => picker.erase(known),
             Key::Up | Key::Down => picker.select(key == Key::Down),
+            // To the other controls, unless there is a word to complete.
+            Key::Tab(backwards)
+                if picker.is_search()
+                    && (self.interaction.focus.is_some() || picker.text.trim().is_empty()) =>
+            {
+                self.interaction.move_focus(backwards);
+                if let Some(rect) = self.interaction.focused_rect() {
+                    self.finder.reveal(rect, self.scale);
+                }
+            }
+            Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
+                self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
+            }
+            Key::Enter if picker.is_search() && self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+            }
             Key::Tab(_) => picker.complete(known),
             Key::Enter => {
                 if let Some(answer) = picker.answer() {
@@ -1299,6 +1334,17 @@ impl Viewer {
         }
     }
 
+    /// At once if there is a folder for it, and otherwise the user is asked for one.
+    fn export(&mut self, shared: &mut Shared, photos: Vec<PhotoId>, format: ExportFormat) {
+        match shared.preferences.export.folder.clone() {
+            Some(folder) => shared.engine.export(photos, format, folder),
+            None => {
+                let what = Some((photos, format));
+                self.actions.push(Action::PickExportFolder(what));
+            }
+        }
+    }
+
     fn set_color(&mut self, shared: &mut Shared, index: usize, color: Option<u8>) {
         let photos = self.acted_on(index);
         let colors = self.scene.snapshot.fields.values_of(fields::COLOR);
@@ -1322,6 +1368,14 @@ impl Viewer {
             Choice::Unassign(index, value) => {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
+            }
+            Choice::ExportPhoto(index, format) => {
+                let photos = self.acted_on(index);
+                self.export(shared, photos, format);
+            }
+            Choice::ExportGroup(index, format) => {
+                let photos = self.scene.photos_in(index);
+                self.export(shared, photos, format);
             }
             Choice::TagPhoto(index) => self.pick_keywords(index),
             Choice::TagGroup(index) => {
@@ -1694,6 +1748,12 @@ impl Viewer {
         let mut busy = self.camera.update(seconds);
         busy |= self.arriving.is_some();
         let moving = busy;
+        self.library.open = self.is_main()
+            && self.placed
+            && !self.setup
+            && !self.scene.base.is_empty()
+            && self.camera.sees_all();
+        busy |= self.library.update(seconds);
         busy |= self.camera.is_pinching();
         busy |= self.panel.drawer.update(seconds);
         busy |= self.help.drawer.update(seconds);
@@ -1704,7 +1764,13 @@ impl Viewer {
         if let Some(picker) = &mut self.picker {
             busy |= picker.update(seconds);
         }
-        self.picker.take_if(|picker| picker.is_gone());
+        let finding = self.picker.as_ref().filter(|picker| picker.is_search());
+        self.finder.drawer.open = finding.is_some_and(Picker::is_open);
+        busy |= self.finder.drawer.update(seconds);
+        // The search stays until what it is in has slid away.
+        let sliding = self.finder.drawer.is_visible();
+        self.picker
+            .take_if(|picker| picker.is_gone() && !(picker.is_search() && sliding));
         if let Some(arrival) = &mut self.arrival {
             busy |= arrival.update(seconds);
         }
@@ -1802,6 +1868,7 @@ impl Viewer {
             movement,
             asked: &self.loading,
             focused: self.focused,
+            importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
         let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
@@ -1848,6 +1915,7 @@ impl Viewer {
             ],
             labels: LABELS,
             glow: GLOW,
+            far: [plan.fading, 0.0, 0.0, 0.0],
         };
         let step = scope("frame: draw").of(plan.quads.len());
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
@@ -2285,6 +2353,7 @@ impl Viewer {
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),
             found: self.scene.layout.groups.first().map_or(0, |all| all.count),
             duplicates: (self.scene.duplicates).then(|| self.scene.layout.groups.len() - 1),
+            finding: self.finder.drawer.open,
             panel_open: self.panel.is_open(),
             // Turns slowly, like the cloud.
             angle: (self.clock * 0.15 % std::f64::consts::TAU) as f32,
@@ -2311,6 +2380,19 @@ impl Viewer {
             }
         }
 
+        // What there is, while all of it can be seen. The rest at the bottom makes room.
+        // Beside the settings, unless they take nearly the whole window.
+        let start = left + margin;
+        let beside = self.panel.rect([w, h], s).x.min(w - right) - margin - start;
+        let whole = w - left - right - 2.0 * margin;
+        let area = Rect::new(
+            start,
+            top,
+            if beside > whole / 3.0 { beside } else { whole },
+            h - top - bottom - margin,
+        );
+        self.library.draw(&mut ui, area, &self.scene.numbers);
+
         // One line at the bottom: errors first, then messages, then the photo.
         let message = self.message.as_ref().map(|(text, _)| text.clone());
         let line = shared
@@ -2318,15 +2400,18 @@ impl Viewer {
             .clone()
             .or(message)
             .or(photo_text.filter(|_| !setup));
+        let crowded = line.is_some() && w < 1000.0 * s;
         if let Some(text) = line {
             let padding = 16.0 * s;
             let width = ui
                 .text
                 .width(&text, 14.0 * s)
                 .min(w - left - right - 2.0 * (margin + padding));
+            let x = (w - width) / 2.0 - padding;
+            let up = self.library.lift([x, x + width + 2.0 * padding], 8.0 * s);
             let rect = Rect::new(
-                (w - width) / 2.0 - padding,
-                h - bottom - margin - 40.0 * s,
+                x,
+                h - bottom - margin - 40.0 * s - up,
                 width + 2.0 * padding,
                 40.0 * s,
             );
@@ -2348,7 +2433,11 @@ impl Viewer {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let start = left + margin;
             let area = Rect::new(start, first, end - start, last - first);
-            shared.notices.draw_line(&mut ui, top, w);
+            let line = (crate::notices::LINE_WIDTH * s).min(end - start);
+            let up = if crowded { 48.0 * s } else { 0.0 }
+                + self.library.lift([start, start + line], 8.0 * s);
+            let corner = [left + margin, h - bottom - margin - up];
+            shared.notices.draw_line(&mut ui, corner, end - start);
             silence = shared.notices.draw(&mut ui, area);
         }
         let on = shared.overlay.is_on();
@@ -2375,6 +2464,7 @@ impl Viewer {
                 importer: shared.importer.as_deref(),
                 asked,
                 place: shared.place.as_deref(),
+                imports: &library,
                 recording,
                 linked: &shared.linked,
                 backups: &shared.backups,
@@ -2404,9 +2494,24 @@ impl Viewer {
             .as_mut()
             .and_then(|menu| menu.draw(&mut ui, inside));
         let known = &self.scene.snapshot.fields;
-        let was_closing = self.picker.as_ref().is_none_or(|picker| !picker.is_open());
-        let picker = self.picker.as_mut();
-        let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+        let (searches, questions) = match self.picker.as_mut() {
+            Some(picker) if picker.is_search() => (Some(picker), None),
+            other => (None, other),
+        };
+        let mut answer = None;
+        let mut found = None;
+        if self.finder.drawer.is_visible() {
+            let text = searches.as_ref().map_or(&self.scene.search, |p| &p.text);
+            let text = text.clone();
+            let snapshot = &self.scene.snapshot;
+            let preferences = &shared.preferences;
+            found = self
+                .finder
+                .draw(&mut ui, inside, searches, &text, preferences, snapshot);
+        }
+        if let Some(picker) = questions {
+            answer = picker.draw(&mut ui, inside, known);
+        }
         let arrival = self.arrival.as_mut();
         let arrived = arrival.and_then(|arrival| arrival.draw(&mut ui, inside, &library));
         if self.hover_shown > 0.0 {
@@ -2422,12 +2527,15 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
-        let was_search = self.picker.as_ref().is_some_and(Picker::is_search);
+        match found {
+            None => {}
+            Some(Find::Close) => drop(self.close_picker()),
+            Some(Find::Preferences(new)) => shared.set_preferences(*new),
+            Some(Find::Text(text)) => answer = Some(Answer::Search(text)),
+            Some(Find::Answer(found)) => answer = Some(found),
+        }
         if let Some(answer) = answer {
             self.answer(shared, answer);
-        } else if was_search && !was_closing && !self.wants_text() {
-            // Closed with its button.
-            shared.engine.search("");
         } else {
             // Something was typed with the keys on the screen.
             self.search_as_typed(shared);
@@ -2456,7 +2564,7 @@ impl Viewer {
             Some(Change::Step(true)) => shared.engine.undo(),
             Some(Change::Step(false)) => shared.engine.redo(),
             Some(Change::Preferences(new)) => {
-                shared.set_preferences(new);
+                shared.set_preferences(*new);
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
@@ -2490,6 +2598,8 @@ impl Viewer {
                 shared.set_asked(prompt, (!ask).then_some(Skip::Ever));
             }
             Some(Change::Place) => self.actions.push(Action::PickPlace),
+            Some(Change::PickImports) => self.actions.push(Action::PickLibrary),
+            Some(Change::ExportFolder) => self.actions.push(Action::PickExportFolder(None)),
         }
         if pick {
             self.actions.push(Action::PickFolder(None));
@@ -2510,6 +2620,12 @@ impl Viewer {
     #[doc(hidden)]
     pub fn is_heading(&self) -> bool {
         self.camera.view != self.camera.target()
+    }
+
+    /// For tests: how visible the numbers of the library are, from 0 to 1.
+    #[doc(hidden)]
+    pub fn numbers_shown(&self) -> f32 {
+        self.library.shown()
     }
 
     /// For tests: center and zoom of the canvas.

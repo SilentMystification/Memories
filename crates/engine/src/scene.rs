@@ -2,6 +2,7 @@ use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
 use crate::trips::Trips;
+use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::{
     fields, Column, Columns, Condition, Folder, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
@@ -107,6 +108,8 @@ pub struct Scene {
     /// Photos taken in quick succession, by the one that is shown for them. That one is
     /// among them.
     pub bursts: HashMap<PhotoId, Vec<PhotoId>>,
+    /// Counts all photos of a burst. All zero for a window of its own.
+    pub numbers: Numbers,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -352,6 +355,7 @@ impl Whole {
             folder: &self.folder,
             width: &self.width,
             height: &self.height,
+            copies: &[],
         }
     }
 }
@@ -433,6 +437,9 @@ pub(crate) fn build(
         let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
         once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));
     }
+    let step = scope("layout: numbers").of(once.len());
+    let numbers = Numbers::count(&photos, &once, &versions, &marks);
+    drop(step);
     let bursts = if bursts && !all {
         without_bursts(&photos, &mut once, &marks)
     } else {
@@ -458,7 +465,11 @@ pub(crate) fn build(
                 Some(last) => last.layout.clone(),
                 None => {
                     let whole = whole();
-                    let input = whole.photos(&fields, &located, &trip_keys);
+                    let mut input = whole.photos(&fields, &located, &trip_keys);
+                    let copies = versions.values().flat_map(|rows| &rows[1..]);
+                    let mut copies: Vec<u32> = copies.copied().collect();
+                    copies.sort_unstable();
+                    input.copies = &copies;
                     Arc::new(layout(input, &once, &criteria, slots, places, share))
                 }
             }
@@ -521,6 +532,7 @@ pub(crate) fn build(
     finish(&mut scene);
     scene.search = if searching { search } else { String::new() };
     scene.hints = hints;
+    scene.numbers = numbers;
     scene.bursts = bursts;
     if !all {
         scene.add_troubles(&versions);
@@ -729,6 +741,7 @@ fn view_scene(
         trips: &trip_keys,
         width: &width,
         height: &height,
+        copies: &[],
     };
     let all: Vec<u32> = (0..rows.len() as u32).collect();
     let mut layout = layout(
@@ -755,6 +768,9 @@ fn view_scene(
 /// Otherwise the best has the most pixels. Of equally large ones, one with a date is
 /// better, then one in a connected folder, then the larger file, because it was
 /// compressed less, and then the oldest in the catalog.
+///
+/// A file that was not read yet counts as a copy if it looks like one. Otherwise a folder
+/// and its backup would first be shown twice, and need twice the room.
 fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, Vec<u32>>) {
     let photos = &snapshot.photos;
     // Identical files belong together before any search. If one of them is part
@@ -766,8 +782,29 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
             of_content.insert(content, picture);
         }
     }
+    let mut of_looks: HashMap<Looks, u128> = HashMap::new();
+    if shown.iter().any(|&row| photos.content[row as usize] == 0) {
+        for &row in shown {
+            let content = photos.content[row as usize];
+            if let Some(looks) = looks(photos, row as usize) {
+                let known = of_looks.entry(looks).or_insert(content);
+                if *known == 0 {
+                    *known = content;
+                }
+            }
+        }
+        // Those of which no file was read get a number that no contents have.
+        let unread = of_looks.values_mut().filter(|content| **content == 0);
+        for (number, content) in unread.enumerate() {
+            *content = u128::MAX - number as u128;
+        }
+    }
     let key = |row: u32| {
         let (content, picture) = (photos.content[row as usize], photos.picture[row as usize]);
+        let content = match content {
+            0 => looks(photos, row as usize).map_or(0, |looks| of_looks[&looks]),
+            content => content,
+        };
         let picture = Some(picture).filter(|picture| *picture != 0);
         // Photo IDs are far below the values of hashes, so the two do not mix.
         match picture.or_else(|| of_content.get(&content).copied()) {
@@ -806,6 +843,21 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
     }
     let once = shown.iter().filter(|row| !hidden.contains(row));
     (once.copied().collect(), versions)
+}
+
+/// Size of a file, when and with what it was taken, and its pixels.
+type Looks = (u64, i64, u32, u32, u32);
+
+/// Two files with the same looks are almost certainly the same: compressed photos hardly
+/// ever have the same length, to the byte. `None` if that says nothing, because the file
+/// is small, was not compressed, or has no date.
+fn looks(photos: &Columns, row: usize) -> Option<Looks> {
+    const LARGE: u64 = 100_000;
+    let (width, height) = (photos.width[row], photos.height[row]);
+    let (size, taken) = (photos.file_size[row], photos.taken[row]);
+    let compressed = size < width as u64 * height as u64;
+    let sure = size >= LARGE && compressed && taken != NO_DATE;
+    sure.then_some((size, taken, photos.device[row], width, height))
 }
 
 /// Keys for [`Photos::trips`], if they are needed.
@@ -1037,6 +1089,7 @@ fn assemble(
         search: String::new(),
         hints: Vec::new(),
         bursts: HashMap::new(),
+        numbers: Numbers::default(),
         duplicates: duplicates.is_some(),
         epoch,
     }
@@ -1136,6 +1189,7 @@ mod tests {
                 .map(|_| (rng.next_u64() as u128) << 64 | 1)
                 .collect(),
             file_size: vec![1000; count].into(),
+            raw_size: vec![0; count].into(),
             fingerprint: vec![0; count].into(),
             picture: vec![0; count].into(),
             condition: vec![Condition::Unknown; count].into(),
@@ -1145,6 +1199,33 @@ mod tests {
             photos: Arc::new(photos),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn copies_are_recognized_before_they_are_read() {
+        let mut snapshot = library(8);
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.file_size = vec![4_000_001, 4_000_001, 4_000_002, 4_000_001, 900, 900, 7, 7].into();
+        // Another second, and small files, which say nothing.
+        photos.taken[3] = 6;
+        photos.content = vec![0; 8].into();
+        let all: Vec<u32> = (0..8).collect();
+        let (once, versions) = without_copies(&snapshot, &all);
+        assert_eq!(once, [0, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(versions[&0], [0, 1]);
+        // One of them was read.
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.content[1] = 77;
+        assert_eq!(without_copies(&snapshot, &all).0, once);
+        // Both were, and they are different after all.
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.content[0] = 78;
+        assert_eq!(without_copies(&snapshot, &all).0, all);
+        // Files that were not compressed all have the same size.
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.content = vec![0; 8].into();
+        photos.file_size = vec![24_000_000 * 2; 8].into();
+        assert_eq!(without_copies(&snapshot, &all).0, all);
     }
 
     #[test]
@@ -1172,6 +1253,56 @@ mod tests {
         // Hidden ones do not count.
         let (once, versions) = without_copies(&snapshot, &[0, 3]);
         assert_eq!((once, versions.len()), (vec![0, 3], 0));
+    }
+
+    #[test]
+    fn numbers_describe_the_library() {
+        let mut snapshot = library(400);
+        let day = 86_400;
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        // One photo on each day from 2020-01-01.
+        photos.taken = (0..400).map(|i| (18_262 + i) * day + 5).collect();
+        // A camera with a wrong clock, a photo on the day of another, and one without
+        // a date.
+        photos.taken[0] = 5;
+        photos.taken[2] = photos.taken[1] + 60;
+        photos.taken[3] = NO_DATE;
+        photos.device[1] = 2;
+        photos.device[2] = NO_DEVICE;
+        photos.raw_size[4] = 50;
+        photos.content[6] = photos.content[5];
+        photos.raw_size[6] = 7;
+        let marks = HashMap::from([
+            (
+                photos.id[9],
+                Mark {
+                    stars: 3,
+                    ..Default::default()
+                },
+            ),
+            (
+                photos.id[8],
+                Mark {
+                    color: Some(1),
+                    ..Default::default()
+                },
+            ),
+        ]);
+        let all: Vec<u32> = (0..400).collect();
+        let (once, versions) = without_copies(&snapshot, &all);
+        let expected = Numbers {
+            photos: 399,
+            copies: 1,
+            size: 400_057,
+            copies_size: 1007,
+            devices: 2,
+            days: 397,
+            years: Some([2020, 2021]),
+            rated: 1,
+        };
+        let count = |once: &[u32]| Numbers::count(&snapshot.photos, once, &versions, &marks);
+        assert_eq!(count(&once), expected);
+        assert_eq!(count(&[]), Numbers::default());
     }
 
     #[test]

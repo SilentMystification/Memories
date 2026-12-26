@@ -110,7 +110,7 @@ cargo run --release -p memories-app -- --data-dir /tmp/library /tmp/photos
 ```
 
 ## Without building
-Every merge into `main` publishes a release for all systems. Runs of pull requests and of "Dev build" keep their builds at the bottom of the page, under "Artifacts".
+Every merge into `main` publishes a release for all systems, named "Memories v0.2.3" and so on. The first number is 0 while the program is a beta, and 1 will be the first real release. The second is changed by hand in `Cargo.toml` when there is much that is new. The third counts the releases since then, and GitHub makes it. The format of the catalog has a number of its own, in the settings and in the notes of each release: a program upgrades catalogs with an older one, but cannot open newer ones. The settings show the number, with `-local` for a build of your own. Runs of pull requests and of "Dev build" keep their builds at the bottom of the page, under "Artifacts".
 
 ## Where the app keeps its data
 | System | Folder |

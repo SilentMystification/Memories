@@ -504,140 +504,118 @@ impl Picker {
         }
     }
 
-    /// Returns what was chosen by tapping.
-    pub fn draw(&mut self, ui: &mut Widgets, inside: Rect, known: &Fields) -> Option<Answer> {
-        let Rect { w, h, .. } = inside;
-        let s = ui.scale;
-        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
-        let width = (WIDTH * s).min(w - 2.0 * padding);
-        let inner = width - 2.0 * padding;
-        // Letters, digits, colon, space and erase.
-        let columns = ((inner + 4.0 * s) / (row + 4.0 * s)).floor().max(1.0) as usize;
-        let letters = if self.is_search() {
+    /// Letters, digits and signs on the screen, for those who have no other keyboard.
+    fn letters(&self) -> &'static str {
+        if self.is_search() {
             "abcdefghijklmnopqrstuvwxyz0123456789:-.,<>()★"
         } else {
             "abcdefghijklmnopqrstuvwxyz0123456789:"
-        };
-        // A question needs no letters.
-        let question = match &self.purpose {
-            Purpose::Sure(question, _) => Some(question.clone()),
-            _ => None,
-        };
-        self.keyboard &= question.is_none();
-        let key_rows = if self.keyboard {
-            (letters.chars().count() + 2).div_ceil(columns)
+        }
+    }
+
+    /// How many keys fit beside each other, with space and erase, and how many rows.
+    fn key_grid(&self, inner: f32, s: f32) -> (usize, usize) {
+        let row = TARGET * s;
+        let columns = ((inner + 4.0 * s) / (row + 4.0 * s)).floor().max(1.0) as usize;
+        let count = self.letters().chars().count() + 2;
+        let rows = if self.keyboard {
+            count.div_ceil(columns)
         } else {
             0
         };
-        let keys = key_rows as f32 * (row + 4.0 * s);
-        let top = padding + 2.0 * (row + gap);
-        let room = ((h - 2.0 * padding - top - keys) / (row + gap))
-            .floor()
-            .max(1.0) as usize;
-        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
-        let visible = if rename {
-            1
-        } else {
-            self.suggestions.len().min(room).min(MOST_ROWS)
-        };
-        let prompt = question.as_ref().and_then(|question| question.prompt);
-        let boxes = if prompt.is_some() {
-            2.0 * row + gap
-        } else {
-            0.0
-        };
-        let height = top + visible as f32 * (row + gap) + boxes + keys + padding - gap;
-        let area = Rect::new(
-            inside.x + (w - width) / 2.0,
-            // A search leaves room below to see what is found.
-            inside.y + ((h - height) * if self.is_search() { 0.06 } else { 0.3 }).max(0.0),
-            width,
-            height,
-        );
-        ui.inert = !self.fade.is_open();
-        let shown = self.fade.shown();
-        if self.is_search() {
-            // Still visible, but not what matters now.
-            let all = Rect::new(0.0, 0.0, inside.x + w + inside.x, inside.y + h + inside.y);
-            let dark = [0.0, 0.0, 0.0, 0.5 * shown];
-            ui.shapes.rounded(all, 0.0, dark);
-        }
-        ui.shapes.effect(Effect {
-            origin: [area.x + width / 2.0, area.y],
-            scale: 0.9 + 0.1 * shown,
-            opacity: shown,
-        });
-        ui.surface(area, 16.0);
-        let left = area.x + padding;
-        let mut y = area.y + padding / 2.0;
-        ui.label(&self.title, left, y + row / 2.0, inner - row, 15.0, 0.85);
-        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
-        if ui.icon_button(CLOSE, close, Icon::Close) {
-            self.close();
-        }
-        y += row + gap;
+        (columns, rows)
+    }
 
-        let field = Rect::new(left, y, inner, row);
-        if question.is_none() && ui.target(FIELD, field).0 {
+    /// The search as a part of something else. Returns what was chosen by tapping, and
+    /// where it ends.
+    pub fn draw_search(
+        &mut self,
+        ui: &mut Widgets,
+        left: f32,
+        y: f32,
+        inner: f32,
+        known: &Fields,
+    ) -> (Option<Answer>, f32) {
+        let s = ui.scale;
+        let (gap, row) = (GAP * s, TARGET * s);
+        self.draw_field(ui, Rect::new(left, y, inner, row));
+        let y = y + row + gap;
+        let visible = self.suggestions.len().min(MOST_ROWS);
+        let answer = self.draw_rows(ui, left, y, inner, visible);
+        let y = y + visible as f32 * (row + gap);
+        self.draw_keys(ui, left, y, inner, known);
+        let (_, rows) = self.key_grid(inner, s);
+        (answer, y + rows as f32 * (row + 4.0 * s))
+    }
+
+    /// Where text is typed.
+    fn draw_field(&mut self, ui: &mut Widgets, field: Rect) {
+        let s = ui.scale;
+        let (left, inner) = (field.x, field.w);
+        if ui.target(FIELD, field).0 {
             // For those who have no other keyboard.
             self.keyboard = !self.keyboard;
         }
         let theme = ui.theme;
-        if let Some(question) = &question {
-            let middle = field.center()[1];
-            ui.two_lines(left, middle, inner, &question.text, question.note);
-        } else {
-            ui.shapes.bordered(
-                field,
-                10.0 * s,
-                alpha(theme.ink, 0.06),
-                1.5 * s,
-                theme.accent,
-            );
-            let (size, middle) = (16.0 * s, y + row / 2.0);
-            let room = inner - 28.0 * s;
-            // The end stays visible, because that is where letters are added.
-            let mut shown_text = self.text.as_str();
-            while ui.text.width(shown_text, size) > room {
-                let mut rest = shown_text.chars();
-                rest.next();
-                shown_text = rest.as_str();
-            }
-            let end = ui.text.width(shown_text, size);
-            let text_x = left + 12.0 * s;
-            if shown_text.is_empty() {
-                let hint = match self.purpose {
-                    Purpose::Rename(_) => "New name",
-                    Purpose::SaveSearch(_) => "Name of the group",
-                    Purpose::Sure(..) => "",
-                    Purpose::Search => "Places, dates, cameras, keywords, stars…",
-                    Purpose::Keywords(_) => "Keyword",
-                    Purpose::Assign(_) => "Name, or for example Person: Anna",
-                };
-                ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
-            } else {
-                ui.text
-                    .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
-            }
-            if self.idle % 1.0 < 0.55 {
-                let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
-                ui.shapes.rounded(line, s, theme.accent);
-            }
+        ui.shapes.bordered(
+            field,
+            10.0 * s,
+            alpha(theme.ink, 0.06),
+            1.5 * s,
+            theme.accent,
+        );
+        let (size, middle) = (16.0 * s, field.center()[1]);
+        let room = inner - 28.0 * s;
+        // The end stays visible, because that is where letters are added.
+        let mut shown_text = self.text.as_str();
+        while ui.text.width(shown_text, size) > room {
+            let mut rest = shown_text.chars();
+            rest.next();
+            shown_text = rest.as_str();
         }
-        y += row + gap;
+        let end = ui.text.width(shown_text, size);
+        let text_x = left + 12.0 * s;
+        if shown_text.is_empty() {
+            let hint = match self.purpose {
+                Purpose::Rename(_) => "New name",
+                Purpose::SaveSearch(_) => "Name of the group",
+                Purpose::Sure(..) => "",
+                Purpose::Search => "Places, dates, cameras, keywords, stars…",
+                Purpose::Keywords(_) => "Keyword",
+                Purpose::Assign(_) => "Name, or for example Person: Anna",
+            };
+            ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+        } else {
+            ui.text
+                .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
+        }
+        if self.idle % 1.0 < 0.55 {
+            let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
+            ui.shapes.rounded(line, s, theme.accent);
+        }
+    }
 
+    /// As many suggestions as are visible, always with the selected one.
+    fn draw_rows(
+        &mut self,
+        ui: &mut Widgets,
+        left: f32,
+        mut y: f32,
+        inner: f32,
+        visible: usize,
+    ) -> Option<Answer> {
+        let s = ui.scale;
+        let (gap, row) = (GAP * s, TARGET * s);
+        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
         let mut answer = None;
-        // The selection is always among those that are visible.
         let first = (self.selected + 1).saturating_sub(visible);
         for i in 0..visible {
             let rect = Rect::new(left, y, inner, row);
             let id = ROWS + i as Id;
             let clicked = if rename {
-                {
-                    let saving = matches!(self.purpose, Purpose::SaveSearch(_));
-                    let label = if saving { "Save" } else { "Rename" };
-                    ui.button(id, rect, None, label, true)
-                }
+                let saving = matches!(self.purpose, Purpose::SaveSearch(_));
+                let label = if saving { "Save" } else { "Rename" };
+                ui.button(id, rect, None, label, true)
             } else {
                 let suggestion = &self.suggestions[first + i];
                 let label = match suggestion {
@@ -660,6 +638,119 @@ impl Picker {
             }
             y += row + gap;
         }
+        answer
+    }
+
+    /// Letters to tap.
+    fn draw_keys(&mut self, ui: &mut Widgets, left: f32, y: f32, inner: f32, known: &Fields) {
+        if !self.keyboard {
+            return;
+        }
+        let s = ui.scale;
+        let row = TARGET * s;
+        let (columns, _) = self.key_grid(inner, s);
+        let letters = self.letters();
+        let step = row + 4.0 * s;
+        let wide = (inner + 4.0 * s) / columns as f32;
+        let place = |i: usize| {
+            let (column, line) = (i % columns, i / columns);
+            let x = left + column as f32 * wide;
+            Rect::new(x, y + line as f32 * step, wide - 4.0 * s, row)
+        };
+        // Names usually start with capital letters.
+        let capital = self.text.chars().last().is_none_or(char::is_whitespace);
+        let mut typed = None;
+        for (i, letter) in letters.chars().enumerate() {
+            let letter = if capital {
+                letter.to_ascii_uppercase()
+            } else {
+                letter
+            };
+            let label = letter.to_string();
+            if ui.button(KEYS + i as Id, place(i), None, &label, false) {
+                typed = Some(label);
+            }
+        }
+        let count = letters.chars().count();
+        if ui.button(KEYS + count as Id, place(count), None, "␣", false) {
+            typed = Some(" ".into());
+        }
+        let erase = place(count + 1);
+        if ui.icon_button(KEYS + count as Id + 1, erase, Icon::Erase) {
+            self.erase(known);
+        }
+        if let Some(text) = typed {
+            self.typed(&text, known);
+        }
+    }
+
+    /// Everything but the search, as a question of its own. Returns what was chosen by
+    /// tapping.
+    pub fn draw(&mut self, ui: &mut Widgets, inside: Rect, known: &Fields) -> Option<Answer> {
+        let Rect { w, h, .. } = inside;
+        let s = ui.scale;
+        let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
+        let width = (WIDTH * s).min(w - 2.0 * padding);
+        let inner = width - 2.0 * padding;
+        // A question needs no letters.
+        let question = match &self.purpose {
+            Purpose::Sure(question, _) => Some(question.clone()),
+            _ => None,
+        };
+        self.keyboard &= question.is_none();
+        let (_, key_rows) = self.key_grid(inner, s);
+        let keys = key_rows as f32 * (row + 4.0 * s);
+        let top = padding + 2.0 * (row + gap);
+        let room = ((h - 2.0 * padding - top - keys) / (row + gap))
+            .floor()
+            .max(1.0) as usize;
+        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
+        let visible = if rename {
+            1
+        } else {
+            self.suggestions.len().min(room).min(MOST_ROWS)
+        };
+        let prompt = question.as_ref().and_then(|question| question.prompt);
+        let boxes = if prompt.is_some() {
+            2.0 * row + gap
+        } else {
+            0.0
+        };
+        let height = top + visible as f32 * (row + gap) + boxes + keys + padding - gap;
+        let area = Rect::new(
+            inside.x + (w - width) / 2.0,
+            inside.y + ((h - height) * 0.3).max(0.0),
+            width,
+            height,
+        );
+        ui.inert = !self.fade.is_open();
+        let shown = self.fade.shown();
+        ui.shapes.effect(Effect {
+            origin: [area.x + width / 2.0, area.y],
+            scale: 0.9 + 0.1 * shown,
+            opacity: shown,
+        });
+        ui.surface(area, 16.0);
+        let left = area.x + padding;
+        let mut y = area.y + padding / 2.0;
+        ui.label(&self.title, left, y + row / 2.0, inner - row, 15.0, 0.85);
+        let close = Rect::new(area.x + width - padding / 2.0 - row, y, row, row);
+        if ui.icon_button(CLOSE, close, Icon::Close) {
+            self.close();
+        }
+        y += row + gap;
+
+        let field = Rect::new(left, y, inner, row);
+        match &question {
+            Some(question) => {
+                let middle = field.center()[1];
+                ui.two_lines(left, middle, inner, &question.text, question.note);
+            }
+            None => self.draw_field(ui, field),
+        }
+        y += row + gap;
+        let answer = self.draw_rows(ui, left, y, inner, visible);
+        y += visible as f32 * (row + gap);
 
         if prompt.is_some() {
             let texts = ["Don't show again this session", "Don't ever show again"];
@@ -672,41 +763,7 @@ impl Picker {
                 y += row;
             }
         }
-
-        if self.keyboard {
-            let step = row + 4.0 * s;
-            let wide = (inner + 4.0 * s) / columns as f32;
-            let place = |i: usize| {
-                let (column, line) = (i % columns, i / columns);
-                let x = left + column as f32 * wide;
-                Rect::new(x, y + line as f32 * step, wide - 4.0 * s, row)
-            };
-            // Names usually start with capital letters.
-            let capital = self.text.chars().last().is_none_or(char::is_whitespace);
-            let mut typed = None;
-            for (i, letter) in letters.chars().enumerate() {
-                let letter = if capital {
-                    letter.to_ascii_uppercase()
-                } else {
-                    letter
-                };
-                let label = letter.to_string();
-                if ui.button(KEYS + i as Id, place(i), None, &label, false) {
-                    typed = Some(label);
-                }
-            }
-            let count = letters.chars().count();
-            if ui.button(KEYS + count as Id, place(count), None, "␣", false) {
-                typed = Some(" ".into());
-            }
-            let erase = place(count + 1);
-            if ui.icon_button(KEYS + count as Id + 1, erase, Icon::Erase) {
-                self.erase(known);
-            }
-            if let Some(text) = typed {
-                self.typed(&text, known);
-            }
-        }
+        self.draw_keys(ui, left, y, inner, known);
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
         answer
