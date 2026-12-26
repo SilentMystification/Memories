@@ -181,6 +181,11 @@ impl StartScreen {
         }
     }
 
+    /// For the parts of the window that the system draws.
+    pub fn is_light(&self) -> bool {
+        self.theme.is_light()
+    }
+
     /// Nothing below it can be seen, so nothing there can be meant by the user.
     pub fn covers(&self) -> bool {
         self.cover == 1.0

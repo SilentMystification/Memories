@@ -22,7 +22,7 @@ use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase,
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, NamedKey};
 use winit::monitor::MonitorHandle;
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, Theme, Window, WindowId};
 
 /// Identifies the mouse among pointers. Touch identifiers are kept apart.
 const MOUSE: u64 = u64::MAX;
@@ -92,6 +92,8 @@ struct OpenWindow {
     typing: bool,
     /// The mouse pointer is hidden, because a slideshow runs.
     bare: bool,
+    /// The system was told that the window is a light one.
+    light: Option<bool>,
     /// Files that were dropped onto it. They arrive one by one.
     dropped: Vec<PathBuf>,
     /// What was last written about its frames.
@@ -421,6 +423,8 @@ impl App {
             in_front: true,
             occluded: false,
         };
+        let theme = window_theme(opening.start_screen.is_light());
+        opening.window.set_theme(Some(theme));
         opening.draw(self.start.elapsed().as_secs_f64());
         opening.window.set_visible(true);
         opening.window.request_redraw();
@@ -831,6 +835,7 @@ impl Running {
             control: false,
             typing: false,
             bare: false,
+            light: None,
             dropped: Vec::new(),
             noted: None,
             next: None,
@@ -1153,6 +1158,12 @@ impl Running {
             open.window.set_ime_allowed(typing);
             open.typing = typing;
         }
+        let light = Some(self.shared.is_light());
+        if light != open.light {
+            open.window
+                .set_theme(Some(window_theme(light == Some(true))));
+            open.light = light;
+        }
         let bare = viewer.hides_cursor();
         if bare != open.bare {
             open.window.set_cursor_visible(!bare);
@@ -1176,6 +1187,15 @@ impl Running {
             Next::Soon => Some(Instant::now() + SLOW_FRAME),
             Next::OnChange => None,
         };
+    }
+}
+
+/// The title bar goes with the colors that the user chose, whatever the system uses.
+fn window_theme(light: bool) -> Theme {
+    if light {
+        Theme::Light
+    } else {
+        Theme::Dark
     }
 }
 

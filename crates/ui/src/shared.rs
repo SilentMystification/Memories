@@ -647,6 +647,11 @@ impl Shared {
         self.overlay.is_on().then(|| self.overlay.samples())
     }
 
+    /// For the parts of the window that the system draws.
+    pub fn is_light(&self) -> bool {
+        self.theme().is_light()
+    }
+
     pub(crate) fn theme(&self) -> Theme {
         by_name(&self.preferences.theme)
     }

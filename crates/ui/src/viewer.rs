@@ -3457,7 +3457,10 @@ impl Viewer {
 
     /// Soft discs behind each group.
     fn draw_groups(&mut self, shared: &mut Shared) {
-        let ink = shared.theme().ink;
+        let theme = shared.theme();
+        let ink = theme.ink;
+        // The eye sees less of the same difference on a bright background.
+        let more = if theme.is_light() { 2.2 } else { 1.0 };
         let (scale, shapes) = (self.scale, &mut self.shapes);
         let largest = 2.0 * self.size[0].max(self.size[1]);
         visit_groups(
@@ -3475,8 +3478,8 @@ impl Viewer {
                 let visible = (1.0 - radius / largest).clamp(0.0, 1.0) * strength;
                 let alone = self.scene.layout.groups[index as usize].alone;
                 if index > 0 && !alone && visible > 0.0 {
-                    let fill = alpha(ink, 0.012 * visible);
-                    let ring = alpha(ink, 0.1 * visible);
+                    let fill = alpha(ink, 0.012 * more * visible);
+                    let ring = alpha(ink, 0.1 * more * visible);
                     shapes.circle(at, drawn, fill, line, ring);
                 }
                 true

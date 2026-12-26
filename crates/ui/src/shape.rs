@@ -128,8 +128,7 @@ impl Shapes {
     }
 
     /// A soft shadow around a box.
-    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32) {
-        let color = [0.0, 0.0, 0.0, 0.35];
+    pub fn shadow(&mut self, r: Rect, radius: f32, blur: f32, color: Color) {
         let grown = r.inset(-blur / 2.0);
         self.add(
             [grown.x, grown.y + blur / 4.0, grown.w, grown.h],

@@ -189,49 +189,176 @@ impl Own {
         Some(Self([color(0)?, color(3)?]))
     }
 
-    /// Everything else follows from the background, so that it can be read.
+    /// Everything else follows from the background, so that it can be read. A bright one looks
+    /// like the light mode of other programs, and any other like a dark mode: sheets are
+    /// brighter than what is below them, and nearly white in a light one.
     pub fn theme(self) -> Theme {
         let [inside, outside] = self.0.map(Hsv::color);
-        let dark = rgb(0x0B0C0E);
-        let worst = |ink: Color| contrast(ink, inside).min(contrast(ink, outside));
-        let light = worst(LIGHT) >= worst(dark);
-        let (ink, far) = if light {
-            (LIGHT, rgb(0x000000))
+        let own = [inside, outside].map(Lch::from);
+        // Neighbors on the circle of colors go together. Nearly gray has no neighbors.
+        let strong = if own[0].chroma >= own[1].chroma {
+            own[0]
         } else {
-            (dark, rgb(0xFFFFFF))
+            own[1]
         };
-        let away = |color: Color, to: Color, from: Color, ratio: f32| {
-            let steps = (0..=20).map(|i| mix(color, to, i as f32 / 20.0));
-            steps
-                .into_iter()
-                .find(|color| contrast(*color, from) >= ratio)
-                .unwrap_or(to)
+        let tint = strong.chroma.min(0.05);
+        let hue = strong.hue;
+        let inks = [(0.965, 0.25 * tint), (0.17, 0.4 * tint)];
+        let inks = inks.map(|(light, chroma)| Lch { light, chroma, hue }.color());
+        let worst = |ink: Color| contrast(ink, inside).min(contrast(ink, outside));
+        let light = worst(inks[1]) > worst(inks[0]);
+        let ink = inks[light as usize];
+        let brightest = own[0].light.max(own[1].light);
+        let middle = (own[0].light + own[1].light) / 2.0;
+        let sheet = if light {
+            Lch {
+                light: (brightest + 0.6 * (1.0 - brightest)).max(0.93),
+                chroma: 0.25 * tint,
+                hue,
+            }
+        } else {
+            Lch {
+                light: middle + 0.05,
+                chroma: tint,
+                hue,
+            }
         };
-        // A little closer to the text than the background, like a sheet above it.
-        let sheet = mix(mix(inside, outside, 0.5), ink, 0.07);
-        let surface = away(sheet, far, ink, 9.0);
-        let [hue, strength, _] = self.0[0].shares();
-        let steps = Hsv::STEPS.map(f32::from);
-        let accent = Hsv {
-            parts: [
-                (hue * steps[0]) as u8,
-                (strength.min(0.5) * steps[1]) as u8,
-                if light {
-                    Hsv::STEPS[2]
-                } else {
-                    Hsv::STEPS[2] / 2
-                },
-            ],
+        // Away from the text if the background is neither dark nor bright.
+        let surface = sheet.until(light, |color| contrast(color, ink) >= 9.0);
+        let accent = Lch {
+            light: if light { 0.52 } else { 0.78 },
+            chroma: 0.12,
+            hue: if strong.chroma < 0.02 {
+                265.0
+            } else {
+                hue + 20.0
+            },
         };
-        let to = if light { rgb(0xFFFFFF) } else { rgb(0x000000) };
         Theme {
             name: "",
             outside,
             inside,
             ink,
             surface,
-            accent: away(accent.color(), to, surface, 5.0),
-            caution: THEMES[if light { 0 } else { 4 }].caution,
+            accent: accent.until(!light, |color| contrast(color, surface) >= 5.0),
+            caution: THEMES[if light { 4 } else { 0 }].caution,
+        }
+    }
+}
+
+/// A color as people see it: how light it is from 0 to 1, how strong, and its place on the
+/// circle of colors in degrees. Steps of the same size look the same everywhere, unlike in
+/// [`Hsv`], where a yellow is far brighter than a blue of the same brightness. Known as OKLCH.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lch {
+    pub light: f32,
+    pub chroma: f32,
+    pub hue: f32,
+}
+
+impl From<Color> for Lch {
+    fn from([r, g, b, _]: Color) -> Self {
+        let linear = |c: f32| match c {
+            ..=0.04045 => c / 12.92,
+            _ => ((c + 0.055) / 1.055).powf(2.4),
+        };
+        let [r, g, b] = [r, g, b].map(linear);
+        let l = (0.412_221_46 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+        let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+        let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+        let a = 1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s;
+        let b = 0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s;
+        Self {
+            light: 0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+            chroma: a.hypot(b),
+            hue: b.atan2(a).to_degrees().rem_euclid(360.0),
+        }
+    }
+}
+
+impl Lch {
+    fn linear(self) -> [f32; 3] {
+        let (sin, cos) = self.hue.to_radians().sin_cos();
+        let (a, b) = (self.chroma * cos, self.chroma * sin);
+        let l = (self.light + 0.396_337_78 * a + 0.215_803_76 * b).powi(3);
+        let m = (self.light - 0.105_561_346 * a - 0.063_854_17 * b).powi(3);
+        let s = (self.light - 0.089_484_18 * a - 1.291_485_5 * b).powi(3);
+        [
+            4.076_741_7 * l - 3.307_711_6 * m + 0.230_969_94 * s,
+            -1.268_438 * l + 2.609_757_4 * m - 0.341_319_38 * s,
+            -0.004_196_086_3 * l - 0.703_418_6 * m + 1.707_614_7 * s,
+        ]
+    }
+
+    /// As strong as a screen can show it, with the same lightness and hue.
+    pub fn color(self) -> Color {
+        let fits = |color: &Self| {
+            let parts = color.linear();
+            parts.iter().all(|part| (-0.0005..=1.0005).contains(part))
+        };
+        let weaker = |n: u32| Self {
+            chroma: self.chroma * (1.0 - n as f32 / 32.0),
+            ..self
+        };
+        let found = (0..=32).map(weaker).find(fits).unwrap_or(weaker(32));
+        let encoded = |c: f32| match c.clamp(0.0, 1.0) {
+            c @ ..=0.003_130_8 => c * 12.92,
+            c => 1.055 * c.powf(1.0 / 2.4) - 0.055,
+        };
+        let [r, g, b] = found.linear().map(encoded);
+        [r, g, b, 1.0]
+    }
+
+    /// Lighter or darker, as little as possible, until it is good enough.
+    fn until(self, lighter: bool, enough: impl Fn(Color) -> bool) -> Color {
+        let goal = lighter as u32 as f32;
+        let steps = (0..=40).map(|n| Self {
+            light: self.light + (goal - self.light) * n as f32 / 40.0,
+            ..self
+        });
+        let mut colors = steps.map(Self::color);
+        colors
+            .find(|color| enough(*color))
+            .unwrap_or([goal, goal, goal, 1.0])
+    }
+}
+
+impl Theme {
+    /// Dark text on a bright background, as in the light mode of other programs.
+    pub fn is_light(&self) -> bool {
+        self.ink.iter().take(3).sum::<f32>() < 1.5
+    }
+
+    /// Below what is in front. A strong shadow on a bright background looks dirty.
+    pub fn shadow(&self) -> Color {
+        if self.is_light() {
+            let mut color = self.ink;
+            color[3] = 0.16;
+            color
+        } else {
+            [0.0, 0.0, 0.0, 0.38]
+        }
+    }
+
+    /// Over everything that cannot be reached now. `strength` is for a dark background.
+    pub fn veil(&self, strength: f32) -> Color {
+        let share = if self.is_light() { 0.55 } else { 1.0 };
+        [0.0, 0.0, 0.0, strength * share]
+    }
+
+    /// The same color, as light as it has to be to read text in it on the background.
+    pub fn readable(&self, color: Color) -> Color {
+        Lch::from(color).until(!self.is_light(), |color| {
+            contrast(color, self.inside).min(contrast(color, self.outside)) >= 4.5
+        })
+    }
+
+    /// Around such text. It sets it apart from photos too.
+    pub fn text_outline(&self) -> Color {
+        if self.is_light() {
+            [1.0, 1.0, 1.0, 0.85]
+        } else {
+            [0.0, 0.0, 0.0, 0.7]
         }
     }
 }
@@ -281,12 +408,49 @@ mod tests {
                     assert!(contrast(theme.accent, theme.surface) >= 4.5, "{own:?}");
                     let same = Own([one; 2]).theme();
                     assert!(contrast(same.ink, same.inside) >= 4.0, "{own:?}");
+                    // Colors of groups can be read too, as far as any text can.
+                    let best = contrast(same.ink, same.inside);
+                    for label in LABELS {
+                        let ratio = contrast(same.readable(label), same.inside);
+                        assert!(ratio >= best.min(4.5) - 0.3, "{own:?}: {ratio} of {best}");
+                    }
                 }
             }
         }
         for damaged in ["own", "own 1 2 3", "own 1 2 3 4 5 99", "own a b c d e f"] {
             assert_eq!(by_name(damaged), THEMES[0], "{damaged}");
         }
+    }
+
+    #[test]
+    fn colors_come_back_and_keep_their_hue() {
+        for hex in [0xFFFFFF, 0x000000, 0xE5484D, 0x3E8BFF, 0x808080, 0x46A758] {
+            let color = rgb(hex);
+            let back = Lch::from(color).color();
+            let far = (0..3)
+                .map(|i| (color[i] - back[i]).abs())
+                .fold(0.0, f32::max);
+            assert!(far < 0.004, "{hex:06X}: {back:?}");
+        }
+        let red = Lch::from(rgb(0xE5484D));
+        let light = Lch::from(red.until(true, |c| contrast(c, rgb(0x000000)) >= 12.0));
+        assert!((light.hue - red.hue).abs() < 4.0 && light.light > red.light);
+    }
+
+    #[test]
+    fn a_bright_background_makes_a_light_mode() {
+        let own = |parts: [u8; 3]| Own([Hsv { parts }; 2]).theme();
+        let (paper, night) = (own([40, 3, 48]), own([48, 25, 9]));
+        assert!(paper.is_light() && !night.is_light());
+        let lightness = |color: Color| Lch::from(color).light;
+        assert!(lightness(paper.surface) > 0.93);
+        assert!(lightness(night.surface) > lightness(night.inside));
+        assert!(paper.shadow()[3] < night.shadow()[3]);
+        assert!(THEMES[4].is_light() && !THEMES[0].is_light());
+        // A hint of the background, and never a strange color for gray.
+        let gray = own([0, 0, 12]);
+        assert!(Lch::from(gray.surface).chroma < 0.01);
+        assert!(Lch::from(gray.accent).chroma > 0.05);
     }
 
     #[test]

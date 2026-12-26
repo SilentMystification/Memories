@@ -7,7 +7,6 @@ use crate::icons::Icon;
 use crate::picker::Answer;
 use crate::prompts::{Prompt, Skip};
 use crate::shape::Effect;
-use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 
@@ -346,8 +345,7 @@ impl Dialog {
 /// Darker behind a dialog, and nothing there can be reached.
 impl Widgets<'_> {
     fn veil(&mut self, window: Rect, strength: f32) {
-        self.shapes
-            .rounded(window, 0.0, alpha([0.0, 0.0, 0.0, 1.0], strength));
+        self.shapes.rounded(window, 0.0, self.theme.veil(strength));
         self.block(window);
     }
 }

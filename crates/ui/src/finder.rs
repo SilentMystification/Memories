@@ -173,7 +173,8 @@ impl Finder {
             inside.w + 2.0 * inside.x,
             inside.h + 2.0 * inside.y,
         );
-        ui.shapes.rounded(window, 0.0, [0.0, 0.0, 0.0, 0.4 * shown]);
+        let veil = ui.theme.veil(0.4 * shown);
+        ui.shapes.rounded(window, 0.0, veil);
 
         let width = (WIDTH * s).min(inside.w);
         let bar = target + gap;

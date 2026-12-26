@@ -278,8 +278,12 @@ impl<'a> Widgets<'a> {
         if !self.inert {
             self.interaction.blockers.push(rect);
         }
-        self.shapes
-            .shadow(rect, radius * self.scale, 18.0 * self.scale);
+        self.shapes.shadow(
+            rect,
+            radius * self.scale,
+            18.0 * self.scale,
+            self.theme.shadow(),
+        );
         let border = alpha(self.theme.ink, 0.12);
         self.shapes.bordered(
             rect,
