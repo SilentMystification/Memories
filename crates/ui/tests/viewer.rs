@@ -6443,11 +6443,12 @@ fn a_group_gets_a_color_for_its_title() {
     };
     // Clear green, which nothing else on the canvas above the circle has.
     let green = |t: &mut Test| {
+        // The lower edge. The title is above the circle.
         let [x, y] = t.viewer.group_edge(group(t).unwrap());
         let pixels = t.bytes();
         let near = |i: usize| {
             let at = [(i % 800) as f32, (i / 800) as f32];
-            (at[0] - x).abs() < 120.0 && y - at[1] > 0.0 && y - at[1] < 40.0
+            (at[0] - x).abs() < 60.0 && at[1] < y - 105.0 && at[1] > y - 150.0
         };
         let clear = |p: &[u8]| p[1] as i32 > p[0] as i32 + 50 && p[1] as i32 > p[2] as i32 + 40;
         let all = pixels.chunks(4).enumerate();
@@ -6466,7 +6467,8 @@ fn a_group_gets_a_color_for_its_title() {
         test.until("the color", |t| color(t) == 5);
         test.input(Input::Move(Mouse, 7, [5.0, 300.0]));
         test.rest();
-        assert!(green(&mut test) > before + 15, "{}", green(&mut test));
+        let now = green(&mut test);
+        assert!(now > before + 15, "{now} after {before}");
         assert!(test.viewer.scene().marks.is_empty(), "photos have none");
         let at = test.viewer.group_edge(group(&test).unwrap());
         test.menu(kind, at);
