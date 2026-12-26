@@ -3,6 +3,14 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+ALTER TABLE photo DROP COLUMN lens;
+DROP TABLE lens;
+ALTER TABLE photo DROP COLUMN exposure;
+ALTER TABLE photo DROP COLUMN aperture;
+ALTER TABLE photo DROP COLUMN iso;
+ALTER TABLE photo DROP COLUMN bias;
+ALTER TABLE photo DROP COLUMN focal;
+ALTER TABLE photo DROP COLUMN bracket;
 DROP TABLE pair;
 ALTER TABLE thing DROP COLUMN color;
 DROP TABLE fact;

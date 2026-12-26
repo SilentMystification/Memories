@@ -15,6 +15,7 @@ pub mod fields;
 mod graph;
 mod imports;
 mod pairs;
+mod shots;
 mod sources;
 mod writer;
 

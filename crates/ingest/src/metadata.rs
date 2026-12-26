@@ -4,6 +4,7 @@ use memories_codec::develop;
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
 use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
+use memories_core::Shot;
 use memories_video::{time, Info, Taken};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -26,6 +27,8 @@ pub struct Metadata {
     pub device: Option<String>,
     /// Latitude and longitude in millionths of a degree.
     pub location: Option<[i32; 2]>,
+    pub shot: Shot,
+    pub lens: Option<String>,
     /// Marked as Adobe RGB. Cameras often do not embed a profile then.
     pub adobe_rgb: bool,
     /// Milliseconds that a video lasts, or 0.
@@ -86,6 +89,8 @@ impl Metadata {
             taken: taken.or(written).or_else(|| time::in_name(name)),
             device: device.or_else(|| joined(video.make, video.model)),
             location: location.or(video.location),
+            shot: Shot::default(),
+            lens: None,
             adobe_rgb: false,
             duration: video.duration,
         }
@@ -180,6 +185,8 @@ impl Metadata {
             taken: None,
             device: None,
             location: None,
+            shot: Shot::default(),
+            lens: None,
             adobe_rgb: false,
             duration: 0,
         };
@@ -198,6 +205,8 @@ impl Metadata {
             .into_iter()
             .find_map(|tag| seconds(ascii(field(tag)?)?));
         out.device = device_name(field(Tag::Make), field(Tag::Model));
+        out.shot = shot(&field);
+        out.lens = field(Tag::LensModel).and_then(|value| name(Some(value)));
         let gps = [
             Tag::GPSLatitudeRef,
             Tag::GPSLatitude,
@@ -208,6 +217,36 @@ impl Metadata {
         let index = field(Tag::InteroperabilityIndex).and_then(ascii);
         out.adobe_rgb = index.is_some_and(|name| name.starts_with(b"R03"));
         Some(out)
+    }
+}
+
+/// Numbers that make no sense are the same as none.
+fn shot<'a>(field: &dyn Fn(Tag) -> Option<&'a Value>) -> Shot {
+    let number = |tag, factor: f64, most: f64| {
+        let number = match field(tag)? {
+            Value::Rational(parts) => parts.first().filter(|v| v.denom != 0)?.to_f64(),
+            Value::SRational(parts) => parts.first().filter(|v| v.denom != 0)?.to_f64(),
+            value => value.get_uint(0)? as f64,
+        };
+        let number = (number * factor).round();
+        (number.abs() <= most).then_some(number)
+    };
+    let iso = number(Tag::PhotographicSensitivity, 1.0, 1e7).unwrap_or(0.0);
+    // There is no room for more in the usual place.
+    let more = || number(Tag::RecommendedExposureIndex, 1.0, 1e7);
+    let iso = if iso == 65_535.0 {
+        more().unwrap_or(iso)
+    } else {
+        iso
+    };
+    let exact = |tag, factor, most: u32| number(tag, factor, most as f64).unwrap_or(0.0).max(0.0);
+    Shot {
+        time: exact(Tag::ExposureTime, 1e6, u32::MAX) as u32,
+        aperture: exact(Tag::FNumber, 100.0, u16::MAX.into()) as u16,
+        iso: iso as u32,
+        bias: number(Tag::ExposureBiasValue, 100.0, 3000.0).unwrap_or(0.0) as i16,
+        focal: exact(Tag::FocalLength, 10.0, u16::MAX.into()) as u16,
+        bracket: number(Tag::ExposureMode, 1.0, 2.0) == Some(2.0),
     }
 }
 
@@ -258,14 +297,17 @@ fn ascii(value: &Value) -> Option<&[u8]> {
     }
 }
 
+fn name(value: Option<&Value>) -> Option<String> {
+    let text = String::from_utf8_lossy(ascii(value?)?);
+    let text: String = text.chars().filter(|c| !c.is_control()).take(64).collect();
+    let text = text.trim().to_owned();
+    // Of a lens without electronics, cameras write dashes.
+    let known = text.chars().any(char::is_alphanumeric);
+    known.then_some(text)
+}
+
 fn device_name(make: Option<&Value>, model: Option<&Value>) -> Option<String> {
-    let text = |value: Option<&Value>| {
-        let text = String::from_utf8_lossy(ascii(value?)?);
-        let text: String = text.chars().filter(|c| !c.is_control()).take(64).collect();
-        let text = text.trim().to_owned();
-        (!text.is_empty()).then_some(text)
-    };
-    joined(text(make), text(model))
+    joined(name(make), name(model))
 }
 
 /// Make and model, without the make repeated: `NIKON CORPORATION` and
@@ -312,9 +354,70 @@ mod tests {
                 taken,
                 orientation,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         })
+    }
+
+    #[test]
+    fn reads_the_exposure() {
+        let shot = memories_testkit::exif::Shot {
+            time: [1, 250],
+            aperture: [56, 10],
+            iso: 400,
+            bias: [-7, 10],
+            focal: 24,
+            bracket: true,
+            lens: "FE 24-105mm F4 G OSS",
+        };
+        let read = |shot| {
+            let file = jpeg(&JpegSpec {
+                width: 60,
+                height: 40,
+                exif: Some(Exif {
+                    make: "SONY",
+                    model: "ILCE-7M4",
+                    taken: "2024:06:03 12:30:05",
+                    orientation: 1,
+                    gps: Some([48.0, 11.0]),
+                    shot: Some(shot),
+                }),
+                ..Default::default()
+            });
+            Metadata::parse(&file).unwrap()
+        };
+        let found = read(shot);
+        let expected = Shot {
+            time: 4000,
+            aperture: 560,
+            iso: 400,
+            bias: -70,
+            focal: 240,
+            bracket: true,
+        };
+        assert_eq!(found.shot, expected);
+        assert_eq!(found.lens.as_deref(), Some("FE 24-105mm F4 G OSS"));
+        assert!(found.taken.is_some() && found.location.is_some());
+        // A lens without electronics, and numbers without sense.
+        let found = read(memories_testkit::exif::Shot {
+            time: [1, 0],
+            aperture: [0, 0],
+            bias: [i32::MIN, 1],
+            focal: u32::MAX,
+            bracket: false,
+            lens: "----",
+            ..shot
+        });
+        let iso = 400;
+        assert_eq!(
+            found.shot,
+            Shot {
+                iso,
+                ..Default::default()
+            }
+        );
+        assert_eq!(found.lens, None);
     }
 
     #[test]
@@ -327,6 +430,8 @@ mod tests {
             taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
             device: Some("NIKON D750".into()),
             location: None,
+            shot: Shot::default(),
+            lens: None,
             adobe_rgb: false,
             duration: 0,
         };
@@ -353,6 +458,7 @@ mod tests {
                     taken: "2024:06:03 12:30:05",
                     orientation: 1,
                     gps: Some(at),
+                    shot: None,
                 }),
                 ..Default::default()
             });
@@ -444,6 +550,8 @@ mod tests {
             taken: Some(19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5),
             device: Some("Apple iPhone 15 Pro".into()),
             location: None,
+            shot: Shot::default(),
+            lens: None,
             adobe_rgb: false,
             duration: 0,
         };

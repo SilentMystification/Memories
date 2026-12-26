@@ -197,6 +197,7 @@ fn make_large(folder: &Path) {
                 taken: "2024:05:01 12:00:00",
                 orientation,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         });

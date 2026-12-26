@@ -1,6 +1,7 @@
 //! Searches for photos that may be the same picture, although one of them was turned, cropped or
 //! made brighter, or has another time. They are only told to the user, who decides.
 
+use crate::brackets::exposed_differently;
 use crate::duplicates::{are_two_shots, picture, unpack, BATCH};
 use memories_catalog::{Columns, NO_DATE, NO_DEVICE};
 use memories_codec::image::{Image, Rgba};
@@ -92,6 +93,7 @@ fn can_be(photos: &Columns, a: usize, b: usize) -> bool {
     let known = x != NO_DEVICE && y != NO_DEVICE;
     present(a)
         && present(b)
+        && !exposed_differently(photos, a, b)
         && !(known && (x != y || time(photos, a, b) == Time::Different))
         && photos.told_same(photos.id[a], photos.id[b]).is_none()
 }

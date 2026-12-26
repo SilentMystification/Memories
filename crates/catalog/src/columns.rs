@@ -5,7 +5,7 @@ use crate::facts::Facts;
 use crate::fields::Fields;
 use crate::imports::Imports;
 use crate::pairs::Pairs;
-use memories_core::{FolderId, PhotoId};
+use memories_core::{FolderId, PhotoId, Shot};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -177,6 +177,9 @@ pub struct Columns {
     pub missing: Column<bool>,
     /// See [`crate::Import::id`].
     pub import: Column<u32>,
+    pub shot: Column<Shot>,
+    /// The number of a lens in [`crate::Snapshot::lenses`], or 0.
+    pub lens: Column<u32>,
     /// Photos that the user changed.
     pub edited: AllEdited,
     /// What the user has said about photos. It is in `device` and `taken` already.
@@ -205,6 +208,8 @@ pub(crate) struct Row {
     pub condition: Condition,
     pub missing: bool,
     pub import: u32,
+    pub shot: Shot,
+    pub lens: u32,
 }
 
 impl Columns {
@@ -257,6 +262,8 @@ impl Columns {
                 self.condition.set(i, row.condition);
                 self.missing.set(i, row.missing);
                 self.import.set(i, row.import);
+                self.shot.set(i, row.shot);
+                self.lens.set(i, row.lens);
             }
             None => {
                 debug_assert!(self.id.last().is_none_or(|&last| last < row.id));
@@ -279,6 +286,8 @@ impl Columns {
                 self.condition.push(row.condition);
                 self.missing.push(row.missing);
                 self.import.push(row.import);
+                self.shot.push(row.shot);
+                self.lens.push(row.lens);
             }
         }
     }
@@ -328,6 +337,8 @@ impl Columns {
         filter(&mut self.condition, &keep);
         filter(&mut self.missing, &keep);
         filter(&mut self.import, &keep);
+        filter(&mut self.shot, &keep);
+        filter(&mut self.lens, &keep);
     }
 }
 
@@ -338,6 +349,8 @@ pub struct Snapshot {
     pub version: u64,
     pub folders: Arc<Vec<Folder>>,
     pub devices: Arc<Vec<Device>>,
+    /// By name and number, like the devices.
+    pub lenses: Arc<Vec<Device>>,
     pub photos: Arc<Columns>,
     pub fields: Arc<Fields>,
     /// The times in `photos` are corrected by these already.

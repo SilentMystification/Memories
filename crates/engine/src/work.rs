@@ -1043,6 +1043,8 @@ impl Context {
                     taken: photo.taken,
                     device: None,
                     location: photo.location,
+                    shot: Default::default(),
+                    lens: None,
                     width: photo.width,
                     height: photo.height,
                     duration: 0,
@@ -1318,15 +1320,16 @@ impl Context {
             if cancelled() {
                 break;
             }
-            let (location, size) = if album::find(&self.album, &photo.path).is_some() {
-                (None, None)
+            let (location, size, shot, lens) = if album::find(&self.album, &photo.path).is_some() {
+                (None, None, Default::default(), None)
             } else {
                 // One that cannot be read now is tried again after the next scan.
                 let read = || memories_ingest::read_metadata(&photo.path).ok();
                 let Some(metadata) = self.guarded(read) else {
                     continue;
                 };
-                (metadata.location, Some((metadata.width, metadata.height)))
+                let size = Some((metadata.width, metadata.height));
+                (metadata.location, size, metadata.shot, metadata.lens)
             };
             *found = true;
             known.push(Located {
@@ -1334,6 +1337,8 @@ impl Context {
                 source_key: photo.source_key,
                 location,
                 size,
+                shot,
+                lens,
             });
         }
         self.catalog.set_located(known).wait().ok()?;
@@ -2046,6 +2051,8 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
         taken: metadata.taken,
         device: metadata.device,
         location: metadata.location,
+        shot: metadata.shot,
+        lens: metadata.lens,
         width: metadata.width,
         height: metadata.height,
         duration: metadata.duration,

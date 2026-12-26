@@ -1,3 +1,4 @@
+use crate::brackets::{without_brackets, Brackets};
 use crate::nest;
 use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
@@ -111,6 +112,9 @@ pub struct Scene {
     /// Photos taken in quick succession, by the one that is shown for them. That one is
     /// among them.
     pub bursts: HashMap<PhotoId, Vec<PhotoId>>,
+    /// Photos of the same scene with different exposures, from the darkest to the brightest, by
+    /// the one that is shown for them.
+    pub brackets: HashMap<PhotoId, Vec<PhotoId>>,
     /// Counts all photos of a burst. All zero for a window of its own.
     pub numbers: Numbers,
     /// Empty for a window of its own.
@@ -543,8 +547,15 @@ pub(crate) fn build(
     let step = scope("layout: numbers").of(once.len());
     let numbers = Numbers::count(&photos, &once, &versions, &marks);
     drop(step);
-    let (bursts, others) = if bursts && !all {
-        without_bursts(&photos, &mut once, &marks)
+    // Always, because each photo of a series is only a part of the picture.
+    let (brackets, mut others) = match all {
+        true => Default::default(),
+        false => without_brackets(&photos, &mut once, &marks),
+    };
+    let bursts = if bursts && !all {
+        let (bursts, more) = without_bursts(&photos, &mut once, &marks, &brackets);
+        others.extend(more);
+        bursts
     } else {
         Default::default()
     };
@@ -652,6 +663,7 @@ pub(crate) fn build(
     scene.hints = hints;
     scene.numbers = numbers;
     scene.bursts = bursts;
+    scene.brackets = brackets;
     if !all {
         scene.add_troubles(&versions);
         scene = scene.with_versions(versions);
@@ -1084,6 +1096,7 @@ fn without_bursts(
     photos: &Columns,
     shown: &mut Vec<u32>,
     marks: &HashMap<PhotoId, Mark>,
+    brackets: &Brackets,
 ) -> (HashMap<PhotoId, Vec<PhotoId>>, HashSet<u32>) {
     let camera = |row: u32| {
         let i = row as usize;
@@ -1096,6 +1109,7 @@ fn without_bursts(
         .copied()
         .filter(|&row| taken(row) != NO_DATE && photos.device[row as usize] != NO_DEVICE)
         .filter(|&row| !photos.is_video(row as usize))
+        .filter(|&row| !brackets.contains_key(&photos.id[row as usize]))
         .collect();
     rows.sort_unstable_by_key(|&row| (camera(row), taken(row), row));
     let near = |a: &u32, b: &u32| camera(*a) == camera(*b) && taken(*b) - taken(*a) <= BURST_GAP;
@@ -1310,6 +1324,7 @@ fn assemble(
         search: String::new(),
         hints: Vec::new(),
         bursts: HashMap::new(),
+        brackets: HashMap::new(),
         numbers: Numbers::default(),
         duplicates: duplicates.is_some(),
         epoch,
@@ -1460,6 +1475,8 @@ mod tests {
             facts: Default::default(),
             pairs: Default::default(),
             import: vec![0; count].into(),
+            shot: vec![Default::default(); count].into(),
+            lens: vec![0; count].into(),
         };
         Snapshot {
             photos: Arc::new(photos),

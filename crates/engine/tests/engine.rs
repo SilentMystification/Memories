@@ -38,6 +38,7 @@ fn write_photo_at(path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
             ),
             orientation: if seed == 0 { 6 } else { 1 },
             gps,
+            shot: None,
         }),
         ..Default::default()
     });
@@ -957,6 +958,78 @@ fn finds_identical_and_converted_copies() {
     ui.engine.find_duplicates();
     ui.until("no duplicates", |ui| ui.duplicates_found == [2, 0]);
     assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn exposures_of_the_same_scene_are_one_picture() {
+    use memories_testkit::exif::Shot;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    write_photo(&photos.join("0.jpg"), 3, 1);
+    // From the middle to both sides, as cameras do it.
+    let shots = [(250, 0), (500, -1), (125, 1), (1000, -2), (60, 2)];
+    for (i, (time, bias)) in shots.into_iter().enumerate() {
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed: 7,
+            exif: Some(Exif {
+                make: "SONY",
+                model: "ILCE-7M4",
+                taken: &format!("2024:07:01 12:00:0{}", i / 3),
+                orientation: 1,
+                gps: None,
+                shot: Some(Shot {
+                    time: [1, time],
+                    aperture: [8, 1],
+                    iso: 100,
+                    bias: [bias, 1],
+                    focal: 24,
+                    bracket: true,
+                    lens: "FE 24-105mm F4 G OSS",
+                }),
+            }),
+            ..Default::default()
+        });
+        fs::write(photos.join(format!("DSC0100{i}.jpg")), file).unwrap();
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("one picture for all five", |ui| {
+        ui.scene.snapshot.photos.len() == 6 && ui.scene.base.len() == 2 && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.brackets.len(), 1);
+    assert!(ui.scene.bursts.is_empty());
+    let (shown, all) = ui.scene.brackets.iter().next().unwrap();
+    let (shown, all) = (*shown, all.clone());
+    let columns = &ui.scene.snapshot.photos;
+    let biases: Vec<i16> = all
+        .iter()
+        .map(|photo| columns.shot[columns.position(*photo).unwrap()].bias)
+        .collect();
+    assert_eq!(biases, [-200, -100, 0, 100, 200]);
+    assert_eq!(shown, all[2]);
+    let lens = columns.lens[columns.position(shown).unwrap()];
+    let lenses = &ui.scene.snapshot.lenses;
+    assert!(lenses
+        .iter()
+        .any(|known| known.id == lens && known.name.starts_with("FE 24")));
+
+    // They look the same here, and still nobody is asked whether they are.
+    ui.until("thumbnails on the disk", |ui| {
+        let prints = &ui.scene.snapshot.photos.fingerprint;
+        prints.iter().all(|print| *print != 0)
+    });
+    ui.engine.find_duplicates();
+    ui.until("the search", |ui| ui.duplicates_found == [0]);
+    assert!(ui.scene.snapshot.photos.pairs.is_empty());
+    // The user picks another one.
+    ui.engine.assign(vec![all[4]], "Flag", "Picked");
+    ui.until("the picked one", |ui| {
+        ui.scene.brackets.contains_key(&all[4])
+    });
+    assert_eq!(ui.scene.base.len(), 2);
 }
 
 fn write_png(path: &Path, image: &memories_codec::image::Image) {
@@ -2050,6 +2123,7 @@ fn bursts_are_shown_as_one_photo() {
                 taken: &format!("2024:06:03 12:00:{seed:02}"),
                 orientation: 1,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         });
@@ -3133,6 +3207,7 @@ fn photos_of_this_day_are_mentioned_once_a_day() {
                 taken: &format!("{} 12:00:00", day.replace('-', ":")),
                 orientation: 1,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         });
@@ -3444,6 +3519,7 @@ fn photos_are_changed_without_changing_their_files() {
                 taken: "2024:06:03 12:00:00",
                 orientation,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         })
@@ -3914,6 +3990,7 @@ fn shots_of_the_same_second_are_no_copies() {
                 taken: "2024:06:03 12:00:01",
                 orientation: 1,
                 gps: None,
+                shot: None,
             }),
             ..Default::default()
         });

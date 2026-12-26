@@ -1103,6 +1103,8 @@ mod tests {
                 facts: Default::default(),
                 pairs: Default::default(),
                 import: vec![1, 2, 2, 0].into(),
+                shot: vec![Default::default(); 4].into(),
+                lens: vec![0; 4].into(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![

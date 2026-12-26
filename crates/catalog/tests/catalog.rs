@@ -19,6 +19,8 @@ fn photo(path: &str) -> NewPhoto {
         width: 6000,
         height: 4000,
         duration: 0,
+        shot: Default::default(),
+        lens: None,
     }
 }
 
@@ -1166,17 +1168,23 @@ fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::
         source_key,
         location,
         size: None,
+        shot: Default::default(),
+        lens: None,
     };
     all.into_iter().map(one).collect()
 }
 
 #[test]
-fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
+fn photos_of_cameras_are_looked_at_again_after_an_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
     let catalog = Catalog::open(&path).unwrap();
     let folder = catalog.add_folder("/p".into()).wait().unwrap();
-    let new = vec![photo("a.ARW"), photo("b.jpg"), photo("c.arw.jpg")];
+    let nothing = NewPhoto {
+        device: None,
+        ..photo("b.jpg")
+    };
+    let new = vec![photo("a.ARW"), nothing, photo("c.jpg")];
     let ids = catalog.put_photos(folder, new).wait().unwrap();
     let before = catalog.snapshot();
     assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
@@ -1191,16 +1199,22 @@ fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
     let catalog = Catalog::open(&path).unwrap();
     assert_eq!(catalog.snapshot().photos, before.photos);
     let waiting = catalog.unlocated(PhotoId(0), 9).unwrap();
-    assert_eq!(waiting.len(), 1);
-    assert_eq!(waiting[0].photo, ids[0]);
+    let photos: Vec<PhotoId> = waiting.iter().map(|waiting| waiting.photo).collect();
+    assert_eq!(
+        photos,
+        [ids[0], ids[2]],
+        "how they were exposed is not known yet"
+    );
     let found = memories_catalog::Located {
         photo: ids[0],
         source_key: waiting[0].source_key,
         location: None,
         size: Some((9504, 6336)),
+        shot: Default::default(),
+        lens: None,
     };
     catalog.set_located(vec![found]).wait().unwrap();
-    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
+    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 1);
     drop(catalog);
     let photos = Catalog::open(&path).unwrap().snapshot().photos;
     assert_eq!((photos.width[0], photos.height[0]), (9504, 6336));

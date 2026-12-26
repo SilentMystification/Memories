@@ -49,6 +49,7 @@ fn reads_past_exif() {
             taken: "2024:06:03 12:30:00",
             orientation: 6,
             gps: None,
+            shot: None,
         }),
         ..Default::default()
     });

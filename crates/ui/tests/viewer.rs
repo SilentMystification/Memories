@@ -4282,6 +4282,7 @@ impl Test {
                     taken,
                     orientation: 1,
                     gps: None,
+                    shot: None,
                 }),
                 ..Default::default()
             });
@@ -4736,6 +4737,77 @@ impl Test {
             self.frame();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+#[test]
+fn a_series_of_exposures_opens_from_the_menu() {
+    /// From menu.rs.
+    const BRACKET: u64 = 1721;
+    let Some(mut test) = Test::new() else {
+        return;
+    };
+    for (i, (time, bias)) in [(250, 0), (500, -1), (125, 1)].into_iter().enumerate() {
+        let shot = memories_testkit::exif::Shot {
+            time: [1, time],
+            aperture: [8, 1],
+            iso: 100,
+            bias: [bias, 1],
+            focal: 24,
+            bracket: true,
+            lens: "FE 24-105mm F4 G OSS",
+        };
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed: 20 + i as u64,
+            exif: Some(Exif {
+                make: "SONY",
+                model: "ILCE-7M4",
+                taken: "2024:07:01 12:00:00",
+                orientation: 1,
+                gps: None,
+                shot: Some(shot),
+            }),
+            ..Default::default()
+        });
+        std::fs::write(test.photos.join(format!("DSC0100{i}.jpg")), file).unwrap();
+    }
+    test.input(Input::Key(Key::Rescan));
+    test.until("the series", |t| {
+        let scene = t.viewer.scene();
+        scene.base.len() == 10 && scene.brackets.len() == 1 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    let scene = test.viewer.scene();
+    let shown = *scene.brackets.keys().next().unwrap();
+    let index = (0..10).find(|i| scene.photo_id(*i) == shown).unwrap();
+    for kind in [Mouse, Touch] {
+        test.open(index);
+        let at = test.viewer.photo_position(index);
+        test.input(Input::Secondary(at));
+        test.rest();
+        assert!(test.there(BRACKET));
+        let details = test.center(MENU_DETAILS);
+        test.input(Input::Down(kind, 7, details));
+        test.input(Input::Up(kind, 7, details));
+        test.until("how it was exposed", |t| {
+            let text = t.viewer.message().unwrap_or_default();
+            text.contains("1/250 s · f/8 · ISO 100 · 24 mm · FE 24-105mm")
+        });
+        test.input(Input::Key(Key::Escape));
+        test.open(index);
+        let at = test.viewer.photo_position(index);
+        test.input(Input::Secondary(at));
+        test.rest();
+        let entry = test.center(BRACKET);
+        test.input(Input::Down(kind, 7, entry));
+        test.input(Input::Up(kind, 7, entry));
+        test.frame();
+        let opened = test.viewer.take_actions();
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        test.input(Input::Key(Key::Escape));
+        test.rest();
     }
 }
 
@@ -6018,6 +6090,7 @@ impl Test {
                     taken: &taken,
                     orientation: 1,
                     gps: Some(*at),
+                    shot: None,
                 }),
                 ..Default::default()
             });

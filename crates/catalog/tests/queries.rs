@@ -18,6 +18,8 @@ fn photo(path: &str) -> NewPhoto {
         width: 600,
         height: 400,
         duration: 0,
+        shot: Default::default(),
+        lens: None,
     }
 }
 
@@ -644,6 +646,8 @@ fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::
         source_key,
         location,
         size: None,
+        shot: Default::default(),
+        lens: None,
     };
     all.into_iter().map(one).collect()
 }

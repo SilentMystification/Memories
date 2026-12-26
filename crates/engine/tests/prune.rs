@@ -22,6 +22,7 @@ fn photo(seed: u64, dated: bool) -> Vec<u8> {
         taken: &taken,
         orientation: 1,
         gps: None,
+        shot: None,
     });
     jpeg(&JpegSpec {
         width: 300,

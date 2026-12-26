@@ -36,6 +36,8 @@ fn photo(path: &str) -> NewPhoto {
         width: 6,
         height: 4,
         duration: 0,
+        shot: Default::default(),
+        lens: None,
     }
 }
 
@@ -69,6 +71,8 @@ fn use_all(c: &Catalog) {
         source_key: key,
         location: None,
         size: Some((3, 2)),
+        shot: Default::default(),
+        lens: None,
     };
     c.set_located(vec![located]).wait().unwrap();
     c.set_conditions(vec![Found {

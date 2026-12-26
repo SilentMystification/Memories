@@ -63,6 +63,7 @@ fn main() {
                             taken: &taken,
                             orientation: 1,
                             gps: gps.filter(|_| make != "SONY"),
+                            shot: None,
                         }),
                         ..Default::default()
                     });

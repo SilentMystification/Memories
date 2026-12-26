@@ -5,6 +5,7 @@
 //! and gives the work to a [`memories_scheduler::Scheduler`].
 
 mod album;
+mod brackets;
 mod bring;
 mod cameras;
 mod clock;
@@ -63,7 +64,9 @@ pub use memories_cluster::{
     MOST_CRITERIA, ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
-pub use memories_core::{Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, ThumbSize};
+pub use memories_core::{
+    Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
+};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;

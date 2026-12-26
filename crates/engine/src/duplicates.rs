@@ -1,5 +1,6 @@
 //! Searches the whole library for copies of the same picture.
 
+use crate::brackets::exposed_differently;
 use crate::possible::{pictures, Search};
 use memories_catalog::{Columns, Condition, Snapshot, NO_DATE, NO_DEVICE};
 use memories_codec::{bc1, image::Image};
@@ -69,6 +70,9 @@ pub(crate) struct Found {
 /// copy has another size or type, the name of the original, or needs clearly less space. One
 /// that was damaged has exactly as many bytes, which two shots practically never have.
 pub(crate) fn are_two_shots(photos: &Columns, a: usize, b: usize) -> bool {
+    if exposed_differently(photos, a, b) {
+        return true;
+    }
     let camera = photos.device[a] != NO_DEVICE && photos.device[a] == photos.device[b];
     let time = photos.taken[a] != NO_DATE && photos.taken[a] == photos.taken[b];
     let form = photos.whole(a) == photos.whole(b) && photos.kinds[a] == photos.kinds[b];

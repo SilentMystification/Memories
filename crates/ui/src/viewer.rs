@@ -39,8 +39,8 @@ use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
     fields, groups_around, import_label, is_lightroom_catalog, Backup, Compared, Criterion,
-    EditChange, ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source,
-    Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    EditChange, ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Shot,
+    Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -2582,6 +2582,16 @@ impl Viewer {
                 };
                 self.open_view(shared, view, window);
             }
+            Choice::Bracket(index) => {
+                let shots = self.scene.brackets.get(&self.scene.photo_id(index));
+                let view = View {
+                    title: "Exposures".into(),
+                    photos: shots.cloned().unwrap_or_default(),
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, window);
+            }
             Choice::Copies(index) => {
                 let view = View {
                     title: "Versions".into(),
@@ -2689,6 +2699,12 @@ impl Viewer {
         }
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
+        parts.extend(exposure(&photos.shot[row]));
+        let lens = snapshot
+            .lenses
+            .iter()
+            .find(|lens| lens.id == photos.lens[row]);
+        parts.extend(lens.map(|lens| lens.name.clone()));
         let imports = &snapshot.imports;
         let import = imports
             .iter()
@@ -3682,15 +3698,18 @@ impl Viewer {
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             let copies = self.scene.copies[index];
-            let burst = self.scene.bursts.get(&self.scene.photo_id(index));
-            if copies < 2 && burst.is_none() {
+            let photo = self.scene.photo_id(index);
+            let burst = self.scene.bursts.get(&photo);
+            let bracket = self.scene.brackets.get(&photo);
+            if copies < 2 && burst.is_none() && bracket.is_none() {
                 continue;
             }
             let [x, y] = self.photo_position(index);
             let photo = &self.scene.base[index];
-            let text = match burst {
-                Some(shots) => format!("{} shots", shots.len()),
-                None => format!("×{copies}"),
+            let text = match (burst, bracket) {
+                (Some(shots), _) => format!("{} shots", shots.len()),
+                (None, Some(shots)) => format!("{} exposures", shots.len()),
+                (None, None) => format!("×{copies}"),
             };
             let size = 13.0 * s;
             let width = shared.text.width(&text, size) + 14.0 * s;
@@ -4788,6 +4807,46 @@ fn consolidate(shared: &Shared, unique: bool) -> Ask {
     ask.button("Consolidate", Answer::Consolidate(false))
         .blocked(why)
         .warn(tight)
+}
+
+/// Such as "1/250 s · f/8 · ISO 100 · 24 mm · +1 EV". Empty without any of it.
+fn exposure(shot: &Shot) -> Vec<String> {
+    let tenth = |number: f32| {
+        let text = format!("{number:.1}");
+        text.strip_suffix(".0").map(str::to_owned).unwrap_or(text)
+    };
+    let seconds = shot.time as f32 / 1e6;
+    let time = match shot.time {
+        1..300_000 => format!("1/{} s", tenth_or_whole(1.0 / seconds)),
+        _ => format!("{} s", tenth(seconds)),
+    };
+    let bias = shot.bias as f32 / 100.0;
+    let sign = if bias > 0.0 { "+" } else { "−" };
+    [
+        (shot.time > 0, time),
+        (
+            shot.aperture > 0,
+            format!("f/{}", tenth(shot.aperture as f32 / 100.0)),
+        ),
+        (shot.iso > 0, format!("ISO {}", shot.iso)),
+        (
+            shot.focal > 0,
+            format!("{} mm", tenth(shot.focal as f32 / 10.0)),
+        ),
+        (shot.bias != 0, format!("{sign}{} EV", tenth(bias.abs()))),
+    ]
+    .into_iter()
+    .filter(|(known, _)| *known)
+    .map(|(_, text)| text)
+    .collect()
+}
+
+/// The part of a second as cameras show it, such as 250 or 2.5.
+fn tenth_or_whole(number: f32) -> String {
+    match number < 9.5 && (number - number.round()).abs() > 0.05 {
+        true => format!("{number:.1}"),
+        false => format!("{}", number.round()),
+    }
 }
 
 #[cfg(test)]

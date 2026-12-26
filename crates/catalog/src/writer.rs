@@ -3,8 +3,8 @@ use crate::columns::{
     NO_DEVICE, NO_LOCATION,
 };
 use crate::imports::Batch;
-use crate::{clocks, edits, facts, fields, graph, imports, pairs, sources, Error};
-use memories_core::{FolderId, PhotoId};
+use crate::{clocks, edits, facts, fields, graph, imports, pairs, shots, sources, Error};
+use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
 use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 22;
+pub(crate) const FORMAT: i64 = 23;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -142,6 +142,8 @@ pub struct NewPhoto {
     pub device: Option<String>,
     /// Latitude and longitude in millionths of a degree.
     pub location: Option<[i32; 2]>,
+    pub shot: Shot,
+    pub lens: Option<String>,
     pub width: u32,
     pub height: u32,
     /// Milliseconds that a video lasts, or 0.
@@ -166,6 +168,8 @@ pub struct Located {
     pub location: Option<[i32; 2]>,
     /// As displayed, if that is to be stored again.
     pub size: Option<(u32, u32)>,
+    pub shot: Shot,
+    pub lens: Option<String>,
 }
 
 /// Hash of a whole photo file.
@@ -275,6 +279,7 @@ impl Catalog {
                 facts::upgrade(&db)?;
                 fields::add_colors(&db)?;
                 pairs::upgrade(&db)?;
+                shots::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -299,6 +304,7 @@ impl Catalog {
                     facts::upgrade,
                     fields::add_colors,
                     pairs::upgrade,
+                    shots::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1020,6 +1026,24 @@ impl Catalog {
                 }
             }
             drop(update);
+            let mut lenses = shots::Lenses::new(&w.state.lenses);
+            let mut taken = Vec::new();
+            for found in &new {
+                let lens = lenses.number(&w.db, found.lens.as_deref())?;
+                shots::set(&w.db, found.photo, found.shot, lens)?;
+                let row = w.state.photos.position(found.photo);
+                let known = |row| (w.state.photos.shot[row], w.state.photos.lens[row]);
+                let changed = row.filter(|row| known(*row) != (found.shot, lens));
+                taken.extend(changed.map(|row| (row, found.shot, lens)));
+            }
+            lenses.publish(&mut w.state.lenses);
+            if !taken.is_empty() {
+                let photos = Arc::make_mut(&mut w.state.photos);
+                for (row, shot, lens) in taken {
+                    photos.shot.set(row, shot);
+                    photos.lens.set(row, lens);
+                }
+            }
             let known = &w.state.photos;
             let changes = |found: &Located, row: usize| {
                 let moved = found.location.is_some_and(|at| at != known.location[row]);
@@ -1231,6 +1255,7 @@ impl Writer {
             .map(|d| (d.name.as_str(), d.id))
             .collect();
         let mut new_devices = Vec::new();
+        let mut lenses = shots::Lenses::new(&self.state.lenses);
         let mut rows = Vec::with_capacity(photos.len());
         let mut insert_device = self
             .db
@@ -1286,6 +1311,8 @@ impl Writer {
                 |r| r.get(0),
             )?;
             set_raw(&self.db, PhotoId(id as u64), folder, photo.raw.as_ref())?;
+            let lens = lenses.number(&self.db, photo.lens.as_deref())?;
+            shots::set(&self.db, PhotoId(id as u64), photo.shot, lens)?;
             // Kept until the new contents are known: if they turn out to be
             // damaged, the copies can still take their place.
             let old = &self.state.photos;
@@ -1301,6 +1328,8 @@ impl Writer {
                 ),
                 device: device.unwrap_or(NO_DEVICE),
                 location: photo.location.unwrap_or(NO_LOCATION),
+                shot: photo.shot,
+                lens,
                 width: photo.width,
                 height: photo.height,
                 source_key,
@@ -1340,6 +1369,7 @@ impl Writer {
                 }
             }
         }
+        lenses.publish(&mut self.state.lenses);
         if !new_devices.is_empty() {
             Arc::make_mut(&mut self.state.devices).extend(new_devices);
         }
@@ -1642,7 +1672,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
                 file_size, fingerprint, picture, condition, latitude, longitude,
-                raw_size, path, raw_path, duration, import
+                raw_size, path, raw_path, duration, import,
+                exposure, aperture, iso, bias, focal, bracket, lens
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1665,6 +1696,8 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
             duration: r.get(18)?,
             import: r.get(19)?,
+            shot: shots::read(r, 20)?,
+            lens: r.get::<_, Option<u32>>(26)?.unwrap_or(0),
             name: r.get_ref(16)?.as_str().map_or(0, shot_name),
             // Without making a text of each path.
             kinds: [16, 17].map(|column| {
@@ -1689,6 +1722,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         version: 0,
         folders: Arc::new(folders),
         devices: Arc::new(devices),
+        lenses: Arc::new(shots::load(db)?),
         photos: Arc::new(photos),
         fields: Arc::new(fields::load(db)?),
         clocks: Arc::new(clocks),

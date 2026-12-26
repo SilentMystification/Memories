@@ -90,6 +90,8 @@ pub enum Choice {
     Delete(u32),
     /// Picked, rejected, or neither of them.
     Flag(usize, Option<bool>),
+    /// All exposures of the same picture.
+    Bracket(usize),
     /// All photos of the same burst.
     Burst(usize),
     /// 0 takes them away.
@@ -109,6 +111,7 @@ const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
 pub const NEST: Id = 1720;
+pub const BRACKET: Id = 1721;
 const DELETE: Id = 919;
 const PHOTO_TAB: Id = 908;
 const GROUP_TAB: Id = 909;
@@ -234,6 +237,11 @@ impl Menu {
             } else if scene.copies_of(index).len() > 1 {
                 let label = format!("Show {}", scene.kinds(index).join(" and "));
                 add(COPIES, &label, Choice::Copies(index));
+            }
+            let bracket = scene.photo_at(index).and_then(|id| scene.brackets.get(&id));
+            if let Some(shots) = bracket {
+                let label = format!("Show {} exposures", shots.len());
+                add(BRACKET, &label, Choice::Bracket(index));
             }
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());
