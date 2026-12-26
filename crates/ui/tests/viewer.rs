@@ -132,6 +132,7 @@ impl Test {
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
         shared.set_fonts(Fonts::load(""));
+        shared.any_space = true;
         let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
             photos,
@@ -1421,10 +1422,26 @@ fn a_notice_can_be_silenced_and_brought_back() {
     let Some(mut test) = Test::new() else { return };
     test.shared.report_problem("The disk is full");
     test.rest();
-    test.tap_control(Touch, test.card() + SILENCE);
+    let card = test.card();
+    // The switch alone does nothing yet, and can be switched back.
+    test.tap_control(Touch, card + SILENCE);
+    test.tap_control(Touch, card + SILENCE);
+    test.tap_control(Touch, card);
+    test.rest();
+    assert!(test.titles().is_empty() && test.shared.preferences().silenced.is_empty());
+    test.shared.report_problem("The disk is full, too");
+    test.rest();
+    let card = test.card();
+    test.tap_control(Touch, card + SILENCE);
+    assert!(test.shared.preferences().silenced.is_empty());
+    test.tap_control(Touch, card);
+    test.rest();
     assert!(test.titles().is_empty());
-    assert_eq!(test.shared.preferences().silenced, ["The disk is full"]);
-    test.shared.report_problem("The disk is full");
+    assert_eq!(
+        test.shared.preferences().silenced,
+        ["The disk is full, too"]
+    );
+    test.shared.report_problem("The disk is full, too");
     assert!(test.titles().is_empty());
 
     test.tap_control(Mouse, SETTINGS);
@@ -4862,13 +4879,20 @@ fn consolidating_needs_enough_free_space() {
     // The disk gets full while the question is there.
     test.shared.pretend_spread(memories_engine::Spread {
         needed: 5 << 30,
-        free: Some(1 << 30),
+        needed_unique: 3 << 29,
+        free: Some(2 << 30),
+        total: Some(100 << 30),
         ..real.clone()
     });
     test.viewer.renew_question(&test.shared);
     test.rest();
     assert!(!test.there(DIALOG_YES), "it cannot be pressed");
     assert!(test.there(DIALOG_NO) && test.there(DIALOG_CLOSE));
+    // Without duplicates there is room, and the numbers are right at once.
+    test.tap_control(Mouse, DIALOG_SWITCH);
+    assert!(test.there(DIALOG_YES), "it fits without duplicates");
+    test.tap_control(Mouse, DIALOG_SWITCH);
+    assert!(!test.there(DIALOG_YES));
     test.input(Input::Key(Key::Down));
     test.input(Input::Key(Key::Enter));
     test.give_it_time();
@@ -5055,4 +5079,39 @@ fn a_video_ends_when_it_is_left() {
     test.rest();
     assert_eq!(test.viewer.video(), &Default::default());
     assert!(!test.there(VIDEO_PLAY));
+}
+
+#[test]
+fn a_nearly_full_disk_is_told_once_and_can_be_silenced() {
+    let Some(mut test) = Test::new() else { return };
+    let disk = memories_engine::LowSpace {
+        folder: "/photos".into(),
+        free: 5 << 30,
+        total: 100 << 30,
+    };
+    let title = "The disk is nearly full";
+    test.shared.show_low_space(&disk);
+    test.rest();
+    assert_eq!(test.titles(), [title]);
+    // It stays until the user has seen it.
+    for _ in 0..1200 {
+        test.frame();
+    }
+    assert_eq!(test.titles(), [title]);
+    let card = test.card();
+    for id in [card, card + SILENCE] {
+        let rect = test.viewer.target_rect(id).unwrap();
+        assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
+    }
+    test.tap_control(Touch, card);
+    test.rest();
+    assert!(test.titles().is_empty());
+    test.shared.show_low_space(&disk);
+    test.rest();
+    let card = test.card();
+    test.tap_control(Mouse, card + SILENCE);
+    test.tap_control(Mouse, card);
+    test.rest();
+    test.shared.show_low_space(&disk);
+    assert!(test.titles().is_empty(), "never again");
 }

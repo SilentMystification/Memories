@@ -447,6 +447,29 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// A small switch before its text, for something that hardly matters.
+    pub fn small_switch(&mut self, id: Id, rect: Rect, label: &str, on: bool) -> bool {
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
+        let s = self.scale;
+        let (ink, middle) = (self.theme.ink, rect.center()[1]);
+        self.shapes.rounded(rect, 10.0 * s, alpha(ink, highlight));
+        let switch = Rect::new(rect.x + 4.0 * s, middle - 9.0 * s, 32.0 * s, 18.0 * s);
+        let color = if on {
+            self.theme.accent
+        } else {
+            alpha(ink, 0.25)
+        };
+        self.shapes.rounded(switch, 9.0 * s, color);
+        let knob = if on { switch.w - 9.0 * s } else { 9.0 * s };
+        let at = [switch.x + knob, middle];
+        let surface = self.theme.surface;
+        self.shapes.circle(at, 6.5 * s, surface, 0.0, surface);
+        let left = switch.x + switch.w + 8.0 * s;
+        self.label(label, left, middle, rect.x + rect.w - left, 13.0, 0.85);
+        clicked
+    }
+
     /// A small box to tick, with its text beside it.
     pub fn checkbox(&mut self, id: Id, rect: Rect, label: &str, on: bool) -> bool {
         let (clicked, reaction) = self.target(id, rect);

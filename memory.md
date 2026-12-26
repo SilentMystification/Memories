@@ -104,6 +104,8 @@ Short notes to find older decisions again. Newest first. Details are in the docu
   - Faces come last. Ask the user before adding a trained model, because it needs a larger program or a download.
 - 2026-12-26: "Consolidate Library" in the settings moves all photos from other folders into that of the library. Only clickable if there are any, and only possible with enough free space. Removing duplicates is a switch in its question, off at first. RAW + JPEG and JPEG + MPO are no duplicates.
 - 2026-12-26: texts and questions are one standard component with configurable buttons and texts, which fades in and out smoothly and can always be left without accepting. Use `dialog.rs` in `ui`.
+- 2026-12-26: a disk with less than 10% free space is told in a notice, and in the question of "Consolidate Library". That question counts the space again when "Remove duplicates" is switched on. "Hopefully the app can gracefully handle the disk filling up without something corrupting."
+- 2026-12-26: notices have a button "Dismiss" and a small switch "Never show again", instead of one large button.
 - 2026-12-26: attribution to an assistant in commits and pull requests is fine. Before, it was not wanted.
 - 2026-12-26: borders of small circles must not disappear when zooming out ("a jarring visual effect"). They get fainter with their size now: `far_ring` in `ui/src/viewer.rs`.
 - Simplified Technical English, without praise. Ask if something is not clear.

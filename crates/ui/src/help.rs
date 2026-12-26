@@ -54,6 +54,7 @@ pub const SHORTCUTS: [(&str, Rows); 6] = [
             (&["X"], "Reject, and on to the next one"),
             (&["E"], "3D picture: left, right, 3D"),
             (&["Shift ←", "Shift →"], "Tilt it in 3D"),
+            (&["Space"], "Play or pause a video"),
             (&["K"], "Keywords"),
             (&["G"], "Add to a group"),
             (&["F2"], "Rename a group you made"),

@@ -148,6 +148,8 @@ pub(crate) enum Work {
     ChooseRemovals,
     /// What is outside of this folder. To tell the user, or to move it there.
     Spread(PathBuf, bool),
+    /// Whether the disks of these folders have enough space left.
+    Space(Vec<PathBuf>),
     /// Decides once more whether these files can go. `true` if only identical ones can.
     PlanRemoval(Vec<Removal>, bool),
     /// Moves files to the recycle bin.
@@ -197,6 +199,7 @@ impl Work {
             Work::Review(_) => "review duplicates",
             Work::ChooseRemovals => "choose duplicates",
             Work::Spread(..) => "look for photos in other folders",
+            Work::Space(_) => "look at the free space",
             Work::PlanRemoval(..) => "plan the removal of duplicates",
             Work::Remove(_) => "remove duplicates",
             Work::Check(_) => "check for damage",
@@ -504,27 +507,32 @@ impl Context {
                 self.event(Event::Review(Arc::new(found.unwrap_or_default())));
             }
             Work::ChooseRemovals => {
-                let all = |review: review::Review| {
-                    let pictures = review.pictures.iter();
-                    let gone = pictures.map(|picture| picture.removals(&picture.proposed()));
-                    gone.flatten().collect()
-                };
-                let found = self.guarded(|| Some(all(self.review(None))));
+                let found = self.guarded(|| Some(self.review(None).all_removals()));
                 self.done(Command::RemovalsChosen(found.unwrap_or_default()));
+            }
+            Work::Space(folders) => {
+                self.done(Command::SpaceFound(gather::low_space(folders)));
             }
             Work::Spread(into, moving) => {
                 let snapshot = self.catalog.snapshot();
                 let look = || {
                     let paths = self.catalog.paths().unwrap_or_default();
-                    Some(gather::look(&snapshot, &paths, into))
+                    // They are gone already, if the user wanted that.
+                    let copies: Vec<Removal> = match moving {
+                        true => Vec::new(),
+                        false => self.review(None).all_removals(),
+                    };
+                    let copies = copies.iter().map(|copy| copy.photo).collect();
+                    Some(gather::look(&snapshot, &paths, &copies, into))
                 };
                 let spread = self.guarded(look).unwrap_or_default();
                 if *moving {
-                    let sources = match spread.fits() {
+                    let fits = spread.fits(false);
+                    let sources = match fits {
                         true => gather::sources(&snapshot, into),
                         false => Vec::new(),
                     };
-                    self.done(Command::GatherPlanned(sources, into.clone(), spread.fits()));
+                    self.done(Command::GatherPlanned(sources, into.clone(), fits));
                 } else {
                     self.event(Event::Spread(spread));
                 }

@@ -41,7 +41,7 @@ pub use bring::{Bring, Brought};
 pub use clock::{parse_time, shift_text, time_text};
 pub use duplicates::DuplicateSet;
 pub use export::{ExportChoices, ExportFormat, Exported};
-pub use gather::Spread;
+pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
@@ -326,6 +326,9 @@ pub enum Event {
     /// So many photos were taken on this day in earlier years. Sent once a day, if there are
     /// enough. The search `is:onthisday` shows them.
     OnThisDay(usize),
+    /// A disk that matters to the library is nearly full. Comes again only after there was
+    /// enough space in between.
+    LowSpace(LowSpace),
     /// Answer to [`Engine::look_outside`].
     Spread(Spread),
     /// Answer to [`Engine::review_duplicates`].
@@ -585,6 +588,11 @@ impl Engine {
     /// Stops after the file that is being moved. What is in the recycle bin stays there.
     pub fn stop_removing(&self) {
         self.send(Command::StopRemoving);
+    }
+
+    /// Photos are copied and moved into this folder, so its disk needs some free space.
+    pub fn watch_space(&self, library: PathBuf) {
+        self.send(Command::WatchSpace(library));
     }
 
     /// Finds out how much is in other folders than this one, and whether there is room for

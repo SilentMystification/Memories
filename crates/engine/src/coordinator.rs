@@ -4,6 +4,7 @@ use crate::bring::{Bring, Brought, Shot};
 use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
+use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
@@ -73,6 +74,9 @@ const WATCH_DELAY: Duration = Duration::from_secs(3);
 const COUNT_INTERVAL: Duration = Duration::from_millis(250);
 /// Time between two notes about which photos of an export are left.
 const LEFT_INTERVAL: Duration = Duration::from_secs(5);
+/// Time between two looks at the free space, and while files are being written.
+const SPACE_INTERVAL: Duration = Duration::from_secs(10 * 60);
+const SPACE_BUSY: Duration = Duration::from_secs(20);
 /// Time between two looks whether a new day has begun.
 const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The setting with the last day whose photos of earlier years the user was told about.
@@ -124,6 +128,9 @@ pub(crate) enum Command {
     RenameValue(u32, String, bool),
     RemoveValue(u32),
     LookOutside(PathBuf),
+    WatchSpace(PathBuf),
+    /// Disks with little space left.
+    SpaceFound(Vec<LowSpace>),
     /// Whether duplicates go before.
     Consolidate(PathBuf, bool),
     RemovalsChosen(Vec<Removal>),
@@ -395,6 +402,15 @@ struct Coordinator {
     day_at: Instant,
     /// The user was told about this day in earlier years.
     greeted: bool,
+    /// The folder of the catalog and the thumbnails.
+    data: PathBuf,
+    /// Where imported photos go.
+    imports: Option<PathBuf>,
+    /// The next look at the free space.
+    space_at: Instant,
+    looking_at_space: bool,
+    /// Disks that the user was told about.
+    low: Vec<LowSpace>,
     shortage: Shortage,
     /// The last look at the memory.
     memory_at: Option<Instant>,
@@ -640,6 +656,11 @@ pub(crate) fn run(
         today: backup::today().unwrap_or_default(),
         day_at: Instant::now(),
         greeted: false,
+        data: data_dir.clone(),
+        imports: None,
+        space_at: Instant::now(),
+        looking_at_space: false,
+        low: Vec::new(),
         backing_up: false,
         progress: Progress::default(),
         reported: Progress::default(),
@@ -1140,6 +1161,9 @@ impl Coordinator {
         if self.greeted || self.may_greet() {
             deadlines.push(self.day_at);
         }
+        if !self.looking_at_space {
+            deadlines.push(self.space_at);
+        }
         deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
         let watch = self.watch.as_ref().filter(|w| !w.busy);
         deadlines.extend(watch.map(|watch| watch.next));
@@ -1536,6 +1560,19 @@ impl Coordinator {
             Command::RemoveValue(value) => {
                 let result = self.catalog.remove_value(value).wait();
                 self.after(result);
+            }
+            Command::WatchSpace(library) => {
+                self.imports = Some(library);
+                self.space_at = Instant::now();
+            }
+            Command::SpaceFound(low) => {
+                self.looking_at_space = false;
+                for disk in &low {
+                    if !self.low.iter().any(|known| known.total == disk.total) {
+                        self.events.send(Event::LowSpace(disk.clone()));
+                    }
+                }
+                self.low = low;
             }
             Command::LookOutside(into) => {
                 let work = Work::Spread(into, false);
@@ -2266,6 +2303,15 @@ impl Coordinator {
         }
 
         self.forget_emptied();
+        if self.space_at <= now && !self.looking_at_space {
+            // More often while something fills the disk.
+            let busy = !self.is_settled() || self.bringing.is_some() || !self.exporting.is_empty();
+            self.space_at = now + if busy { SPACE_BUSY } else { SPACE_INTERVAL };
+            let mut folders = vec![self.data.clone()];
+            folders.extend(self.imports.clone());
+            let work = Work::Space(folders);
+            self.looking_at_space = self.submit(work, Priority::Maintenance, 0).is_some();
+        }
 
         // Its photos have to be here first.
         let due = self.sources_due || self.look_at <= now;

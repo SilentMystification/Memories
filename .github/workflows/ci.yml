@@ -69,6 +69,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y mesa-vulkan-drivers
           echo MEMORIES_REQUIRE_GPU=1 >> "$GITHUB_ENV"
+          # For tests of what happens when a disk is full.
+          sudo mkdir /mnt/small
+          sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /mnt/small
+          echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
       # Report every failure on a system at once.
       - run: cargo test --workspace --no-fail-fast
 

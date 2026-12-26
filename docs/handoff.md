@@ -7,15 +7,16 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", and `raw-reader` (Sony RAW, format 15). Their notes are in `docs/handoff/`.
-
-**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md` on that branch: `videos`. It calls its format of the catalog 14, which is taken now: give it its own step. Files of videos over 8.5 MB are hashed only in parts, so nothing may be removed because of that hash alone; `prune.rs` compares all bytes, keep it so.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), and `videos` with playing them (format 16). No branch with features is left. Their notes are in `docs/handoff/`.
 
 **To try on the laptop, because the cloud cannot:**
 - 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
 - The timeline with a finger and with 1M photos, and how it looks in narrow windows.
 - "On this day" over midnight and after the computer slept.
 - Correcting the clock with a real camera, and whether other programs read the date in exported JPEGs.
+- **Playing videos on Windows was never run**, only compiled: sound, whether it stays in time, upright videos of phones, jumping, HEVC (Windows may need a package for it), and the use of the processor with a 4K file. The log says what decodes (`--log info`).
+- Opening a video in another program on macOS and Linux.
+- The warning about a nearly full disk, and its number, on Windows.
 - Sony RAW: whether the change from the preview to the developed photo is seen, noise at high ISO, and how long it takes (2.5 s for 24 megapixels was measured on a busy laptop, on one thread). Photos taken with the crop of APS-C, and with Adobe RGB.
 - The review of duplicates with real copies and the real recycle bin of Windows, and the colors of its outlines on a real screen. The dates in the trash of Linux are in UTC.
 - Consolidate Library with real folders on two drives, above all from a USB drive or a memory card: moving between drives was only tested by its parts, because the cloud has one disk. **Have a backup of the photos before the first try.**

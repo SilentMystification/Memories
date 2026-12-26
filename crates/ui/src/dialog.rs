@@ -112,6 +112,12 @@ impl Ask {
         self
     }
 
+    /// Something to know that does not stand in the way.
+    pub fn warn(mut self, text: Option<String>) -> Self {
+        self.warning = self.warning.or(text);
+        self
+    }
+
     pub fn unless(mut self, prompt: Prompt) -> Self {
         self.prompt = Some(prompt);
         self

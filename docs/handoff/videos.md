@@ -1,6 +1,6 @@
 # Videos: state of the branch `videos`
 
-Started from `8277d70`. Playback does not exist yet.
+Started from `8277d70`. 
 
 ## What works
 - The scan finds MP4, M4V, MOV, 3GP, AVI and MTS. Size, length, date, device and place come from our own bounded parser, `crates/video` (`mp4.rs`, `avi.rs`, `mts.rs`), on every system.
@@ -8,22 +8,12 @@ Started from `8277d70`. Playback does not exist yet.
 - Pictures that stand for videos: `engine/src/video.rs`, `poster`. AVI files made of JPEGs use our decoder everywhere. The rest uses Media Foundation (`crates/video/src/windows/picture.rs`): on the GPU, and again on the processor if that fails. Elsewhere, a sign drawn in code.
 - No export of videos. Copies only if they are identical. The check for damage only reads their headers.
 
-## Missing
-1. **Playback**, a requirement of the user: play and pause (tap, space), a seek bar with at least 48 logical pixels to touch, time, volume and mute, no loop, stop when closed or when another photo opens. Widget ids 1500 to 1599. New keys go into `help.rs`. Space is the same as Enter in the app's `window.rs` now.
-2. **Hardware decoding wherever the system has it**, also required:
-   - Windows: Media Foundation with a D3D11 device manager and hardware transforms (Intel, NVIDIA, AMD, Arm).
-   - macOS and iOS: VideoToolbox through AVFoundation. Android: MediaCodec. Linux: VA-API or Vulkan video.
-   - If the hardware refuses a file, decode in software without an error for the user. Log which one is used with `memories_log`, without file names, coordinates or search words.
-   - Copying pictures back from the GPU is fine at first. Say in the docs what is missing for none (on Windows: a texture shared between D3D11 and the device of wgpu).
-   - Measure the use of the processor with a 4K file, with and without hardware.
-3. "Open in the system's player" as a button where playing is not possible.
-4. Pictures of videos on macOS, iOS, Android and Linux: `picture` in `crates/video/src/lib.rs` returns an error there.
-5. Tests: a picture through Media Foundation (needs a small H.264 sample, must skip cleanly), and the texts for videos in `menu.rs`.
-6. `architecture.md`, `development.md` and `handoff.md` do not mention videos.
+## Done since
+Playing, see "Videos" in `docs/architecture.md`. The length is format 16 of the catalog, not 14.
 
-## Plan for playback, not started in code
-- Windows: `IMFMediaEngine` as a frame server in one thread per open video (`OnVideoStreamTick`, `TransferVideoFrame` into a BGRA texture as large as the window, copy back, channel with at most two pictures). It plays the sound and keeps it in time. `implement` needs `windows-core` as a direct dependency. After an error, try again with a WARP device.
-- UI in `crates/ui/src/video.rs`: get the path with `engine.locate`, draw the picture as one more `PhotoQuad` over the photo after `photos.plan`, return `Next::Smooth` while playing. Tabs in the background have to pause (`window.rs`, where it calls `shared.hide`). `Widgets::slider` draws a dot for each step, so seeking needs a plain one.
+## Missing
+- Hardware decoding on macOS and iOS (VideoToolbox), Android (MediaCodec) and Linux (VA-API), and pictures of videos there.
+- Sharing the texture between Direct3D 11 and wgpu instead of copying each picture.
 
 ## To know
 - **Catalog format 14** adds the column `duration` (`add_durations` in `writer.rs`). Another branch also makes a format 14. Whichever is merged second has to become 15, with `testkit/src/old.rs`.

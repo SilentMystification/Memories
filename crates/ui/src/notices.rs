@@ -11,8 +11,8 @@ use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::Point;
 use crate::Rect;
 use memories_engine::{
-    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, Progress, Removed,
-    Snapshot,
+    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, LowSpace, Progress,
+    Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,6 +24,8 @@ const NARROWEST: f32 = 240.0;
 const GAP: f32 = 8.0;
 const PADDING: f32 = 12.0;
 const TITLE_LINE: f32 = 22.0;
+const DISMISS: f32 = 88.0;
+const NEVER: &str = "Never show again";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
 const NOTE_LINES: usize = 4;
@@ -41,7 +43,7 @@ pub(crate) const LINE_WIDTH: f32 = 420.0;
 const MAX_PROBLEMS: usize = 100;
 /// Identifier of the first close button.
 const FIRST: Id = 1 << 40;
-/// Added to that for the button that silences a notice.
+/// Added to that for the switch that silences a notice.
 const SILENCE: Id = 1 << 32;
 /// Added to that for the button that shows what a notice is about.
 const SHOW: Id = 1 << 33;
@@ -82,6 +84,7 @@ pub struct SystemNotice {
 const IMPORTS: &str = "import";
 const FOLDERS: &str = "folders";
 const ON_THIS_DAY: &str = "onthisday";
+const LOW_SPACE: &str = "lowspace";
 
 /// There is one card per topic, whose text changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -97,6 +100,8 @@ enum Topic {
     Problems,
     /// Photos of this day in earlier years.
     OnThisDay,
+    /// A disk is nearly full.
+    Space,
     /// What the user has just changed.
     Change,
 }
@@ -108,6 +113,8 @@ struct Card {
     /// What to silence if the user does not want to see this again. Empty if it
     /// only appears when asked for.
     names: Vec<String>,
+    /// The user has switched on that it never shows again, which counts once it closes.
+    never: bool,
     /// The search that shows what this is about.
     search: Option<&'static str>,
     /// 0 is hidden, 1 completely visible.
@@ -162,6 +169,8 @@ pub struct Notices {
     told: bool,
     /// Names of notices that are not wanted.
     pub silenced: Vec<String>,
+    /// Those of closed cards that are not wanted any more, until they are in the settings.
+    unwanted: Vec<String>,
     /// A window of the app is in front.
     pub active: bool,
     /// The user wants to see what a notice is about.
@@ -196,6 +205,7 @@ impl Default for Notices {
             seen: HashSet::new(),
             told: false,
             silenced: Vec::new(),
+            unwanted: Vec::new(),
             active: true,
             search: None,
             angle: 0.0,
@@ -302,6 +312,7 @@ impl Notices {
             topic,
             notice,
             names,
+            never: false,
             search: None,
             shown: 0.0,
             closing: false,
@@ -325,6 +336,28 @@ impl Notices {
         if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
             card.search = Some("is:onthisday");
         }
+    }
+
+    /// A disk is nearly full. Stays until the user closes it.
+    pub fn low_space(&mut self, disk: &LowSpace) {
+        if self.is_silenced(LOW_SPACE) {
+            return;
+        }
+        let title = "The disk is nearly full";
+        let note = format!(
+            "Only {} of {} are free where {} is",
+            bytes(disk.free),
+            bytes(disk.total),
+            disk.folder.display()
+        );
+        self.tell_system(title, &note);
+        self.show(
+            Topic::Space,
+            Kind::Problem,
+            title,
+            note,
+            &[LOW_SPACE.into()],
+        );
     }
 
     /// Confirms something that is not visible otherwise.
@@ -423,6 +456,12 @@ impl Notices {
             approach(&mut card.bar, bar, step, 0.002);
             let [height, goal] = &mut card.height;
             approach(height, *goal, step, 0.5);
+        }
+        // By the user or by themselves.
+        for card in self.cards.iter_mut().filter(|card| card.closing) {
+            if std::mem::take(&mut card.never) {
+                self.unwanted.append(&mut card.names.clone());
+            }
         }
         self.cards
             .retain(|card| !(card.closing && card.shown == 0.0));
@@ -543,14 +582,14 @@ impl Notices {
         Some(rect)
     }
 
-    /// Draws the cards from the top right of `area` downwards. Returns the names
-    /// of notices that the user does not want to see again.
+    /// Draws the cards from the top right of `area` downwards. Returns the names of notices
+    /// that have closed and that the user does not want to see again.
     pub fn draw(&mut self, ui: &mut Widgets, area: Rect) -> Vec<String> {
         let s = ui.scale;
         let width = (WIDTH * s).min(area.w);
         let mut y = area.y;
         let mut closed = None;
-        let mut silence = Vec::new();
+        let silence = std::mem::take(&mut self.unwanted);
         for card in &mut self.cards {
             let text_x = area.x + area.w - width + 44.0 * s;
             let text_width = width - (44.0 + TARGET) * s;
@@ -620,30 +659,36 @@ impl Notices {
                 ui.shapes.rounded(filled, 2.0 * s, theme.accent);
             }
             ui.shapes.clip(None);
-            if !card.names.is_empty() {
-                let y = rect.y + rect.h - (PADDING + TARGET) * s;
-                let mut button = Rect::new(text_x, y, text_width, TARGET * s);
+            let target = TARGET * s;
+            if card.names.is_empty() {
+                let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
+                if ui.plain_button(card.id, close, Icon::Close) {
+                    closed = Some(card.id);
+                }
+            } else {
+                // From the right, so that what is pressed most is where the cross would be.
+                let (gap, inside) = (GAP * s, PADDING * s);
+                let y = rect.y + rect.h - inside - target;
+                let mut right = rect.x + rect.w - inside;
+                let mut place = |width: f32| {
+                    right -= width * s + gap;
+                    Rect::new(right + gap, y, width * s, target)
+                };
+                let main = card.search.is_none();
+                if ui.button(card.id, place(DISMISS), None, "Dismiss", main) {
+                    closed = Some(card.id);
+                }
                 if let Some(search) = card.search {
-                    // Both reach to the edge, or there is no room for their text.
-                    let all = rect.x + rect.w - PADDING * s - text_x;
-                    button.w = (all - GAP * s) * 0.36;
-                    if ui.button(card.id + SHOW, button, None, "Show", true) {
+                    if ui.button(card.id + SHOW, place(72.0), None, "Show", true) {
                         self.search = Some(search);
                         closed = Some(card.id);
                     }
-                    button.x += button.w + GAP * s;
-                    button.w = (all - GAP * s) * 0.64;
                 }
-                if ui.button(card.id + SILENCE, button, None, "Don’t show again", false) {
-                    silence.clone_from(&card.names);
-                    closed = Some(card.id);
+                let left = rect.x + inside;
+                let switch = Rect::new(left, y, right - left, target);
+                if ui.small_switch(card.id + SILENCE, switch, NEVER, card.never) {
+                    card.never = !card.never;
                 }
-            }
-
-            let target = TARGET * s;
-            let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
-            if ui.plain_button(card.id, close, Icon::Close) {
-                closed = Some(card.id);
             }
             // Those below move up while it disappears.
             y += (card.height[0] + GAP * s) * shown;

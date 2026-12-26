@@ -69,6 +69,11 @@ pub struct Shared {
     /// the folder for which that was asked.
     pub(crate) spread: Option<Spread>,
     spread_asked: Option<(u64, PathBuf)>,
+    /// For tests, which run on disks of any kind.
+    #[doc(hidden)]
+    pub any_space: bool,
+    /// The folder whose disk is watched.
+    watched: Option<PathBuf>,
     /// What the main window shows.
     library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
@@ -145,6 +150,8 @@ impl Shared {
             log_is_given: false,
             spread: None,
             spread_asked: None,
+            any_space: false,
+            watched: None,
             backups: Vec::new(),
             linked: Vec::new(),
             hidden: false,
@@ -214,6 +221,20 @@ impl Shared {
     pub(crate) fn library_folder(&self) -> &Path {
         let chosen = self.preferences.library.as_ref();
         chosen.unwrap_or(&self.usual_library)
+    }
+
+    /// Warns that a disk is nearly full.
+    pub fn show_low_space(&mut self, disk: &memories_engine::LowSpace) {
+        self.notices.low_space(disk);
+    }
+
+    /// The engine tells if the disk that photos are copied to is nearly full.
+    fn watch_space(&mut self) {
+        let library = self.library_folder().to_owned();
+        if self.watched.as_ref() != Some(&library) {
+            self.engine.watch_space(library.clone());
+            self.watched = Some(library);
+        }
     }
 
     /// Asks for [`Shared::spread`] if something has changed. Not in the middle of an import,
@@ -548,6 +569,7 @@ impl Shared {
                     }
                     self.photos.set_memory(preferences.settings.photo_memory);
                     self.preferences = preferences;
+                    self.watch_space();
                 }
                 Event::Scene(id, scene) => {
                     self.photos.set_epoch(scene.epoch);
@@ -643,6 +665,8 @@ impl Shared {
                     self.progress.exporting = [0; 2];
                     self.activity.exported(format, &result, &mut self.notices);
                 }
+                Event::LowSpace(_) if self.any_space => {}
+                Event::LowSpace(disk) => self.show_low_space(&disk),
                 Event::Spread(spread) => {
                     self.spread = Some(spread);
                     for window in windows.iter_mut().filter(|w| w.is_main()) {

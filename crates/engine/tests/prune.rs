@@ -714,8 +714,8 @@ fn everything_moves_into_the_library_and_nothing_is_lost() {
     let spread = test.spread();
     assert_eq!((spread.folders, spread.offline), (2, 0));
     // On the same disk, only the names change.
-    assert_eq!(spread.needed, 0);
-    assert!(spread.fits() && spread.free.is_some_and(|free| free > 0));
+    assert_eq!((spread.needed, spread.needed_unique), (0, 0));
+    assert!(spread.fits(false) && spread.free.is_some_and(|free| free > 0));
     let outside = [
         "desk/1.jpg",
         "desk/sub/3.jpg",

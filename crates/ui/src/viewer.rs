@@ -1302,7 +1302,8 @@ impl Viewer {
     pub(crate) fn renew_dialog(&mut self, shared: &Shared) {
         if let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.is_open()) {
             if dialog.offers(|answer| matches!(answer, Answer::Consolidate(_))) {
-                dialog.renew(consolidate(shared));
+                let unique = dialog.switches().first() == Some(&true);
+                dialog.renew(consolidate(shared, unique));
             }
         }
     }
@@ -3132,6 +3133,7 @@ impl Viewer {
             other => (None, other),
         };
         let mut answer = None;
+        let mut switched = false;
         let mut found = None;
         if self.finder.drawer.is_visible() {
             let text = searches.as_ref().map_or(&self.scene.search, |p| &p.text);
@@ -3147,7 +3149,9 @@ impl Viewer {
         }
         if let Some(dialog) = &mut self.dialog {
             let window = Rect::new(0.0, 0.0, w, h);
+            let before = dialog.switches();
             answer = dialog.draw(&mut ui, window, inside).or(answer);
+            switched = dialog.switches() != before;
         }
         let arrival = self.arrival.as_mut();
         let arrived = arrival.and_then(|arrival| arrival.draw(&mut ui, inside, &library));
@@ -3164,6 +3168,10 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
+        if switched {
+            // What it tells depends on them.
+            self.renew_dialog(shared);
+        }
         match found {
             None => {}
             Some(Find::Close) => drop(self.close_picker()),
@@ -3260,7 +3268,7 @@ impl Viewer {
             Some(Change::Consolidate) => {
                 // The free space may have changed since.
                 shared.spread_asked_again();
-                self.open_dialog(consolidate(shared));
+                self.open_dialog(consolidate(shared, false));
             }
             Some(Change::PickImports) => self.actions.push(Action::PickLibrary),
             Some(Change::ExportFolder) => self.actions.push(Action::PickExportFolder(None)),
@@ -3510,7 +3518,7 @@ fn far_ring(radius: f32, line: f32) -> Option<(f32, f32)> {
 }
 
 /// Asks before everything moves into the folder of the library.
-fn consolidate(shared: &Shared) -> Ask {
+fn consolidate(shared: &Shared, unique: bool) -> Ask {
     let ask = Ask::new("Consolidate Library?", "Cancel");
     let folder = shared.library_folder().display();
     let Some(spread) = &shared.spread else {
@@ -3547,18 +3555,27 @@ fn consolidate(shared: &Shared) -> Ask {
     }
     let why = if spread.photos == 0 {
         Some("All photos are in the folder of the library.".to_owned())
-    } else if !spread.fits() {
+    } else if !spread.fits(unique) {
         let free = crate::overlay::bytes(spread.free.unwrap_or(0));
-        let needed = crate::overlay::bytes(spread.needed);
+        let needed = crate::overlay::bytes(spread.needed(unique));
         Some(format!(
             "There is not enough free space on the disk to consolidate the library: {needed} \
-             are needed, and {free} are free."
+             are needed, and {free} are free.{}",
+            // Files that go to the trash of another disk do not have to be moved.
+            match !unique && spread.fits(true) {
+                true => " Without duplicates it would fit.",
+                false => "",
+            }
         ))
     } else {
         None
     };
+    let tight = spread
+        .is_tight(unique)
+        .then(|| "The disk will be nearly full: less than a tenth of it stays free.".to_owned());
     ask.button("Consolidate", Answer::Consolidate(false))
         .blocked(why)
+        .warn(tight)
 }
 
 #[cfg(test)]

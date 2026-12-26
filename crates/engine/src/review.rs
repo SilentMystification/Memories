@@ -42,6 +42,15 @@ impl Review {
     }
 }
 
+impl Review {
+    /// All files that would go if the best one of each picture and kind stays.
+    pub(crate) fn all_removals(&self) -> Vec<Removal> {
+        let pictures = self.pictures.iter();
+        let gone = pictures.map(|picture| picture.removals(&picture.proposed()));
+        gone.flatten().collect()
+    }
+}
+
 /// One picture and its files.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Picture {
