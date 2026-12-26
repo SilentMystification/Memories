@@ -25,6 +25,8 @@ pub struct Interaction {
     pub clicked: Option<Id>,
     /// Where the pointer is on the control it went down on, or was released.
     pub pointer: Option<Point>,
+    /// Where it went down.
+    pub began: Option<Point>,
     /// It is a slider that is being dragged.
     pub sliding: bool,
     /// Steps to move the slider that has the keyboard focus. Lasts one frame.
@@ -143,6 +145,21 @@ impl Interaction {
         let found = self.targets.iter().find(|(other, _)| *other == id);
         found.map(|(_, rect)| *rect)
     }
+}
+
+/// What happens to a [`Widgets::track`].
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Held {
+    /// The pointer, while it drags and when it is lifted.
+    pub at: Option<Point>,
+    pub began: Point,
+    pub dragged: bool,
+    /// Lifted after a tap or at the end of dragging, or the Enter key.
+    pub clicked: bool,
+    /// Steps of the arrow keys.
+    pub nudge: i32,
+    /// From 0 to 2.
+    pub reaction: f32,
 }
 
 /// Draws one frame of controls.
@@ -520,6 +537,26 @@ impl<'a> Widgets<'a> {
         }
         let x = move |step: usize| left + length * step as f32 / last as f32;
         (chosen, x, reaction)
+    }
+
+    /// An area that is tapped or dragged sideways, and answers to the arrow keys. What it
+    /// shows is up to the caller.
+    pub fn track(&mut self, id: Id, rect: Rect) -> Held {
+        let (clicked, reaction) = self.target(id, rect);
+        if self.inert {
+            return Held::default();
+        }
+        self.interaction.sliders.push(id);
+        let dragged = self.interaction.sliding && self.interaction.pressed == Some(id);
+        let focused = self.interaction.focus == Some(id);
+        Held {
+            at: self.interaction.pointer.filter(|_| clicked || dragged),
+            began: self.interaction.began.unwrap_or_default(),
+            dragged,
+            clicked,
+            nudge: if focused { self.interaction.nudge } else { 0 },
+            reaction: reaction.clamp(0.0, 2.0),
+        }
     }
 
     /// A wide button with a label and a smaller note.

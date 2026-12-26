@@ -131,6 +131,10 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
 | Search, filter by stars, color or flag, and group | the caret at the top | the same | ~, / or Ctrl+F |
+| Show or hide the timeline | the button with bars; in narrow windows "Timeline" in the settings | the same | T |
+| Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
+| Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |
+| Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
 | Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |
 | Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |

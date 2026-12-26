@@ -426,6 +426,8 @@ pub struct Look<'a> {
     pub asked: &'a HashMap<PhotoId, u32>,
     /// The photo that was opened, as an index into the scene.
     pub focused: Option<usize>,
+    /// The marked months, and how far all others have faded. See [`Globals::months`].
+    pub months: [f32; 4],
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
@@ -1141,12 +1143,13 @@ impl Photos {
                 continue;
             }
 
-            let quad = |texels: Texels, layer, alpha, turn| PhotoQuad {
+            let prominence = prominence(base.tiny_size, look.months);
+            let quad = |texels: Texels, layer, alpha: f32, turn| PhotoQuad {
                 center,
                 size: quad_size,
                 uv: texels.uv,
                 layer,
-                alpha,
+                alpha: alpha * prominence,
                 turn: turn | (base.tiny_size >> 16 & 7) << 8,
                 angle,
                 bounds: texels.bounds,
@@ -1339,6 +1342,17 @@ impl Look<'_> {
             rank += if inside { 0 } else { FIRST_RANKS };
         }
         rank
+    }
+}
+
+/// The same as in photos.wgsl.
+fn prominence(tiny_size: u32, [from, to, faded, _]: [f32; 4]) -> f32 {
+    let month = (tiny_size >> 22) as f32;
+    let marked = month >= from && month <= to;
+    if marked {
+        1.0
+    } else {
+        1.0 - faded
     }
 }
 

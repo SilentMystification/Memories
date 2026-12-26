@@ -28,6 +28,7 @@ mod shape;
 mod shared;
 mod text;
 pub mod theme;
+mod timeline;
 mod toolbar;
 mod viewer;
 mod welcome;

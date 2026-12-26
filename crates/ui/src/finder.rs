@@ -78,7 +78,7 @@ fn has(text: &str, word: &str) -> bool {
 
 /// The text with another word in place of those that `old` finds. With a space at the
 /// end, so that the user can go on typing.
-fn with_word(text: &str, old: impl Fn(&str) -> bool, new: Option<&str>) -> String {
+pub(crate) fn with_word(text: &str, old: impl Fn(&str) -> bool, new: Option<&str>) -> String {
     let kept: Vec<&str> = text.split_whitespace().filter(|word| !old(word)).collect();
     // The new word is for all of what is there, not only for the last part.
     let alternatives = kept

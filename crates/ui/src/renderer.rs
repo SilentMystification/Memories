@@ -38,6 +38,9 @@ pub struct Globals {
     pub glow: [f32; 4],
     /// How far every other photo of the base layer has faded, 0 to 1. The rest is unused.
     pub far: [f32; 4],
+    /// First and last of the marked months, as in the photos, and how far all others have
+    /// faded, 0 to 1. The rest is unused.
+    pub months: [f32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.

@@ -144,7 +144,7 @@ const WEEKDAYS: [&str; 7] = [
 ];
 
 /// Days since 1970 of a day in the Gregorian calendar.
-fn days(year: i64, month: i64, day: i64) -> i64 {
+pub(crate) fn days(year: i64, month: i64, day: i64) -> i64 {
     // Years are counted from March.
     let y = year - (month <= 2) as i64;
     let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;

@@ -13,12 +13,16 @@ const CHOOSE: Id = 1101;
 const CHOSEN: Id = 1102;
 const LEAVE_SEARCH: Id = 1103;
 const HELP: Id = 1110;
+pub const TIMELINE: Id = 1609;
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
 const GAP: f32 = 8.0;
 /// Of a line with text, at most, and at least if it is beside the buttons.
 const LINE: [f32; 2] = [320.0, 200.0];
+/// Least width with room for all buttons. In narrower windows, the bar with all months is
+/// shown and hidden in the settings.
+const ROOMY: f32 = 420.0;
 
 /// What was pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -28,6 +32,8 @@ pub enum Tool {
     Search,
     /// Begin or end choosing photos.
     Choose,
+    /// Shows or hides the bar with all months.
+    Timeline,
     /// Asks what to do with the chosen photos, in a menu at this place.
     Chosen(Point),
     LeaveSearch,
@@ -81,6 +87,12 @@ impl Toolbar<'_> {
                 CHOOSE,
                 Icon::Select,
                 Tool::Choose,
+            ),
+            (
+                self.main && !self.empty && inside.w >= ROOMY * s,
+                TIMELINE,
+                Icon::Timeline,
+                Tool::Timeline,
             ),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {

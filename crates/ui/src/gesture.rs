@@ -47,6 +47,8 @@ pub enum Key {
     Help,
     /// Choose several photos.
     Select,
+    /// Shows or hides the bar with all months.
+    Timeline,
     /// Picks a photo, or rejects it.
     Flag(bool),
     /// `true` goes backwards.
