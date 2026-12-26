@@ -1025,6 +1025,7 @@ dependencies = [
  "memories-scheduler",
  "memories-testkit",
  "memories-thumbdb",
+ "memories-video",
  "notify",
  "png",
  "rusqlite",
@@ -1050,6 +1051,7 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-testkit",
+ "memories-video",
  "tempfile",
 ]
 
@@ -1126,6 +1128,14 @@ dependencies = [
  "png",
  "swash",
  "tempfile",
+]
+
+[[package]]
+name = "memories-video"
+version = "0.2.0"
+dependencies = [
+ "memories-testkit",
+ "windows",
 ]
 
 [[package]]

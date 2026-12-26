@@ -66,9 +66,9 @@ impl Condition {
 
 /// The types of files that there are, as people know them. Never stored, so the order can
 /// change.
-const KINDS: [&str; 18] = [
+const KINDS: [&str; 24] = [
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
-    "PEF", "RAF", "RAW", "RW2", "SRW",
+    "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS",
 ];
 
 /// A number for the name of a file, without its folder, its type and the case of letters.
@@ -88,6 +88,12 @@ pub enum Role {
     Raw,
     /// For 3D, with a picture for each eye.
     Stereo,
+    /// Never belongs to a photo, whatever its name is.
+    Video,
+}
+
+impl Role {
+    pub const COUNT: usize = 4;
 }
 
 /// Type of a file, by its name.
@@ -98,7 +104,13 @@ impl Kind {
     pub fn of(path: &str) -> Self {
         let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
         let is = |name: &str| extension.eq_ignore_ascii_case(name);
-        let same = [("JPEG", "JPG"), ("HEIF", "HEIC"), ("HIF", "HEIC")];
+        let same = [
+            ("JPEG", "JPG"),
+            ("HEIF", "HEIC"),
+            ("HIF", "HEIC"),
+            ("3G2", "3GP"),
+            ("M2TS", "MTS"),
+        ];
         let usual = same.iter().find(|(other, _)| is(other));
         let found = KINDS.iter().position(|name| match usual {
             Some((_, usual)) => name == usual,
@@ -111,6 +123,7 @@ impl Kind {
         match self.name() {
             None | Some("JPG" | "PNG" | "HEIC") => Role::Picture,
             Some("MPO") => Role::Stereo,
+            Some("MP4" | "M4V" | "MOV" | "3GP" | "AVI" | "MTS") => Role::Video,
             Some(_) => Role::Raw,
         }
     }
@@ -143,6 +156,8 @@ pub struct Columns {
     pub file_size: Column<u64>,
     /// Size of the RAW file that belongs to it, or 0 without one.
     pub raw_size: Column<u64>,
+    /// Milliseconds that a video lasts, or 0 if this is none or nobody knows.
+    pub duration: Column<u32>,
     /// Type of the file, and of the RAW file that belongs to it.
     pub kinds: Column<[Kind; 2]>,
     /// See [`shot_name`].
@@ -168,6 +183,7 @@ pub(crate) struct Row {
     pub content: u128,
     pub file_size: u64,
     pub raw_size: u64,
+    pub duration: u32,
     pub kinds: [Kind; 2],
     pub name: u32,
     pub fingerprint: u128,
@@ -180,9 +196,14 @@ impl Columns {
     /// How many files of a picture are for the same. A RAW file beside a JPEG makes no
     /// duplicate, and two of each are two, not four.
     pub fn duplicates(&self, rows: impl Iterator<Item = usize>) -> u32 {
-        let mut counts = [0; 3];
+        let mut counts = [0; Role::COUNT];
         rows.for_each(|row| counts[self.kinds[row][0].role() as usize] += 1);
         counts.into_iter().max().unwrap_or(0)
+    }
+
+    /// Whether the file is a video, by its name.
+    pub fn is_video(&self, row: usize) -> bool {
+        self.kinds[row][0].role() == Role::Video
     }
 
     pub fn len(&self) -> usize {
@@ -211,6 +232,7 @@ impl Columns {
                 self.content.set(i, row.content);
                 self.file_size.set(i, row.file_size);
                 self.raw_size.set(i, row.raw_size);
+                self.duration.set(i, row.duration);
                 self.kinds.set(i, row.kinds);
                 self.name.set(i, row.name);
                 self.fingerprint.set(i, row.fingerprint);
@@ -231,6 +253,7 @@ impl Columns {
                 self.content.push(row.content);
                 self.file_size.push(row.file_size);
                 self.raw_size.push(row.raw_size);
+                self.duration.push(row.duration);
                 self.kinds.push(row.kinds);
                 self.name.push(row.name);
                 self.fingerprint.push(row.fingerprint);
@@ -261,6 +284,7 @@ impl Columns {
         filter(&mut self.content, &keep);
         filter(&mut self.file_size, &keep);
         filter(&mut self.raw_size, &keep);
+        filter(&mut self.duration, &keep);
         filter(&mut self.kinds, &keep);
         filter(&mut self.name, &keep);
         filter(&mut self.fingerprint, &keep);

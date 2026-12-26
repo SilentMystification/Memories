@@ -22,6 +22,7 @@ mod things;
 mod tiny;
 mod trips;
 mod unfinished;
+mod video;
 mod volumes;
 mod work;
 

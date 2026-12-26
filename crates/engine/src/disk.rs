@@ -1,7 +1,7 @@
 //! Reading whole photo files, read-only.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::{Deref, Range};
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,53 @@ pub(crate) fn read_cached(path: &Path) -> io::Result<FileBytes> {
     file.take(MAX_FILE).read_to_end(&mut memory)?;
     let file = 0..memory.len();
     Ok(FileBytes { memory, file })
+}
+
+/// Parts of a video that are read to recognize it, and how large each is.
+const PARTS: u64 = 16;
+const PART: u64 = 512 << 10;
+
+/// Stands for the contents of a photo or video. Equal files have the same. It is stored in
+/// the catalog, so it must never change.
+///
+/// Of a video only parts are read, because it can have many gigabytes: its length, both
+/// ends, where the sizes of all pictures are listed, and places between. Two videos with
+/// the same are the same recording, but one can be damaged in between. So whoever removes
+/// a file has to compare all of it.
+pub(crate) fn hash_file(path: &Path) -> Option<[u8; 16]> {
+    if !memories_ingest::is_video(path.file_name()?.to_str()?) {
+        return Some(content_hash(&read_once(path)?));
+    }
+    let mut file = File::open(path).ok()?;
+    let length = file.metadata().ok()?.len();
+    let mut buffer = Vec::new();
+    if length <= (PARTS + 1) * PART {
+        file.read_to_end(&mut buffer).ok()?;
+        return Some(content_hash(&buffer));
+    }
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(b"parts of a video");
+    hasher.update(&length.to_le_bytes());
+    // The last one ends with the file.
+    for i in 0..=PARTS {
+        let start = (length - PART) as u128 * i as u128 / PARTS as u128;
+        file.seek(SeekFrom::Start(start as u64)).ok()?;
+        buffer.clear();
+        let read = (&mut file).take(PART).read_to_end(&mut buffer).ok()?;
+        if read as u64 != PART {
+            return None;
+        }
+        hasher.update(&buffer);
+    }
+    let hash = hasher.finalize();
+    Some(std::array::from_fn(|i| hash.as_bytes()[i]))
+}
+
+/// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the
+/// catalog, so it must never change.
+pub(crate) fn content_hash(file: &[u8]) -> [u8; 16] {
+    let hash = blake3::hash(file);
+    std::array::from_fn(|i| hash.as_bytes()[i])
 }
 
 /// Without links, and with the letters as on the disk. Unchanged if there is nothing.
@@ -128,6 +175,28 @@ fn bypass_cache(_: &mut OpenOptions) -> bool {
 mod tests {
     use super::*;
     use memories_testkit::Rng;
+
+    #[test]
+    fn videos_are_recognized_by_parts_of_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.mp4");
+        let hash = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            hash_file(&path).unwrap()
+        };
+        assert_eq!(hash(b"small"), content_hash(b"small"));
+        let mut large = vec![7; ((PARTS + 3) * PART) as usize + 5];
+        let first = hash(&large);
+        assert_eq!(hash(&large), first);
+        for at in [0, large.len() / 2, large.len() - 1] {
+            large[at] = 8;
+            assert_ne!(hash(&large), first, "{at}");
+            large[at] = 7;
+        }
+        large.push(7);
+        assert_ne!(hash(&large), first);
+        assert!(hash_file(&dir.path().join("none.mp4")).is_none());
+    }
 
     #[test]
     fn both_ways_read_the_same() {

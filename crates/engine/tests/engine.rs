@@ -9,6 +9,7 @@ use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
 use memories_testkit::raw;
+use memories_testkit::video::{avi, mp4, Mp4};
 use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
@@ -1190,6 +1191,91 @@ fn identical_files_are_shown_once() {
     ui.until("the next copy", |ui| {
         ui.scene.copies.iter().sum::<u32>() == 5 && ui.scene.base.len() == 4
     });
+}
+
+#[test]
+fn videos_are_shown_among_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("1.jpg"), 1, 3);
+    // They belong to other files of the same name neither as RAW nor as copies.
+    let phone = Mp4 {
+        rotation: 90,
+        ..Default::default()
+    };
+    fs::write(photos.join("1.mp4"), mp4(&phone)).unwrap();
+    fs::write(photos.join("again.mp4"), mp4(&phone)).unwrap();
+    let pictures = [2, 3, 4].map(|seed| {
+        let spec = JpegSpec {
+            width: 300,
+            height: 200,
+            seed,
+            ..Default::default()
+        };
+        jpeg(&spec)
+    });
+    fs::write(photos.join("2.AVI"), avi(&pictures, [300, 200], 500)).unwrap();
+    fs::write(photos.join("broken.mov"), b"\0\0\0\x08moov").unwrap();
+    let before = listing(&photos);
+
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 4);
+    ui.until_imported(3);
+    assert_eq!(ui.progress.failed, 1);
+    let numbers = &ui.scene.numbers;
+    assert_eq!((numbers.photos, numbers.videos, numbers.copies), (1, 2, 1));
+    let size: usize = before.iter().map(|(_, file)| file.len()).sum();
+    assert_eq!(numbers.size, size as u64 - 8);
+
+    let find = |ui: &Ui, kind| (0..3).find(|&i| ui.scene.kinds(i) == [kind]).unwrap();
+    let (film, old) = (find(&ui, "MP4"), find(&ui, "AVI"));
+    let scene = ui.scene.clone();
+    assert!(scene.is_video(film) && !scene.is_video(find(&ui, "JPG")));
+    assert_eq!((scene.duration(film), scene.duration(old)), (12_500, 1500));
+    assert_eq!(scene.copies[film], 2);
+    let row = |index| {
+        let photos = &scene.snapshot.photos;
+        let row = photos.position(scene.photo_id(index)).unwrap();
+        [photos.width[row], photos.height[row]]
+    };
+    assert_eq!((row(film), row(old)), ([360, 640], [300, 200]));
+
+    // The one with pictures shows the last of them, and the other a sign.
+    let small = Source::Thumb(ThumbSize::new(64).unwrap());
+    let [film, old] = [film, old].map(|index| scene.photo_id(index));
+    let wants = vec![
+        want(film, small),
+        want(old, small),
+        want(old, Source::Original(300)),
+    ];
+    ui.engine.want(wants);
+    ui.until("pictures", |ui| {
+        ui.thumbs.len() == 2 && ui.originals.len() == 1
+    });
+    let original = &ui.originals[0];
+    assert_eq!(
+        (original.photo, original.width, original.height),
+        (old, 300, 200)
+    );
+    let expected = memories_codec::image::decode(&pictures[2]).unwrap();
+    assert_eq!(
+        original.rgba.as_chunks::<4>().0[777][..3],
+        expected.rgb[777 * 3..][..3]
+    );
+
+    // Nothing is exported of them, and the photo still is.
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let all = (0..3).map(|i| scene.photo_id(i)).collect();
+    ui.engine
+        .export(all, memories_engine::ExportFormat::Png, out.clone());
+    ui.until("the export", |ui| !ui.exported.is_empty());
+    assert_eq!((ui.exported[0].done, ui.exported[0].failed), (1, 0));
+    assert_eq!(listing(&out).len(), 1);
+    assert_eq!(ui.problems, Vec::<String>::new());
+    drop(ui);
+    assert_eq!(listing(&photos), before, "videos must not change");
 }
 
 #[test]

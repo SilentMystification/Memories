@@ -146,6 +146,18 @@ impl Scene {
         out
     }
 
+    /// Whether what is shown at an index is a video.
+    pub fn is_video(&self, index: usize) -> bool {
+        let row = self.layout.photos.get(index).map(|photo| photo.row);
+        row.is_some_and(|row| self.snapshot.photos.is_video(row as usize))
+    }
+
+    /// Milliseconds of a video, or 0 if this is none or nobody knows.
+    pub fn duration(&self, index: usize) -> u32 {
+        let row = self.layout.photos.get(index).map(|photo| photo.row);
+        row.map_or(0, |row| self.snapshot.photos.duration[row as usize])
+    }
+
     /// The groups, tags, stars and color of a photo.
     pub fn values(&self, index: usize) -> Vec<&Value> {
         let files = self.copies_of(index);
@@ -882,7 +894,10 @@ impl Shots {
             let known = photos.taken[i] != NO_DATE && photos.device[i] != NO_DEVICE;
             known.then_some((photos.name[i], photos.taken[i], photos.device[i]))
         };
-        let others = || shown.iter().filter(|&&row| role(row) != Role::Picture);
+        let others = || {
+            let others = shown.iter();
+            others.filter(|&&row| !matches!(role(row), Role::Picture | Role::Video))
+        };
         // What the others of a shot belong to: its first picture, or else the one for 3D.
         let mut main: HashMap<_, Option<(bool, u32)>> = HashMap::new();
         main.extend(others().filter_map(|&row| Some((shot(row)?, None))));
@@ -890,7 +905,8 @@ impl Shots {
         if main.is_empty() {
             return out;
         }
-        for &row in shown.iter().filter(|&&row| role(row) != Role::Raw) {
+        let shows = |row: u32| !matches!(role(row), Role::Raw | Role::Video);
+        for &row in shown.iter().filter(|&&row| shows(row)) {
             if let Some(main) = shot(row).and_then(|shot| main.get_mut(&shot)) {
                 let this = (role(row) != Role::Picture, row);
                 *main = Some(main.map_or(this, |main| main.min(this)));
@@ -938,7 +954,7 @@ fn looks(photos: &Columns, row: usize) -> Option<Looks> {
     const LARGE: u64 = 100_000;
     let (width, height) = (photos.width[row], photos.height[row]);
     let (size, taken) = (photos.file_size[row], photos.taken[row]);
-    let compressed = size < width as u64 * height as u64;
+    let compressed = photos.is_video(row) || size < width as u64 * height as u64;
     let sure = size >= LARGE && compressed && taken != NO_DATE;
     sure.then_some((size, taken, photos.device[row], width, height))
 }
@@ -979,6 +995,7 @@ fn without_bursts(
         .iter()
         .copied()
         .filter(|&row| taken(row) != NO_DATE && photos.device[row as usize] != NO_DEVICE)
+        .filter(|&row| !photos.is_video(row as usize))
         .collect();
     rows.sort_unstable_by_key(|&row| (camera(row), taken(row), row));
     let near = |a: &u32, b: &u32| camera(*a) == camera(*b) && taken(*b) - taken(*a) <= BURST_GAP;
@@ -1275,6 +1292,7 @@ mod tests {
                 .collect(),
             file_size: vec![1000; count].into(),
             raw_size: vec![0; count].into(),
+            duration: vec![0; count].into(),
             kinds: vec![Default::default(); count].into(),
             name: vec![0; count].into(),
             fingerprint: vec![0; count].into(),
@@ -1379,6 +1397,7 @@ mod tests {
         let (once, versions) = without_copies(&snapshot, &all);
         let expected = Numbers {
             photos: 399,
+            videos: 0,
             copies: 1,
             size: 400_057,
             // The only RAW file of the two is no duplicate.

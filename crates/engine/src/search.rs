@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
 
-pub const IS: [&str; 11] = [
+pub const IS: [&str; 13] = [
     "picked",
     "rejected",
     "unrated",
@@ -31,6 +31,8 @@ pub const IS: [&str; 11] = [
     "portrait",
     "landscape",
     "panorama",
+    "video",
+    "photo",
     "damaged",
     "unlocated",
     "undated",
@@ -753,6 +755,8 @@ impl Search<'_> {
             "portrait" => self.rows(|row| shape(row) < 0.98),
             "landscape" => self.rows(|row| shape(row) > 1.02),
             "panorama" => self.rows(|row| !(0.5..=2.0).contains(&shape(row))),
+            "video" => self.rows(|row| photos.is_video(row)),
+            "photo" => self.rows(|row| !photos.is_video(row)),
             "damaged" => self.rows(|row| photos.condition[row] >= Condition::Damaged),
             "unlocated" => self.rows(|row| photos.location[row] == NO_LOCATION),
             _ => self.rows(|row| photos.taken[row] == NO_DATE),
@@ -1008,6 +1012,7 @@ mod tests {
                 content: vec![0; 4].into(),
                 file_size: vec![20_000_000, 3_000_000, 9_000_000, 100_000].into(),
                 raw_size: vec![0; 4].into(),
+                duration: vec![0; 4].into(),
                 kinds: vec![Default::default(); 4].into(),
                 name: vec![0; 4].into(),
                 fingerprint: vec![0; 4].into(),
@@ -1322,6 +1327,7 @@ mod tests {
         columns.fingerprint = vec![0; count].into();
         columns.picture = vec![0; count].into();
         columns.missing = vec![false; count].into();
+        columns.kinds = vec![Default::default(); count].into();
         let cameras = (0..).zip(CAMERAS).map(|(id, name)| Device {
             id,
             name: name.into(),
@@ -1490,6 +1496,8 @@ mod tests {
                         return ("is:landscape".into(), Box::new(move |p| ratio(p) > 1.0))
                     }
                     "panorama" => return ("is:panorama".into(), Box::new(move |p| ratio(p) > 2.0)),
+                    "video" => return ("is:video".into(), Box::new(|_| false)),
+                    "photo" => return ("is:photo".into(), Box::new(|_| true)),
                     "damaged" => return ("is:damaged".into(), Box::new(|p| p.damaged)),
                     "unlocated" => return ("is:unlocated".into(), Box::new(|p| p.place.is_none())),
                     "undated" => return ("is:undated".into(), Box::new(|p| p.taken.is_none())),

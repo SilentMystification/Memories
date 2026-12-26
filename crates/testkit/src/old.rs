@@ -1,6 +1,6 @@
 //! Libraries as older versions of the program left them, for tests of the upgrade.
 
-/// SQL that turns a catalog of format 13 into one of format 12, without the things that had
+/// SQL that turns a catalog of format 14 into one of format 12, without the things that had
 /// keywords. Foreign keys have to be off.
 pub const TO_FORMAT_12: &str = "
 CREATE TABLE value (
@@ -29,5 +29,6 @@ CREATE TABLE tagged (
 DROP TABLE link;
 DROP TABLE condition;
 DROP TABLE thing;
+ALTER TABLE photo DROP COLUMN duration;
 PRAGMA user_version = 12;
 ";

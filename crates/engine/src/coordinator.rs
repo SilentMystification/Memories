@@ -775,7 +775,11 @@ impl Coordinator {
         !self.scanning.is_empty() || self.planning.is_some()
     }
 
-    fn export(&mut self, photos: Vec<PhotoId>, how: Export, id: u32) {
+    fn export(&mut self, mut photos: Vec<PhotoId>, how: Export, id: u32) {
+        // There is no picture of a video that would be worth a file.
+        let known = self.catalog.snapshot().photos;
+        let is_video = |photo: PhotoId| known.position(photo).is_some_and(|i| known.is_video(i));
+        photos.retain(|photo| !is_video(*photo));
         self.exporting.push_back(Exporting {
             all: photos.len(),
             waiting: photos.into(),

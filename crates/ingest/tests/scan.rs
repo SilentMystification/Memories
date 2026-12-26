@@ -28,6 +28,8 @@ fn finds_photos_and_pairs_raw_files() {
     for path in [
         "b/IMG_2.JPG",
         "b/IMG_2.CR2",
+        "b/IMG_2.MOV",
+        "b/IMG_3.Mp4",
         "b/IMG_3.cr3",
         "a.png",
         "b/deep/er/c.jpeg",
@@ -49,13 +51,16 @@ fn finds_photos_and_pairs_raw_files() {
         [
             ("a.png", None),
             ("b/IMG_2.JPG", Some("b/IMG_2.CR2")),
+            // A video by itself, and no owner of the RAW file.
+            ("b/IMG_2.MOV", None),
+            ("b/IMG_3.Mp4", None),
             ("b/IMG_3.cr3", None),
             ("b/deep/er/c.jpeg", None),
             ("c/IMG_2.nef", None)
         ]
     );
     let raw: Vec<bool> = result.files.iter().map(|f| f.is_raw).collect();
-    assert_eq!(raw, [false, false, true, false, true]);
+    assert_eq!(raw, [false, false, false, false, true, false, true]);
     assert!(result.unreadable.is_empty());
 }
 

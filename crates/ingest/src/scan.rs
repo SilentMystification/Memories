@@ -12,7 +12,9 @@ const RAW: [&str; 14] = [
     "srw",
 ];
 
-/// A photo file on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
+const VIDEOS: [&str; 8] = ["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
+
+/// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FoundFile {
     pub path: String,
@@ -34,15 +36,21 @@ pub struct Scan {
     pub unreadable: Vec<String>,
 }
 
-/// Whether the name is that of a photo or RAW file.
+/// Whether the name is that of a video.
+pub fn is_video(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
+    extension.is_some_and(|e| VIDEOS.contains(&&*e))
+}
+
+/// Whether the name is that of a photo, RAW file or video.
 pub fn is_photo(name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
     let known = |e: &str| PHOTOS.contains(&e) || RAW.contains(&e);
     // Hidden files include the "._" companions macOS writes.
-    !name.starts_with('.') && extension.is_some_and(|e| known(&e))
+    !name.starts_with('.') && (extension.is_some_and(|e| known(&e)) || is_video(name))
 }
 
-/// Lists all photos below `root`. Symbolic links to directories are not
+/// Lists all photos and videos below `root`. Symbolic links to directories are not
 /// followed, because they can form loops. Stops early when `cancelled`.
 pub fn scan(root: &Path, cancelled: &dyn Fn() -> bool) -> Scan {
     list(root, true, cancelled, &|_| {})
@@ -78,6 +86,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
         };
         let mut photos = Vec::new();
         let mut raw = HashMap::new();
+        let mut videos = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else {
                 out.unreadable.push(directory);
@@ -110,7 +119,8 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             };
             let extension = extension.to_ascii_lowercase();
             let is_raw = RAW.contains(&extension.as_str());
-            if !is_raw && !PHOTOS.contains(&extension.as_str()) {
+            let is_video = VIDEOS.contains(&extension.as_str());
+            if !is_raw && !is_video && !PHOTOS.contains(&extension.as_str()) {
                 continue;
             }
             // Follows a link to a file.
@@ -123,7 +133,10 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 file_size: info.len(),
                 modified: modified(&info),
             };
-            if is_raw {
+            if is_video {
+                // Never belongs to a photo or RAW file of the same name.
+                videos.push(file);
+            } else if is_raw {
                 raw.insert(stem, file);
             } else {
                 photos.push((stem, file));
@@ -141,6 +154,8 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             let own = raw.remove(&stem);
             out.files.push(found(file, own, false));
         }
+        out.files
+            .extend(videos.into_iter().map(|file| found(file, None, false)));
         let alone = raw.into_values().map(|file| found(file, None, true));
         out.files.extend(alone);
         counted(out.files.len() - before);

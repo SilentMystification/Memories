@@ -29,6 +29,7 @@ mod shared;
 mod text;
 pub mod theme;
 mod toolbar;
+mod video;
 mod viewer;
 mod welcome;
 pub mod widgets;

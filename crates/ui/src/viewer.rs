@@ -25,7 +25,7 @@ use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::toolbar::{Tool, Toolbar};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
-use crate::{Point, Rect};
+use crate::{video, Point, Rect};
 use memories_engine::{
     fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, PhotoId, Scene,
     Source, Trouble, View, ViewId, MAIN_VIEW,
@@ -33,6 +33,7 @@ use memories_engine::{
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
 use memories_profile::scope;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1549,6 +1550,8 @@ impl Viewer {
         parts.extend(values.iter().map(|value| value.name.clone()));
         let kinds = self.scene.kinds(index);
         parts.extend((!kinds.is_empty()).then(|| kinds.join(" + ")));
+        let length = self.scene.duration(index);
+        parts.extend((length > 0).then(|| video::length(length)));
         let copies = self.scene.copies[index];
         if copies > 1 {
             let kind = if self.scene.is_identical(index) {
@@ -2209,7 +2212,7 @@ impl Viewer {
         }
     }
 
-    /// Types of the files of a photo, in its lower right corner.
+    /// Types of the files of a photo, and how long a video is, in its lower right corner.
     fn draw_kinds(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let s = self.scale;
@@ -2230,8 +2233,11 @@ impl Viewer {
             let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
             // From the right, so that the type of the file shown ends up at the left.
             let mut kinds = Vec::new();
-            for kind in self.scene.kinds(index) {
-                let width = shared.text.width(kind, size) + 10.0 * s;
+            let length = self.scene.duration(index);
+            let length = (length > 0).then(|| video::length(length).into());
+            let names = self.scene.kinds(index).into_iter().map(Cow::Borrowed);
+            for kind in names.chain(length) {
+                let width = shared.text.width(&kind, size) + 10.0 * s;
                 if width > room {
                     break;
                 }
@@ -2246,7 +2252,7 @@ impl Viewer {
                 let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
                 shared
                     .text
-                    .draw(shapes, kind, left, middle, size, theme.ink);
+                    .draw(shapes, &kind, left, middle, size, theme.ink);
             }
         }
     }

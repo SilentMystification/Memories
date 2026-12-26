@@ -675,7 +675,7 @@ mod tests {
         let (from, into) = (dir.path().join("Trip"), dir.path().join("Library"));
         write(&from.join("a.jpg"), "a");
         write(&from.join("a.jpg.xmp"), "stars");
-        write(&from.join("film.mp4"), "film");
+        write(&from.join("film.mkv"), "film");
         write(&from.join(".hidden"), "x");
         let result = run(std::slice::from_ref(&from), &into, true);
         assert_eq!((result.photos, result.others), (1, 1));
@@ -683,7 +683,7 @@ mod tests {
         assert_eq!(tree(&into), files(&moved));
         assert_eq!(
             tree(&from),
-            files(&[(".hidden", "x"), ("film.mp4", "film")])
+            files(&[(".hidden", "x"), ("film.mkv", "film")])
         );
     }
 

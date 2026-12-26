@@ -19,6 +19,7 @@ memories-places.workspace = true
 memories-profile.workspace = true
 memories-scheduler.workspace = true
 memories-thumbdb.workspace = true
+memories-video.workspace = true
 notify.workspace = true
 
 # Already part of the build through `wgpu`.
