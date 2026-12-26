@@ -47,7 +47,8 @@ pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
-    fields, Clock, Column, Columns, Field, Fields, Folder, Snapshot, Thing, Value, NO_DATE,
+    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Thing, Value,
+    NO_DATE,
 };
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
@@ -65,6 +66,7 @@ pub use prune::CAN_REMOVE;
 #[doc(hidden)]
 pub use prune::{Bin, OpenBin, Refusal};
 pub use review::{Picture, RawCopy, Removal, Review, Version};
+pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};

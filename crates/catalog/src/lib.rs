@@ -12,6 +12,7 @@ mod columns;
 mod edits;
 pub mod fields;
 mod graph;
+mod imports;
 mod sources;
 mod writer;
 
@@ -24,6 +25,7 @@ pub use columns::{
 pub use edits::{AllEdited, Edited};
 pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};
+pub use imports::{Batch, Came, Import, Imports};
 pub use sources::{Given, Source};
 pub use writer::{
     Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, RawFile, Relink, Reply,

@@ -52,6 +52,7 @@ impl Library {
             folder: &self.folder[..count],
             places: &[],
             trips: &[],
+            imports: &[],
             width: &self.width[..count],
             height: &self.height[..count],
             fields: &self.fields,

@@ -25,8 +25,8 @@ use crate::{
     MAIN_VIEW,
 };
 use memories_catalog::{
-    backup, fields, with_clock, Catalog, Clock, Condition, Fields, FileRecord, Source as Origin,
-    Thing, NO_DEVICE,
+    backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
+    Source as Origin, Thing, NO_DEVICE,
 };
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
@@ -402,6 +402,11 @@ struct Coordinator {
     back_up_at: Instant,
     /// In days since 1970, where the computer is, and when to look again.
     today: i64,
+    /// Imports that go on, and which the photos of a folder belong to if the user has just
+    /// added it.
+    open_batches: Vec<Batch>,
+    batches: HashMap<FolderId, Batch>,
+    last_batch: u64,
     /// The names of the layout that the catalog knows to be shown, and on which day.
     noted: Option<(String, String, i64)>,
     day_at: Instant,
@@ -660,6 +665,9 @@ pub(crate) fn run(
         back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
         today: backup::today().unwrap_or_default(),
         noted: None,
+        open_batches: Vec::new(),
+        batches: HashMap::new(),
+        last_batch: 0,
         day_at: Instant::now(),
         greeted: false,
         data: data_dir.clone(),
@@ -1410,8 +1418,8 @@ impl Coordinator {
 
     fn act(&mut self, command: Command) {
         match command {
-            Command::AddFolder(path) => self.add(path, None),
-            Command::AddFiles(folder, names) => self.add(folder, Some(names)),
+            Command::AddFolder(path) => self.add(path, None, Came::Added),
+            Command::AddFiles(folder, names) => self.add(folder, Some(names), Came::Added),
             Command::Bring(paths, how, into) => {
                 let task = Asked::Bring(paths.clone(), how, into.clone());
                 let id = self.unfinished.add(task);
@@ -2091,7 +2099,7 @@ impl Coordinator {
                         continue;
                     }
                     for (_, folder) in new {
-                        self.add(folder, None);
+                        self.add(folder, None, Came::Added);
                     }
                     self.sources_changed();
                     self.sources_due = true;
@@ -2318,6 +2326,7 @@ impl Coordinator {
     /// so its order can still change and shutting down is quick.
     fn schedule(&mut self) {
         let _scope = scope("engine: schedule");
+        self.close_batches();
         let now = Instant::now();
         let due: Vec<FolderId> = self
             .scan_at
@@ -2331,9 +2340,10 @@ impl Coordinator {
         }
         for folder in due {
             self.scan_at.remove(&folder);
+            let batch = self.batch_of(folder);
             let chosen = self.chosen.contains(&folder);
             if self
-                .submit(Work::Scan(folder, chosen), Priority::Import, 0)
+                .submit(Work::Scan(folder, chosen, batch), Priority::Import, 0)
                 .is_some()
             {
                 self.scanning.insert(folder);
@@ -2360,7 +2370,7 @@ impl Coordinator {
             };
             // Metadata goes before thumbnails: it makes photos appear.
             let count = files.len();
-            let work = Work::Metadata(folder, files);
+            let work = Work::Metadata(folder, files, self.batch_of(folder));
             if self
                 .headers
                 .submit(Task::new(Priority::Import, work))
@@ -2553,7 +2563,7 @@ impl Coordinator {
     }
 
     /// Adds a folder, or some files directly in it.
-    fn add(&mut self, path: PathBuf, names: Option<Vec<String>>) {
+    fn add(&mut self, path: PathBuf, names: Option<Vec<String>>, came: Came) {
         let path = self.as_known(path);
         // Every photo would be there twice if a folder around it is known.
         let snapshot = self.catalog.snapshot();
@@ -2569,12 +2579,50 @@ impl Coordinator {
         match folder {
             Ok(folder) => {
                 self.chosen.insert(folder);
+                let batch = self.batch(came);
+                self.batches.insert(folder, batch);
                 self.scan_at.insert(folder, Instant::now());
                 self.absorb_inner_folders();
                 self.changed_by_user();
             }
             Err(error) => self.problem(error),
         }
+    }
+
+    /// Everything of one kind that comes until nothing is on its way is one import, such as
+    /// several folders that were dropped together.
+    fn batch(&mut self, came: Came) -> Batch {
+        if let Some(open) = self.open_batches.iter().find(|open| open.came == came) {
+            return *open;
+        }
+        self.last_batch += 1;
+        let batch = Batch {
+            number: self.last_batch,
+            at: backup::now().unwrap_or(self.today * 24 * 60 * 60),
+            came,
+        };
+        self.open_batches.push(batch);
+        batch
+    }
+
+    fn batch_of(&mut self, folder: FolderId) -> Batch {
+        match self.batches.get(&folder) {
+            Some(batch) => *batch,
+            None => self.batch(Came::Found),
+        }
+    }
+
+    /// What comes from now on is another import.
+    fn close_batches(&mut self) {
+        let coming =
+            self.bringing.is_some() || self.planning.is_some() || !self.to_bring.is_empty();
+        if self.open_batches.is_empty() || coming || !self.is_settled() || !self.scan_at.is_empty()
+        {
+            return;
+        }
+        self.open_batches.clear();
+        self.batches.clear();
+        self.catalog.finish_imports();
     }
 
     /// The same place in the words of a folder that is known, because it can have
@@ -2634,7 +2682,11 @@ impl Coordinator {
         if done.how != Bring::Reference
             && (done.result.photos + done.result.known > 0 || again && done.into.is_dir())
         {
-            self.handle(Command::AddFolder(done.into));
+            let came = match done.how {
+                Bring::Copy => Came::Copied,
+                _ => Came::Moved,
+            };
+            self.add(done.into, None, came);
             // The places they came from have changed as well.
             if done.how == Bring::Gather {
                 let folders = &self.catalog.snapshot().folders;

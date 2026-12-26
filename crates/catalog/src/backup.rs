@@ -104,12 +104,17 @@ fn file_error(error: std::io::Error) -> Error {
     Error::Database(error.to_string())
 }
 
+/// What the clock of the computer shows, in seconds since 1970.
+pub fn now() -> Result<i64, Error> {
+    let db = Connection::open_in_memory()?;
+    let sql = "SELECT CAST(strftime('%s', 'now', 'localtime') AS INTEGER)";
+    Ok(db.query_row(sql, [], |r| r.get(0))?)
+}
+
 /// Today where the computer is, in days since 1970. The time zone comes from SQLite, so that
 /// no other library is needed for it.
 pub fn today() -> Result<i64, Error> {
-    let db = Connection::open_in_memory()?;
-    let sql = "SELECT CAST(strftime('%s', 'now', 'localtime') AS INTEGER) / 86400";
-    Ok(db.query_row(sql, [], |r| r.get(0))?)
+    Ok(now()?.div_euclid(24 * 60 * 60))
 }
 
 /// The format of the catalog in this file. 0 if it is empty.

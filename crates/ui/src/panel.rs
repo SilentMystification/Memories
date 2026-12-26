@@ -839,6 +839,7 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Day => "Day",
         Criterion::Location(_) => "Location",
         Criterion::Trip => "Trip",
+        Criterion::Import => "Import",
         Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
     }
 }

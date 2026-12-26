@@ -33,9 +33,9 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Backup, Criterion, EditChange, ExportFormat, FolderId, Opened,
-    Original, PhotoId, Removed, Review, Scene, Source, Trouble, View, ViewId, CAN_REMOVE,
-    MAIN_VIEW,
+    fields, import_label, is_lightroom_catalog, Backup, Criterion, EditChange, ExportFormat,
+    FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source, Trouble, View, ViewId,
+    CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -1992,6 +1992,11 @@ impl Viewer {
         }
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
+        let imports = &snapshot.imports;
+        let import = imports
+            .iter()
+            .find(|import| import.id == photos.import[row]);
+        parts.extend(import.map(import_label));
         let values = self.scene.values(index);
         parts.extend(values.iter().map(|value| value.name.clone()));
         let kinds = self.scene.kinds(index);

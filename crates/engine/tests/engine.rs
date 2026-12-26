@@ -3437,3 +3437,65 @@ fn photos_are_changed_without_changing_their_files() {
     assert!(ui.scene.snapshot.photos.edited.is_empty());
     assert_eq!(listing(&photos), before, "the files stay as they were");
 }
+
+#[test]
+fn each_import_has_a_number_that_can_be_searched_for() {
+    use memories_engine::{Came, Import};
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("a/0.jpg"), 0, 1);
+    write_photo(&photos.join("b/1.jpg"), 1, 2);
+    let mut ui = Ui::start(&data);
+    // Two folders at once are one import.
+    ui.engine.add_folder(photos.join("a"));
+    ui.engine.add_folder(photos.join("b"));
+    ui.until("the import", |ui| ui.progress.thumbs_done == 2);
+    ui.until_imported(2);
+    let all = |ui: &Ui| -> Vec<Import> { ui.scene.snapshot.imports.to_vec() };
+    assert_eq!(all(&ui).len(), 1);
+    assert_eq!((all(&ui)[0].id, all(&ui)[0].came), (1, Came::Added));
+    assert_eq!(ui.scene.snapshot.photos.import.to_vec(), [1, 1]);
+
+    // Copied into the library.
+    let (from, into) = (dir.path().join("card"), dir.path().join("library"));
+    write_photo(&from.join("2.jpg"), 2, 3);
+    ui.engine.bring(vec![from], Bring::Copy, into);
+    ui.until("the copy", |ui| ui.scene.snapshot.photos.import.len() == 3);
+    ui.until_imported(3);
+    assert_eq!(all(&ui)[1].came, Came::Copied);
+
+    // Found later, and a changed file stays where it was.
+    std::thread::sleep(Duration::from_millis(1100));
+    write_photo(&photos.join("a/3.jpg"), 3, 4);
+    write_photo(&photos.join("a/0.jpg"), 5, 4);
+    ui.engine.rescan();
+    ui.until("the new one", |ui| ui.scene.snapshot.imports.len() == 3);
+    ui.until_imported(4);
+    let imports = ui.scene.snapshot.photos.import.to_vec();
+    assert_eq!(imports, [1, 1, 2, 3]);
+    assert_eq!(all(&ui)[2].came, Came::Found);
+
+    for (text, count) in [
+        ("import:1", 2),
+        ("import:2..3", 2),
+        ("import:last", 1),
+        ("import:none", 0),
+        ("import:1999", 0),
+        ("import:2020..", 4),
+    ] {
+        ui.engine.search(text);
+        ui.until(text, |ui| ui.scene.search == text);
+        assert_eq!(ui.scene.base.len(), count, "{text}");
+    }
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.search.is_empty());
+    group_by(&mut ui, &[Criterion::Import]);
+    ui.until("the groups", |ui| ui.scene.labels.len() == 4);
+    assert!(ui.scene.labels[1..]
+        .iter()
+        .all(|label| label.starts_with("Import ")));
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until_imported(4);
+    assert_eq!(ui.scene.snapshot.photos.import.to_vec(), imports);
+}

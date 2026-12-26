@@ -26,6 +26,7 @@ const HIGHEST: f32 = 0.85;
 /// The button. The slider has the next number.
 const LOCATION: Id = 15;
 const TRIP: Id = 17;
+const IMPORT: Id = 18;
 const BURSTS: Id = 43;
 const STARS: Id = 1130;
 const COLORS: Id = 1140;
@@ -358,7 +359,8 @@ fn grouping(
         place.unwrap_or(Criterion::Location(Level::default())),
     );
     let trip = (TRIP, Criterion::Trip);
-    let usual = (10..).zip(Criterion::ALL).chain([location, trip]);
+    let import = (IMPORT, Criterion::Import);
+    let usual = (10..).zip(Criterion::ALL).chain([location, trip, import]);
     let all: Vec<(Id, Criterion)> = usual.chain(own).collect();
     for (i, &(id, criterion)) in all.iter().enumerate() {
         let rect = Rect::new(

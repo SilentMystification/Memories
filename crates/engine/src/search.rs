@@ -11,6 +11,8 @@
 //! - Numbers: `stars`, `mp` (megapixels), `mb`, `width` and `height` with `:`, `>`, `<`,
 //!   `>=`, `<=` or a range. `★★★` means exactly so many, and `stars>=3` at least.
 //! - `near:rome` is within 30 km, and `near:rome,100` within 100 km.
+//! - `import:12`, `import:12..14`, `import:last`, `import:none` for photos from before imports
+//!   were counted, and a date such as `import:2026-12` for when they came.
 //! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
 use crate::things::Facts;
@@ -68,6 +70,18 @@ enum Term {
     Weekdays(Vec<i64>),
     Near(String, f64),
     Is(&'static str),
+    Import(Imported),
+}
+
+/// Which photos came into the library.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Imported {
+    Last,
+    None,
+    /// By number, both included.
+    Numbers(f64, f64),
+    /// When, without the second one.
+    Between(i64, i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -428,6 +442,20 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
             let km = km.filter(|km| (0.0..=20_000.0).contains(km));
             return Term::Near(plain(name.trim()), km.unwrap_or(NEAR_KM));
         }
+        "import" | "imported" | "imports" => {
+            let found = match value {
+                "last" | "latest" => Some(Imported::Last),
+                "none" => Some(Imported::None),
+                // A year is no number of an import that anybody reaches soon.
+                _ => match dates(value) {
+                    Some((from, to)) => Some(Imported::Between(from, to)),
+                    None => numbers(value).map(|(from, to)| Imported::Numbers(from, to)),
+                },
+            };
+            if let Some(found) = found {
+                return Term::Import(found);
+            }
+        }
         "is" => {
             if let Some(known) = IS.into_iter().find(|known| *known == value) {
                 return Term::Is(known);
@@ -698,6 +726,26 @@ impl Search<'_> {
                 self.rows(|row| near(photos.location[row]))
             }
             Term::Is(kind) => self.is(kind),
+            Term::Import(which) => {
+                let import = &photos.import;
+                let all = &self.facts.snapshot.imports;
+                match *which {
+                    Imported::None => self.rows(|row| import[row] == 0),
+                    Imported::Last => {
+                        // Not one of which nothing is shown any more.
+                        let shown = (0..self.count()).filter(|&row| !photos.missing[row]);
+                        let last = shown.map(|row| import[row]).max().unwrap_or(0);
+                        self.rows(|row| last > 0 && import[row] == last)
+                    }
+                    Imported::Numbers(from, to) => self
+                        .rows(|row| import[row] > 0 && (from..=to).contains(&import[row].into())),
+                    Imported::Between(from, to) => {
+                        let then = all.iter().filter(|i| (from..to).contains(&i.at));
+                        let then: HashSet<u32> = then.map(|import| import.id).collect();
+                        self.rows(|row| then.contains(&import[row]))
+                    }
+                }
+            }
         }
     }
 
@@ -1051,6 +1099,7 @@ mod tests {
                 condition: vec![Condition::Unknown; 4].into(),
                 missing: vec![false; 4].into(),
                 edited: Default::default(),
+                import: vec![1, 2, 2, 0].into(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![

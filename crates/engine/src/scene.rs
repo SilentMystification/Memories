@@ -370,6 +370,9 @@ impl Sum {
         let sizes = photos.width.iter().zip(&photos.height);
         sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
         sum.all(trips.iter().map(|&key| key as u64));
+        if criteria.contains(&Criterion::Import) {
+            sum.all(photos.import.iter().map(|&id| id.into()));
+        }
         for (level, keys) in places {
             if criteria.contains(&Criterion::Location(*level)) {
                 sum.all(keys.iter().map(|&key| key as u64));
@@ -398,6 +401,7 @@ struct Whole {
     folder: Vec<FolderId>,
     width: Vec<u32>,
     height: Vec<u32>,
+    imports: Vec<u32>,
 }
 
 impl Whole {
@@ -409,6 +413,7 @@ impl Whole {
             folder: photos.folder.to_vec(),
             width: photos.width.to_vec(),
             height: photos.height.to_vec(),
+            imports: photos.import.to_vec(),
         }
     }
 
@@ -422,6 +427,7 @@ impl Whole {
             fields,
             places,
             trips,
+            imports: &self.imports,
             id: &self.id,
             taken: &self.taken,
             device: &self.device,
@@ -815,6 +821,7 @@ fn view_scene(
         .map(|(level, keys)| (*level, pick(keys, &rows)))
         .collect();
     let trip_keys = trip_keys(&view.criteria, facts.trips, &taken);
+    let imports = pick(&photos.import, &rows);
     let mut fields = used_fields(facts, &view.criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
@@ -832,6 +839,7 @@ fn view_scene(
         folder: &folder,
         places: &located,
         trips: &trip_keys,
+        imports: &imports,
         width: &width,
         height: &height,
         copies: &[],
@@ -1309,10 +1317,24 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacin
     layout
 }
 
+/// Such as `Import 12, 2026-12-26 14:05`.
+pub fn import_label(import: &memories_catalog::Import) -> String {
+    format!(
+        "Import {}, {}",
+        import.id,
+        crate::clock::time_text(import.at)
+    )
+}
+
 fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
     let snapshot = facts.snapshot;
     let name = match criterion {
         Criterion::Trip => facts.trips.name(key).map(str::to_owned),
+        Criterion::Import => {
+            let mut known = snapshot.imports.iter();
+            let known = known.rfind(|import| import.id as i64 == key);
+            known.map(import_label)
+        }
         Criterion::Field(_) => {
             let value = u32::try_from(key)
                 .ok()
@@ -1337,6 +1359,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             Criterion::Folder => "Unknown folder",
             Criterion::Location(_) => "Unknown place",
             Criterion::Trip => "Not on a trip",
+            Criterion::Import => "Before imports were counted",
             Criterion::Field(id) => {
                 let field = snapshot.fields.field(id).map(|f| f.name.to_lowercase());
                 return format!("No {}", field.unwrap_or_default());
@@ -1377,6 +1400,7 @@ mod tests {
             condition: vec![Condition::Unknown; count].into(),
             missing: vec![false; count].into(),
             edited: Default::default(),
+            import: vec![0; count].into(),
         };
         Snapshot {
             photos: Arc::new(photos),

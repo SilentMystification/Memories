@@ -48,6 +48,8 @@ pub struct Photos<'a> {
     pub places: &'a [(Level, Vec<i64>)],
     /// Keys of the trips, or empty.
     pub trips: &'a [i64],
+    /// Numbers of the imports, or empty if no criterion is about them.
+    pub imports: &'a [u32],
     /// Pixels. Only their relation matters.
     pub width: &'a [u32],
     pub height: &'a [u32],
@@ -247,6 +249,10 @@ pub fn layout(
         for ((key, criterion), located) in keys.iter_mut().zip(criteria).zip(&located) {
             *key = match located {
                 Some(keys) => keys[i],
+                None if *criterion == Criterion::Import => {
+                    let import = photos.imports.get(i);
+                    Criterion::import_key(import.copied().unwrap_or(0))
+                }
                 None => criterion.key(photos.taken[i], photos.device[i], photos.folder[i]),
             };
         }

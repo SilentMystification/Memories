@@ -15,6 +15,8 @@ pub enum Criterion {
     Day,
     /// Days in a row far from home.
     Trip,
+    /// Which photos came into the library together.
+    Import,
     /// Where photos were taken.
     Location(Level),
     /// A field of the user, by its number in the catalog.
@@ -40,6 +42,7 @@ impl Criterion {
             Self::Month => "month",
             Self::Day => "day",
             Self::Trip => "trip",
+            Self::Import => "import",
             Self::Location(level) => return format!("location:{}", level.name()).into(),
             Self::Field(id) => return format!("field:{id}").into(),
         };
@@ -53,20 +56,31 @@ impl Criterion {
         if name == "trip" {
             return Some(Self::Trip);
         }
+        if name == "import" {
+            return Some(Self::Import);
+        }
         match name.strip_prefix("field:") {
             Some(id) => id.parse().ok().map(Self::Field),
             None => Self::ALL.into_iter().find(|c| c.name() == name),
         }
     }
 
-    /// The key of a photo, except for fields, which can have several, and locations
-    /// and trips, which have to be looked up.
+    /// The same for [`Criterion::Import`], which is 0 for photos from before there were any.
+    pub fn import_key(import: u32) -> i64 {
+        match import {
+            0 => NO_KEY,
+            id => id.into(),
+        }
+    }
+
+    /// The key of a photo, except for fields, which can have several, and locations,
+    /// trips and imports, which have to be looked up.
     pub fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
         match self {
             Self::Device if device == u32::MAX => NO_KEY,
             Self::Device => device.into(),
             Self::Folder => folder.0.into(),
-            Self::Field(_) | Self::Location(_) | Self::Trip => NO_KEY,
+            Self::Field(_) | Self::Location(_) | Self::Trip | Self::Import => NO_KEY,
             _ if taken == i64::MIN => NO_KEY,
             _ => {
                 let day = taken.div_euclid(86_400);
@@ -87,7 +101,12 @@ impl Criterion {
             return None;
         }
         match self {
-            Self::Device | Self::Folder | Self::Location(_) | Self::Trip | Self::Field(_) => None,
+            Self::Device
+            | Self::Folder
+            | Self::Location(_)
+            | Self::Trip
+            | Self::Import
+            | Self::Field(_) => None,
             Self::Year => Some(format!("{key}")),
             Self::Month => Some(format!(
                 "{}-{:02}",

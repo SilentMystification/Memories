@@ -20,8 +20,8 @@ use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
-    Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, Located,
-    NewPhoto, RawFile, Relink, Snapshot,
+    Batch, Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known,
+    Located, NewPhoto, RawFile, Relink, Snapshot,
 };
 use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
@@ -123,8 +123,8 @@ pub(crate) enum Work {
     /// Also into this folder. `true` if the user has asked for it.
     BackUp(Option<PathBuf>, bool),
     /// `true` if the user has just added it.
-    Scan(FolderId, bool),
-    Metadata(FolderId, Vec<FoundFile>),
+    Scan(FolderId, bool, Batch),
+    Metadata(FolderId, Vec<FoundFile>, Batch),
     /// Lists what has to be done to add these files and folders.
     /// With the process that has begun it, if that was an earlier one.
     Plan(Vec<PathBuf>, Bring, PathBuf, Option<u32>),
@@ -354,10 +354,10 @@ impl Context {
                 let stats = sampler.get_or_insert_with(Sampler::new).sample();
                 self.done(Command::Sampled(Box::new(stats)));
             }
-            Work::Scan(folder, chosen) => self.scan(*folder, *chosen, &cancelled),
-            Work::Metadata(folder, files) => {
+            Work::Scan(folder, chosen, batch) => self.scan(*folder, (*chosen, *batch), &cancelled),
+            Work::Metadata(folder, files, batch) => {
                 let _scope = scope("read metadata of files").of(files.len());
-                let result = self.metadata(*folder, files, &cancelled);
+                let result = self.metadata(*folder, files, *batch, &cancelled);
                 self.done(Command::MetadataRead(files.len(), result));
             }
             Work::ClearUp(folder, process) => unfinished::clear(folder, *process),
@@ -761,7 +761,7 @@ impl Context {
         Ok(())
     }
 
-    fn scan(&self, folder: FolderId, chosen: bool, cancelled: &dyn Fn() -> bool) {
+    fn scan(&self, folder: FolderId, chosen: (bool, Batch), cancelled: &dyn Fn() -> bool) {
         let result = self.try_scan(folder, chosen, cancelled);
         let files = match result {
             Ok(found) => found,
@@ -779,7 +779,7 @@ impl Context {
     fn try_scan(
         &self,
         folder: FolderId,
-        chosen: bool,
+        (chosen, batch): (bool, Batch),
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Vec<FoundFile>, Error> {
         let snapshot = self.catalog.snapshot();
@@ -843,7 +843,7 @@ impl Context {
             self.catalog.set_missing(folder, returned, false).wait()?;
         }
         if let Some(photos) = listed {
-            self.put_album(folder, &photos, &changes.updated)?;
+            self.put_album(folder, &photos, &changes.updated, batch)?;
             return Ok(Default::default());
         }
         if !changes.offline {
@@ -925,6 +925,7 @@ impl Context {
         folder: FolderId,
         photos: &[AlbumPhoto],
         updated: &[FoundFile],
+        batch: Batch,
     ) -> Result<(), Error> {
         let known: HashMap<&str, &AlbumPhoto> = photos
             .iter()
@@ -946,7 +947,9 @@ impl Context {
                     duration: 0,
                 })
             });
-            self.catalog.put_photos(folder, new.collect()).wait()?;
+            self.catalog
+                .import_photos(folder, new.collect(), batch)
+                .wait()?;
         }
         Ok(())
     }
@@ -1069,6 +1072,7 @@ impl Context {
         &self,
         folder: FolderId,
         files: &[FoundFile],
+        batch: Batch,
         cancelled: &dyn Fn() -> bool,
     ) -> usize {
         let snapshot = self.catalog.snapshot();
@@ -1119,7 +1123,7 @@ impl Context {
         }
         let failed = files.len() - photos.len() - moved;
         self.broken_since(folder, &unreadable);
-        if let Err(error) = self.catalog.put_photos(folder, photos).wait() {
+        if let Err(error) = self.catalog.import_photos(folder, photos, batch).wait() {
             self.event(Event::Problem(error.to_string()));
         }
         failed

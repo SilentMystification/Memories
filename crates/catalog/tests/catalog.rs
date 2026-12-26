@@ -1334,3 +1334,49 @@ fn changes_to_photos_are_kept_beside_their_files() {
     catalog.remove_folder(folder).wait().unwrap();
     assert!(catalog.snapshot().photos.edited.is_empty());
 }
+
+#[test]
+fn photos_that_came_together_are_one_import() {
+    use memories_catalog::{Batch, Came};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let [a, b] = ["/a", "/b"].map(|path| catalog.add_folder(path.into()).wait().unwrap());
+    let batch = |number| Batch {
+        number,
+        at: 1000 + number as i64,
+        came: Came::Copied,
+    };
+    let put = |catalog: &Catalog, folder, names: &[&str], number| {
+        let photos = names.iter().map(|name| photo(name)).collect();
+        let done = catalog.import_photos(folder, photos, batch(number));
+        done.wait().unwrap();
+    };
+    let imports = |catalog: &Catalog| {
+        let snapshot = catalog.snapshot();
+        let times: Vec<i64> = snapshot.imports.iter().map(|import| import.at).collect();
+        (snapshot.photos.import.to_vec(), times)
+    };
+    // From before there were any.
+    catalog.put_photos(a, vec![photo("old")]).wait().unwrap();
+    put(&catalog, a, &["1", "2"], 1);
+    put(&catalog, b, &["3"], 1);
+    assert_eq!(imports(&catalog), (vec![0, 1, 1, 1], vec![1001]));
+    catalog.finish_imports().wait().unwrap();
+    // A changed file stays in its import, and alone makes no new one.
+    put(&catalog, a, &["1"], 2);
+    assert_eq!(imports(&catalog).1, [1001]);
+    put(&catalog, a, &["1", "4"], 3);
+    let expected = (vec![0, 1, 1, 1, 2], vec![1001, 1003]);
+    assert_eq!(imports(&catalog), expected);
+    drop(catalog);
+
+    // It was interrupted, and goes on for the same folder.
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(imports(&catalog), expected);
+    put(&catalog, a, &["5"], 1);
+    put(&catalog, b, &["6"], 7);
+    assert_eq!(imports(&catalog).0, [0, 1, 1, 1, 2, 2, 3]);
+    let last = catalog.snapshot().imports[2];
+    assert_eq!((last.id, last.at, last.came), (3, 1007, Came::Copied));
+}

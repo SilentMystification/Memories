@@ -2,6 +2,7 @@ use crate::clocks::Clock;
 use crate::column::Column;
 use crate::edits::AllEdited;
 use crate::fields::Fields;
+use crate::imports::Imports;
 use memories_core::{FolderId, PhotoId};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -172,6 +173,8 @@ pub struct Columns {
     pub condition: Column<Condition>,
     /// The file was gone at the last scan.
     pub missing: Column<bool>,
+    /// See [`crate::Import::id`].
+    pub import: Column<u32>,
     /// Photos that the user changed.
     pub edited: AllEdited,
 }
@@ -195,6 +198,7 @@ pub(crate) struct Row {
     pub picture: u64,
     pub condition: Condition,
     pub missing: bool,
+    pub import: u32,
 }
 
 impl Columns {
@@ -243,6 +247,7 @@ impl Columns {
                 self.picture.set(i, row.picture);
                 self.condition.set(i, row.condition);
                 self.missing.set(i, row.missing);
+                self.import.set(i, row.import);
             }
             None => {
                 debug_assert!(self.id.last().is_none_or(|&last| last < row.id));
@@ -264,6 +269,7 @@ impl Columns {
                 self.picture.push(row.picture);
                 self.condition.push(row.condition);
                 self.missing.push(row.missing);
+                self.import.push(row.import);
             }
         }
     }
@@ -301,6 +307,7 @@ impl Columns {
         filter(&mut self.picture, &keep);
         filter(&mut self.condition, &keep);
         filter(&mut self.missing, &keep);
+        filter(&mut self.import, &keep);
     }
 }
 
@@ -315,6 +322,8 @@ pub struct Snapshot {
     pub fields: Arc<Fields>,
     /// The times in `photos` are corrected by these already.
     pub clocks: Arc<Vec<Clock>>,
+    /// All of them, by their number.
+    pub imports: Imports,
 }
 
 impl Snapshot {

@@ -2,7 +2,8 @@ use crate::columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
-use crate::{clocks, edits, fields, graph, sources, Error};
+use crate::imports::Batch;
+use crate::{clocks, edits, fields, graph, imports, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -15,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 18;
+pub(crate) const FORMAT: i64 = 19;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -237,6 +238,8 @@ pub struct Catalog {
 pub(crate) struct Writer {
     pub db: Connection,
     pub state: Snapshot,
+    /// Imports that go on, by the numbers of the caller.
+    pub batches: HashMap<u64, u32>,
     changed: bool,
 }
 
@@ -268,6 +271,7 @@ impl Catalog {
                 add_durations(&db)?;
                 shrink_slots(&db)?;
                 edits::upgrade(&db)?;
+                imports::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -288,6 +292,7 @@ impl Catalog {
                     add_durations,
                     shrink_slots,
                     edits::upgrade,
+                    imports::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -306,6 +311,7 @@ impl Catalog {
         let writer = Writer {
             db,
             state,
+            batches: HashMap::new(),
             changed: false,
         };
         let published = snapshot.clone();
@@ -482,7 +488,17 @@ impl Catalog {
 
     /// Adds photos, or updates those already known by path, keeping their IDs.
     pub fn put_photos(&self, folder: FolderId, photos: Vec<NewPhoto>) -> Reply<Vec<PhotoId>> {
-        self.command(move |w| w.put_photos(folder, &photos))
+        self.command(move |w| w.put_photos(folder, &photos, None))
+    }
+
+    /// The same, and new ones belong to an import.
+    pub fn import_photos(
+        &self,
+        folder: FolderId,
+        photos: Vec<NewPhoto>,
+        batch: Batch,
+    ) -> Reply<Vec<PhotoId>> {
+        self.command(move |w| w.put_photos(folder, &photos, Some(batch)))
     }
 
     /// Marks files of a folder as missing or present. Photos that have moved
@@ -1182,7 +1198,26 @@ impl Writer {
         Ok(())
     }
 
-    fn put_photos(&mut self, folder: FolderId, photos: &[NewPhoto]) -> Result<Vec<PhotoId>, Error> {
+    fn put_photos(
+        &mut self,
+        folder: FolderId,
+        photos: &[NewPhoto],
+        batch: Option<Batch>,
+    ) -> Result<Vec<PhotoId>, Error> {
+        // Its number is needed before it is known whether any photo is new.
+        let mut begun = None;
+        let import = match batch {
+            None => 0,
+            Some(batch) => match self.batches.get(&batch.number) {
+                Some(id) => *id,
+                None => {
+                    let (import, new) = imports::begin(&self.db, &batch, folder)?;
+                    begun = Some((batch.number, import, new));
+                    import.id
+                }
+            },
+        };
+        let mut added = 0;
         let mut known: HashMap<&str, u32> = self
             .state
             .devices
@@ -1196,8 +1231,8 @@ impl Writer {
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
         let mut insert = self.db.prepare_cached(
             "INSERT INTO photo (folder, path, file_size, modified, taken, device, width, height, source_key,
-                                latitude, longitude, duration, located)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1)
+                                latitude, longitude, duration, import, located)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, 1)
              ON CONFLICT (folder, path) DO UPDATE SET
                 file_size = excluded.file_size,
                 modified = excluded.modified, taken = excluded.taken,
@@ -1240,6 +1275,7 @@ impl Writer {
                     photo.location.map(|at| at[0]),
                     photo.location.map(|at| at[1]),
                     photo.duration,
+                    import,
                 ],
                 |r| r.get(0),
             )?;
@@ -1248,6 +1284,7 @@ impl Writer {
             // damaged, the copies can still take their place.
             let old = &self.state.photos;
             let row = old.position(PhotoId(id as u64));
+            added += row.is_none() as usize;
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
@@ -1281,7 +1318,21 @@ impl Writer {
                 picture: row.map_or(0, |i| old.picture[i]),
                 condition: Condition::Unknown,
                 missing: false,
+                import: row.map_or(import, |i| old.import[i]),
             });
+        }
+        drop(insert);
+        drop(insert_device);
+        if let Some((number, import, new)) = begun {
+            if new && added == 0 {
+                let sql = "DELETE FROM import WHERE id = ?1";
+                self.db.prepare_cached(sql)?.execute([import.id])?;
+            } else {
+                self.batches.insert(number, import.id);
+                if new {
+                    Arc::make_mut(&mut self.state.imports).push(import);
+                }
+            }
         }
         if !new_devices.is_empty() {
             Arc::make_mut(&mut self.state.devices).extend(new_devices);
@@ -1585,7 +1636,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
                 file_size, fingerprint, picture, condition, latitude, longitude,
-                raw_size, path, raw_path, duration
+                raw_size, path, raw_path, duration, import
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1607,6 +1658,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             file_size: r.get::<_, i64>(9)? as u64,
             raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
             duration: r.get(18)?,
+            import: r.get(19)?,
             name: r.get_ref(16)?.as_str().map_or(0, shot_name),
             // Without making a text of each path.
             kinds: [16, 17].map(|column| {
@@ -1632,6 +1684,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         photos: Arc::new(photos),
         fields: Arc::new(fields::load(db)?),
         clocks: Arc::new(clocks),
+        imports: Arc::new(imports::load(db)?),
     })
 }
 

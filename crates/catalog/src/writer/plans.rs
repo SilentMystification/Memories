@@ -89,6 +89,13 @@ fn use_all(c: &Catalog) {
     }
     c.save_setting("a".into(), "b".into()).wait().unwrap();
 
+    let batch = Batch {
+        number: 1,
+        at: 5,
+        came: crate::Came::Added,
+    };
+    c.import_photos(a, vec![photo("4")], batch).wait().unwrap();
+    c.finish_imports().wait().unwrap();
     let edit = Edit::default().turned(true);
     c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
     c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();
