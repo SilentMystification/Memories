@@ -110,6 +110,7 @@ pub(crate) enum Command {
     CloseView(ViewId),
     Locate(PhotoId),
     Stereo(Vec<PhotoId>),
+    OpenVideo(PhotoId),
     Assign(Vec<PhotoId>, String, String),
     /// A thing and a keyword.
     Tag(Thing, String),
@@ -1588,6 +1589,9 @@ impl Coordinator {
                     let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
                     self.events.send(Event::Located(photo, path, has_raw));
                 }
+            }
+            Command::OpenVideo(video) => {
+                self.submit(Work::OpenVideo(video), Priority::Visible, 0);
             }
             Command::Stereo(files) => {
                 self.submit(Work::Stereo(files), Priority::Visible, 0);

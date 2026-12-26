@@ -148,6 +148,21 @@ pub fn album() -> Option<Arc<dyn Album>> {
     None
 }
 
+/// Opens a file in the program that the user has for it. Does not wait for that.
+pub fn open_file(path: &std::path::Path) {
+    // Without a shell, which would read signs in the name.
+    let program = if cfg!(windows) {
+        "explorer.exe"
+    } else if cfg!(target_os = "macos") {
+        "open"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(program).arg(path).spawn() {
+        memories_log::warn!("no program opens the file: {error}");
+    }
+}
+
 /// Tells the user why the app cannot run.
 pub fn explain(message: &str) {
     eprintln!("{message}");

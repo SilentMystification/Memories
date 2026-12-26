@@ -30,6 +30,10 @@ pub enum Icon {
     Right,
     /// Bars of different heights.
     Timeline,
+    Play,
+    Pause,
+    Sound,
+    Muted,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -82,6 +86,32 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
         Icon::Up => path(&[[-0.8, 0.4], [0.0, -0.4], [0.8, 0.4]]),
         Icon::Left => path(&[[0.4, -0.8], [-0.4, 0.0], [0.4, 0.8]]),
         Icon::Right => path(&[[-0.4, -0.8], [0.4, 0.0], [-0.4, 0.8]]),
+        Icon::Play => path(&[[-0.5, -0.8], [0.8, 0.0], [-0.5, 0.8], [-0.5, -0.8]]),
+        Icon::Pause => {
+            path(&[[-0.4, -0.75], [-0.4, 0.75]]);
+            path(&[[0.4, -0.75], [0.4, 0.75]]);
+        }
+        Icon::Sound | Icon::Muted => {
+            path(&[
+                [-0.95, -0.3],
+                [-0.55, -0.3],
+                [-0.1, -0.75],
+                [-0.1, 0.75],
+                [-0.55, 0.3],
+                [-0.95, 0.3],
+                [-0.95, -0.3],
+            ]);
+            if icon == Icon::Sound {
+                for radius in [0.4, 0.8] {
+                    let wave = arc(radius, -0.8, 0.8);
+                    let wave: Vec<[f32; 2]> = wave.iter().map(|[x, y]| [x + 0.1, *y]).collect();
+                    path(&wave);
+                }
+            } else {
+                path(&[[0.3, -0.35], [0.95, 0.35]]);
+                path(&[[0.95, -0.35], [0.3, 0.35]]);
+            }
+        }
         Icon::Timeline => {
             path(&[[-0.95, 0.8], [0.95, 0.8]]);
             for (x, y) in [(-0.7, 0.1), (-0.23, -0.4), (0.23, -0.85), (0.7, -0.1)] {

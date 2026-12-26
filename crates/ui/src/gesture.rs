@@ -19,6 +19,8 @@ pub enum Key {
     Home,
     Escape,
     Enter,
+    /// Plays or pauses a video, and is the same as Enter otherwise.
+    Space,
     /// `true` with shift, which goes backwards.
     Tab(bool),
     /// Opens the menu of the photo in the middle.

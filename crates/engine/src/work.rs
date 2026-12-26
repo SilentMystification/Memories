@@ -176,6 +176,7 @@ pub(crate) enum Work {
     },
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
+    OpenVideo(PhotoId),
 }
 
 impl Work {
@@ -205,6 +206,7 @@ impl Work {
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
             Work::Stereo(_) => "3D",
+            Work::OpenVideo(_) => "open a video",
         }
     }
 }
@@ -646,6 +648,15 @@ impl Context {
                 if !cancelled.load(Relaxed) {
                     self.done(Command::OriginalDone(*photo, *px));
                 }
+            }
+            Work::OpenVideo(video) => {
+                let events = self.events.lock();
+                let waker = events.unwrap_or_else(PoisonError::into_inner).waker.clone();
+                let opened = match self.catalog.photo_path(*video) {
+                    Ok(path) => video::open(&path, move || waker()),
+                    Err(error) => video::Opened::Failed(error.to_string()),
+                };
+                self.event(Event::Video(*video, opened));
             }
             Work::Stereo(files) => {
                 let most = self.max_original.load(Relaxed);

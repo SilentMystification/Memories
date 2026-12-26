@@ -9,12 +9,15 @@ mod h264;
 mod mp4;
 mod mts;
 mod picture;
+mod player;
 mod source;
 pub mod time;
 #[cfg(windows)]
 mod windows;
 
+pub use avi::Frames;
 pub use picture::Picture;
+pub use player::{Ask, Next, Player, Stage, State};
 
 use source::Source;
 use std::io::{Read, Seek};
@@ -74,6 +77,25 @@ pub fn picture(path: &std::path::Path, longest: u32) -> Result<Picture, String> 
         // macOS, iOS and Android have decoders as well, which are not used yet.
         Err("this system is not asked for pictures of videos yet".into())
     }
+}
+
+/// Whether the operating system can be asked to play videos, by [`play`].
+pub const CAN_PLAY: bool = cfg!(windows);
+
+/// Plays a video until nobody watches any more. For [`Player::start`].
+pub fn play(path: &std::path::Path, stage: &mut Stage) -> Result<(), String> {
+    #[cfg(windows)]
+    return windows::play(path, stage);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, stage);
+        Err("this system is not asked to play videos yet".into())
+    }
+}
+
+/// Where all pictures of an AVI file are, if each is a JPEG.
+pub fn frames<R: Read + Seek>(file: R) -> Option<Frames> {
+    avi::frames(&mut Source::new(file)?)
 }
 
 /// The picture shown after so many milliseconds, or the last one before the end, if each

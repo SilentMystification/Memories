@@ -570,6 +570,12 @@ impl Shared {
                 Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
                 Event::Original(original) => self.photos.add_original(&self.gpu, original),
                 Event::Stereo(file, stereo) => self.pairs.add(&self.gpu, file, stereo),
+                Event::Video(photo, opened) => {
+                    let mut windows = windows.iter_mut();
+                    if let Some(window) = windows.find(|window| window.watches(photo)) {
+                        window.video_opened(photo, opened);
+                    }
+                }
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
                 Event::Located(photo, path, has_raw) => {

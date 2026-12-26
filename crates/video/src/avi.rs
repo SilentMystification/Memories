@@ -137,6 +137,78 @@ fn take(name: &[u8; 4], data: &[u8], found: &mut Found) -> Option<()> {
     Some(())
 }
 
+/// Where the pictures of a video are, in their order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frames {
+    pub width: u32,
+    pub height: u32,
+    /// Place in the file and length. One can be there several times in a row.
+    pub places: Vec<(u64, u32)>,
+    /// So many pictures are shown in so many seconds.
+    pub rate: u32,
+    pub scale: u32,
+    /// There is sound as well, which is not read.
+    pub has_sound: bool,
+}
+
+impl Frames {
+    /// Milliseconds until a picture is shown, or until the end.
+    pub fn time(&self, number: usize) -> u32 {
+        let ms = number as u64 * 1000 * self.scale as u64 / self.rate.max(1) as u64;
+        ms.min(u32::MAX as u64) as u32
+    }
+
+    /// The picture that is shown at this time.
+    pub fn at(&self, milliseconds: u32) -> usize {
+        let per = self.scale.max(1) as u64 * 1000;
+        let number = milliseconds as u64 * self.rate as u64 / per;
+        (number as usize).min(self.places.len().saturating_sub(1))
+    }
+}
+
+/// Hours of video. Files with more are damaged, or too large for this format.
+const MOST_FRAMES: usize = 1 << 20;
+
+pub fn frames<R: Read + Seek>(file: &mut Source<R>) -> Option<Frames> {
+    let found = headers(file)?;
+    let video = found.video.filter(|video| found.is_jpeg && *video < 100)?;
+    let [mut start, end] = found.movie?;
+    let digits = [b'0' + (video / 10) as u8, b'0' + (video % 10) as u8];
+    let mut places: Vec<(u64, u32)> = Vec::new();
+    let mut has_sound = false;
+    // Each step goes on by eight bytes or more, so this ends.
+    while places.len() < MOST_FRAMES && start + 8 <= end {
+        let Some(head) = file.exactly::<8>(start) else {
+            break;
+        };
+        let length = le32(&head, 4)?;
+        if head.starts_with(b"LIST") {
+            start += 12;
+            continue;
+        }
+        if head[..2] == digits && matches!(&head[2..4], b"dc" | b"db") {
+            let place = match length {
+                0 => places.last().copied(),
+                _ => (length as usize <= MOST).then_some((start + 8, length)),
+            };
+            places.extend(place);
+        }
+        has_sound |= &head[2..4] == b"wb";
+        start += 8 + length as u64 + length as u64 % 2;
+    }
+    let [width, height] = found.size;
+    let (rate, scale) = (found.rate, found.scale);
+    let usable = !places.is_empty() && rate > 0 && scale > 0 && width > 0 && height > 0;
+    usable.then_some(Frames {
+        width,
+        height,
+        places,
+        rate,
+        scale,
+        has_sound,
+    })
+}
+
 /// A picture by its number, or the last one that there is before.
 fn picture<R: Read + Seek>(file: &mut Source<R>, found: &Found, number: u32) -> Option<Vec<u8>> {
     let video = found.video.filter(|video| found.is_jpeg && *video < 100)?;

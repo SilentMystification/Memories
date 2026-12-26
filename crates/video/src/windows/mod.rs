@@ -1,8 +1,10 @@
 //! Media Foundation, which comes with Windows: what is needed for pictures of videos.
 
 mod picture;
+mod player;
 
 pub use picture::picture;
+pub use player::play;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;

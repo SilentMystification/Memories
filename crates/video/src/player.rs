@@ -1,0 +1,235 @@
+//! Playing a video. Each one that is open has a thread of its own, which decodes and keeps
+//! the time. Whoever shows it only takes the latest picture, and never waits.
+
+use crate::Picture;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+
+/// How it goes. Times are in milliseconds.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub position: u32,
+    /// 0 while it is not known.
+    pub duration: u32,
+    pub playing: bool,
+    /// It has reached its end. Playing begins from the start then.
+    pub ended: bool,
+    /// Without it, there is nothing to turn up or down.
+    pub has_sound: bool,
+    /// What decodes, for the log.
+    pub decoder: &'static str,
+    /// Why it cannot go on, for people.
+    pub error: Option<String>,
+}
+
+/// What a player is told.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ask {
+    Play(bool),
+    /// To this time in milliseconds.
+    Seek(u32),
+    /// From 0 to 1.
+    Volume(f32),
+    /// The longest side that is shown, in pixels. More would be decoded for nothing.
+    Longest(u32),
+}
+
+struct Common {
+    state: Mutex<State>,
+    picture: Mutex<Option<Picture>>,
+    /// Nobody wants it any more.
+    closed: AtomicBool,
+    /// Called for each new picture and state.
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+/// The side of whoever shows the video. It ends when this is dropped.
+pub struct Player {
+    asks: Sender<Ask>,
+    common: Arc<Common>,
+}
+
+impl std::fmt::Debug for Player {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Player")
+    }
+}
+
+impl Player {
+    /// `run` gets a thread of its own, and works until [`Stage::next`] says so.
+    pub fn start(
+        wake: impl Fn() + Send + Sync + 'static,
+        run: impl FnOnce(&mut Stage) -> Result<(), String> + Send + 'static,
+    ) -> Result<Self, String> {
+        let common = Arc::new(Common {
+            state: Mutex::default(),
+            picture: Mutex::default(),
+            closed: AtomicBool::new(false),
+            wake: Box::new(wake),
+        });
+        let (asks, inbox) = channel();
+        let mut stage = Stage {
+            inbox,
+            common: common.clone(),
+        };
+        let thread = std::thread::Builder::new().name("video".into());
+        let started = thread.spawn(move || {
+            if let Err(error) = run(&mut stage) {
+                stage.tell(|state| {
+                    state.error = Some(error);
+                    state.playing = false;
+                });
+            }
+        });
+        started.map_err(|error| error.to_string())?;
+        Ok(Self { asks, common })
+    }
+
+    pub fn ask(&self, ask: Ask) {
+        // If the thread has ended, the state says why.
+        let _ = self.asks.send(ask);
+    }
+
+    /// `None` if it is being changed right now. Then the last one is good enough.
+    pub fn state(&self) -> Option<State> {
+        Some(self.common.state.try_lock().ok()?.clone())
+    }
+
+    /// The latest picture, if there is a new one.
+    pub fn picture(&self) -> Option<Picture> {
+        self.common.picture.try_lock().ok()?.take()
+    }
+}
+
+impl Drop for Player {
+    fn drop(&mut self) {
+        // Not waited for: it can take a moment until a decoder ends.
+        self.common.closed.store(true, Relaxed);
+    }
+}
+
+/// The side of the thread that decodes.
+pub struct Stage {
+    inbox: Receiver<Ask>,
+    common: Arc<Common>,
+}
+
+/// What a decoder does next.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Next {
+    Ask(Ask),
+    /// The time to wait has passed.
+    Time,
+    /// Nobody watches any more.
+    End,
+}
+
+impl Stage {
+    /// Waits for what comes next, but not longer than this.
+    pub fn next(&self, longest: Duration) -> Next {
+        let ask = match longest.is_zero() {
+            true => self.inbox.try_recv().map_err(|error| match error {
+                TryRecvError::Empty => RecvTimeoutError::Timeout,
+                TryRecvError::Disconnected => RecvTimeoutError::Disconnected,
+            }),
+            false => self.inbox.recv_timeout(longest),
+        };
+        match ask {
+            _ if self.common.closed.load(Relaxed) => Next::End,
+            Ok(ask) => Next::Ask(ask),
+            Err(RecvTimeoutError::Timeout) => Next::Time,
+            Err(RecvTimeoutError::Disconnected) => Next::End,
+        }
+    }
+
+    pub fn show(&self, picture: Picture) {
+        let mut latest = self
+            .common
+            .picture
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *latest = Some(picture);
+        drop(latest);
+        (self.common.wake)();
+    }
+
+    pub fn tell(&self, change: impl FnOnce(&mut State)) {
+        let mut state = self
+            .common
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let before = state.clone();
+        change(&mut state);
+        let changed = *state != before;
+        drop(state);
+        if changed {
+            (self.common.wake)();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn asks_arrive_and_the_latest_picture_counts() {
+        let player = Player::start(
+            || {},
+            |stage| loop {
+                match stage.next(Duration::from_secs(5)) {
+                    Next::Ask(Ask::Seek(at)) => {
+                        stage.show(Picture {
+                            width: at,
+                            height: 1,
+                            rgba: Vec::new(),
+                        });
+                        stage.tell(|state| state.position = at);
+                    }
+                    Next::Ask(Ask::Play(_)) => return Err("it is broken".into()),
+                    Next::Ask(_) | Next::Time => {}
+                    Next::End => return Ok(()),
+                }
+            },
+        )
+        .unwrap();
+        player.ask(Ask::Seek(3));
+        player.ask(Ask::Seek(7));
+        let at = |ms| player.state().is_some_and(|state| state.position == ms);
+        until("the position", || at(7));
+        assert_eq!(player.picture().unwrap().width, 7);
+        assert_eq!(player.picture(), None, "only once");
+        player.ask(Ask::Play(true));
+        until("the error", || {
+            player.state().is_some_and(|state| state.error.is_some())
+        });
+    }
+
+    #[test]
+    fn the_thread_ends_with_the_player() {
+        let ended = Arc::new(AtomicBool::new(false));
+        let told = ended.clone();
+        let player = Player::start(
+            || {},
+            move |stage| {
+                while stage.next(Duration::from_secs(60)) != Next::End {}
+                told.store(true, Relaxed);
+                Ok(())
+            },
+        );
+        drop(player);
+        until("the end", || ended.load(Relaxed));
+    }
+}

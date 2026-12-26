@@ -75,6 +75,9 @@ pub fn insets(window: &Window) -> [f32; 4] {
     .map(|side| side.max(0) as f32)
 }
 
+/// Other apps cannot be asked yet.
+pub fn open_file(_: &std::path::Path) {}
+
 /// Nothing is copied on phones.
 pub fn usual_library() -> PathBuf {
     PathBuf::new()

@@ -1,11 +1,118 @@
-//! Pictures that stand for videos.
+//! Pictures that stand for videos, and playing them.
 
 use memories_codec::image::{self, Image};
+use memories_video::{Ask, Frames, Next, Picture, Player, Stage};
 use std::fs::File;
-use std::path::Path;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Many begin with something black, or with a hand in front of the camera.
 const INTO: u32 = 1000;
+
+/// How a video can be watched.
+#[derive(Debug)]
+pub enum Opened {
+    /// It ends when this is dropped.
+    Here(Player),
+    /// The operating system has programs for it.
+    Elsewhere(PathBuf),
+    Failed(String),
+}
+
+/// Opens a video, which does not begin to play yet. `wake` is called for all that is new.
+pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Opened {
+    let file = match File::open(path) {
+        Ok(file) => file,
+        Err(error) => return Opened::Failed(error.to_string()),
+    };
+    let own = path.to_owned();
+    // Old cameras make videos of JPEGs, which we decode ourselves on every system. If there
+    // is sound, a system that can play it does.
+    let frames = memories_video::frames(&file);
+    let frames = frames.filter(|frames| !frames.has_sound || !memories_video::CAN_PLAY);
+    let player = match frames {
+        Some(frames) => Player::start(wake, move |stage| play_pictures(file, &frames, stage)),
+        None if memories_video::CAN_PLAY => {
+            Player::start(wake, move |stage| memories_video::play(&own, stage))
+        }
+        None => return Opened::Elsewhere(own),
+    };
+    player.map_or_else(Opened::Failed, Opened::Here)
+}
+
+/// Shows one JPEG after the other, at the right time. Leaves out those it is too late for.
+fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(), String> {
+    let duration = frames.time(frames.places.len());
+    stage.tell(|state| {
+        state.duration = duration;
+        state.decoder = "our own decoder";
+    });
+    let mut longest = frames.width.max(frames.height);
+    // The time in the video at a moment on the clock, while it plays.
+    let mut since: Option<(Instant, u32)> = None;
+    let mut position = 0;
+    let mut shown = None;
+    loop {
+        if let Some((start, from)) = since {
+            position = from.saturating_add(start.elapsed().as_millis().min(1 << 31) as u32);
+            if position >= duration {
+                (position, since) = (duration, None);
+                stage.tell(|state| (state.playing, state.ended) = (false, true));
+            }
+        }
+        let number = frames.at(position);
+        if shown != Some((number, longest)) {
+            // One that is damaged is left out, as long as there are others.
+            if let Some(picture) = read(&mut file, frames.places[number], longest) {
+                stage.show(picture);
+            } else if shown.is_none() && frames.places.len() == 1 {
+                return Err("there are no pictures in it".into());
+            }
+            shown = Some((number, longest));
+        }
+        stage.tell(|state| state.position = position);
+        let wait = match since {
+            None => Duration::from_secs(3600),
+            Some((start, from)) => {
+                let next = frames.time(number + 1).min(duration).saturating_sub(from);
+                let next = Duration::from_millis(next as u64);
+                next.saturating_sub(start.elapsed())
+                    .max(Duration::from_millis(1))
+            }
+        };
+        match stage.next(wait) {
+            Next::End => return Ok(()),
+            Next::Time => {}
+            Next::Ask(Ask::Play(on)) => {
+                since = on.then(|| (Instant::now(), position));
+                stage.tell(|state| {
+                    state.playing = on;
+                    state.ended &= !on;
+                });
+            }
+            Next::Ask(Ask::Seek(at)) => {
+                position = at.min(duration);
+                since = since.map(|_| (Instant::now(), position));
+                stage.tell(|state| state.ended = false);
+            }
+            Next::Ask(Ask::Longest(new)) => longest = new.max(16),
+            Next::Ask(Ask::Volume(_)) => {}
+        }
+    }
+}
+
+fn read(file: &mut File, (at, length): (u64, u32), longest: u32) -> Option<Picture> {
+    file.seek(SeekFrom::Start(at)).ok()?;
+    let mut jpeg = Vec::new();
+    file.take(length.into()).read_to_end(&mut jpeg).ok()?;
+    let image = image::decode_rgba(&with_tables(jpeg), longest).ok()?;
+    Some(Picture {
+        width: image.width,
+        height: image.height,
+        rgba: image.pixels,
+    })
+}
 
 /// A picture out of a video, upright. Its longest side has about `longest` pixels, or as
 /// many as there are. The error says why there is none.
@@ -166,5 +273,52 @@ mod tests {
         for size in [(0, 0), (1, 1), (1, 9000)] {
             assert!(placeholder(size, 512).width > 0);
         }
+    }
+
+    #[test]
+    fn a_video_of_jpegs_plays_in_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.avi");
+        let pictures = [1, 2, 3, 4].map(|seed| {
+            jpeg(&JpegSpec {
+                width: 160,
+                height: 120,
+                seed,
+                ..Default::default()
+            })
+        });
+        std::fs::write(&path, avi(&pictures, [160, 120], 100)).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        let Opened::Here(player) = open(&path, || {}) else {
+            panic!("it can be played everywhere");
+        };
+        let until = |what: &str, done: &dyn Fn(&memories_video::State) -> bool| {
+            let start = Instant::now();
+            while !player.state().is_some_and(|state| done(&state)) {
+                assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let picture = || loop {
+            if let Some(picture) = player.picture() {
+                return picture;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        let expected = |i: usize| image::decode_rgba(&pictures[i], 160).unwrap().pixels;
+        until("the length", &|state| state.duration == 400);
+        assert_eq!(picture().rgba, expected(0));
+        player.ask(Ask::Seek(250));
+        assert_eq!(picture().rgba, expected(2));
+        player.ask(Ask::Longest(80));
+        assert_eq!(picture().width, 80);
+        player.ask(Ask::Longest(160));
+        player.ask(Ask::Seek(0));
+        let start = Instant::now();
+        player.ask(Ask::Play(true));
+        until("the end", &|state| state.ended && !state.playing);
+        assert!(start.elapsed() >= Duration::from_millis(390));
+        until("the end", &|state| state.position == 400);
+        assert_eq!(std::fs::read(&path).unwrap(), before);
     }
 }

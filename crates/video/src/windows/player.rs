@@ -1,0 +1,387 @@
+//! Plays a video with the media engine of Media Foundation, which also plays the sound and
+//! keeps both together. Pictures are decoded by the GPU where it can.
+
+use super::{open, start, text};
+use crate::player::{Ask, Next, Stage};
+use crate::Picture;
+use std::path::Path;
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::time::Duration;
+use windows::core::{implement, Interface, Result, BSTR};
+use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
+    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+};
+use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Media::MediaFoundation::{
+    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
+    IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
+    MFCreateAttributes, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_CALLBACK,
+    MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+};
+use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
+
+/// Between two looks for a new picture while it plays, and while it stands still.
+const PLAYING: Duration = Duration::from_millis(4);
+const STILL: Duration = Duration::from_millis(30);
+/// Longest side of pictures before anybody has said what is shown.
+const USUAL: u32 = 1920;
+const MOST_SIDE: u32 = 16_384;
+
+/// Passes news of the engine, which come on threads of its own.
+#[implement(IMFMediaEngineNotify)]
+struct News(Sender<u32>);
+
+impl IMFMediaEngineNotify_Impl for News_Impl {
+    fn EventNotify(&self, event: u32, _: usize, _: u32) -> Result<()> {
+        let _ = self.0.send(event);
+        Ok(())
+    }
+}
+
+struct Device {
+    device: ID3D11Device,
+    context: ID3D11DeviceContext,
+    manager: IMFDXGIDeviceManager,
+}
+
+impl Device {
+    fn new(kind: D3D_DRIVER_TYPE) -> Result<Self> {
+        let (mut device, mut context) = (None, None);
+        // SAFETY: all pointers are valid for the calls.
+        unsafe {
+            D3D11CreateDevice(
+                None,
+                kind,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )?;
+            let device: ID3D11Device = device.ok_or_else(windows::core::Error::empty)?;
+            let context: ID3D11DeviceContext = context.ok_or_else(windows::core::Error::empty)?;
+            // The engine uses it on its own threads.
+            let _ = device
+                .cast::<ID3D11Multithread>()?
+                .SetMultithreadProtected(true);
+            let (mut token, mut manager) = (0, None);
+            MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
+            let manager: IMFDXGIDeviceManager = manager.ok_or_else(windows::core::Error::empty)?;
+            manager.ResetDevice(&device, token)?;
+            Ok(Self {
+                device,
+                context,
+                manager,
+            })
+        }
+    }
+
+    fn texture(&self, [width, height]: [u32; 2], staging: bool) -> Result<ID3D11Texture2D> {
+        let about = D3D11_TEXTURE2D_DESC {
+            Width: width,
+            Height: height,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: match staging {
+                true => D3D11_USAGE_STAGING,
+                false => D3D11_USAGE_DEFAULT,
+            },
+            BindFlags: match staging {
+                true => 0,
+                false => D3D11_BIND_RENDER_TARGET.0 as u32,
+            },
+            CPUAccessFlags: match staging {
+                true => D3D11_CPU_ACCESS_READ.0 as u32,
+                false => 0,
+            },
+            MiscFlags: 0,
+        };
+        let mut out = None;
+        // SAFETY: all pointers are valid for the call.
+        unsafe { self.device.CreateTexture2D(&about, None, Some(&mut out)) }?;
+        out.ok_or_else(windows::core::Error::empty)
+    }
+}
+
+/// Where pictures are copied to, and from there to the processor.
+struct Target {
+    size: [u32; 2],
+    drawn: ID3D11Texture2D,
+    read: ID3D11Texture2D,
+}
+
+impl Target {
+    fn new(device: &Device, size: [u32; 2]) -> Result<Self> {
+        Ok(Self {
+            size,
+            drawn: device.texture(size, false)?,
+            read: device.texture(size, true)?,
+        })
+    }
+
+    fn take(&self, device: &Device, engine: &IMFMediaEngine) -> Result<Picture> {
+        let [width, height] = self.size;
+        let all = RECT {
+            left: 0,
+            top: 0,
+            right: width as i32,
+            bottom: height as i32,
+        };
+        let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
+        // SAFETY: the textures have this size, and the memory is only read while it is
+        // mapped, row by row with the distance that the system tells.
+        unsafe {
+            engine.TransferVideoFrame(&self.drawn, None, &all, None)?;
+            device.context.CopyResource(&self.read, &self.drawn);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            device
+                .context
+                .Map(&self.read, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+            for y in 0..height as usize {
+                let row = mapped
+                    .pData
+                    .cast::<u8>()
+                    .add(y * mapped.RowPitch as usize)
+                    .cast_const();
+                let row = std::slice::from_raw_parts(row, width as usize * 4);
+                let pixels = row.as_chunks::<4>().0.iter();
+                rgba.extend(pixels.flat_map(|&[b, g, r, _]| [r, g, b, 255]));
+            }
+            device.context.Unmap(&self.read, 0);
+        }
+        Ok(Picture {
+            width,
+            height,
+            rgba,
+        })
+    }
+}
+
+/// The engine has to be told that it ends, whatever happens.
+struct Engine(IMFMediaEngine);
+
+impl Drop for Engine {
+    fn drop(&mut self) {
+        // SAFETY: no conditions.
+        let _ = unsafe { self.0.Shutdown() };
+    }
+}
+
+impl Engine {
+    fn new(device: &Device, path: &Path) -> std::result::Result<(Self, Receiver<u32>), String> {
+        let (news, events) = channel();
+        let file = open(path)?;
+        // SAFETY: all calls get valid values, which the engine keeps by itself.
+        let made = || unsafe {
+            let factory: IMFMediaEngineClassFactory =
+                CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
+            let mut attributes = None;
+            MFCreateAttributes(&mut attributes, 3)?;
+            let attributes: IMFAttributes = attributes.ok_or_else(windows::core::Error::empty)?;
+            let notify: IMFMediaEngineNotify = News(news).into();
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
+            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &device.manager)?;
+            let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
+            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
+            let engine = Self(factory.CreateInstance(0, &attributes)?);
+            // The name only tells what kind of file it is.
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = BSTR::from(&*name);
+            let more: IMFMediaEngineEx = engine.0.cast()?;
+            more.SetSourceFromByteStream(&file, &name)?;
+            Result::Ok(engine)
+        };
+        Ok((made().map_err(text)?, events))
+    }
+
+    /// Why it cannot go on.
+    fn error(&self) -> String {
+        // SAFETY: no conditions.
+        let error = unsafe { self.0.GetError().map(|error| error.GetExtendedErrorCode()) };
+        match error {
+            Ok(Err(error)) => text(error),
+            _ => "Windows cannot play this kind of video".into(),
+        }
+    }
+}
+
+/// What the user has chosen, for when another device has to begin anew.
+struct Wishes {
+    playing: bool,
+    volume: f32,
+    longest: u32,
+    /// Milliseconds.
+    at: u32,
+}
+
+enum Outcome {
+    End,
+    Failed(String),
+}
+
+pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
+    start()?;
+    let mut wishes = Wishes {
+        playing: false,
+        volume: 1.0,
+        longest: USUAL,
+        at: 0,
+    };
+    let kinds = [
+        (D3D_DRIVER_TYPE_HARDWARE, "Media Foundation on the GPU"),
+        (D3D_DRIVER_TYPE_WARP, "Media Foundation on the processor"),
+    ];
+    let mut why = String::new();
+    for (kind, name) in kinds {
+        let device = match Device::new(kind) {
+            Ok(device) => device,
+            Err(error) => {
+                why = text(error);
+                continue;
+            }
+        };
+        stage.tell(|state| state.decoder = name);
+        match play_on(&device, path, stage, &mut wishes) {
+            Outcome::End => return Ok(()),
+            // Whatever the GPU cannot do, the processor may.
+            Outcome::Failed(error) => why = error,
+        }
+    }
+    Err(why)
+}
+
+fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes) -> Outcome {
+    let (engine, events) = match Engine::new(device, path) {
+        Ok(made) => made,
+        Err(error) => return Outcome::Failed(error),
+    };
+    let player = &engine.0;
+    let failed = |error: windows::core::Error| Outcome::Failed(text(error));
+    let mut target: Option<Target> = None;
+    let mut native = [0; 2];
+    let mut last = None;
+    // The picture that is there is wanted again, at another size.
+    let mut again = false;
+    loop {
+        let wait = if wishes.playing { PLAYING } else { STILL };
+        let next = stage.next(wait);
+        // SAFETY: all calls get valid values.
+        unsafe {
+            match next {
+                Next::End => return Outcome::End,
+                Next::Time => {}
+                Next::Ask(Ask::Play(on)) => {
+                    wishes.playing = on;
+                    let done = if on { player.Play() } else { player.Pause() };
+                    if let Err(error) = done {
+                        return failed(error);
+                    }
+                    stage.tell(|state| {
+                        state.playing = on;
+                        state.ended &= !on;
+                    });
+                }
+                Next::Ask(Ask::Seek(at)) => {
+                    wishes.at = at;
+                    let _ = player.SetCurrentTime(at as f64 / 1000.0);
+                    stage.tell(|state| (state.position, state.ended) = (at, false));
+                    continue;
+                }
+                Next::Ask(Ask::Volume(volume)) => {
+                    wishes.volume = volume.clamp(0.0, 1.0);
+                    let _ = player.SetVolume(wishes.volume.into());
+                }
+                Next::Ask(Ask::Longest(longest)) => {
+                    let longest = longest.clamp(16, MOST_SIDE);
+                    if longest != wishes.longest {
+                        wishes.longest = longest;
+                        target = None;
+                        again = last.is_some();
+                    }
+                }
+            }
+            while let Ok(event) = events.try_recv() {
+                if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 {
+                    return Outcome::Failed(engine.error());
+                }
+                if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 as u32 {
+                    let [width, height] = &mut native;
+                    if player
+                        .GetNativeVideoSize(Some(width), Some(height))
+                        .is_err()
+                        || native.contains(&0)
+                    {
+                        return Outcome::Failed("there are no pictures in it".into());
+                    }
+                    let length = player.GetDuration();
+                    let sound = player.HasAudio().as_bool();
+                    stage.tell(|state| {
+                        state.has_sound = sound;
+                        if length.is_finite() && length > 0.0 {
+                            state.duration = (length * 1000.0) as u32;
+                        }
+                    });
+                    // As it was on the device before this one.
+                    let _ = player.SetVolume(wishes.volume.into());
+                    if wishes.at > 0 {
+                        let _ = player.SetCurrentTime(wishes.at as f64 / 1000.0);
+                    }
+                    if wishes.playing {
+                        let _ = player.Play();
+                    }
+                }
+                if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 {
+                    wishes.playing = false;
+                    stage.tell(|state| (state.playing, state.ended) = (false, true));
+                }
+            }
+            if native.contains(&0) {
+                continue;
+            }
+            // Fails if there is no new one, too.
+            let new = player.OnVideoStreamTick().ok();
+            let new = new.filter(|time| last != Some(*time));
+            if new.is_none() && !std::mem::take(&mut again) {
+                continue;
+            }
+            last = new.or(last);
+            if target.is_none() {
+                target = match Target::new(device, fitted(native, wishes.longest)) {
+                    Ok(target) => Some(target),
+                    Err(error) => return failed(error),
+                };
+            }
+            if let Some(target) = &target {
+                match target.take(device, player) {
+                    Ok(picture) => stage.show(picture),
+                    Err(error) => return failed(error),
+                }
+            }
+            let now = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
+            wishes.at = now;
+            stage.tell(|state| state.position = now);
+        }
+    }
+}
+
+/// The size of a video at which its longest side is not longer than this.
+fn fitted([width, height]: [u32; 2], longest: u32) -> [u32; 2] {
+    let now = width.max(height).max(1) as u64;
+    let longest = (longest as u64).min(now);
+    [width, height].map(|side| ((side as u64 * longest / now) as u32).max(1))
+}

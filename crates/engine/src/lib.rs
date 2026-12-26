@@ -56,6 +56,7 @@ pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
+pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
 pub use memory::Shortage;
 pub use numbers::Numbers;
 pub use prune::CAN_REMOVE;
@@ -70,6 +71,7 @@ pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
+pub use video::Opened;
 
 pub use memories_catalog::backup::{Backup, Reason};
 
@@ -284,7 +286,7 @@ pub struct Original {
     pub substitute: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub enum Event {
     /// Sent once at the start.
     Preferences(Preferences),
@@ -298,6 +300,8 @@ pub enum Event {
     /// Answer to [`Engine::stereo`], with the first of the files that were named. `None` if
     /// none of them can be shown in 3D.
     Stereo(PhotoId, Option<Box<Stereo>>),
+    /// Answer to [`Engine::open_video`].
+    Video(PhotoId, Opened),
     /// See [`Engine::watch_stats`].
     Stats(Box<Stats>),
     /// The wanted original cannot be read, and neither can any other file of the
@@ -690,6 +694,10 @@ impl Engine {
     }
 
     /// Asks where the file of a photo is.
+    pub fn open_video(&self, video: PhotoId) {
+        self.send(Command::OpenVideo(video));
+    }
+
     pub fn locate(&self, photo: PhotoId) {
         self.send(Command::Locate(photo));
     }

@@ -27,12 +27,13 @@ use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
 use crate::toolbar::{Tool, Toolbar};
+use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, PhotoId, Removed,
-    Review, Scene, Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, Opened, PhotoId,
+    Removed, Review, Scene, Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -122,6 +123,8 @@ pub enum Action {
     /// The tab in front, or the window if it is the only one.
     CloseWindow,
     ToggleFullscreen,
+    /// Open this file in the program that the user has for it.
+    OpenFile(PathBuf),
 }
 
 /// Changing more photos than this at once has to be confirmed.
@@ -230,6 +233,8 @@ pub struct Viewer {
     finder: Finder,
     /// Of the open photo, if it is for 3D.
     eyes: Eyes,
+    /// The open video.
+    screen: Screen,
     /// Labels in the corners of that photo.
     corners: Vec<Rect>,
     cursor: Point,
@@ -322,6 +327,7 @@ impl Viewer {
             review_shapes: 0,
             finder: Finder::default(),
             eyes: Eyes::default(),
+            screen: Screen::default(),
             corners: Vec::new(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
@@ -447,6 +453,24 @@ impl Viewer {
 
     pub fn scene(&self) -> &Scene {
         &self.scene
+    }
+
+    /// This video is open here.
+    pub(crate) fn watches(&self, video: PhotoId) -> bool {
+        let index = self.screen.index();
+        index.is_some_and(|index| self.scene.photo_at(index) == Some(video))
+    }
+
+    pub(crate) fn video_opened(&mut self, video: PhotoId, opened: Opened) {
+        self.screen.opened(video, opened);
+        if let Some(error) = self.screen.error.clone() {
+            self.show_message(format!("This video cannot be played: {error}"));
+        }
+    }
+
+    /// The window or tab is not in front any more. Nobody should hear a video then.
+    pub fn leave(&mut self) {
+        self.screen.pause();
     }
 
     /// The path of a photo has arrived.
@@ -621,6 +645,7 @@ impl Viewer {
             // The user has gone on to something else.
             self.first_tap = None;
         }
+        self.screen.stir();
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
@@ -899,7 +924,7 @@ impl Viewer {
                 return;
             }
             Key::Escape => review::Act::Close,
-            Key::Enter => match self.interaction.focus {
+            Key::Enter | Key::Space => match self.interaction.focus {
                 Some(id) => {
                     self.interaction.clicked = Some(id);
                     self.interaction.pointer = None;
@@ -989,6 +1014,8 @@ impl Viewer {
                     // Tapping beside the menu only closes it.
                 } else if self.panel.is_open() || self.help.is_open() {
                     self.close_panels();
+                } else if self.screen.is_ready() && self.photo_under(at) == self.screen.index() {
+                    self.screen.toggle();
                 } else if !self.select(at) {
                     // This flies somewhere, so it waits until it is certain that no
                     // second tap follows.
@@ -1417,11 +1444,11 @@ impl Viewer {
             Key::Up | Key::Down => dialog.select(key == Key::Down),
             Key::Tab(backwards) => self.interaction.move_focus(backwards),
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
-            Key::Enter if self.interaction.focus.is_some() => {
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
                 self.interaction.clicked = self.interaction.focus;
                 self.interaction.pointer = None;
             }
-            Key::Enter => {
+            Key::Enter | Key::Space => {
                 if let Some(answer) = dialog.answer() {
                     self.answer(shared, answer);
                 }
@@ -1874,6 +1901,11 @@ impl Viewer {
             Key::Tilt(right) if self.eyes.is_deep() => self.eyes.nudge(right),
             // As without shift.
             Key::Tilt(right) => self.key(shared, if right { Key::Right } else { Key::Left }),
+            Key::Space if self.interaction.focus.is_none() && self.screen.is_ready() => {
+                self.screen.toggle();
+            }
+            // As in most programs.
+            Key::Space => self.key(shared, Key::Enter),
             Key::Eyes => {
                 let ready = |(_, file)| shared.pairs.is_ready(file);
                 if self.eyes.subject.is_some_and(ready) {
@@ -2148,6 +2180,7 @@ impl Viewer {
         let (changing, swaying) = self.update_eyes(shared, seconds, now);
         busy |= changing;
         let drifting = drifting || swaying;
+        busy |= self.update_screen(shared, seconds, now, moving);
         if self.is_main() {
             let turning = shared.preferences.moves();
             shared.notices.update(seconds, &self.interaction, turning);
@@ -2281,7 +2314,14 @@ impl Viewer {
             false => self.eye_quads(shared, now),
         };
         plan.quads.extend(eyes.iter().map(|(_, quad)| *quad));
+        let film = self.screen.index().filter(|_| !reviewing);
+        let film = film.and_then(|index| self.screen.quad(&self.whole_photo(index)));
+        let film_at = plan.quads.len() as u32;
+        plan.quads.extend(film);
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
+        if film.is_some() {
+            self.screen.bind(&shared.gpu, &shared.renderer);
+        }
         let mut draws = shared
             .photos
             .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
@@ -2295,6 +2335,13 @@ impl Viewer {
                     quads: i..i + 1,
                 }));
             }
+        }
+        if let Some(images) = film.and_then(|_| self.screen.images()) {
+            draws.photos.push(Draw {
+                images,
+                pair: None,
+                quads: film_at..film_at + 1,
+            });
         }
         let groups = 0..self.scene.layout.groups.len();
         let centers = groups
@@ -2376,16 +2423,37 @@ impl Viewer {
         (busy | changes, swaying)
     }
 
-    /// What is drawn above the open photo. `true` for 3D.
-    fn eye_quads(&self, shared: &mut Shared, now: f64) -> Vec<(bool, PhotoQuad)> {
-        let pair = self.eyes.subject;
-        let pair = pair.and_then(|(i, file)| Some((i, shared.pairs.get(file, now)?)));
-        let Some((index, pair)) = pair else {
-            return Vec::new();
-        };
+    /// Opens the video that is open in the window, and takes what is new of it.
+    fn update_screen(&mut self, shared: &Shared, seconds: f64, now: f64, moving: bool) -> bool {
+        let single = || self.is_single().then_some(0);
+        let index = self.focused.or_else(single);
+        let index = index.filter(|index| {
+            *index < self.scene.base.len() && self.scene.is_video(*index) && self.review.is_none()
+        });
+        let subject = index.map(|index| (index, self.scene.photo_id(index)));
+        if let Some(video) = self.screen.look_at(subject, now) {
+            shared.engine.open_video(video);
+        }
+        let longest = index.map_or(0.0, |index| {
+            let photo = &self.scene.base[index];
+            photo.width.max(photo.height) * self.camera.view.zoom as f32
+        });
+        let before = self.screen.error.is_some();
+        let shrinker = &shared.photos.shrinker;
+        let busy = self
+            .screen
+            .update(&shared.gpu, shrinker, longest, seconds, !moving);
+        if let Some(error) = self.screen.error.clone().filter(|_| !before) {
+            self.show_message(format!("This video cannot be played: {error}"));
+        }
+        busy
+    }
+
+    /// How the open photo would be drawn in full.
+    fn whole_photo(&self, index: usize) -> PhotoQuad {
         let base = &self.scene.base[index];
         let side = self.camera.view.zoom as f32 * self.motion.swell(&self.scene, index) as f32;
-        let photo = PhotoQuad {
+        PhotoQuad {
             center: self.photo_position(index),
             size: [base.width * side, base.height * side],
             alpha: 1.0,
@@ -2393,7 +2461,17 @@ impl Viewer {
             turn: (base.tiny_size >> 16 & 7) << 8,
             angle: self.motion.angle(&self.scene, index) as f32,
             ..Default::default()
+        }
+    }
+
+    /// What is drawn above the open photo. `true` for 3D.
+    fn eye_quads(&self, shared: &mut Shared, now: f64) -> Vec<(bool, PhotoQuad)> {
+        let pair = self.eyes.subject;
+        let pair = pair.and_then(|(i, file)| Some((i, shared.pairs.get(file, now)?)));
+        let Some((index, pair)) = pair else {
+            return Vec::new();
         };
+        let photo = self.whole_photo(index);
         self.eyes.quads(pair, &photo)
     }
 
@@ -2994,6 +3072,7 @@ impl Viewer {
         });
         self.panel.overlay = on;
         let mut chosen = None;
+        let mut wish = None;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let area = Rect::new(left, top, w - left - right, last - top);
@@ -3002,6 +3081,7 @@ impl Viewer {
             taken.extend(lines);
             taken.push(self.library.rect());
             chosen = self.eyes.draw(&mut ui, area, &taken);
+            wish = self.screen.draw(&mut ui, area, &taken);
         }
         self.panel.timeline = has_timeline;
         if self.help.drawer.is_visible() {
@@ -3099,6 +3179,9 @@ impl Viewer {
         }
         if let Some(mode) = chosen {
             self.eyes.choose(mode);
+        }
+        if let Some(Wish::OpenElsewhere(path)) = wish {
+            self.actions.push(Action::OpenFile(path));
         }
         if let Some(tool) = tool {
             self.use_tool(shared, tool);
@@ -3220,6 +3303,12 @@ impl Viewer {
     pub fn photo_position(&self, index: usize) -> Point {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.to_window(x, y)
+    }
+
+    /// For tests: how the open video goes.
+    #[doc(hidden)]
+    pub fn video(&self) -> &memories_engine::VideoState {
+        self.screen.state()
     }
 
     /// For tests: where the control for pictures for 3D is.

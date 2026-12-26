@@ -340,6 +340,7 @@ impl App {
                     let new = (!full).then_some(Fullscreen::Borderless(None));
                     window.set_fullscreen(new);
                 }
+                Action::OpenFile(path) => platform::open_file(&path),
                 Action::PickFolder(target) => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -824,8 +825,9 @@ impl Running {
         let insets = platform::insets(&open.window);
         let titles: Vec<String> = open.tabs.iter().map(|tab| tab.title.clone()).collect();
         let titles: Vec<&str> = titles.iter().map(String::as_str).collect();
-        for (i, tab) in open.tabs.iter().enumerate() {
+        for (i, tab) in open.tabs.iter_mut().enumerate() {
             if i != open.active {
+                tab.viewer.leave();
                 self.shared.hide(&tab.viewer);
             }
         }
@@ -1164,7 +1166,8 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::ArrowDown => Key::Down,
             NamedKey::Home => Key::Home,
             NamedKey::Escape | NamedKey::BrowserBack => Key::Escape,
-            NamedKey::Enter | NamedKey::Space => Key::Enter,
+            NamedKey::Enter => Key::Enter,
+            NamedKey::Space => Key::Space,
             NamedKey::Tab => Key::Tab(shift),
             NamedKey::ContextMenu => Key::Menu,
             NamedKey::F10 if shift => Key::Menu,

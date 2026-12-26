@@ -4928,3 +4928,131 @@ fn controls_behind_a_question_stay_as_they_are() {
     let changed = before.iter().zip(&during).filter(|(a, b)| a != b).count();
     assert!(changed <= 4, "{changed}: {before:?} and {during:?}");
 }
+
+/// From video.rs in `ui`.
+const VIDEO_PLAY: u64 = 1500;
+const VIDEO_TIME: u64 = 1501;
+const VIDEO_ELSEWHERE: u64 = 1504;
+
+impl Test {
+    /// Adds a video of ten pictures, each with another gray, that lasts three seconds, and
+    /// one that only the operating system could play. Returns their places in the scene.
+    fn add_videos(&mut self) -> [usize; 2] {
+        let gray = |i: u8| {
+            let mut image = memories_codec::image::Image::new(320, 240);
+            image.rgb.fill(20 + i * 20);
+            memories_codec::encode::jpeg(&image, 90, None).unwrap()
+        };
+        let pictures: Vec<Vec<u8>> = (0..10).map(gray).collect();
+        let file = memories_testkit::video::avi(&pictures, [320, 240], 300);
+        std::fs::write(self.photos.join("film.avi"), file).unwrap();
+        let other = memories_testkit::video::mp4(&Default::default());
+        std::fs::write(self.photos.join("other.mp4"), other).unwrap();
+        self.input(Input::Key(Key::Rescan));
+        self.until("the videos", |t| {
+            t.viewer.scene().base.len() == 11 && t.shared.progress().is_idle()
+        });
+        self.quiet();
+        self.rest();
+        let scene = self.viewer.scene();
+        ["AVI", "MP4"].map(|kind| {
+            let mut all = 0..scene.base.len();
+            all.find(|i| scene.kinds(*i) == [kind]).unwrap()
+        })
+    }
+
+    /// Opens a photo in the whole window. A video changes all the time, so this does not
+    /// wait for rest.
+    fn watch(&mut self, index: usize) {
+        self.input(Input::Key(Key::Home));
+        self.rest();
+        let at = self.viewer.photo_position(index);
+        self.double_tap(Mouse, at);
+        self.input(Input::Key(Key::Enter));
+        self.rest();
+        assert_eq!(self.viewer.focused(), Some(index));
+    }
+}
+
+#[test]
+fn a_video_plays_pauses_and_goes_to_any_time() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let [film, other] = test.add_videos();
+    test.watch(film);
+    test.until("the controls", |t| {
+        t.there(VIDEO_PLAY) && t.viewer.video().duration == 3000
+    });
+    assert!(!test.viewer.video().playing, "not before the user says so");
+    for id in [VIDEO_PLAY, VIDEO_TIME] {
+        let rect = test.viewer.target_rect(id).unwrap();
+        assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
+    }
+    let middle = |t: &Test| t.green()(400, 250);
+    let start = middle(&test);
+
+    for kind in [Touch, Mouse] {
+        // Near its end, with a tap on the line.
+        let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
+        test.tap(kind, [line.x + 0.85 * line.w, line.center()[1]]);
+        test.until("that time", |t| t.viewer.video().position > 2000);
+        test.until("another picture", |t| (middle(t) - start).abs() > 40);
+        // Dragged back to the start.
+        let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
+        let y = line.center()[1];
+        test.drag(kind, [line.x + 0.8 * line.w, y], [line.x + 2.0, y]);
+        test.until("the start", |t| t.viewer.video().position == 0);
+        test.until("the first picture", |t| (middle(t) - start).abs() < 8);
+
+        let at = test.center(VIDEO_PLAY);
+        test.tap(kind, at);
+        test.until("it plays", |t| t.viewer.video().position > 300);
+        // A tap on the picture pauses it, and it stays open.
+        test.tap(kind, [400.0, 250.0]);
+        test.until("it stands", |t| !t.viewer.video().playing);
+        assert_eq!(test.viewer.focused(), Some(film));
+        test.rest();
+    }
+    test.input(Input::Key(Key::Space));
+    test.until("the end", |t| t.viewer.video().ended);
+    test.input(Input::Key(Key::Space));
+    test.until("again from the start", |t| {
+        t.viewer.video().playing && t.viewer.video().position < 1500
+    });
+
+    // Another one ends it, and has no controls if it cannot be played here.
+    test.watch(other);
+    assert!(!test.viewer.video().playing);
+    if !cfg!(windows) {
+        test.until("the button", |t| t.there(VIDEO_ELSEWHERE));
+        assert!(!test.there(VIDEO_PLAY));
+        test.tap_control(Touch, VIDEO_ELSEWHERE);
+        let expected = Action::OpenFile(test.photos.join("other.mp4"));
+        assert_eq!(test.viewer.take_actions(), [expected]);
+    }
+    // A photo has nothing of all this.
+    let photo = (0..11).find(|i| ![film, other].contains(i)).unwrap();
+    test.watch(photo);
+    test.give_it_time();
+    assert!(!test.there(VIDEO_PLAY) && !test.there(VIDEO_ELSEWHERE));
+}
+
+#[test]
+fn a_video_ends_when_it_is_left() {
+    let Some(mut test) = Test::new() else { return };
+    let [film, _] = test.add_videos();
+    test.watch(film);
+    test.until("the controls", |t| t.there(VIDEO_PLAY));
+    test.input(Input::Key(Key::Space));
+    test.until("it plays", |t| t.viewer.video().position > 0);
+    // Nobody hears a tab that is not in front.
+    test.viewer.leave();
+    test.until("it stands", |t| !t.viewer.video().playing);
+    test.input(Input::Key(Key::Space));
+    test.until("it plays", |t| t.viewer.video().playing);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    assert_eq!(test.viewer.video(), &Default::default());
+    assert!(!test.there(VIDEO_PLAY));
+}
