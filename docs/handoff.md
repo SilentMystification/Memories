@@ -19,8 +19,18 @@ Everything is on `cloud/location-grouping`; `main` has none of it yet. The goal 
    - Turn the selected photo clockwise or counterclockwise.
    - Flip it over the X or the Y axis.
    - Crop it, and take the crop back at any time.
+   - Straighten it with a slider for a small angle, together with the crop.
+   - Shapes for the crop: original, square, 4:3, 16:9 or free.
+   - Back to the original with one button, and hold to compare before and after.
+   - Brightness, contrast, highlights, shadows, warmth, saturation, and black and white.
+   - Copy changes to other photos.
+   - A badge for changed photos, and `is:edited` in the search.
+   - Take over crops from a catalog of Lightroom. How it stores them has to be checked first.
+   - **Export makes the changes permanent in a new file.** An option of the export that exists (`crates/engine/src/export.rs`): with the changes, or the original.
 
-   The file of the user is never changed, and nothing is written beside it: only what was done is stored, in the catalog, and applied when the photo is drawn. Things to think of: thumbnails and originals must show the same; "Export" must apply it, or offer the original; undo must cover it; it must work for all chosen photos at once, by touch as well as with keys; duplicates are found by the photo without changes; a crop needs a new format of the catalog. Straightening, light and color, and copying changes to other photos were suggested to the user, who has not decided on them.
+   Suggested order: turning, flipping, crop, straightening, shapes, reset and compare with the export first, because they share a screen; then the rest.
+
+   The file of the user is never changed, and nothing is written beside it: only what was done is stored, in the catalog, and applied when the photo is drawn. Things to think of: thumbnails and originals must show the same; undo must cover it; it must work for all chosen photos at once, by touch as well as with keys; duplicates are found by the photo without changes; a crop needs a new format of the catalog.
 
 **The processor and the GPU make thumbnails together** (`gpu_import.rs`, `Verdict::Helps`): tested, but the gain in the app was not measured. `gpu_speed` promised 66 photos/s instead of 54.
 
