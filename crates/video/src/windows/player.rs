@@ -277,8 +277,14 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
     let mut last = None;
     // The picture that is there is wanted again, at another size.
     let mut again = false;
+    // Where to jump next, in milliseconds. One that is sent while the engine still jumps can
+    // get lost, and a finger on the line sends many.
+    let mut jump: Option<u32> = None;
     loop {
-        let wait = if wishes.playing { PLAYING } else { STILL };
+        // SAFETY: no conditions.
+        let jumping = unsafe { player.IsSeeking().as_bool() };
+        let waiting = wishes.playing || jump.is_some() || jumping;
+        let wait = if waiting { PLAYING } else { STILL };
         let next = stage.next(wait);
         // SAFETY: all calls get valid values.
         unsafe {
@@ -297,8 +303,7 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                     });
                 }
                 Next::Ask(Ask::Seek(at)) => {
-                    wishes.at = at;
-                    let _ = player.SetCurrentTime(at as f64 / 1000.0);
+                    (wishes.at, jump) = (at, Some(at));
                     stage.tell(|state| (state.position, state.ended) = (at, false));
                     continue;
                 }
@@ -338,9 +343,7 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                     });
                     // As it was on the device before this one.
                     let _ = player.SetVolume(wishes.volume.into());
-                    if wishes.at > 0 {
-                        let _ = player.SetCurrentTime(wishes.at as f64 / 1000.0);
-                    }
+                    jump = (wishes.at > 0).then_some(wishes.at);
                     if wishes.playing {
                         let _ = player.Play();
                     }
@@ -356,6 +359,12 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
             }
             if native.contains(&0) {
                 continue;
+            }
+            if !player.IsSeeking().as_bool() {
+                if let Some(at) = jump.take() {
+                    let _ = player.SetCurrentTime(at as f64 / 1000.0);
+                    continue;
+                }
             }
             // Fails if there is no new one, too.
             let new = player.OnVideoStreamTick().ok();
@@ -376,9 +385,12 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                     Err(error) => return failed(error),
                 }
             }
-            let now = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
-            wishes.at = now;
-            stage.tell(|state| state.position = now);
+            // Until it is there, the place that was asked for counts.
+            if jump.is_none() && !player.IsSeeking().as_bool() {
+                let now = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
+                wishes.at = now;
+                stage.tell(|state| state.position = now);
+            }
         }
     }
 }
