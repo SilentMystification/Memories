@@ -149,3 +149,28 @@ fn a_raw_file_is_a_photo_only_without_its_jpeg() {
     assert_eq!(updated, ["a.nef"], "now it is all there is of the photo");
     assert_eq!(changes.gone, records);
 }
+
+#[test]
+fn a_raw_file_belongs_to_the_usual_picture_in_any_order() {
+    let names = ["1.mpo", "1.dng", "1.jpg", "1.png", "1.cr2"];
+    for first in 0..names.len() {
+        let dir = tempfile::tempdir().unwrap();
+        // Many disks list files in the order in which they were made.
+        for i in 0..names.len() {
+            write(dir.path(), names[(first + i) % names.len()]);
+        }
+        let found = scan(dir.path(), &|| false).files;
+        let found: Vec<_> = found
+            .iter()
+            .map(|f| (f.path.as_str(), f.raw.as_ref().map(|raw| raw.path.as_str())))
+            .collect();
+        let expected = [
+            // Of two RAW files, none is lost.
+            ("1.dng", None),
+            ("1.jpg", Some("1.cr2")),
+            ("1.mpo", None),
+            ("1.png", None),
+        ];
+        assert_eq!(found, expected);
+    }
+}
