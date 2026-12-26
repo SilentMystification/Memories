@@ -20,6 +20,14 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - **Versions**: releases are named "Memories v0.2.3". 0 because it is a beta; the first true release will be 1. The second number is raised by hand for much that is new, the third by each release. The format of the catalog is not in it, because the user found that confusing, but is shown beside it.
 - Files for 3D (`.mpo`) are photos too. **RAW files must be developed** where the camera stored only a small preview: "Sony RAWs should just be read, we might need to implement a raw reader".
 
+- **The change from the thumbnail to the full photo must never be seen**, also in a quick zoom. The preview inside Sony files is only an extra: "we can't depend on this for our fast zoom in behavior as not everyone will be shooting with a sony camera".
+- Clouds were still "incorrectly sparse". Causes: hidden shots of bursts kept their places, and more than 1,000 days were not pressed together. "These kind of edge cases with 1000 days are the kind i'd like to preemptively make sure our UI is able to handle as the library becomes very large with years of backlog from tons of devices": test with many groups, not only with many photos.
+- Three stars in the filter mean exactly three, not three or more.
+- Videos: "we should absolutely leverage any hardware decode the major platforms / vendors expose". For JPEGs, the blocks of Intel and NVIDIA were tried and are slower than the processor.
+- **Changes to photos**, never to the file: turning, flipping, cropping and taking the crop back, straightening, light and color, copying changes, a badge, crops of Lightroom, and an export that makes them permanent. All seven suggestions were approved. Left out: automatic enhancement, removing objects, brushes, filters.
+- The start shows a white window, which "does not look good". Wanted: the gradient of the user and "Memories" fading in, and out when loading is done.
+- Work goes on in a cloud session. What is wanted next and in which order is in `docs/handoff.md`, "Start here".
+
 ## 2026-12-25: location, keywords, zoom (branch `cloud/location-grouping`)
 - The user about the wheel, after trying it: "doing 2 zoom ins puts me in a a spot I'm not expecting. Perhaps we need to zoom in on the average of the mouse location and the photo center until it gets larger". Done like that.
 - The user explained it later: the first turn moves the picture away from under the mouse, so the second one is "outside of the picture" and does not zoom into it. So the picture must stay under the mouse at every turn. That comes before moving it to the middle. Constant: `MOUSE_INSIDE` in `ui/src/camera.rs`.

@@ -3845,11 +3845,13 @@ fn filters_narrow_down_the_library() {
     }
     assert_eq!(test.viewer.focused_control(), Some(FIND_STARS));
     test.input(Input::Key(Key::Enter));
-    test.until("one star or more", |t| t.shown() == 2);
+    test.until("exactly one star, which none has", |t| {
+        t.viewer.scene().search.trim() == "★" && t.shown() == 0
+    });
     // The key that opens it closes it as well.
     test.input(Input::Key(Key::Search));
     test.rest();
-    assert!(!test.viewer.wants_text() && test.shown() == 2);
+    assert!(!test.viewer.wants_text() && test.shown() == 0);
 }
 
 #[test]

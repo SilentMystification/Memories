@@ -73,6 +73,9 @@ fn a_large_library_stays_fast() {
         ids.step_by(nth).copied().collect()
     };
     let (tenth, few) = (some(10), some(5000));
+    // The first start saves the place of each photo, and what follows waits for it.
+    ui.engine.assign(some(PHOTOS), "Keyword", "One");
+    ui.within(10.0, "saving all places", |s| has(s, "One"));
     let first = ui.scene.clone();
     ui.engine.assign(tenth, "Keyword", "Many");
     ui.within(2.5, "a keyword for a tenth of the photos", |s| {
