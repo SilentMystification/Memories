@@ -6,6 +6,7 @@
 //! `app` crate for that.
 
 mod appear;
+mod arrivals;
 mod bring;
 pub mod camera;
 mod choosing;

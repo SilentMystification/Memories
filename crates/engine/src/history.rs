@@ -5,6 +5,7 @@
 //! Lasts until the program ends.
 
 use crate::edits::Changes;
+use crate::overview::Told;
 use crate::Preferences;
 use memories_catalog::{Clock, Fields, Value};
 use memories_core::FolderId;
@@ -23,6 +24,7 @@ pub(crate) enum Change {
     Preferences(Box<[Preferences; 2]>),
     Clocks(Arc<Vec<Clock>>, Arc<Vec<Clock>>),
     Edits(Arc<Changes>),
+    Facts(Arc<Told>),
     /// Whether it is shown.
     Folder(FolderId, [bool; 2]),
 }
@@ -41,6 +43,7 @@ impl Change {
     fn bytes(&self) -> usize {
         let (before, after) = match self {
             Self::Fields(before, after) => (before, after),
+            Self::Facts(told) => return told.iter().map(|side| size_of_val(&side[..])).sum(),
             Self::Edits(changes) => return changes.iter().map(|side| size_of_val(&side[..])).sum(),
             _ => return 0,
         };

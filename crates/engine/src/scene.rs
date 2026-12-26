@@ -1400,6 +1400,7 @@ mod tests {
             condition: vec![Condition::Unknown; count].into(),
             missing: vec![false; count].into(),
             edited: Default::default(),
+            facts: Default::default(),
             import: vec![0; count].into(),
         };
         Snapshot {

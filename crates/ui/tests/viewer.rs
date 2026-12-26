@@ -5423,3 +5423,85 @@ fn the_editor_fits_into_small_windows() {
         }
     }
 }
+
+const ARRIVALS: u64 = 4101;
+const ARRIVALS_CLOSE: u64 = 4200;
+const ARRIVALS_ALONE: u64 = 4203;
+const ARRIVALS_CARDS: u64 = 4210;
+
+#[test]
+fn an_import_is_shown_and_completed() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    // It does not open by itself in a small window, or for what was there before.
+    assert!(test.viewer.arrivals().is_none());
+    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Touch, ARRIVALS);
+    let groups = |t: &Test| t.viewer.arrivals().map_or(0, |groups| groups.len());
+    assert_eq!(groups(&test), 1);
+    for (id, rect) in test.viewer.targets() {
+        assert!(rect.w >= 47.4 && rect.h >= 47.4, "{id}: {rect:?}");
+    }
+    // None of the photos says anything, so they get a camera and a date.
+    test.tap_control(Touch, ARRIVALS_CARDS + 1);
+    test.input(Input::Text("Old Kodak".into()));
+    test.rest();
+    test.input(Input::Key(Key::Enter));
+    test.until("the camera", |t| {
+        let camera = t
+            .viewer
+            .arrivals()
+            .and_then(|all| all.first()?.camera.clone());
+        camera.is_some_and(|(_, name)| name == "Old Kodak")
+    });
+    test.rest();
+    test.tap_control(Mouse, ARRIVALS_CARDS + 2);
+    test.input(Input::Text("1998-07-04".into()));
+    test.rest();
+    test.input(Input::Key(Key::Enter));
+    test.until("the date", |t| {
+        t.viewer
+            .arrivals()
+            .is_some_and(|all| all[0].undated == 0 && all[0].told == 9)
+    });
+    test.rest();
+    test.input(Input::Key(Key::Undo));
+    test.until("without it", |t| {
+        t.viewer.arrivals().is_some_and(|all| all[0].undated == 9)
+    });
+    test.tap_control(Touch, ARRIVALS_CARDS);
+    assert!(matches!(
+        test.viewer.take_actions()[..],
+        [Action::OpenTab(..)]
+    ));
+    test.tap_control(Touch, ARRIVALS_CLOSE);
+    assert!(test.viewer.arrivals().is_none());
+
+    // In a large one it comes with the next import, unless the user does not want that.
+    test.viewer.resize([1200.0, 700.0], 1.0);
+    for (n, open) in [(0, true), (1, false)] {
+        let folder = test.photos.parent().unwrap().join(format!("more {n}"));
+        std::fs::create_dir(&folder).unwrap();
+        let file = jpeg(&JpegSpec {
+            width: 500,
+            height: 500 + 40 * n,
+            seed: 50 + n as u64,
+            ..Default::default()
+        });
+        std::fs::write(folder.join("new.jpg"), file).unwrap();
+        test.shared.folder_picked(None, folder);
+        let count = 10 + n as usize;
+        test.until("the photo", |t| {
+            t.viewer.scene().snapshot.photos.len() == count && t.shared.progress().is_idle()
+        });
+        test.rest();
+        assert_eq!(test.viewer.arrivals().is_some(), open);
+        if open {
+            test.tap_control(Mouse, ARRIVALS_ALONE);
+            test.input(Input::Key(Key::Escape));
+            test.rest();
+            assert!(test.viewer.arrivals().is_none());
+        }
+    }
+}

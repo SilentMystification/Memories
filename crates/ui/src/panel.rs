@@ -28,6 +28,8 @@ pub enum Change {
     AddFolder,
     /// Copy or move photos into the library.
     Import,
+    /// What came with each import.
+    Arrivals,
     /// Choose a catalog of Lightroom.
     Lightroom,
     /// Follow this one no more.
@@ -150,6 +152,7 @@ const TABS: Id = 80;
 /// Two buttons and two sliders.
 const EXPORT: Id = 84;
 const EXPORT_CHANGES: Id = 4100;
+const ARRIVALS: Id = 4101;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
@@ -168,6 +171,8 @@ pub struct Shown<'a> {
     pub asked: [bool; Prompt::ALL.len()],
     /// Where the library is, if that can be changed.
     pub place: Option<&'a Path>,
+    /// There was no import yet.
+    pub imports_none: bool,
     /// Where imported photos go.
     pub imports: &'a Path,
     /// The speed is being recorded.
@@ -668,6 +673,13 @@ impl Panel {
                         change = Some(Change::Import);
                     }
                     y += target + gap;
+                    if !shared.imports_none {
+                        let rect = Rect::new(left, y, width, target);
+                        if ui.button(ARRIVALS, rect, None, "What came with each import", false) {
+                            change = Some(Change::Arrivals);
+                        }
+                        y += target + gap;
+                    }
                     let import = Rect::new(left, y, width, target);
                     if ui.button(54, import, None, "Import from Lightroom", false) {
                         change = Some(Change::Lightroom);

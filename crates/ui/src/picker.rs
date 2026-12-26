@@ -8,7 +8,7 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
     complete_search, fields, parse_time, shift_text, time_text, EditChange, Fields, FolderId,
-    PhotoId, Removal, Scene, Thing, Value,
+    PhotoId, Removal, Scene, Telling, Thing, Value,
 };
 use std::path::PathBuf;
 
@@ -41,6 +41,11 @@ pub enum Purpose {
     Search,
     /// Names a group for what these words find.
     SaveSearch(String),
+    /// Says with which camera these photos were taken. With the names that are known, and
+    /// whether the user has said something about them before.
+    Camera(Vec<PhotoId>, Vec<String>, bool),
+    /// Says when they were taken.
+    Taken(Vec<PhotoId>, bool),
 }
 
 /// A photo of a camera whose clock was wrong.
@@ -110,6 +115,8 @@ pub enum Answer {
     /// When a photo was really taken, and whether only that day was wrong.
     CorrectClock(PhotoId, i64, bool),
     ResetClock(u32),
+    /// The camera or date of photos whose files do not say it.
+    Tell(Vec<PhotoId>, Telling),
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
@@ -356,6 +363,57 @@ fn suggest_times(wrong: &WrongClock, text: &str) -> Vec<Suggestion> {
     out
 }
 
+/// Cameras whose names have the text in them, and the text as a new one.
+fn suggest_cameras(
+    photos: &[PhotoId],
+    names: &[String],
+    told: bool,
+    text: &str,
+) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let give = |name: &str| Answer::Tell(photos.to_vec(), Telling::Camera(Some(name.into())));
+    let same = names.iter().any(|name| name.to_lowercase() == small);
+    let fitting = names
+        .iter()
+        .filter(|name| name.to_lowercase().contains(&small));
+    let known = fitting.map(|name| Suggestion::of(name.clone(), "", give(name)));
+    let mut out: Vec<Suggestion> = known.take(MOST_ROWS - 1).collect();
+    if !typed.is_empty() && !same {
+        out.push(Suggestion::of(typed.into(), "New camera", give(typed)));
+    }
+    if told && typed.is_empty() {
+        let answer = Answer::Tell(photos.to_vec(), Telling::Camera(None));
+        out.push(Suggestion::of("Only what the files say".into(), "", answer));
+    }
+    out
+}
+
+fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    // A day is enough for old photos.
+    let whole = format!("{} 12:00", text.trim());
+    match parse_time(text, 0).or_else(|| parse_time(&whole, 0)) {
+        Some(taken) if !text.trim().is_empty() => {
+            let label = match photos.len() {
+                1 => format!("Taken {}", time_text(taken)),
+                count => format!("{count} photos from {} on", time_text(taken)),
+            };
+            let answer = Answer::Tell(photos.to_vec(), Telling::Taken(Some(taken)));
+            out.push(Suggestion::of(label, "", answer));
+        }
+        _ => {
+            let label = "Please write it like 1998-07-04".into();
+            out.push(Suggestion::of(label, "", Answer::Search(text.into())));
+        }
+    }
+    if told {
+        let answer = Answer::Tell(photos.to_vec(), Telling::Taken(None));
+        out.push(Suggestion::of("Only what the files say".into(), "", answer));
+    }
+    out
+}
+
 impl Picker {
     pub fn new(purpose: Purpose, title: String, text: String, known: &Fields, touch: bool) -> Self {
         let mut picker = Self {
@@ -429,6 +487,10 @@ impl Picker {
             Purpose::Assign(_) => suggest(known, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
+            Purpose::Camera(photos, names, told) => {
+                suggest_cameras(photos, names, *told, &self.text)
+            }
+            Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
             Purpose::Search => self.suggest_searches(),
             Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
         };
@@ -527,7 +589,9 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search | Purpose::Clock(_) => self.suggestions.get(row)?.answer.clone(),
+            Purpose::Search | Purpose::Clock(_) | Purpose::Camera(..) | Purpose::Taken(..) => {
+                self.suggestions.get(row)?.answer.clone()
+            }
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -541,7 +605,7 @@ impl Picker {
 
     /// Letters, digits and signs on the screen, for those who have no other keyboard.
     fn letters(&self) -> &'static str {
-        if let Purpose::Clock(_) = self.purpose {
+        if matches!(self.purpose, Purpose::Clock(_) | Purpose::Taken(..)) {
             "0123456789-:"
         } else if self.is_search() {
             "abcdefghijklmnopqrstuvwxyz0123456789:-.,<>()★"
@@ -619,6 +683,8 @@ impl Picker {
                 Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::Keywords(_) => "Keyword",
                 Purpose::Clock(_) => "Date and time",
+                Purpose::Camera(..) => "Name of the camera",
+                Purpose::Taken(..) => "Such as 1998-07-04 14:30",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);

@@ -1380,3 +1380,57 @@ fn photos_that_came_together_are_one_import() {
     let last = catalog.snapshot().imports[2];
     assert_eq!((last.id, last.at, last.came), (3, 1007, Came::Copied));
 }
+
+#[test]
+fn the_user_can_say_what_a_file_does_not() {
+    use memories_catalog::Fact;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let mut bare = photo("a");
+    (bare.device, bare.taken) = (None, None);
+    let new = vec![bare.clone(), photo("b")];
+    let ids = catalog.put_photos(folder, new).wait().unwrap();
+    let before = catalog.snapshot().photos;
+    assert_eq!((before.device[0], before.taken[0]), (NO_DEVICE, NO_DATE));
+    let camera = catalog.device("Old camera".into()).wait().unwrap();
+    assert_eq!(catalog.device("Old camera".into()).wait().unwrap(), camera);
+    let fact = Fact {
+        device: Some(camera),
+        taken: Some(777),
+    };
+    let only = Fact {
+        taken: Some(5),
+        ..Default::default()
+    };
+    let facts = vec![(ids[0], fact), (ids[1], only), (PhotoId(99), fact)];
+    catalog.set_facts(facts).wait().unwrap();
+    let check = |catalog: &Catalog| {
+        let snapshot = catalog.snapshot();
+        let photos = &snapshot.photos;
+        assert_eq!((photos.device[0], photos.taken[0]), (camera, 777));
+        assert_eq!((photos.device[1], photos.taken[1]), (before.device[1], 5));
+        assert_eq!(snapshot.device_name(camera), Some("Old camera"));
+        assert_eq!(photos.facts.len(), 2);
+    };
+    check(&catalog);
+    // The file is read again, and a clock is corrected.
+    bare.modified += 1;
+    catalog.put_photos(folder, vec![bare]).wait().unwrap();
+    let clocks = vec![memories_catalog::Clock::always(before.device[1], 3600)];
+    catalog.set_clocks(clocks.into()).wait().unwrap();
+    check(&catalog);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    check(&catalog);
+    catalog.set_clocks(vec![].into()).wait().unwrap();
+    let none = ids.iter().map(|id| (*id, Fact::default())).collect();
+    catalog.set_facts(none).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!(
+        (&photos.device, &photos.taken),
+        (&before.device, &before.taken)
+    );
+    assert!(photos.facts.is_empty());
+}

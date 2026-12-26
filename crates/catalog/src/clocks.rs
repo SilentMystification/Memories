@@ -108,8 +108,11 @@ impl Catalog {
             let known = &w.state.photos;
             while let Some(r) = rows.next()? {
                 let device = r.get::<_, Option<u32>>(1)?.unwrap_or(NO_DEVICE);
-                let taken = corrected(&clocks, device, r.get(2)?);
-                let row = known.position(PhotoId(r.get::<_, i64>(0)? as u64));
+                let photo = PhotoId(r.get::<_, i64>(0)? as u64);
+                // What the user has said about one photo counts more.
+                let taken = known.fact(photo).taken;
+                let taken = taken.unwrap_or(corrected(&clocks, device, r.get(2)?));
+                let row = known.position(photo);
                 new.extend(
                     row.filter(|row| known.taken[*row] != taken)
                         .map(|row| (row, taken)),

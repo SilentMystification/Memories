@@ -1,6 +1,7 @@
 //! One window: input in, frames out.
 
 use crate::appear::ease;
+use crate::arrivals::{self, Arrivals};
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{Choosing, Lasso};
@@ -224,6 +225,8 @@ pub struct Viewer {
     ui_pointer: Option<UiPointer>,
     panel: Panel,
     help: Help,
+    /// What came with an import.
+    arrivals: Arrivals,
     /// The library in numbers.
     library: Library,
     timeline: Bar,
@@ -327,6 +330,7 @@ impl Viewer {
             ui_pointer: None,
             panel: Panel::default(),
             help: Help::default(),
+            arrivals: Arrivals::default(),
             library: Library::default(),
             timeline: Bar::default(),
             dialog: None,
@@ -382,6 +386,7 @@ impl Viewer {
         self.insets = insets;
         self.panel.insets = insets;
         self.help.insets = insets;
+        self.arrivals.insets = insets;
     }
 
     /// A menu or question is open, for which [`Viewer::set_off_screen`] matters.
@@ -526,6 +531,13 @@ impl Viewer {
     }
 
     fn take_scene(&mut self, shared: &Shared, scene: Arc<Scene>) {
+        if self.is_main() && self.arrivals.look(&scene.snapshot) {
+            let room = self.size[0] >= arrivals::ROOM * self.scale;
+            let free = !self.panel.is_open() && !self.help.is_open() && !self.is_covered();
+            if room && free && !shared.preferences.is_silenced(arrivals::NAME) {
+                self.arrivals.drawer.open = true;
+            }
+        }
         let _scope = scope("take a new scene").of(scene.base.len());
         let regrouped = scene.criteria != self.scene.criteria
             || scene.duplicates != self.scene.duplicates
@@ -716,6 +728,12 @@ impl Viewer {
                             .contains(pointer.start)
                         {
                             self.help.drawer.scroll_by(dy);
+                        } else if self
+                            .arrivals
+                            .rect(self.size, self.scale)
+                            .contains(pointer.start)
+                        {
+                            self.arrivals.drawer.scroll_by(dy);
                         }
                         pointer.last = at;
                     }
@@ -763,6 +781,8 @@ impl Viewer {
                     self.panel.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_help(at) {
                     self.help.drawer.scroll_by(-notches * 60.0 * self.scale);
+                } else if self.over_arrivals(at) {
+                    self.arrivals.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else {
                     self.wheel(at, 1.25f32.powf(notches));
                 }
@@ -774,6 +794,8 @@ impl Viewer {
                     self.panel.drawer.scroll_by(-dy);
                 } else if self.over_help(self.cursor) {
                     self.help.drawer.scroll_by(-dy);
+                } else if self.over_arrivals(self.cursor) {
+                    self.arrivals.drawer.scroll_by(-dy);
                 } else if !self.is_covered() {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
@@ -832,13 +854,20 @@ impl Viewer {
         self.help.drawer.is_visible() && self.help.rect(self.size, self.scale).contains(at)
     }
 
+    fn over_arrivals(&self, at: Point) -> bool {
+        let visible = self.arrivals.drawer.is_visible();
+        visible && self.arrivals.rect(self.size, self.scale).contains(at)
+    }
+
     /// One at a time, because both hardly fit beside each other.
     fn toggle_help(&mut self) {
+        self.arrivals.drawer.open = false;
         self.help.drawer.open = !self.help.drawer.open;
         self.panel.drawer.open &= !self.help.drawer.open;
     }
 
     fn toggle_settings(&mut self) {
+        self.arrivals.drawer.open = false;
         self.panel.drawer.open = !self.panel.drawer.open;
         self.help.drawer.open &= !self.panel.drawer.open;
     }
@@ -963,10 +992,59 @@ impl Viewer {
         }
     }
 
+    /// For tests: the groups of the import that is shown.
+    #[doc(hidden)]
+    pub fn arrivals(&self) -> Option<&[memories_engine::ImportGroup]> {
+        self.arrivals.is_open().then(|| self.arrivals.groups())
+    }
+
     /// For tests.
     #[doc(hidden)]
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()
+    }
+
+    fn arrivals_wish(&mut self, shared: &mut Shared, wish: arrivals::Wish) {
+        use arrivals::Wish;
+        match wish {
+            Wish::Close => self.arrivals.drawer.open = false,
+            Wish::Other(later) => self.arrivals.turn(&self.scene.snapshot, later),
+            Wish::Show(title, photos) => {
+                let view = View {
+                    title,
+                    photos,
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, false);
+            }
+            Wish::Camera(photos, told) => {
+                let devices = self.scene.snapshot.devices.iter();
+                let mut names: Vec<String> = devices.map(|device| device.name.clone()).collect();
+                names.sort_by_key(|name| name.to_lowercase());
+                let title = match photos.len() {
+                    1 => "Which camera took this photo?".into(),
+                    count => format!("Which camera took these {count} photos?"),
+                };
+                let purpose = Purpose::Camera(photos, names, told);
+                self.pick(purpose, title, String::new());
+            }
+            Wish::Taken(photos, told) => {
+                let title = match photos.len() {
+                    1 => "When was this photo taken?".into(),
+                    count => format!("When was the first of these {count} photos taken?"),
+                };
+                self.pick(Purpose::Taken(photos, told), title, String::new());
+            }
+            Wish::Alone(on) => {
+                let mut new = shared.preferences.clone();
+                new.silenced.retain(|name| name != arrivals::NAME);
+                if !on {
+                    new.silenced.push(arrivals::NAME.into());
+                }
+                shared.set_preferences(new);
+            }
+        }
     }
 
     fn copy_edit(&mut self, shared: &mut Shared, index: usize) {
@@ -1066,6 +1144,7 @@ impl Viewer {
 
     fn close_panels(&mut self) {
         (self.panel.drawer.open, self.help.drawer.open) = (false, false);
+        self.arrivals.drawer.open = false;
     }
 
     fn over_panel(&self, at: Point) -> bool {
@@ -1521,6 +1600,7 @@ impl Viewer {
             Answer::CorrectClock(photo, taken, only_day) => {
                 shared.engine.correct_clock(photo, taken, only_day);
             }
+            Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
                 let known = self.scene.snapshot.fields.value(value);
@@ -2155,7 +2235,11 @@ impl Viewer {
             Key::Escape if self.close_arrival() || self.close_menu() => {}
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
             Key::Escape if self.setup => self.setup = false,
-            Key::Escape if self.panel.is_open() || self.help.is_open() => self.close_panels(),
+            Key::Escape
+                if self.panel.is_open() || self.help.is_open() || self.arrivals.is_open() =>
+            {
+                self.close_panels()
+            }
 
             Key::Escape if self.choosing.is_on() => self.choosing.stop(),
             Key::Escape if self.timeline.is_marked() => self.timeline.clear(),
@@ -2281,6 +2365,7 @@ impl Viewer {
         }
         busy |= self.panel.drawer.update(seconds);
         busy |= self.help.drawer.update(seconds);
+        busy |= self.arrivals.drawer.update(seconds);
         if let Some(menu) = &mut self.menu {
             busy |= menu.update(seconds);
         }
@@ -3334,11 +3419,17 @@ impl Viewer {
         if self.help.drawer.is_visible() {
             self.help.draw(&mut ui, [w, h]);
         }
+        let mut import_wish = None;
+        if self.arrivals.drawer.is_visible() {
+            let alone = !shared.preferences.is_silenced(arrivals::NAME);
+            import_wish = self.arrivals.draw(&mut ui, [w, h], alone);
+        }
         ui.steady = true;
         let change = if self.panel.drawer.is_visible() {
             let shown = Shown {
                 progress: &shared.progress,
                 spread: shared.spread.as_ref(),
+                imports_none: self.scene.snapshot.imports.is_empty(),
                 history: &shared.history,
                 gpu: &shared.gpu.info.name,
                 importer: shared.importer.as_deref(),
@@ -3471,6 +3562,9 @@ impl Viewer {
             self.close_menu();
             self.choose(shared, choice);
         }
+        if let Some(wish) = import_wish {
+            self.arrivals_wish(shared, wish);
+        }
         match change {
             None => {}
             Some(Change::Close) => self.panel.drawer.open = false,
@@ -3481,6 +3575,10 @@ impl Viewer {
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::Arrivals) => {
+                self.close_panels();
+                self.arrivals.open(&self.scene.snapshot);
+            }
             Some(Change::Lightroom) => self.actions.push(Action::PickLightroom),
             Some(Change::BackUp) => shared.engine.back_up(),
             Some(Change::BackupFolder(true)) => self.actions.push(Action::PickBackupFolder),

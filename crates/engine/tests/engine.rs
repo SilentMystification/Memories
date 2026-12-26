@@ -1802,7 +1802,10 @@ fn an_older_library_learns_where_its_photos_were_taken() {
         ("Unknown place", 1),
     ];
     assert_eq!(sizes(&ui.scene, 1), expected);
-    assert_eq!(ui.scene.snapshot.photos, known);
+    // Nobody noted then with which import they came.
+    let mut known = memories_catalog::Columns::clone(&known);
+    known.import = vec![0; known.len()].into();
+    assert_eq!(*ui.scene.snapshot.photos, known);
     assert_eq!(ui.progress.thumbs_done, 0, "nothing is made again");
     assert!(ui.backups.iter().any(|b| b.reason == Reason::Upgrade));
     assert_eq!(listing(&photos), before);
@@ -3498,4 +3501,100 @@ fn each_import_has_a_number_that_can_be_searched_for() {
     let mut ui = Ui::start(&data);
     ui.until_imported(4);
     assert_eq!(ui.scene.snapshot.photos.import.to_vec(), imports);
+}
+
+#[test]
+fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
+    use memories_engine::{overview, Telling};
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for seed in 0..5 {
+        write_photo(&photos.join(format!("{seed}.jpg")), seed, 1 + seed as u32);
+    }
+    // Scanned slides say nothing at all.
+    for (seed, (width, height)) in (10..).zip([(300, 200), (200, 300), (240, 240)]) {
+        let file = jpeg(&JpegSpec {
+            width,
+            height,
+            seed,
+            ..Default::default()
+        });
+        fs::write(photos.join(format!("slide {seed}.jpg")), file).unwrap();
+    }
+    let before = listing(&photos);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    let groups = |ui: &Ui| overview(&ui.scene.snapshot, 1);
+    let all = groups(&ui);
+    let sizes: Vec<_> = all.iter().map(|group| group.photos.len()).collect();
+    assert_eq!(sizes, [3, 3, 2]);
+    assert_eq!(
+        (&all[0].camera, all[0].taken, all[0].undated),
+        (&None, None, 3)
+    );
+    assert_eq!(all[1].camera.as_ref().unwrap().1, "Test One");
+    assert_eq!(
+        (all[1].undated, all[1].told, &all[1].kinds[..]),
+        (0, 0, &["JPG"][..])
+    );
+    let [first, last] = all[1].taken.unwrap();
+    assert_eq!((last - first) / 86_400, 4);
+
+    // Matched to a camera that is known, and to a date.
+    let slides = all[0].photos.clone();
+    let same = Telling::Camera(Some("Test Two".into()));
+    ui.engine.tell(slides.clone(), same);
+    ui.until("the camera", |ui| groups(ui).len() == 2);
+    let all = groups(&ui);
+    assert_eq!(
+        (all[0].photos.len(), all[0].told, all[0].undated),
+        (5, 3, 3)
+    );
+    assert_eq!(
+        ui.scene.snapshot.devices.len(),
+        2,
+        "no other one with that name"
+    );
+    let start = memories_engine::parse_time("1998-07-04 12:00", 0).unwrap();
+    ui.engine.tell(slides.clone(), Telling::Taken(Some(start)));
+    ui.until("the date", |ui| groups(ui)[0].undated == 0);
+    let taken = |ui: &Ui| -> Vec<i64> {
+        let photos = &ui.scene.snapshot.photos;
+        slides
+            .iter()
+            .map(|id| photos.taken[photos.position(*id).unwrap()])
+            .collect()
+    };
+    assert_eq!(
+        taken(&ui),
+        [start, start + 60, start + 120],
+        "in their order"
+    );
+    ui.engine.search("1998");
+    ui.until("the slides", |ui| ui.scene.base.len() == 3);
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 8);
+
+    ui.engine.undo();
+    ui.until("without a date", |ui| groups(ui)[0].undated == 3);
+    ui.engine.undo();
+    ui.until("without a camera", |ui| groups(ui).len() == 3);
+    ui.engine.redo();
+    ui.until("with it again", |ui| groups(ui).len() == 2);
+    // A new name, and back to what the files say.
+    ui.engine.tell(
+        slides.clone(),
+        Telling::Camera(Some(" Slide scanner ".into())),
+    );
+    let named = |ui: &Ui| {
+        groups(ui)
+            .iter()
+            .any(|g| g.camera.as_ref().is_some_and(|c| c.1 == "Slide scanner"))
+    };
+    ui.until("the new name", |ui| named(ui));
+    ui.engine.tell(slides, Telling::Camera(None));
+    ui.until("nothing", |ui| groups(ui)[0].camera.is_none());
+    assert_eq!(listing(&photos), before, "the files stay as they were");
 }

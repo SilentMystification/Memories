@@ -96,6 +96,14 @@ fn use_all(c: &Catalog) {
     };
     c.import_photos(a, vec![photo("4")], batch).wait().unwrap();
     c.finish_imports().wait().unwrap();
+    let fact = crate::Fact {
+        device: Some(c.device("New".into()).wait().unwrap()),
+        taken: Some(1),
+    };
+    c.set_facts(vec![(ids[0], fact)]).wait().unwrap();
+    c.set_facts(vec![(ids[0], Default::default())])
+        .wait()
+        .unwrap();
     let edit = Edit::default().turned(true);
     c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
     c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();

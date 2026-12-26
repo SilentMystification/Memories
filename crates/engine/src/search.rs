@@ -1099,6 +1099,7 @@ mod tests {
                 condition: vec![Condition::Unknown; 4].into(),
                 missing: vec![false; 4].into(),
                 edited: Default::default(),
+                facts: Default::default(),
                 import: vec![1, 2, 2, 0].into(),
             }),
             fields: Arc::new(Fields {

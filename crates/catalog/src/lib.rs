@@ -10,6 +10,7 @@ mod clocks;
 mod column;
 mod columns;
 mod edits;
+mod facts;
 pub mod fields;
 mod graph;
 mod imports;
@@ -23,6 +24,7 @@ pub use columns::{
     NO_DEVICE, NO_LOCATION,
 };
 pub use edits::{AllEdited, Edited};
+pub use facts::{Fact, Facts};
 pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};
 pub use imports::{Batch, Came, Import, Imports};

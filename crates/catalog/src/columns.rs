@@ -1,6 +1,7 @@
 use crate::clocks::Clock;
 use crate::column::Column;
 use crate::edits::AllEdited;
+use crate::facts::Facts;
 use crate::fields::Fields;
 use crate::imports::Imports;
 use memories_core::{FolderId, PhotoId};
@@ -177,6 +178,8 @@ pub struct Columns {
     pub import: Column<u32>,
     /// Photos that the user changed.
     pub edited: AllEdited,
+    /// What the user has said about photos. It is in `device` and `taken` already.
+    pub facts: Facts,
 }
 
 pub(crate) struct Row {
@@ -228,7 +231,10 @@ impl Columns {
     }
 
     /// Replaces a photo or appends a new one, whose ID is always the highest.
-    pub(crate) fn put(&mut self, row: Row) {
+    pub(crate) fn put(&mut self, mut row: Row) {
+        let fact = self.fact(row.id);
+        row.device = fact.device.unwrap_or(row.device);
+        row.taken = fact.taken.unwrap_or(row.taken);
         match self.position(row.id) {
             Some(i) => {
                 self.folder.set(i, row.folder);
@@ -283,11 +289,17 @@ impl Columns {
         fn filter<T: Copy>(column: &mut Column<T>, keep: &[bool]) {
             column.retain(|i| keep[i]);
         }
-        let gone = |photo: &PhotoId| self.position(*photo).is_none_or(|i| !keep[i]);
+        let ids = self.id.clone();
+        let gone = |photo: &PhotoId| ids.binary_search(photo).is_ok_and(|i| !keep[i]);
         if self.edited.keys().any(gone) {
             let mut left = (*self.edited).clone();
             left.retain(|photo, _| !gone(photo));
             self.edited = Arc::new(left);
+        }
+        if self.facts.keys().any(gone) {
+            let mut left = (*self.facts).clone();
+            left.retain(|photo, _| !gone(photo));
+            self.facts = Arc::new(left);
         }
         filter(&mut self.id, &keep);
         filter(&mut self.folder, &keep);

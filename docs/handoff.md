@@ -7,7 +7,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, a smaller catalog (format 17), and changes to photos (format 18). No branch with features is left. Their notes are in `docs/handoff/`.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, a smaller catalog (format 17), changes to photos (format 18), and imports with numbers, an overview, and cameras and dates that the user adds (formats 19 and 20). No branch with features is left. Their notes are in `docs/handoff/`.
 
 **To try on the laptop, because the cloud cannot:**
 - 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
@@ -23,6 +23,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - **Opening a photo:** whether the change from the thumbnail is still seen. A large JPEG is decoded by all processors now. In the cloud, on four cores, a 24 MP photo at half size took 54 ms instead of 132, and all of it 131 instead of 133 (4:2:0; with 4:2:2 65 and 138 instead of 177). `one_photo` and `zoom_speed` measure it. Not measured: a real GPU, where the upload of 24 MB per frame and the fade of 0.18 s come on top. Brightness and color were compared on a made photo and are equal.
 - **Thumbnails of Sony JPEGs** come from the picture of 1616 x 1080 in the file, if its shape, its end and the list agree (`mpo::smaller`). Tried with made files only. To look at with real ones: is it used (an import is several times faster if the disk can follow; decoding takes 9 ms instead of 83 to 124), and does the photo jump or change its look when it replaces the thumbnail? If so, remove `enough` in `work.rs`.
 - The upgrade of the catalog to format 17 with the real library, and its size after it. A copy is made before, as always.
+- **The overview of an import** (it opens at the left after the user has added something, in windows of 1000 logical pixels or more; else "What came with each import" in the settings): whether it is welcome after each import, and what is missing in it. Photos from before have no import, because nothing noted when they came: `import:none` finds them.
 - **Changing photos** on a real GPU: whether the colors in the editor are the same as in the photo afterwards (a test compares them in software, to a few steps of 255), how the sliders feel, dragging the crop with a finger, and how long it takes until a large photo has changed. Whether the names and strengths of the sliders are what the user expects.
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
@@ -30,15 +31,6 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 3. Not started, wanted by the user: an offline map, sorting quickly with keys, similar photos (the best of many). After those, a trial with faces, only on the computer itself.
 
 1. **What is left of the changes to photos:** crops from a catalog of Lightroom. Nobody has checked how it stores them, so nothing is taken over. To check with a real catalog on the laptop, with one photo each: only cropped, cropped and straightened, turned and cropped, and flipped. To look at: `orientation` in `Adobe_images` (it seems to have the turns of the user, as `AB`, `BC`, `CD`, `DA`), and `CropLeft`, `CropTop`, `CropRight`, `CropBottom`, `CropAngle` in `text` of `Adobe_imageDevelopSettings`. The questions: do they count from the stored or from the upright photo, and what do the corners mean if there is an angle? Then `compare` in `engine/src/lightroom.rs` can call `edits::plan`.
-
-   **Imports have an id**, wanted by the user on 2026-12-26, not started. To do directly after the changes to photos, as a release of its own: "Each import should have an id so we can use each import batch as a searchable data point." Plan, not confirmed by the user:
-   - A table `import` (id, when, how: shown, copied, moved, found by a scan, and from where) and a column in `photo`. This needs a new format of the catalog.
-   - One request of the user is one import, also if it goes on after a restart. New files that a scan finds later in a known folder are an import of their own.
-   - `import:12`, `import:last` and dates in the search, the import in the details of a photo, and perhaps as a criterion for groups.
-   - Photos from before belong to one import without a date, because it was never stored when they came.
-   - A moved or changed file keeps its import.
-   - **An overview of what is imported**, wanted as well: groups of the files by what they say themselves: camera, dates, type, location or none. Files without a camera are a group of their own.
-   - **What is missing can be set there**, for a whole group at once: "like matching it to a device if none is detected". A camera of the library or a new name, and also the date. Plan: only in the catalog, never in the files; apart from what the files say (as with clocks), so that a new scan does not overwrite it; with undo; later also from the menu of photos. Copying and moving must not lose it.
 
    **Groups inside groups**, wanted by the user on 2026-12-26, after the imports, not started: "Conventions" with "Magfest" and "Anime Boston" inside. Plan, told to the user:
    - A link of a new kind between two values (`graph.rs` has links between things already), without circles. A group has one group around it at most.

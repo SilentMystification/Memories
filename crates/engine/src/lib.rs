@@ -19,6 +19,7 @@ mod lightroom;
 mod memory;
 mod numbers;
 mod onthisday;
+mod overview;
 mod prune;
 mod review;
 mod scene;
@@ -62,6 +63,7 @@ pub use memories_thumbdb::Thumb;
 pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
 pub use memory::Shortage;
 pub use numbers::Numbers;
+pub use overview::{next_import, overview, Batch as ImportGroup, Telling};
 pub use prune::CAN_REMOVE;
 #[doc(hidden)]
 pub use prune::{Bin, OpenBin, Refusal};
@@ -157,6 +159,11 @@ pub struct Preferences {
 }
 
 impl Preferences {
+    /// The user does not want to see this by itself any more.
+    pub fn is_silenced(&self, name: &str) -> bool {
+        self.silenced.iter().any(|other| other == name)
+    }
+
     /// From loose to close together. Even at the last one, photos at rest do not
     /// overlap.
     pub const SPACINGS: [u8; 7] = [120, 110, 100, 90, 80, 70, 65];
@@ -642,6 +649,12 @@ impl Engine {
     /// changed.
     pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
         self.send(Command::Edit(photos, change));
+    }
+
+    /// Says what the files of these photos do not: the camera, or when they were taken. The
+    /// files stay as they are. `photos` are in the order in which they get their dates.
+    pub fn tell(&self, photos: Vec<PhotoId>, telling: Telling) {
+        self.send(Command::Tell(photos, telling));
     }
 
     /// Asks for all of a photo, without what the user changed. Its longest side has about as

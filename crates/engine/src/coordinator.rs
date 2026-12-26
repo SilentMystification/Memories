@@ -10,6 +10,7 @@ use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLE
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
+use crate::overview::{self, Telling};
 use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
@@ -119,6 +120,7 @@ pub(crate) enum Command {
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
     Plain(PhotoId, u32),
+    Tell(Vec<PhotoId>, Telling),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -1337,6 +1339,40 @@ impl Coordinator {
         self.after(result);
     }
 
+    fn tell(&mut self, photos: Vec<PhotoId>, telling: Telling) {
+        let camera = match &telling {
+            Telling::Camera(Some(name)) if !name.trim().is_empty() => {
+                match self.catalog.device(name.trim().to_owned()).wait() {
+                    Ok(id) => Some(id),
+                    Err(error) => return self.problem(error),
+                }
+            }
+            _ => None,
+        };
+        let scene = &self.scene;
+        let files = |photo: PhotoId| scene.versions.get(&photo).cloned().unwrap_or(vec![photo]);
+        let count = photos.len();
+        let chosen: Vec<Vec<PhotoId>> = photos.into_iter().map(files).collect();
+        let told = overview::plan(&self.catalog.snapshot(), &chosen, &telling, camera);
+        if told[1].is_empty() {
+            return;
+        }
+        let result = self.catalog.set_facts(told[1].clone()).wait();
+        if result.is_ok() {
+            let what = match telling {
+                Telling::Camera(_) => "Camera",
+                Telling::Taken(_) => "Date",
+            };
+            let name = match count {
+                1 => format!("{what} of one photo"),
+                _ => format!("{what} of {count} photos"),
+            };
+            info!("the user: {name}");
+            self.remember(name, Change::Facts(Arc::new(told)));
+        }
+        self.after(result);
+    }
+
     /// Another file of a picture is shown than when the user changed it. It gets the same.
     fn hand_on_edits(&mut self) {
         let photos = self.catalog.snapshot().photos;
@@ -1391,6 +1427,7 @@ impl Coordinator {
                 let target = if undo { before } else { after };
                 self.catalog.set_clocks(target).wait()
             }
+            Change::Facts(told) => self.catalog.set_facts(told[side].clone()).wait(),
             Change::Edits(changes) => self.catalog.set_edits(changes[side].clone()).wait(),
             Change::Folder(folder, shown) => {
                 self.catalog.set_folder_enabled(folder, shown[side]).wait()
@@ -1589,6 +1626,7 @@ impl Coordinator {
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Tell(photos, telling) => self.tell(photos, telling),
             Command::Plain(photo, px) => {
                 let work = Work::Plain(photo, px);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
