@@ -127,6 +127,10 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             let Ok(info) = std::fs::metadata(entry.path()) else {
                 continue;
             };
+            // Reading a pipe or a device could wait forever.
+            if !info.is_file() {
+                continue;
+            }
             let stem = stem.to_lowercase();
             let file = RawFile {
                 path,

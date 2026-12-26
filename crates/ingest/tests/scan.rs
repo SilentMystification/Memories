@@ -174,3 +174,21 @@ fn a_raw_file_belongs_to_the_usual_picture_in_any_order() {
         assert_eq!(found, expected);
     }
 }
+
+/// Opening one of these would wait until somebody writes into it.
+#[cfg(unix)]
+#[test]
+fn only_real_files_are_photos() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "a.jpg");
+    std::fs::create_dir(dir.path().join("folder.jpg")).unwrap();
+    std::os::unix::fs::symlink("a.jpg", dir.path().join("link.jpg")).unwrap();
+    let pipe = dir.path().join("pipe.jpg");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    std::os::unix::fs::symlink("pipe.jpg", dir.path().join("to_pipe.jpg")).unwrap();
+    let found = scan(dir.path(), &|| false).files;
+    let mut names: Vec<&str> = found.iter().map(|file| &*file.path).collect();
+    names.sort_unstable();
+    assert_eq!(names, ["a.jpg", "link.jpg"]);
+}
