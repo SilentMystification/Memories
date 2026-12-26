@@ -375,7 +375,7 @@ impl<'a> Lines<'a> {
     }
 
     fn whole_row(&mut self) {
-        while self.next_raw <= self.next_green + 2 * AROUND - 1 {
+        while self.next_raw < self.next_green + 2 * AROUND {
             self.advance();
         }
     }

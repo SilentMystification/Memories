@@ -3016,7 +3016,7 @@ fn sony_photo(path: &Path, stored: raw::Stored, orientation: u16) -> Vec<u8> {
         _ => [0.1; 3],
     };
     let mut small = Image::new(300, 200);
-    for (i, pixel) in small.rgb.chunks_exact_mut(3).enumerate() {
+    for (i, pixel) in small.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
         let (x, y) = (i as u32 % 300, i as u32 / 300);
         let bright = light(x * 4 + 2, y * 4 + 2)[0] > 0.2;
         pixel.fill(if bright { 170 } else { 89 });
