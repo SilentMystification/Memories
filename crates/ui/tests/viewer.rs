@@ -7032,6 +7032,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
     const LEAD: u64 = 1754;
     const UNDO: u64 = 1755;
     const REMOVE: u64 = 1757;
+    const SAVE: u64 = 1756;
     const BRANCHES: u64 = 1770;
     const PHOTOS: u64 = 1800;
     let Some(mut test) = Test::with_pixels() else {
@@ -7097,42 +7098,81 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         test.menu(kind, at);
         test.tap_control(kind, MERGES);
         test.rest();
-        // One photo of Rome was from Italy.
+        // One photo of Rome was from Italy. Nothing is saved yet.
+        let before = [of("Rome", 4, &[("Italy", 2)])];
         test.tap_control(kind, BRANCHES);
         test.tap_control(kind, PHOTOS);
         test.tap_control(kind, BRANCHES + 1);
-        test.until("its origin", |t| now(t) == [of("Rome", 4, &[("Italy", 3)])]);
+        assert!(test.there(UNDO) && test.there(SAVE));
+        test.tap_control(kind, UNDO);
+        assert!(!test.there(UNDO) && !test.there(SAVE), "nothing is left");
+        test.tap_control(kind, BRANCHES);
+        test.tap_control(kind, PHOTOS);
+        test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, SEPARATE);
+        test.give_it_time();
+        assert_eq!(now(&test), before);
+        // Leaving asks first, and so does saving. "No" keeps the draft.
+        for (control, by_key) in [(CLOSE, false), (CLOSE, true), (SAVE, false)] {
+            match by_key {
+                true => test.input(Input::Key(Key::Escape)),
+                false => test.tap_control(kind, control),
+            }
+            test.rest();
+            assert!(test.viewer.has_question());
+            test.tap_control(kind, ROWS);
+            test.rest();
+            assert!(test.there(SAVE) && !test.viewer.has_question());
+            assert_eq!(now(&test), before);
+        }
+        test.tap_control(kind, SAVE);
+        test.rest();
+        test.tap_control(kind, ROWS + 1);
         test.until("two groups", |t| {
             now(t) == [of("Italy", 3, &[]), of("Rome", 1, &[])]
         });
         test.rest();
-        test.tap_control(kind, UNDO);
-        test.until("one again", |t| now(t) == [of("Rome", 4, &[("Italy", 3)])]);
-        test.rest();
-        test.tap_control(kind, UNDO);
-        test.until("as before", |t| now(t) == [of("Rome", 4, &[("Italy", 2)])]);
-        test.rest();
-        assert!(test.viewer.target_rect(UNDO).is_none(), "nothing is left");
-        // The other name.
-        test.tap_control(kind, BRANCHES + 1);
-        test.tap_control(kind, LEAD);
-        test.until("its name", |t| now(t) == [of("Italy", 4, &[("Rome", 2)])]);
-        test.rest();
-        test.tap_control(kind, UNDO);
-        test.until("its old name", |t| now(t)[0].0 == "Rome");
-        test.rest();
-        test.tap_control(kind, BRANCHES);
-        test.tap_control(kind, PHOTOS + 1);
-        test.tap_control(kind, REMOVE);
-        test.until("one less", |t| now(t) == [of("Rome", 3, &[("Italy", 2)])]);
-        test.input(Input::Key(Key::Undo));
-        test.until("all of them", |t| now(t)[0].1 == 4);
+        assert!(!test.there(SAVE) && !test.there(UNDO), "all is saved");
         test.tap_control(kind, CLOSE);
         test.rest();
-        assert!(test.viewer.target_rect(CLOSE).is_none());
+        assert!(!test.there(CLOSE) && !test.viewer.has_question());
+        // All of it was one action.
+        test.input(Input::Key(Key::Undo));
+        test.until("one again", |t| now(t) == before);
+        test.rest();
+
+        // The other name, and one photo less. Discarded, then saved.
+        for save in [false, true] {
+            test.input(Input::Key(Key::Home));
+            test.rest();
+            let at = test.viewer.group_edge(place(&test, "Rome").unwrap());
+            test.menu(kind, at);
+            test.tap_control(kind, MERGES);
+            test.rest();
+            test.tap_control(kind, LEAD);
+            test.tap_control(kind, BRANCHES);
+            test.tap_control(kind, PHOTOS + 1);
+            test.tap_control(kind, REMOVE);
+            test.tap_control(kind, if save { SAVE } else { CLOSE });
+            test.rest();
+            test.tap_control(kind, ROWS + 1);
+            if save {
+                test.until("both", |t| now(t) == [of("Italy", 3, &[("Rome", 2)])]);
+                test.rest();
+                test.tap_control(kind, CLOSE);
+                test.rest();
+                test.input(Input::Key(Key::Undo));
+                test.until("neither", |t| now(t) == before);
+            } else {
+                test.rest();
+                test.give_it_time();
+                assert!(!test.there(CLOSE));
+                assert_eq!(now(&test), before);
+            }
+        }
         // Everything is taken back.
+        test.rest();
         test.input(Input::Key(Key::Undo));
         test.until("two groups again", |t| now(t) == apart);
     }

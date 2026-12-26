@@ -146,8 +146,10 @@ pub enum Answer {
     RemoveDuplicates(Vec<Removal>, bool),
     /// Moves everything into the folder of the library, `true` without duplicates.
     Consolidate(bool),
-    /// Closes the editor without what was changed in it.
+    /// Closes the editor, or the view of merged groups, without what was changed in it.
     Discard,
+    /// Saves what was changed in the view of merged groups.
+    SaveMerges,
     /// Everything stays as it is.
     Nothing,
 }

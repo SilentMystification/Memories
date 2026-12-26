@@ -1008,23 +1008,23 @@ impl Viewer {
         self.merges = Some(Merges::new(&self.scene, value));
     }
 
-    fn merges_act(&mut self, shared: &Shared, act: merges::Act) {
+    fn merges_act(&mut self, shared: &mut Shared, act: merges::Act) {
         let scene = self.scene.clone();
         let order = self.merges.as_mut().and_then(|own| own.act(act, &scene));
-        match order {
-            Some(merges::Order::Attribute(value, photos, from)) => {
-                shared.engine.attribute(value, photos, from);
-            }
-            Some(merges::Order::Unassign(photos, value)) => shared.engine.unassign(photos, value),
-            Some(merges::Order::Separate(id)) => shared.engine.separate(id),
-            Some(merges::Order::Lead(id)) => shared.engine.lead(id),
-            Some(merges::Order::Undo) => shared.engine.undo(),
-            None => {}
-        }
+        let ask = match order {
+            Some(merges::Order::Save) => Ask::new("Are you sure?", "Cancel")
+                .text("These changes are potentially irreversible.")
+                .button("Save changes", Answer::SaveMerges),
+            Some(merges::Order::Leave) => Ask::new("Discard your changes?", "Go on")
+                .text("They are not saved yet")
+                .button("Discard", Answer::Discard),
+            None => return self.interaction.focus = None,
+        };
+        self.ask(shared, ask);
         self.interaction.focus = None;
     }
 
-    fn merges_key(&mut self, shared: &Shared, key: Key) {
+    fn merges_key(&mut self, shared: &mut Shared, key: Key) {
         let act = match key {
             Key::Tab(backwards) => return self.interaction.move_focus(backwards),
             Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
@@ -2265,6 +2265,14 @@ impl Viewer {
             Answer::Discard => {
                 if let Some(editor) = &mut self.editor {
                     editor.close();
+                }
+                if let Some(own) = &mut self.merges {
+                    own.close();
+                }
+            }
+            Answer::SaveMerges => {
+                if let Some(own) = &mut self.merges {
+                    shared.engine.change_merges(own.save(&self.scene));
                 }
             }
             Answer::Consolidate(unique) => shared.consolidate(unique),
@@ -4339,7 +4347,13 @@ impl Viewer {
             ui.shapes.effect(Effect::NONE);
             ui.inert = false;
             self.review_shapes = ui.shapes.list.len() as u32;
+            // The question is all that can be in front of it.
+            let dialog = self.dialog.as_mut();
+            let answer = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
             ui.finish();
+            if let Some(answer) = answer {
+                self.answer(shared, answer);
+            }
             if let Some(act) = act {
                 self.merges_act(shared, act);
             }

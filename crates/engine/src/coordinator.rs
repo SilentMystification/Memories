@@ -171,10 +171,8 @@ pub(crate) enum Command {
     Clear(Vec<PhotoId>, u32),
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
-    /// See [`crate::Engine::separate`].
-    Separate(u32),
-    Attribute(u32, Vec<PhotoId>, Option<u32>),
-    Lead(u32),
+    /// See [`crate::Engine::change_merges`].
+    ChangeMerges(Vec<memories_catalog::Step>),
     /// The number of a group, and its color.
     ColorValue(u32, u8),
     RemoveValue(u32),
@@ -1370,9 +1368,7 @@ impl Coordinator {
                 | Command::Untag(..)
                 | Command::SaveSearch(..)
                 | Command::RenameValue(..)
-                | Command::Separate(..)
-                | Command::Attribute(..)
-                | Command::Lead(..)
+                | Command::ChangeMerges(..)
                 | Command::ColorValue(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
@@ -1398,20 +1394,10 @@ impl Coordinator {
             Command::Tag(_, keyword) => format!("{keyword} for a group"),
             Command::Untag(_, value) => format!("{} taken from a group", known(value)),
             Command::SaveSearch(_, group) => format!("Search saved as {group}"),
-            Command::Separate(id) => {
-                let from = |value: &memories_catalog::Value| {
-                    let union = value.unions.iter().find(|union| union.id == *id);
-                    union.map(|union| format!("{} separated from {}", union.name, value.name))
-                };
-                fields.values.iter().find_map(from)?
-            }
-            Command::Attribute(value, photos, _) => {
-                format!("Origin in {} for {}", known(value), count(photos))
-            }
-            Command::Lead(id) => {
-                let into = fields.merged_into(*id)?;
-                format!("Another name for {}", into.name)
-            }
+            Command::ChangeMerges(steps) => match steps.len() {
+                1 => "Merged groups: one change".to_owned(),
+                count => format!("Merged groups: {count} changes"),
+            },
             Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
             Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
             Command::ColorValue(value, _) => format!("Color of {}", known(value)),
@@ -2060,17 +2046,18 @@ impl Coordinator {
                 let result = self.catalog.rename_value(value, &name, merge).wait();
                 self.after(result);
             }
-            Command::Separate(id) => {
-                let result = self.catalog.separate(id).wait();
-                self.after(result);
-            }
-            Command::Attribute(value, photos, from) => {
-                let photos = self.all_versions(photos);
-                let result = self.catalog.attribute(value, photos, from).wait();
-                self.after(result);
-            }
-            Command::Lead(id) => {
-                let result = self.catalog.lead(id).wait();
+            Command::ChangeMerges(steps) => {
+                use memories_catalog::Step as MergeStep;
+                let whole = steps.into_iter().map(|step| match step {
+                    MergeStep::Attribute(value, photos, from) => {
+                        MergeStep::Attribute(value, self.all_versions(photos), from)
+                    }
+                    MergeStep::Take(value, photos) => {
+                        MergeStep::Take(value, self.all_versions(photos))
+                    }
+                    step => step,
+                });
+                let result = self.catalog.change_merges(whole.collect()).wait();
                 self.after(result);
             }
             Command::ColorValue(value, color) => {

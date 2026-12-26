@@ -1,5 +1,6 @@
 //! Shows what was merged into a group and which photos came from where, and lets the user
-//! change that: other origins for photos, another name, or two groups again.
+//! change that: other origins for photos, another name, or two groups again. Everything is
+//! only tried here, until the user saves it.
 
 use crate::appear::Fade;
 use crate::photos::Place;
@@ -7,8 +8,9 @@ use crate::review::{date, version_color};
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{icons::Icon, Rect};
-use memories_engine::{PhotoId, Scene, Union, Value};
+use memories_engine::{Fields, PhotoId, Scene, Step, Union, Value};
 use std::collections::HashSet;
+use std::sync::Arc;
 
 /// Seconds to appear, and then for the pictures.
 const OPENING: f64 = 0.2;
@@ -21,6 +23,7 @@ pub const SEPARATE: Id = 1753;
 pub const LEAD: Id = 1754;
 pub const UNDO: Id = 1755;
 pub const REMOVE: Id = 1757;
+pub const SAVE: Id = 1756;
 const PAGE_BACK: Id = 1758;
 const PAGE_NEXT: Id = 1759;
 const NONE: Id = 1760;
@@ -63,17 +66,18 @@ pub enum Act {
     Remove,
     Separate,
     Lead,
+    /// Takes back the last change that is not saved.
     Undo,
+    Save,
 }
 
-/// What the engine does then.
-#[derive(Clone, Debug, PartialEq)]
+/// What the window does then.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Order {
-    Attribute(u32, Vec<PhotoId>, Option<u32>),
-    Unassign(Vec<PhotoId>, u32),
-    Separate(u32),
-    Lead(u32),
-    Undo,
+    /// Ask before anything is saved.
+    Save,
+    /// Ask before changes are lost.
+    Leave,
 }
 
 /// A line of the tree.
@@ -100,16 +104,20 @@ pub struct Merges {
     first_branch: usize,
     fitting_branches: usize,
     chosen: HashSet<PhotoId>,
-    /// How many times something was changed here.
-    changes: usize,
+    /// What was changed here and is not saved.
+    steps: Vec<Step>,
+    /// How everything would be with that.
+    draft: Arc<Fields>,
+    /// The engine was told to save, and the library was this one then.
+    saving: Option<Arc<Fields>>,
     pub places: Vec<Place>,
     fade: Fade,
     pictures: f32,
 }
 
 /// The groups that something was merged into, by name.
-fn merged(scene: &Scene) -> Vec<&Value> {
-    let values = scene.snapshot.fields.values.iter();
+fn merged(fields: &Fields) -> Vec<&Value> {
+    let values = fields.values.iter();
     let mut out: Vec<&Value> = values.filter(|value| !value.unions.is_empty()).collect();
     out.sort_by_cached_key(|value| value.name.to_lowercase());
     out
@@ -122,7 +130,7 @@ pub fn count(scene: &Scene) -> usize {
 
 /// The first one, if there is any.
 pub fn first(scene: &Scene) -> Option<u32> {
-    merged(scene).first().map(|value| value.id)
+    merged(&scene.snapshot.fields).first().map(|value| value.id)
 }
 
 fn photos_text(count: usize) -> String {
@@ -146,7 +154,9 @@ impl Merges {
             first_branch: 0,
             fitting_branches: 1,
             chosen: HashSet::new(),
-            changes: 0,
+            steps: Vec::new(),
+            draft: scene.snapshot.fields.clone(),
+            saving: None,
             places: Vec::new(),
             fade: Fade::new(OPENING),
             pictures: 0.0,
@@ -159,10 +169,23 @@ impl Merges {
 
     /// The library has changed.
     pub fn renew(&mut self, scene: &Scene) {
-        self.all = merged(scene).iter().map(|value| value.id).collect();
+        let saved = &scene.snapshot.fields;
+        // Until it is saved, it looks as if it was.
+        let done = |then: &mut Arc<Fields>| !Arc::ptr_eq(then, saved);
+        if self.saving.take_if(done).is_some() {
+            self.steps.clear();
+        }
+        let mut draft = (**saved).clone();
+        // The library can have changed so that one is no longer possible.
+        self.steps.retain(|step| draft.apply(step).is_ok());
+        self.draft = Arc::new(draft);
+        self.all = merged(&self.draft).iter().map(|value| value.id).collect();
+        if !self.all.contains(&self.value) {
+            self.all.push(self.value);
+        }
         let shown = self.branches.get(self.at).map(|branch| branch.id);
         self.branches.clear();
-        let fields = &scene.snapshot.fields;
+        let fields = self.draft.clone();
         let Some(value) = fields.value(self.value) else {
             (self.name, self.count) = (String::new(), 0);
             self.chosen.clear();
@@ -265,11 +288,13 @@ impl Merges {
             photos.sort_unstable();
             photos
         };
-        let order = match act {
+        let step = match act {
+            Act::Close if self.is_changed() => return Some(Order::Leave),
             Act::Close => {
                 self.close();
                 return None;
             }
+            Act::Save => return self.is_changed().then_some(Order::Save),
             Act::Turn(next) => {
                 let now = self.all.iter().position(|id| *id == self.value);
                 let to = match (now, next) {
@@ -322,22 +347,35 @@ impl Merges {
             }
             Act::Put(to) => {
                 let to = self.branches.get(to).filter(|to| to.depth < 2)?;
-                (!self.chosen.is_empty()).then(|| Order::Attribute(self.value, chosen(), to.id))?
+                (!self.chosen.is_empty()).then(|| Step::Attribute(self.value, chosen(), to.id))?
             }
             Act::Remove => {
                 let photos = chosen();
-                (!photos.is_empty()).then_some(Order::Unassign(photos, self.value))?
+                (!photos.is_empty()).then_some(Step::Take(self.value, photos))?
             }
-            Act::Separate => Order::Separate(id?),
-            Act::Lead => Order::Lead(id?),
+            Act::Separate => Step::Separate(id?),
+            Act::Lead => Step::Lead(id?),
             Act::Undo => {
-                self.changes = self.changes.checked_sub(1)?;
-                return Some(Order::Undo);
+                self.steps.pop()?;
+                self.renew(scene);
+                return None;
             }
         };
         self.chosen.clear();
-        self.changes += 1;
-        Some(order)
+        self.steps.push(step);
+        self.renew(scene);
+        None
+    }
+
+    /// Something is not saved yet.
+    pub fn is_changed(&self) -> bool {
+        self.saving.is_none() && !self.steps.is_empty()
+    }
+
+    /// The user has agreed. What the engine should do.
+    pub fn save(&mut self, scene: &Scene) -> Vec<Step> {
+        self.saving = Some(scene.snapshot.fields.clone());
+        self.steps.clone()
     }
 
     pub fn draw(
@@ -389,6 +427,10 @@ impl Merges {
             0 => "Nothing is merged into it".into(),
             1 => format!("{}, with one merged group", photos_text(self.count)),
             _ => format!("{}, with {others} merged groups", photos_text(self.count)),
+        };
+        let note = match self.is_changed() {
+            true => format!("{note}  ·  Not saved yet"),
+            false => note,
         };
         let middle = top + target / 2.0;
         ui.two_lines(x + 4.0 * s, middle, close.x - x - 2.0 * gap, &title, &note);
@@ -456,8 +498,9 @@ impl Merges {
             let label = format!("Use the name {}", branch.name);
             out.push((LEAD, label, false, Act::Lead));
         }
-        if self.changes > 0 {
+        if self.is_changed() {
             out.push((UNDO, "Undo".into(), false, Act::Undo));
+            out.push((SAVE, "Save changes…".into(), true, Act::Save));
         }
         out
     }
