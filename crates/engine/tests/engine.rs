@@ -85,6 +85,7 @@ struct Ui {
     on_this_day: Vec<usize>,
     plain: Vec<Option<Box<memories_engine::Original>>>,
     cameras: Vec<(memories_engine::Camera, usize)>,
+    compared: Vec<Arc<memories_engine::Compared>>,
 }
 
 impl Ui {
@@ -121,6 +122,7 @@ impl Ui {
             exported: Vec::new(),
             plain: Vec::new(),
             cameras: Vec::new(),
+            compared: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -138,6 +140,7 @@ impl Ui {
         loop {
             while let Some(event) = self.engine.poll() {
                 match event {
+                    Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
                     Event::Camera(camera, count) => self.cameras.push((camera, count)),
                     Event::CameraGone(id) => self.cameras.retain(|(c, _)| c.id != id),
@@ -953,6 +956,110 @@ fn finds_identical_and_converted_copies() {
     ui.engine.remove_folder(ui.scene.snapshot.folders[0].id);
     ui.engine.find_duplicates();
     ui.until("no duplicates", |ui| ui.duplicates_found == [2, 0]);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+fn write_png(path: &Path, image: &memories_codec::image::Image) {
+    let file = fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, image.width, image.height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&image.rgb).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn the_user_decides_about_what_may_be_the_same_picture() {
+    use memories_codec::image::{decode, Image};
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    let path = |name: &str| photos.join(name);
+    for i in 0..5 {
+        write_photo(&path(&format!("IMG_000{i}.jpg")), i * 31 + 1, 1 + i as u32);
+    }
+    let original = |i: u32| decode(&fs::read(path(&format!("IMG_000{i}.jpg"))).unwrap()).unwrap();
+    // A part of the second one, and the fourth one turned. Neither says anything about itself.
+    let whole = original(1);
+    let mut part = Image::new(270, 180);
+    for (y, row) in part.rgb.chunks_mut(270 * 3).enumerate() {
+        let from = ((y + 12) * 300 + 20) * 3;
+        row.copy_from_slice(&whole.rgb[from..from + 270 * 3]);
+    }
+    write_png(&path("IMG_0001-edited.png"), &part);
+    write_png(&path("turned.png"), &original(3).oriented(6));
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails on the disk", |ui| {
+        let prints = &ui.scene.snapshot.photos.fingerprint;
+        prints.len() == 7 && prints.iter().all(|print| *print != 0)
+    });
+    ui.engine.find_duplicates();
+    ui.until("the search", |ui| {
+        ui.duplicates_found == [0] && !ui.scene.snapshot.photos.pairs.is_empty()
+    });
+    let pairs = ui.scene.snapshot.photos.pairs.clone();
+    for photo in ui.scene.snapshot.photos.id.iter() {
+        ui.engine.locate(*photo);
+    }
+    ui.until("paths", |ui| ui.located.len() == 7);
+    let id = |ui: &Ui, name: &str| {
+        let mut all = ui.located.iter();
+        *all.find(|(_, own)| **own == path(name)).unwrap().0
+    };
+    let ordered = |a: PhotoId, b: PhotoId| (a.min(b), a.max(b));
+    let cropped = ordered(id(&ui, "IMG_0001.jpg"), id(&ui, "IMG_0001-edited.png"));
+    let turned = ordered(id(&ui, "IMG_0003.jpg"), id(&ui, "turned.png"));
+    let mut expected = [cropped, turned];
+    expected.sort();
+    assert_eq!(pairs.keys().copied().collect::<Vec<_>>(), expected);
+    assert!(pairs.values().all(|pair| pair.likely > 80), "{pairs:?}");
+    // Nothing was joined by itself.
+    assert_eq!(ui.scene.base.len(), 7);
+
+    for (a, b) in [cropped, turned, (cropped.0, turned.1)] {
+        ui.engine.compare([a, b]);
+    }
+    ui.until("the differences", |ui| ui.compared.len() == 3);
+    let find = |(a, b)| ui.compared.iter().find(|c| c.photos == [a, b]).unwrap();
+    let light = |pair| {
+        let image = find(pair).negative.clone().unwrap();
+        let sum: u64 = image.pixels.iter().map(|v| *v as u64).sum();
+        sum / image.pixels.len() as u64
+    };
+    let what = |pair| {
+        let seen = find(pair);
+        (seen.turned, seen.mirrored, seen.cropped)
+    };
+    assert_eq!(
+        (what(cropped), what(turned)),
+        ((false, false, true), (true, false, false))
+    );
+    let all = [cropped, turned, (cropped.0, turned.1)].map(light);
+    assert!(all[0] > 240 && all[1] > 240 && all[2] < 225, "{all:?}");
+
+    ui.engine.tell_same([turned.0, turned.1], Some(false));
+    ui.engine.tell_same([cropped.0, cropped.1], Some(true));
+    ui.until("they are copies", |ui| ui.scene.base.len() == 6);
+    let photos = &ui.scene.snapshot.photos;
+    let picture = |photo| photos.picture[photos.position(photo).unwrap()];
+    assert!(picture(cropped.0) != 0 && picture(cropped.0) == picture(cropped.1));
+    assert_eq!((picture(turned.0), picture(turned.1)), (0, 0));
+    // Another search asks nothing again.
+    ui.engine.find_duplicates();
+    ui.until("the second search", |ui| ui.duplicates_found == [0, 1]);
+    let told = |ui: &Ui| {
+        let pairs = ui.scene.snapshot.photos.pairs.clone();
+        pairs.values().map(|pair| pair.same).collect::<Vec<_>>()
+    };
+    assert_eq!(told(&ui).len(), 2);
+    assert!(told(&ui).iter().all(Option::is_some));
+    ui.engine.show_all_photos();
+    // It can be taken back.
+    ui.engine.tell_same([cropped.0, cropped.1], None);
+    ui.until("they are apart", |ui| {
+        !ui.scene.duplicates && ui.scene.base.len() == 7
+    });
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 

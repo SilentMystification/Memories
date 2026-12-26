@@ -1101,6 +1101,7 @@ mod tests {
                 missing: vec![false; 4].into(),
                 edited: Default::default(),
                 facts: Default::default(),
+                pairs: Default::default(),
                 import: vec![1, 2, 2, 0].into(),
             }),
             fields: Arc::new(Fields {

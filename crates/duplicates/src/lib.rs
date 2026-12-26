@@ -9,6 +9,13 @@
 //!
 //! Everything works on thumbnails, so originals are not read again.
 
+mod possible;
+
+pub use possible::{
+    changed_prints, compare, confidence, same_name, Comparison, Evidence, Index, Part, Time,
+    LEAST_CONFIDENCE,
+};
+
 use memories_codec::image::Image;
 use std::collections::HashMap;
 
@@ -50,14 +57,17 @@ fn grid(image: &Image, columns: usize, rows: usize) -> Vec<f32> {
 impl Fingerprint {
     /// From a thumbnail of about 32 pixels.
     pub fn new(image: &Image) -> Self {
+        Self::from_grids(&grid(image, 9, 8), &grid(image, 8, 9))
+    }
+
+    /// From the brightness of 9 times 8 and of 8 times 9 cells.
+    fn from_grids(across: &[f32], down: &[f32]) -> Self {
         let mut bits = 0u128;
-        let across = grid(image, 9, 8);
         for row in across.as_chunks::<9>().0.iter() {
             for pair in row.windows(2) {
                 bits = bits << 1 | (pair[0] < pair[1]) as u128;
             }
         }
-        let down = grid(image, 8, 9);
         for i in 0..64 {
             bits = bits << 1 | (down[i] < down[i + 8]) as u128;
         }
@@ -167,7 +177,8 @@ const CELL_LIMIT: f32 = 36.0;
 /// Members of a set that others are compared with before they join it.
 const MOST_COMPARED: usize = 32;
 
-/// Joins pairs into sets. Pass the most certain pairs first. `taken` holds the
+/// Joins pairs into sets. Those that the user `told` are the same always join, whatever
+/// their times are. Pass the most certain of the other `pairs` first. `taken` holds the
 /// capture time of every photo, if known: photos with different times never
 /// share a set, even if a copy without a time matches both of them. The same goes for two
 /// that `apart` says are different.
@@ -176,6 +187,7 @@ const MOST_COMPARED: usize = 32;
 /// without a partner are left out.
 pub fn sets(
     taken: &[Option<i64>],
+    told: &[(u32, u32)],
     pairs: impl IntoIterator<Item = (u32, u32)>,
     apart: impl Fn(u32, u32) -> bool,
 ) -> Vec<Vec<u32>> {
@@ -193,11 +205,12 @@ pub fn sets(
         }
         i
     }
-    for (a, b) in pairs {
+    let told = told.iter().map(|pair| (*pair, true));
+    for ((a, b), told) in told.chain(pairs.into_iter().map(|pair| (pair, false))) {
         let (a, b) = (root(&mut parent, a), root(&mut parent, b));
         let (first, second) = (a.min(b) as usize, a.max(b) as usize);
         if let (Some(x), Some(y)) = (taken[first], taken[second]) {
-            if x != y {
+            if x != y && !told {
                 continue;
             }
         }
@@ -207,7 +220,7 @@ pub fn sets(
         let of = |root: usize| some.get(&(root as u32)).cloned();
         let mut own = of(first).unwrap_or_else(|| vec![first as u32]);
         let other = of(second).unwrap_or_else(|| vec![second as u32]);
-        if own.iter().any(|a| other.iter().any(|b| apart(*a, *b))) {
+        if !told && own.iter().any(|a| other.iter().any(|b| apart(*a, *b))) {
             continue;
         }
         own.extend(other);
@@ -236,25 +249,34 @@ mod tests {
 
     #[test]
     fn joins_pairs() {
-        let result = sets(&[None; 8], [(5, 6), (1, 3), (3, 7), (6, 5)], |_, _| false);
+        let result = sets(&[None; 8], &[], [(5, 6), (1, 3), (3, 7), (6, 5)], |_, _| {
+            false
+        });
         assert_eq!(result, [vec![1, 3, 7], vec![5, 6]]);
-        assert!(sets(&[None; 3], [], |_, _| false).is_empty());
+        assert!(sets(&[None; 3], &[], [], |_, _| false).is_empty());
     }
 
     #[test]
     fn a_copy_of_two_shots_joins_only_one() {
         let shots = |a: u32, b: u32| a.min(b) == 0 && a.max(b) == 1;
-        let result = sets(&[None; 4], [(0, 2), (1, 2), (3, 1)], shots);
+        let result = sets(&[None; 4], &[], [(0, 2), (1, 2), (3, 1)], shots);
         assert_eq!(result, [[0, 2], [1, 3]]);
+        // Unless the user knows better, also against the times.
+        let taken = [Some(1), Some(2), None, None];
+        let result = sets(&taken, &[(0, 1)], [(0, 2)], shots);
+        assert_eq!(result, [[0, 1, 2]]);
     }
 
     #[test]
     fn a_copy_without_a_time_does_not_join_two_photos() {
         let taken = [Some(1), Some(2), None, None, Some(2)];
         // Photo 2 matches 1 best. Photo 3 is a copy of 2.
-        let result = sets(&taken, [(1, 2), (2, 3), (0, 3), (0, 2), (1, 4)], |_, _| {
-            false
-        });
+        let result = sets(
+            &taken,
+            &[],
+            [(1, 2), (2, 3), (0, 3), (0, 2), (1, 4)],
+            |_, _| false,
+        );
         assert_eq!(result, [vec![1, 2, 3, 4]]);
     }
 

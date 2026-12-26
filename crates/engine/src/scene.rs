@@ -1458,6 +1458,7 @@ mod tests {
             missing: vec![false; count].into(),
             edited: Default::default(),
             facts: Default::default(),
+            pairs: Default::default(),
             import: vec![0; count].into(),
         };
         Snapshot {

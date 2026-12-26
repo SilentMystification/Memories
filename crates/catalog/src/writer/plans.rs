@@ -104,6 +104,10 @@ fn use_all(c: &Catalog) {
     c.set_facts(vec![(ids[0], Default::default())])
         .wait()
         .unwrap();
+    c.set_possible(vec![(ids[0], ids[1], 60)]).wait().unwrap();
+    c.tell_same(ids[0], ids[1], Some(false)).wait().unwrap();
+    c.tell_same(ids[0], ids[1], None).wait().unwrap();
+    c.set_possible(Vec::new()).wait().unwrap();
     let edit = Edit::default().turned(true);
     c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
     c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();

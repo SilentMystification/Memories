@@ -4,6 +4,7 @@ use crate::edits::AllEdited;
 use crate::facts::Facts;
 use crate::fields::Fields;
 use crate::imports::Imports;
+use crate::pairs::Pairs;
 use memories_core::{FolderId, PhotoId};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -180,6 +181,8 @@ pub struct Columns {
     pub edited: AllEdited,
     /// What the user has said about photos. It is in `device` and `taken` already.
     pub facts: Facts,
+    /// Photos that may be the same picture, or of which the user said it.
+    pub pairs: Pairs,
 }
 
 pub(crate) struct Row {
@@ -300,6 +303,11 @@ impl Columns {
             let mut left = (*self.facts).clone();
             left.retain(|photo, _| !gone(photo));
             self.facts = Arc::new(left);
+        }
+        if self.pairs.keys().any(|(a, b)| gone(a) || gone(b)) {
+            let mut left = (*self.pairs).clone();
+            left.retain(|(a, b), _| !gone(a) && !gone(b));
+            self.pairs = Arc::new(left);
         }
         filter(&mut self.id, &keep);
         filter(&mut self.folder, &keep);

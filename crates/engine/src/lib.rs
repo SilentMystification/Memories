@@ -24,6 +24,7 @@ mod numbers;
 mod onthisday;
 mod overview;
 mod pins;
+mod possible;
 mod prune;
 mod review;
 mod scene;
@@ -73,6 +74,7 @@ pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;
 pub use overview::{next_import, overview, Batch as ImportGroup, Telling};
 pub use pins::{Part as MapPart, Pin, Pins};
+pub use possible::Compared;
 pub use prune::CAN_REMOVE;
 #[doc(hidden)]
 pub use prune::{Bin, OpenBin, Refusal};
@@ -393,6 +395,8 @@ pub enum Event {
     LowSpace(LowSpace),
     /// Answer to [`Engine::look_outside`].
     Spread(Spread),
+    /// Answer to [`Engine::compare`].
+    Compared(Arc<Compared>),
     /// Answer to [`Engine::review_duplicates`].
     Review(Arc<Review>),
     /// A camera or memory card with so many new photos was connected. To be answered with
@@ -647,6 +651,18 @@ impl Engine {
     /// per picture. Nothing is deleted.
     pub fn find_duplicates(&self) {
         self.send(Command::FindDuplicates);
+    }
+
+    /// Asks how two photos differ. The pairs that may be the same picture are in
+    /// [`memories_catalog::Columns::pairs`], once [`Engine::find_duplicates`] has looked.
+    pub fn compare(&self, photos: [PhotoId; 2]) {
+        self.send(Command::Compare(photos));
+    }
+
+    /// The user says whether two photos are the same picture, or takes it back. The same ones
+    /// become duplicates like all others. Files stay as they are.
+    pub fn tell_same(&self, photos: [PhotoId; 2], same: Option<bool>) {
+        self.send(Command::TellSame(photos, same));
     }
 
     /// Asks which files of the pictures with duplicates should stay, or only for the

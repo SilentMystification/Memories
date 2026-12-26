@@ -123,6 +123,8 @@ pub(crate) enum Command {
     Unlink(u32),
     Rescan,
     FindDuplicates,
+    Compare([PhotoId; 2]),
+    TellSame([PhotoId; 2], Option<bool>),
     Review(Option<PhotoId>),
     /// All that are connected, and for those that are new how many photos are.
     CamerasFound(Vec<(Camera, Option<usize>)>),
@@ -352,6 +354,9 @@ struct Coordinator {
     emptied: Vec<FolderId>,
     /// Photos have changed since the last search for copies.
     search_due: bool,
+    /// Searches also look for what may be the same picture, since the user has asked for
+    /// duplicates once. So photos that come later are not left out.
+    search_wide: bool,
     last_search: Option<Instant>,
     layout_running: bool,
     layout_needed: bool,
@@ -637,6 +642,7 @@ pub(crate) fn run(
         consolidating: None,
         emptied: Vec::new(),
         search_due: false,
+        search_wide: false,
         last_search: None,
         layout_running: false,
         layout_needed: true,
@@ -1683,7 +1689,7 @@ impl Coordinator {
             Command::LightroomRead(all) => self.lightroom_read(all),
             Command::Rescan => self.rescan(),
             Command::FindDuplicates => {
-                self.show_found = true;
+                (self.show_found, self.search_wide) = (true, true);
                 // One that runs already may have missed the latest photos.
                 self.search_due |= self.searching;
                 if !self.searching {
@@ -1727,6 +1733,21 @@ impl Coordinator {
                         self.changed_by_user();
                     }
                     None => {}
+                }
+            }
+            Command::Compare(photos) => {
+                let work = Work::Compare(photos);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::TellSame([a, b], same) => {
+                let before = self.catalog.snapshot().photos.told_same(a, b);
+                if let Err(error) = self.catalog.tell_same(a, b, same).wait() {
+                    self.events.send(Event::Problem(error.to_string()));
+                }
+                self.layout_needed = true;
+                if before != same && (before == Some(true) || same == Some(true)) {
+                    // Which photos are copies follows from it.
+                    (self.search_due, self.last_search) = (true, None);
                 }
             }
             Command::Review(only) => {
@@ -2970,7 +2991,7 @@ impl Coordinator {
 
     /// Looks for copies of the same picture.
     fn search(&mut self, priority: Priority) {
-        let work = Work::Duplicates(self.catalog.snapshot());
+        let work = Work::Duplicates(self.catalog.snapshot(), self.search_wide);
         self.searching = self.submit(work, priority, 0).is_some();
         self.search_due = false;
         self.last_search = Some(Instant::now());

@@ -10,6 +10,7 @@ use crate::export::{self, Export};
 use crate::gather;
 use crate::gpu_import::{self, Importers, Prepared};
 use crate::lightroom::{self, Outcome};
+use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
 use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
@@ -143,7 +144,10 @@ pub(crate) enum Work {
         /// there if they have not been shown at this one yet.
         other: Option<(Arc<Places>, u8)>,
     },
-    Duplicates(Snapshot),
+    /// `true` to look also for what may be the same picture.
+    Duplicates(Snapshot, bool),
+    /// Shows how two photos differ.
+    Compare([PhotoId; 2]),
     /// Lists the files of pictures with duplicates, or of that of one photo.
     Review(Option<PhotoId>),
     /// Looks for cameras. With the ones that are known to be connected.
@@ -204,7 +208,8 @@ impl Work {
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
-            Work::Duplicates(_) => "find duplicates",
+            Work::Compare(_) => "compare two photos",
+            Work::Duplicates(..) => "find duplicates",
             Work::Review(_) => "review duplicates",
             Work::Cameras(_) => "look for cameras",
             Work::World => "read the map",
@@ -504,16 +509,28 @@ impl Context {
                     unchecked,
                 });
             }
-            Work::Duplicates(snapshot) => {
+            Work::Duplicates(snapshot, wide) => {
                 let progress = |left| self.done(Command::Comparing(left));
                 let plain = |photo| self.guarded(|| self.plain_thumb(photo));
-                let search =
-                    || duplicates::find(snapshot, &self.reader, &plain, &progress, &cancelled);
+                let name = |photo| {
+                    let path = self.catalog.photo_path(photo).ok()?;
+                    Some(path.file_stem()?.to_string_lossy().into_owned())
+                };
+                let search = || {
+                    let reader = &self.reader;
+                    duplicates::find(
+                        snapshot, *wide, reader, &plain, &name, &progress, &cancelled,
+                    )
+                };
                 let found = self.guarded(search).map(|found| {
                     let photos = |set: &DuplicateSet| set.photos.clone();
                     let pictures = found.sets.iter().map(photos).collect();
                     let stored = self.catalog.set_fingerprints(found.prints).wait();
                     let stored = stored.and_then(|()| self.catalog.set_pictures(pictures).wait());
+                    let stored = stored.and_then(|_| match found.possible {
+                        Some(possible) => self.catalog.set_possible(possible).wait(),
+                        None => Ok(()),
+                    });
                     if let Err(error) = stored {
                         self.event(Event::Problem(error.to_string()));
                     }
@@ -526,6 +543,19 @@ impl Context {
                         .collect()
                 });
                 self.done(Command::DuplicatesFound(found));
+            }
+            Work::Compare(photos) => {
+                let compared = self.guarded(|| {
+                    let columns = &self.catalog.snapshot().photos;
+                    let row = |photo| columns.position(photo).map(|row| row as u32);
+                    let pair = (row(photos[0])?, row(photos[1])?);
+                    let plain = |photo| self.guarded(|| self.plain_thumb(photo));
+                    let read = possible::pictures(columns, &self.reader, &plain, &[pair]);
+                    let pictures = read.into_iter().next().and_then(|[a, b]| Some([a?, b?]));
+                    Some(Compared::new(*photos, pictures))
+                });
+                let compared = compared.unwrap_or_else(|| Compared::new(*photos, None));
+                self.event(Event::Compared(Arc::new(compared)));
             }
             Work::Review(only) => {
                 let found = self.guarded(|| Some(self.review(*only)));

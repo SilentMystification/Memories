@@ -2,8 +2,12 @@
 
 use jpeg_encoder::{ColorType, Encoder};
 use memories_codec::{bc1, image, image::Image};
-use memories_duplicates::{candidates, same_picture, Fingerprint};
+use memories_duplicates::{
+    candidates, changed_prints, compare, confidence, same_picture, Evidence, Fingerprint, Index,
+};
 use memories_testkit::Rng;
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 /// A scene of soft shapes in front of a gradient, unlike any other seed.
 fn scene(seed: u64, width: u32, height: u32) -> Image {
@@ -147,6 +151,127 @@ fn pictures_that_look_alike_are_not_copies() {
             .for_each(|v| *v = v.saturating_add(15));
         assert!(!is_copy(&first, &brighter), "edit {seed}");
     });
+}
+
+/// Without `x`, `y` on one side and the rest up to `w`, `h` on the other.
+fn cut(image: &Image, [x, y, w, h]: [f32; 4]) -> Image {
+    let pixels = |share: f32, side: u32| (share * side as f32) as u32;
+    let (x, y) = (pixels(x, image.width), pixels(y, image.height));
+    let (w, h) = (pixels(w, image.width), pixels(h, image.height));
+    let mut out = Image::new(w, h);
+    for (row, to) in out.rgb.chunks_mut(w as usize * 3).enumerate() {
+        let from = ((y as usize + row) * image.width as usize + x as usize) * 3;
+        to.copy_from_slice(&image.rgb[from..from + w as usize * 3]);
+    }
+    out
+}
+
+fn adjusted(image: &Image, change: impl Fn(f32) -> f32) -> Image {
+    let mut out = image.clone();
+    let change = |v: &mut u8| *v = change(*v as f32).clamp(0.0, 255.0) as u8;
+    out.rgb.iter_mut().for_each(change);
+    out
+}
+
+/// Whether the search would look at two pictures, in either direction.
+fn is_found(a: &Image, b: &Image) -> bool {
+    let near = |from: &Image, to: &Image| {
+        let prints = [Fingerprint::new(&thumb(to, 32))];
+        let index = Index::new(&prints);
+        let mut found = Vec::new();
+        index.near(Fingerprint::new(&thumb(from, 32)), &mut found);
+        changed_prints(&thumb(from, 64))
+            .iter()
+            .for_each(|print| index.near(*print, &mut found));
+        !found.is_empty()
+    };
+    near(a, b) || near(b, a)
+}
+
+#[test]
+fn changed_copies_are_likely_the_same() {
+    let missed = Mutex::new(BTreeMap::<&str, usize>::new());
+    for_scenes(|seed| {
+        let (w, h) = if seed % 2 == 0 {
+            (600, 400)
+        } else {
+            (450, 600)
+        };
+        let original = scene(seed, w, h);
+        let mut rng = Rng(seed + 9);
+        let mut share = |most: f32| rng.below(1000) as f32 / 1000.0 * most;
+        let side = 0.88 + share(0.1);
+        let trimmed = [share(1.0 - side), share(1.0 - side), side, side];
+        let (sw, sh) = (w.min(h) as f32 / w as f32, w.min(h) as f32 / h as f32);
+        let square = [(1.0 - sw) / 2.0, (1.0 - sh) / 2.0, sw, sh];
+        let gamma = |v: f32| (v / 255.0).powf(0.8) * 255.0;
+        let copies = [
+            ("copy", original.shrunk(w * 3 / 4, h * 3 / 4)),
+            ("brighter", adjusted(&original, |v| v * 1.1 + 12.0)),
+            ("gamma", adjusted(&original, gamma)),
+            ("turned", original.clone().oriented(6)),
+            ("mirrored", original.clone().oriented(2)),
+            ("trimmed", cut(&original, trimmed)),
+            ("square", cut(&original, square)),
+        ];
+        for (name, copy) in &copies {
+            let copy = recompressed(copy, 80);
+            let (a, b) = (thumb(&original, 256), thumb(&copy, 256));
+            // It does not matter which of them is looked at first.
+            for (a, b, orientation) in [(&a, &b, [6, 2]), (&b, &a, [8, 2])] {
+                let seen = compare(a, b);
+                let likely = confidence(&seen, Evidence::default());
+                assert!(likely > 75, "scene {seed}, {name}: {likely} {seen:?}");
+                let expected = match (*name, seen.swapped) {
+                    ("turned", false) => orientation[0],
+                    ("turned", true) => 14 - orientation[0],
+                    ("mirrored", _) => orientation[1],
+                    _ => 1,
+                };
+                assert_eq!(seen.orientation, expected, "scene {seed}, {name}");
+                assert_eq!(seen.is_adjusted(), ["brighter", "gamma"].contains(name));
+                let cropped = ["trimmed", "square"].contains(name);
+                assert!(!seen.is_cropped() || cropped, "scene {seed}, {name}");
+                let negative = seen.negative(a, b);
+                let light = negative.rgb.iter().map(|v| *v as u64).sum::<u64>();
+                assert!(light / negative.rgb.len() as u64 > 225, "{name}");
+            }
+            let missing = !is_found(&original, &copy);
+            *missed.lock().unwrap().entry(name).or_default() += missing as usize;
+        }
+        let other = compare(
+            &thumb(&original, 256),
+            &thumb(&scene(seed + 500, w, h), 256),
+        );
+        assert!(confidence(&other, Evidence::default()) < 5);
+    });
+    for (name, count) in missed.into_inner().unwrap() {
+        // Cut anywhere: some are only found by what their files say.
+        let most = if name == "trimmed" { 10 } else { 1 };
+        assert!(count <= most, "{name}: {count} of 40 were overlooked");
+    }
+}
+
+#[test]
+fn what_moved_is_dark_in_the_negative() {
+    let sky = [[60.0, 90.0, 160.0], [200.0, 190.0, 150.0]];
+    let still = [0.2, 0.3, 0.12, 240.0, 230.0, 40.0];
+    let at = |x: f32| draw(&sky, &[still, [x, 0.6, 0.1, 255.0, 20.0, 20.0]], 600, 400);
+    let (a, b) = (thumb(&at(0.5), 256), thumb(&at(0.6), 256));
+    let seen = compare(&a, &b);
+    assert!(confidence(&seen, Evidence::default()) < 40, "{seen:?}");
+    let negative = seen.negative(&a, &b);
+    let light = |x: f32, y: f32| {
+        let (x, y) = (x * negative.width as f32, y * negative.height as f32);
+        let at = (y as usize * negative.width as usize + x as usize) * 3;
+        negative.rgb[at..at + 3]
+            .iter()
+            .map(|v| *v as u32)
+            .sum::<u32>()
+            / 3
+    };
+    assert!(light(0.43, 0.6) < 120, "{}", light(0.43, 0.6));
+    assert!(light(0.2, 0.3) > 200, "{}", light(0.2, 0.3));
 }
 
 /// Runs a check for 40 scenes on four threads.

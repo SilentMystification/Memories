@@ -1,6 +1,6 @@
 use memories_catalog::{
     fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume,
-    RawFile, Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
+    Pair, RawFile, Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -1433,6 +1433,54 @@ fn the_user_can_say_what_a_file_does_not() {
         (&before.device, &before.taken)
     );
     assert!(photos.facts.is_empty());
+}
+
+#[test]
+fn what_the_user_said_about_a_pair_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/photos".into()).wait().unwrap();
+    let other = catalog.add_folder("/other".into()).wait().unwrap();
+    let put = |folder, names: [&str; 2]| {
+        let new = names.map(|name| photo(&format!("{name}.jpg")));
+        catalog.put_photos(folder, new.to_vec()).wait().unwrap()
+    };
+    let ids = [put(folder, ["a", "b"]), put(other, ["c", "d"])].concat();
+    let [a, b, c, d] = [ids[0], ids[1], ids[2], ids[3]];
+    let found = vec![(b, a, 90), (c, b, 40), (c, d, 30), (a, a, 99)];
+    catalog.set_possible(found).wait().unwrap();
+    let pairs = || catalog.snapshot().photos.pairs.clone();
+    assert_eq!(
+        pairs().keys().copied().collect::<Vec<_>>(),
+        [(a, b), (b, c), (c, d)]
+    );
+    catalog.tell_same(b, a, Some(true)).wait().unwrap();
+    catalog.tell_same(b, c, Some(false)).wait().unwrap();
+    // Nothing to remember if no search has found them.
+    catalog.tell_same(a, d, Some(true)).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    let told = [(a, b), (c, b), (c, d), (a, d)].map(|(a, b)| photos.told_same(a, b));
+    assert_eq!(told, [Some(true), Some(false), None, None]);
+
+    // Another search finds something else, and the first pair again.
+    let found = vec![(a, b, 50), (a, d, 70), (PhotoId(99), a, 80)];
+    catalog.set_possible(found).wait().unwrap();
+    let expected = |likely, same| Pair { likely, same };
+    let all = [
+        ((a, b), expected(90, Some(true))),
+        ((a, d), expected(70, None)),
+        ((b, c), expected(40, Some(false))),
+    ];
+    assert_eq!(*pairs(), all.into());
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(*catalog.snapshot().photos.pairs, all.into());
+    catalog.tell_same(a, b, None).wait().unwrap();
+    catalog.remove_folder(other).wait().unwrap();
+    let left = catalog.snapshot().photos.pairs.clone();
+    assert_eq!(left.keys().copied().collect::<Vec<_>>(), [(a, b)]);
+    assert!(left.values().all(|pair| pair.same.is_none()));
 }
 
 #[test]

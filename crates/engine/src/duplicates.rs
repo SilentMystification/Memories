@@ -1,5 +1,6 @@
 //! Searches the whole library for copies of the same picture.
 
+use crate::possible::{pictures, Search};
 use memories_catalog::{Columns, Condition, Snapshot, NO_DATE, NO_DEVICE};
 use memories_codec::{bc1, image::Image};
 use memories_core::{PhotoId, ThumbSize};
@@ -33,14 +34,25 @@ impl DuplicateSet {
 }
 
 /// Thumbnails read at a time.
-const BATCH: usize = 512;
+pub(crate) const BATCH: usize = 512;
 
-fn unpack(thumb: &Thumb) -> Image {
+pub(crate) fn unpack(thumb: &Thumb) -> Image {
     bc1::decode(&thumb.bc1, thumb.width, thumb.height)
 }
 
-/// Works from stored hashes and thumbnails, so disconnected folders take part.
-/// Calls `progress` with the number of photos left. `None` when cancelled.
+/// A photo without what the user changed, given its thumbnail.
+pub(crate) fn picture<E>(
+    photos: &Columns,
+    plain: &dyn Fn(PhotoId) -> Option<Image>,
+    photo: PhotoId,
+    thumb: &Result<Option<Thumb>, E>,
+) -> Option<Image> {
+    match photos.edited.contains_key(&photo) {
+        true => plain(photo),
+        false => thumb.as_ref().ok()?.as_ref().map(unpack),
+    }
+}
+
 /// Result of a search.
 pub(crate) struct Found {
     pub sets: Vec<DuplicateSet>,
@@ -48,13 +60,15 @@ pub(crate) struct Found {
     pub prints: Vec<(PhotoId, u128)>,
     /// Look like others but for a spot. If that is damage, they are copies.
     pub suspects: Vec<PhotoId>,
+    /// May be the same picture, and how likely in percent. `None` if nobody looked for them.
+    pub possible: Option<Vec<(PhotoId, PhotoId, u8)>>,
 }
 
 /// Two shots of the same second, by what is known about their files. Their pictures can be more
 /// alike than those of a photo and its compressed copy, so looking at them does not help. A
 /// copy has another size or type, the name of the original, or needs clearly less space. One
 /// that was damaged has exactly as many bytes, which two shots practically never have.
-fn are_two_shots(photos: &Columns, a: usize, b: usize) -> bool {
+pub(crate) fn are_two_shots(photos: &Columns, a: usize, b: usize) -> bool {
     let camera = photos.device[a] != NO_DEVICE && photos.device[a] == photos.device[b];
     let time = photos.taken[a] != NO_DATE && photos.taken[a] == photos.taken[b];
     let form = photos.whole(a) == photos.whole(b) && photos.kinds[a] == photos.kinds[b];
@@ -75,11 +89,17 @@ pub(crate) fn fingerprint(sizes: &[(u32, u32)], levels: &[Vec<u8>]) -> u128 {
     Fingerprint::new(&bc1::decode(bc1, w, h)).0
 }
 
-/// `plain` makes the thumbnail of 256 pixels of a photo without what the user changed.
+/// Works from stored hashes and thumbnails, so disconnected folders take part.
+/// Calls `progress` with the number of photos left. `None` when cancelled.
+///
+/// `plain` makes the thumbnail of 256 pixels of a photo without what the user changed, and
+/// `name` finds the name of its file. `wide` also looks for what may be the same.
 pub(crate) fn find(
     snapshot: &Snapshot,
+    wide: bool,
     reader: &Reader,
     plain: &dyn Fn(PhotoId) -> Option<Image>,
+    name: &dyn Fn(PhotoId) -> Option<String>,
     progress: &dyn Fn(usize),
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Found> {
@@ -128,9 +148,12 @@ pub(crate) fn find(
         }
     }
 
-    let possible: Vec<(u32, u32)> = candidates(&prints)
-        .into_iter()
-        .map(|(a, b)| (compared[a as usize], compared[b as usize]))
+    let near = candidates(&prints).into_iter();
+    let near = near.map(|(a, b)| (compared[a as usize], compared[b as usize]));
+    let near: Vec<(u32, u32)> = near.collect();
+    let possible: Vec<(u32, u32)> = near
+        .iter()
+        .copied()
         .filter(|&(a, b)| {
             let (a, b) = (a as usize, b as usize);
             let size = |i: usize| photos.whole(i);
@@ -143,26 +166,13 @@ pub(crate) fn find(
         .collect();
     let mut alike = Vec::new();
     let mut suspects = Vec::new();
-    let large = ThumbSize::new(256).expect("a valid size");
     for batch in possible.chunks(BATCH / 2) {
         if cancelled() {
             return None;
         }
-        let wanted: Vec<_> = batch
-            .iter()
-            .flat_map(|&(a, b)| [a, b])
-            .map(|row| (photos.id[row as usize], large))
-            .collect();
-        let thumbs = reader.read_many(&wanted);
-        for (pair, thumbs) in batch.iter().zip(thumbs.chunks(2)) {
-            let image = |i: usize| {
-                let photo = photos.id[[pair.0, pair.1][i] as usize];
-                match photos.edited.contains_key(&photo) {
-                    true => plain(photo),
-                    false => thumbs[i].as_ref().ok()?.as_ref().map(unpack),
-                }
-            };
-            if let (Some(a), Some(b)) = (image(0), image(1)) {
+        let pictures = pictures(photos, reader, plain, batch);
+        for (pair, images) in batch.iter().zip(pictures) {
+            if let [Some(a), Some(b)] = images {
                 let difference = difference(&a, &b);
                 let conditions = [pair.0, pair.1].map(|row| photos.condition[row as usize]);
                 let damaged = conditions.iter().any(|condition| condition.is_bad());
@@ -190,9 +200,31 @@ pub(crate) fn find(
     let apart = |a: u32, b: u32| {
         let (a, b) = (a as usize, b as usize);
         let same = photos.content[a] != 0 && photos.content[a] == photos.content[b];
-        !same && are_two_shots(photos, a, b)
+        let told = photos.told_same(photos.id[a], photos.id[b]);
+        !same && told.map_or_else(|| are_two_shots(photos, a, b), |same| !same)
     };
-    let found = sets(&taken, pairs, apart).into_iter().map(|set| {
+    let row = |photo| photos.position(photo).map(|row| row as u32);
+    let told = photos
+        .pairs
+        .iter()
+        .filter(|(_, pair)| pair.same == Some(true));
+    let told = told.filter_map(|((a, b), _)| Some((row(*a)?, row(*b)?)));
+    let told: Vec<(u32, u32)> = told.collect();
+    let sets = sets(&taken, &told, pairs, apart);
+    let possible = if wide {
+        let search = Search {
+            photos,
+            reader,
+            plain,
+            name,
+            progress,
+            cancelled,
+        };
+        Some(search.run(&compared, &prints, near.into_iter(), &sets)?)
+    } else {
+        None
+    };
+    let found = sets.into_iter().map(|set| {
         let known = hash(set[0]);
         DuplicateSet {
             exact: known.is_some() && set.iter().all(|&row| hash(row) == known),
@@ -203,5 +235,6 @@ pub(crate) fn find(
         sets: found.collect(),
         prints: new,
         suspects,
+        possible,
     })
 }

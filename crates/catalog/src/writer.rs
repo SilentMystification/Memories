@@ -3,7 +3,7 @@ use crate::columns::{
     NO_DEVICE, NO_LOCATION,
 };
 use crate::imports::Batch;
-use crate::{clocks, edits, facts, fields, graph, imports, sources, Error};
+use crate::{clocks, edits, facts, fields, graph, imports, pairs, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 21;
+pub(crate) const FORMAT: i64 = 22;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -274,6 +274,7 @@ impl Catalog {
                 imports::upgrade(&db)?;
                 facts::upgrade(&db)?;
                 fields::add_colors(&db)?;
+                pairs::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -297,6 +298,7 @@ impl Catalog {
                     imports::upgrade,
                     facts::upgrade,
                     fields::add_colors,
+                    pairs::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1682,6 +1684,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     }
     edits::load(db, &mut photos)?;
     facts::load(db, &mut photos)?;
+    pairs::load(db, &mut photos)?;
     Ok(Snapshot {
         version: 0,
         folders: Arc::new(folders),
