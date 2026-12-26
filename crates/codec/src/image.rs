@@ -60,6 +60,8 @@ impl From<&Image> for Rgba {
 pub enum Error {
     UnknownFormat,
     TooLarge,
+    /// Nobody needs it any more.
+    Stopped,
     /// Message from the decoder.
     Decode(String),
 }
@@ -69,6 +71,7 @@ impl std::fmt::Display for Error {
         match self {
             Self::UnknownFormat => write!(f, "unknown image format"),
             Self::TooLarge => write!(f, "image is too large"),
+            Self::Stopped => write!(f, "it was stopped"),
             Self::Decode(message) => write!(f, "cannot decode image: {message}"),
         }
     }
