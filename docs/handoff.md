@@ -47,6 +47,14 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
    - Deleting the outer group moves the inner ones up. Undo covers it.
    - "Group" then "Year" gives a circle 2023 inside Magfest already. Its label should say "Magfest 2023".
 
+   **Full screen on several screens**, wanted by the user on 2026-12-26, after the groups, not started. Plan, told to the user: one canvas across the chosen screens.
+   - One borderless window for each screen, and all show parts of the same view (one `Viewer` with a part of the canvas each). One window across all of them is not possible on Wayland or with the Spaces of macOS, and could not have two scales.
+   - The screens are chosen in the settings and remembered; one that is not connected is left out. F11 and Escape work for all together.
+   - An opened photo fills the screen that it was opened on, and can be zoomed across all. Menus, questions and notices stay within one screen.
+   - Different refresh rates: no screen may wait for another one. Not testable in the cloud beyond the arithmetic of the parts.
+
+   **A slideshow that runs by itself**, wanted by the user on 2026-12-26, after the full screen on several screens, not started. Plan, told to the user: the chosen photos, the group or what was found, in full screen, with soft changes. Seconds for each photo and random order in the settings. Space pauses, the arrows go on, anything else ends it. Videos play to their end. The next photo is loaded before its turn, a rejected one is left out, and the computer must not go to sleep meanwhile.
+
 2. **The start of the app**, wanted by the user on 2026-12-26, not started. The window stays white until everything is ready. Wanted: at once the background in the theme that the user chose, with "Memories" as drawn text that fades in, and fades out when loading is done.
    - Cause, from reading the code: `App::open` in `crates/app/src/window.rs` shows the window first and then, on the same thread, finds the GPU, starts the engine and makes `Shared` with all pipelines before the first frame. How long each takes was not measured.
    - Idea: keep the window hidden until a first frame exists, or fill it with the color of the theme by the system. Draw that frame with one small pipeline before `Shared` is made, and make the rest while it shows. The theme comes with `Event::Preferences`, which is late: keep the last one in a small file of our own that is read at the start.

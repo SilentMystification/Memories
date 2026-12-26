@@ -115,4 +115,6 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Imports** (2026-12-26): "Each import should have an id so we can use each import batch as a searchable data point."
   - "Also when we import we should see groups of files with their associated metadata that's intrinsic to the files like camera shot on."
   - "We should be able to set some of that metadata as well, like matching it to a device if none is detected."
+- **Full screen on several screens** (2026-12-26): "In full screen mode we should also be able to bind to multiple screens at a time." Understood as one canvas across the screens that the user chooses; the user was told so and can object.
+- **Slideshow** (2026-12-26): "We should also have an auto slideshow mode for displaying photos."
 - **Groups inside groups** (2026-12-26): "I'd also like to be able to nest categories. Like we should be able to make a 'Conventions' group and inside nest individual conventions like 'Magfest' or 'Anime Boston'." With years by the grouping that exists, "to get something like Magfest 2023".
