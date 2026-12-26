@@ -415,6 +415,7 @@ mod tests {
                     name: 1,
                     x: -8.0,
                     y: 3.0,
+                    alone: false,
                     radius: 20.0,
                     count: 16,
                     photos: 0..16,
