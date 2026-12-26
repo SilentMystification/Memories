@@ -90,6 +90,8 @@ pub enum Views {
     /// A list, and each picture says which one it is, counted from the left.
     Numbered([u32; 2]),
     Listed,
+    /// The second is the same picture, but smaller, for previews.
+    Smaller,
     /// One simply follows the other.
     Unlisted,
 }
@@ -99,7 +101,7 @@ pub fn mpo(pictures: &[Vec<u8>; 2], views: Views) -> Vec<u8> {
     let numbers = match views {
         Views::Unlisted => return pictures.concat(),
         Views::Numbered(numbers) => Some(numbers),
-        Views::Listed => None,
+        Views::Listed | Views::Smaller => None,
     };
     let own = |number: u32| {
         let mut out = 1u16.to_be_bytes().to_vec();
@@ -130,8 +132,13 @@ pub fn mpo(pictures: &[Vec<u8>; 2], views: Views) -> Vec<u8> {
         out.extend([0xB0, 0x02, 0, 7, 0, 0, 0, 32]);
         out.extend(entries.to_be_bytes());
         out.extend(next.to_be_bytes());
-        for (size, offset) in [(first, 0), (second.len() as u32, offset)] {
-            out.extend(0x02_0002u32.to_be_bytes());
+        let kinds = match views {
+            Views::Smaller => [0x03_0000u32, 0x01_0002],
+            _ => [0x02_0002; 2],
+        };
+        let pictures = [(first, 0), (second.len() as u32, offset)];
+        for (kind, (size, offset)) in kinds.into_iter().zip(pictures) {
+            out.extend(kind.to_be_bytes());
             out.extend(size.to_be_bytes());
             out.extend(offset.to_be_bytes());
             out.extend([0; 4]);

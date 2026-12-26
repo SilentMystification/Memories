@@ -28,7 +28,7 @@ use memories_codec::color::Profile;
 use memories_codec::develop::{self, Sensor};
 use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{cpu, entropy, Header};
-use memories_codec::raw;
+use memories_codec::{mpo, raw};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
@@ -1611,6 +1611,7 @@ fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> Option<GpuJ
     if sensor(file, picture, target.max.px()).is_some() {
         return None;
     }
+    let picture = enough(picture, target.max.px());
     let header = Header::parse(picture).ok()?;
     let scan = entropy::Scan::new(&header, picture).ok()?;
     let metadata = Metadata::parse(file)?;
@@ -1736,6 +1737,13 @@ fn picture(file: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The smallest picture in the file that is enough for thumbnails of this size. Many
+/// cameras add one of about 1600 pixels, which is decoded in a tenth of the time.
+fn enough(picture: &[u8], longest: u32) -> &[u8] {
+    // Twice as many pixels, so that thumbnails are as sharp as from the whole photo.
+    mpo::smaller(picture, longest.saturating_mul(2)).unwrap_or(picture)
+}
+
 /// The sensor data of a RAW file, if it has to be developed to get this many pixels.
 /// `preview` is the largest picture in the file.
 fn sensor(file: &[u8], preview: &[u8], longest: u32) -> Option<Sensor> {
@@ -1780,7 +1788,10 @@ fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
             });
         }
     }
-    let image = image::decode_reduced(picture, longest).ok()?;
+    let small = image::decode_reduced(enough(picture, longest), longest);
+    let image = small
+        .or_else(|_| image::decode_reduced(picture, longest))
+        .ok()?;
     Some(Decoded {
         image: image.oriented(metadata.orientation),
         profile: profile(file, &metadata),

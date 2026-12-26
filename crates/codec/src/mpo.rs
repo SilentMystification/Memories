@@ -14,6 +14,8 @@ const TYPE: u32 = 0xFF_FFFF;
 /// The same scene, seen from another place.
 const DISPARITY: u32 = 0x02_0002;
 const NOT_SAID: u32 = 0;
+/// The same picture, but smaller: 640 or 1920 pixels wide, or a bit less.
+const SMALLER: std::ops::RangeInclusive<u32> = 0x01_0001..=0x01_0002;
 
 const NUMBER_OF_THIS: u16 = 0xB101;
 const ENTRIES: u16 = 0xB002;
@@ -37,6 +39,36 @@ pub fn eyes(file: &[u8]) -> Result<[&[u8]; 2], Error> {
         (Some(a), Some(b)) if b < a => [second, first],
         _ => [first, second],
     })
+}
+
+/// A smaller version of the photo in the same file, as Sony cameras write it. Its longest
+/// side has at least `longest` pixels. `None` unless everything says that it still belongs
+/// to the photo: programs that change a photo may leave the list as it was.
+pub fn smaller(file: &[u8], longest: u32) -> Option<&[u8]> {
+    let index = Index::find(file)?;
+    let entries = entries(&index)?;
+    let first = entries.first().filter(|first| first.offset == 0)?;
+    let ends = |picture: &[u8]| {
+        let zeros = picture.iter().rev().take_while(|byte| **byte == 0).count();
+        picture[..picture.len() - zeros].ends_with(&[0xFF, 0xD9])
+    };
+    if !ends(file.get(..first.size)?) {
+        return None;
+    }
+    let (width, height) = dimensions(file)?;
+    let fits = |entry: &Entry| {
+        let picture = entry.picture(&index, file)?;
+        let (w, h) = dimensions(picture)?;
+        let [a, b] = [w as u64 * height as u64, h as u64 * width as u64];
+        // 1616 x 1080 stands for 3:2, which is off by a quarter of a percent.
+        let same_shape = a.abs_diff(b) * 200 <= a;
+        let enough = w.max(h) >= longest && w < width;
+        (same_shape && enough && picture.starts_with(&[0xFF, 0xD8, 0xFF]) && ends(picture))
+            .then_some((w, picture))
+    };
+    let found = entries.iter().filter(|entry| SMALLER.contains(&entry.kind));
+    let found = found.filter_map(fits);
+    found.min_by_key(|(width, _)| *width).map(|(_, p)| p)
 }
 
 /// The segment with the list, from its TIFF header on, and where that is in the file.
@@ -94,32 +126,52 @@ impl<'a> Index<'a> {
     }
 }
 
-/// The pictures in the list of the first one that show the same from another place.
-fn listed(file: &[u8]) -> Option<Vec<&[u8]>> {
-    let index = Index::find(file)?;
+/// What the list says about a picture.
+struct Entry {
+    kind: u32,
+    size: usize,
+    /// Counted from the header of the list, except for the first picture.
+    offset: usize,
+}
+
+impl Entry {
+    /// As much of it as there is.
+    fn picture<'a>(&self, index: &Index, file: &'a [u8]) -> Option<&'a [u8]> {
+        let start = match self.offset {
+            0 => 0,
+            offset => index.start.checked_add(offset)?,
+        };
+        let end = start.checked_add(self.size)?.min(file.len());
+        file.get(start..end)
+    }
+}
+
+fn entries(index: &Index) -> Option<Vec<Entry>> {
     let list = index.long(4)? as usize;
     let (bytes, entries) = index.tag(list, ENTRIES).0?;
     let count = (bytes as usize / 16).min(MOST_PICTURES);
-    let mut out = Vec::new();
-    for i in 0..count {
+    let entry = |i: usize| {
         let entry = (entries as usize).checked_add(16 * i)?;
-        let kind = index.long(entry)? & TYPE;
-        let (size, offset) = (index.long(entry + 4)?, index.long(entry + 8)?);
-        if kind != DISPARITY && kind != NOT_SAID {
-            continue;
-        }
-        // Counted from the header of the list, except for the first picture.
-        let start = match offset {
-            0 => 0,
-            offset => index.start.checked_add(offset as usize)?,
-        };
-        let end = start.checked_add(size as usize)?.min(file.len());
-        let picture = file.get(start..end).unwrap_or_default();
-        if picture.starts_with(&[0xFF, 0xD8, 0xFF]) {
-            out.push(picture);
-        }
-    }
-    Some(out)
+        Some(Entry {
+            kind: index.long(entry)? & TYPE,
+            size: index.long(entry + 4)? as usize,
+            offset: index.long(entry + 8)? as usize,
+        })
+    };
+    (0..count).map(entry).collect()
+}
+
+/// The pictures in the list of the first one that show the same from another place.
+fn listed(file: &[u8]) -> Option<Vec<&[u8]>> {
+    let index = Index::find(file)?;
+    let entries = entries(&index)?.into_iter();
+    let views = entries.filter(|entry| entry.kind == DISPARITY || entry.kind == NOT_SAID);
+    let pictures = views.filter_map(|entry| entry.picture(&index, file));
+    Some(
+        pictures
+            .filter(|p| p.starts_with(&[0xFF, 0xD8, 0xFF]))
+            .collect(),
+    )
 }
 
 /// The number of a picture among all views, counted from the left. Each says its own.
@@ -222,6 +274,38 @@ mod tests {
     }
 
     #[test]
+    fn a_smaller_version_is_only_taken_if_it_belongs_to_the_photo() {
+        let sized = |seed, width, height| {
+            jpeg(&JpegSpec {
+                width,
+                height,
+                seed,
+                ..Default::default()
+            })
+        };
+        let (photo, small) = (sized(1, 600, 400), sized(1, 162, 108));
+        let file = mpo(&[photo.clone(), small.clone()], Views::Smaller);
+        assert!(smaller(&file, 100) == Some(&small[..]));
+        assert!(smaller(&file, 162) == Some(&small[..]));
+        assert_eq!(smaller(&file, 163), None);
+        // Nor is it the other eye.
+        assert!(eyes(&file).is_err());
+
+        // Another shape, as after a crop.
+        let other = mpo(&[photo.clone(), sized(1, 160, 90)], Views::Smaller);
+        assert_eq!(smaller(&other, 100), None);
+        // The other eye is not a smaller version.
+        let eye = mpo(&[photo.clone(), small.clone()], Views::Listed);
+        assert_eq!(smaller(&eye, 100), None);
+        assert_eq!(smaller(&photo, 100), None);
+        // Cut off, and changed by a program that kept the list.
+        assert_eq!(smaller(&file[..file.len() - 20], 100), None);
+        let mut changed = file.clone();
+        changed.splice(300..300, [0; 7]);
+        assert_eq!(smaller(&changed, 100), None);
+    }
+
+    #[test]
     fn one_picture_is_not_enough() {
         let one = picture(1, 64);
         assert!(eyes(&one).is_err());
@@ -239,7 +323,7 @@ mod tests {
     #[test]
     fn damaged_files_do_no_harm() {
         let mut rng = Rng(5);
-        for views in [Views::Numbered([1, 2]), Views::Unlisted] {
+        for views in [Views::Numbered([1, 2]), Views::Unlisted, Views::Smaller] {
             let original = mpo(&[picture(1, 64), picture(2, 64)], views);
             for _ in 0..3000 {
                 let mut file = original.clone();
@@ -255,6 +339,7 @@ mod tests {
                 if let Ok([a, b]) = eyes(&file) {
                     assert!(a.len() <= file.len() && b.len() <= file.len());
                 }
+                let _ = smaller(&file, 1);
             }
         }
     }

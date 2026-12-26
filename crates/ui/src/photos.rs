@@ -954,6 +954,7 @@ impl Photos {
             };
             let photo = scene.photo_id(index);
             let (width, height) = scene.photo_size(index);
+            let px = originals::step(width.max(height), w.max(h) as u32);
             if self.is_enough(photo, width.max(height), look, wants)
                 || !opened && self.used() + decoded_bytes(width, height, px) > self.limit
             {
@@ -999,7 +1000,6 @@ impl Photos {
         if longest < w.min(h) / 2.0 || self.have(scene.photo_id(open)).is_none() {
             return;
         }
-        let px = (w.max(h) as u32).next_power_of_two();
         let mut used = self.used();
         let neighbors = [open.checked_add(1), open.checked_sub(1)];
         for index in neighbors.into_iter().flatten() {
@@ -1011,6 +1011,7 @@ impl Photos {
             if self.is_enough(photo, width.max(height), look, wants) {
                 continue;
             }
+            let px = originals::step(width.max(height), w.max(h) as u32);
             used += decoded_bytes(width, height, px);
             if used > self.limit {
                 break;

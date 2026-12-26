@@ -3207,3 +3207,70 @@ fn a_large_photo_opens_as_it_is_in_its_thumbnail() {
         }
     }
 }
+
+#[test]
+fn thumbnails_come_from_the_small_picture_in_the_file() {
+    use memories_testkit::photo::{mpo, Views};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    let sized = |seed, width, height| {
+        jpeg(&JpegSpec {
+            width,
+            height,
+            seed,
+            ..Default::default()
+        })
+    };
+    // Another picture, so that the test can tell which was used.
+    let (own, other) = (sized(3, 2700, 1800), sized(9, 1620, 1080));
+    let cropped = sized(3, 2400, 1600);
+    let files = [
+        ("a.jpg", mpo(&[own.clone(), other.clone()], Views::Smaller)),
+        // As after a crop by a program that kept the list.
+        (
+            "b.jpg",
+            mpo(&[cropped.clone(), sized(9, 1920, 1080)], Views::Smaller),
+        ),
+    ];
+    for (name, file) in &files {
+        fs::write(photos.join(name), file).unwrap();
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the thumbnails", |ui| ui.progress.thumbs_done == 2);
+    ui.until_imported(2);
+    let size = ThumbSize::new(256).unwrap();
+    let scene = ui.scene.clone();
+    let id = |width| {
+        let found = (0..2).find(|&index| scene.photo_size(index).0 == width);
+        scene.photo_id(found.unwrap())
+    };
+    let [a, b] = [2700, 2400].map(id);
+    ui.engine
+        .want([a, b].map(|id| want(id, Source::Thumb(size))).to_vec());
+    ui.until("images", |ui| ui.thumbs.len() == 2);
+    let expect = |file: &[u8]| {
+        let image = memories_codec::image::decode(file).unwrap();
+        image.shrunk(256, ui.thumbs[&a].height)
+    };
+    let (own, other, cropped) = (expect(&own), expect(&other), expect(&cropped));
+    for (id, right, wrong) in [(a, &other, &own), (b, &cropped, &other)] {
+        let thumb = &ui.thumbs[&id];
+        let shown = memories_codec::bc1::decode(&thumb.bc1, thumb.width, thumb.height);
+        let far = |image| memories_duplicates::difference(&shown, image).0;
+        assert!(
+            far(right) * 3.0 < far(wrong),
+            "{} {}",
+            far(right),
+            far(wrong)
+        );
+    }
+    // The photo itself is what opens.
+    ui.engine.want(vec![want(a, Source::Original(2700))]);
+    ui.until("the photo", |ui| !ui.originals.is_empty());
+    assert_eq!(
+        (ui.originals[0].width, ui.originals[0].height),
+        (2700, 1800)
+    );
+}

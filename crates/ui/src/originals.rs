@@ -42,6 +42,14 @@ pub struct Request {
     pub rank: u32,
 }
 
+/// What to ask for if the longest side of a photo needs `wanted` pixels and has `pixels`.
+/// Decoders give a half, a quarter or an eighth, so one load lasts for many sizes.
+pub fn step(pixels: u32, wanted: u32) -> u32 {
+    let parts = [8, 4, 2].map(|part| pixels / part);
+    let part = parts.into_iter().find(|part| *part >= wanted);
+    part.unwrap_or(pixels).max(1)
+}
+
 /// `asked` are the requests of the last frame. `whole` loads all pixels, however
 /// large the photo is shown. At most `most` photos are kept.
 pub fn choose(
@@ -106,7 +114,7 @@ pub fn choose(
         // loaded at once for a photo that is about to be large.
         let large = heading && place == 0 || c.longest * 2.0 >= screen;
         let floor = if large { screen as u32 } else { 0 };
-        requests.push(request(wanted.max(floor).next_power_of_two()));
+        requests.push(request(step(c.pixels, wanted.max(floor))));
     }
     requests
 }
@@ -144,10 +152,12 @@ mod tests {
         let small = |longest| vec![photo(1, longest, 0.0)];
         assert_eq!(choose_from(small(150.0), ZoomingIn, &[]), []);
         // One load that lasts, not one of the size that is needed right now.
-        assert_eq!(choose_from(small(160.0), ZoomingIn, &[]), [(1, 2048)]);
+        assert_eq!(choose_from(small(160.0), ZoomingIn, &[]), [(1, 3000)]);
         assert_eq!(choose_from(small(320.0), Rest, &[]), []);
         assert_eq!(choose_from(small(320.0), Flying, &[]), []);
-        assert_eq!(choose_from(small(3000.0), Flying, &[]), [(1, 4096)]);
+        assert_eq!(choose_from(small(3000.0), Flying, &[]), [(1, 3000)]);
+        // More than a half of its pixels, so all of them.
+        assert_eq!(choose_from(small(3100.0), Flying, &[]), [(1, 6000)]);
     }
 
     #[test]
@@ -164,9 +174,9 @@ mod tests {
         let mut arrived = photo(1, 5000.0, 0.0);
         arrived.have = Some((3000, false));
         let requests = choose_from(vec![arrived], ZoomingIn, &[(1, 2048)]);
-        assert_eq!(requests, [(1, 8192)]);
+        assert_eq!(requests, [(1, 6000)]);
         arrived.have = Some((6000, true));
-        assert_eq!(choose_from(vec![arrived], ZoomingIn, &[(1, 8192)]), []);
+        assert_eq!(choose_from(vec![arrived], ZoomingIn, &[(1, 6000)]), []);
     }
 
     #[test]
@@ -201,7 +211,7 @@ mod tests {
         assert_eq!(ids(Rest).len(), 12, "no more than can be kept");
         // Below the thumbnail's limit, only the one under the cursor.
         let below = vec![photo(1, 400.0, 0.0), photo(2, 400.0, 5.0)];
-        assert_eq!(choose_from(below, ZoomingIn, &[]), [(1, 2048)]);
+        assert_eq!(choose_from(below, ZoomingIn, &[]), [(1, 3000)]);
         // And not another one if that has nothing more to offer.
         let mut tiny = photo(1, 400.0, 0.0);
         tiny.pixels = 400;
