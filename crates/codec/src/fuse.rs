@@ -760,7 +760,12 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
     run(height.div_ceil(TOGETHER), &|part| {
         let mut line = vec![[0.0f32; 3]; width];
         let mut sum = vec![[0.0f32; 3]; width];
-        for y in part * TOGETHER..((part + 1) * TOGETHER).min(height) {
+        for (y, row) in lines
+            .iter()
+            .enumerate()
+            .skip(part * TOGETHER)
+            .take(TOGETHER)
+        {
             let down = around(y, SHRINK, blended.height);
             for (sum, across) in sum.iter_mut().zip(&columns) {
                 *sum = between(&blended, *across, down);
@@ -775,7 +780,7 @@ pub fn fuse(photos: &[Image], middle: usize, run: Split) -> Result<Image, Troubl
                     }
                 }
             }
-            let mut row = lines[y].lock().unwrap_or_else(|e| e.into_inner());
+            let mut row = row.lock().unwrap_or_else(|e| e.into_inner());
             for (pixel, sum) in row.as_chunks_mut::<3>().0.iter_mut().zip(&sum) {
                 *pixel = sum.map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
             }

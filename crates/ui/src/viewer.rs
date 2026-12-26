@@ -2582,6 +2582,24 @@ impl Viewer {
                 };
                 self.open_view(shared, view, window);
             }
+            Choice::Merge(index, true) => {
+                let mut photos = self.acted_on(index);
+                photos.retain(|photo| {
+                    let merged = self.scene.snapshot.photos.edit(*photo).merged;
+                    self.scene.brackets.contains_key(photo) && !merged
+                });
+                let what = match photos.len() {
+                    1 => "Merging the exposures".to_owned(),
+                    count => format!("Merging the exposures of {count} pictures"),
+                };
+                self.show_message(format!("{what}. The files stay as they are"));
+                shared.engine.merge(photos);
+            }
+            Choice::Merge(index, false) => {
+                let mut photos = self.acted_on(index);
+                photos.retain(|photo| self.scene.snapshot.photos.edit(*photo).merged);
+                shared.engine.edit(photos, EditChange::Merged(false));
+            }
             Choice::Bracket(index) => {
                 let shots = self.scene.brackets.get(&self.scene.photo_id(index));
                 let view = View {

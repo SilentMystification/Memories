@@ -141,6 +141,9 @@ pub(crate) enum Command {
     OpenVideo(PhotoId),
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
+    Merge(Vec<PhotoId>),
+    /// Why there is no merged picture, if there is none.
+    Merged(PhotoId, Result<(), String>),
     Plain(PhotoId, u32),
     Tell(Vec<PhotoId>, Telling),
     /// A thing and a keyword.
@@ -354,6 +357,8 @@ struct Coordinator {
     emptied: Vec<FolderId>,
     /// Photos have changed since the last search for copies.
     search_due: bool,
+    /// Pictures that are being merged.
+    merging: usize,
     /// Searches also look for what may be the same picture, since the user has asked for
     /// duplicates once. So photos that come later are not left out.
     search_wide: bool,
@@ -642,6 +647,7 @@ pub(crate) fn run(
         consolidating: None,
         emptied: Vec::new(),
         search_due: false,
+        merging: 0,
         search_wide: false,
         last_search: None,
         layout_running: false,
@@ -1792,6 +1798,24 @@ impl Coordinator {
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Merge(photos) => {
+                for photo in photos {
+                    let Some(series) = self.scene.brackets.get(&photo).cloned() else {
+                        continue;
+                    };
+                    let work = Work::Merge(photo, series);
+                    if self.submit(work, Priority::Import, 0).is_some() {
+                        self.merging += 1;
+                    }
+                }
+            }
+            Command::Merged(photo, result) => {
+                self.merging = self.merging.saturating_sub(1);
+                match result {
+                    Ok(()) => self.edit(vec![photo], EditChange::Merged(true)),
+                    Err(why) => self.problem(format!("The exposures were not merged: {why}")),
+                }
+            }
             Command::Tell(photos, telling) => self.tell(photos, telling),
             Command::Plain(photo, px) => {
                 let work = Work::Plain(photo, px);
@@ -2744,6 +2768,7 @@ impl Coordinator {
                 .sum::<usize>()
                 + self.files_in_jobs,
             thumbs_left: self.missing.len().saturating_sub(self.ahead.len()) + self.making.len(),
+            merging: self.merging,
             lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
             background: [
                 (self.searching, Background::Duplicates),

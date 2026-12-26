@@ -24,6 +24,9 @@ pub struct Edit {
     /// Left, top, right and bottom, as parts of the frame.
     pub crop: [u16; 4],
     pub light: Light,
+    /// The picture is one that was merged from this photo and others with other exposures, and is
+    /// kept in the folder of the library. All the rest is done to that one.
+    pub merged: bool,
 }
 
 /// From -100 to 100 each, and 0 for no change.
@@ -56,6 +59,7 @@ impl Default for Edit {
             angle: 0,
             crop: [0, 0, WHOLE, WHOLE],
             light: Light::default(),
+            merged: false,
         }
     }
 }
@@ -69,7 +73,13 @@ impl Edit {
     /// Whether only its colors are changed, if anything.
     pub fn keeps_shape(&self) -> bool {
         let light = Light::default();
-        Self { light, ..*self }.is_none()
+        let merged = false;
+        Self {
+            light,
+            merged,
+            ..*self
+        }
+        .is_none()
     }
 
     /// As it is seen now, turned by a quarter.
@@ -252,7 +262,10 @@ impl Edit {
         let light = self.light;
         let mut out = [0; BYTES];
         out[0] = VERSION;
-        out[1] = self.turns | (self.mirrored as u8) << 2 | (light.gray as u8) << 3;
+        out[1] = self.turns
+            | (self.mirrored as u8) << 2
+            | (light.gray as u8) << 3
+            | (self.merged as u8) << 4;
         out[2..4].copy_from_slice(&self.angle.to_le_bytes());
         for (i, side) in self.crop.into_iter().enumerate() {
             out[4 + 2 * i..][..2].copy_from_slice(&side.to_le_bytes());
@@ -285,6 +298,7 @@ impl Edit {
         valid.then_some(Self {
             turns: bytes[1] & 3,
             mirrored: bytes[1] & 4 != 0,
+            merged: bytes[1] & 16 != 0,
             angle,
             crop,
             light: Light {

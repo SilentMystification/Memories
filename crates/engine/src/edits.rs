@@ -14,6 +14,8 @@ pub enum EditChange {
     Set(Edit),
     /// The colors only.
     Light(Light),
+    /// Shows the picture that was merged from several exposures, or the photo itself again.
+    Merged(bool),
     /// The photo as it is in its file.
     Reset,
 }
@@ -26,6 +28,7 @@ impl EditChange {
             // It may come from a photo of another shape.
             Self::Set(new) => new.fitted(whole),
             Self::Light(light) => Edit { light, ..edit },
+            Self::Merged(merged) => Edit { merged, ..edit },
             Self::Reset => Edit::default(),
         }
     }
@@ -38,6 +41,8 @@ impl EditChange {
             Self::Flip(_) => "Flipped",
             Self::Set(_) => "Edited",
             Self::Light(_) => "Colors",
+            Self::Merged(true) => "Exposures merged",
+            Self::Merged(false) => "Without merging",
             Self::Reset => "Back to the original",
         }
     }
@@ -67,6 +72,13 @@ pub(crate) fn plan(photos: &Columns, chosen: &[Vec<PhotoId>], change: EditChange
                 continue;
             };
             let before = photos.edit(*file);
+            // Only one of the files has a merged picture, and pasting does not make one.
+            let merged = match change {
+                EditChange::Merged(merged) => merged && *file == photos.id[first],
+                EditChange::Reset => false,
+                _ => before.merged,
+            };
+            let edit = Edit { merged, ..edit };
             if before != edit && same_shape(whole, photos.whole(row)) {
                 out[0].push((*file, before));
                 out[1].push((*file, edit));

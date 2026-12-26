@@ -92,6 +92,8 @@ pub enum Choice {
     Flag(usize, Option<bool>),
     /// All exposures of the same picture.
     Bracket(usize),
+    /// Shows one picture that is made of all exposures, or not.
+    Merge(usize, bool),
     /// All photos of the same burst.
     Burst(usize),
     /// 0 takes them away.
@@ -112,6 +114,7 @@ const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
 pub const NEST: Id = 1720;
 pub const BRACKET: Id = 1721;
+pub const MERGE: Id = 1722;
 const DELETE: Id = 919;
 const PHOTO_TAB: Id = 908;
 const GROUP_TAB: Id = 909;
@@ -242,6 +245,12 @@ impl Menu {
             if let Some(shots) = bracket {
                 let label = format!("Show {} exposures", shots.len());
                 add(BRACKET, &label, Choice::Bracket(index));
+                let photo = scene.photo_id(index);
+                let (label, merge) = match scene.snapshot.photos.edit(photo).merged {
+                    true => ("Show without merging".to_owned(), false),
+                    false => (format!("Merge {} exposures", shots.len()), true),
+                };
+                add(MERGE, &label, Choice::Merge(index, merge));
             }
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());

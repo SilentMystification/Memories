@@ -75,6 +75,8 @@ pub(crate) fn without_brackets(
             let value = |(i, row): &(usize, u32)| {
                 let mark = marks.get(&id(*row)).copied().unwrap_or_default();
                 let flag = mark.picked.map_or(1, |picked| 2 * picked as u8);
+                // The one that has the merged picture.
+                let flag = flag + 3 * photos.edit(id(*row)).merged as u8;
                 (flag, mark.stars, Reverse(i.abs_diff(series.len() / 2)))
             };
             let all = series.iter().copied().enumerate();

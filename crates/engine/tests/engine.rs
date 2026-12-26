@@ -1032,6 +1032,129 @@ fn exposures_of_the_same_scene_are_one_picture() {
     assert_eq!(ui.scene.base.len(), 2);
 }
 
+#[test]
+fn merged_exposures_are_shown_instead_of_the_photo() {
+    use memories_codec::{encode, image::decode, image::Image};
+    use memories_engine::{EditChange, Rgba};
+    use memories_testkit::exif::Shot;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    let rgb = memories_testkit::photo::rgb_pixels(600, 400, 5);
+    for (i, steps) in [0, -2, 2].into_iter().enumerate() {
+        let mut image = Image::new(600, 400);
+        for (to, from) in image.rgb.iter_mut().zip(&rgb) {
+            let light = (*from as f32 / 255.0).powf(2.2) * 2f32.powi(steps);
+            *to = (light.min(1.0).powf(1.0 / 2.2) * 255.0) as u8;
+        }
+        let exif = Exif {
+            make: "SONY",
+            model: "ILCE-7M4",
+            taken: "2024:07:01 12:00:00",
+            orientation: 1,
+            gps: None,
+            shot: Some(Shot {
+                time: [1, 1000 >> (steps + 2)],
+                aperture: [8, 1],
+                iso: 100,
+                bias: [steps, 1],
+                focal: 24,
+                bracket: true,
+                lens: "FE 24-105mm F4 G OSS",
+            }),
+        };
+        let exif = exif.to_app1();
+        let file = encode::jpeg(&image, 92, None).unwrap();
+        let length = (exif.len() as u16 + 2).to_be_bytes();
+        let parts = [&[0xFF, 0xD8, 0xFF, 0xE1], &length[..], &exif, &file[2..]];
+        fs::write(photos.join(format!("DSC0100{i}.jpg")), parts.concat()).unwrap();
+    }
+    let files = || -> Vec<Vec<u8>> {
+        let read = |i| fs::read(photos.join(format!("DSC0100{i}.jpg"))).unwrap();
+        (0..3).map(read).collect()
+    };
+    let before = files();
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the series", |ui| {
+        ui.scene.brackets.len() == 1 && ui.progress.thumbs_done == 3 && ui.progress.is_idle()
+    });
+    let shown = *ui.scene.brackets.keys().next().unwrap();
+    let look = |ui: &mut Ui| {
+        ui.originals.clear();
+        ui.engine.want(vec![want(shown, Source::Original(600))]);
+        ui.until("original", |ui| !ui.originals.is_empty());
+        ui.engine.want(Vec::new());
+        ui.originals.pop().unwrap().rgba.clone()
+    };
+    // How much of it is white or black.
+    let lost = |rgba: &[u8]| {
+        let pixels = rgba.as_chunks::<4>().0;
+        let ends = pixels.iter().filter(|[r, g, b, _]| {
+            [r, g, b].iter().all(|v| **v >= 250) || [r, g, b].iter().all(|v| **v < 12)
+        });
+        ends.count() * 1000 / pixels.len()
+    };
+    let plain = look(&mut ui);
+    ui.engine.merge(vec![shown]);
+    let merged = |ui: &Ui| ui.scene.snapshot.photos.edit(shown).merged;
+    ui.until("the merged picture", |ui| {
+        merged(ui) && ui.progress.is_idle()
+    });
+    assert_eq!(ui.problems, Vec::<String>::new());
+    assert_eq!(ui.scene.base.len(), 1, "still one picture");
+    let first = look(&mut ui);
+    assert!(first != plain && first.len() == plain.len());
+    assert!(
+        lost(&first) <= lost(&plain),
+        "{} {}",
+        lost(&first),
+        lost(&plain)
+    );
+    assert_eq!(fs::read_dir(data.join("merged")).unwrap().count(), 1);
+
+    // It can be changed like any photo, and exported.
+    ui.engine.edit(vec![shown], EditChange::Turn(true));
+    ui.until("it is turned", |ui| {
+        ui.scene.snapshot.photos.edit(shown).turns == 1
+    });
+    assert!(merged(&ui));
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    let format = memories_engine::ExportFormat::Jpeg;
+    ui.engine.export(vec![shown], format, out.clone());
+    ui.until("the export", |ui| !ui.exported.is_empty());
+    let file = fs::read_dir(&out).unwrap().next().unwrap().unwrap().path();
+    let exported = decode(&fs::read(file).unwrap()).unwrap();
+    assert_eq!((exported.width, exported.height), (400, 600));
+    let back = Rgba::from(&exported.oriented(8));
+    let far = |other: &[u8]| {
+        let all = back.pixels.iter().zip(other);
+        all.map(|(a, b)| a.abs_diff(*b) as u64).sum::<u64>() / other.len() as u64
+    };
+    assert!(
+        far(&first) < 6 && far(&first) < far(&plain),
+        "{} {}",
+        far(&first),
+        far(&plain)
+    );
+
+    // Undone and done again, and still there after the next start.
+    ui.engine.undo();
+    ui.engine.undo();
+    ui.until("the photo itself", |ui| !merged(ui));
+    assert_eq!(look(&mut ui), plain);
+    ui.engine.edit(vec![shown], EditChange::Merged(true));
+    ui.until("merged again", merged);
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the next start", |ui| ui.scene.base.len() == 1);
+    assert!(merged(&ui));
+    assert_eq!(look(&mut ui), first);
+    assert!(files() == before, "no file was changed");
+}
+
 fn write_png(path: &Path, image: &memories_codec::image::Image) {
     let file = fs::File::create(path).unwrap();
     let mut encoder = png::Encoder::new(file, image.width, image.height);

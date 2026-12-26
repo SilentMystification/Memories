@@ -20,6 +20,7 @@ mod gpu_import;
 mod history;
 mod lightroom;
 mod memory;
+mod merged;
 mod nest;
 mod numbers;
 mod onthisday;
@@ -281,6 +282,8 @@ pub struct Progress {
     pub bringing: [usize; 2],
     /// Photos left to export, and all of the running ones.
     pub exporting: [usize; 2],
+    /// Pictures that are merged from several exposures.
+    pub merging: usize,
     /// Duplicates left to move to the recycle bin, and all of them.
     pub removing: [usize; 2],
     /// Files whose metadata has not been read yet.
@@ -307,6 +310,7 @@ impl Progress {
         self.folders_scanning
             + self.bringing[0]
             + self.exporting[0]
+            + self.merging
             + self.removing[0]
             + self.files_left
             + self.thumbs_left
@@ -741,6 +745,13 @@ impl Engine {
     /// changed.
     pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
         self.send(Command::Edit(photos, change));
+    }
+
+    /// Merges the exposures that each of these photos stands for into one picture, which is shown
+    /// instead and can be changed like any other. It is kept in the folder of the library, and
+    /// the files of the photos stay as they are. Can be undone.
+    pub fn merge(&self, photos: Vec<PhotoId>) {
+        self.send(Command::Merge(photos));
     }
 
     /// Says what the files of these photos do not: the camera, or when they were taken. The

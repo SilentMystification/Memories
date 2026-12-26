@@ -4744,6 +4744,7 @@ impl Test {
 fn a_series_of_exposures_opens_from_the_menu() {
     /// From menu.rs.
     const BRACKET: u64 = 1721;
+    const MERGE: u64 = 1722;
     let Some(mut test) = Test::new() else {
         return;
     };
@@ -4760,7 +4761,7 @@ fn a_series_of_exposures_opens_from_the_menu() {
         let file = jpeg(&JpegSpec {
             width: 300,
             height: 200,
-            seed: 20 + i as u64,
+            seed: 20,
             exif: Some(Exif {
                 make: "SONY",
                 model: "ILCE-7M4",
@@ -4808,6 +4809,21 @@ fn a_series_of_exposures_opens_from_the_menu() {
         assert_eq!(opened.len(), 1, "{opened:?}");
         test.input(Input::Key(Key::Escape));
         test.rest();
+        // Merged into one, and back.
+        for merged in [true, false] {
+            test.open(index);
+            let at = test.viewer.photo_position(index);
+            test.input(Input::Secondary(at));
+            test.rest();
+            let entry = test.center(MERGE);
+            test.input(Input::Down(kind, 7, entry));
+            test.input(Input::Up(kind, 7, entry));
+            test.until("the change", |t| {
+                t.viewer.scene().snapshot.photos.edit(shown).merged == merged
+            });
+            test.input(Input::Key(Key::Escape));
+            test.rest();
+        }
     }
 }
 

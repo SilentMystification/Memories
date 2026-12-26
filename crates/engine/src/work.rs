@@ -146,6 +146,9 @@ pub(crate) enum Work {
         /// there if they have not been shown at this one yet.
         other: Option<(Arc<Places>, u8)>,
     },
+    /// Merges photos with different exposures, from the darkest to the brightest, for the one
+    /// that is shown for them.
+    Merge(PhotoId, Vec<PhotoId>),
     /// `true` to look also for what may be the same picture.
     Duplicates(Snapshot, bool),
     /// Shows how two photos differ.
@@ -210,6 +213,7 @@ impl Work {
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
+            Work::Merge(..) => "merge exposures",
             Work::Compare(_) => "compare two photos",
             Work::Duplicates(..) => "find duplicates",
             Work::Review(_) => "review duplicates",
@@ -546,6 +550,12 @@ impl Context {
                 });
                 self.done(Command::DuplicatesFound(found));
             }
+            Work::Merge(photo, series) => {
+                let made = std::panic::AssertUnwindSafe(|| self.merge(*photo, series, &cancelled));
+                let made = std::panic::catch_unwind(made);
+                let made = made.unwrap_or_else(|_| Err("a photo cannot be read".into()));
+                self.done(Command::Merged(*photo, made));
+            }
             Work::Compare(photos) => {
                 let names = photos.map(|photo| {
                     let path = self.catalog.photo_path(photo).ok()?;
@@ -681,7 +691,8 @@ impl Context {
                             return Some(Made::Prepared(Box::new(job)));
                         }
                     }
-                    let made = self.guarded(|| thumbnail(target, &file));
+                    let merged = edit.merged.then(|| self.merged(*photo)).flatten();
+                    let made = self.guarded(|| thumbnail_of(target, &file, merged.as_deref()));
                     if made.is_none() {
                         self.found_unreadable(*photo);
                     }
@@ -747,7 +758,10 @@ impl Context {
                 self.event(Event::Video(*video, opened));
             }
             Work::Plain(photo, px) => {
-                let edit = Edit::default();
+                let edit = Edit {
+                    merged: self.catalog.snapshot().photos.edit(*photo).merged,
+                    ..Edit::default()
+                };
                 let original = self.first_original((*photo, &edit), &[], *px, &cancelled);
                 self.event(Event::Plain(*photo, original.map(Box::new)));
             }
@@ -1432,6 +1446,16 @@ impl Context {
         stop: &dyn Fn() -> bool,
     ) -> Option<Original> {
         let read = |path: &Path| read_cached(path).ok();
+        if let Some(merged) = edit.merged.then(|| self.merged(photo)).flatten() {
+            let edit = Edit {
+                merged: false,
+                ..*edit
+            };
+            let original = self.guarded(|| self.original((photo, &edit), &merged, px, stop));
+            if original.is_some() || stop() {
+                return original;
+            }
+        }
         for &candidate in [photo].iter().chain(others) {
             if stop() {
                 return None;
@@ -1586,7 +1610,10 @@ impl Context {
             false => snapshot.photos.edit(photo),
         };
         let whole = row.map_or((0, 0), |row| snapshot.photos.whole(row));
-        let decoded = decode(&file, longest_for(&edit, whole, longest));
+        let longest = longest_for(&edit, whole, longest);
+        let merged = edit.merged.then(|| self.merged(photo)).flatten();
+        let decoded = merged.and_then(|merged| decode(&merged, longest));
+        let decoded = decoded.or_else(|| decode(&file, longest));
         drop(file);
         let mut decoded = decoded.ok_or_else(|| named("it cannot be read".into()))?;
         if let Some(profile) = &decoded.profile {
@@ -1849,6 +1876,26 @@ fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
     Some(store_of(target, decoded, content_hash(file)))
 }
 
+/// The same from the merged picture that is shown instead of the photo, if there is one.
+fn thumbnail_of(target: Target, file: &[u8], merged: Option<&[u8]>) -> Option<Store> {
+    let instead = merged.and_then(|merged| {
+        let whole = Metadata::parse(file)?;
+        let size = (whole.width, whole.height);
+        let longest = longest_for(&target.edit, size, target.max.px());
+        let decoded = decode(merged, longest)?;
+        // It can have fewer pixels than the photo.
+        let mut store = store_of(target, Decoded { size, ..decoded }, content_hash(file));
+        // Copies are found by the photo itself.
+        let few = ThumbSize::new(32)?;
+        let own = decode(file, few.px())?;
+        let few = sizes(size, few);
+        let levels = image::thumbnails(&own.image, &few, own.profile.as_ref());
+        store.plain = Some(duplicates::fingerprint(&few, &levels));
+        Some(store)
+    });
+    instead.or_else(|| thumbnail(target, file))
+}
+
 /// Thumbnails of what is shown of a photo.
 fn store_of(target: Target, decoded: Decoded, hash: ContentHash) -> Store {
     let _scope = scope("make all sizes");
@@ -2000,16 +2047,16 @@ fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
 }
 
 /// A photo file decoded for a certain size.
-struct Decoded {
+pub(crate) struct Decoded {
     /// Upright, in the color space of the file. Can be smaller than the photo.
-    image: image::Image,
-    profile: Option<Profile>,
+    pub image: image::Image,
+    pub profile: Option<Profile>,
     /// Size of the whole photo.
-    size: (u32, u32),
+    pub size: (u32, u32),
 }
 
 /// `longest` is how many pixels the longest side has to have.
-fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
+pub(crate) fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let _scope = scope("decode");
     let metadata = Metadata::parse(file)?;
     let picture = picture(file)?;
