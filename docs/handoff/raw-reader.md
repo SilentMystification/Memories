@@ -35,3 +35,6 @@ Speed: about 2.5 s for 24 megapixels, 1.2 to 1.4 s for half size, on one thread 
 - Previews of another shape than the sensor give no look; `Look::usual` is used then.
 - Red and blue are worked out for every other pixel at full size (`Others`), for speed.
 - Own code only, no new dependency.
+
+## Checks that ran
+`cargo check --workspace --all-targets` and `cargo fmt --all --check`: no errors or warnings. Older tests of `image` (9) and `raw` (2) in `memories-codec`: passed. `cargo clippy` and all other tests did not run.
