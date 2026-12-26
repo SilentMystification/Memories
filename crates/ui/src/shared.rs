@@ -613,6 +613,8 @@ impl Shared {
                     self.notices.problem(&text);
                 }
                 Event::Fatal(text) => self.fatal = Some(text),
+                // One can still be on its way when the last window is hidden.
+                Event::Stats(_) if self.hidden => {}
                 Event::Stats(stats) => self.overlay.take(stats, now),
             }
         }

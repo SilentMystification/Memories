@@ -46,7 +46,8 @@ sqlite3 "$answers" "UPDATE access SET auth_value = 2, auth_version = 2
   WHERE client = 'app.memories';"
 xcrun simctl boot "$phone"
 xcrun simctl bootstatus "$phone"
-xcrun simctl launch --stdout="$pictures/out.txt" --stderr="$pictures/err.txt" "$phone" app.memories
+# The log is off otherwise, and it tells how many photos are shown.
+SIMCTL_CHILD_MEMORIES_LOG=debug xcrun simctl launch --stdout="$pictures/out.txt" --stderr="$pictures/err.txt" "$phone" app.memories
 sleep 25
 xcrun simctl io "$phone" screenshot "$pictures/1-photos.png"
 # What all threads are doing.
@@ -66,7 +67,8 @@ if [ -z "$first" ] || [ "$first" = - ] || [ "$first" != "$second" ]; then
   exit 1
 fi
 # There are 60 in the folder. The others come from the Photos library.
-most=$(grep -oE '[0-9]+ photos$' "$pictures/err.txt" | cut -d' ' -f1 | sort -n | tail -1)
+# Without any number, the message below says so.
+most=$(grep -oE '[0-9]+ photos$' "$pictures/err.txt" | cut -d' ' -f1 | sort -n | tail -1 || true)
 echo "photos shown: ${most:-0}"
 if [ "${most:-0}" -le 60 ]; then
   echo "photos are missing"
