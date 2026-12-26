@@ -198,6 +198,9 @@ pub struct Preferences {
     pub timeline: Option<bool>,
     /// Notices the user does not want to see again. Only the UI interprets them.
     pub silenced: Vec<String>,
+    /// Names of the screens that full screen uses together. With less than two, it uses the
+    /// one where the window is.
+    pub screens: Vec<String>,
     /// Questions that are not asked any more. Only the UI interprets them.
     pub skipped: Vec<String>,
     /// Where photos are copied or moved to, if the user has chosen a place.
@@ -283,6 +286,7 @@ impl Default for Preferences {
             system_notices: false,
             timeline: None,
             silenced: Vec::new(),
+            screens: Vec::new(),
             skipped: Vec::new(),
             library: None,
             backup: None,

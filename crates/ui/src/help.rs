@@ -157,6 +157,8 @@ pub struct Help {
     pub drawer: Drawer,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
+    /// Other screens are beside it, which it leaves free.
+    pub apart: bool,
 }
 
 impl Help {
@@ -165,6 +167,11 @@ impl Help {
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
+        if self.apart {
+            let width = WIDTH * scale;
+            let x = self.insets[0] + width * (self.drawer.shown() - 1.0);
+            return Rect::new(x, 0.0, width, h);
+        }
         let width = (WIDTH * scale + self.insets[0]).min(w);
         Rect::new(width * (self.drawer.shown() - 1.0), 0.0, width, h)
     }
@@ -174,6 +181,7 @@ impl Help {
         let panel = self.rect(window, s);
         ui.surface(panel, 0.0);
         let [beside, above, _, below] = self.insets;
+        let beside = if self.apart { 0.0 } else { beside };
         let (gap, target) = (GAP * s, TARGET * s);
         let left = panel.x + beside + PADDING * s;
         let width = panel.w - beside - 2.0 * PADDING * s;

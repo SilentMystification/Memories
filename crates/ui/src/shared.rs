@@ -8,6 +8,7 @@ use crate::overlay::Overlay;
 use crate::photos::Photos;
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Renderer, Shaders};
+use crate::screens::Screen;
 use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
@@ -95,6 +96,7 @@ pub struct Shared {
     /// Originals in the last list that was sent.
     /// What is known about a new version of the program.
     pub(crate) update: Option<Update>,
+    pub(crate) screens: Vec<Screen>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
     /// Who faces probably are.
@@ -184,6 +186,7 @@ impl Shared {
             wants_changed: false,
             wants_sent: f64::MIN,
             update: None,
+            screens: Vec::new(),
             face_model: None,
             people: Arc::default(),
             originals_sent: HashSet::new(),
@@ -495,6 +498,23 @@ impl Shared {
     pub fn edit(&self, photos: Vec<PhotoId>, edit: Edit) {
         self.engine
             .edit(photos, memories_engine::EditChange::Edited(edit));
+    }
+
+    /// The screens that there are now, for the settings. Returns whether they are others than
+    /// before.
+    pub fn set_screens(&mut self, screens: Vec<Screen>) -> bool {
+        let changed = self.screens != screens;
+        self.screens = screens;
+        changed
+    }
+
+    /// Those that full screen uses together, beginning with this one if it is one of them.
+    /// `None` if it is only one.
+    pub fn screens_for(&self, here: Option<&str>) -> Option<Vec<Screen>> {
+        let wanted = |screen: &&Screen| self.preferences.screens.contains(&screen.name);
+        let mut all: Vec<Screen> = self.screens.iter().filter(wanted).cloned().collect();
+        all.sort_by_key(|screen| Some(screen.name.as_str()) != here);
+        (all.len() > 1).then_some(all)
     }
 
     #[doc(hidden)]

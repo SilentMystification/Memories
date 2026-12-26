@@ -1,5 +1,6 @@
 //! The windows: translates between the system and the viewer.
 
+use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{
@@ -76,8 +77,17 @@ pub struct Library {
     pub usual: Option<PathBuf>,
 }
 
+/// What is needed to draw to a new window.
+pub(crate) struct GpuParts<'a> {
+    pub instance: &'a wgpu::Instance,
+    pub gpu: &'a Gpu,
+    pub format: wgpu::TextureFormat,
+}
+
 struct OpenWindow {
     window: Arc<Window>,
+    /// It fills several screens, with windows of their own on the others.
+    span: Option<Span>,
     /// Android takes it away while another app is in front.
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
@@ -345,7 +355,7 @@ fn shaders_modified() -> Option<SystemTime> {
         .max()
 }
 
-fn text(error: impl std::fmt::Display) -> String {
+pub(crate) fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
@@ -366,7 +376,7 @@ fn create_window(
 }
 
 /// Prepares a window for drawing. Returns the format shaders write to.
-fn configure(
+pub(crate) fn configure(
     gpu: &Gpu,
     surface: &wgpu::Surface,
     window: &Window,
@@ -531,11 +541,7 @@ impl App {
         let window = open.window.clone();
         for action in open.viewer().take_actions() {
             match action {
-                Action::ToggleFullscreen => {
-                    let full = window.fullscreen().is_some();
-                    let new = (!full).then_some(Fullscreen::Borderless(None));
-                    window.set_fullscreen(new);
-                }
+                Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
                 Action::PickFolder(target) => {
                     let proxy = self.proxy.clone();
@@ -851,6 +857,7 @@ impl Running {
             tabs: vec![Tab { title, viewer }],
             active: 0,
             window,
+            span: None,
             surface,
             config,
             cursor: [0.0; 2],
@@ -947,7 +954,76 @@ impl Running {
     }
 
     fn window(&mut self, id: WindowId) -> Option<&mut OpenWindow> {
-        self.windows.iter_mut().find(|open| open.window.id() == id)
+        self.windows.iter_mut().find(|open| {
+            let part = open.span.as_ref().is_some_and(|span| span.has(id));
+            open.window.id() == id || part
+        })
+    }
+
+    fn toggle_fullscreen(&mut self, event_loop: &ActiveEventLoop, id: WindowId) {
+        self.shared.set_screens(screens(event_loop));
+        let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) else {
+            return;
+        };
+        if open.span.is_some() {
+            return self.end_span(id);
+        }
+        if open.window.fullscreen().is_some() {
+            return open.window.set_fullscreen(None);
+        }
+        let here = open.window.current_monitor();
+        let here = here.map(|monitor| screen_name(&monitor));
+        let Some(chosen) = self.shared.screens_for(here.as_deref()) else {
+            let full = Fullscreen::Borderless(None);
+            return open.window.set_fullscreen(Some(full));
+        };
+        let parts = GpuParts {
+            instance: &self.instance,
+            gpu: &self.gpu,
+            format: self.format,
+        };
+        match Span::open(event_loop, &parts, &open.window, &chosen) {
+            Ok(span) => {
+                let scale = open.window.scale_factor() as f32;
+                for tab in &mut open.tabs {
+                    span.fit(&mut tab.viewer, scale);
+                }
+                open.span = Some(span);
+                // The keys go to it.
+                open.window.focus_window();
+                open.window.request_redraw();
+            }
+            Err(error) => {
+                let full = Fullscreen::Borderless(None);
+                open.window.set_fullscreen(Some(full));
+                self.shared.report_problem(&error);
+            }
+        }
+    }
+
+    /// Only one window again, as it was before.
+    fn end_span(&mut self, id: WindowId) {
+        let Some(open) = self.window(id) else { return };
+        if open.span.take().is_none() {
+            return;
+        }
+        for tab in &mut open.tabs {
+            tab.viewer.set_room(None);
+        }
+        open.window.set_fullscreen(None);
+        let id = open.window.id();
+        self.resize(id);
+    }
+
+    /// Screens were connected or taken away. One picture for screens that are not there any
+    /// more cannot stay.
+    fn look_at_screens(&mut self, event_loop: &ActiveEventLoop) {
+        let now = screens(event_loop);
+        if self.shared.set_screens(now) {
+            let spanned = self.windows.iter().filter(|open| open.span.is_some());
+            let spanned: Vec<WindowId> = spanned.map(|open| open.window.id()).collect();
+            spanned.into_iter().for_each(|id| self.end_span(id));
+        }
     }
 
     fn add_tab(&mut self, id: WindowId, view: ViewId, title: String) {
@@ -958,6 +1034,9 @@ impl Running {
         let scale = open.window.scale_factor() as f32;
         let mut viewer = Viewer::with_id(&self.shared, view, size, scale);
         viewer.allow_windows(!self.one_window);
+        if let Some(span) = &open.span {
+            span.fit(&mut viewer, scale);
+        }
         viewer.follow(open.viewer());
         // Beside the one it came from.
         open.active += 1;
@@ -1071,6 +1150,14 @@ impl Running {
             if let Some(surface) = &open.surface {
                 surface.configure(&device, &open.config);
             }
+            if let Some(span) = &open.span {
+                // Its picture is as large as all screens.
+                let scale = open.window.scale_factor() as f32;
+                for tab in &mut open.tabs {
+                    span.fit(&mut tab.viewer, scale);
+                }
+                return open.window.request_redraw();
+            }
             let size = [size.width as f32, size.height as f32];
             let scale = open.window.scale_factor() as f32;
             for tab in &mut open.tabs {
@@ -1080,10 +1167,27 @@ impl Running {
         open.window.request_redraw();
     }
 
+    fn resize_part(&mut self, id: WindowId, part: WindowId) {
+        let parts = GpuParts {
+            instance: &self.instance,
+            gpu: &self.gpu,
+            format: self.format,
+        };
+        let mut windows = self.windows.iter_mut();
+        let open = windows.find(|open| open.window.id() == id);
+        if let Some(span) = open.and_then(|open| open.span.as_mut()) {
+            span.resize(&parts, part);
+        }
+        self.redraw_all();
+    }
+
     /// Takes the engine's news. Also called while no window can draw, or the
     /// user would not hear of them.
     fn poll(&mut self, now: f64) {
-        let active = self.windows.iter().any(|open| open.window.has_focus());
+        let active = self.windows.iter().any(|open| {
+            let others = open.span.as_ref().is_some_and(Span::has_focus);
+            open.window.has_focus() || others
+        });
         self.shared.set_active(active);
         let tabs = self.windows.iter_mut().flat_map(|w| &mut w.tabs);
         let mut viewers: Vec<&mut Viewer> = tabs.map(|tab| &mut tab.viewer).collect();
@@ -1122,9 +1226,14 @@ impl Running {
             }
         }
         let viewer = &mut open.tabs[open.active].viewer;
-        viewer.set_insets(insets);
-        if viewer.has_popup() {
-            viewer.set_off_screen(platform::off_screen(&open.window));
+        match &open.span {
+            Some(_) => viewer.set_off_screen([0.0; 4]),
+            None => {
+                viewer.set_insets(insets);
+                if viewer.has_popup() {
+                    viewer.set_off_screen(platform::off_screen(&open.window));
+                }
+            }
         }
         viewer.set_tabs(&titles, open.active);
         let wait = scope("wait for the screen");
@@ -1158,7 +1267,19 @@ impl Running {
             format: Some(self.format),
             ..Default::default()
         });
-        let next = viewer.frame(&mut self.shared, &view, now);
+        let next = match &open.span {
+            None => viewer.frame(&mut self.shared, &view, now),
+            Some(span) => {
+                let next = viewer.frame(&mut self.shared, &span.canvas.view(), now);
+                let parts = GpuParts {
+                    instance: &self.instance,
+                    gpu: &self.gpu,
+                    format: self.format,
+                };
+                span.show(&parts, &view);
+                next
+            }
+        };
         let is_main = viewer.id() == MAIN_VIEW;
         let mut starting = false;
         if let Some(start) = self.start_screen.as_mut().filter(|_| is_main) {
@@ -1183,6 +1304,8 @@ impl Running {
         let typing = viewer.wants_text() && !platform::ONE_WINDOW;
         if typing != open.typing {
             open.window.set_ime_allowed(typing);
+            let others = open.span.iter().flat_map(Span::windows);
+            others.for_each(|window| window.set_ime_allowed(typing));
             open.typing = typing;
         }
         let light = Some(self.shared.is_light());
@@ -1194,6 +1317,8 @@ impl Running {
         let bare = viewer.hides_cursor();
         if bare != open.bare {
             open.window.set_cursor_visible(!bare);
+            let others = open.span.iter().flat_map(Span::windows);
+            others.for_each(|window| window.set_cursor_visible(!bare));
             open.bare = bare;
         }
         open.window.pre_present_notify();
@@ -1224,14 +1349,6 @@ fn window_theme(light: bool) -> Theme {
     } else {
         Theme::Dark
     }
-}
-
-/// The name that the system has for a screen, and where it is, because two of the same kind
-/// have the same name.
-fn screen_name(screen: &MonitorHandle) -> String {
-    let at = screen.position();
-    let name = screen.name().unwrap_or_default();
-    format!("{name} at {}, {}", at.x, at.y)
 }
 
 fn point(position: PhysicalPosition<f64>) -> Point {
@@ -1351,6 +1468,23 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(open) = running.window(id) else {
             return;
         };
+        // One of several that show the same picture: only where something happens differs.
+        let part = id;
+        let id = open.window.id();
+        let corner = open.span.as_ref().map(|span| span.corner_of(part));
+        let corner = corner.unwrap_or_default();
+        if part != id {
+            match event {
+                WindowEvent::RedrawRequested => return open.window.request_redraw(),
+                WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                    return running.resize_part(id, part);
+                }
+                WindowEvent::CloseRequested => return running.end_span(id),
+                // The window with the controls says it for all.
+                WindowEvent::Occluded(_) => return,
+                _ => {}
+            }
+        }
         let (mouse, cursor) = (PointerKind::Mouse, open.cursor);
         let typing = open.viewer().wants_text();
         let input = match event {
@@ -1374,6 +1508,7 @@ impl ApplicationHandler<UserEvent> for App {
                 open.window.request_redraw();
                 running.set_in_front(true);
                 running.came_back();
+                running.look_at_screens(event_loop);
                 return;
             }
             WindowEvent::Occluded(occluded) => {
@@ -1395,7 +1530,8 @@ impl ApplicationHandler<UserEvent> for App {
             }
             WindowEvent::CursorLeft { .. } => Input::Cancel,
             WindowEvent::CursorMoved { position, .. } => {
-                open.cursor = point(position);
+                let [x, y] = point(position);
+                open.cursor = [x + corner[0], y + corner[1]];
                 Input::Move(mouse, MOUSE, open.cursor)
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -1415,7 +1551,8 @@ impl ApplicationHandler<UserEvent> for App {
                 Input::Magnify(cursor, (1.0 + delta as f32).max(0.1))
             }
             WindowEvent::Touch(touch) => {
-                let at = point(touch.location);
+                let [x, y] = point(touch.location);
+                let at = [x + corner[0], y + corner[1]];
                 let kind = PointerKind::Touch;
                 match touch.phase {
                     TouchPhase::Started => Input::Down(kind, touch.id, at),

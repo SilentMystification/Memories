@@ -3,6 +3,7 @@
 use crate::appear::Drawer;
 use crate::icons::Icon;
 use crate::prompts::Prompt;
+use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -135,6 +136,8 @@ pub struct Panel {
     pub drawer: Drawer,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
+    /// Other screens are beside it, which it leaves free.
+    pub apart: bool,
     /// Whether the debug overlay is on. Not a preference: it ends with the app.
     pub overlay: bool,
     /// Whether the bar with all months is there, by itself or because the user wants it.
@@ -194,6 +197,8 @@ const FACE_MODEL: Id = 1769;
 const FORGET_FACES: Id = 1662;
 const CHOOSE_MODEL: Id = 1663;
 const TIMELINE: Id = 1610;
+/// One for each screen.
+const SCREENS: Id = 1670;
 
 /// For downloads, rounded up.
 fn megabytes(bytes: u64) -> u64 {
@@ -229,6 +234,7 @@ pub struct Shown<'a> {
     pub searched: bool,
     /// Groups that others were merged into.
     pub merged: usize,
+    pub screens: &'a [Screen],
     pub face_model: Option<&'a FaceModelNews>,
     /// Some were found.
     pub faces: bool,
@@ -242,6 +248,11 @@ impl Panel {
     }
 
     pub fn rect(&self, [w, h]: [f32; 2], scale: f32) -> Rect {
+        if self.apart {
+            let width = WIDTH * scale;
+            let edge = w - self.insets[2];
+            return Rect::new(edge - width * self.drawer.shown(), 0.0, width, h);
+        }
         let width = (WIDTH * scale + self.insets[2]).min(w);
         Rect::new(w - width * self.drawer.shown(), 0.0, width, h)
     }
@@ -270,6 +281,7 @@ impl Panel {
         ui.surface(panel, 0.0);
         let mut change = None;
         let [_, above, beside, below] = self.insets;
+        let beside = if self.apart { 0.0 } else { beside };
         let left = panel.x + PADDING * s;
         let width = panel.w - 2.0 * PADDING * s - beside;
         let target = TARGET * s;
@@ -636,6 +648,32 @@ impl Panel {
                         change = Some(Change::Update);
                     }
                     y += target + gap;
+                }
+
+                // One alone is always all of it.
+                if shared.screens.len() > 1 {
+                    heading(ui, &mut y, "Full screen on several screens");
+                    for (i, screen) in shared.screens.iter().enumerate() {
+                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        let on = preferences.screens.contains(&screen.name);
+                        let name = format!("Screen {}", i + 1);
+                        if ui.toggle(SCREENS + i as Id, toggle, &name, &screen.label, on) {
+                            let mut new = preferences.clone();
+                            match on {
+                                true => new.screens.retain(|other| *other != screen.name),
+                                false => new.screens.push(screen.name.clone()),
+                            }
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += toggle.h + gap;
+                    }
+                    let known = |screen: &&Screen| preferences.screens.contains(&screen.name);
+                    let text = match shared.screens.iter().filter(known).count() {
+                        0 | 1 => "Turn on two or more. Each window uses one screen now",
+                        _ => "F11 shows one picture on all of them",
+                    };
+                    ui.label(text, left, y + 6.0 * s, width, 12.0, 0.7);
+                    y += 24.0 * s;
                 }
 
                 heading(ui, &mut y, "This computer");

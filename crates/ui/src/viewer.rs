@@ -209,6 +209,8 @@ pub struct Viewer {
     scale: f32,
     /// Parts of the window that the system covers: left, top, right, bottom.
     insets: [f32; 4],
+    /// See [`Viewer::set_room`].
+    room: Option<[f32; 2]>,
     /// Parts of the window beyond the edge of the screen, in the same order.
     off_screen: [f32; 4],
     /// The system can open more than one window.
@@ -354,6 +356,7 @@ impl Viewer {
             size,
             scale,
             insets: [0.0; 4],
+            room: None,
             off_screen: [0.0; 4],
             windows: true,
             tabs: Tabs::default(),
@@ -449,6 +452,22 @@ impl Viewer {
         self.panel.insets = insets;
         self.help.insets = insets;
         self.arrivals.insets = insets;
+    }
+
+    /// The window is larger than the screen in its middle, which the controls and an opened
+    /// photo should fit into. See [`crate::screens`].
+    pub fn set_room(&mut self, room: Option<[f32; 2]>) {
+        self.room = room;
+        self.camera.set_room(room);
+        let apart = room.is_some();
+        (self.panel.apart, self.help.apart, self.arrivals.apart) = (apart, apart, apart);
+    }
+
+    /// Where one photo at a time is shown.
+    fn stage(&self) -> Rect {
+        let [w, h] = self.size;
+        let [own_w, own_h] = self.room.unwrap_or(self.size);
+        Rect::new((w - own_w) / 2.0, (h - own_h) / 2.0, own_w, own_h)
     }
 
     /// A menu or question is open, for which [`Viewer::set_off_screen`] matters.
@@ -1576,11 +1595,10 @@ impl Viewer {
     fn place_of_slide(&self, photo: PhotoId) -> Option<Place> {
         let photos = &self.scene.snapshot.photos;
         let row = photos.position(photo)?;
-        let [w, h] = self.size;
         Some(Place {
             photo,
             pixels: (photos.width[row].max(1), photos.height[row].max(1)),
-            rect: Rect::new(0.0, 0.0, w, h),
+            rect: self.stage(),
             part: None,
         })
     }
@@ -3748,7 +3766,7 @@ impl Viewer {
             Some(show) => {
                 let place = self.place_of_slide(self.scene.photo_id(index))?;
                 let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
-                let scale = (self.size[0] / w).min(self.size[1] / h);
+                let scale = (place.rect.w / w).min(place.rect.h / h);
                 let slide = show.slides().last().copied()?;
                 self.screen.quad(&PhotoQuad {
                     center: place.rect.center(),
@@ -4820,6 +4838,7 @@ impl Viewer {
                 update: shared.update.as_ref(),
                 searched: self.examples.iter().any(|example| example.times > 0),
                 merged: merges::count(&self.scene),
+                screens: &shared.screens,
                 face_model: shared.face_model.as_ref(),
                 faces: !self.scene.snapshot.photos.faces.is_empty(),
                 backups: &shared.backups,

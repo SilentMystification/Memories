@@ -969,6 +969,7 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         lines.map(str::to_owned).collect()
     };
     (out.silenced, out.skipped) = (list("silenced"), list("skipped"));
+    out.screens = list("screens");
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
         out.library = Some(path.into());
     }
@@ -2999,6 +3000,7 @@ impl Coordinator {
                 new.timeline.map_or(String::new(), |on| on.to_string()),
             ),
             ("silenced", new.silenced.join("\n")),
+            ("screens", new.screens.join("\n")),
             ("log_console", new.log.console.to_string()),
             ("log_file", new.log.file.to_string()),
             ("skipped", new.skipped.join("\n")),

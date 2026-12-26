@@ -5,6 +5,7 @@
 mod place;
 mod platform;
 mod screenshot;
+mod span;
 mod system;
 mod window;
 

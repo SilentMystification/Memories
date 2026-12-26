@@ -41,6 +41,8 @@ pub struct Camera {
     /// Around a single photo, if that is all there is to see.
     pub frame: Option<Frame>,
     size: [f32; 2],
+    /// What everything is fitted into, around the middle, if that is not the whole window.
+    room: Option<[f32; 2]>,
     /// Canvas position that was zoomed around or flown to last.
     zoom_point: [f64; 2],
     /// Seconds for which a pinch counts as going on; negative when outwards.
@@ -95,6 +97,7 @@ impl Camera {
             extent: 1.0,
             frame: None,
             size,
+            room: None,
             zoom_point: [0.0; 2],
             pinching: 0.0,
             flying: false,
@@ -103,6 +106,10 @@ impl Camera {
 
     pub fn resize(&mut self, size: [f32; 2]) {
         self.size = size;
+    }
+
+    pub fn set_room(&mut self, room: Option<[f32; 2]>) {
+        self.room = room;
     }
 
     fn center(&self) -> [f64; 2] {
@@ -262,7 +269,8 @@ impl Camera {
     }
 
     fn fit(&self, width: f64, height: f64) -> f64 {
-        (self.size[0] as f64 / width).min(self.size[1] as f64 / height) * 0.9
+        let [w, h] = self.room.unwrap_or(self.size);
+        (w as f64 / width).min(h as f64 / height) * 0.9
     }
 
     /// Between seeing the whole photo and seeing its pixels as they are.
