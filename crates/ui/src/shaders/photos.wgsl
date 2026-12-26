@@ -308,6 +308,9 @@ fn stored(at: vec2f, turn: u32) -> vec2f {
     }
 }
 
+// Added to the label of a photo that has no frame and no round corners.
+const BARE = 256u;
+
 @vertex
 fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let photo = photos[i];
@@ -328,9 +331,13 @@ fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) 
 
 @fragment
 fn photo_fragment(in: Varying) -> @location(0) vec4f {
+    let color = sampled(in.uv, in.layer, dpdx(in.uv), dpdy(in.uv), in.bounds);
+    if in.label >= BARE {
+        let beyond = rounded_box(in.from_center, in.half_size, 0.0);
+        return vec4f(color.rgb, in.alpha * clamp(0.5 - beyond, 0.0, 1.0));
+    }
     let radius = min(min(in.half_size.x, in.half_size.y) * 0.04, 6.0);
     let edge = rounded_box(in.from_center, in.half_size, radius);
-    let color = sampled(in.uv, in.layer, dpdx(in.uv), dpdy(in.uv), in.bounds);
     let shown = outlined(color, -edge, in.half_size, in.label);
     return vec4f(shown, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
 }

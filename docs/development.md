@@ -148,6 +148,10 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Turn or flip photos | menu | menu | R, Shift+R |
 | Crop, straighten, light and colors of a photo | "Crop, turn and colors…" in the menu | the same | C; then Tab, left and right; R turns, Space compares, Enter is done, Escape cancels |
 | Copy the changes to other photos; back to the original | menu | menu | Ctrl+C, Ctrl+V |
+| Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | A |
+| Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
+| In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
+| Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | S, then Tab |
 | What came with an import; set a camera or date | "What came with each import" in the settings; it opens by itself in large windows | the same | S, then Tab |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |

@@ -30,6 +30,7 @@ mod renderer;
 mod review;
 mod shape;
 mod shared;
+mod slideshow;
 mod stereo;
 mod text;
 pub mod theme;

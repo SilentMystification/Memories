@@ -158,6 +158,37 @@ pub struct Preferences {
     pub export: ExportChoices,
     /// What is logged. Only the UI interprets it.
     pub log: Levels,
+    pub slides: Slides,
+}
+
+/// How a slideshow goes, and where which one was.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Slides {
+    /// Seconds for each photo.
+    pub seconds: u16,
+    /// In random order.
+    pub shuffled: bool,
+    /// Shows that begin together.
+    pub places: Vec<SlidesPlace>,
+}
+
+/// A slideshow of a group on a screen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlidesPlace {
+    /// The number of the group of the user, or `None` for the whole library.
+    pub group: Option<u32>,
+    /// The name that the system has for the screen.
+    pub screen: String,
+}
+
+impl Default for Slides {
+    fn default() -> Self {
+        Self {
+            seconds: 7,
+            shuffled: false,
+            places: Vec::new(),
+        }
+    }
 }
 
 impl Preferences {
@@ -200,6 +231,7 @@ impl Default for Preferences {
             backup: None,
             export: ExportChoices::default(),
             log: Levels::OFF,
+            slides: Slides::default(),
         }
     }
 }

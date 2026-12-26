@@ -30,6 +30,9 @@ pub enum Change {
     Import,
     /// What came with each import.
     Arrivals,
+    /// Remember the slideshows that run now, or start those.
+    KeepSlides,
+    StartSlides,
     /// Choose a catalog of Lightroom.
     Lightroom,
     /// Follow this one no more.
@@ -153,6 +156,7 @@ const TABS: Id = 80;
 const EXPORT: Id = 84;
 const EXPORT_CHANGES: Id = 4100;
 const ARRIVALS: Id = 4101;
+const SLIDES: Id = 4102;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
@@ -683,6 +687,27 @@ impl Panel {
                     let import = Rect::new(left, y, width, target);
                     if ui.button(54, import, None, "Import from Lightroom", false) {
                         change = Some(Change::Lightroom);
+                    }
+                    y += target + gap;
+                }
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    let places = preferences.slides.places.len();
+                    if places > 0 {
+                        let rect = Rect::new(left, y, width, target);
+                        let label = match places {
+                            1 => "Start the remembered slideshow".to_owned(),
+                            _ => format!("Start the {places} remembered slideshows"),
+                        };
+                        if ui.button(SLIDES + 1, rect, None, &label, false) {
+                            change = Some(Change::StartSlides);
+                        }
+                        y += target + gap;
+                    }
+                    let note = "Which group plays in which window, on which screen";
+                    let at = [left, y, width];
+                    let texts = ["Remember slideshows", note];
+                    if row_button(ui, SLIDES, at, texts, "Remember") {
+                        change = Some(Change::KeepSlides);
                     }
                     y += target + gap;
                 }

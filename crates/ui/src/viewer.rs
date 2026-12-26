@@ -12,18 +12,19 @@ use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
 use crate::library::Library;
-use crate::menu::{own_group, own_value, Choice, Menu};
+use crate::menu::{own_group, own_value, whole_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
-    group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
+    group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
-use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker};
+use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
 use crate::review::{self, Order, Reviewing};
 use crate::shape::{Effect, Shapes};
 use crate::shared::Shared;
+use crate::slideshow::{self, Show};
 use crate::stereo::{Eyes, Mode};
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
@@ -126,6 +127,11 @@ pub enum Action {
     /// The tab in front, or the window if it is the only one.
     CloseWindow,
     ToggleFullscreen,
+    /// The same as [`Action::OpenWindow`], and a slideshow begins there.
+    OpenSlides(ViewId, String),
+    /// Remember which group is shown on which screen now, or show all of that again.
+    KeepSlides,
+    StartSlides,
     /// Open this file in the program that the user has for it.
     OpenFile(PathBuf),
 }
@@ -234,6 +240,12 @@ pub struct Viewer {
     dialog: Option<Dialog>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
+    /// Photos one after the other, in front of everything.
+    show: Option<Show>,
+    /// A slideshow begins with the first photos.
+    show_begins: bool,
+    /// The group of the user that this window was opened for.
+    bound: Option<u32>,
     /// The changes of a photo were copied, see [`Shared::copied`].
     has_copied: bool,
     /// Changes a photo, in front of everything but a question.
@@ -337,6 +349,9 @@ impl Viewer {
             review: None,
             editor: None,
             has_copied: false,
+            show: None,
+            show_begins: false,
+            bound: shared.bound(id),
             review_shapes: 0,
             finder: Finder::default(),
             eyes: Eyes::default(),
@@ -617,6 +632,12 @@ impl Viewer {
         shared
             .engine
             .take_back(std::mem::replace(&mut self.scene, scene));
+        if let Some(show) = &mut self.show {
+            show.follow(&self.scene);
+            if show.is_empty() {
+                show.close();
+            }
+        }
         self.motion.place(&self.scene);
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
@@ -667,6 +688,9 @@ impl Viewer {
             self.first_tap = None;
         }
         self.screen.stir();
+        if let Some(show) = &mut self.show {
+            show.stir();
+        }
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
@@ -910,7 +934,167 @@ impl Viewer {
 
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
-        self.review.is_some() || self.editor.is_some()
+        self.review.is_some() || self.editor.is_some() || self.show.is_some()
+    }
+
+    /// Shows photos one after the other, beginning with one of them.
+    fn start_show(&mut self, shared: &Shared, source: slideshow::Source, first: Option<PhotoId>) {
+        let slides = &shared.preferences.slides;
+        // Several windows that begin together must not have the same order.
+        let random =
+            (self.now.to_bits() ^ (self.id as u64) << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut show = Show::new(source, slides.seconds, slides.shuffled, random);
+        show.begin(&self.scene, first);
+        if show.is_empty() {
+            return self.show_message("There are no photos to show".into());
+        }
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.show = Some(show);
+    }
+
+    fn start_usual_show(&mut self, shared: &Shared) {
+        let source = match self.choosing.len() {
+            0 | 1 => slideshow::Source::All,
+            _ => slideshow::Source::Some(self.choosing.photos()),
+        };
+        let first = self.subject().map(|index| self.scene.photo_id(index));
+        self.start_show(shared, source, first);
+    }
+
+    /// Begins a slideshow of the window as soon as there are photos in it.
+    pub fn begin_slides(&mut self) {
+        self.show_begins = true;
+    }
+
+    /// The group whose slideshow runs here, `None` for all photos. For remembering it.
+    pub fn slides(&self) -> Option<Option<u32>> {
+        let show = self.show.as_ref().filter(|show| show.is_open())?;
+        let whole = show.source == slideshow::Source::All;
+        (whole && (self.bound.is_some() || self.is_main())).then_some(self.bound)
+    }
+
+    /// The photo that a slideshow is at.
+    pub fn slide(&self) -> Option<PhotoId> {
+        self.show.as_ref()?.current()
+    }
+
+    /// A slideshow runs, so the screen must stay on.
+    pub fn keeps_awake(&self) -> bool {
+        self.show
+            .as_ref()
+            .is_some_and(|show| show.is_open() && !show.paused)
+    }
+
+    /// The mouse would only be in the way.
+    pub fn hides_cursor(&self) -> bool {
+        self.show.as_ref().is_some_and(Show::is_quiet)
+    }
+
+    fn show_wish(&mut self, shared: &mut Shared, wish: slideshow::Wish) {
+        match wish {
+            slideshow::Wish::Close => self.end_show(),
+            slideshow::Wish::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            slideshow::Wish::Pace(seconds, shuffled) => {
+                if let Some(show) = &mut self.show {
+                    show.set_pace(&self.scene, seconds, shuffled);
+                }
+                // The next one begins like this one.
+                let mut new = shared.preferences.clone();
+                (new.slides.seconds, new.slides.shuffled) = (seconds, shuffled);
+                shared.set_preferences(new);
+            }
+        }
+    }
+
+    fn end_show(&mut self) {
+        if let Some(show) = &mut self.show {
+            show.close();
+            self.interaction.focus = None;
+        }
+    }
+
+    fn show_key(&mut self, key: Key) {
+        let Some(show) = &mut self.show else { return };
+        show.stir();
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+            }
+            Key::Space => show.paused = !show.paused,
+            Key::Left | Key::Right => show.step(key == Key::Right),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            _ => self.end_show(),
+        }
+    }
+
+    /// Of the photo that a slideshow is at, if it is a video.
+    fn film_of_show(&self) -> Option<usize> {
+        let photo = self.show.as_ref()?.current()?;
+        let photos = &self.scene.snapshot.photos;
+        let row = photos.position(photo).filter(|row| photos.is_video(*row))?;
+        let mut all = self.scene.layout.photos.iter();
+        all.position(|placed| placed.row as usize == row)
+    }
+
+    fn place_of_slide(&self, photo: PhotoId) -> Option<Place> {
+        let photos = &self.scene.snapshot.photos;
+        let row = photos.position(photo)?;
+        let [w, h] = self.size;
+        Some(Place {
+            photo,
+            pixels: (photos.width[row].max(1), photos.height[row].max(1)),
+            rect: Rect::new(0.0, 0.0, w, h),
+        })
+    }
+
+    fn is_slide_ready(&self, shared: &Shared, photo: PhotoId) -> bool {
+        self.place_of_slide(photo).is_none_or(|place| {
+            let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
+            let scale = (self.size[0] / w).min(self.size[1] / h);
+            let max = shared.preferences.settings.max_thumb;
+            shared
+                .photos
+                .is_sharp(photo, place.pixels, w.max(h) * scale, max)
+        })
+    }
+
+    fn update_show(&mut self, shared: &Shared, seconds: f64) -> bool {
+        if self.show_begins && !self.scene.base.is_empty() {
+            self.show_begins = false;
+            self.start_show(shared, slideshow::Source::All, None);
+        }
+        let film = self.film_of_show();
+        let ready =
+            |photo: Option<PhotoId>| photo.is_some_and(|photo| self.is_slide_ready(shared, photo));
+        let Some(show) = &self.show else {
+            return false;
+        };
+        let (here, next) = (ready(show.current()), ready(show.coming()));
+        let Some(show) = &mut self.show else {
+            return false;
+        };
+        let mut plays = false;
+        if film.is_some() && self.screen.index() == film && self.screen.is_ready() {
+            let ended = self.screen.state().ended;
+            if !show.started && !show.paused {
+                show.started = true;
+                self.screen.toggle();
+            } else if show.started && ended {
+                show.film_ended();
+            } else if show.started && self.screen.state().playing == show.paused {
+                self.screen.toggle();
+            }
+            plays = show.started && !ended;
+        }
+        show.update(seconds, here, next, plays);
+        let busy = show.is_busy();
+        self.show.take_if(|show| show.is_gone());
+        busy
     }
 
     fn open_editor(&mut self, shared: &Shared, index: usize) {
@@ -1888,6 +2072,29 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::SlidesChosen(_) => self.start_usual_show(shared),
+            Choice::Slides(index) => {
+                let group = &self.scene.layout.groups[index as usize];
+                let name = group.name;
+                let title = self.scene.labels[index as usize].clone();
+                if !self.windows {
+                    return self.start_show(shared, slideshow::Source::Group(name), None);
+                }
+                // In a window of its own, which can go to another screen.
+                let value = whole_value(&self.scene, index);
+                let view = View {
+                    title: title.clone(),
+                    photos: match value {
+                        Some(_) => Vec::new(),
+                        None => self.scene.photos_in(index),
+                    },
+                    value,
+                    criteria: Vec::new(),
+                };
+                let id = shared.new_view();
+                self.actions.push(Action::OpenSlides(id, title));
+                shared.open_view(id, view);
+            }
             Choice::Turn(index, clockwise) => {
                 self.change_photos(shared, index, EditChange::Turn(clockwise));
             }
@@ -1998,13 +2205,18 @@ impl Viewer {
             }
             Choice::GroupWindow(index) | Choice::GroupTab(index) => {
                 let group = &self.scene.layout.groups[index as usize];
-                let photos = self.scene.photos_in(index);
+                // One of the user keeps up with what is added to it.
+                let value = whole_value(&self.scene, index);
+                let photos = match value {
+                    Some(_) => Vec::new(),
+                    None => self.scene.photos_in(index),
+                };
                 // What is grouped inside stays grouped.
                 let inner = self.scene.criteria.iter().skip(group.depth as usize);
                 let view = View {
                     title: self.scene.labels[index as usize].clone(),
                     photos,
-                    value: None,
+                    value,
                     criteria: inner.copied().collect(),
                 };
                 self.open_view(shared, view, window);
@@ -2020,7 +2232,7 @@ impl Viewer {
         } else {
             Action::OpenTab(id, title)
         });
-        shared.engine.open_view(id, view);
+        shared.open_view(id, view);
     }
 
     fn show_group(&mut self, index: u32) {
@@ -2126,6 +2338,9 @@ impl Viewer {
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
         }
+        if self.show.as_ref().is_some_and(Show::is_open) {
+            return self.show_key(key);
+        }
         match key {
             Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
                 self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
@@ -2208,6 +2423,7 @@ impl Viewer {
                     self.open_editor(shared, index);
                 }
             }
+            Key::Slides => self.start_usual_show(shared),
             Key::CopyEdit => {
                 if let Some(index) = self.subject() {
                     self.copy_edit(shared, index);
@@ -2420,7 +2636,8 @@ impl Viewer {
         busy |= self.tabs.shown != goal;
         // Nothing moves away while the user drags or watches a flight.
         // The cursor of the picker blinks.
-        let waiting = self.picker.is_some();
+        // The next photo of a slideshow comes by time.
+        let waiting = self.picker.is_some() || self.show.is_some();
         // Zoomed out by hand: it is one of many again, and only selected.
         if !self.is_single() && self.camera.target().zoom < self.opened_zoom / 3.0 {
             self.focused = None;
@@ -2458,6 +2675,7 @@ impl Viewer {
         let (changing, swaying) = self.update_eyes(shared, seconds, now);
         busy |= changing;
         let drifting = drifting || swaying;
+        busy |= self.update_show(shared, seconds);
         busy |= self.update_screen(shared, seconds, now, moving);
         if self.is_main() {
             let turning = shared.preferences.moves();
@@ -2539,7 +2757,22 @@ impl Viewer {
             // What the canvas needs is loaded, but nothing of it is seen.
             plan.draw_nothing();
         }
-        let reviewing = review.is_some() || edited.is_some();
+        let slides = self.show.as_ref().filter(|_| shared.absence.is_none());
+        if let Some(show) = slides {
+            let mut places: Vec<(Place, f32)> = Vec::new();
+            for slide in show.slides() {
+                let place = self.place_of_slide(slide.photo);
+                places.extend(place.map(|place| (place, slide.opacity * show.shown())));
+            }
+            let coming = show.coming().and_then(|photo| self.place_of_slide(photo));
+            places.extend(coming.map(|place| (place, 0.0)));
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared
+                .photos
+                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
+        }
+        let showing = slides.is_some();
+        let reviewing = review.is_some() || edited.is_some() || showing;
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -2598,8 +2831,23 @@ impl Viewer {
             false => self.eye_quads(shared, now),
         };
         plan.quads.extend(eyes.iter().map(|(_, quad)| *quad));
-        let film = self.screen.index().filter(|_| !reviewing);
-        let film = film.and_then(|index| self.screen.quad(&self.whole_photo(index)));
+        let film = self.screen.index().filter(|_| !reviewing || showing);
+        let film = film.and_then(|index| match &self.show {
+            None => self.screen.quad(&self.whole_photo(index)),
+            Some(show) => {
+                let place = self.place_of_slide(self.scene.photo_id(index))?;
+                let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
+                let scale = (self.size[0] / w).min(self.size[1] / h);
+                let slide = show.slides().last().copied()?;
+                self.screen.quad(&PhotoQuad {
+                    center: place.rect.center(),
+                    size: [w * scale, h * scale],
+                    alpha: slide.opacity * show.shown(),
+                    turn: BARE,
+                    ..Default::default()
+                })
+            }
+        });
         let film_at = plan.quads.len() as u32;
         plan.quads.extend(film);
         let edited_at = plan.quads.len() as u32;
@@ -2735,11 +2983,16 @@ impl Viewer {
         let index = index.filter(|index| {
             *index < self.scene.base.len() && self.scene.is_video(*index) && !self.is_covered()
         });
+        let index = index.or_else(|| self.film_of_show());
         let subject = index.map(|index| (index, self.scene.photo_id(index)));
         if let Some(video) = self.screen.look_at(subject, now) {
             shared.engine.open_video(video);
         }
+        let in_show = self.show.is_some();
         let longest = index.map_or(0.0, |index| {
+            if in_show {
+                return self.size[0].max(self.size[1]);
+            }
             let photo = &self.scene.base[index];
             photo.width.max(photo.height) * self.camera.view.zoom as f32
         });
@@ -3155,6 +3408,7 @@ impl Viewer {
     fn use_tool(&mut self, shared: &mut Shared, tool: Tool) {
         match tool {
             Tool::AddFolder => self.actions.push(Action::PickFolder(None)),
+            Tool::Slides => self.start_usual_show(shared),
             Tool::ShowAll => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
@@ -3257,6 +3511,24 @@ impl Viewer {
             }
             if let Some(act) = act {
                 self.review_act(shared, act);
+            }
+            return;
+        }
+        if let Some(own) = &mut self.show {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.block(window);
+            let black = [0.0, 0.0, 0.0, own.shown()];
+            ui.shapes.rounded(window, 0.0, black);
+            self.review_shapes = ui.shapes.list.len() as u32;
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let wish = own.draw(&mut ui, inside);
+            ui.inert = false;
+            ui.finish();
+            if let Some(wish) = wish {
+                self.show_wish(shared, wish);
             }
             return;
         }
@@ -3584,6 +3856,11 @@ impl Viewer {
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::KeepSlides) => self.actions.push(Action::KeepSlides),
+            Some(Change::StartSlides) => {
+                self.close_panels();
+                self.actions.push(Action::StartSlides);
+            }
             Some(Change::Arrivals) => {
                 self.close_panels();
                 self.arrivals.open(&self.scene.snapshot);

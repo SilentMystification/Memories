@@ -12,11 +12,13 @@ use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
     fields, Backup, Bring, Edit, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
-    Preferences, Progress, Scene, Shortage, Source, Spread, ViewId, Want, MAIN_VIEW,
+    Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View, ViewId, Want,
+    MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
 use memories_profile::scope;
+use std::collections::HashMap;
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -87,6 +89,8 @@ pub struct Shared {
     /// Originals in the last list that was sent.
     originals_sent: HashSet<(PhotoId, Source)>,
     last_view: ViewId,
+    /// Groups of the user, by the windows opened for them.
+    bound: HashMap<ViewId, u32>,
     /// Where photos are copied to if the user has not chosen a place.
     usual_library: PathBuf,
     /// The font that is there or on its way.
@@ -167,6 +171,7 @@ impl Shared {
             wants_sent: f64::MIN,
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
+            bound: HashMap::new(),
             usual_library: "Memories".into(),
             font: String::new(),
         }
@@ -331,6 +336,46 @@ impl Shared {
     /// When to call [`Shared::poll`] again even if the engine has no news.
     pub fn due(&self) -> Option<f64> {
         self.activity.due()
+    }
+
+    /// Shows that begin together: see [`memories_engine::SlidesPlace`].
+    pub fn slide_places(&self) -> Vec<SlidesPlace> {
+        self.preferences.slides.places.clone()
+    }
+
+    pub fn keep_slides(&mut self, places: Vec<SlidesPlace>) {
+        match places.len() {
+            0 => {
+                return self
+                    .notices
+                    .problem("No slideshow of a group of yours runs now")
+            }
+            1 => self
+                .notices
+                .confirm("The slideshow and its screen are remembered"),
+            count => {
+                let text = format!("{count} slideshows and their screens are remembered");
+                self.notices.confirm(&text);
+            }
+        }
+        let mut new = self.preferences.clone();
+        new.slides.places = places;
+        self.set_preferences(new);
+    }
+
+    /// A view of a group of the user, with its name. It follows the group.
+    pub fn open_group(&mut self, group: u32) -> Option<(ViewId, String)> {
+        let fields = &self.library.snapshot.fields;
+        let title = fields.value(group)?.name.clone();
+        let id = self.new_view();
+        let view = View {
+            title: title.clone(),
+            photos: Vec::new(),
+            value: Some(group),
+            criteria: Vec::new(),
+        };
+        self.open_view(id, view);
+        Some((id, title))
     }
 
     /// Does not show these notices any more.
@@ -553,6 +598,16 @@ impl Shared {
         by_name(&self.preferences.theme)
     }
 
+    pub(crate) fn open_view(&mut self, id: ViewId, view: View) {
+        self.bound.extend(view.value.map(|value| (id, value)));
+        self.engine.open_view(id, view);
+    }
+
+    /// The group of the user that a window was opened for.
+    pub(crate) fn bound(&self, view: ViewId) -> Option<u32> {
+        self.bound.get(&view).copied()
+    }
+
     pub(crate) fn new_view(&mut self) -> ViewId {
         self.last_view += 1;
         self.last_view
@@ -728,6 +783,7 @@ impl Shared {
     pub fn close(&mut self, window: &Viewer) {
         if window.id() != MAIN_VIEW {
             self.engine.close_view(window.id());
+            self.bound.remove(&window.id());
         }
         self.wants_changed |= self.wants.remove(&window.id()).is_some();
         self.send_wants(f64::MAX);

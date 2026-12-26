@@ -366,6 +366,16 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// Like [`Widgets::plain_button`], and shows whether it is on.
+    pub fn switch_button(&mut self, id: Id, rect: Rect, icon: Icon, on: bool) -> bool {
+        if on {
+            let s = self.scale;
+            let back = alpha(self.theme.accent, 0.45);
+            self.shapes.rounded(rect.inset(6.0 * s), 10.0 * s, back);
+        }
+        self.plain_button(id, rect, icon)
+    }
+
     /// An icon button whose icon is turned by an angle.
     pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
         let (clicked, reaction) = self.target(id, rect);

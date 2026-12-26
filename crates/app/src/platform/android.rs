@@ -167,3 +167,6 @@ pub fn album() -> Option<Arc<dyn Album>> {
 
 /// Call before looking for a GPU.
 pub fn prepare_gpu() {}
+
+/// The app is in front then, and Android keeps the screen on only for a while.
+pub fn keep_awake(_: bool) {}

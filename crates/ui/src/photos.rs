@@ -5,7 +5,7 @@ use crate::camera::{Camera, Movement};
 use crate::motion::Motion;
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
-use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker};
+use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE};
 use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
@@ -1398,6 +1398,93 @@ impl Photos {
             });
             plan.batches
                 .push((Images::Tier(tier_size), start..start + 1));
+        }
+        plan
+    }
+
+    /// Whether a photo is as sharp as this many pixels need it, or as it can be.
+    pub fn is_sharp(
+        &self,
+        photo: PhotoId,
+        pixels: (u32, u32),
+        longest: f32,
+        max: ThumbSize,
+    ) -> bool {
+        let (best, more) = best_size(max, pixels, longest);
+        if more && !self.unreadable.contains(&photo) {
+            return self.is_here(photo);
+        }
+        let slot = self
+            .tiers
+            .get(&best)
+            .and_then(|tier| tier.slots.get(&photo));
+        slot.is_some_and(|slot| self.versions.is_current(photo, slot.key)) || self.is_here(photo)
+    }
+
+    /// Photos in front of everything else, each in its place, from the sharpest picture that
+    /// there is. The last ones of `places` are only loaded if their opacity is 0.
+    pub fn plan_slides(
+        &mut self,
+        gpu: &Gpu,
+        places: &[(Place, f32)],
+        asked: &HashMap<PhotoId, u32>,
+        max: ThumbSize,
+        now: f64,
+    ) -> Plan {
+        let mut plan = self.plan_at(gpu, &[], max, now);
+        plan.busy |= !self.arriving.is_empty();
+        for (rank, (place, opacity)) in places.iter().enumerate() {
+            let photo = place.photo;
+            let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
+            let scale = (place.rect.w / w).min(place.rect.h / h);
+            let longest = w.max(h) * scale;
+            let soft = self.plan_at(gpu, std::slice::from_ref(place), max, now);
+            plan.wants.extend(soft.wants.iter().copied());
+            let pixels = place.pixels.0.max(place.pixels.1);
+            let (_, more) = best_size(max, place.pixels, longest);
+            if more && !self.unreadable.contains(&photo) && self.have(photo).is_none() {
+                let px = originals::step(pixels, longest.ceil() as u32);
+                plan.wants.push(Want {
+                    photo,
+                    source: Source::Original(asked.get(&photo).copied().unwrap_or(px)),
+                    rank: rank as u32,
+                    near: *opacity == 0.0,
+                });
+            }
+            let versions = &self.versions;
+            let sharp = self.originals.get_mut(&photo).map(|sharp| {
+                sharp.last_used = now;
+                sharp.shown.get_or_insert(now);
+                let image = &sharp.image;
+                versions.seen(photo, image.key, image.orientation)
+            });
+            let start = plan.quads.len() as u32;
+            let (images, quad) = match (sharp, soft.batches.first()) {
+                (Some((turn, part)), _) => {
+                    let texels = Texels::WHOLE.only(part);
+                    let quad = PhotoQuad {
+                        center: place.rect.center(),
+                        size: [w * scale, h * scale],
+                        uv: texels.uv,
+                        bounds: texels.bounds,
+                        layer: 0,
+                        alpha: *opacity,
+                        turn,
+                        angle: 0.0,
+                    };
+                    (Images::Original(photo), quad)
+                }
+                (None, Some((images, _))) => {
+                    let mut quad = soft.quads[0];
+                    quad.alpha *= opacity;
+                    (*images, quad)
+                }
+                (None, None) => continue,
+            };
+            // No color label either.
+            let turn = quad.turn & 0xFF | BARE;
+            plan.quads.push(PhotoQuad { turn, ..quad });
+            plan.batches.push((images, start..start + 1));
         }
         plan
     }

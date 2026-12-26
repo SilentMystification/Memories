@@ -111,3 +111,5 @@ pub fn prepare_gpu() {
         }
     }
 }
+
+pub fn keep_awake(_: bool) {}

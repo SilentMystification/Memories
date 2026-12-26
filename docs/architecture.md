@@ -172,6 +172,12 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 - Undo keeps the edits before and after. Changes can be copied to other photos; a crop is made smaller if it does not fit there. `is:edited` finds changed photos, and they have the label "Edited".
 - Pictures for 3D are shown flat once they are changed. Videos cannot be changed.
 
+**Slideshows.** A slideshow belongs to a window (`slideshow.rs` in `ui`), so windows on several screens show different groups at once, each at its own time.
+- "Slideshow of …" in the menu of a group opens a window for it. The view of a group of the user has its `value`, so photos that are added later are shown too. "Magfest" inside the year 2023 has no value of its own: it shows the photos that are in it now (`whole_value` in `menu.rs`).
+- The next photo is loaded while the current one is shown, and comes only once it is sharp; one that is still not there after 12 seconds comes anyway. A video plays to its end. Rejected photos are left out.
+- `Preferences::slides` has the seconds, the order, and which group was on which screen. The app (`keep_slides`, `start_slides` in `window.rs`) finds the screens again by name and place, and leaves out those that are not there.
+- While one runs, its window is also drawn behind other programs, and the system is asked to leave the screen on (`keep_awake` in `platform`).
+
 **Marks.** A color label is an outline of that color, and stars are a golden glow that reaches further with each star. Both are drawn by the shader, from three bits each beside the size of the 8 px image. They fade while zooming in and are gone when the original takes the place of the largest thumbnail. Up close, small labels in the corners of a photo tell how many files show the same picture, the stars and the color, and the types of all of its files, such as JPG and ARW.
 
 **Files of one shot.** A RAW file, a file for 3D and a picture belong together if they have the same name, second and camera, wherever they are (`Shots` in `scene.rs`), and are one photo. Duplicates are only files with the same role: two pictures, two RAW files or two for 3D. Whatever removes duplicates one day has to keep the best file of each role.

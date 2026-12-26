@@ -53,7 +53,7 @@ pub struct PhotoQuad {
     pub layer: u32,
     pub alpha: f32,
     /// EXIF orientation by which the image is turned while it is drawn. In the next
-    /// byte, the color label counted from 1.
+    /// byte, the color label counted from 1. See also [`BARE`].
     pub turn: u32,
     /// By which the photo is tilted, clockwise in radians.
     pub angle: f32,
@@ -61,6 +61,9 @@ pub struct PhotoQuad {
     /// not show: left, top, right, bottom.
     pub bounds: [f32; 4],
 }
+
+/// Added to [`PhotoQuad::turn`], shows only the photo, without a frame and round corners.
+pub const BARE: u32 = 1 << 16;
 
 /// Types made only of 32-bit numbers, without padding between them.
 ///

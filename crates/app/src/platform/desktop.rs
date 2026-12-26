@@ -177,6 +177,58 @@ pub fn explain(message: &str) {
 /// Call before looking for a GPU.
 pub fn prepare_gpu() {}
 
+/// Asks the system not to switch the screen off, or lets it again. If that is not possible,
+/// only the slideshow is dark after a while.
+#[cfg(windows)]
+pub fn keep_awake(on: bool) {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn SetThreadExecutionState(flags: u32) -> u32;
+    }
+    const CONTINUOUS: u32 = 0x8000_0000;
+    const SYSTEM: u32 = 1;
+    const DISPLAY: u32 = 2;
+    let flags = if on { SYSTEM | DISPLAY } else { 0 };
+    // SAFETY: it takes a number, and has no other conditions.
+    unsafe { SetThreadExecutionState(CONTINUOUS | flags) };
+}
+
+/// The same by a small program of the system, which ends with this one.
+#[cfg(not(windows))]
+pub fn keep_awake(on: bool) {
+    use std::process::{Child, Command, Stdio};
+    use std::sync::{Mutex, PoisonError};
+    static HELPER: Mutex<Option<Child>> = Mutex::new(None);
+    let mut helper = HELPER.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(mut old) = helper.take() {
+        let _ = old.kill();
+        let _ = old.wait();
+    }
+    if !on {
+        return;
+    }
+    let own = std::process::id().to_string();
+    let mut command = if cfg!(target_os = "macos") {
+        let mut command = Command::new("caffeinate");
+        command.args(["-d", "-i", "-w", &own]);
+        command
+    } else {
+        let mut command = Command::new("systemd-inhibit");
+        command.args(["--what=idle", "--who=Memories", "--why=Slideshow"]);
+        // Ends when this program does, however that happens.
+        command.args(["tail", "--pid", &own, "-f", "/dev/null"]);
+        command
+    };
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    match command.spawn() {
+        Ok(child) => *helper = Some(child),
+        Err(error) => memories_log::info!("the screen may switch itself off: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

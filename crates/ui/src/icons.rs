@@ -39,6 +39,8 @@ pub enum Icon {
     TurnRight,
     FlipSideways,
     FlipOver,
+    /// In random order.
+    Shuffle,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -149,6 +151,21 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             }
             for y in [-0.8, -0.2, 0.4] {
                 path(&turned([[0.0, y], [0.0, y + 0.35], [0.0, y], [0.0, y]])[..2]);
+            }
+        }
+        Icon::Shuffle => {
+            for side in [-1.0, 1.0] {
+                path(&[
+                    [-0.95, 0.5 * side],
+                    [-0.45, 0.5 * side],
+                    [0.35, -0.5 * side],
+                    [0.95, -0.5 * side],
+                ]);
+                path(&[
+                    [0.62, -0.5 * side - 0.3],
+                    [0.95, -0.5 * side],
+                    [0.62, -0.5 * side + 0.3],
+                ]);
             }
         }
         Icon::Timeline => {

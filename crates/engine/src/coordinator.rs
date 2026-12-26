@@ -23,8 +23,8 @@ use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{
-    Album, Background, Event, Preferences, Progress, Removed, Source, ViewId, Want, BACKUPS,
-    MAIN_VIEW,
+    Album, Background, Event, Preferences, Progress, Removed, SlidesPlace, Source, ViewId, Want,
+    BACKUPS, MAIN_VIEW,
 };
 use memories_catalog::{
     backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
@@ -59,6 +59,17 @@ const SHOTS_IN_JOB: usize = 8;
 /// Photos that are exported at the same time. Each needs up to a gigabyte while it is
 /// decoded completely.
 const PARALLEL_EXPORTS: usize = 2;
+/// Slideshows that begin together.
+const MOST_SHOWS: usize = 16;
+
+fn slides_text(places: &[SlidesPlace]) -> String {
+    let line = |place: &SlidesPlace| {
+        let group = place.group.map_or("-".into(), |id| id.to_string());
+        format!("{group} {}", place.screen.replace(['\n', '\r'], " "))
+    };
+    places.iter().map(line).collect::<Vec<_>>().join("\n")
+}
+
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
 /// Shortest time between two searches for copies that nobody asked for.
@@ -758,6 +769,23 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(longest) = number("export_longest").filter(|n| ExportChoices::SIZES.contains(n)) {
         out.export.longest = longest;
     }
+    if let Some(seconds) = number("slide_seconds").and_then(|n| u16::try_from(n).ok()) {
+        out.slides.seconds = seconds.clamp(1, 3600);
+    }
+    out.slides.shuffled = get("slides_shuffled").as_deref() == Some("true");
+    // One in each line: the number of the group, or a dash, and the name of the screen.
+    let places = get("slides_places").unwrap_or_default();
+    let place = |line: &str| {
+        let (group, screen) = line.split_once(' ')?;
+        Some(SlidesPlace {
+            group: match group {
+                "-" => None,
+                id => Some(id.parse().ok()?),
+            },
+            screen: screen.to_owned(),
+        })
+    };
+    out.slides.places = places.lines().filter_map(place).take(MOST_SHOWS).collect();
     out.export.plain = get("export_plain").as_deref() == Some("true");
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
@@ -2310,6 +2338,9 @@ impl Coordinator {
             ("export_quality", new.export.quality.to_string()),
             ("export_longest", new.export.longest.to_string()),
             ("export_plain", new.export.plain.to_string()),
+            ("slide_seconds", new.slides.seconds.to_string()),
+            ("slides_shuffled", new.slides.shuffled.to_string()),
+            ("slides_places", slides_text(&new.slides.places)),
             ("criteria", layout_name(&new.criteria)),
             ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),

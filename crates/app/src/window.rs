@@ -3,7 +3,8 @@
 use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{
-    restore_backup, Engine, ExportFormat, FolderId, GpuImport, PhotoId, ViewId, MAIN_VIEW,
+    restore_backup, Engine, ExportFormat, FolderId, GpuImport, PhotoId, SlidesPlace, ViewId,
+    MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
@@ -17,6 +18,7 @@ use winit::dpi::PhysicalPosition;
 use winit::event::{ElementState, Ime, MouseButton, MouseScrollDelta, TouchPhase, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key as WinitKey, NamedKey};
+use winit::monitor::MonitorHandle;
 use winit::window::{Fullscreen, Window, WindowId};
 
 /// Identifies the mouse among pointers. Touch identifiers are kept apart.
@@ -80,6 +82,8 @@ struct OpenWindow {
     control: bool,
     /// The system was told that text is wanted.
     typing: bool,
+    /// The mouse pointer is hidden, because a slideshow runs.
+    bare: bool,
     /// Files that were dropped onto it. They arrive one by one.
     dropped: Vec<PathBuf>,
     /// What was last written about its frames.
@@ -110,6 +114,9 @@ impl OpenWindow {
     }
 
     fn is_drawn(&self, in_front: bool) -> bool {
+        // A slideshow goes on while the user works with another program.
+        let shows = self.tabs[self.active].viewer.keeps_awake();
+        let in_front = in_front || shows;
         is_drawn(self.is_hidden(), in_front, self.awake_until, Instant::now())
     }
 
@@ -145,6 +152,8 @@ struct Running {
     phone: Phone,
     /// The main window is the first one.
     windows: Vec<OpenWindow>,
+    /// The system was told not to switch the screen off.
+    awake: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -307,6 +316,7 @@ impl App {
             shared,
             library,
             windows: Vec::new(),
+            awake: false,
         };
         running.remember_place();
         running.add(window, surface, config, MAIN_VIEW, "Library");
@@ -408,6 +418,18 @@ impl App {
                         running.shared.report_problem(&error);
                     }
                 }
+                Action::OpenSlides(view, title) => {
+                    match running.pop_out(event_loop, view, &title) {
+                        Ok(()) => {
+                            if let Some(open) = running.windows.last_mut() {
+                                open.viewer().begin_slides();
+                            }
+                        }
+                        Err(error) => running.shared.report_problem(&error),
+                    }
+                }
+                Action::KeepSlides => running.keep_slides(),
+                Action::StartSlides => running.start_slides(event_loop),
                 Action::OpenTab(view, title) => running.add_tab(id, view, title),
                 Action::SelectTab(tab) => {
                     if let Some(open) = running.window(id) {
@@ -637,6 +659,7 @@ impl Running {
             shift: false,
             control: false,
             typing: false,
+            bare: false,
             dropped: Vec::new(),
             noted: None,
             next: None,
@@ -659,6 +682,69 @@ impl Running {
         }
         self.add(window, surface, config, view, title);
         Ok(())
+    }
+
+    /// Remembers which slideshow runs on which screen.
+    fn keep_slides(&mut self) {
+        let mut places = Vec::new();
+        for open in &mut self.windows {
+            let screen = open.window.current_monitor();
+            let screen = screen.map_or(String::new(), |screen| screen_name(&screen));
+            if let Some(group) = open.viewer().slides() {
+                places.push(SlidesPlace { group, screen });
+            }
+        }
+        self.shared.keep_slides(places);
+    }
+
+    /// Starts them again, each in full screen where it was. Those whose screen is not
+    /// there are left out.
+    fn start_slides(&mut self, event_loop: &ActiveEventLoop) {
+        let screens: Vec<MonitorHandle> = event_loop.available_monitors().collect();
+        let mut absent = 0;
+        for place in self.shared.slide_places() {
+            let screen = screens.iter().find(|s| screen_name(s) == place.screen);
+            let Some(screen) = screen else {
+                absent += 1;
+                continue;
+            };
+            let index = match place.group {
+                // The whole library is in the first window.
+                None => 0,
+                Some(group) => {
+                    let Some((view, title)) = self.shared.open_group(group) else {
+                        absent += 1;
+                        continue;
+                    };
+                    if let Err(error) = self.pop_out(event_loop, view, &title) {
+                        self.shared.report_problem(&error);
+                        continue;
+                    }
+                    self.windows.len() - 1
+                }
+            };
+            if let Some(open) = self.windows.get_mut(index) {
+                let full = Fullscreen::Borderless(Some(screen.clone()));
+                open.window.set_fullscreen(Some(full));
+                open.viewer().begin_slides();
+                open.window.request_redraw();
+            }
+        }
+        if absent > 0 {
+            let text = "Some slideshows did not start: their screen or group is not there";
+            self.shared.report_problem(text);
+        }
+    }
+
+    /// The screen stays on while a slideshow runs.
+    fn stay_awake(&mut self) {
+        let mut windows = self.windows.iter();
+        let on =
+            windows.any(|open| !open.is_hidden() && open.tabs[open.active].viewer.keeps_awake());
+        if on != self.awake {
+            self.awake = on;
+            platform::keep_awake(on);
+        }
     }
 
     fn window(&mut self, id: WindowId) -> Option<&mut OpenWindow> {
@@ -875,6 +961,11 @@ impl Running {
             open.window.set_ime_allowed(typing);
             open.typing = typing;
         }
+        let bare = viewer.hides_cursor();
+        if bare != open.bare {
+            open.window.set_cursor_visible(!bare);
+            open.bare = bare;
+        }
         open.window.pre_present_notify();
         let present = scope("present");
         self.gpu.queue.present(texture);
@@ -889,6 +980,14 @@ impl Running {
             Next::OnChange => None,
         };
     }
+}
+
+/// The name that the system has for a screen, and where it is, because two of the same kind
+/// have the same name.
+fn screen_name(screen: &MonitorHandle) -> String {
+    let at = screen.position();
+    let name = screen.name().unwrap_or_default();
+    format!("{name} at {}, {}", at.x, at.y)
 }
 
 fn point(position: PhysicalPosition<f64>) -> Point {
@@ -1102,6 +1201,7 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = &mut self.running {
             let hidden = running.windows.iter().all(OpenWindow::is_hidden);
             running.shared.set_hidden(hidden);
+            running.stay_awake();
             let time = self.start.elapsed().as_secs_f64();
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);
@@ -1197,6 +1297,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "r" => Key::Turn(true),
             "R" => Key::Turn(false),
             "c" | "C" => Key::Edit,
+            "a" | "A" => Key::Slides,
             "p" | "P" => Key::Flag(true),
             "x" | "X" => Key::Flag(false),
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {

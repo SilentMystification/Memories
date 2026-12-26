@@ -5558,3 +5558,279 @@ fn a_group_is_put_into_another_one() {
     test.input(Input::Key(Key::Undo));
     test.until("outside again", |t| depth(t, "Anime Boston") == Some(1));
 }
+
+/// From slideshow.rs, menu.rs, toolbar.rs and panel.rs in `ui`.
+const SLIDE_BACK: u64 = 4300;
+const SLIDE_PAUSE: u64 = 4301;
+const SLIDE_NEXT: u64 = 4302;
+const SLIDE_SHUFFLE: u64 = 4303;
+const SLIDE_FASTER: u64 = 4304;
+const SLIDE_CLOSE: u64 = 4306;
+const SLIDE_FULL: u64 = 4307;
+const SLIDES_BUTTON: u64 = 4310;
+const MENU_SLIDES: u64 = 1730;
+const KEEP_SLIDES: u64 = 4102;
+const START_SLIDES: u64 = 4103;
+
+impl Test {
+    /// Presses a control of the slideshow, which only comes once the user does something.
+    fn press_in_show(&mut self, kind: PointerKind, id: u64) {
+        match kind {
+            Mouse => self.input(Input::Move(Mouse, 7, [300.0, 200.0])),
+            Touch => self.tap(Touch, [300.0, 200.0]),
+        }
+        self.input(Input::Move(Mouse, 7, [301.0, 200.0]));
+        for _ in 0..30 {
+            self.frame();
+        }
+        let rect = self.viewer.target_rect(id);
+        let rect = rect.unwrap_or_else(|| panic!("control {id} is not there"));
+        assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
+        self.input(Input::Down(kind, 7, rect.center()));
+        self.frame();
+        self.input(Input::Up(kind, 7, rect.center()));
+        self.frame();
+    }
+
+    fn pace(&self) -> (u16, bool) {
+        let slides = &self.shared.preferences().slides;
+        (slides.seconds, slides.shuffled)
+    }
+}
+
+#[test]
+fn photos_show_one_after_the_other_by_themselves() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    assert!(test.viewer.slide().is_none() && !test.viewer.keeps_awake());
+    test.input(Input::Key(Key::Slides));
+    test.rest();
+    let first = test.viewer.slide().unwrap();
+    assert!(test.viewer.keeps_awake() && test.viewer.hides_cursor());
+    // The whole photo on black, with nothing else.
+    let green = test.green();
+    assert_eq!([green(400, 5), green(5, 5), green(795, 595)], [0; 3]);
+    assert!((0..8).any(|i| green(100 * i + 50, 300) > 20));
+    // Its corner is not round, and there is no frame around it.
+    let edge = (green(10, 36) - green(10, 40)).abs();
+    assert!(edge < 40, "{edge}");
+    assert!((green(1, 35) - green(4, 38)).abs() < 40);
+    assert!(!test.there(SETTINGS) && !test.there(SLIDE_NEXT));
+
+    // The next one comes by itself, and neither is dark meanwhile.
+    let light = |t: &Test| {
+        let green = t.green();
+        let all = (0..40).flat_map(|x| (4..26).map(move |y| (x * 20, y * 20)));
+        all.map(|(x, y)| green(x, y)).sum::<i32>() / 880
+    };
+    let before = light(&test);
+    test.until("the next one", |t| t.viewer.slide() != Some(first));
+    let mut darkest = before;
+    for _ in 0..90 {
+        test.frame();
+        darkest = darkest.min(light(&test));
+    }
+    test.rest();
+    let after = light(&test);
+    assert!(
+        darkest * 10 > before.min(after) * 6,
+        "{before} {darkest} {after}"
+    );
+}
+
+#[test]
+fn a_slideshow_is_controlled_with_fingers_mouse_and_keys() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Slides));
+    test.rest();
+    let first = test.viewer.slide().unwrap();
+    // All of them come, and then the first one again.
+    let mut seen = vec![first];
+    test.input(Input::Key(Key::Right));
+    test.rest();
+    while test.viewer.slide() != Some(first) {
+        seen.extend(test.viewer.slide());
+        test.input(Input::Key(Key::Right));
+        test.rest();
+    }
+    seen.sort();
+    seen.dedup();
+    assert_eq!(seen.len(), 9);
+
+    for kind in [Mouse, Touch] {
+        let here = test.viewer.slide();
+        test.press_in_show(kind, SLIDE_PAUSE);
+        assert!(!test.viewer.keeps_awake());
+        test.step = 0.5;
+        for _ in 0..40 {
+            test.frame();
+        }
+        test.step = 1.0 / 60.0;
+        assert_eq!(test.viewer.slide(), here);
+        test.press_in_show(kind, SLIDE_NEXT);
+        assert_ne!(test.viewer.slide(), here);
+        test.press_in_show(kind, SLIDE_BACK);
+        assert_eq!(test.viewer.slide(), here);
+        test.press_in_show(kind, SLIDE_PAUSE);
+        let (seconds, shuffled) = test.pace();
+        test.press_in_show(kind, SLIDE_SHUFFLE);
+        test.press_in_show(kind, SLIDE_FASTER);
+        assert_eq!(test.pace().1, !shuffled);
+        assert_ne!(test.pace().0, seconds);
+        assert_eq!(test.viewer.slide(), here, "it stays");
+        test.press_in_show(kind, SLIDE_FULL);
+        assert_eq!(test.viewer.take_actions(), [Action::ToggleFullscreen]);
+        test.press_in_show(kind, SLIDE_CLOSE);
+        test.rest();
+        assert!(test.viewer.slide().is_none() && test.there(SETTINGS));
+        test.input(Input::Key(Key::Slides));
+        test.rest();
+    }
+    test.input(Input::Key(Key::Space));
+    assert!(!test.viewer.keeps_awake());
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.viewer.slide().is_none());
+
+    // With a button where there is room for it.
+    test.viewer.resize([1000.0, 600.0], 1.0);
+    test.rest();
+    test.tap_control(Touch, SLIDES_BUTTON);
+    assert!(test.viewer.slide().is_some());
+    // The most important controls fit into a small window.
+    test.viewer.resize([360.0, 500.0], 1.0);
+    test.press_in_show(Mouse, SLIDE_PAUSE);
+    for id in [
+        SLIDE_BACK,
+        SLIDE_NEXT,
+        SLIDE_SHUFFLE,
+        SLIDE_FULL,
+        SLIDE_CLOSE,
+    ] {
+        let rect = test.viewer.target_rect(id).unwrap();
+        assert!(rect.x >= 0.0 && rect.x + rect.w <= 360.0, "{id}: {rect:?}");
+    }
+}
+
+#[test]
+fn a_window_shows_the_slides_of_its_group() {
+    let Some(mut test) = Test::new() else { return };
+    let add = |t: &mut Test, photo: memories_engine::PhotoId| {
+        let scene = t.viewer.scene();
+        let index = (0..scene.base.len()).find(|i| scene.photo_id(*i) == photo);
+        let at = t.viewer.photo_position(index.unwrap());
+        t.tap(Mouse, at);
+        t.input(Input::Key(Key::AddToGroup));
+        t.input(Input::Text("Magfest".into()));
+        t.rest();
+        t.input(Input::Key(Key::Enter));
+        t.until("the group", |t| t.values(photo) == ["Magfest"]);
+        t.rest();
+        t.input(Input::Key(Key::Home));
+        t.rest();
+    };
+    let photos = [0, 1, 2].map(|index| test.viewer.scene().photo_id(index));
+    add(&mut test, photos[0]);
+    add(&mut test, photos[1]);
+    let usual = test.shared.preferences().criteria.clone();
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new.clone());
+    let group = |t: &Test| {
+        let mut labels = t.viewer.scene().labels.iter();
+        labels.position(|label| label == "Magfest")
+    };
+    test.until("the group", |t| group(t).is_some());
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let at = test.viewer.group_edge(group(&test).unwrap());
+    test.menu(Touch, at);
+    // The window must be there before its photos are.
+    let entry = test.center(MENU_SLIDES);
+    test.input(Input::Down(Touch, 7, entry));
+    test.input(Input::Up(Touch, 7, entry));
+    test.frame();
+    let actions = test.viewer.take_actions();
+    let [Action::OpenSlides(id, title)] = &actions[..] else {
+        panic!("expected a slideshow, not {actions:?}");
+    };
+    assert_eq!(title, "Magfest");
+    let size = SIZE.map(|side| side as f32);
+    let mut window = Viewer::with_id(&test.shared, *id, size, 1.0);
+    window.begin_slides();
+    test.windows.push(window);
+    test.until("the show", |t| t.windows[0].slide().is_some());
+    let bound = test.windows[0].slides().unwrap();
+    assert!(bound.is_some());
+    // The window of the library goes on as before.
+    assert!(test.viewer.slide().is_none());
+
+    // What is added to the group is shown, too.
+    new.criteria = usual;
+    test.shared.change_preferences(new);
+    test.until("by date", |t| group(t).is_none());
+    test.rest();
+    add(&mut test, photos[2]);
+    test.until("three", |t| t.windows[0].scene().base.len() == 3);
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        seen.extend(test.windows[0].slide());
+        test.windows[0].input(&mut test.shared, Input::Key(Key::Right));
+        test.rest();
+    }
+    seen.sort();
+    let mut expected = photos.to_vec();
+    expected.sort();
+    assert_eq!(seen, expected);
+
+    // It is remembered with its screen, and can be started again.
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Touch, KEEP_SLIDES);
+    assert_eq!(test.viewer.take_actions(), [Action::KeepSlides]);
+    let place = memories_engine::SlidesPlace {
+        group: bound,
+        screen: "HDMI 1 at 0, 0".into(),
+    };
+    test.shared.keep_slides(vec![place.clone()]);
+    test.rest();
+    assert_eq!(test.shared.slide_places(), [place]);
+    test.tap_control(Mouse, START_SLIDES);
+    assert_eq!(test.viewer.take_actions(), [Action::StartSlides]);
+    let (view, title) = test.shared.open_group(bound.unwrap()).unwrap();
+    assert_eq!(title, "Magfest");
+    let mut window = Viewer::with_id(&test.shared, view, size, 1.0);
+    window.begin_slides();
+    test.windows.push(window);
+    test.until("the show", |t| t.windows[1].slides() == Some(bound));
+    assert!(test.shared.open_group(u32::MAX).is_none());
+
+    // Without any photo left, it ends.
+    let folder = test.shared.folders()[0].id;
+    test.forget(folder);
+    test.until("the end", |t| t.windows.iter().all(|w| w.slide().is_none()));
+}
+
+#[test]
+fn a_video_in_a_slideshow_plays_to_its_end() {
+    let Some(mut test) = Test::new() else { return };
+    let [film, _] = test.add_videos();
+    let film = test.viewer.scene().photo_id(film);
+    let mut new = test.shared.preferences().clone();
+    // Shorter than the video.
+    new.slides.seconds = 2;
+    test.shared.change_preferences(new);
+    test.input(Input::Key(Key::Slides));
+    test.rest();
+    while test.viewer.slide() != Some(film) {
+        test.input(Input::Key(Key::Right));
+        test.frame();
+    }
+    test.until("it plays", |t| t.viewer.video().position > 300);
+    test.input(Input::Key(Key::Space));
+    test.until("it stands", |t| !t.viewer.video().playing);
+    test.input(Input::Key(Key::Space));
+    test.until("near its end", |t| t.viewer.video().position > 2500);
+    assert_eq!(test.viewer.slide(), Some(film));
+    test.until("the next one", |t| t.viewer.slide() != Some(film));
+}

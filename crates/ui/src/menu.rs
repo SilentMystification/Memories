@@ -47,6 +47,9 @@ pub enum Choice {
     Copies(usize),
     /// Go through them to remove some.
     Review(usize),
+    /// Of a group, or of all chosen photos.
+    Slides(u32),
+    SlidesChosen(usize),
     Group(u32),
     GroupWindow(u32),
     GroupTab(u32),
@@ -113,6 +116,7 @@ const BURST: Id = 954;
 const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = 960;
+pub const SLIDES: Id = 1730;
 pub const EDIT: Id = 1710;
 pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
@@ -184,6 +188,8 @@ impl Menu {
         };
         let what = if many > 1 { &photos } else { one };
         if let Some(index) = photo.filter(|_| many > 1) {
+            let choice = Choice::SlidesChosen(index);
+            add(SLIDES, &format!("Slideshow of {photos}"), choice);
             let choice = Choice::PhotoTab(index);
             add(PHOTO_TAB, &format!("{photos} in new tab"), choice);
             if windows {
@@ -286,6 +292,11 @@ impl Menu {
             };
             let name = &scene.labels[index as usize];
             add(GROUP, format!("Show {name}"), Choice::Group(index));
+            add(
+                SLIDES,
+                format!("Slideshow of {name}"),
+                Choice::Slides(index),
+            );
             let choice = Choice::GroupTab(index);
             add(GROUP_TAB, format!("{name} in new tab"), choice);
             if windows {
@@ -511,6 +522,29 @@ pub fn own_value(scene: &Scene, group: u32) -> Option<u32> {
     let fields = &scene.snapshot.fields;
     let field = fields.field(fields.value(value)?.field)?;
     (!field.exclusive).then_some(value)
+}
+
+/// The same, but only if a group shows all that has the value. "Magfest" in the year 2023 does
+/// not, and neither does one while something is searched for.
+pub fn whole_value(scene: &Scene, group: u32) -> Option<u32> {
+    let groups = &scene.layout.groups;
+    let own = groups.get(group as usize)?;
+    if own.alone || scene.duplicates || !scene.search.is_empty() {
+        return None;
+    }
+    // Around it may only be groups of the same kind, which it is inside of.
+    let field = |depth: u8| match scene.criteria.get((depth as usize).checked_sub(1)?)? {
+        Criterion::Field(field) | Criterion::Inner(field, _) => Some(*field),
+        _ => None,
+    };
+    let mut around = groups.get(own.parent as usize);
+    while let Some(outer) = around.filter(|outer| outer.depth > 0) {
+        if field(outer.depth) != field(own.depth) {
+            return None;
+        }
+        around = groups.get(outer.parent as usize);
+    }
+    own_value(scene, group)
 }
 
 fn value_of(scene: &Scene, group: u32) -> Option<u32> {

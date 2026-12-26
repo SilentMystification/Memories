@@ -253,6 +253,16 @@ fn imports_shows_and_remembers() {
     preferences.criteria = vec![Criterion::Device];
     preferences.theme = "Ember".into();
     preferences.system_notices = true;
+    preferences.slides = memories_engine::Slides {
+        seconds: 15,
+        shuffled: true,
+        places: [(None, "DP 1 at 0, 0"), (Some(12), "TV at -1920, 0")]
+            .map(|(group, screen)| memories_engine::SlidesPlace {
+                group,
+                screen: screen.into(),
+            })
+            .to_vec(),
+    };
     preferences.silenced = vec!["import".into(), "The disk is full".into()];
     ui.engine.set_preferences(preferences.clone());
     ui.until("grouping", |ui| ui.scene.criteria == [Criterion::Device]);

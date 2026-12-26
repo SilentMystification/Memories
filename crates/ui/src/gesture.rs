@@ -59,6 +59,8 @@ pub enum Key {
     Timeline,
     /// Turns a photo by a quarter, clockwise with `true`.
     Turn(bool),
+    /// Begins or ends a slideshow.
+    Slides,
     /// Opens the editor.
     Edit,
     /// Copies what was changed about a photo, for others.
