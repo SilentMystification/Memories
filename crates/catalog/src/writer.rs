@@ -3,7 +3,7 @@ use crate::columns::{
     NO_DEVICE, NO_LOCATION,
 };
 use crate::imports::Batch;
-use crate::{clocks, edits, facts, fields, graph, imports, pairs, shots, sources, Error};
+use crate::{clocks, edits, facts, fields, graph, imports, pairs, shots, sources, texts, Error};
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 23;
+pub(crate) const FORMAT: i64 = 24;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +144,8 @@ pub struct NewPhoto {
     pub location: Option<[i32; 2]>,
     pub shot: Shot,
     pub lens: Option<String>,
+    /// What other programs have written about it.
+    pub caption: Option<String>,
     pub width: u32,
     pub height: u32,
     /// Milliseconds that a video lasts, or 0.
@@ -170,6 +172,7 @@ pub struct Located {
     pub size: Option<(u32, u32)>,
     pub shot: Shot,
     pub lens: Option<String>,
+    pub caption: Option<String>,
 }
 
 /// Hash of a whole photo file.
@@ -280,6 +283,7 @@ impl Catalog {
                 fields::add_colors(&db)?;
                 pairs::upgrade(&db)?;
                 shots::upgrade(&db)?;
+                texts::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -305,6 +309,7 @@ impl Catalog {
                     fields::add_colors,
                     pairs::upgrade,
                     shots::upgrade,
+                    texts::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1033,10 +1038,19 @@ impl Catalog {
                 shots::set(&w.db, found.photo, found.shot, lens)?;
                 let row = w.state.photos.position(found.photo);
                 let known = |row| (w.state.photos.shot[row], w.state.photos.lens[row]);
+                let lens = w.state.photos.fact(found.photo).lens.unwrap_or(lens);
                 let changed = row.filter(|row| known(*row) != (found.shot, lens));
                 taken.extend(changed.map(|row| (row, found.shot, lens)));
             }
             lenses.publish(&mut w.state.lenses);
+            let mut captions = w.state.photos.captions.clone();
+            for found in &new {
+                let caption = found.caption.as_deref();
+                texts::set_caption(&w.db, &mut captions, found.photo, caption)?;
+            }
+            if !Arc::ptr_eq(&captions, &w.state.photos.captions) {
+                Arc::make_mut(&mut w.state.photos).captions = captions;
+            }
             if !taken.is_empty() {
                 let photos = Arc::make_mut(&mut w.state.photos);
                 for (row, shot, lens) in taken {
@@ -1256,6 +1270,7 @@ impl Writer {
             .collect();
         let mut new_devices = Vec::new();
         let mut lenses = shots::Lenses::new(&self.state.lenses);
+        let mut captions = self.state.photos.captions.clone();
         let mut rows = Vec::with_capacity(photos.len());
         let mut insert_device = self
             .db
@@ -1313,6 +1328,8 @@ impl Writer {
             set_raw(&self.db, PhotoId(id as u64), folder, photo.raw.as_ref())?;
             let lens = lenses.number(&self.db, photo.lens.as_deref())?;
             shots::set(&self.db, PhotoId(id as u64), photo.shot, lens)?;
+            let caption = photo.caption.as_deref();
+            texts::set_caption(&self.db, &mut captions, PhotoId(id as u64), caption)?;
             // Kept until the new contents are known: if they turn out to be
             // damaged, the copies can still take their place.
             let old = &self.state.photos;
@@ -1370,6 +1387,9 @@ impl Writer {
             }
         }
         lenses.publish(&mut self.state.lenses);
+        if !Arc::ptr_eq(&captions, &self.state.photos.captions) {
+            Arc::make_mut(&mut self.state.photos).captions = captions;
+        }
         if !new_devices.is_empty() {
             Arc::make_mut(&mut self.state.devices).extend(new_devices);
         }
@@ -1718,6 +1738,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     edits::load(db, &mut photos)?;
     facts::load(db, &mut photos)?;
     pairs::load(db, &mut photos)?;
+    texts::load(db, &mut photos)?;
     Ok(Snapshot {
         version: 0,
         folders: Arc::new(folders),

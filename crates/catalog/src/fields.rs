@@ -56,6 +56,7 @@ INSERT OR IGNORE INTO value (field, name) SELECT id, 'Rejected' FROM field WHERE
 pub const FLAG: &str = "Flag";
 pub const PICKED: &str = "Picked";
 pub const REJECTED: &str = "Rejected";
+pub const STATUS: &str = "Status";
 
 /// Fields that every library has.
 pub const GROUP: u32 = 1;
@@ -119,6 +120,11 @@ impl Fields {
     /// The field for picked and rejected photos.
     pub fn flags(&self) -> Option<u32> {
         self.named(FLAG)
+    }
+
+    /// The field for what the user still wants to do with a photo.
+    pub fn status(&self) -> Option<u32> {
+        self.named(STATUS)
     }
 
     /// The value that has a name already, compared as the database does it.
@@ -407,8 +413,11 @@ impl Catalog {
             let field = w.state.fields.value(value).ok_or(Error::NotFound)?.field;
             w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
             graph::forget_unlinked(&w.db)?;
-            let fixed = field <= COLOR
-                || [w.state.fields.keywords(), w.state.fields.flags()].contains(&Some(field));
+            let fixed = field <= COLOR || {
+                let known = &w.state.fields;
+                let kept = [known.keywords(), known.flags(), known.status()];
+                kept.contains(&Some(field))
+            };
             let last = w.state.fields.values_of(field).len() == 1 && !fixed;
             if last {
                 w.db.execute("DELETE FROM field WHERE id = ?1", [field])?;

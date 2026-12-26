@@ -3,13 +3,14 @@
 use crate::bring::{Bring, Brought, Shot};
 use crate::cameras::{self, Camera};
 use crate::disk::real_path;
+use crate::drives::{Search as OriginalSearch, Seen};
 use crate::duplicates::DuplicateSet;
 use crate::edits::{self, EditChange};
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
 use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
-use crate::history::{Change, History};
+use crate::history::{Change, History, Noted};
 use crate::lenses::NoLens;
 use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
@@ -24,14 +25,16 @@ use crate::tiny::TinyAtlas;
 use crate::trips::Trips;
 use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
-use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
+use crate::work::{
+    self, Context, Events, GpuLane, Kept, LastOriginal, Searched, Slots, Watched, Work,
+};
 use crate::{
     Album, Background, Event, Preferences, Progress, Removed, SlidesPlace, Source, ViewId, Want,
     BACKUPS, MAIN_VIEW,
 };
 use memories_catalog::{
     backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
-    Source as Origin, Thing, NO_DEVICE,
+    Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
 use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
@@ -64,6 +67,8 @@ const SHOTS_IN_JOB: usize = 8;
 const PARALLEL_EXPORTS: usize = 2;
 /// Between two looks for cameras and memory cards.
 const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
+/// Between two looks whether missing drives are back.
+const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
 
@@ -143,6 +148,10 @@ pub(crate) enum Command {
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
+    Note(Vec<PhotoId>, String),
+    FindOriginal(PhotoId),
+    FoldersSearched(Option<Searched>),
+    DrivesSeen(Seen),
     /// Looks what is known about the lens of a photo, for the editor.
     Lens(PhotoId),
     /// Corrects what the lenses of these photos did.
@@ -463,6 +472,10 @@ struct Coordinator {
     cameras: Vec<String>,
     cameras_at: Instant,
     looking_for_cameras: bool,
+    /// The next look for missing drives, and what the last one has seen.
+    drives_at: Instant,
+    looking_for_drives: bool,
+    drives: Seen,
     /// The next look at the free space.
     space_at: Instant,
     looking_at_space: bool,
@@ -727,6 +740,9 @@ pub(crate) fn run(
         cameras: Vec::new(),
         cameras_at: Instant::now(),
         looking_for_cameras: false,
+        drives_at: Instant::now(),
+        looking_for_drives: false,
+        drives: Seen::new(),
         space_at: Instant::now(),
         looking_at_space: false,
         low: Vec::new(),
@@ -1234,6 +1250,33 @@ impl Coordinator {
         !phone && self.imports.is_some() && !self.looking_for_cameras
     }
 
+    fn folders_searched(&mut self, found: Option<Searched>) {
+        let Some(found) = found else { return };
+        let count = found.moved.len();
+        let own = found.back || found.moved.iter().any(|(id, _)| *id == found.folder);
+        for (folder, path) in found.moved {
+            info!("a missing folder was found at another place");
+            self.handle(Command::MoveFolder(folder, path));
+        }
+        if found.back {
+            self.failed.clear();
+            self.gone.clear();
+            self.scan_at.insert(found.folder, Instant::now());
+        }
+        self.events.send(Event::OriginalSearched(match own {
+            false => OriginalSearch::Nowhere(found.folder, found.path),
+            true if count > 0 => OriginalSearch::Moved(count),
+            true => OriginalSearch::Back,
+        }));
+    }
+
+    /// Whether somebody could put a missing drive back.
+    fn misses_drives(&self) -> bool {
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let snapshot = &self.scene.snapshot;
+        !phone && !self.looking_for_drives && snapshot.folders.iter().any(|f| f.offline)
+    }
+
     fn cameras_found(&mut self, found: Vec<(Camera, Option<usize>)>) {
         let there = |id: &String| found.iter().any(|(camera, _)| camera.id == *id);
         for gone in self.cameras.iter().filter(|id| !there(id)) {
@@ -1284,6 +1327,9 @@ impl Coordinator {
         }
         if self.may_find_cameras() {
             deadlines.push(self.cameras_at);
+        }
+        if self.misses_drives() {
+            deadlines.push(self.drives_at);
         }
         if !self.looking_at_space {
             deadlines.push(self.space_at);
@@ -1523,9 +1569,14 @@ impl Coordinator {
     }
 
     fn tell(&mut self, photos: Vec<PhotoId>, telling: Telling) {
-        let camera = match &telling {
-            Telling::Camera(Some(name)) if !name.trim().is_empty() => {
-                match self.catalog.device(name.trim().to_owned()).wait() {
+        let named = match &telling {
+            Telling::Camera(Some(name)) | Telling::Lens(Some(name)) if !name.trim().is_empty() => {
+                let name = name.trim().to_owned();
+                let number = match telling {
+                    Telling::Lens(_) => self.catalog.lens(name),
+                    _ => self.catalog.device(name),
+                };
+                match number.wait() {
                     Ok(id) => Some(id),
                     Err(error) => return self.problem(error),
                 }
@@ -1535,8 +1586,9 @@ impl Coordinator {
         let scene = &self.scene;
         let files = |photo: PhotoId| scene.versions.get(&photo).cloned().unwrap_or(vec![photo]);
         let count = photos.len();
+        let correct = matches!(telling, Telling::Lens(Some(_))).then(|| photos.clone());
         let chosen: Vec<Vec<PhotoId>> = photos.into_iter().map(files).collect();
-        let told = overview::plan(&self.catalog.snapshot(), &chosen, &telling, camera);
+        let told = overview::plan(&self.catalog.snapshot(), &chosen, &telling, named);
         if told[1].is_empty() {
             return;
         }
@@ -1545,6 +1597,7 @@ impl Coordinator {
             let what = match telling {
                 Telling::Camera(_) => "Camera",
                 Telling::Taken(_) => "Date",
+                Telling::Lens(_) => "Lens",
             };
             let name = match count {
                 1 => format!("{what} of one photo"),
@@ -1552,6 +1605,42 @@ impl Coordinator {
             };
             info!("the user: {name}");
             self.remember(name, Change::Facts(Arc::new(told)));
+            // Nobody says which lens it was for another reason.
+            if let Some(photos) = correct {
+                let work = Work::Lenses(photos, false);
+                let _ = self.headers.submit(Task::new(Priority::Import, work));
+            }
+        }
+        self.after(result);
+    }
+
+    /// An empty note is none.
+    fn note(&mut self, photos: Vec<PhotoId>, text: &str) {
+        let text: String = text.trim().chars().take(LONGEST_NOTE).collect();
+        let text: Option<Arc<str>> = (!text.is_empty()).then(|| text.into());
+        let count = photos.len();
+        let known = self.catalog.snapshot().photos;
+        let scene = &self.scene;
+        let files = |photo: PhotoId| scene.versions.get(&photo).cloned().unwrap_or(vec![photo]);
+        let mut noted = Noted::default();
+        for photo in photos.into_iter().flat_map(files) {
+            let before = known.notes.get(&photo).cloned();
+            if before != text && known.position(photo).is_some() {
+                noted[0].push((photo, before));
+                noted[1].push((photo, text.clone()));
+            }
+        }
+        if noted[1].is_empty() {
+            return;
+        }
+        let result = self.catalog.set_notes(noted[1].clone()).wait();
+        if result.is_ok() {
+            let name = match count {
+                1 => "Note for one photo".to_owned(),
+                _ => format!("Note for {count} photos"),
+            };
+            info!("the user: {name}");
+            self.remember(name, Change::Notes(Arc::new(noted)));
         }
         self.after(result);
     }
@@ -1611,6 +1700,7 @@ impl Coordinator {
                 self.catalog.set_clocks(target).wait()
             }
             Change::Facts(told) => self.catalog.set_facts(told[side].clone()).wait(),
+            Change::Notes(noted) => self.catalog.set_notes(noted[side].clone()).wait(),
             Change::Edits(changes) => self.catalog.set_edits(changes[side].clone()).wait(),
             Change::Folder(folder, shown) => {
                 self.catalog.set_folder_enabled(folder, shown[side]).wait()
@@ -1839,6 +1929,23 @@ impl Coordinator {
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Note(photos, text) => self.note(photos, &text),
+            Command::FindOriginal(photo) => {
+                let work = Work::FindOriginal(photo);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::FoldersSearched(found) => self.folders_searched(found),
+            Command::DrivesSeen(seen) => {
+                self.looking_for_drives = false;
+                for (folder, now) in &seen {
+                    // Scanned once for each change, because something else can be at its place.
+                    let reachable = now.0 || now.1.is_some();
+                    if reachable && self.drives.get(folder) != Some(now) {
+                        self.scan_at.insert(*folder, Instant::now());
+                    }
+                }
+                self.drives = seen;
+            }
             Command::Lens(photo) => {
                 let work = Work::Lenses(vec![photo], true);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
@@ -2722,6 +2829,12 @@ impl Coordinator {
             self.cameras_at = now + CAMERA_INTERVAL;
             let work = Work::Cameras(self.cameras.clone());
             self.looking_for_cameras = self.submit(work, Priority::Maintenance, 0).is_some();
+        }
+        if self.misses_drives() && self.drives_at <= now {
+            self.drives_at = now + DRIVE_INTERVAL;
+            self.looking_for_drives = self
+                .submit(Work::Drives, Priority::Maintenance, 0)
+                .is_some();
         }
         if self.space_at <= now && !self.looking_at_space {
             // More often while something fills the disk.

@@ -1,5 +1,6 @@
 //! Finds photos and videos in a folder and reads their metadata. Opens files read-only.
 
+mod caption;
 mod metadata;
 mod scan;
 

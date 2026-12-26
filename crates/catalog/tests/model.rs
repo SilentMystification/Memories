@@ -278,6 +278,7 @@ fn photo(number: u32, modified: i64) -> NewPhoto {
         duration: 0,
         shot: Default::default(),
         lens: None,
+        caption: None,
     }
 }
 

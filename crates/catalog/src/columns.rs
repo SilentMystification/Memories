@@ -5,6 +5,7 @@ use crate::facts::Facts;
 use crate::fields::Fields;
 use crate::imports::Imports;
 use crate::pairs::Pairs;
+use crate::texts::Texts;
 use memories_core::{FolderId, PhotoId, Shot};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -186,6 +187,10 @@ pub struct Columns {
     pub facts: Facts,
     /// Photos that may be the same picture, or of which the user said it.
     pub pairs: Pairs,
+    /// What the user has written about photos.
+    pub notes: Texts,
+    /// What other programs have written into the files.
+    pub captions: Texts,
 }
 
 pub(crate) struct Row {
@@ -243,6 +248,7 @@ impl Columns {
         let fact = self.fact(row.id);
         row.device = fact.device.unwrap_or(row.device);
         row.taken = fact.taken.unwrap_or(row.taken);
+        row.lens = fact.lens.unwrap_or(row.lens);
         match self.position(row.id) {
             Some(i) => {
                 self.folder.set(i, row.folder);
@@ -312,6 +318,11 @@ impl Columns {
             let mut left = (*self.facts).clone();
             left.retain(|photo, _| !gone(photo));
             self.facts = Arc::new(left);
+        }
+        for texts in [&mut self.notes, &mut self.captions] {
+            if texts.keys().any(gone) {
+                Arc::make_mut(texts).retain(|photo, _| !gone(photo));
+            }
         }
         if self.pairs.keys().any(|(a, b)| gone(a) || gone(b)) {
             let mut left = (*self.pairs).clone();

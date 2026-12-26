@@ -21,6 +21,7 @@ fn photo(path: &str) -> NewPhoto {
         duration: 0,
         shot: Default::default(),
         lens: None,
+        caption: None,
     }
 }
 
@@ -579,7 +580,8 @@ fn upgrades_a_library_without_locations_and_keywords() {
         let snapshot = catalog.snapshot();
         let names = |snapshot: &memories_catalog::Snapshot| -> Vec<String> {
             let values = snapshot.fields.values.iter();
-            let own = values.filter(|v| v.id > 10 && Some(v.field) != snapshot.fields.flags());
+            let fixed = [snapshot.fields.flags(), snapshot.fields.status()];
+            let own = values.filter(|v| v.id > 10 && !fixed.contains(&Some(v.field)));
             own.map(|value| value.name.clone()).collect()
         };
         assert_eq!(names(&snapshot), ["Rome", "Anna"]);
@@ -838,7 +840,13 @@ fn texts_become_things() {
     ];
     expected.sort();
     assert_eq!(things(sun), expected);
-    for (old, new) in before.values.iter().zip(&after.values) {
+    // Those of the status are made anew.
+    let kept = |fields: &memories_catalog::Fields| -> Vec<memories_catalog::Value> {
+        let status = fields.status();
+        let kept = fields.values.iter().filter(|v| Some(v.field) != status);
+        kept.cloned().collect()
+    };
+    for (old, new) in kept(&before).iter().zip(&kept(&after)) {
         let of = |v: &memories_catalog::Value| (v.id, v.field, v.name.clone(), v.photos.clone());
         assert_eq!(of(old), of(new));
     }
@@ -1170,12 +1178,13 @@ fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::
         size: None,
         shot: Default::default(),
         lens: None,
+        caption: None,
     };
     all.into_iter().map(one).collect()
 }
 
 #[test]
-fn photos_of_cameras_are_looked_at_again_after_an_upgrade() {
+fn photos_are_looked_at_again_after_an_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
     let catalog = Catalog::open(&path).unwrap();
@@ -1202,8 +1211,8 @@ fn photos_of_cameras_are_looked_at_again_after_an_upgrade() {
     let photos: Vec<PhotoId> = waiting.iter().map(|waiting| waiting.photo).collect();
     assert_eq!(
         photos,
-        [ids[0], ids[2]],
-        "how they were exposed is not known yet"
+        ids[..],
+        "what is written about them is not known yet"
     );
     let found = memories_catalog::Located {
         photo: ids[0],
@@ -1212,9 +1221,10 @@ fn photos_of_cameras_are_looked_at_again_after_an_upgrade() {
         size: Some((9504, 6336)),
         shot: Default::default(),
         lens: None,
+        caption: None,
     };
     catalog.set_located(vec![found]).wait().unwrap();
-    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 1);
+    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 2);
     drop(catalog);
     let photos = Catalog::open(&path).unwrap().snapshot().photos;
     assert_eq!((photos.width[0], photos.height[0]), (9504, 6336));
@@ -1410,9 +1420,12 @@ fn the_user_can_say_what_a_file_does_not() {
     assert_eq!((before.device[0], before.taken[0]), (NO_DEVICE, NO_DATE));
     let camera = catalog.device("Old camera".into()).wait().unwrap();
     assert_eq!(catalog.device("Old camera".into()).wait().unwrap(), camera);
+    let lens = catalog.lens("Old 50mm".into()).wait().unwrap();
+    assert_eq!(catalog.lens("Old 50mm".into()).wait().unwrap(), lens);
     let fact = Fact {
         device: Some(camera),
         taken: Some(777),
+        lens: Some(lens),
     };
     let only = Fact {
         taken: Some(5),
@@ -1424,6 +1437,11 @@ fn the_user_can_say_what_a_file_does_not() {
         let snapshot = catalog.snapshot();
         let photos = &snapshot.photos;
         assert_eq!((photos.device[0], photos.taken[0]), (camera, 777));
+        assert_eq!((photos.lens[0], photos.lens[1]), (lens, 0));
+        assert!(snapshot
+            .lenses
+            .iter()
+            .any(|l| l.id == lens && l.name == "Old 50mm"));
         assert_eq!((photos.device[1], photos.taken[1]), (before.device[1], 5));
         assert_eq!(snapshot.device_name(camera), Some("Old camera"));
         assert_eq!(photos.facts.len(), 2);
@@ -1447,6 +1465,59 @@ fn the_user_can_say_what_a_file_does_not() {
         (&before.device, &before.taken)
     );
     assert!(photos.facts.is_empty());
+}
+
+#[test]
+fn notes_and_captions_stay_with_their_photo() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/photos".into()).wait().unwrap();
+    let mut with = photo("a.jpg");
+    with.caption = Some("A boat".into());
+    let new = vec![with.clone(), photo("b.jpg")];
+    let ids = catalog.put_photos(folder, new).wait().unwrap();
+    let note: Arc<str> = "Print this one".into();
+    let notes = vec![
+        (ids[1], Some(note.clone())),
+        (PhotoId(99), Some(note.clone())),
+    ];
+    catalog.set_notes(notes).wait().unwrap();
+    let check = |catalog: &Catalog, caption: Option<&str>| {
+        let photos = catalog.snapshot().photos;
+        assert_eq!(photos.notes.iter().collect::<Vec<_>>(), [(&ids[1], &note)]);
+        assert_eq!(photos.captions.get(&ids[0]).map(|text| &**text), caption);
+    };
+    check(&catalog, Some("A boat"));
+    // Another program has changed the file.
+    with.modified += 1;
+    with.caption = Some("Two boats".into());
+    catalog
+        .put_photos(folder, vec![with.clone()])
+        .wait()
+        .unwrap();
+    check(&catalog, Some("Two boats"));
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    check(&catalog, Some("Two boats"));
+    with.modified += 1;
+    with.caption = None;
+    catalog.put_photos(folder, vec![with]).wait().unwrap();
+    check(&catalog, None);
+    catalog.set_notes(vec![(ids[1], None)]).wait().unwrap();
+    assert!(catalog.snapshot().photos.notes.is_empty());
+    // Every library has a status, which a photo has at most one of.
+    let status = catalog.snapshot().fields.status().unwrap();
+    for name in ["To edit", "Done"] {
+        catalog.assign(ids.clone(), "Status", name).wait().unwrap();
+    }
+    let fields = catalog.snapshot().fields;
+    let counts: Vec<_> = fields
+        .values_of(status)
+        .iter()
+        .map(|v| v.photos.len())
+        .collect();
+    assert_eq!(counts.iter().sum::<usize>(), 2);
 }
 
 #[test]

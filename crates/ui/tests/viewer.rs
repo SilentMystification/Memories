@@ -4741,6 +4741,152 @@ impl Test {
 }
 
 #[test]
+fn a_photo_whose_file_is_missing_lets_the_text_behind_it_through() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let away = test.photos.with_file_name("not connected");
+    let strength = |t: &Test, index| {
+        let layers = t.viewer.layers(index);
+        layers.iter().map(|(_, alpha)| *alpha).fold(0.0, f32::max)
+    };
+    let near = |t: &mut Test| {
+        t.input(Input::Key(Key::Home));
+        t.input(Input::Key(Key::Escape));
+        t.rest();
+        let at = t.viewer.photo_position(0);
+        t.input(Input::Magnify(at, 4.0));
+        t.rest();
+    };
+    near(&mut test);
+    assert_eq!(strength(&test, 0), 1.0);
+    std::fs::rename(&test.photos, &away).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the drive is gone", |t| {
+        let folders = &t.viewer.scene().snapshot.folders;
+        folders.iter().all(|folder| folder.offline)
+    });
+    test.rest();
+    assert!(test.viewer.scene().is_absent(0));
+    // From far away it looks like always.
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    assert_eq!(strength(&test, 0), 1.0);
+    near(&mut test);
+    let faded = strength(&test, 0);
+    assert!((0.4..0.8).contains(&faded), "{faded}");
+    for kind in [Mouse, Touch] {
+        near(&mut test);
+        // The thumbnail fills the window, and nothing shines through.
+        let at = test.viewer.photo_position(0);
+        test.double_tap(kind, at);
+        test.rest();
+        assert_eq!(test.viewer.focused(), Some(0));
+        assert_eq!(strength(&test, 0), 1.0, "{kind:?}");
+        let photo = test.viewer.scene().base[0];
+        let zoom = test.viewer.view().zoom as f32;
+        let fills = (photo.width * zoom / 800.0).max(photo.height * zoom / 600.0);
+        assert!(fills > 0.75, "{fills}");
+    }
+    // It is back.
+    std::fs::rename(&away, &test.photos).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("connected", |t| !t.viewer.scene().is_absent(0));
+    near(&mut test);
+    assert_eq!(strength(&test, 0), 1.0);
+}
+
+#[test]
+fn a_photo_gets_a_note_a_status_and_a_lens() {
+    /// From menu.rs.
+    const LENS: u64 = 1725;
+    const NOTE: u64 = 1726;
+    const STATUS: u64 = 1727;
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(0);
+    let menu = |t: &mut Test, kind, id| {
+        t.open(0);
+        t.input(Input::Secondary(t.viewer.photo_position(0)));
+        t.rest();
+        let entry = t.center(id);
+        t.input(Input::Down(kind, 7, entry));
+        t.input(Input::Up(kind, 7, entry));
+        // The line where one types blinks, so it never rests.
+        for _ in 0..20 {
+            t.frame();
+        }
+    };
+    let tap = |t: &mut Test, kind, id| {
+        t.frame();
+        let at = t.center(id);
+        t.input(Input::Down(kind, 7, at));
+        t.input(Input::Up(kind, 7, at));
+        t.frame();
+    };
+    for kind in [Mouse, Touch] {
+        menu(&mut test, kind, NOTE);
+        test.input(Input::Text("For Anna: the big frame".into()));
+        test.input(Input::Key(Key::Enter));
+        test.until("the note", |t| {
+            let photos = &t.viewer.scene().snapshot.photos;
+            photos
+                .notes
+                .get(&photo)
+                .is_some_and(|note| &**note == "For Anna: the big frame")
+        });
+        test.rest();
+        // It is there again to be changed.
+        menu(&mut test, kind, NOTE);
+        for _ in 0.."For Anna: the big frame".len() {
+            test.input(Input::Key(Key::Backspace));
+        }
+        test.input(Input::Key(Key::Enter));
+        test.until("no note", |t| {
+            t.viewer.scene().snapshot.photos.notes.is_empty()
+        });
+        test.rest();
+
+        let status = |t: &Test| -> Vec<String> {
+            let fields = &t.viewer.scene().snapshot.fields;
+            let all = fields.values_of(fields.status().unwrap()).into_iter();
+            let given = all.filter(|value| value.photos.contains(&photo));
+            given.map(|value| value.name.clone()).collect()
+        };
+        menu(&mut test, kind, STATUS);
+        test.input(Input::Text("done".into()));
+        tap(&mut test, kind, ROWS);
+        test.until("done", |t| status(t) == ["Done"]);
+        test.rest();
+        menu(&mut test, kind, STATUS);
+        test.input(Input::Text("Framed".into()));
+        test.input(Input::Key(Key::Enter));
+        test.until("a new one", |t| status(t) == ["Framed"]);
+        test.rest();
+        menu(&mut test, kind, STATUS);
+        test.input(Input::Key(Key::Up));
+        test.input(Input::Key(Key::Enter));
+        test.until("none", |t| status(t).is_empty());
+        test.rest();
+
+        menu(&mut test, kind, LENS);
+        test.input(Input::Text("canon ef 50mm".into()));
+        tap(&mut test, kind, ROWS);
+        test.until("the lens", |t| {
+            let photos = &t.viewer.scene().snapshot.photos;
+            photos.fact(photo).lens.is_some() && !photos.edit(photo).lens.known.is_none()
+        });
+        test.quiet();
+        test.input(Input::Key(Key::Undo));
+        test.input(Input::Key(Key::Undo));
+        test.until("undone", |t| {
+            let photos = &t.viewer.scene().snapshot.photos;
+            photos.fact(photo).lens.is_none() && photos.edit(photo).is_none()
+        });
+        test.rest();
+    }
+}
+
+#[test]
 fn a_long_menu_has_more_pages_in_a_small_window() {
     /// From menu.rs.
     const MORE: u64 = 1724;

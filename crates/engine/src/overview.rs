@@ -102,6 +102,8 @@ pub enum Telling {
     /// When the first of the photos was taken; the others follow in their order, a minute
     /// apart. `None` for what the files say.
     Taken(Option<i64>),
+    /// The name of a lens. `None` for what the files say.
+    Lens(Option<String>),
 }
 
 /// Of photos that get one date together, so that they are not taken for a burst.
@@ -110,13 +112,13 @@ const APART: i64 = 60;
 /// Facts before and after.
 pub(crate) type Told = [Vec<(PhotoId, Fact)>; 2];
 
-/// `chosen` are the files of each photo, which all get the same. `camera` is the number of the
+/// `chosen` are the files of each photo, which all get the same. `named` is the number of the
 /// name in `telling`.
 pub(crate) fn plan(
     snapshot: &Snapshot,
     chosen: &[Vec<PhotoId>],
     telling: &Telling,
-    camera: Option<u32>,
+    named: Option<u32>,
 ) -> Told {
     let photos = &snapshot.photos;
     let mut out = Told::default();
@@ -128,7 +130,11 @@ pub(crate) fn plan(
             let before = photos.fact(file);
             let after = match telling {
                 Telling::Camera(_) => Fact {
-                    device: camera,
+                    device: named,
+                    ..before
+                },
+                Telling::Lens(_) => Fact {
+                    lens: named,
                     ..before
                 },
                 Telling::Taken(taken) => Fact {

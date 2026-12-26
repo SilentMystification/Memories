@@ -1,3 +1,4 @@
+use crate::caption;
 use crate::scan::is_video;
 use exif::{Context, In, Tag, Value};
 use memories_codec::develop;
@@ -29,6 +30,8 @@ pub struct Metadata {
     pub location: Option<[i32; 2]>,
     pub shot: Shot,
     pub lens: Option<String>,
+    /// What other programs have written about it.
+    pub caption: Option<String>,
     /// Marked as Adobe RGB. Cameras often do not embed a profile then.
     pub adobe_rgb: bool,
     /// Milliseconds that a video lasts, or 0.
@@ -91,6 +94,7 @@ impl Metadata {
             location: location.or(video.location),
             shot: Shot::default(),
             lens: None,
+            caption: None,
             adobe_rgb: false,
             duration: video.duration,
         }
@@ -102,7 +106,7 @@ impl Metadata {
         let exif = decoder
             .exif_data()
             .and_then(|data| exif::Reader::new().read_raw(data.clone()).ok());
-        let mut out = Self::new(size, exif)?;
+        let mut out = Self::new(size, exif, &[])?;
         // The size is upright already. The orientation in EXIF repeats what the
         // decoder has done.
         if out.orientation >= 5 {
@@ -148,7 +152,7 @@ impl Metadata {
         let preview = dimensions(&picture)?;
         let sensor = develop::worthy(file, preview);
         let size = sensor.map_or(preview, |sensor| sensor.size());
-        let mut out = Self::new(size, Some(exif))?;
+        let mut out = Self::new(size, Some(exif), head)?;
         if out.location.is_none() && raw::is_cr3(head) {
             out.location = cr3_location(head);
         }
@@ -170,11 +174,12 @@ impl Metadata {
         }
         let mut container = io::Cursor::new(head);
         let exif = exif::Reader::new().read_from_container(&mut container);
-        Self::new(dimensions(head)?, exif.ok())
+        Self::new(dimensions(head)?, exif.ok(), head)
     }
 
     /// `size` is as stored.
-    fn new((width, height): (u32, u32), exif: Option<exif::Exif>) -> Option<Self> {
+    /// `head` is the beginning of the file, for captions.
+    fn new((width, height): (u32, u32), exif: Option<exif::Exif>, head: &[u8]) -> Option<Self> {
         if width == 0 || height == 0 {
             return None;
         }
@@ -187,9 +192,11 @@ impl Metadata {
             location: None,
             shot: Shot::default(),
             lens: None,
+            caption: None,
             adobe_rgb: false,
             duration: 0,
         };
+        out.caption = caption::find(exif.as_ref(), head);
         // Missing or damaged EXIF is common and leaves these fields unknown.
         let Some(exif) = exif else {
             return Some(out);
@@ -432,6 +439,7 @@ mod tests {
             location: None,
             shot: Shot::default(),
             lens: None,
+            caption: None,
             adobe_rgb: false,
             duration: 0,
         };
@@ -552,6 +560,7 @@ mod tests {
             location: None,
             shot: Shot::default(),
             lens: None,
+            caption: None,
             adobe_rgb: false,
             duration: 0,
         };

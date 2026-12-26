@@ -98,6 +98,8 @@ enum Topic {
     Export,
     Duplicates,
     Lenses,
+    /// Folders whose drive is back.
+    Returned,
     /// Moving duplicates to the recycle bin.
     Remove,
     Folders,
@@ -1160,18 +1162,20 @@ impl Activity {
             let name = path.file_name().unwrap_or(path.as_os_str());
             Some(name.to_string_lossy().into_owned())
         };
+        let back: HashSet<FolderId> = old.difference(&self.offline).copied().collect();
+        // It can also have been removed from the library.
+        if let Some(name) = name(&back) {
+            let known = |id: &&FolderId| self.folders.iter().any(|folder| folder.id == **id);
+            let title = match back.iter().filter(known).count() {
+                1 => format!("“{name}” has returned"),
+                count => format!("{count} folders have returned"),
+            };
+            let note = "Its photos can be opened again".to_owned();
+            notices.done(Topic::Returned, &title, note, true, Some(FOLDERS));
+        }
         // One drive can hold many folders, so they share a card.
         match self.offline.len() {
-            0 => {
-                let title = match name(&old) {
-                    // It was removed from the library.
-                    None => return notices.close_topic(Topic::Folders),
-                    Some(name) if old.len() == 1 => format!("“{name}” is connected again"),
-                    Some(_) => "All folders are connected again".into(),
-                };
-                let note = String::new();
-                notices.done(Topic::Folders, &title, note, true, Some(FOLDERS));
-            }
+            0 => notices.close_topic(Topic::Folders),
             count if !notices.is_silenced(FOLDERS) => {
                 let title = match name(&self.offline) {
                     Some(name) if count == 1 => format!("“{name}” is not connected"),
@@ -1438,7 +1442,7 @@ mod tests {
         assert_eq!(titles(&notices), ["“Holiday” is not connected"]);
         activity.folders = folder(false);
         activity.update(10.0, &IDLE, &mut notices);
-        assert_eq!(titles(&notices), ["“Holiday” is connected again"]);
+        assert_eq!(titles(&notices), ["“Holiday” has returned"]);
     }
 
     #[test]

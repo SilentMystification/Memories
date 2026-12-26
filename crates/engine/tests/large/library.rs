@@ -28,6 +28,7 @@ pub fn make(count: usize, data: &Path) {
             duration: 0,
             shot: Default::default(),
             lens: None,
+            caption: None,
         });
         let ids = catalog.put_photos(folder, new.collect()).wait().unwrap();
         let snapshot = catalog.snapshot();

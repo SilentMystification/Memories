@@ -79,6 +79,12 @@ pub enum Choice {
     ResetEdit(usize),
     /// By what is known about the lens.
     CorrectLens(usize),
+    /// Its file is missing.
+    FindOriginal(usize),
+    /// Says which lens it was.
+    Lens(usize),
+    Note(usize),
+    Status(usize),
     ExportPhoto(usize, ExportFormat),
     ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
@@ -148,6 +154,10 @@ pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
 pub const RESET_EDIT: Id = 1713;
 pub const CORRECT_LENS: Id = 1723;
+pub const LENS: Id = 1725;
+pub const FIND_ORIGINAL: Id = 1728;
+pub const NOTE: Id = 1726;
+pub const STATUS: Id = 1727;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
 const CLOCK: Id = 1700;
@@ -229,6 +239,10 @@ impl Menu {
             }
         } else if let Some(index) = photo {
             add(PHOTO, &format!("Open {one}"), Choice::Photo(index));
+            if scene.is_absent(index) {
+                let choice = Choice::FindOriginal(index);
+                add(FIND_ORIGINAL, "Look for the original", choice);
+            }
             let label = format!("{named} in new tab");
             add(PHOTO_TAB, &label, Choice::PhotoTab(index));
             if windows {
@@ -273,6 +287,8 @@ impl Menu {
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");
             add(TAG_PHOTO, &label, Choice::TagPhoto(index));
+            add(NOTE, &format!("Note about {what}…"), Choice::Note(index));
+            add(STATUS, &format!("Status of {what}…"), Choice::Status(index));
             if !video && index < scene.layout.photos.len() {
                 let chosen = || {
                     let photos = &scene.snapshot.photos;
@@ -289,6 +305,14 @@ impl Menu {
                 if copied {
                     let label = format!("Paste changes to {what}");
                     add(PASTE_EDIT, &label, Choice::PasteEdit(index));
+                }
+                // A single one whose file names it needs nothing here.
+                let photos = &scene.snapshot.photos;
+                let row = photos.position(scene.photo_id(index));
+                let told = photos.fact(scene.photo_id(index)).lens.is_some();
+                if many > 1 || told || row.is_some_and(|row| photos.lens[row] == 0) {
+                    let label = format!("Choose the lens of {what}…");
+                    add(LENS, &label, Choice::Lens(index));
                 }
                 // For a single one it is in the editor.
                 if many > 1 {

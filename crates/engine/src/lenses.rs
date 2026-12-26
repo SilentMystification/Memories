@@ -14,6 +14,15 @@ pub enum NoLens {
     Already,
 }
 
+/// All lenses that were measured, in the order of the alphabet.
+pub fn names() -> Vec<String> {
+    let all = memories_lenses::all().iter();
+    let mut names: Vec<String> = all.map(|lens| lens.name.clone()).collect();
+    names.sort_by_key(|name| name.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    names
+}
+
 impl Context {
     /// The name of the lens as the file says it, or as it is known, and what it does.
     pub(crate) fn lens(&self, photo: PhotoId) -> (Option<String>, Result<KnownLens, NoLens>) {

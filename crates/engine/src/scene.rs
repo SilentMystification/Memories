@@ -174,6 +174,30 @@ impl Scene {
         out
     }
 
+    /// Whether no file of what is shown at an index can be opened, because their drives are not
+    /// connected. The thumbnails are still there.
+    pub fn is_absent(&self, index: usize) -> bool {
+        let photos = &self.snapshot.photos;
+        let offline = |row: usize| {
+            let folder = self.snapshot.folder(photos.folder[row]);
+            folder.is_none_or(|folder| folder.offline)
+        };
+        let Some(row) = self
+            .layout
+            .photos
+            .get(index)
+            .map(|photo| photo.row as usize)
+        else {
+            return false;
+        };
+        if !offline(row) {
+            return false;
+        }
+        let others = self.versions.get(&photos.id[row]).into_iter().flatten();
+        let mut others = others.filter_map(|photo| photos.position(*photo));
+        others.all(offline)
+    }
+
     /// Whether what is shown at an index is a video.
     pub fn is_video(&self, index: usize) -> bool {
         let row = self.layout.photos.get(index).map(|photo| photo.row);
@@ -1477,6 +1501,8 @@ mod tests {
             import: vec![0; count].into(),
             shot: vec![Default::default(); count].into(),
             lens: vec![0; count].into(),
+            notes: Default::default(),
+            captions: Default::default(),
         };
         Snapshot {
             photos: Arc::new(photos),

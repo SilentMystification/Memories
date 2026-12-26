@@ -88,6 +88,7 @@ struct Ui {
     cameras: Vec<(memories_engine::Camera, usize)>,
     compared: Vec<Arc<memories_engine::Compared>>,
     lenses: Vec<[usize; 3]>,
+    searched: Vec<memories_engine::OriginalSearch>,
 }
 
 impl Ui {
@@ -126,6 +127,7 @@ impl Ui {
             cameras: Vec::new(),
             compared: Vec::new(),
             lenses: Vec::new(),
+            searched: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -146,6 +148,7 @@ impl Ui {
                     Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
                     Event::Lens(..) => {}
+                    Event::OriginalSearched(found) => self.searched.push(found),
                     Event::LensesCorrected {
                         corrected,
                         unknown,
@@ -2790,6 +2793,80 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
 }
 
 #[test]
+fn a_drive_that_returns_is_noticed_without_being_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for i in 0..3 {
+        write_photo(&disks.at(&format!("drawer/DCIM/{i}.jpg")), i, 1 + i as u32);
+    }
+    disks.plug("card", "drawer", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(3);
+    let photo = ui.scene.photo_id(0);
+    ui.engine.assign(vec![photo], "Group", "Best");
+    let offline = |ui: &Ui| ui.scene.snapshot.folders[0].offline;
+    // At the same place, and then with another letter.
+    for place in ["E", "F"] {
+        disks.plug("card", "E", "drawer");
+        ui.engine.rescan();
+        ui.until("it is away", |ui| offline(ui) && ui.progress.is_idle());
+        assert!((0..3).all(|i| ui.scene.is_absent(i)));
+        disks.plug("card", "drawer", place);
+        // Nobody asks for a scan.
+        ui.until("it is back", |ui| !offline(ui) && ui.progress.is_idle());
+        assert!((0..3).all(|i| !ui.scene.is_absent(i)));
+        let path = disks.at(&format!("{place}/DCIM"));
+        assert_eq!(ui.scene.snapshot.folders[0].path, path);
+    }
+    let fields = &ui.scene.snapshot.fields;
+    let best = fields.values.iter().find(|value| value.name == "Best");
+    assert_eq!(best.unwrap().photos[..], [photo]);
+}
+
+#[test]
+fn a_missing_original_is_looked_for_in_moved_folders() {
+    use memories_engine::OriginalSearch;
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("Pictures/Holiday");
+    for i in 0..4 {
+        write_photo(&old.join(format!("{i}.jpg")), i, 1 + i as u32);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(old.clone());
+    ui.until_imported(4);
+    let photo = ui.scene.photo_id(0);
+    ui.engine.note(vec![photo], "The best one".into());
+    let new = dir.path().join("Pictures/Archive/2024/Holiday");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    rename(&old, &new);
+    ui.engine.rescan();
+    ui.until("it is away", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.engine.find_original(photo);
+    ui.until("the search", |ui| ui.searched == [OriginalSearch::Moved(1)]);
+    ui.until("its new place", |ui| {
+        let folder = &ui.scene.snapshot.folders[0];
+        !folder.offline && folder.path == new && ui.progress.is_idle()
+    });
+    // They are the same photos as before.
+    assert_eq!(
+        (ui.scene.base.len(), ui.scene.snapshot.photos.len()),
+        (4, 4)
+    );
+    let note = ui.scene.snapshot.photos.notes.get(&photo);
+    assert_eq!(note.map(|note| &**note), Some("The best one"));
+
+    let gone = tempfile::tempdir().unwrap();
+    rename(&new, &gone.path().join("Something else"));
+    ui.engine.rescan();
+    ui.until("away again", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.engine.find_original(photo);
+    let folder = ui.scene.snapshot.folders[0].id;
+    let nowhere = OriginalSearch::Nowhere(folder, new);
+    ui.until("no result", |ui| ui.searched.last() == Some(&nowhere));
+    assert_eq!(ui.scene.base.len(), 4, "they stay visible");
+}
+
+#[test]
 fn a_copy_of_a_disk_takes_its_place() {
     let dir = tempfile::tempdir().unwrap();
     let (disks, mut ui) = Disks::start(dir.path());
@@ -3549,6 +3626,89 @@ fn lenses_are_corrected_once_and_only_if_they_are_known() {
     let mut ui = Ui::start(&data);
     ui.until("the next start", |ui| ui.scene.base.len() == 3);
     assert!(edits(&ui).iter().any(|edit| edit.lens == known.lens));
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn notes_captions_status_and_the_lens_are_found_again() {
+    use memories_engine::Telling;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..4 {
+        write_photo(&photos.join(format!("{i}.jpg")), i * 31 + 1, 1 + i as u32);
+    }
+    // Another program has written a title into the first one.
+    let path = photos.join("0.jpg");
+    let file = fs::read(&path).unwrap();
+    let xmp = b"http://ns.adobe.com/xap/1.0/\0<x:xmpmeta><rdf:RDF><rdf:Description>\
+        <dc:title><rdf:Alt><rdf:li>Lighthouse at dusk</rdf:li></rdf:Alt></dc:title>\
+        </rdf:Description></rdf:RDF></x:xmpmeta>";
+    let length = (xmp.len() as u16 + 2).to_be_bytes();
+    let parts = [&file[..2], &[0xFF, 0xE1], &length, xmp, &file[2..]];
+    fs::write(&path, parts.concat()).unwrap();
+    let before = listing(&photos);
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(4);
+    let all: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
+    let captions = ui.scene.snapshot.photos.captions.clone();
+    let (captioned, text) = captions.iter().next().unwrap();
+    assert_eq!((captions.len(), &**text), (1, "Lighthouse at dusk"));
+    let free: Vec<PhotoId> = all.iter().copied().filter(|p| p != captioned).collect();
+
+    ui.engine
+        .note(vec![free[0]], "  Give this one to Grandma ".into());
+    ui.engine.assign(vec![free[1]], "Status", "To edit");
+    let names = memories_engine::lens_names();
+    let lens = names
+        .iter()
+        .find(|name| name.starts_with("Canon EF 50mm"))
+        .unwrap();
+    assert!(memories_engine::lens_names()
+        .iter()
+        .any(|name| name == lens));
+    ui.engine
+        .tell(vec![free[2]], Telling::Lens(Some(lens.clone())));
+    // It is corrected at once, at the only focal length that it has.
+    ui.until("the lens", |ui| {
+        let photos = &ui.scene.snapshot.photos;
+        ui.lenses == [[1, 0, 0]] && !photos.edit(free[2]).lens.known.is_none()
+    });
+    let shown = |ui: &Ui| -> Vec<PhotoId> {
+        let mut all: Vec<_> = (0..ui.scene.base.len())
+            .map(|i| ui.scene.photo_id(i))
+            .collect();
+        all.sort();
+        all
+    };
+    for (search, expected) in [
+        ("grandma", free[0]),
+        ("note:give", free[0]),
+        ("is:noted", free[0]),
+        ("lighthouse", *captioned),
+        ("caption:dusk", *captioned),
+        ("status:edit", free[1]),
+        ("lens:canon", free[2]),
+    ] {
+        ui.engine.search(search);
+        ui.until(search, |ui| {
+            ui.scene.search == search && shown(ui) == [expected]
+        });
+    }
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 4);
+    // An empty note is none, and that can be undone.
+    let note = |ui: &Ui| ui.scene.snapshot.photos.notes.get(&free[0]).cloned();
+    ui.engine.note(vec![free[0]], " ".into());
+    ui.until("no note", |ui| note(ui).is_none());
+    ui.engine.undo();
+    ui.until("the note", |ui| note(ui).is_some());
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the next start", |ui| ui.scene.base.len() == 4);
+    assert_eq!(note(&ui).as_deref(), Some("Give this one to Grandma"));
+    assert_eq!(listing(&photos), before, "nothing is written into files");
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 

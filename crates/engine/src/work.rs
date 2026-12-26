@@ -5,6 +5,7 @@ use crate::bring::{self, Bring, Brought, Shot};
 use crate::cameras::{self, Camera, Copied};
 use crate::coordinator::Command;
 use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
+use crate::drives;
 use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gather;
@@ -150,6 +151,10 @@ pub(crate) enum Work {
     /// Merges photos with different exposures, from the darkest to the brightest, for the one
     /// that is shown for them.
     Merge(PhotoId, Vec<PhotoId>),
+    /// Whether the drives of missing folders are back.
+    Drives,
+    /// Searches the folder of a photo, and all others that are missing.
+    FindOriginal(PhotoId),
     /// Looks what is known about the lenses of photos. `true` only to tell the editor.
     Lenses(Vec<PhotoId>, bool),
     /// `true` to look also for what may be the same picture.
@@ -216,6 +221,8 @@ impl Work {
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
+            Work::Drives => "look for drives",
+            Work::FindOriginal(_) => "look for a missing original",
             Work::Lenses(..) => "look for lenses",
             Work::Merge(..) => "merge exposures",
             Work::Compare(_) => "compare two photos",
@@ -240,6 +247,14 @@ impl Work {
             Work::OpenVideo(_) => "open a video",
         }
     }
+}
+
+/// See [`Work::FindOriginal`].
+pub(crate) struct Searched {
+    pub folder: FolderId,
+    pub path: PathBuf,
+    pub back: bool,
+    pub moved: Vec<(FolderId, PathBuf)>,
 }
 
 /// Finished thumbnails on their way to the disk.
@@ -553,6 +568,15 @@ impl Context {
                         .collect()
                 });
                 self.done(Command::DuplicatesFound(found));
+            }
+            Work::Drives => {
+                let folders = self.catalog.snapshot().folders;
+                let seen = drives::look(&(self.volumes)(), &folders);
+                self.done(Command::DrivesSeen(seen));
+            }
+            Work::FindOriginal(photo) => {
+                let found = self.guarded(|| self.find_folders(*photo, &cancelled));
+                self.done(Command::FoldersSearched(found));
             }
             Work::Lenses(photos, true) => {
                 for photo in photos {
@@ -1052,6 +1076,44 @@ impl Context {
         Ok(true)
     }
 
+    /// The folder of a photo, where it was, whether it is still there, and the new places of all
+    /// missing folders that were found.
+    fn find_folders(&self, photo: PhotoId, cancelled: &dyn Fn() -> bool) -> Option<Searched> {
+        let snapshot = self.catalog.snapshot();
+        let row = snapshot.photos.position(photo)?;
+        let own = snapshot.folder(snapshot.photos.folder[row])?;
+        let volumes = (self.volumes)();
+        let files = |folder: &Folder| self.catalog.files(folder.id).unwrap_or_default();
+        let is_there = |folder: &Folder| {
+            let moved = matches!(locate(&volumes, folder), Place::Moved(_));
+            moved || folder.path.is_dir() && drives::has_files(&folder.path, &files(folder))
+        };
+        let mut out = Searched {
+            folder: own.id,
+            path: own.path.clone(),
+            back: is_there(own),
+            moved: Vec::new(),
+        };
+        let mut taken: HashSet<PathBuf> = snapshot.folders.iter().map(|f| f.path.clone()).collect();
+        // The one that was asked for comes first, because the search can be stopped.
+        let mut away: Vec<&Folder> = snapshot.folders.iter().filter(|f| f.offline).collect();
+        away.sort_by_key(|folder| folder.id != own.id);
+        for folder in away {
+            if cancelled()
+                || folder.id != own.id && is_there(folder)
+                || folder.id == own.id && out.back
+            {
+                continue;
+            }
+            let found = drives::find(folder, &files(folder), &volumes, &taken, cancelled);
+            if let Some(place) = found {
+                taken.insert(place.clone());
+                out.moved.push((folder.id, place));
+            }
+        }
+        Some(out)
+    }
+
     /// The list says all there is to know, so no file has to be read.
     fn put_album(
         &self,
@@ -1077,6 +1139,7 @@ impl Context {
                     location: photo.location,
                     shot: Default::default(),
                     lens: None,
+                    caption: None,
                     width: photo.width,
                     height: photo.height,
                     duration: 0,
@@ -1352,17 +1415,25 @@ impl Context {
             if cancelled() {
                 break;
             }
-            let (location, size, shot, lens) = if album::find(&self.album, &photo.path).is_some() {
-                (None, None, Default::default(), None)
-            } else {
-                // One that cannot be read now is tried again after the next scan.
-                let read = || memories_ingest::read_metadata(&photo.path).ok();
-                let Some(metadata) = self.guarded(read) else {
-                    continue;
+            let (location, size, shot, lens, caption) =
+                if album::find(&self.album, &photo.path).is_some() {
+                    (None, None, Default::default(), None, None)
+                } else {
+                    // One that cannot be read now is tried again after the next scan.
+                    let read = || memories_ingest::read_metadata(&photo.path).ok();
+                    let Some(metadata) = self.guarded(read) else {
+                        continue;
+                    };
+                    let size = Some((metadata.width, metadata.height));
+                    let Metadata {
+                        location,
+                        shot,
+                        lens,
+                        caption,
+                        ..
+                    } = metadata;
+                    (location, size, shot, lens, caption)
                 };
-                let size = Some((metadata.width, metadata.height));
-                (metadata.location, size, metadata.shot, metadata.lens)
-            };
             *found = true;
             known.push(Located {
                 photo: photo.photo,
@@ -1371,6 +1442,7 @@ impl Context {
                 size,
                 shot,
                 lens,
+                caption,
             });
         }
         self.catalog.set_located(known).wait().ok()?;
@@ -2118,6 +2190,7 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
         location: metadata.location,
         shot: metadata.shot,
         lens: metadata.lens,
+        caption: metadata.caption,
         width: metadata.width,
         height: metadata.height,
         duration: metadata.duration,

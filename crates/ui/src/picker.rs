@@ -9,7 +9,7 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
     complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
-    EditChange, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value,
+    EditChange, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value, LONGEST_NOTE,
 };
 use std::path::PathBuf;
 
@@ -18,6 +18,8 @@ const WIDTH: f32 = 440.0;
 const PADDING: f32 = 12.0;
 const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
+/// Of all that fit. More can be reached with the arrow keys, or by typing more.
+const MOST_LENSES: usize = 50;
 /// Seconds to appear.
 const OPENING: f64 = 0.2;
 
@@ -49,6 +51,14 @@ pub enum Purpose {
     Nest(u32, bool),
     /// Says when they were taken.
     Taken(Vec<PhotoId>, bool),
+    /// Says with which lens they were taken, one of these names. `true` if the user has said
+    /// it before.
+    Lens(Vec<PhotoId>, Vec<String>, bool),
+    /// A note about these photos.
+    Note(Vec<PhotoId>),
+    /// What the user still wants to do with these photos. With the number of the field, and
+    /// whether they have one now.
+    Status(Vec<PhotoId>, u32, bool),
 }
 
 /// A photo of a camera whose clock was wrong.
@@ -120,11 +130,14 @@ pub enum Answer {
     ResetClock(u32),
     /// The camera or date of photos whose files do not say it.
     Tell(Vec<PhotoId>, Telling),
+    Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
+    /// Asks where a folder is now.
+    FindFolder(FolderId),
     /// Goes back to this backup.
     Restore(PathBuf),
     /// Moves files to the recycle bin. `true` if only identical ones may go.
@@ -394,6 +407,69 @@ fn suggest_cameras(
     out
 }
 
+/// Lenses whose names have all words of the text in them.
+fn suggest_lenses(photos: &[PhotoId], names: &[String], told: bool, text: &str) -> Vec<Suggestion> {
+    let small = text.to_lowercase();
+    let words: Vec<&str> = small.split_whitespace().collect();
+    let fits = |name: &&String| {
+        let name = name.to_lowercase();
+        words.iter().all(|word| name.contains(word))
+    };
+    let give = |name: &str| Answer::Tell(photos.to_vec(), Telling::Lens(Some(name.into())));
+    let known = names.iter().filter(fits);
+    let mut out: Vec<Suggestion> = known
+        .take(MOST_LENSES)
+        .map(|name| Suggestion::of(name.clone(), "", give(name)))
+        .collect();
+    if told && words.is_empty() {
+        let answer = Answer::Tell(photos.to_vec(), Telling::Lens(None));
+        out.insert(
+            0,
+            Suggestion::of("Only what the files say".into(), "", answer),
+        );
+    }
+    if out.is_empty() {
+        let label = "No lens has this name".into();
+        out.push(Suggestion::of(label, "", Answer::Nothing));
+    }
+    out
+}
+
+/// What there is, the text as something new, and nothing.
+fn suggest_status(
+    known: &Fields,
+    photos: &[PhotoId],
+    field: u32,
+    given: bool,
+    text: &str,
+) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let give = |name: &str| Answer::Assign {
+        photos: photos.to_vec(),
+        field: fields::STATUS.into(),
+        value: name.into(),
+    };
+    let values = known.values_of(field);
+    let same = values
+        .iter()
+        .any(|value| value.name.to_lowercase() == small);
+    let fitting = values
+        .iter()
+        .filter(|value| value.name.to_lowercase().contains(&small));
+    let mut out: Vec<Suggestion> = fitting
+        .map(|value| Suggestion::of(value.name.clone(), "", give(&value.name)))
+        .collect();
+    if !typed.is_empty() && !same {
+        out.push(Suggestion::of(typed.into(), "New status", give(typed)));
+    }
+    if given && typed.is_empty() {
+        let answer = Answer::Do(photos.to_vec(), Deed::Clear(field));
+        out.push(Suggestion::of("No status".into(), "", answer));
+    }
+    out
+}
+
 /// Groups that another one can go into: not itself, and none that is inside of it.
 fn suggest_outer(known: &Fields, value: u32, inside: bool, text: &str) -> Vec<Suggestion> {
     let typed = text.trim();
@@ -525,7 +601,11 @@ impl Picker {
             Purpose::Nest(value, inside) => suggest_outer(known, *value, *inside, &self.text),
             Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
             Purpose::Search => self.suggest_searches(),
-            Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
+            Purpose::Lens(photos, names, told) => suggest_lenses(photos, names, *told, &self.text),
+            Purpose::Status(photos, field, given) => {
+                suggest_status(known, photos, *field, *given, &self.text)
+            }
+            Purpose::Rename(_) | Purpose::SaveSearch(_) | Purpose::Note(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
     }
@@ -551,7 +631,11 @@ impl Picker {
     pub fn typed(&mut self, text: &str, known: &Fields) {
         let letters = text.chars().filter(|c| !c.is_control());
         self.text.extend(letters);
-        self.text = self.text.chars().take(LONGEST).collect();
+        let longest = match self.purpose {
+            Purpose::Note(_) => LONGEST_NOTE,
+            _ => LONGEST,
+        };
+        self.text = self.text.chars().take(longest).collect();
         self.edited(known);
     }
 
@@ -626,7 +710,11 @@ impl Picker {
             | Purpose::Clock(_)
             | Purpose::Camera(..)
             | Purpose::Nest(..)
+            | Purpose::Lens(..)
+            | Purpose::Status(..)
             | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
+            // An empty one takes it away.
+            Purpose::Note(photos) => Some(Answer::Note(photos.clone(), self.text.clone())),
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -636,6 +724,14 @@ impl Picker {
                 (!name.is_empty()).then(|| Answer::Rename(*value, name.to_owned(), false))
             }
         }
+    }
+
+    /// Only a text, without anything to choose from.
+    fn is_alone(&self) -> bool {
+        matches!(
+            self.purpose,
+            Purpose::Rename(_) | Purpose::SaveSearch(_) | Purpose::Note(_)
+        )
     }
 
     /// Letters, digits and signs on the screen, for those who have no other keyboard.
@@ -716,6 +812,9 @@ impl Picker {
                 Purpose::Camera(..) => "Name of the camera",
                 Purpose::Nest(..) => "Name of the group around it",
                 Purpose::Taken(..) => "Such as 1998-07-04 14:30",
+                Purpose::Lens(..) => "Name, or for example canon 50mm",
+                Purpose::Note(_) => "Only in the library, never in the file",
+                Purpose::Status(..) => "Name, also a new one",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
@@ -740,14 +839,14 @@ impl Picker {
     ) -> Option<Answer> {
         let s = ui.scale;
         let (gap, row) = (GAP * s, TARGET * s);
-        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
+        let rename = self.is_alone();
         let mut answer = None;
         let first = (self.selected + 1).saturating_sub(visible);
         for i in 0..visible {
             let rect = Rect::new(left, y, inner, row);
             let id = ROWS + i as Id;
             let clicked = if rename {
-                let saving = matches!(self.purpose, Purpose::SaveSearch(_));
+                let saving = !matches!(self.purpose, Purpose::Rename(_));
                 let label = if saving { "Save" } else { "Rename" };
                 ui.button(id, rect, None, label, true)
             } else {

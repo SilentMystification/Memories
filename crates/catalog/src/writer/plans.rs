@@ -38,6 +38,7 @@ fn photo(path: &str) -> NewPhoto {
         duration: 0,
         shot: Default::default(),
         lens: None,
+        caption: None,
     }
 }
 
@@ -73,6 +74,7 @@ fn use_all(c: &Catalog) {
         size: Some((3, 2)),
         shot: Default::default(),
         lens: None,
+        caption: None,
     };
     c.set_located(vec![located]).wait().unwrap();
     c.set_conditions(vec![Found {
@@ -103,6 +105,7 @@ fn use_all(c: &Catalog) {
     let fact = crate::Fact {
         device: Some(c.device("New".into()).wait().unwrap()),
         taken: Some(1),
+        lens: Some(c.lens("Old 50mm".into()).wait().unwrap()),
     };
     c.set_facts(vec![(ids[0], fact)]).wait().unwrap();
     c.set_facts(vec![(ids[0], Default::default())])
@@ -112,6 +115,10 @@ fn use_all(c: &Catalog) {
     c.tell_same(ids[0], ids[1], Some(false)).wait().unwrap();
     c.tell_same(ids[0], ids[1], None).wait().unwrap();
     c.set_possible(Vec::new()).wait().unwrap();
+    c.set_notes(vec![(ids[0], Some("By the sea".into()))])
+        .wait()
+        .unwrap();
+    c.set_notes(vec![(ids[0], None)]).wait().unwrap();
     let edit = Edit::default().turned(true);
     c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
     c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();

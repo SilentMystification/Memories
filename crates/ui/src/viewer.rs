@@ -17,7 +17,8 @@ use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
-    group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Place, Plan,
+    absent, group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look,
+    Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
@@ -38,9 +39,10 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, groups_around, import_label, is_lightroom_catalog, Backup, Compared, Criterion,
-    EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original, PhotoId, Removed,
-    Review, Scene, Shot, Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup, Compared,
+    Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
+    OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
+    CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -243,6 +245,8 @@ pub struct Viewer {
     dialog: Option<Dialog>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
+    /// How far an opened photo whose file is missing is fully visible.
+    opened: f32,
     /// The user decides about photos that may be the same picture.
     resolving: Option<Resolving>,
     /// Photos one after the other, in front of everything.
@@ -356,6 +360,7 @@ impl Viewer {
             timeline: Bar::default(),
             dialog: None,
             review: None,
+            opened: 0.0,
             resolving: None,
             editor: None,
             has_copied: false,
@@ -1480,6 +1485,28 @@ impl Viewer {
         shared.engine.lens(photo);
     }
 
+    /// What a search for a missing original has found. That it is back is told by a notice.
+    pub(crate) fn original_searched(&mut self, shared: &mut Shared, found: &OriginalSearch) {
+        match found {
+            OriginalSearch::Back => {}
+            OriginalSearch::Moved(1) => {
+                self.show_message(
+                    "Found at another place. All photos belong together again".into(),
+                );
+            }
+            OriginalSearch::Moved(count) => self.show_message(format!(
+                "{count} folders were found at other places. All photos belong together again"
+            )),
+            OriginalSearch::Nowhere(folder, path) => {
+                let ask = Ask::new("The original was not found", "Close")
+                    .text(format!("It was in {}", path.display()))
+                    .text("If its drive is not connected, it comes back by itself later")
+                    .button("It is in another folder…", Answer::FindFolder(*folder));
+                self.ask(shared, ask);
+            }
+        }
+    }
+
     pub(crate) fn lens_found(
         &mut self,
         photo: PhotoId,
@@ -1809,7 +1836,9 @@ impl Viewer {
                     self.camera.toggle_detail(at);
                 } else if let Some(index) = self.photo_under(at) {
                     let max = shared.preferences.settings.max_thumb.px() as f64;
-                    if self.focused == Some(index) && self.is_enlarged(index, max) {
+                    // There is nothing sharper to wait for, so it fills the window at once.
+                    let absent = self.scene.is_absent(index);
+                    if absent || self.focused == Some(index) && self.is_enlarged(index, max) {
                         self.open_photo(Some(index));
                     } else {
                         self.enlarge(index, max);
@@ -1837,6 +1866,57 @@ impl Viewer {
             return None;
         }
         photo_at(&self.scene, &self.motion, self.camera.to_canvas(at))
+    }
+
+    /// Tells behind photos whose files are missing that they are. The photos themselves let it
+    /// through, see [`crate::photos::absent`].
+    fn draw_absent(&mut self, shared: &mut Shared) {
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if zoom * 0.83 < 100.0 * s || !self.scene.snapshot.folders.iter().any(|f| f.offline) {
+            return;
+        }
+        let theme = shared.theme();
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            if !self.scene.is_absent(index) {
+                continue;
+            }
+            let PhotoQuad { center, size, .. } = self.whole_photo(index);
+            let opened = match self.focused == Some(index) || self.is_single() {
+                true => self.opened,
+                false => 0.0,
+            };
+            let strength = absent(size[0].max(size[1]), s, opened);
+            if strength < 0.02 {
+                continue;
+            }
+            // The same on any background. A turned photo would not cover its corners.
+            let short = size[0].min(size[1]);
+            let back = Rect::new(
+                center[0] - size[0] * 0.47,
+                center[1] - size[1] * 0.47,
+                size[0] * 0.94,
+                size[1] * 0.94,
+            );
+            let color = alpha(theme.surface, strength);
+            self.shapes.rounded(back, short * 0.02, color);
+            let what = match self.scene.is_video(index) {
+                true => "The original video is missing",
+                false => "The original image is missing",
+            };
+            let height = (size[0] / 13.0).clamp(13.0 * s, 36.0 * s);
+            let lines = shared.text.wrapped(what, height, size[0] * 0.86, 3);
+            let step = height * 1.3;
+            let mut y = center[1] - step * (lines.len() - 1) as f32 / 2.0;
+            for line in lines {
+                let width = shared.text.width(&line, height);
+                let x = center[0] - width / 2.0;
+                let ink = alpha(theme.ink, strength);
+                shared.text.draw(&mut self.shapes, &line, x, y, height, ink);
+                y += step;
+            }
+        }
     }
 
     /// Selects a photo and shows it as large as its largest thumbnail.
@@ -2141,6 +2221,7 @@ impl Viewer {
                     shared.engine.remove_duplicates(files, identical);
                 }
             }
+            Answer::FindFolder(folder) => self.actions.push(Action::PickFolder(Some(folder))),
             Answer::ForgetFolder(folder) => shared.engine.remove_folder(folder),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
@@ -2185,6 +2266,7 @@ impl Viewer {
             }
             Answer::Nest(value, outer) => shared.engine.nest(value, outer.as_deref()),
             Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
+            Answer::Note(photos, text) => shared.engine.note(photos, text),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
                 let known = self.scene.snapshot.fields.value(value);
@@ -2322,6 +2404,55 @@ impl Viewer {
         let known = &self.scene.snapshot.fields;
         self.picker = Some(Picker::new(purpose, title, text, known, self.touch));
         self.interaction.focus = None;
+    }
+
+    /// "photo", or how many of them.
+    fn named(photos: &[PhotoId]) -> String {
+        match photos.len() {
+            1 => "this photo".into(),
+            count => format!("{count} photos"),
+        }
+    }
+
+    fn pick_note(&mut self, index: usize) {
+        let photos = self.acted_on(index);
+        let notes = &self.scene.snapshot.photos.notes;
+        // Of several, only if all have the same.
+        let first = photos.first().and_then(|photo| notes.get(photo));
+        let same = photos.iter().all(|photo| notes.get(photo) == first);
+        let text = first.filter(|_| same);
+        let text = text.map(|text| text.to_string()).unwrap_or_default();
+        let title = format!("Note about {}", Self::named(&photos));
+        self.pick(Purpose::Note(photos), title, text);
+    }
+
+    fn pick_status(&mut self, index: usize) {
+        let photos = self.acted_on(index);
+        let known = &self.scene.snapshot.fields;
+        let Some(field) = known.status() else {
+            return;
+        };
+        let given = known.values_of(field).into_iter().any(|value| {
+            let has = |photo: &PhotoId| value.photos.binary_search(photo).is_ok();
+            photos.iter().any(has)
+        });
+        let title = format!("Status of {}", Self::named(&photos));
+        self.pick(Purpose::Status(photos, field, given), title, String::new());
+    }
+
+    fn pick_lens(&mut self, index: usize) {
+        let photos = self.acted_on(index);
+        let known = &self.scene.snapshot.photos;
+        let told = photos.iter().any(|photo| known.fact(*photo).lens.is_some());
+        let title = match photos.len() {
+            1 => "Which lens took this photo?".into(),
+            count => format!("Which lens took these {count} photos?"),
+        };
+        self.pick(
+            Purpose::Lens(photos, lens_names(), told),
+            title,
+            String::new(),
+        );
     }
 
     fn pick_for_photo(&mut self, index: usize) {
@@ -2527,6 +2658,13 @@ impl Viewer {
                 self.export(shared, photos, format);
             }
             Choice::TagPhoto(index) => self.pick_keywords(index),
+            Choice::FindOriginal(index) => {
+                self.show_message("Looking for the original…".into());
+                shared.engine.find_original(self.scene.photo_id(index));
+            }
+            Choice::Note(index) => self.pick_note(index),
+            Choice::Status(index) => self.pick_status(index),
+            Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);
                 if let Some(thing) = self.scene.thing(index) {
@@ -2751,6 +2889,20 @@ impl Viewer {
         parts.extend((!kinds.is_empty()).then(|| kinds.join(" + ")));
         let length = self.scene.duration(index);
         parts.extend((length > 0).then(|| video::length(length)));
+        // Long ones would hide the photo.
+        let short = |text: &std::sync::Arc<str>| {
+            let line: Vec<&str> = text.split_whitespace().collect();
+            let line = line.join(" ");
+            match line.char_indices().nth(120) {
+                Some((end, _)) => format!("“{}…”", line[..end].trim_end()),
+                None => format!("“{line}”"),
+            }
+        };
+        parts.extend(photos.captions.get(&photos.id[row]).map(short));
+        parts.extend(photos.notes.get(&photos.id[row]).map(short));
+        if self.scene.is_absent(index) {
+            parts.push("the original is missing: its drive is not connected".into());
+        }
         let copies = self.scene.copies[index];
         if copies > 1 {
             let kind = if self.scene.is_identical(index) {
@@ -3093,6 +3245,11 @@ impl Viewer {
             busy |= arrival.update(seconds);
         }
         self.arrival.take_if(|arrival| arrival.is_gone());
+        let open = self.focused.filter(|index| self.scene.is_absent(*index));
+        let goal = (open.is_some() || self.is_single()) as u32 as f32;
+        let step = (seconds / 0.25) as f32;
+        self.opened += (goal - self.opened).clamp(-step, step);
+        busy |= self.opened != goal;
         let goal = self.hovering as u32 as f32;
         let step = (seconds / 0.15) as f32;
         self.hover_shown += (goal - self.hover_shown).clamp(-step, step);
@@ -3168,6 +3325,7 @@ impl Viewer {
         self.shapes.clear();
         self.corners.clear();
         self.draw_groups(shared);
+        self.draw_absent(shared);
         let shapes_below = self.shapes.list.len() as u32;
         self.draw_troubles(shared);
         self.draw_copies(shared);
@@ -3204,6 +3362,8 @@ impl Viewer {
             asked: &self.loading,
             focused: self.focused,
             selected: self.selected,
+            opened: self.opened,
+            scale: self.scale,
             hidden: self
                 .eyes
                 .subject

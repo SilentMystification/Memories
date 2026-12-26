@@ -24,7 +24,9 @@ use std::collections::{HashMap, HashSet};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
 
-pub const IS: [&str; 15] = [
+pub const IS: [&str; 17] = [
+    "noted",
+    "captioned",
     "picked",
     "rejected",
     "unrated",
@@ -824,8 +826,11 @@ impl Search<'_> {
             "ungrouped" => without(&|field| field == fields::GROUP),
             // Neither a keyword nor a field that the user made, such as Person.
             "untagged" => {
-                without(&|field| field > fields::COLOR && Some(field) != snapshot.fields.flags())
+                let fixed = [snapshot.fields.flags(), snapshot.fields.status()];
+                without(&|field| field > fields::COLOR && !fixed.contains(&Some(field)))
             }
+            "noted" => self.rows(|row| photos.notes.contains_key(&photos.id[row])),
+            "captioned" => self.rows(|row| photos.captions.contains_key(&photos.id[row])),
             "portrait" => self.rows(|row| shape(row) < 0.98),
             "landscape" => self.rows(|row| shape(row) > 1.02),
             "panorama" => self.rows(|row| !(0.5..=2.0).contains(&shape(row))),
@@ -879,6 +884,24 @@ impl Search<'_> {
             let devices: HashSet<u32> = devices.map(|device| device.id).collect();
             for (out, device) in out.iter_mut().zip(&photos.device) {
                 *out |= devices.contains(device);
+            }
+        }
+        if any || scope == "lens" {
+            let lenses = snapshot.lenses.iter();
+            let lenses = lenses.filter(|lens| word.fits(&lens.name, nearly));
+            let lenses: HashSet<u32> = lenses.map(|lens| lens.id).collect();
+            for (out, lens) in out.iter_mut().zip(&photos.lens) {
+                *out |= lenses.contains(lens);
+            }
+        }
+        for (texts, names) in [
+            (&photos.notes, ["note", "notes"]),
+            (&photos.captions, ["caption", "title"]),
+        ] {
+            if any || names.contains(&scope) {
+                let found = texts.iter().filter(|(_, text)| word.fits(text, nearly));
+                let rows = found.filter_map(|(photo, _)| photos.position(*photo));
+                rows.for_each(|row| out[row] = true);
             }
         }
         if any || scope == "folder" {
@@ -1105,6 +1128,8 @@ mod tests {
                 import: vec![1, 2, 2, 0].into(),
                 shot: vec![Default::default(); 4].into(),
                 lens: vec![0; 4].into(),
+                notes: Default::default(),
+                captions: Default::default(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![
@@ -1608,6 +1633,8 @@ mod tests {
                     "damaged" => return ("is:damaged".into(), Box::new(|p| p.damaged)),
                     "unlocated" => return ("is:unlocated".into(), Box::new(|p| p.place.is_none())),
                     "edited" => return ("is:edited".into(), Box::new(|_| false)),
+                    "noted" => return ("is:noted".into(), Box::new(|_| false)),
+                    "captioned" => return ("is:captioned".into(), Box::new(|_| false)),
                     "undated" => return ("is:undated".into(), Box::new(|p| p.taken.is_none())),
                     _ => Box::new(|_| true),
                 };

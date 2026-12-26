@@ -3,6 +3,11 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TABLE note;
+DROP TABLE caption;
+DELETE FROM thing WHERE field = (SELECT id FROM field WHERE name = 'Status');
+DELETE FROM field WHERE name = 'Status';
+ALTER TABLE fact DROP COLUMN lens;
 ALTER TABLE photo DROP COLUMN lens;
 DROP TABLE lens;
 ALTER TABLE photo DROP COLUMN exposure;

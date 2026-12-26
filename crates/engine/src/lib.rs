@@ -11,6 +11,7 @@ mod cameras;
 mod clock;
 mod coordinator;
 mod disk;
+mod drives;
 mod duplicates;
 mod edits;
 mod export;
@@ -50,14 +51,16 @@ pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
 pub use cameras::{Camera, CameraRule};
 pub use clock::{parse_time, shift_text, time_text};
+pub use drives::Search as OriginalSearch;
 pub use duplicates::DuplicateSet;
 pub use edits::EditChange;
 pub use export::{ExportChoices, ExportFormat, Exported};
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
-pub use lenses::NoLens;
+pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
+pub use memories_catalog::LONGEST_NOTE;
 pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Thing, Value,
     NO_DATE,
@@ -405,6 +408,8 @@ pub enum Event {
     LowSpace(LowSpace),
     /// Answer to [`Engine::look_outside`].
     Spread(Spread),
+    /// Answer to [`Engine::find_original`].
+    OriginalSearched(OriginalSearch),
     /// Answer to [`Engine::lens`]: the name of the lens, and what it does to this photo.
     Lens(PhotoId, Option<String>, Result<KnownLens, NoLens>),
     /// Answer to [`Engine::correct_lenses`]: numbers of photos.
@@ -645,6 +650,13 @@ impl Engine {
         self.send(Command::Unlink(catalog));
     }
 
+    /// Looks for the file of a photo that is missing: at its place, on other drives and in
+    /// folders that were moved. If its folder is found, all of its photos belong together with
+    /// their files again. Answered with [`Event::OriginalSearched`].
+    pub fn find_original(&self, photo: PhotoId) {
+        self.send(Command::FindOriginal(photo));
+    }
+
     /// Tells where a folder is now, after it was moved or renamed. Its photos
     /// are recognized there even if the structure inside changed as well.
     pub fn move_folder(&self, folder: FolderId, path: PathBuf) {
@@ -756,6 +768,12 @@ impl Engine {
     /// changed.
     pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
         self.send(Command::Edit(photos, change));
+    }
+
+    /// Writes a note about photos, or takes it away with an empty text. It is only in the
+    /// catalog, never in a file.
+    pub fn note(&self, photos: Vec<PhotoId>, text: String) {
+        self.send(Command::Note(photos, text));
     }
 
     /// Asks what is known about the lens of a photo.

@@ -808,6 +808,11 @@ impl Shared {
                         window.renew_dialog(self);
                     }
                 }
+                Event::OriginalSearched(found) => {
+                    for window in windows.iter_mut().filter(|w| w.is_main()) {
+                        window.original_searched(self, &found);
+                    }
+                }
                 Event::Lens(photo, name, known) => {
                     for window in windows.iter_mut() {
                         window.lens_found(photo, &name, known);

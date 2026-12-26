@@ -445,6 +445,10 @@ pub struct Look<'a> {
     pub focused: Option<usize>,
     /// The photo that was clicked, which is likely to be opened next.
     pub selected: Option<usize>,
+    /// How far the opened photo has become fully visible although its file is missing, and the
+    /// scale of the window. See [`absent`].
+    pub opened: f32,
+    pub scale: f32,
     /// Something else is drawn in its place.
     pub hidden: Option<usize>,
     /// The marked months, and how far all others have faded. See [`Globals::months`].
@@ -452,6 +456,25 @@ pub struct Look<'a> {
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
+}
+
+/// How much of a photo whose file is missing goes away.
+const VEIL: f32 = 0.5;
+
+/// How far a photo whose file is missing has faded, from 0 to 1, for how large it is in the
+/// window. Small ones look like all others, and one that was opened is shown as it is.
+pub fn absent(longest: f32, scale: f32, opened: f32) -> f32 {
+    let t = ((longest / scale - 140.0) / 70.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t) * (1.0 - opened)
+}
+
+impl Look<'_> {
+    fn opened_at(&self, index: usize) -> f32 {
+        match self.focused == Some(index) || self.whole {
+            true => self.opened,
+            false => 0.0,
+        }
+    }
 }
 
 /// Images to draw this frame, by texture.
@@ -1236,12 +1259,17 @@ impl Photos {
                 continue;
             }
             let prominence = prominence(base.tiny_size, look.months);
+            // What is behind it tells that the file is missing.
+            let visible = match scene.is_absent(index) {
+                true => 1.0 - VEIL * absent(longest, look.scale, look.opened_at(index)),
+                false => 1.0,
+            };
             let quad = |texels: Texels, layer, alpha: f32, turn: u32| PhotoQuad {
                 center,
                 size: quad_size,
                 uv: texels.uv,
                 layer,
-                alpha: alpha * prominence,
+                alpha: alpha * prominence * visible,
                 turn: turn | (base.tiny_size >> 16 & 7) << 8,
                 angle,
                 bounds: texels.bounds,

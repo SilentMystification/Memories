@@ -24,6 +24,8 @@ pub struct Fact {
     /// See [`crate::Device::id`].
     pub device: Option<u32>,
     pub taken: Option<i64>,
+    /// See [`crate::Snapshot::lenses`].
+    pub lens: Option<u32>,
 }
 
 pub type Facts = Arc<BTreeMap<PhotoId, Fact>>;
@@ -43,7 +45,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
 }
 
 pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
-    let mut select = db.prepare("SELECT photo, device, taken FROM fact")?;
+    let mut select = db.prepare("SELECT photo, device, taken, lens FROM fact")?;
     let mut rows = select.query([])?;
     let mut all = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -51,12 +53,14 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
         let fact = Fact {
             device: row.get(1)?,
             taken: row.get(2)?,
+            lens: row.get(3)?,
         };
         if let Some(at) = photos.position(photo) {
             photos
                 .device
                 .set(at, fact.device.unwrap_or(photos.device[at]));
             photos.taken.set(at, fact.taken.unwrap_or(photos.taken[at]));
+            photos.lens.set(at, fact.lens.unwrap_or(photos.lens[at]));
             all.insert(photo, fact);
         }
     }
@@ -87,28 +91,32 @@ impl Catalog {
     pub fn set_facts(&self, facts: Vec<(PhotoId, Fact)>) -> Reply<()> {
         self.command(move |w| {
             let mut select =
-                w.db.prepare_cached("SELECT device, taken FROM photo WHERE id = ?1")?;
+                w.db.prepare_cached("SELECT device, taken, lens FROM photo WHERE id = ?1")?;
             let mut insert = w.db.prepare_cached(
-                "INSERT OR REPLACE INTO fact (photo, device, taken) VALUES (?1, ?2, ?3)",
+                "INSERT OR REPLACE INTO fact (photo, device, taken, lens)
+                 VALUES (?1, ?2, ?3, ?4)",
             )?;
             let mut delete = w.db.prepare_cached("DELETE FROM fact WHERE photo = ?1")?;
             let mut done = Vec::with_capacity(facts.len());
             for (photo, fact) in facts {
                 let id = photo.0 as i64;
                 let own = select
-                    .query_row([id], |r| Ok((r.get::<_, Option<u32>>(0)?, r.get(1)?)))
+                    .query_row([id], |r| {
+                        let lens = r.get::<_, Option<u32>>(2)?.unwrap_or(0);
+                        Ok((r.get::<_, Option<u32>>(0)?, r.get(1)?, lens))
+                    })
                     .optional()?;
-                let Some((device, taken)) = own else {
+                let Some((device, taken, lens)) = own else {
                     continue;
                 };
                 match fact == Fact::default() {
                     true => delete.execute([id])?,
-                    false => insert.execute(params![id, fact.device, fact.taken])?,
+                    false => insert.execute(params![id, fact.device, fact.taken, fact.lens])?,
                 };
                 let device = device.unwrap_or(NO_DEVICE);
                 let taken: Option<i64> = taken;
                 let taken = corrected(&w.state.clocks, device, taken.unwrap_or(NO_DATE));
-                done.push((photo, fact, device, taken));
+                done.push((photo, fact, device, taken, lens));
             }
             let photos = Arc::make_mut(&mut w.state.photos);
             let all = Arc::make_mut(&mut photos.facts);
@@ -118,10 +126,11 @@ impl Catalog {
                     false => all.insert(*photo, *fact),
                 };
             }
-            for (photo, fact, device, taken) in done {
+            for (photo, fact, device, taken, lens) in done {
                 if let Some(at) = photos.position(photo) {
                     photos.device.set(at, fact.device.unwrap_or(device));
                     photos.taken.set(at, fact.taken.unwrap_or(taken));
+                    photos.lens.set(at, fact.lens.unwrap_or(lens));
                 }
             }
             Ok(())
