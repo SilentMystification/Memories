@@ -399,6 +399,8 @@ struct Coordinator {
     back_up_at: Instant,
     /// In days since 1970, where the computer is, and when to look again.
     today: i64,
+    /// The names of the layout that the catalog knows to be shown, and on which day.
+    noted: Option<(String, String, i64)>,
     day_at: Instant,
     /// The user was told about this day in earlier years.
     greeted: bool,
@@ -654,6 +656,7 @@ pub(crate) fn run(
         pretended: None,
         back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
         today: backup::today().unwrap_or_default(),
+        noted: None,
         day_at: Instant::now(),
         greeted: false,
         data: data_dir.clone(),
@@ -2181,6 +2184,12 @@ impl Coordinator {
             self.catalog.save_slots(name.clone(), new);
             Arc::new(all)
         };
+        let shown = (name.clone(), places_name.clone(), self.today);
+        if self.noted.as_ref() != Some(&shown) && self.today > 0 {
+            let names = vec![name.clone(), places_name.clone()];
+            self.catalog.use_layouts(names, self.today);
+            self.noted = Some(shown);
+        }
         self.slots.insert(name, slots);
         self.places.insert(places_name, places);
 

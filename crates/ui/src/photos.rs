@@ -946,7 +946,6 @@ impl Photos {
     /// by the time it fills the window.
     fn want_opened(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
         let [w, h] = look.size;
-        let px = (w.max(h) as u32).next_power_of_two();
         let clicked = look.selected.filter(|_| look.focused.is_none());
         for (index, opened) in [(look.focused, true), (clicked, false)] {
             let Some(index) = index.filter(|&i| i < scene.base.len()) else {

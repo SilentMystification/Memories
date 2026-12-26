@@ -7,7 +7,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), and `videos` with playing them (format 16). No branch with features is left. Their notes are in `docs/handoff/`.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, and a smaller catalog (format 17). No branch with features is left. Their notes are in `docs/handoff/`.
 
 **To try on the laptop, because the cloud cannot:**
 - 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
@@ -20,17 +20,15 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - Sony RAW: whether the change from the preview to the developed photo is seen, noise at high ISO, and how long it takes (2.5 s for 24 megapixels was measured on a busy laptop, on one thread). Photos taken with the crop of APS-C, and with Adobe RGB.
 - The review of duplicates with real copies and the real recycle bin of Windows, and the colors of its outlines on a real screen. The dates in the trash of Linux are in UTC.
 - Consolidate Library with real folders on two drives, above all from a USB drive or a memory card: moving between drives was only tested by its parts, because the cloud has one disk. **Have a backup of the photos before the first try.**
+- **Opening a photo:** whether the change from the thumbnail is still seen. A large JPEG is decoded by all processors now. In the cloud, on four cores, a 24 MP photo at half size took 54 ms instead of 132, and all of it 131 instead of 133 (4:2:0; with 4:2:2 65 and 138 instead of 177). `one_photo` and `zoom_speed` measure it. Not measured: a real GPU, where the upload of 24 MB per frame and the fade of 0.18 s come on top. Brightness and color were compared on a made photo and are equal.
+- **Thumbnails of Sony JPEGs** come from the picture of 1616 x 1080 in the file, if its shape, its end and the list agree (`mpo::smaller`). Tried with made files only. To look at with real ones: is it used (an import is several times faster if the disk can follow; decoding takes 9 ms instead of 83 to 124), and does the photo jump or change its look when it replaces the thumbnail? If so, remove `enough` in `work.rs`.
+- The upgrade of the catalog to format 17 with the real library, and its size after it. A copy is made before, as always.
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
 **Next, in this order:**
-1. **A faster change from the thumbnail to the photo.** The user sees it and wants to never see it, for photos of any camera. `crates/codec/src/jpeg/cpu.rs` decodes one JPEG on all cores and is right, but **not used by the app yet**. On the busy laptop a 24 MP photo at half size took 394 ms with the decoder of today, 834 ms with this one on one thread and 222 ms on 16 (example `one_photo`). To do: measure on an idle computer, make one thread as fast as zune-jpeg (codes and values in one lookup, integers and fewer steps in `Decoder::block`), remove the byte stuffing in parallel, then use it for `Work::Original` with threads that belong to `crates/scheduler`, because of the rule about thread pools. Everything that it does not support goes to zune-jpeg.
-2. Measure the other parts of that change: waiting for the load, decoding, upload, the fade of 0.18 s (`FADE` in `photos.rs`), and whether brightness or color differ between thumbnail and photo.
-3. In a sample of 400 large JPEGs of the user, all 202 of Sony cameras had a second picture of 1616 x 1080 inside (MPF segment, for which `stereo-photos` has a parser in `mpo.rs`). It could make their thumbnails much faster and be shown first. Only an addition: the user does not want to depend on it. Its shape must match the photo, and a damaged photo must still be noticed.
-4. The table `slot` holds one row for each photo and each grouping that was ever used: 298,056 rows for 32,895 photos, 11.6 of 18.5 MB. Forget groupings that were not used for long, and store the rest smaller. This needs a new format.
-5. Right after the first start, the coordinator waits for a few seconds with 200,000 photos: the first change by the user queues behind saving all rows of `slot`. This is what made `a_large_library_stays_fast` fail (the same at commit 48e9a23, so nothing became slower); the test measures it on its own now. Point 4 should make it short.
-6. Not started, wanted by the user: an offline map, sorting quickly with keys, similar photos (the best of many). After those, a trial with faces, only on the computer itself.
+3. Not started, wanted by the user: an offline map, sorting quickly with keys, similar photos (the best of many). After those, a trial with faces, only on the computer itself.
 
-7. **Simple changes to photos**, wanted by the user on 2026-12-26, not started:
+1. **Simple changes to photos**, wanted by the user on 2026-12-26, not started:
    - Turn the selected photo clockwise or counterclockwise.
    - Flip it over the X or the Y axis.
    - Crop it, and take the crop back at any time.
@@ -47,7 +45,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
    The file of the user is never changed, and nothing is written beside it: only what was done is stored, in the catalog, and applied when the photo is drawn. Things to think of: thumbnails and originals must show the same; undo must cover it; it must work for all chosen photos at once, by touch as well as with keys; duplicates are found by the photo without changes; a crop needs a new format of the catalog.
 
-8. **The start of the app**, wanted by the user on 2026-12-26, not started. The window stays white until everything is ready. Wanted: at once the background in the theme that the user chose, with "Memories" as drawn text that fades in, and fades out when loading is done.
+2. **The start of the app**, wanted by the user on 2026-12-26, not started. The window stays white until everything is ready. Wanted: at once the background in the theme that the user chose, with "Memories" as drawn text that fades in, and fades out when loading is done.
    - Cause, from reading the code: `App::open` in `crates/app/src/window.rs` shows the window first and then, on the same thread, finds the GPU, starts the engine and makes `Shared` with all pipelines before the first frame. How long each takes was not measured.
    - Idea: keep the window hidden until a first frame exists, or fill it with the color of the theme by the system. Draw that frame with one small pipeline before `Shared` is made, and make the rest while it shows. The theme comes with `Event::Preferences`, which is late: keep the last one in a small file of our own that is read at the start.
    - The name can only be drawn once a font is there (`UserEvent::Fonts`), and no font may be bundled, so draw the letters as shapes or wait for the font.
@@ -195,7 +193,6 @@ One original on one thread, with `load_speed`: a 24 MP JPEG took 0.1 s to decode
 To do on a real PC: run both tools (see `docs/development.md`), and watch whether zooming stutters while a large original is copied to the GPU, which takes 24 MiB per frame.
 
 Not done:
-- Decoding one photo on several cores or on the GPU. It is what takes longest now. Restart markers are rare in camera files, so it needs a fast decoder of our own that guesses its way in, as `entropy.rs` does slowly.
 - A cache of decoded originals in RAM.
 - Larger or adaptive upload steps: a software GPU cannot show what costs a frame.
 

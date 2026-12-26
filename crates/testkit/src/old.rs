@@ -1,8 +1,34 @@
 //! Libraries as older versions of the program left them, for tests of the upgrade.
 
+macro_rules! slots_of_format_16 {
+    () => {
+        "
+DROP TRIGGER photo_slots;
+ALTER TABLE slot RENAME TO new_slot;
+CREATE TABLE slot (
+    layout TEXT NOT NULL,
+    photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+    place INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    PRIMARY KEY (layout, photo, place)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX slot_photo ON slot(photo);
+INSERT INTO slot SELECT name, photo, place, slot FROM new_slot JOIN layout ON id = layout;
+DROP TABLE new_slot;
+DROP TABLE layout;
+"
+    };
+}
+
+/// SQL that turns the positions of photos into those of format 16. It is part of
+/// [`TO_FORMAT_12`].
+pub const SLOTS_OF_FORMAT_16: &str = slots_of_format_16!();
+
 /// SQL that turns a catalog of the format of today into one of format 12, without the things that had
 /// keywords. Foreign keys have to be off.
-pub const TO_FORMAT_12: &str = "
+pub const TO_FORMAT_12: &str = concat!(
+    slots_of_format_16!(),
+    "
 DROP TABLE clock;
 CREATE TABLE value (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -32,4 +58,5 @@ DROP TABLE condition;
 DROP TABLE thing;
 ALTER TABLE photo DROP COLUMN duration;
 PRAGMA user_version = 12;
-";
+"
+);

@@ -1182,6 +1182,8 @@ fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
     assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
+        .unwrap();
     db.execute_batch("ALTER TABLE photo DROP COLUMN duration; PRAGMA user_version = 14;")
         .unwrap();
     drop(db);
@@ -1205,4 +1207,85 @@ fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
     // What was known of the location stays.
     assert_eq!(photos.location, before.photos.location);
     assert_eq!(photos.width[1], before.photos.width[1]);
+}
+
+#[test]
+fn positions_are_kept_by_an_upgrade_and_take_less_room() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let new = (0..5000).map(|i| photo(&i.to_string())).collect();
+    let ids = catalog.put_photos(folder, new).wait().unwrap();
+    let layouts = ["device,day", "month,device", "year"];
+    let slots: Vec<_> = (0..).zip(&ids).map(|(i, id)| (*id, u64::MAX, i)).collect();
+    for layout in layouts {
+        catalog.save_slots(layout.into(), slots.clone());
+    }
+    // One that has places of groups only.
+    let saved = catalog.save_places("year@80".into(), vec![1, 2]);
+    saved.wait().unwrap();
+    drop(catalog);
+    let size = || std::fs::metadata(&path).unwrap().len();
+
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
+        .unwrap();
+    db.execute_batch("PRAGMA user_version = 16; VACUUM;")
+        .unwrap();
+    drop(db);
+    let before = size();
+    let catalog = Catalog::open(&path).unwrap();
+    for layout in layouts {
+        let mut found = catalog.slots(layout).unwrap();
+        found.sort_unstable();
+        assert_eq!(found, slots);
+    }
+    let after = size();
+    println!("{before} bytes before, {after} after");
+    assert!(after * 4 < before * 3);
+    assert_eq!(catalog.places("year@80").unwrap(), [1, 2]);
+    // All of them count as used today.
+    catalog
+        .use_layouts(vec!["new".into()], 20_000)
+        .wait()
+        .unwrap();
+    assert_eq!(catalog.slots("year").unwrap().len(), 5000);
+    catalog.remove_folder(folder).wait().unwrap();
+    assert_eq!(catalog.slots("year").unwrap(), []);
+    drop(catalog);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let left = db.query_row("SELECT count(*) FROM slot", [], |r| r.get::<_, i64>(0));
+    assert_eq!(left.unwrap(), 0, "nothing stays of a photo that is gone");
+}
+
+#[test]
+fn groupings_that_were_not_used_for_long_are_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a")]).wait().unwrap();
+    let save = |name: &str, day| {
+        catalog.save_slots(name.into(), vec![(ids[0], 0, 1)]);
+        catalog.save_places(name.into(), vec![1]);
+        catalog.use_layouts(vec![name.into()], day).wait().unwrap();
+    };
+    let has = |name: &str| {
+        let slots = !catalog.slots(name).unwrap().is_empty();
+        assert_eq!(slots, !catalog.places(name).unwrap().is_empty());
+        slots
+    };
+    save("old", 1000);
+    save("other", 1100);
+    // The last few stay, whatever the clock says.
+    save("wrong clock", 90_000);
+    assert!(has("old") && has("other"));
+    for i in 0..11 {
+        save(&format!("new {i}"), 1200);
+    }
+    assert!(!has("old") && has("other") && has("wrong clock"));
+    // Used again, so it is not the oldest any more.
+    save("other", 1300);
+    save("one more", 1350);
+    assert!(has("other") && has("new 0"));
 }

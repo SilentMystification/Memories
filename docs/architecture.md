@@ -40,7 +40,7 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 3. Thumbnails use a reduced-size inverse DCT, then resize and texture compression on the same GPU.
 4. Any validation failure sends that file to the CPU decoder. One bad file cannot fail its batch.
 
-Photos are decoded at 1/8, 1/4, 1/2 or full size, whichever just covers the largest thumbnail, and only the coefficients that size needs are kept. A 24 MP photo keeps 6 of 64 for 512 px.
+Photos are decoded at 1/8, 1/4, 1/2 or full size, whichever just covers the largest thumbnail, and only the coefficients that size needs are kept. A 24 MP photo keeps 6 of 64 for 512 px. If the file has a smaller version of the photo with twice the pixels of the largest thumbnail, as Sony cameras add it, that is decoded instead (`mpo::smaller`). It has to have the same shape, and the list in the file has to agree with where the pictures end, because a program that changed the photo may have left it as it was.
 
 **Trusting a GPU.** For the first batch on each GPU, the CPU makes some of the same thumbnails. The GPU is used only if they look alike. One that is faster than all CPU cores together gets every photo. One with at least a quarter of their speed helps: it gets photos while it has room for them, the CPU makes the others at the same time, and the CPU alone makes what the user looks at, because a batch takes long. A slower one is not used. Anything it cannot handle, such as progressive or damaged files, goes to the CPU. Imports use their own `wgpu` device, so their submissions never hold a lock that drawing needs. With two GPUs, each takes whole batches.
 
@@ -60,7 +60,9 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 
 **Originals when zoomed in.** Once a photo covers more screen pixels than its largest thumbnail, the original file is decoded and replaces it. Decoding takes long, so it is chosen for where the camera is heading, not for what is on screen.
 - While the user zooms in or opens a photo, loading starts with the movement. The one or two photos nearest what is zoomed in on are asked for, and the one in the middle of it already from 0.3 of its thumbnail's size on. A photo that was clicked or opened with a double click is loaded at once, however small it still is.
-- A photo that is about to be large is decoded for the longest side of the window at least, because smaller decodes are hardly faster. A running load is not restarted when the zoom goes on; a sharper one follows it if needed.
+- A photo that is about to be large is decoded for the longest side of the window at least. What is asked for is an eighth, a quarter, a half or all of its pixels, because decoders give these.
+- With four processors or more, a JPEG over 3 megapixels is decoded by all of them (`jpeg/cpu.rs`, `split.rs`), one photo at a time. They begin at several places of the compressed data and correct themselves, as the decoder on the GPU does. Whatever it does not know, and damaged files, go to the usual decoder on one processor.
+- A running load is not restarted when the zoom goes on; a sharper one follows it if needed.
 - Loads are cancelled when the view turns away or zooms back out. Panning and flinging start none; where they come to rest, the photos in view are loaded.
 - Once an opened photo is there, the ones before and after it are loaded at a lower priority, if there is room for them.
 - Once an opened photo is at rest and its neighbors are asked for, all of its pixels are decoded in the background. So zooming in, out and in again reads its file no second time. The last photos stay on the GPU, up to 1 GiB on discrete GPUs, 512 MiB on integrated ones and 160 MiB on phones; the longest unused go first. A photo that would take more than a quarter of that is decoded only as far as it is needed: over 50, 25 and 7 megapixels.
@@ -69,7 +71,7 @@ The 8 px size always stays in memory; larger sizes stream in as needed.
 - Decoded originals live only in the cache on the GPU and are never stored on disk: up to 1 GiB on discrete GPUs, 512 MiB on others and 160 MiB on phones.
 - If the original is offline or unreadable, the largest thumbnail stays.
 
-**Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed.
+**Catalog.** SQLite with one writer thread, loaded into compact in-memory columns for grouping. ThumbDB can always be rebuilt; the catalog holds state worth keeping. Photos on a disconnected drive are marked offline, not removed. The positions of photos are most of the file: one row per photo and grouping, with a number for the grouping and no second index. Groupings that were not shown for 180 days are forgotten, except the last twelve.
 
 **Removable disks.** The path of a folder, with its drive letter or mount point, comes first. As long as it leads to known photos, by name and size, nothing else matters. Only if it does not, the disk is looked for: scans note its serial number on Windows, or its UUID on Linux, and the path from its root. If that disk is connected under another letter or mount point, the folder follows it, and so does the library folder. Two disks that swapped their letters swap back in the catalog. If the disk is not connected and another one without any known photo has its place, the folder counts as disconnected, so two USB sticks with a `DCIM` folder are not mixed up. A copy of a disk at the same path is simply used. A folder that the user adds is always what is at that path now. Network drives and macOS have only the path.
 

@@ -82,6 +82,10 @@ fn use_all(c: &Catalog) {
         .wait()
         .unwrap();
     c.save_places("a".into(), vec![]).wait().unwrap();
+    c.hand_over(vec![(ids[0], ids[1])]).wait().unwrap();
+    for (layout, day) in [("a", 1), ("b", 500)] {
+        c.use_layouts(vec![layout.into()], day).wait().unwrap();
+    }
     c.save_setting("a".into(), "b".into()).wait().unwrap();
 
     let before = c.snapshot().fields;
@@ -172,6 +176,7 @@ fn few_queries_look_at_all_photos() {
         "photo",
         "member",
         "slot",
+        "place",
         "given_photo",
         "thing",
         "condition",
@@ -199,6 +204,9 @@ fn few_queries_look_at_all_photos() {
     let rare = [
         "DELETE FROM folder WHERE id = ?1",
         "SELECT id, device, taken FROM photo WHERE taken IS NOT NULL",
+        // The table of layouts has a few rows.
+        "SELECT id, name FROM layout WHERE used < ?1 AND id NOT IN \
+         (SELECT id FROM layout ORDER BY used DESC, id DESC LIMIT ?2)",
         "SELECT id, path FROM photo",
         "SELECT id, raw_path, raw_size, raw_modified FROM photo \
          WHERE raw_folder = ?1 AND raw_path IS NOT NULL AND NOT missing",

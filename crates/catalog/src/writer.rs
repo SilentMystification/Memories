@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 16;
+pub(crate) const FORMAT: i64 = 17;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,6 +87,33 @@ CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
 const PLACES: &str = "
 CREATE TABLE place (layout TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
 ";
+
+/// Positions of photos, for each layout. There are millions, so a row is small, and there is
+/// no second index: photos are found through the few layouts.
+const SLOTS: &str = "
+CREATE TABLE layout (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    -- The day on which it was last shown, counted by the caller.
+    used INTEGER NOT NULL
+) STRICT;
+CREATE TABLE slot (
+    layout INTEGER NOT NULL,
+    photo INTEGER NOT NULL,
+    -- Which of several groups, for a photo that is in more than one.
+    place INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    PRIMARY KEY (layout, photo, place)
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER photo_slots AFTER DELETE ON photo BEGIN
+    DELETE FROM slot WHERE layout IN (SELECT id FROM layout) AND photo = OLD.id;
+END;
+";
+
+/// Layouts that were not shown for this many days are forgotten, but never the last few, so
+/// that a clock that was wrong once does no harm.
+const FORGET_AFTER: i64 = 180;
+const NEVER_FORGOTTEN: i64 = 12;
 
 /// Longest time commands are gathered into one transaction, so progress stays
 /// visible during a large import.
@@ -239,6 +266,7 @@ impl Catalog {
                 clocks::upgrade(&db)?;
                 read_again(&db)?;
                 add_durations(&db)?;
+                shrink_slots(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -257,6 +285,7 @@ impl Catalog {
                     clocks::upgrade,
                     read_again,
                     add_durations,
+                    shrink_slots,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -686,6 +715,9 @@ impl Catalog {
     /// criteria the positions belong to.
     pub fn save_slots(&self, layout: String, slots: Vec<(PhotoId, u64, u32)>) -> Reply<()> {
         self.command(move |w| {
+            note_layout(&w.db, &layout)?;
+            let sql = "SELECT id FROM layout WHERE name = ?1";
+            let layout: i64 = w.db.query_row(sql, [layout], |r| r.get(0))?;
             // Photos removed in the meantime are skipped.
             let mut insert = w.db.prepare_cached(
                 "INSERT OR REPLACE INTO slot (layout, photo, place, slot)
@@ -702,7 +734,8 @@ impl Catalog {
     /// is shown from now on.
     pub fn hand_over(&self, pairs: Vec<(PhotoId, PhotoId)>) -> Reply<()> {
         self.command(move |w| {
-            let sql = "UPDATE OR REPLACE slot SET photo = ?2 WHERE photo = ?1
+            let sql = "UPDATE OR REPLACE slot SET photo = ?2
+                       WHERE layout IN (SELECT id FROM layout) AND photo = ?1
                        AND EXISTS (SELECT 1 FROM photo WHERE id = ?2)";
             let mut update = w.db.prepare_cached(sql)?;
             for (from, to) in pairs {
@@ -715,8 +748,35 @@ impl Catalog {
     /// Saves where the groups of a layout are, in a form of the caller's choice.
     pub fn save_places(&self, layout: String, data: Vec<u8>) -> Reply<()> {
         self.command(move |w| {
+            note_layout(&w.db, &layout)?;
             let sql = "INSERT OR REPLACE INTO place (layout, data) VALUES (?1, ?2)";
             w.db.prepare_cached(sql)?.execute(params![layout, data])?;
+            Ok(())
+        })
+    }
+
+    /// Notes that these layouts are shown on a day, and forgets what was saved for others
+    /// that were not shown for half a year.
+    pub fn use_layouts(&self, layouts: Vec<String>, day: i64) -> Reply<()> {
+        self.command(move |w| {
+            for layout in &layouts {
+                note_layout(&w.db, layout)?;
+                let sql = "UPDATE layout SET used = ?2 WHERE name = ?1";
+                w.db.prepare_cached(sql)?.execute(params![layout, day])?;
+            }
+            let old = "SELECT id, name FROM layout WHERE used < ?1 AND id NOT IN
+                       (SELECT id FROM layout ORDER BY used DESC, id DESC LIMIT ?2)";
+            let old: Vec<(i64, String)> =
+                w.db.prepare_cached(old)?
+                    .query_map([day - FORGET_AFTER, NEVER_FORGOTTEN], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+            for (id, name) in old {
+                w.db.execute("DELETE FROM slot WHERE layout = ?1", [id])?;
+                w.db.execute("DELETE FROM place WHERE layout = ?1", [name])?;
+                w.db.execute("DELETE FROM layout WHERE id = ?1", [id])?;
+            }
             Ok(())
         })
     }
@@ -750,8 +810,10 @@ impl Catalog {
     /// Saved slots, not sorted. Reads the disk.
     pub fn slots(&self, layout: &str) -> Result<Vec<(PhotoId, u64, u32)>, Error> {
         self.query(|db| {
-            let mut select =
-                db.prepare_cached("SELECT photo, place, slot FROM slot WHERE layout = ?1")?;
+            let mut select = db.prepare_cached(
+                "SELECT photo, place, slot FROM slot
+                 WHERE layout = (SELECT id FROM layout WHERE name = ?1)",
+            )?;
             let rows = select.query_map([layout], |r| {
                 let place = r.get::<_, i64>(1)? as u64;
                 Ok((PhotoId(r.get::<_, i64>(0)? as u64), place, r.get(2)?))
@@ -1385,6 +1447,39 @@ fn add_durations(db: &Connection) -> Result<(), Error> {
          PRAGMA user_version = 16;
          COMMIT;",
     )?;
+    Ok(())
+}
+
+/// Upgrades format 16, in which each position had the whole name of its layout, twice.
+fn shrink_slots(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN;
+         ALTER TABLE slot RENAME TO old_slot;
+         DROP INDEX slot_photo;
+         {SLOTS}
+         -- The days on which they were used are not known, so none is forgotten soon.
+         INSERT INTO layout (name, used)
+             SELECT DISTINCT layout, CAST(julianday('now') - 2440587.5 AS INTEGER)
+             FROM (SELECT layout FROM old_slot UNION SELECT layout FROM place) ORDER BY layout;
+         INSERT INTO slot
+             SELECT layout.id, photo, place, slot
+             FROM old_slot JOIN layout ON layout.name = old_slot.layout;
+         DROP TABLE old_slot;
+         PRAGMA user_version = 17;
+         COMMIT;"
+    ))?;
+    // Gives the space back. The upgrade is done without it, as on a full disk.
+    if let Err(error) = db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)") {
+        info!("the library keeps its size: {error}");
+    }
+    Ok(())
+}
+
+/// Gives a layout its short number, if it has none yet.
+fn note_layout(db: &Connection, name: &str) -> Result<(), Error> {
+    let sql = "INSERT OR IGNORE INTO layout (name, used)
+               VALUES (?1, (SELECT ifnull(max(used), 0) FROM layout))";
+    db.prepare_cached(sql)?.execute([name])?;
     Ok(())
 }
 
