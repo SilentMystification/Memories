@@ -49,6 +49,8 @@ pub enum Purpose {
     Camera(Vec<PhotoId>, Vec<String>, bool),
     /// The group that this one goes into, and whether it is inside of one now.
     Nest(u32, bool),
+    /// The one that this value becomes part of.
+    MergeInto(u32),
     /// Says when they were taken.
     Taken(Vec<PhotoId>, bool),
     /// Says with which lens they were taken, one of these names. `true` if the user has said
@@ -497,6 +499,20 @@ fn suggest_outer(known: &Fields, value: u32, inside: bool, text: &str) -> Vec<Su
     out
 }
 
+/// Those that a value can become part of.
+fn suggest_merging(known: &Fields, value: u32, text: &str) -> Vec<Suggestion> {
+    let small = text.trim().to_lowercase();
+    let Some(own) = known.value(value) else {
+        return Vec::new();
+    };
+    let others = known.values_of(own.field).into_iter();
+    let others = others.filter(|other| other.id != value);
+    let fitting = others.filter(|other| other.name.to_lowercase().contains(&small));
+    let answer = |name: &str| Answer::Rename(value, name.into(), false);
+    let out = fitting.map(|other| Suggestion::of(other.name.clone(), "", answer(&other.name)));
+    out.collect()
+}
+
 fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
     let mut out = Vec::new();
     // A day is enough for old photos.
@@ -599,6 +615,7 @@ impl Picker {
                 suggest_cameras(photos, names, *told, &self.text)
             }
             Purpose::Nest(value, inside) => suggest_outer(known, *value, *inside, &self.text),
+            Purpose::MergeInto(value) => suggest_merging(known, *value, &self.text),
             Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
             Purpose::Search => self.suggest_searches(),
             Purpose::Lens(photos, names, told) => suggest_lenses(photos, names, *told, &self.text),
@@ -710,6 +727,7 @@ impl Picker {
             | Purpose::Clock(_)
             | Purpose::Camera(..)
             | Purpose::Nest(..)
+            | Purpose::MergeInto(..)
             | Purpose::Lens(..)
             | Purpose::Status(..)
             | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
@@ -811,6 +829,7 @@ impl Picker {
                 Purpose::Clock(_) => "Date and time",
                 Purpose::Camera(..) => "Name of the camera",
                 Purpose::Nest(..) => "Name of the group around it",
+                Purpose::MergeInto(..) => "Name",
                 Purpose::Taken(..) => "Such as 1998-07-04 14:30",
                 Purpose::Lens(..) => "Name, or for example canon 50mm",
                 Purpose::Note(_) => "Only in the library, never in the file",
@@ -992,6 +1011,7 @@ mod tests {
             photos: Default::default(),
             things: Default::default(),
             color: 0,
+            unions: Default::default(),
         };
         Fields {
             fields: vec![
@@ -1066,6 +1086,7 @@ mod tests {
                 photos: Default::default(),
                 things: std::sync::Arc::new(vec![Thing::Search(thing.to_owned())]),
                 color: 0,
+                unions: Default::default(),
             });
         }
         let target = Target::Thing(Thing::Search("day=5".into()));

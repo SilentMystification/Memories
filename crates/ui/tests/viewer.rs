@@ -7016,3 +7016,117 @@ fn a_group_gets_a_color_for_its_title() {
         test.rest();
     }
 }
+
+#[test]
+fn what_was_merged_into_a_group_can_be_seen_and_changed() {
+    const MERGE_GROUP: u64 = 1729;
+    const MERGES: u64 = 1733;
+    const CLOSE: u64 = 1750;
+    const SEPARATE: u64 = 1753;
+    const LEAD: u64 = 1754;
+    const UNDO: u64 = 1755;
+    const REMOVE: u64 = 1757;
+    const BRANCHES: u64 = 1770;
+    const PHOTOS: u64 = 1800;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    for (index, name) in [(0, "Rome"), (1, "Rome"), (4, "Italy"), (5, "Italy")] {
+        test.tap(Mouse, test.viewer.photo_position(index));
+        test.input(Input::Key(Key::AddToGroup));
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    let place = |t: &Test, name: &str| {
+        let labels = &t.viewer.scene().labels;
+        labels.iter().position(|label| label == name)
+    };
+    test.until("the groups", |t| {
+        place(t, "Rome").is_some() && place(t, "Italy").is_some()
+    });
+    // The photos of each group, and of those that were merged into it.
+    let now = |t: &Test| -> Vec<(String, usize, Vec<(String, usize)>)> {
+        let known = &t.viewer.scene().snapshot.fields;
+        let values = known.values_of(fields::GROUP).into_iter();
+        let unions = |v: &memories_engine::Value| {
+            let unions = v.unions.iter();
+            unions.map(|u| (u.name.clone(), u.photos.len())).collect()
+        };
+        let mut all: Vec<_> = values
+            .map(|v| (v.name.clone(), v.photos.len(), unions(v)))
+            .collect();
+        all.sort();
+        all
+    };
+    let of = |name: &str, count, merged: &[(&str, usize)]| {
+        let merged = merged
+            .iter()
+            .map(|(name, count)| (name.to_string(), *count));
+        (name.to_string(), count, merged.collect::<Vec<_>>())
+    };
+    let apart = [of("Italy", 2, &[]), of("Rome", 2, &[])];
+    for kind in [Touch, Mouse] {
+        assert_eq!(now(&test), apart);
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.group_edge(place(&test, "Italy").unwrap());
+        test.menu(kind, at);
+        test.tap_control(kind, MERGE_GROUP);
+        // The only other one is chosen already.
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        assert!(test.viewer.has_question());
+        test.tap_control(kind, ROWS + 1);
+        test.until("one group", |t| now(t) == [of("Rome", 4, &[("Italy", 2)])]);
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.group_edge(place(&test, "Rome").unwrap());
+        test.menu(kind, at);
+        test.tap_control(kind, MERGES);
+        test.rest();
+        // One photo of Rome was from Italy.
+        test.tap_control(kind, BRANCHES);
+        test.tap_control(kind, PHOTOS);
+        test.tap_control(kind, BRANCHES + 1);
+        test.until("its origin", |t| now(t) == [of("Rome", 4, &[("Italy", 3)])]);
+        test.tap_control(kind, BRANCHES + 1);
+        test.tap_control(kind, SEPARATE);
+        test.until("two groups", |t| {
+            now(t) == [of("Italy", 3, &[]), of("Rome", 1, &[])]
+        });
+        test.rest();
+        test.tap_control(kind, UNDO);
+        test.until("one again", |t| now(t) == [of("Rome", 4, &[("Italy", 3)])]);
+        test.rest();
+        test.tap_control(kind, UNDO);
+        test.until("as before", |t| now(t) == [of("Rome", 4, &[("Italy", 2)])]);
+        test.rest();
+        assert!(test.viewer.target_rect(UNDO).is_none(), "nothing is left");
+        // The other name.
+        test.tap_control(kind, BRANCHES + 1);
+        test.tap_control(kind, LEAD);
+        test.until("its name", |t| now(t) == [of("Italy", 4, &[("Rome", 2)])]);
+        test.rest();
+        test.tap_control(kind, UNDO);
+        test.until("its old name", |t| now(t)[0].0 == "Rome");
+        test.rest();
+        test.tap_control(kind, BRANCHES);
+        test.tap_control(kind, PHOTOS + 1);
+        test.tap_control(kind, REMOVE);
+        test.until("one less", |t| now(t) == [of("Rome", 3, &[("Italy", 2)])]);
+        test.input(Input::Key(Key::Undo));
+        test.until("all of them", |t| now(t)[0].1 == 4);
+        test.tap_control(kind, CLOSE);
+        test.rest();
+        assert!(test.viewer.target_rect(CLOSE).is_none());
+        // Everything is taken back.
+        test.input(Input::Key(Key::Undo));
+        test.until("two groups again", |t| now(t) == apart);
+    }
+}

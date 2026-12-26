@@ -19,6 +19,7 @@ mod help;
 mod icons;
 mod library;
 mod menu;
+mod merges;
 mod motion;
 mod notices;
 mod originals;

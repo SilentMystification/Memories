@@ -14,6 +14,7 @@ use crate::help::Help;
 use crate::icons::Icon;
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
+use crate::merges::{self, Merges};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
@@ -249,6 +250,8 @@ pub struct Viewer {
     opened: f32,
     /// The user decides about photos that may be the same picture.
     resolving: Option<Resolving>,
+    /// What was merged into a group, in front of everything.
+    merges: Option<Merges>,
     /// Photos one after the other, in front of everything.
     show: Option<Show>,
     /// The photos on a map, in front of everything but a slideshow.
@@ -362,6 +365,7 @@ impl Viewer {
             review: None,
             opened: 0.0,
             resolving: None,
+            merges: None,
             editor: None,
             has_copied: false,
             show: None,
@@ -647,6 +651,9 @@ impl Viewer {
             }
         }
         self.choosing.renew(&scene);
+        if let Some(own) = &mut self.merges {
+            own.renew(&scene);
+        }
         self.described = None;
         // Giving back the memory of a large one takes long.
         shared
@@ -992,6 +999,55 @@ impl Viewer {
         self.resolving = Some(Resolving::new(&self.scene));
     }
 
+    /// Shows what was merged into a group.
+    fn open_merges(&mut self, value: u32) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.merges = Some(Merges::new(&self.scene, value));
+    }
+
+    fn merges_act(&mut self, shared: &Shared, act: merges::Act) {
+        let scene = self.scene.clone();
+        let order = self.merges.as_mut().and_then(|own| own.act(act, &scene));
+        match order {
+            Some(merges::Order::Attribute(value, photos, from)) => {
+                shared.engine.attribute(value, photos, from);
+            }
+            Some(merges::Order::Unassign(photos, value)) => shared.engine.unassign(photos, value),
+            Some(merges::Order::Separate(id)) => shared.engine.separate(id),
+            Some(merges::Order::Lead(id)) => shared.engine.lead(id),
+            Some(merges::Order::Undo) => shared.engine.undo(),
+            None => {}
+        }
+        self.interaction.focus = None;
+    }
+
+    fn merges_key(&mut self, shared: &Shared, key: Key) {
+        let act = match key {
+            Key::Tab(backwards) => return self.interaction.move_focus(backwards),
+            Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => {
+                self.interaction.focus = None;
+                return;
+            }
+            Key::Escape => merges::Act::Close,
+            Key::Enter | Key::Space => {
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+                return;
+            }
+            Key::Left | Key::Right => merges::Act::Turn(key == Key::Right),
+            Key::Up | Key::Down => merges::Act::Page(key == Key::Down),
+            Key::Undo => merges::Act::Undo,
+            _ => return,
+        };
+        self.merges_act(shared, act);
+    }
+
     pub(crate) fn compared(&mut self, shared: &Shared, compared: &Arc<Compared>) {
         if let Some(own) = &mut self.resolving {
             own.compared(compared, &shared.gpu, &shared.photos.shrinker);
@@ -1035,6 +1091,7 @@ impl Viewer {
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
         let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
+        let map = map || self.merges.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 
@@ -2693,6 +2750,13 @@ impl Viewer {
                 let inside = groups_around(known, fields::GROUP).contains_key(&value);
                 self.pick(Purpose::Nest(value, inside), title, String::new());
             }
+            Choice::MergeGroup(value) => {
+                let known = &self.scene.snapshot.fields;
+                let name = known.value(value).map_or("", |value| value.name.as_str());
+                let title = format!("Which group should {name} become part of?");
+                self.pick(Purpose::MergeInto(value), title, String::new());
+            }
+            Choice::Merges(value) => self.open_merges(value),
             Choice::Delete(value) => {
                 let known = self.scene.snapshot.fields.value(value);
                 let name = known.map_or("", |value| value.name.as_str());
@@ -2937,6 +3001,9 @@ impl Viewer {
         }
         if self.resolving.as_ref().is_some_and(Resolving::is_open) {
             return self.resolve_key(shared, key);
+        }
+        if self.merges.as_ref().is_some_and(Merges::is_open) {
+            return self.merges_key(shared, key);
         }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
@@ -3225,6 +3292,10 @@ impl Viewer {
             }
         }
         self.resolving.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.merges {
+            busy |= own.update(seconds);
+        }
+        self.merges.take_if(|own| own.is_gone());
         if let Some(editor) = &mut self.editor {
             // The photo behind it looks the same once it has arrived.
             let photo = editor.photo;
@@ -3395,8 +3466,16 @@ impl Viewer {
             let shown = own.pictures();
             plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
         }
+        let there = |own: &&Merges| own.covers() && shared.absence.is_none();
+        let merges = self.merges.as_ref().filter(there);
+        if let Some(own) = merges {
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared.photos.plan_at(&shared.gpu, &own.places, max, now);
+            let shown = own.pictures();
+            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+        }
         let negative = resolving.and_then(Resolving::quad);
-        let resolving = resolving.is_some();
+        let resolving = resolving.is_some() || merges.is_some();
         let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
         let editing = edited.and_then(Editor::quad);
         if edited.is_some_and(Editor::covers) {
@@ -4243,6 +4322,29 @@ impl Viewer {
             }
             return;
         }
+        if let Some(own) = &mut self.merges {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            ui.shapes.effect(Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.shown(),
+            });
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, &self.scene, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            self.review_shapes = ui.shapes.list.len() as u32;
+            ui.finish();
+            if let Some(act) = act {
+                self.merges_act(shared, act);
+            }
+            return;
+        }
         if let Some(own) = &mut self.show {
             let window = Rect::new(0.0, 0.0, w, h);
             if own.covers() {
@@ -4503,6 +4605,7 @@ impl Viewer {
                 recording,
                 linked: &shared.linked,
                 possible: resolve::open_questions(&self.scene),
+                merged: merges::count(&self.scene),
                 backups: &shared.backups,
             };
             let snapshot = &self.scene.snapshot;
@@ -4667,6 +4770,11 @@ impl Viewer {
             Some(Change::Unlink(catalog)) => shared.engine.unlink(catalog),
             Some(Change::Rescan) => shared.rescan(),
             Some(Change::Resolve) => self.open_resolving(),
+            Some(Change::Merges) => {
+                if let Some(value) = merges::first(&self.scene) {
+                    self.open_merges(value);
+                }
+            }
             Some(Change::FindDuplicates) => {
                 self.panel.drawer.open = false;
                 shared.engine.find_duplicates();

@@ -18,6 +18,7 @@ mod pairs;
 mod shots;
 mod sources;
 mod texts;
+mod unions;
 mod writer;
 
 pub use clocks::{with as with_clock, Clock};
@@ -34,6 +35,7 @@ pub use imports::{Batch, Came, Import, Imports};
 pub use pairs::{Pair, Pairs};
 pub use sources::{Given, Source};
 pub use texts::{Texts, LONGEST_NOTE};
+pub use unions::Union;
 pub use writer::{
     Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, RawFile, Relink, Reply,
     Unlocated,

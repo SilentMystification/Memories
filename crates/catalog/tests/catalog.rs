@@ -1598,3 +1598,116 @@ fn a_group_keeps_its_color() {
     drop(catalog);
     assert_eq!(color(&Catalog::open(&path).unwrap()), (group, 7));
 }
+
+#[test]
+fn merged_groups_are_remembered_and_can_be_separated() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let c = Catalog::open(&path).unwrap();
+    let folder = c.add_folder("/p".into()).wait().unwrap();
+    let new = ["0", "1", "2", "3", "4", "5"].map(photo).to_vec();
+    let ids = c.put_photos(folder, new).wait().unwrap();
+    let pick = |all: &[usize]| all.iter().map(|i| ids[*i]).collect::<Vec<_>>();
+    let one = c.assign(pick(&[0, 1]), "Group", "One").wait().unwrap();
+    let two = c.assign(pick(&[1, 2, 3]), "Group", "Two").wait().unwrap();
+    let three = c.assign(pick(&[3, 4]), "Group", "Three").wait().unwrap();
+    c.color_value(two, 3).wait().unwrap();
+    let start = c.snapshot().fields;
+    let photos = |c: &Catalog, id| c.snapshot().fields.value(id).map(|v| v.photos.to_vec());
+
+    c.rename_value(three, "Two", true).wait().unwrap();
+    c.rename_value(two, "One", true).wait().unwrap();
+    let merged = c.snapshot().fields;
+    let value = merged.value(one).unwrap();
+    assert_eq!(*value.photos, pick(&[0, 1, 2, 3, 4]));
+    assert_eq!(value.own_photos(), pick(&[0, 1]));
+    let [union] = &value.unions[..] else {
+        panic!("{:?}", value.unions)
+    };
+    assert_eq!((union.id, &*union.name, union.color), (two, "Two", 3));
+    assert_eq!(*union.shared, pick(&[1]));
+    assert!(union.at > 1_700_000_000);
+    assert_eq!(union.inner[0].name, "Three");
+    // Its name is free, and it is no value any more.
+    assert!(merged.with_name(value.field, "Two").is_none());
+    assert_eq!(merged.merged_into(two).map(|v| v.id), Some(one));
+
+    // It is still known after a start, and undo works both ways.
+    drop(c);
+    let c = Catalog::open(&path).unwrap();
+    assert_eq!(c.snapshot().fields, merged);
+    c.restore_fields(start.clone()).wait().unwrap();
+    assert_eq!(c.snapshot().fields, start);
+    c.restore_fields(merged.clone()).wait().unwrap();
+
+    // What was taken out since stays out, and what both had stays in both.
+    c.unassign(pick(&[2]), one).wait().unwrap();
+    let again = c.assign(pick(&[5]), "Group", "Two").wait().unwrap();
+    c.separate(two).wait().unwrap();
+    assert_eq!(photos(&c, one), Some(pick(&[0, 1])));
+    assert_eq!(photos(&c, two), Some(pick(&[1, 3, 4])));
+    let fields = c.snapshot().fields;
+    assert_eq!(fields.value(two).unwrap().name, "Two 2");
+    assert_eq!(fields.value(two).unwrap().color, 3);
+    assert_eq!(fields.value(again).unwrap().name, "Two");
+    c.separate(three).wait().unwrap();
+    assert_eq!(photos(&c, two), Some(pick(&[1, 3])));
+    assert_eq!(photos(&c, three), Some(pick(&[3, 4])));
+    assert!(c.separate(three).wait().is_err());
+    drop(c);
+    let c = Catalog::open(&path).unwrap();
+    assert_eq!(photos(&c, three), Some(pick(&[3, 4])));
+
+    // The user says where photos belong, and which name leads.
+    c.restore_fields(merged).wait().unwrap();
+    c.attribute(one, pick(&[0, 1]), Some(two)).wait().unwrap();
+    c.attribute(one, pick(&[4]), None).wait().unwrap();
+    c.lead(two).wait().unwrap();
+    let fields = c.snapshot().fields;
+    let value = fields.value(one).unwrap();
+    assert_eq!((&*value.name, value.color), ("Two", 3));
+    assert_eq!(value.unions.last().unwrap().name, "One");
+    assert_eq!(*value.photos, pick(&[0, 1, 2, 3, 4]));
+    c.separate(two).wait().unwrap();
+    assert_eq!(photos(&c, two), Some(pick(&[4])));
+    assert_eq!(photos(&c, one), Some(pick(&[0, 1, 2, 3])));
+    assert!(c.lead(9999).wait().is_err());
+    assert!(c.attribute(one, pick(&[0]), Some(9999)).wait().is_err());
+}
+
+#[test]
+fn a_merged_group_is_never_inside_itself() {
+    use memories_catalog::{By, Clause, Thing};
+    let dir = tempfile::tempdir().unwrap();
+    let c = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = c.add_folder("/p".into()).wait().unwrap();
+    let ids = c.put_photos(folder, vec![photo("a")]).wait().unwrap();
+    let group = |name: &str| c.assign(ids.clone(), "Group", name).wait().unwrap();
+    let [outer, middle, inner, far] = ["Outer", "Middle", "Inner", "Far"].map(group);
+    let thing = |value: u32| {
+        Thing::Group(vec![Clause {
+            by: By::Field(1),
+            key: value.into(),
+        }])
+    };
+    c.tag(thing(outer), "Group", "Far").wait().unwrap();
+    c.tag(thing(middle), "Group", "Outer").wait().unwrap();
+    c.tag(thing(inner), "Group", "Middle").wait().unwrap();
+    let has = |id: u32| {
+        let fields = c.snapshot().fields;
+        fields.value(id).unwrap().things.to_vec()
+    };
+    let start = c.snapshot().fields;
+    // The inner one takes the place of the outer one.
+    c.rename_value(outer, "Inner", true).wait().unwrap();
+    assert_eq!(has(far), [thing(inner)]);
+    assert_eq!(has(inner), [thing(middle)]);
+    assert!(has(middle).is_empty());
+    c.restore_fields(start.clone()).wait().unwrap();
+    assert_eq!(c.snapshot().fields, start);
+    // One that goes into a group around it.
+    c.rename_value(inner, "Outer", true).wait().unwrap();
+    assert_eq!(has(far), [thing(outer)]);
+    assert_eq!(has(outer), [thing(middle)]);
+    assert!(has(middle).is_empty());
+}

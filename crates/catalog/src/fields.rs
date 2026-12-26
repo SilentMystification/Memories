@@ -2,6 +2,7 @@
 //! are values of a field, and all fields work the same.
 
 use crate::graph::{self, Thing};
+use crate::unions::{self, Union};
 use crate::writer::{Catalog, Reply, Writer};
 use crate::Error;
 use memories_core::PhotoId;
@@ -86,6 +87,8 @@ pub struct Value {
     /// That the user has given to the group itself, from 1. 0 for none. Only the UI knows how
     /// they look.
     pub color: u8,
+    /// What was merged into it, the oldest first.
+    pub unions: Arc<Vec<Union>>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -98,6 +101,22 @@ pub struct Fields {
 impl Fields {
     pub fn field(&self, id: u32) -> Option<&Field> {
         self.fields.iter().find(|field| field.id == id)
+    }
+
+    /// The groups around the one that this stands for, from the inside.
+    fn all_around(&self, group: &Thing) -> Vec<u32> {
+        let mut out = Vec::new();
+        let mut inner = group.clone();
+        let has = |inner: &Thing, out: &[u32]| {
+            let mut values = self.values.iter();
+            let outer = values.find(|v| v.field == GROUP && v.things.contains(inner))?;
+            (!out.contains(&outer.id)).then_some(outer.id)
+        };
+        while let Some(outer) = has(&inner, &out) {
+            out.push(outer);
+            inner = graph::value(GROUP, outer);
+        }
+        out
     }
 
     pub fn value(&self, id: u32) -> Option<&Value> {
@@ -143,7 +162,7 @@ impl Fields {
         values
     }
 
-    fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+    pub(crate) fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
         self.values.iter_mut()
     }
 }
@@ -173,7 +192,7 @@ pub(crate) fn cleaned(name: &str) -> Option<String> {
     (!name.is_empty()).then_some(name)
 }
 
-fn add(photos: &mut Arc<Vec<PhotoId>>, new: &[PhotoId]) {
+pub(crate) fn add(photos: &mut Arc<Vec<PhotoId>>, new: &[PhotoId]) {
     let photos = Arc::make_mut(photos);
     photos.extend(new);
     photos.sort_unstable();
@@ -181,7 +200,7 @@ fn add(photos: &mut Arc<Vec<PhotoId>>, new: &[PhotoId]) {
 }
 
 /// `gone` is sorted.
-fn remove(photos: &mut Arc<Vec<PhotoId>>, gone: &[PhotoId]) {
+pub(crate) fn remove(photos: &mut Arc<Vec<PhotoId>>, gone: &[PhotoId]) {
     let affected = |photo: &PhotoId| gone.binary_search(photo).is_ok();
     // Others are shared with published states, so they are not copied.
     if photos.iter().any(affected) {
@@ -267,7 +286,7 @@ impl Catalog {
     /// Changes the name of a value. If the field has one with the new name, the
     /// two become one.
     ///
-    /// Only with `merge`, because that cannot be undone. Otherwise it fails with
+    /// Only with `merge`; [`Catalog::separate`] takes them apart again. Otherwise it fails with
     /// [`Error::NameTaken`] and changes nothing.
     pub fn rename_value(&self, value: u32, name: &str, merge: bool) -> Reply<()> {
         let name = cleaned(name);
@@ -299,8 +318,29 @@ impl Catalog {
                 params![other, value],
             )?;
             // Things that are, or are in, the old group, and what has it.
+            // A group is inside of one other at most, and not of itself. The one that is left
+            // stays where it is, or goes one or more steps out if it was inside the old one.
+            let old_one = graph::value(old.field, value);
+            let new_one = graph::value(old.field, other);
+            let around = if old.field == GROUP {
+                w.state.fields.all_around(&new_one)
+            } else {
+                Vec::new()
+            };
+            let was_inside = around.contains(&value);
             let fields = Arc::make_mut(&mut w.state.fields);
             for known in fields.values_mut().filter(|v| v.id != value) {
+                if known.id == other {
+                    known.absorb(&old);
+                }
+                let gone = match (known.id == other, was_inside) {
+                    (true, _) => Some(&old_one),
+                    (_, true) => Some(&new_one),
+                    _ => (!around.is_empty()).then_some(&old_one),
+                };
+                if gone.is_some_and(|gone| known.things.contains(gone)) {
+                    Arc::make_mut(&mut known.things).retain(|thing| Some(thing) != gone);
+                }
                 let about = known.things.iter().any(|thing| thing.needs(value));
                 if about || known.id == other {
                     let mut things: Vec<Thing> = known.things.to_vec();
@@ -312,83 +352,23 @@ impl Catalog {
                     let mut new: Vec<Thing> = new.collect();
                     new.sort_unstable();
                     new.dedup();
+                    if known.id == other {
+                        new.retain(|thing| *thing != new_one);
+                    }
                     known.things = Arc::new(new);
                 }
             }
             fields.values.retain(|v| v.id != value);
             w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
             w.store_things()?;
-            Ok(())
+            unions::store(&w.db, w.state.fields.value(other).into_iter())
         })
     }
 
     /// Goes back to an earlier state of all fields and values, with the same numbers.
     /// Photos that no longer exist are left out.
     pub fn restore_fields(&self, target: Arc<Fields>) -> Reply<()> {
-        self.command(move |w| {
-            let now = w.state.fields.clone();
-            let db = &w.db;
-            let gone = |value: &&Value| target.value(value.id).is_none();
-            for value in now.values.iter().filter(gone) {
-                db.execute("DELETE FROM thing WHERE id = ?1", [value.id])?;
-            }
-            for field in now.fields.iter().filter(|f| target.field(f.id).is_none()) {
-                db.execute("DELETE FROM field WHERE id = ?1", [field.id])?;
-            }
-            for field in target.fields.iter().filter(|f| now.field(f.id).is_none()) {
-                let sql = "INSERT INTO field (id, name, exclusive) VALUES (?1, ?2, ?3)";
-                db.execute(sql, params![field.id, field.name, field.exclusive])?;
-            }
-            // Names that are given up come first, because another value may need them.
-            let known = |value: &Value| now.value(value.id).cloned();
-            // Two may even have changed theirs, so all of them get one first that is longer
-            // than any other can be.
-            let renamed = |value: &&Value| known(value).is_some_and(|old| old.name != value.name);
-            let renamed: Vec<&Value> = target.values.iter().filter(renamed).collect();
-            let sql = "UPDATE thing SET name = ?1 WHERE id = ?2";
-            for value in &renamed {
-                let free = format!("{:0>1$}", value.id, LONGEST + 1);
-                db.execute(sql, params![free, value.id])?;
-            }
-            for value in &renamed {
-                db.execute(sql, params![value.name, value.id])?;
-            }
-            let mut take = db.prepare_cached("DELETE FROM member WHERE value = ?1 AND photo = ?2")?;
-            let mut give = db.prepare_cached(
-                "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, id FROM photo WHERE id = ?2",
-            )?;
-            for value in &target.values {
-                let old = known(value);
-                if old.is_none() {
-                    let sql = "INSERT INTO thing (id, field, name) VALUES (?1, ?2, ?3)";
-                    db.execute(sql, params![value.id, value.field, value.name])?;
-                }
-                if old.as_ref().map_or(0, |old| old.color) != value.color {
-                    let sql = "UPDATE thing SET color = ?1 WHERE id = ?2";
-                    db.execute(sql, params![value.color, value.id])?;
-                }
-                let photos = old.map(|old| old.photos).unwrap_or_default();
-                let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
-                for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
-                    take.execute(params![value.id, photo.0 as i64])?;
-                }
-                for photo in value.photos.iter().filter(|photo| missing(&photos, photo)) {
-                    give.execute(params![value.id, photo.0 as i64])?;
-                }
-            }
-            drop((take, give));
-            let linked = |fields: &Fields| -> Vec<(u32, Arc<Vec<Thing>>)> {
-                let values = fields.values.iter().filter(|value| !value.things.is_empty());
-                values.map(|v| (v.id, v.things.clone())).collect()
-            };
-            // What was about a value that was deleted now went with it.
-            let same = linked(&now) == linked(&target) && !now.values.iter().any(|v| gone(&v));
-            w.state.fields = target;
-            if !same {
-                w.store_things()?;
-            }
-            Ok(())
-        })
+        self.command(move |w| w.restore_fields(target))
     }
 
     /// Gives a group a color of its own, or takes it away with 0. Its photos have nothing to do
@@ -437,6 +417,79 @@ impl Catalog {
 
 impl Writer {
     /// Writes down all links as they are in memory now. There are few of them.
+    pub(crate) fn restore_fields(&mut self, target: Arc<Fields>) -> Result<(), Error> {
+        let now = self.state.fields.clone();
+        let db = &self.db;
+        let gone = |value: &&Value| target.value(value.id).is_none();
+        for value in now.values.iter().filter(gone) {
+            db.execute("DELETE FROM thing WHERE id = ?1", [value.id])?;
+        }
+        for field in now.fields.iter().filter(|f| target.field(f.id).is_none()) {
+            db.execute("DELETE FROM field WHERE id = ?1", [field.id])?;
+        }
+        for field in target.fields.iter().filter(|f| now.field(f.id).is_none()) {
+            let sql = "INSERT INTO field (id, name, exclusive) VALUES (?1, ?2, ?3)";
+            db.execute(sql, params![field.id, field.name, field.exclusive])?;
+        }
+        // Names that are given up come first, because another value may need them.
+        let known = |value: &Value| now.value(value.id).cloned();
+        // Two may even have changed theirs, so all of them get one first that is longer
+        // than any other can be.
+        let renamed = |value: &&Value| known(value).is_some_and(|old| old.name != value.name);
+        let renamed: Vec<&Value> = target.values.iter().filter(renamed).collect();
+        let sql = "UPDATE thing SET name = ?1 WHERE id = ?2";
+        for value in &renamed {
+            let free = format!("{:0>1$}", value.id, LONGEST + 1);
+            db.execute(sql, params![free, value.id])?;
+        }
+        for value in &renamed {
+            db.execute(sql, params![value.name, value.id])?;
+        }
+        let mut take = db.prepare_cached("DELETE FROM member WHERE value = ?1 AND photo = ?2")?;
+        let mut give = db.prepare_cached(
+            "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, id FROM photo WHERE id = ?2",
+        )?;
+        for value in &target.values {
+            let old = known(value);
+            if old.is_none() {
+                let sql = "INSERT INTO thing (id, field, name) VALUES (?1, ?2, ?3)";
+                db.execute(sql, params![value.id, value.field, value.name])?;
+            }
+            if old.as_ref().map_or(0, |old| old.color) != value.color {
+                let sql = "UPDATE thing SET color = ?1 WHERE id = ?2";
+                db.execute(sql, params![value.color, value.id])?;
+            }
+            let photos = old.map(|old| old.photos).unwrap_or_default();
+            let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
+            for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
+                take.execute(params![value.id, photo.0 as i64])?;
+            }
+            for photo in value.photos.iter().filter(|photo| missing(&photos, photo)) {
+                give.execute(params![value.id, photo.0 as i64])?;
+            }
+        }
+        drop((take, give));
+        let linked = |fields: &Fields| -> Vec<(u32, Arc<Vec<Thing>>)> {
+            let values = fields
+                .values
+                .iter()
+                .filter(|value| !value.things.is_empty());
+            values.map(|v| (v.id, v.things.clone())).collect()
+        };
+        // What was about a value that was deleted now went with it.
+        let same = linked(&now) == linked(&target) && !now.values.iter().any(|v| gone(&v));
+        let changed = |value: &&Value| {
+            now.value(value.id)
+                .map_or(!value.unions.is_empty(), |old| old.unions != value.unions)
+        };
+        unions::store(&self.db, target.values.iter().filter(changed))?;
+        self.state.fields = target;
+        if !same {
+            self.store_things()?;
+        }
+        Ok(())
+    }
+
     fn store_things(&self) -> Result<(), Error> {
         let values = self.state.fields.values.iter();
         graph::replace(&self.db, values.map(|value| (value.id, &value.things[..])))
@@ -541,6 +594,7 @@ impl Writer {
                 photos: Default::default(),
                 things: Default::default(),
                 color: 0,
+                unions: Default::default(),
             });
         }
         for known in fields.values_mut() {
@@ -586,6 +640,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
                 photos: Default::default(),
                 things: Default::default(),
                 color: r.get(3)?,
+                unions: Default::default(),
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -602,6 +657,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
         }
         value.things = Arc::new(things);
     }
+    unions::load(db, &mut values)?;
     Ok(Fields { fields, values })
 }
 

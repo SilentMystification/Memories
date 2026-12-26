@@ -95,6 +95,10 @@ pub enum Choice {
     Rename(u32),
     /// Puts a group into another one, or takes it out.
     Nest(u32),
+    /// Makes a group part of another one.
+    MergeGroup(u32),
+    /// Shows what was merged into it.
+    Merges(u32),
     /// The camera of this photo had the wrong time.
     Clock(usize),
     Delete(u32),
@@ -125,6 +129,8 @@ const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
 pub const NEST: Id = 1720;
+pub const MERGE_GROUP: Id = 1729;
+pub const MERGES: Id = 1733;
 const MORE: Id = 1724;
 pub const BRACKET: Id = 1721;
 pub const MERGE: Id = 1722;
@@ -412,6 +418,15 @@ impl Menu {
                 if field == Some(fields::GROUP) {
                     let label = format!("Put {name} into another group…");
                     add(NEST, label, Choice::Nest(value));
+                }
+                let others = |field| scene.snapshot.fields.values_of(field).len() > 1;
+                if field.is_some_and(others) {
+                    let label = format!("Merge {name} into another one…");
+                    add(MERGE_GROUP, label, Choice::MergeGroup(value));
+                }
+                if known.is_some_and(|known| !known.unions.is_empty()) {
+                    let label = format!("What was merged into {name}…");
+                    add(MERGES, label, Choice::Merges(value));
                 }
                 add(
                     DELETE,

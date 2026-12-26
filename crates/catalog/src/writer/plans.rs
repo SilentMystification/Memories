@@ -138,6 +138,11 @@ fn use_all(c: &Catalog) {
     c.untag(search, sun).wait().unwrap();
     c.rename_value(rome, "Roma", false).wait().unwrap();
     c.rename_value(rome, "Italy", true).wait().unwrap();
+    c.attribute(italy, ids.clone(), Some(rome)).wait().unwrap();
+    c.lead(rome).wait().unwrap();
+    c.lead(rome).wait().unwrap();
+    c.separate(rome).wait().unwrap();
+    c.rename_value(rome, "Italy", true).wait().unwrap();
     c.unassign(ids.clone(), italy).wait().unwrap();
     c.clear(ids.clone(), 2).wait().unwrap();
     let after = c.snapshot().fields;

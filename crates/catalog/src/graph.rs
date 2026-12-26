@@ -104,6 +104,14 @@ impl Clause {
     }
 }
 
+/// What stands for a value.
+pub(crate) fn value(field: u32, value: u32) -> Thing {
+    Thing::Group(vec![Clause {
+        by: By::Field(field),
+        key: value.into(),
+    }])
+}
+
 impl Thing {
     /// The same after one value has become another.
     pub(crate) fn pointed(&self, from: u32, to: u32) -> Self {
@@ -132,8 +140,20 @@ impl Thing {
         self.values().any(|other| other == value)
     }
 
-    /// From the text that formats up to 12 had, such as `device=3/field:4=17`.
-    fn from_text(text: &str) -> Option<Self> {
+    /// Such as `device=3/field:4=17`.
+    pub(crate) fn text(&self) -> String {
+        match self {
+            Self::Group(conditions) => {
+                let part = |c: &Clause| format!("{}={}", c.criterion(), c.key);
+                conditions.iter().map(part).collect::<Vec<_>>().join("/")
+            }
+            // Each is one line.
+            Self::Search(words) => format!("search:{}", words.replace('\n', " ")),
+        }
+    }
+
+    /// From the text that formats up to 12 had, and merged groups have.
+    pub(crate) fn from_text(text: &str) -> Option<Self> {
         if let Some(words) = text.strip_prefix("search:") {
             return Some(Self::Search(words.into()));
         }

@@ -3,6 +3,8 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TABLE merged_photo;
+DROP TABLE merged;
 DROP TABLE note;
 DROP TABLE caption;
 DELETE FROM thing WHERE field = (SELECT id FROM field WHERE name = 'Status');

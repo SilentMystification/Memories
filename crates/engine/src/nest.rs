@@ -129,6 +129,7 @@ mod tests {
                 Arc::new(own.map(|(inner, _)| thing(1, *inner)).collect())
             },
             color: 0,
+            unions: Default::default(),
         };
         Fields {
             fields: vec![Field {

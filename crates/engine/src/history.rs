@@ -7,7 +7,7 @@
 use crate::edits::Changes;
 use crate::overview::Told;
 use crate::Preferences;
-use memories_catalog::{Clock, Fields, Value};
+use memories_catalog::{Clock, Fields, Union, Value};
 use memories_core::{FolderId, PhotoId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -58,7 +58,13 @@ impl Change {
                 other.is_none_or(|other| !Arc::ptr_eq(&other.photos, &value.photos))
             };
             let lists = some.values.iter().filter(kept);
-            lists.map(|value| size_of_val(&value.photos[..])).sum()
+            let lists: usize = lists.map(|value| size_of_val(&value.photos[..])).sum();
+            let merged = some.values.iter().filter(|value| {
+                let other = other.value(value.id);
+                other.is_none_or(|other| !Arc::ptr_eq(&other.unions, &value.unions))
+            });
+            let unions = merged.flat_map(|value| value.unions.iter());
+            lists + unions.map(Union::size).sum::<usize>() * size_of::<PhotoId>()
         };
         only(before, after) + only(after, before)
     }
@@ -186,6 +192,7 @@ mod tests {
                 photos: Arc::new(photos),
                 things: Default::default(),
                 color: 0,
+                unions: Default::default(),
             };
             Fields {
                 fields: Vec::new(),

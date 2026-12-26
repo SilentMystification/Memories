@@ -3,7 +3,9 @@ use crate::columns::{
     NO_DEVICE, NO_LOCATION,
 };
 use crate::imports::Batch;
-use crate::{clocks, edits, facts, fields, graph, imports, pairs, shots, sources, texts, Error};
+use crate::{
+    clocks, edits, facts, fields, graph, imports, pairs, shots, sources, texts, unions, Error,
+};
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -16,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 24;
+pub(crate) const FORMAT: i64 = 25;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -284,6 +286,7 @@ impl Catalog {
                 pairs::upgrade(&db)?;
                 shots::upgrade(&db)?;
                 texts::upgrade(&db)?;
+                unions::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -310,6 +313,7 @@ impl Catalog {
                     pairs::upgrade,
                     shots::upgrade,
                     texts::upgrade,
+                    unions::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {

@@ -60,7 +60,7 @@ const VERSIONS: [Color; 6] = [
 ];
 
 /// Darker on a light surface, or it could hardly be seen.
-fn version_color(rank: usize, theme: &Theme) -> Color {
+pub fn version_color(rank: usize, theme: &Theme) -> Color {
     let color = VERSIONS[rank.min(VERSIONS.len() - 1)];
     let steps = (0..=10).map(|i| mix(color, theme.ink, i as f32 / 10.0));
     let mut seen = steps.filter(|color| contrast(*color, theme.surface) >= 3.0);

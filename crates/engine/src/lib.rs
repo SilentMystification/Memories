@@ -62,8 +62,8 @@ pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
 pub use memories_catalog::LONGEST_NOTE;
 pub use memories_catalog::{
-    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Thing, Value,
-    NO_DATE,
+    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Thing, Union,
+    Value, NO_DATE,
 };
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
@@ -837,6 +837,22 @@ impl Engine {
     /// Takes a keyword away from a group.
     pub fn untag(&self, thing: Thing, value: u32) {
         self.send(Command::Untag(thing, value));
+    }
+
+    /// Makes a group of its own again of one that was merged into another, by its number in
+    /// [`Union::id`].
+    pub fn separate(&self, id: u32) {
+        self.send(Command::Separate(id));
+    }
+
+    /// Says from which merged group some photos of a group came, or `None` if they are its own.
+    pub fn attribute(&self, value: u32, photos: Vec<PhotoId>, from: Option<u32>) {
+        self.send(Command::Attribute(value, photos, from));
+    }
+
+    /// Of two groups that were merged, the name and color of the other one are used.
+    pub fn lead(&self, id: u32) {
+        self.send(Command::Lead(id));
     }
 
     /// Puts a group into another one, which can be new, or takes it out with `None`.
