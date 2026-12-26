@@ -237,7 +237,9 @@ impl Toolbar<'_> {
                     },
                 };
                 line.y = own.y;
-                tool = self.filter_box(ui, own, text).or(tool);
+                let (what, height) = self.filter_box(ui, own, text);
+                tool = what.or(tool);
+                line.y += height - target;
                 line.y += target + margin;
                 continue;
             }
@@ -252,16 +254,31 @@ impl Toolbar<'_> {
 
     /// What is searched for, each term with a cross that takes it away, and a button that
     /// takes away all.
-    fn filter_box(&self, ui: &mut Widgets, line: Rect, text: &str) -> Option<Tool> {
+    fn filter_box(&self, ui: &mut Widgets, line: Rect, text: &str) -> (Option<Tool>, f32) {
         let s = ui.scale;
         let gap = 6.0 * s;
-        ui.surface(line, 14.0);
-        ui.shapes.rounded(line, 14.0 * s, FILTER);
+        let all = format!("{}  ·  Show all", self.found);
+        let wide = ui.text.width(&all, 13.0 * s) + 24.0 * s;
+        let title = "Filtered by:";
+        let start = line.x + ui.text.width(title, 13.0 * s) + 22.0 * s;
+        let terms = split(text);
+        let widths: Vec<f32> = terms
+            .iter()
+            .map(|term| {
+                let own = self.terms.width(ui.text, &text[term.clone()], 14.0 * s, s);
+                (own + 36.0 * s).max(TARGET * s)
+            })
+            .collect();
+        let whole = widths.iter().map(|wide| wide + gap).sum::<f32>();
+        // On a line of their own if there is no room beside the rest.
+        let two = whole > line.x + line.w - wide - gap - start;
+        let high = if two { 2.0 * line.h } else { line.h };
+        let back = Rect { h: high, ..line };
+        ui.surface(back, 14.0);
+        ui.shapes.rounded(back, 14.0 * s, FILTER);
         let mut tool = None;
         let white = readable_on(FILTER);
         // From the right: how many there are, and all of them again.
-        let all = format!("{}  ·  Show all", self.found);
-        let wide = ui.text.width(&all, 13.0 * s) + 24.0 * s;
         let end = Rect::new(line.x + line.w - wide, line.y, wide, line.h);
         let (clicked, reaction) = ui.target(LEAVE_SEARCH, end);
         let back = end.inset(4.0 * s);
@@ -273,21 +290,19 @@ impl Toolbar<'_> {
         if clicked {
             tool = Some(Tool::LeaveSearch);
         }
-        let mut x = line.x + 12.0 * s;
-        let title = "Filtered by:";
-        ui.text.draw(ui.shapes, title, x, y, 13.0 * s, white);
-        x += ui.text.width(title, 13.0 * s) + 10.0 * s;
-
-        let terms = split(text);
-        let room = end.x - gap - x;
-        let widths: Vec<f32> = terms
-            .iter()
-            .map(|term| {
-                let own = self.terms.width(ui.text, &text[term.clone()], 14.0 * s, s);
-                (own + 36.0 * s).max(TARGET * s)
-            })
-            .collect();
-        let whole = widths.iter().map(|wide| wide + gap).sum::<f32>();
+        ui.text
+            .draw(ui.shapes, title, line.x + 12.0 * s, y, 13.0 * s, white);
+        let (mut x, room, line) = match two {
+            true => {
+                let below = Rect {
+                    y: line.y + line.h - 4.0 * s,
+                    ..line
+                };
+                (line.x + 8.0 * s, line.w - 16.0 * s, below)
+            }
+            false => (start, end.x - gap - start, line),
+        };
+        let y = line.center()[1];
         // The first ones that fit. A single one is shortened.
         let mut left = room;
         let more = 34.0 * s;
@@ -321,6 +336,6 @@ impl Toolbar<'_> {
             x += wide + gap;
             left -= wide + gap;
         }
-        tool
+        (tool, high)
     }
 }
