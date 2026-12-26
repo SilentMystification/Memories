@@ -439,7 +439,8 @@ mod tests {
                     "{count} grown: filled {:.3} in {took:?}, half moved {half:.3}",
                     filled(&circles)
                 );
-                stayed += (half < 0.05) as usize;
+                // Up to 0.05 when they stay, and 0.86 or more when arranged anew.
+                stayed += (half < 0.1) as usize;
                 assert!(took.as_secs() < 10, "{count}: {took:?}");
                 assert!(filled(&circles) > 0.67, "{count}: {}", filled(&circles));
             }

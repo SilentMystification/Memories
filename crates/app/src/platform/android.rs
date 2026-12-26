@@ -25,7 +25,14 @@ fn android_main(app: AndroidApp) {
         std::process::exit(0);
     }
     let result = match data_dir {
-        Some(dir) => crate::window::run(dir.join("library"), Vec::new(), Vec::new(), true),
+        Some(dir) => {
+            let library = crate::window::Library {
+                folder: dir.join("library"),
+                missing: false,
+                usual: None,
+            };
+            crate::window::run(library, Vec::new(), Vec::new(), true)
+        }
         None => Err("no place to keep the library".into()),
     };
     if let Err(message) = result {

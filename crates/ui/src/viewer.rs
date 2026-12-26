@@ -2024,15 +2024,16 @@ impl Viewer {
             self.size,
             0.0,
             |index, at, radius| {
-                if radius < 10.0 * scale {
+                let line = scale.max(1.0);
+                let Some((drawn, strength)) = far_ring(radius, line) else {
                     return false;
-                }
+                };
                 // Rings much larger than the window are not recognizable as such.
-                let visible = (1.0 - radius / largest).clamp(0.0, 1.0);
+                let visible = (1.0 - radius / largest).clamp(0.0, 1.0) * strength;
                 if index > 0 && visible > 0.0 {
                     let fill = alpha(ink, 0.012 * visible);
                     let ring = alpha(ink, 0.1 * visible);
-                    shapes.circle(at, radius, fill, scale.max(1.0), ring);
+                    shapes.circle(at, drawn, fill, line, ring);
                 }
                 true
             },
@@ -2867,9 +2868,37 @@ fn setup_lines(shared: &Shared, snapshot: &memories_engine::Snapshot) -> Vec<Str
     lines
 }
 
+/// The radius to draw the ring of a group with, and its strength. Rings never vanish at
+/// once while the user zooms out: one smaller than its line stays a dot of that size,
+/// which gets fainter as the area of the group does. `None` once it cannot be seen.
+fn far_ring(radius: f32, line: f32) -> Option<(f32, f32)> {
+    let strength = (radius / line).min(1.0).powi(2);
+    // Of a ring with an opacity of 0.1, less than one step of a color is left.
+    (strength > 0.03).then_some((radius.max(line), strength))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rings_of_groups_never_vanish_at_once() {
+        for line in [1.0, 2.0, 3.0] {
+            let seen = |radius: f32| {
+                let (drawn, strength) = far_ring(radius, line)?;
+                assert!(drawn >= line && drawn >= radius);
+                Some(strength)
+            };
+            assert_eq!(far_ring(10.0 * line, line), Some((10.0 * line, 1.0)));
+            let mut before = 1.0;
+            for step in 0..2000 {
+                let now = seen(10.0 * line * 0.99f32.powi(step)).unwrap_or(0.0);
+                assert!(now <= before && before - now < 0.04, "{before} to {now}");
+                before = now;
+            }
+            assert_eq!(before, 0.0, "tiny groups cost nothing");
+        }
+    }
 
     #[test]
     fn controls_have_a_usual_size_on_usual_screens() {
