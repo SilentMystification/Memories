@@ -95,7 +95,9 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - The user approved the push and asked for the merge: pull request #3.
 
 ## Standing wishes of the user
-- Ask before every push. No attribution to an assistant in commits and pull requests.
+- 2026-12-26: all work in the list "Start here" of `docs/handoff.md` is to be completed and merged into `main`, each item once it is complete and tested. Ask before pushing anything else to `main`.
+- 2026-12-26: attribution to an assistant in commits and pull requests is fine. Before, it was not wanted.
+- 2026-12-26: borders of small circles must not disappear when zooming out ("a jarring visual effect"). They get fainter with their size now: `far_ring` in `ui/src/viewer.rs`.
 - Simplified Technical English, without praise. Ask if something is not clear.
 
 ## Before that
