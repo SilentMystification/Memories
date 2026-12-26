@@ -179,7 +179,7 @@ impl Terms {
         let mut x = x;
         for (piece, part) in self.pieces(words) {
             let left = end - x;
-            if left < big {
+            if left < 0.3 * big {
                 break;
             }
             if piece == Piece::Filter {

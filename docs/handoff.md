@@ -46,8 +46,8 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
 **List of 2026-12-26, agreed with the user, who said "continue through to completion".** Cross out what is done:
-- [ ] A. Search: suggestions from the library and from what is searched for often, badges for filters, Escape keeps the search, the red box "Filtered by:". Duplicates on a drive that is away. The middle photo of a burst on top; the user can choose another one. Releases that do not wait for Macs. The promise of the author before the first setup, with "Next". Progress and text at the start, and a title that breathes.
-- [ ] B. Badges everywhere, × for one term, "Did you mean camera:?", filters as suggestions, icons in badges, a switch for remembering searches, a backup before merges are saved.
+- [x] A. Search: suggestions from the library and from what is searched for often, badges for filters, Escape keeps the search, the red box "Filtered by:". Duplicates on a drive that is away. The middle photo of a burst on top; the user can choose another one. Releases that do not wait for Macs. The promise of the author before the first setup, with "Next". Progress and text at the start, and a title that breathes.
+- [x] B. Badges everywhere, × for one term, "Did you mean camera:?", filters as suggestions, icons in badges, a switch for remembering searches, a backup before merges are saved.
 - [ ] C. Updater (off until turned on; tells, then installs after one click, with a backup first) and downloading the models from inside the app.
 - [ ] D. Faces: opt-in, `crates/faces` has the models (YuNet inside, SFace as a file), people as groups. AuraFace is left for the laptop of the user, because `huggingface.co` cannot be reached from the cloud.
 - [ ] E. Random tests for other parts with much logic, as in `unions.rs`.

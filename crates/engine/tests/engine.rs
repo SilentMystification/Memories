@@ -152,6 +152,7 @@ impl Ui {
                     Event::Lens(..) => {}
                     Event::OriginalSearched(found) => self.searched.push(found),
                     Event::Examples(found) => self.examples.push(found),
+                    Event::MergesRefused(why) => self.problems.push(why),
                     Event::LensesCorrected {
                         corrected,
                         unknown,
@@ -4447,6 +4448,15 @@ fn frequent_searches_are_suggested_and_can_be_forgotten() {
     let mut ui = Ui::start(&data);
     ui.until("the library", |ui| ui.scene.base.len() == 3);
     assert_eq!(suggested(&mut ui)[..2], expected);
+    // Without the switch nothing is used and nothing is added.
+    let mut new = ui.preferences.clone().unwrap();
+    new.habits = false;
+    ui.engine.set_preferences(new.clone());
+    ui.engine.searched("is:portrait");
+    assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
+    new.habits = true;
+    ui.engine.set_preferences(new);
+    assert_eq!(suggested(&mut ui)[..2], expected);
     ui.engine.forget_searches();
     assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
 }
@@ -4489,4 +4499,63 @@ fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
     let shown = &ui.originals[0];
     assert_eq!((shown.photo, shown.substitute), (photo, true));
     assert_eq!((shown.width, shown.height), (450, 300));
+}
+
+#[test]
+fn merged_groups_are_changed_after_a_backup() {
+    use memories_engine::Step;
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..3 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32);
+    }
+    let data = dir.path().join("data");
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until_imported(3);
+    let ids: Vec<PhotoId> = (0..3).map(|i| ui.scene.photo_id(i)).collect();
+    ui.engine.assign(ids[..2].to_vec(), "Group", "Rome");
+    ui.engine.assign(ids[1..].to_vec(), "Group", "Italy");
+    let value = |ui: &Ui, name: &str| {
+        let fields = &ui.scene.snapshot.fields;
+        let found = fields.with_name(fields::GROUP, name);
+        found.map(|value| (value.id, value.photos.len()))
+    };
+    ui.until("the groups", |ui| {
+        value(ui, "Rome").is_some() && value(ui, "Italy").is_some()
+    });
+    let (rome, italy) = (
+        value(&ui, "Rome").unwrap().0,
+        value(&ui, "Italy").unwrap().0,
+    );
+    let backups = || {
+        let files = fs::read_dir(data.join("backups"))
+            .into_iter()
+            .flatten()
+            .flatten();
+        let names = files.map(|file| file.file_name().into_string().unwrap());
+        names.filter(|name| name.contains("before-merge")).count()
+    };
+    ui.engine.change_merges(vec![Step::Merge(italy, rome)]);
+    ui.until("one group", |ui| {
+        value(ui, "Rome").is_some_and(|(_, n)| n == 3)
+    });
+    assert_eq!((value(&ui, "Italy"), backups()), (None, 1));
+    // One step that is not possible, so none is done.
+    ui.engine
+        .change_merges(vec![Step::Separate(italy), Step::Separate(rome)]);
+    ui.until("the refusal", |ui| !ui.problems.is_empty());
+    assert_eq!(value(&ui, "Italy"), None);
+    // A backup is not possible, so nothing is done either.
+    ui.problems.clear();
+    fs::remove_dir_all(data.join("backups")).unwrap();
+    fs::write(data.join("backups"), b"in the way").unwrap();
+    ui.engine.change_merges(vec![Step::Separate(italy)]);
+    ui.until("the refusal", |ui| !ui.problems.is_empty());
+    assert_eq!(value(&ui, "Italy"), None);
+    fs::remove_file(data.join("backups")).unwrap();
+    ui.engine.change_merges(vec![Step::Separate(italy)]);
+    ui.until("two groups", |ui| value(ui, "Italy").is_some());
+    assert_eq!(value(&ui, "Italy"), Some((italy, 2)));
+    assert_eq!(value(&ui, "Rome"), Some((rome, 2)));
 }

@@ -28,6 +28,8 @@ pub enum Reason {
     Upgrade,
     /// The user has gone back to another one.
     Restore,
+    /// The user has changed what was merged into groups.
+    Merge,
 }
 
 impl Reason {
@@ -36,6 +38,7 @@ impl Reason {
             Self::Usual => "",
             Self::Upgrade => "-before-upgrade",
             Self::Restore => "-before-restore",
+            Self::Merge => "-before-merge",
         }
     }
 }
@@ -61,7 +64,12 @@ fn parse(name: &str) -> Option<(String, Reason)> {
     if !stamp.chars().zip("0000-00-00-000000".chars()).all(pattern) {
         return None;
     }
-    let all = [Reason::Usual, Reason::Upgrade, Reason::Restore];
+    let all = [
+        Reason::Usual,
+        Reason::Upgrade,
+        Reason::Restore,
+        Reason::Merge,
+    ];
     let reason = all.into_iter().find(|reason| reason.ending() == ending)?;
     let (day, time) = (&stamp[..10], &stamp[11..]);
     Some((format!("{day} {}:{}", &time[..2], &time[2..4]), reason))
@@ -187,7 +195,15 @@ pub fn tidy(folder: &Path) {
         *index >= LATEST && !(new_month && months.len() <= MONTHS)
     });
     let old: Vec<&Backup> = old.map(|(_, backup)| backup).collect();
-    for backup in old.into_iter().chain(special.iter().skip(SPECIAL)) {
+    // The latest of each kind, so that many merges do not push out one before an upgrade.
+    let mut kept: Vec<Reason> = Vec::new();
+    let special = special.iter().filter(|backup| {
+        let same = kept.iter().filter(|kind| **kind == backup.reason).count();
+        kept.push(backup.reason);
+        same >= SPECIAL
+    });
+    let special: Vec<&Backup> = special.collect();
+    for backup in old.into_iter().chain(special) {
         let _ = fs::remove_file(&backup.path);
     }
 }

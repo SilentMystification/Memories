@@ -1025,6 +1025,13 @@ impl Viewer {
         self.merges = Some(Merges::new(&self.scene, value));
     }
 
+    /// They were not saved, so they are still a draft.
+    pub(crate) fn merges_refused(&mut self) {
+        if let Some(own) = &mut self.merges {
+            own.refused(&self.scene);
+        }
+    }
+
     fn merges_act(&mut self, shared: &mut Shared, act: merges::Act) {
         let scene = self.scene.clone();
         let order = self.merges.as_mut().and_then(|own| own.act(act, &scene));
@@ -4667,6 +4674,7 @@ impl Viewer {
                 recording,
                 linked: &shared.linked,
                 possible: resolve::open_questions(&self.scene),
+                searched: self.examples.iter().any(|example| example.times > 0),
                 merged: merges::count(&self.scene),
                 backups: &shared.backups,
             };

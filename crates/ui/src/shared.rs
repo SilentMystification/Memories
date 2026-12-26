@@ -816,6 +816,13 @@ impl Shared {
                         window.original_searched(self, &found);
                     }
                 }
+                Event::MergesRefused(why) => {
+                    let text = format!("Your changes were not saved. {why}");
+                    self.notices.problem(&text);
+                    windows
+                        .iter_mut()
+                        .for_each(|window| window.merges_refused());
+                }
                 Event::Examples(examples) => {
                     for window in windows.iter_mut() {
                         window.show_examples(&examples);

@@ -308,7 +308,7 @@ impl Toolbar<'_> {
             ui.shapes.rounded(chip, 9.0 * s, fill);
             let own = &text[term.clone()];
             self.terms
-                .draw(ui, own, [x + 9.0 * s, y], 14.0, wide - 36.0 * s);
+                .draw(ui, own, [x + 9.0 * s, y], 14.0, wide - 30.0 * s);
             let cross = [x + wide - 14.0 * s, y];
             icons::draw(ui.shapes, Icon::Close, cross, 5.0 * s, 0.0, ui.theme.ink);
             if clicked {

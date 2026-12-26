@@ -153,6 +153,8 @@ pub struct Preferences {
     pub font: String,
     /// Shows one photo of each burst.
     pub bursts: bool,
+    /// Remembers what the user searches for, to suggest it. Only in the library.
+    pub habits: bool,
     /// Nothing leaves its place by itself, whatever the next two say. What answers to
     /// the user still moves a little.
     pub still: bool,
@@ -244,6 +246,7 @@ impl Default for Preferences {
             theme: "Midnight".into(),
             font: String::new(),
             bursts: true,
+            habits: true,
             still: false,
             motion: true,
             breathing: true,
@@ -412,6 +415,8 @@ pub enum Event {
     Spread(Spread),
     /// Answer to [`Engine::find_original`].
     OriginalSearched(OriginalSearch),
+    /// Changes of merged groups were not saved, and why.
+    MergesRefused(String),
     /// What can be searched for, see [`Engine::suggest_searches`].
     Examples(Arc<Vec<Example>>),
     /// Answer to [`Engine::lens`]: the name of the lens, and what it does to this photo.
@@ -860,9 +865,11 @@ impl Engine {
     }
 
     /// Changes what was merged into groups: all of these steps, or none if one is not possible.
+    /// The library is backed up first. If that fails, nothing is changed either, which
+    /// [`Event::MergesRefused`] tells.
     /// They can be tried before with [`Fields::apply`].
     pub fn change_merges(&self, steps: Vec<Step>) {
-        self.send(Command::ChangeMerges(steps));
+        self.send(Command::SaveMerges(steps));
     }
 
     /// Puts a group into another one, which can be new, or takes it out with `None`.

@@ -158,6 +158,8 @@ pub(crate) enum Work {
     /// Whether the drives of missing folders are back.
     Drives,
     /// Searches the folder of a photo, and all others that are missing.
+    /// Backs up the library before these changes.
+    BackUpForMerges(Vec<memories_catalog::Step>),
     /// Looks for searches that find something, today being this day.
     Examples(Box<Snapshot>, i64, Habits),
     FindOriginal(PhotoId),
@@ -219,7 +221,7 @@ impl Work {
         match self {
             Work::Sample(_) => "measure the computer",
             Work::SaveProfile => "save the recording",
-            Work::BackUp(..) => "backup",
+            Work::BackUp(..) | Work::BackUpForMerges(_) => "backup",
             Work::Scan(..) => "scan a folder",
             Work::Metadata(..) => "read metadata",
             Work::Plan(..) => "plan an import",
@@ -394,6 +396,21 @@ impl Context {
     fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::BackUpForMerges(steps) => {
+                let folder = self.library.join(BACKUPS);
+                let catalog = self.library.join(backup::CATALOG);
+                match backup::back_up(&catalog, &folder, backup::Reason::Merge) {
+                    Ok(_) => {
+                        backup::tidy(&folder);
+                        self.event(Event::Backups(backup::backups(&folder), false));
+                        self.done(Command::ChangeMerges(steps.clone()));
+                    }
+                    Err(error) => {
+                        let text = format!("The backup before it has failed: {error}");
+                        self.event(Event::MergesRefused(text));
+                    }
+                }
+            }
             Work::BackUp(second, asked) => {
                 let made = self.back_up(second.as_deref());
                 if let Err(error) = &made {

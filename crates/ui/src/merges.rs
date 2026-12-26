@@ -372,6 +372,12 @@ impl Merges {
         self.saving.is_none() && !self.steps.is_empty()
     }
 
+    /// It could not be saved.
+    pub fn refused(&mut self, scene: &Scene) {
+        self.saving = None;
+        self.renew(scene);
+    }
+
     /// The user has agreed. What the engine should do.
     pub fn save(&mut self, scene: &Scene) -> Vec<Step> {
         self.saving = Some(scene.snapshot.fields.clone());

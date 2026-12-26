@@ -178,6 +178,8 @@ pub(crate) enum Command {
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
     /// See [`crate::Engine::change_merges`].
+    SaveMerges(Vec<memories_catalog::Step>),
+    /// The same after a backup.
     ChangeMerges(Vec<memories_catalog::Step>),
     /// The number of a group, and its color.
     ColorValue(u32, u8),
@@ -868,6 +870,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     }
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
+    }
+    if let Some(on) = get("remember_searches").and_then(|value| value.parse().ok()) {
+        out.habits = on;
     }
     if let Some(on) = get("group_bursts").and_then(|value| value.parse().ok()) {
         out.bursts = on;
@@ -1957,10 +1962,11 @@ impl Coordinator {
                 let work = Work::Examples(
                     Box::new(self.catalog.snapshot()),
                     self.today,
-                    self.habits.clone(),
+                    self.known_habits(),
                 );
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
+            Command::Searched(_) if !self.preferences.habits => {}
             Command::Searched(text) => {
                 self.habits.add(&text);
                 self.catalog.save_setting(HABITS.into(), self.habits.text());
@@ -2073,6 +2079,9 @@ impl Coordinator {
                 let result = self.catalog.rename_value(value, &name, merge).wait();
                 self.after(result);
             }
+            Command::SaveMerges(steps) => {
+                let _ = self.submit(Work::BackUpForMerges(steps), Priority::Visible, 0);
+            }
             Command::ChangeMerges(steps) => {
                 use memories_catalog::Step as MergeStep;
                 let whole = steps.into_iter().map(|step| match step {
@@ -2084,8 +2093,10 @@ impl Coordinator {
                     }
                     step => step,
                 });
-                let result = self.catalog.change_merges(whole.collect()).wait();
-                self.after(result);
+                match self.catalog.change_merges(whole.collect()).wait() {
+                    Ok(()) => self.changed_by_user(),
+                    Err(error) => self.events.send(Event::MergesRefused(error.to_string())),
+                }
             }
             Command::ColorValue(value, color) => {
                 let result = self.catalog.color_value(value, color).wait();
@@ -2462,6 +2473,14 @@ impl Coordinator {
         self.events.send(Event::Problem(error.to_string()));
     }
 
+    /// None if the user does not want them to be used.
+    fn known_habits(&self) -> Habits {
+        match self.preferences.habits {
+            true => self.habits.clone(),
+            false => Habits::default(),
+        }
+    }
+
     fn back_up(&mut self, asked: bool) {
         let work = Work::BackUp(self.preferences.backup.clone(), asked);
         let priority = if asked {
@@ -2682,6 +2701,7 @@ impl Coordinator {
             ("theme", new.theme.clone()),
             ("font", new.font.clone()),
             ("group_bursts", new.bursts.to_string()),
+            ("remember_searches", new.habits.to_string()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),

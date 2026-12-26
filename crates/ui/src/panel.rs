@@ -178,6 +178,7 @@ const CONSOLIDATE: Id = 1660;
 const RESOLVE: Id = 1661;
 const MERGES: Id = 1763;
 const FORGET: Id = 1764;
+const REMEMBER: Id = 1765;
 const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
@@ -203,6 +204,8 @@ pub struct Shown<'a> {
     pub linked: &'a [(u32, PathBuf)],
     /// Pairs of photos that may be the same picture.
     pub possible: usize,
+    /// There are searches that can be forgotten.
+    pub searched: bool,
     /// Groups that others were merged into.
     pub merged: usize,
     /// The latest first.
@@ -675,11 +678,6 @@ impl Panel {
                     }
                     y += row + gap;
                     if folder.offline {
-                        let forget = Rect::new(left, y, width, target);
-                        if ui.button(FORGET, forget, None, "Forget my searches", false) {
-                            change = Some(Change::ForgetSearches);
-                        }
-                        y += target + gap;
                         let find = Rect::new(left, y, width, target);
                         if ui.button(id + 2, find, None, "Find folder", false) {
                             change = Some(Change::FindFolder(folder.id));
@@ -784,6 +782,24 @@ impl Panel {
                     }
                     y += target + gap;
                 }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let (name, note) = (
+                    "Remember my searches",
+                    "To suggest them. They stay in your library",
+                );
+                if ui.toggle(REMEMBER, toggle, name, note, preferences.habits) {
+                    let mut new = preferences.clone();
+                    new.habits = !new.habits;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
+                if shared.searched {
+                    let forget = Rect::new(left, y, width, target);
+                    if ui.button(FORGET, forget, None, "Forget my searches", false) {
+                        change = Some(Change::ForgetSearches);
+                    }
+                    y += target + gap;
+                }
                 let find = Rect::new(left, y, width, target);
                 if ui.button(52, find, None, "Find duplicates", false) {
                     change = Some(Change::FindDuplicates);
@@ -868,6 +884,7 @@ impl Panel {
                         Reason::Usual => "",
                         Reason::Upgrade => "Before a new version",
                         Reason::Restore => "Before you went back to another one",
+                        Reason::Merge => "Before you changed merged groups",
                     };
                     let (middle, room) = (y + target / 2.0, width - button - gap);
                     ui.two_lines(left, middle, room, &backup.date, note);
