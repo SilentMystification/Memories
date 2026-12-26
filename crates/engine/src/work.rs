@@ -10,6 +10,7 @@ use crate::gpu_import::{self, Importers, Prepared};
 use crate::lightroom::{self, Outcome};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
+use crate::stereo;
 use crate::unfinished;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
@@ -156,6 +157,8 @@ pub(crate) enum Work {
         px: u32,
         cancelled: Arc<AtomicBool>,
     },
+    /// Reads the first of these files that has pictures for both eyes.
+    Stereo(Vec<PhotoId>),
 }
 
 impl Work {
@@ -179,6 +182,7 @@ impl Work {
             Work::Locate(_) => "read locations",
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
+            Work::Stereo(_) => "3D",
         }
     }
 }
@@ -548,6 +552,16 @@ impl Context {
                 // belongs to a newer one.
                 if !cancelled.load(Relaxed) {
                     self.done(Command::OriginalDone(*photo, *px));
+                }
+            }
+            Work::Stereo(files) => {
+                let most = self.max_original.load(Relaxed);
+                let found = files.iter().find_map(|file| {
+                    let path = self.catalog.photo_path(*file).ok()?;
+                    self.guarded(|| stereo::read(&path, most))
+                });
+                if let Some(first) = files.first() {
+                    self.event(Event::Stereo(*first, found.map(Box::new)));
                 }
             }
         }

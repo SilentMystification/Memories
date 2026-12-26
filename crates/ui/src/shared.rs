@@ -6,6 +6,7 @@ use crate::overlay::Overlay;
 use crate::photos::Photos;
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Renderer, Shaders};
+use crate::stereo::Pairs;
 use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
@@ -39,6 +40,8 @@ pub struct Shared {
     pub(crate) engine: Engine,
     pub(crate) renderer: Renderer,
     pub(crate) photos: Photos,
+    /// Pictures for 3D.
+    pub(crate) pairs: Pairs,
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
     /// Questions that are not asked until the program ends.
@@ -122,6 +125,7 @@ impl Shared {
         Self {
             renderer: Renderer::new(&gpu, format),
             photos: Photos::new(&gpu),
+            pairs: Pairs::default(),
             gpu,
             engine,
             text: Text::default(),
@@ -508,6 +512,7 @@ impl Shared {
                             || old.troubles != scene.troubles
                         {
                             self.photos.forget_substitutes();
+                            self.pairs.forget_failures();
                         }
                         self.activity.library(&scene.snapshot);
                     }
@@ -518,6 +523,7 @@ impl Shared {
                 Event::Tiny(lines) => self.photos.add_tiny(lines),
                 Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
                 Event::Original(original) => self.photos.add_original(&self.gpu, original),
+                Event::Stereo(file, stereo) => self.pairs.add(&self.gpu, file, stereo),
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
                 Event::Located(photo, path, has_raw) => {

@@ -62,10 +62,11 @@ cargo run --release -p memories-codec --example sync_passes -- PHOTO.jpg
 cargo run --release -p memories-codec --example load_speed -- PHOTO.jpg
 cargo run --release -p memories-ui --example zoom_speed -- FOLDER_WITH_A_FEW_PHOTOS
 cargo run --release -p memories-ui --example frame_speed
+cargo run --release -p memories-codec --example stereo_speed -- PICTURE.mpo
 cargo run --release -p memories-ui --example large_library -- 1000000
 ```
 
-`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none.
+`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none. `stereo_speed` times the search for distances in a picture for 3D, and with `--maps FOLDER` writes them as pictures. To look for errors in the 3D mode, `cargo run --profile quick -p memories-ui --example stereo_views -- FOLDER_WITH_MPO_FILES FOLDER_FOR_THE_PICTURES` draws each picture from six places.
 
 ## The log
 All logging goes through the crate `log` (`memories_log`). Nothing else may write to the console or to a log file, except measurements and tests.
@@ -129,6 +130,8 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Show a photo as large as its largest thumbnail, and again: in the whole window. Beside the photos: nothing | double tap | double click | |
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
+| 3D picture: left eye, right eye, or 3D | buttons below the photo | the same | E |
+| Tilt a picture in 3D. Beside the picture, this moves the view | drag on it; two fingers move and zoom it | drag on it | Shift+left, Shift+right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
 | Search, filter by stars, color or flag, and group | the caret at the top | the same | ~, / or Ctrl+F |
 | Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |

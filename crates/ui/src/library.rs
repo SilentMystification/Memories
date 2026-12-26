@@ -42,6 +42,11 @@ impl Library {
         ease(self.shown)
     }
 
+    /// Where it was drawn in the last frame, or nothing.
+    pub fn rect(&self) -> Rect {
+        self.rect
+    }
+
     /// How far something above the bottom has to move up to stay clear, if it reaches
     /// from `left` to `right`.
     pub fn lift(&self, [left, right]: [f32; 2], gap: f32) -> f32 {

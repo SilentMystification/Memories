@@ -132,6 +132,17 @@ impl Scene {
         self.versions.get(&photo).cloned().unwrap_or(vec![photo])
     }
 
+    /// The files for 3D among those of a photo, the best one first.
+    pub fn stereo_files(&self, index: usize) -> Vec<PhotoId> {
+        let photos = &self.snapshot.photos;
+        let mut files = self.copies_of(index);
+        files.retain(|file| {
+            let row = photos.position(*file);
+            row.is_some_and(|row| photos.kinds[row][0].role() == Role::Stereo)
+        });
+        files
+    }
+
     /// Types of all files of a photo, RAW files too. That of the file shown comes first.
     pub fn kinds(&self, index: usize) -> Vec<&'static str> {
         let photos = &self.snapshot.photos;

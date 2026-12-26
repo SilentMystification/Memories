@@ -5,6 +5,8 @@ pub mod color;
 pub mod encode;
 pub mod image;
 pub mod jpeg;
+pub mod mpo;
 pub mod raw;
+pub mod stereo;
 
 pub use zune_jpeg::zune_core;

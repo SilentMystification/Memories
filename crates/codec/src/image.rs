@@ -76,7 +76,7 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-fn message(error: impl std::fmt::Display) -> Error {
+pub(crate) fn message(error: impl std::fmt::Display) -> Error {
     Error::Decode(error.to_string())
 }
 
