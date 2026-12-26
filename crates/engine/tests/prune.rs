@@ -318,8 +318,12 @@ fn raw_files_and_those_for_3d_are_kept() {
     let start = Instant::now();
     let review = loop {
         let review = test.review();
-        let read = |p: &memories_engine::Picture| p.files.iter().all(|v| v.fixed.is_none());
-        let all = |p: &memories_engine::Picture| p.files.len() == 5 && read(p);
+        // A copy with a RAW file can only go once both of these were read: a photo, its
+        // RAW file, and the copy without one.
+        let all = |p: &memories_engine::Picture| {
+            let read = p.files.iter().all(|v| v.fixed.is_none());
+            p.files.len() == 5 && read && p.savings(&p.proposed()).0 == 3
+        };
         if review.pictures.len() == 1 && all(&review.pictures[0]) {
             break review;
         }
