@@ -35,12 +35,33 @@ fn parse(mounts: &str, uuids: &HashMap<PathBuf, String>) -> Vec<Volume> {
             "/" => uuid.clone(),
             _ => format!("{uuid}{inside}"),
         });
+        let root = unescape(root);
+        let name = root.file_name().unwrap_or_default().to_string_lossy();
         Some(Volume {
             id,
-            root: unescape(root),
+            removable: is_removable(&source, &root),
+            name: name.into_owned(),
+            root,
         })
     };
     mounts.lines().filter_map(volume).collect()
+}
+
+/// Desktops mount what is plugged in there. The slot for memory cards of a laptop does not call
+/// itself removable.
+fn is_removable(device: &Path, root: &Path) -> bool {
+    let places = ["/media", "/run/media"];
+    let name = device.file_name().unwrap_or_default().to_string_lossy();
+    let disk = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let says = fs::read_to_string(format!("/sys/class/block/{disk}/removable"));
+    let mounted = places.iter().any(|place| root.starts_with(place));
+    mounted || root != Path::new("/") && says.is_ok_and(|text| text.trim() == "1")
+}
+
+pub fn removable() -> Vec<Volume> {
+    let mut all = list();
+    all.retain(|volume| volume.removable);
+    all
 }
 
 pub fn list() -> Vec<Volume> {
@@ -71,14 +92,16 @@ broken";
         let uuids = [("/dev/none1", "AAAA"), ("/dev/none2", "1234-ABCD")];
         let uuids = uuids.map(|(device, uuid)| (device.into(), uuid.into()));
         let expected = [
-            (Some("AAAA"), "/"),
-            (Some("1234-ABCD"), "/media/me/My Stick"),
-            (Some("AAAA/@home"), "/home"),
-            (None, "/net"),
+            (Some("AAAA"), "/", ""),
+            (Some("1234-ABCD"), "/media/me/My Stick", "My Stick"),
+            (Some("AAAA/@home"), "/home", "home"),
+            (None, "/net", "net"),
         ];
-        let expected = expected.map(|(id, root)| Volume {
+        let expected = expected.map(|(id, root, name)| Volume {
             id: id.map(str::to_owned),
             root: root.into(),
+            name: name.into(),
+            removable: name == "My Stick",
         });
         assert_eq!(parse(mounts, &uuids.into()), expected);
     }

@@ -2,7 +2,7 @@
 //! settings.
 
 use crate::atlas::World;
-use crate::notices::{Activity, Notice, Notices, SystemNotice};
+use crate::notices::{Activity, CameraAnswer, Notice, Notices, SystemNotice};
 use crate::overlay::Overlay;
 use crate::photos::Photos;
 use crate::prompts::{Prompt, Skip};
@@ -12,9 +12,9 @@ use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    fields, Backup, Bring, Edit, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
-    Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View, ViewId, Want,
-    MAIN_VIEW,
+    fields, Backup, Bring, Camera, CameraRule, Edit, Engine, Event, ExportFormat, Folder, FolderId,
+    Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View,
+    ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -306,6 +306,32 @@ impl Shared {
         }
         let library = self.library_folder().to_owned();
         self.engine.bring(paths, how, library);
+    }
+
+    /// Asks what to do with a camera or memory card that was connected.
+    pub fn offer_camera(&mut self, camera: Camera, count: usize) {
+        self.notices.camera(camera, count);
+    }
+
+    pub fn camera_gone(&mut self, id: &str) {
+        self.notices.camera_gone(id);
+    }
+
+    /// Does what the user has said about a camera or memory card.
+    pub(crate) fn answer_camera(&mut self, camera: Camera, answer: CameraAnswer) {
+        if answer != CameraAnswer::Once {
+            let mut new = self.preferences.clone();
+            new.cameras.retain(|rule| rule.id != camera.id);
+            new.cameras.push(CameraRule {
+                id: camera.id,
+                name: camera.name,
+                always: answer == CameraAnswer::Always,
+            });
+            self.set_preferences(new);
+        }
+        if answer != CameraAnswer::Ignore {
+            self.bring(camera.folders, Bring::Camera);
+        }
     }
 
     pub(crate) fn rescan(&mut self) {
@@ -683,6 +709,8 @@ impl Shared {
                         window.plain_arrived(&self.gpu, shrinker, photo, original.as_deref());
                     }
                 }
+                Event::Camera(camera, count) => self.offer_camera(camera, count),
+                Event::CameraGone(id) => self.camera_gone(&id),
                 Event::World(map) => {
                     let world = World::new(&self.gpu, &self.renderer, map);
                     memories_log::info!("the map takes {} KB on the GPU", world.size() / 1024);

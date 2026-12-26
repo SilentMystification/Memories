@@ -4,15 +4,25 @@ use memories_catalog::{Folder, OnVolume};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+#[cfg(all(test, not(target_os = "macos")))]
+#[path = "volumes/macos.rs"]
+mod macos;
 #[cfg(windows)]
 #[path = "volumes/windows.rs"]
 mod system;
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[path = "volumes/linux.rs"]
 mod system;
-#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+#[cfg(target_os = "macos")]
+#[path = "volumes/macos.rs"]
+mod system;
+#[cfg(target_os = "ios")]
 mod system {
     pub fn list() -> Vec<super::Volume> {
+        Vec::new()
+    }
+
+    pub fn removable() -> Vec<super::Volume> {
         Vec::new()
     }
 }
@@ -25,6 +35,10 @@ pub struct Volume {
     pub id: Option<String>,
     /// Drive letter or mount point.
     pub root: PathBuf,
+    /// For people.
+    pub name: String,
+    /// Such as a memory card or a stick.
+    pub removable: bool,
 }
 
 /// Asks the system, so not for the UI thread.
@@ -32,6 +46,11 @@ pub type ListVolumes = Arc<dyn Fn() -> Vec<Volume> + Send + Sync>;
 
 pub(crate) fn of_this_computer() -> ListVolumes {
     Arc::new(system::list)
+}
+
+/// Only those that can be taken away. Does not look at others, which may sleep.
+pub(crate) fn removable_ones() -> ListVolumes {
+    Arc::new(system::removable)
 }
 
 /// The volume that a path is on, and where on it.
@@ -94,6 +113,8 @@ mod tests {
         Volume {
             id: id.map(str::to_owned),
             root: root.to_owned(),
+            name: String::new(),
+            removable: false,
         }
     }
 

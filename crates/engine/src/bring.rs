@@ -28,7 +28,10 @@ pub enum Bring {
     Reference,
     /// Into the folder of the library.
     Copy,
-    /// The same, and remove the originals.
+    /// From a camera or a memory card. As [`Bring::Copy`], but without what came from the same
+    /// one before, also if it is not in the library any more.
+    Camera,
+    /// The same as copying, and remove the originals.
     Move,
     /// Everything that is shown moves, also files that are the same as another one: only
     /// the user decides that a copy can go.

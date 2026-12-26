@@ -152,6 +152,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | While sorting: pick, reject | buttons, or swipe up and down | buttons | P or up; X or down |
 | While sorting: stars, or into a group | buttons | buttons | 1 to 5; 1 to 9 after "Groups"; G for another group |
 | While sorting: another photo; real pixels | swipe sideways; double tap or two fingers | buttons; double click or wheel | left and right; Enter |
+| Import from a camera or memory card | a card asks when it is connected: once, always, or ignore. Devices can be forgotten in the settings | the same | Tab to the card |
 | Photos on a map | the button with a pin in wide windows, "Photos on the map" in the settings, or "Show on the map" in the menu of a photo | the same | W |
 | On the map: choose a place, zoom, all places | tap; two fingers or double tap; button | click; wheel or double click; button | left and right; + and -; Home |
 | On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |

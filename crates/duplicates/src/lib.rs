@@ -164,17 +164,27 @@ pub fn difference(a: &Image, b: &Image) -> (f32, f32) {
 const MEAN_LIMIT: f32 = 4.0;
 const CELL_LIMIT: f32 = 36.0;
 
+/// Members of a set that others are compared with before they join it.
+const MOST_COMPARED: usize = 32;
+
 /// Joins pairs into sets. Pass the most certain pairs first. `taken` holds the
 /// capture time of every photo, if known: photos with different times never
-/// share a set, even if a copy without a time matches both of them.
+/// share a set, even if a copy without a time matches both of them. The same goes for two
+/// that `apart` says are different.
 ///
 /// Sets are ordered by their first member, and so are the members. Photos
 /// without a partner are left out.
-pub fn sets(taken: &[Option<i64>], pairs: impl IntoIterator<Item = (u32, u32)>) -> Vec<Vec<u32>> {
+pub fn sets(
+    taken: &[Option<i64>],
+    pairs: impl IntoIterator<Item = (u32, u32)>,
+    apart: impl Fn(u32, u32) -> bool,
+) -> Vec<Vec<u32>> {
     let count = taken.len();
     // Of each set, stored at its root.
     let mut taken = taken.to_vec();
     let mut parent: Vec<u32> = (0..count as u32).collect();
+    // Of each set with several members, at its root. Enough of them to tell.
+    let mut some: HashMap<u32, Vec<u32>> = HashMap::new();
     fn root(parent: &mut [u32], mut i: u32) -> u32 {
         while parent[i as usize] != i {
             // Halving the path keeps later searches short.
@@ -191,6 +201,19 @@ pub fn sets(taken: &[Option<i64>], pairs: impl IntoIterator<Item = (u32, u32)>) 
                 continue;
             }
         }
+        if a == b {
+            continue;
+        }
+        let of = |root: usize| some.get(&(root as u32)).cloned();
+        let mut own = of(first).unwrap_or_else(|| vec![first as u32]);
+        let other = of(second).unwrap_or_else(|| vec![second as u32]);
+        if own.iter().any(|a| other.iter().any(|b| apart(*a, *b))) {
+            continue;
+        }
+        own.extend(other);
+        own.truncate(MOST_COMPARED);
+        some.remove(&(second as u32));
+        some.insert(first as u32, own);
         taken[first] = taken[first].or(taken[second]);
         parent[second] = first as u32;
     }
@@ -213,16 +236,25 @@ mod tests {
 
     #[test]
     fn joins_pairs() {
-        let result = sets(&[None; 8], [(5, 6), (1, 3), (3, 7), (6, 5)]);
+        let result = sets(&[None; 8], [(5, 6), (1, 3), (3, 7), (6, 5)], |_, _| false);
         assert_eq!(result, [vec![1, 3, 7], vec![5, 6]]);
-        assert!(sets(&[None; 3], []).is_empty());
+        assert!(sets(&[None; 3], [], |_, _| false).is_empty());
+    }
+
+    #[test]
+    fn a_copy_of_two_shots_joins_only_one() {
+        let shots = |a: u32, b: u32| a.min(b) == 0 && a.max(b) == 1;
+        let result = sets(&[None; 4], [(0, 2), (1, 2), (3, 1)], shots);
+        assert_eq!(result, [[0, 2], [1, 3]]);
     }
 
     #[test]
     fn a_copy_without_a_time_does_not_join_two_photos() {
         let taken = [Some(1), Some(2), None, None, Some(2)];
         // Photo 2 matches 1 best. Photo 3 is a copy of 2.
-        let result = sets(&taken, [(1, 2), (2, 3), (0, 3), (0, 2), (1, 4)]);
+        let result = sets(&taken, [(1, 2), (2, 3), (0, 3), (0, 2), (1, 4)], |_, _| {
+            false
+        });
         assert_eq!(result, [vec![1, 2, 3, 4]]);
     }
 

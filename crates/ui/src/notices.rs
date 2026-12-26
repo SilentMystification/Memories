@@ -11,8 +11,8 @@ use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::Point;
 use crate::Rect;
 use memories_engine::{
-    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, LowSpace, Progress,
-    Removed, Snapshot,
+    Background, Bring, Brought, Camera, ExportFormat, Exported, Folder, FolderId, LowSpace,
+    Progress, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -47,6 +47,9 @@ const FIRST: Id = 1 << 40;
 const SILENCE: Id = 1 << 32;
 /// Added to that for the button that shows what a notice is about.
 const SHOW: Id = 1 << 33;
+/// Added to that for the answers about a camera.
+const ALWAYS: Id = 1 << 34;
+const IGNORE: Id = 1 << 35;
 
 /// Seconds without work after which it has really finished: there are short
 /// breaks between reading files and making thumbnails.
@@ -100,10 +103,20 @@ enum Topic {
     Problems,
     /// Photos of this day in earlier years.
     OnThisDay,
+    /// A camera or memory card, by a number for its identifier.
+    Camera(u64),
     /// A disk is nearly full.
     Space,
     /// What the user has just changed.
     Change,
+}
+
+/// What to do with a camera or memory card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraAnswer {
+    Once,
+    Always,
+    Ignore,
 }
 
 struct Card {
@@ -117,6 +130,8 @@ struct Card {
     never: bool,
     /// The search that shows what this is about.
     search: Option<&'static str>,
+    /// It asks what to do with this one, and stays until that is said.
+    camera: Option<Camera>,
     /// 0 is hidden, 1 completely visible.
     shown: f32,
     closing: bool,
@@ -148,7 +163,8 @@ impl Card {
     }
 
     fn is_counting(&self) -> bool {
-        self.visible && !self.closing && self.notice.kind != Kind::Problem
+        let stays = self.notice.kind == Kind::Problem || self.camera.is_some();
+        self.visible && !self.closing && !stays
     }
 }
 
@@ -175,6 +191,8 @@ pub struct Notices {
     pub active: bool,
     /// The user wants to see what a notice is about.
     pub search: Option<&'static str>,
+    /// What the user has said about a camera.
+    pub answered: Option<(Camera, CameraAnswer)>,
     /// Angle of the icon for work.
     angle: f32,
 }
@@ -190,6 +208,12 @@ struct Line {
     /// How far it reaches, now and wanted. `None` if that is not known.
     done: f32,
     goal: Option<f32>,
+}
+
+fn camera_topic(id: &str) -> Topic {
+    // As good as different for the few that anybody has.
+    let step = |sum: u64, byte: u8| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
+    Topic::Camera(id.bytes().fold(0xCBF2_9CE4_8422_2325, step))
 }
 
 impl Default for Notices {
@@ -208,6 +232,7 @@ impl Default for Notices {
             unwanted: Vec::new(),
             active: true,
             search: None,
+            answered: None,
             angle: 0.0,
         }
     }
@@ -314,6 +339,7 @@ impl Notices {
             names,
             never: false,
             search: None,
+            camera: None,
             shown: 0.0,
             closing: false,
             left: READING_TIME,
@@ -336,6 +362,24 @@ impl Notices {
         if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
             card.search = Some("is:onthisday");
         }
+    }
+
+    /// A camera or memory card with new photos was connected. Stays until the user says what to
+    /// do with it, or takes it away.
+    pub fn camera(&mut self, camera: Camera, count: usize) {
+        let title = format!("{} on “{}”", counted(count, "new photo"), camera.name);
+        let note = "Copy them into the library? Nothing on it is changed.";
+        self.tell_system(&title, note);
+        let topic = camera_topic(&camera.id);
+        self.show(topic, Kind::Done, &title, note.into(), &[]);
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|card| card.topic == topic && !card.closing) {
+            card.camera = Some(camera);
+        }
+    }
+
+    pub fn camera_gone(&mut self, id: &str) {
+        self.close_topic(camera_topic(id));
     }
 
     /// A disk is nearly full. Stays until the user closes it.
@@ -599,10 +643,10 @@ impl Notices {
                 .wrapped(note, 13.0 * s, text_width.max(1.0), NOTE_LINES);
             let bar = matches!(card.notice.kind, Kind::Working(Some(_)));
             let text = TITLE_LINE + lines.len() as f32 * NOTE_LINE;
-            let button = if card.names.is_empty() {
-                0.0
-            } else {
-                TARGET + GAP
+            let button = match card.camera {
+                Some(_) => 2.0 * (TARGET + GAP),
+                None if card.names.is_empty() => 0.0,
+                None => TARGET + GAP,
             };
             let height = text + bar as u32 as f32 * 12.0 + button + 2.0 * PADDING;
             card.height[1] = (height.max(TARGET + 4.0) * s).round();
@@ -630,7 +674,7 @@ impl Notices {
                 Kind::Problem => (Icon::Warning, 0.0),
             };
             let title_y = rect.y + (PADDING + TITLE_LINE / 2.0) * s;
-            let title_y = if lines.is_empty() && !bar && card.names.is_empty() {
+            let title_y = if lines.is_empty() && !bar && button == 0.0 {
                 rect.center()[1]
             } else {
                 title_y
@@ -664,6 +708,30 @@ impl Notices {
                 let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
                 if ui.plain_button(card.id, close, Icon::Close) {
                     closed = Some(card.id);
+                }
+                if let Some(camera) = &card.camera {
+                    let (gap, inside) = (GAP * s, PADDING * s);
+                    let (left, wide) = (rect.x + inside, rect.w - 2.0 * inside);
+                    let half = (wide - gap) / 2.0;
+                    let low = rect.y + rect.h - inside - target;
+                    let up = low - gap - target;
+                    let mut answer = None;
+                    let once = Rect::new(left, up, wide, target);
+                    if ui.button(card.id + SHOW, once, None, "Import once", true) {
+                        answer = Some(CameraAnswer::Once);
+                    }
+                    let always = Rect::new(left, low, half, target);
+                    if ui.button(card.id + ALWAYS, always, None, "Always import", false) {
+                        answer = Some(CameraAnswer::Always);
+                    }
+                    let ignore = Rect::new(left + half + gap, low, half, target);
+                    if ui.button(card.id + IGNORE, ignore, None, "Ignore device", false) {
+                        answer = Some(CameraAnswer::Ignore);
+                    }
+                    if let Some(answer) = answer {
+                        self.answered = Some((camera.clone(), answer));
+                        closed = Some(card.id);
+                    }
                 }
             } else {
                 // From the right, so that what is pressed most is where the cross would be.

@@ -194,8 +194,9 @@ impl Test {
             let frame = Instant::now();
             assert!(
                 start.elapsed() < Duration::from_secs(120),
-                "timed out: {what}, with {} photos, {:?}, {:?}",
+                "timed out: {what}, with {} photos, {:?}, {:?}, {:?}",
                 self.viewer.scene().base.len(),
+                self.shared.notices().collect::<Vec<_>>(),
                 self.viewer.video(),
                 self.shared.progress()
             );
@@ -6331,4 +6332,82 @@ fn names_can_have_any_characters() {
     test.input(Input::Key(Key::Enter));
     let photo = test.viewer.scene().photo_id(0);
     test.until("the group", |t| t.values(photo) == [name]);
+}
+
+#[test]
+fn a_camera_is_offered_and_the_answer_is_remembered() {
+    // From notices.rs and panel.rs in `ui`.
+    const ONCE: u64 = 1 << 33;
+    const ALWAYS: u64 = 1 << 34;
+    const IGNORE: u64 = 1 << 35;
+    const ASK: u64 = 4106;
+    const KNOWN: u64 = 1 << 22;
+    let Some(mut test) = Test::new() else { return };
+    let library = test.photos.parent().unwrap().join("library");
+    let mut new = test.shared.preferences().clone();
+    new.library = Some(library.clone());
+    test.shared.change_preferences(new);
+    let card = test.photos.parent().unwrap().join("card/DCIM");
+    let camera = |id: &str| memories_engine::Camera {
+        id: id.into(),
+        name: format!("Card {id}"),
+        folders: vec![card.clone()],
+    };
+    std::fs::create_dir_all(&card).unwrap();
+    let file = jpeg(&JpegSpec {
+        width: 900,
+        height: 600,
+        seed: 77,
+        ..Default::default()
+    });
+    std::fs::write(card.join("DSC1.jpg"), file).unwrap();
+    let rules = |t: &Test| -> Vec<(String, bool)> {
+        let rules = t.shared.preferences().cameras.iter();
+        rules.map(|rule| (rule.id.clone(), rule.always)).collect()
+    };
+    for (kind, id, answer) in [
+        (Touch, "a", IGNORE),
+        (Mouse, "b", ALWAYS),
+        (Touch, "c", ONCE),
+    ] {
+        test.shared.offer_camera(camera(id), 1);
+        for _ in 0..600 {
+            test.frame();
+        }
+        let title = format!("1 new photo on “Card {id}”");
+        assert_eq!(test.titles(), [title.as_str()], "it waits for an answer");
+        for button in [ONCE, ALWAYS, IGNORE] {
+            let rect = test.viewer.target_rect(test.card() + button).unwrap();
+            assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
+        }
+        let at = test.center(test.card() + answer);
+        test.input(Input::Down(kind, 7, at));
+        test.frame();
+        test.input(Input::Up(kind, 7, at));
+        test.frame();
+        if answer != IGNORE {
+            // The second time, everything is there already.
+            test.until("the copy", |t| t.viewer.scene().base.len() == 10);
+        }
+        test.until("the answer", |t| {
+            t.shared.progress().is_idle() && !t.titles().contains(&title.as_str())
+        });
+        // A notice stays while the mouse is on it.
+        test.input(Input::Move(Mouse, 7, [300.0, 500.0]));
+        test.quiet();
+    }
+    assert!(library.join("DCIM/DSC1.jpg").exists() && card.join("DSC1.jpg").exists());
+    assert_eq!(rules(&test), [("a".into(), false), ("b".into(), true)]);
+    // One that is taken away needs no answer.
+    test.shared.offer_camera(camera("d"), 5);
+    test.rest();
+    test.shared.camera_gone("d");
+    test.until("no question", |t| t.titles().is_empty());
+
+    // In the settings, a device can be forgotten, and the question switched off.
+    test.tap_control(Touch, SETTINGS);
+    test.tap_control(Mouse, KNOWN);
+    assert_eq!(rules(&test), [("b".into(), true)]);
+    test.tap_control(Touch, ASK);
+    assert!(!test.shared.preferences().ask_cameras);
 }

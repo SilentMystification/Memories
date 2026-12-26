@@ -171,6 +171,7 @@ fn write(entries: &[Entry]) -> String {
                 let how = match how {
                     Bring::Reference => "show",
                     Bring::Copy => "copy",
+                    Bring::Camera => "camera",
                     Bring::Move => "move",
                     Bring::Gather => "gather",
                 };
@@ -253,6 +254,7 @@ fn parse(text: &str) -> Vec<Entry> {
                 let how = match word {
                     "show" => Bring::Reference,
                     "copy" => Bring::Copy,
+                    "camera" => Bring::Camera,
                     "gather" => Bring::Gather,
                     _ => Bring::Move,
                 };

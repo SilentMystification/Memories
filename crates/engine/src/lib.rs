@@ -6,6 +6,7 @@
 
 mod album;
 mod bring;
+mod cameras;
 mod clock;
 mod coordinator;
 mod disk;
@@ -43,6 +44,7 @@ pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
 
 pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
+pub use cameras::{Camera, CameraRule};
 pub use clock::{parse_time, shift_text, time_text};
 pub use duplicates::DuplicateSet;
 pub use edits::EditChange;
@@ -164,6 +166,10 @@ pub struct Preferences {
     /// What is logged. Only the UI interprets it.
     pub log: Levels,
     pub slides: Slides,
+    /// Offer to copy photos from a camera or memory card that is connected.
+    pub ask_cameras: bool,
+    /// Devices that need no question.
+    pub cameras: Vec<CameraRule>,
 }
 
 /// How a slideshow goes, and where which one was.
@@ -223,7 +229,7 @@ impl Default for Preferences {
             spacing: 100,
             theme: "Midnight".into(),
             font: String::new(),
-            bursts: false,
+            bursts: true,
             still: false,
             motion: true,
             breathing: true,
@@ -237,6 +243,8 @@ impl Default for Preferences {
             export: ExportChoices::default(),
             log: Levels::OFF,
             slides: Slides::default(),
+            ask_cameras: true,
+            cameras: Vec::new(),
         }
     }
 }
@@ -387,6 +395,11 @@ pub enum Event {
     Spread(Spread),
     /// Answer to [`Engine::review_duplicates`].
     Review(Arc<Review>),
+    /// A camera or memory card with so many new photos was connected. To be answered with
+    /// [`Engine::bring`] and [`Bring::Camera`], or not at all.
+    Camera(Camera, usize),
+    /// It was taken away again.
+    CameraGone(String),
     /// Answer to [`Engine::world`].
     World(Arc<world::Map>),
     /// Answer to [`Engine::pins`].
@@ -471,7 +484,8 @@ impl Engine {
         waker: Waker,
     ) -> Self {
         let volumes = volumes::of_this_computer();
-        Self::with_outside(data_dir, gpus, album, (volumes, true), waker)
+        let outside = (volumes, volumes::removable_ones(), true);
+        Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 
     /// For tests: with disks that can be exchanged.
@@ -485,7 +499,10 @@ impl Engine {
     ) -> Self {
         // The disks are folders that get other names. Windows does not allow that
         // while something in them is watched, unlike pulling out a real disk.
-        Self::with_outside(data_dir, gpus, album, (volumes, false), waker)
+        let all = volumes.clone();
+        let removable = move || all().into_iter().filter(|v| v.removable).collect();
+        let outside = (volumes, Arc::new(removable) as ListVolumes, false);
+        Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 
     /// For tests: with another place than the recycle bin of this computer.
@@ -494,6 +511,8 @@ impl Engine {
         let outside = coordinator::Outside {
             album: None,
             volumes: volumes::of_this_computer(),
+            // Nothing that is connected to this computer.
+            removable: Arc::new(Vec::new),
             watch: false,
             bin,
         };
@@ -504,12 +523,13 @@ impl Engine {
         data_dir: PathBuf,
         gpus: GpuImport,
         album: Option<Arc<dyn Album>>,
-        (volumes, watch): (ListVolumes, bool),
+        (volumes, removable, watch): (ListVolumes, ListVolumes, bool),
         waker: Waker,
     ) -> Self {
         let outside = coordinator::Outside {
             album,
             volumes,
+            removable,
             watch,
             bin: prune::of_this_computer(),
         };

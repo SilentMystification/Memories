@@ -1,6 +1,6 @@
 //! Searches the whole library for copies of the same picture.
 
-use memories_catalog::{Columns, Condition, Snapshot, NO_DATE};
+use memories_catalog::{Columns, Condition, Snapshot, NO_DATE, NO_DEVICE};
 use memories_codec::{bc1, image::Image};
 use memories_core::{PhotoId, ThumbSize};
 use memories_duplicates::{
@@ -48,6 +48,20 @@ pub(crate) struct Found {
     pub prints: Vec<(PhotoId, u128)>,
     /// Look like others but for a spot. If that is damage, they are copies.
     pub suspects: Vec<PhotoId>,
+}
+
+/// Two shots of the same second, by what is known about their files. Their pictures can be more
+/// alike than those of a photo and its compressed copy, so looking at them does not help. A
+/// copy has another size or type, the name of the original, or needs clearly less space. One
+/// that was damaged has exactly as many bytes, which two shots practically never have.
+fn are_two_shots(photos: &Columns, a: usize, b: usize) -> bool {
+    let camera = photos.device[a] != NO_DEVICE && photos.device[a] == photos.device[b];
+    let time = photos.taken[a] != NO_DATE && photos.taken[a] == photos.taken[b];
+    let form = photos.whole(a) == photos.whole(b) && photos.kinds[a] == photos.kinds[b];
+    let sizes = [a, b].map(|row| photos.file_size[row]);
+    let (small, large) = (sizes[0].min(sizes[1]), sizes[0].max(sizes[1]));
+    let alike = small != large && small.saturating_mul(13) >= large.saturating_mul(10);
+    camera && time && form && alike && photos.name[a] != photos.name[b]
 }
 
 /// The fingerprint of a photo from its thumbnails, which are ordered like
@@ -122,7 +136,9 @@ pub(crate) fn find(
             let size = |i: usize| photos.whole(i);
             // Copies keep the time or lose it, but do not get another one.
             let (x, y) = (photos.taken[a], photos.taken[b]);
-            same_shape(size(a), size(b)) && (x == y || x == NO_DATE || y == NO_DATE)
+            same_shape(size(a), size(b))
+                && (x == y || x == NO_DATE || y == NO_DATE)
+                && !are_two_shots(photos, a, b)
         })
         .collect();
     let mut alike = Vec::new();
@@ -171,7 +187,12 @@ pub(crate) fn find(
         .iter()
         .map(|&t| (t != NO_DATE).then_some(t))
         .collect();
-    let found = sets(&taken, pairs).into_iter().map(|set| {
+    let apart = |a: u32, b: u32| {
+        let (a, b) = (a as usize, b as usize);
+        let same = photos.content[a] != 0 && photos.content[a] == photos.content[b];
+        !same && are_two_shots(photos, a, b)
+    };
+    let found = sets(&taken, pairs, apart).into_iter().map(|set| {
         let known = hash(set[0]);
         DuplicateSet {
             exact: known.is_some() && set.iter().all(|&row| hash(row) == known),

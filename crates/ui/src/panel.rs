@@ -163,6 +163,9 @@ const ARRIVALS: Id = 4101;
 const SLIDES: Id = 4102;
 const MAP: Id = 4104;
 const SORT: Id = 4105;
+const ASK_CAMERAS: Id = 4106;
+/// One for each device that is known.
+const CAMERAS: Id = 1 << 22;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
@@ -726,6 +729,30 @@ impl Panel {
                         change = Some(Change::KeepSlides);
                     }
                     y += target + gap;
+                }
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let label = "Offer to import";
+                    let note = "When a camera or memory card is connected";
+                    if ui.toggle(ASK_CAMERAS, toggle, label, note, preferences.ask_cameras) {
+                        let mut new = preferences.clone();
+                        new.ask_cameras = !new.ask_cameras;
+                        change = Some(Change::Preferences(new.into()));
+                    }
+                    y += toggle.h + gap;
+                    for (i, rule) in preferences.cameras.iter().enumerate() {
+                        let what = match rule.always {
+                            true => "New photos are always imported",
+                            false => "Ignored",
+                        };
+                        let (id, at) = (CAMERAS + i as Id, [left, y, width]);
+                        if row_button(ui, id, at, [&rule.name, what], "Forget") {
+                            let mut new = preferences.clone();
+                            new.cameras.remove(i);
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += target + gap;
+                    }
                 }
                 for (i, (catalog, path)) in shared.linked.iter().enumerate() {
                     let button = 104.0 * s;

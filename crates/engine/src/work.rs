@@ -2,6 +2,7 @@
 
 use crate::album::{self, Album, AlbumPhoto};
 use crate::bring::{self, Bring, Brought, Shot};
+use crate::cameras::{self, Camera, Copied};
 use crate::coordinator::Command;
 use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
@@ -145,6 +146,8 @@ pub(crate) enum Work {
     Duplicates(Snapshot),
     /// Lists the files of pictures with duplicates, or of that of one photo.
     Review(Option<PhotoId>),
+    /// Looks for cameras. With the ones that are known to be connected.
+    Cameras(Vec<String>),
     World,
     Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
@@ -203,6 +206,7 @@ impl Work {
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
             Work::Review(_) => "review duplicates",
+            Work::Cameras(_) => "look for cameras",
             Work::World => "read the map",
             Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
@@ -251,6 +255,8 @@ pub(crate) struct Context {
     pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+    /// Only those that can be taken away.
+    pub removable: ListVolumes,
     pub bin: OpenBin,
     /// See [`crate::Progress::found`].
     pub found: Arc<AtomicUsize>,
@@ -399,9 +405,12 @@ impl Context {
                     let nothing = Brought::default();
                     self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
                 } else {
-                    let (shots, result) = bring::plan(paths, into, &cancelled, &|count| {
+                    let (mut shots, result) = bring::plan(paths, into, &cancelled, &|count| {
                         self.found.fetch_add(count, Relaxed);
                     });
+                    if *how == Bring::Camera {
+                        self.leave_out_copied(&mut shots);
+                    }
                     if let Some(process) = before {
                         let folders: HashSet<&Path> = shots.iter().map(Shot::directory).collect();
                         for folder in folders {
@@ -439,7 +448,11 @@ impl Context {
                             Bring::Gather => Vec::new(),
                             _ => self.in_library(shot, into, &snapshot, &recent),
                         };
-                        result.add(bring::bring(shot, *how, &known));
+                        let brought = bring::bring(shot, *how, &known);
+                        if *how == Bring::Camera && brought.failed == 0 {
+                            self.note_copied(shot);
+                        }
+                        result.add(brought);
                     }
                 }
                 self.done(Command::Brought(result));
@@ -517,6 +530,15 @@ impl Context {
             Work::Review(only) => {
                 let found = self.guarded(|| Some(self.review(*only)));
                 self.event(Event::Review(Arc::new(found.unwrap_or_default())));
+            }
+            Work::Cameras(known) => {
+                let news = |camera: Camera| {
+                    let new = !known.contains(&camera.id);
+                    let count = new.then(|| cameras::count_new(&self.library, &camera, &cancelled));
+                    (camera, count)
+                };
+                let found = self.connected_cameras().into_iter().map(news);
+                self.done(Command::CamerasFound(found.collect()));
             }
             Work::World => {
                 let map = self.guarded(|| Some(memories_places::map::Map::load()));
@@ -710,6 +732,37 @@ impl Context {
     /// that photo, and is still reported, so nothing waits for it forever.
     fn guarded<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+    }
+
+    fn connected_cameras(&self) -> Vec<Camera> {
+        (self.removable)().iter().filter_map(cameras::of).collect()
+    }
+
+    /// Shots that came from the same camera before.
+    fn leave_out_copied(&self, shots: &mut Vec<Shot>) {
+        let connected = self.connected_cameras();
+        let mut lists: HashMap<&str, Copied> = HashMap::new();
+        shots.retain(|shot| {
+            let mut files = shot.photo_files();
+            // Several files, such as a RAW file that was not there before, are looked at again.
+            !files.all(|file| {
+                cameras::around(&connected, file).is_some_and(|camera| {
+                    let list = lists.entry(&camera.id);
+                    let list = list.or_insert_with(|| Copied::read(&self.library, &camera.id));
+                    list.has(camera, file)
+                })
+            })
+        });
+    }
+
+    fn note_copied(&self, shot: &Shot) {
+        let connected = self.connected_cameras();
+        let first = shot.photo_files().next();
+        if let Some(camera) = first.and_then(|file| cameras::around(&connected, file)) {
+            if let Err(error) = cameras::note(&self.library, camera, shot.photo_files()) {
+                warn!("the photos of a camera will be compared again: {error}");
+            }
+        }
     }
 
     fn review(&self, only: Option<PhotoId>) -> review::Review {

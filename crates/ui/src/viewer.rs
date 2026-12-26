@@ -4271,6 +4271,9 @@ impl Viewer {
         if !silence.is_empty() {
             shared.silence(silence);
         }
+        if let Some((camera, answer)) = shared.notices.answered.take() {
+            shared.answer_camera(camera, answer);
+        }
         if let Some(text) = shared.notices.search.take() {
             // With a space, the word is complete.
             self.open_search_with(format!("{text} "));

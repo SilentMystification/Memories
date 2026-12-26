@@ -1,6 +1,7 @@
 //! The thread that owns the engine's state and decides what to do next.
 
 use crate::bring::{Bring, Brought, Shot};
+use crate::cameras::{self, Camera};
 use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::edits::{self, EditChange};
@@ -60,6 +61,8 @@ const SHOTS_IN_JOB: usize = 8;
 /// Photos that are exported at the same time. Each needs up to a gigabyte while it is
 /// decoded completely.
 const PARALLEL_EXPORTS: usize = 2;
+/// Between two looks for cameras and memory cards.
+const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
 
@@ -121,6 +124,8 @@ pub(crate) enum Command {
     Rescan,
     FindDuplicates,
     Review(Option<PhotoId>),
+    /// All that are connected, and for those that are new how many photos are.
+    CamerasFound(Vec<(Camera, Option<usize>)>),
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.
@@ -435,6 +440,10 @@ struct Coordinator {
     data: PathBuf,
     /// Where imported photos go.
     imports: Option<PathBuf>,
+    /// Cameras and cards that are connected, and the next look.
+    cameras: Vec<String>,
+    cameras_at: Instant,
+    looking_for_cameras: bool,
     /// The next look at the free space.
     space_at: Instant,
     looking_at_space: bool,
@@ -473,6 +482,7 @@ struct Coordinator {
 pub(crate) struct Outside {
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+    pub removable: ListVolumes,
     /// Notice changes in the folders at once.
     pub watch: bool,
     pub bin: OpenBin,
@@ -583,6 +593,7 @@ pub(crate) fn run(
         max_original,
         album: outside.album,
         volumes: outside.volumes,
+        removable: outside.removable,
         bin: outside.bin,
         found: found.clone(),
         file: file.clone(),
@@ -692,6 +703,9 @@ pub(crate) fn run(
         greeted: false,
         data: data_dir.clone(),
         imports: None,
+        cameras: Vec::new(),
+        cameras_at: Instant::now(),
+        looking_for_cameras: false,
         space_at: Instant::now(),
         looking_at_space: false,
         low: Vec::new(),
@@ -790,6 +804,8 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         })
     };
     out.slides.places = places.lines().filter_map(place).take(MOST_SHOWS).collect();
+    out.ask_cameras = get("ask_cameras").as_deref() != Some("false");
+    out.cameras = cameras::read_rules(&get("cameras").unwrap_or_default());
     out.export.plain = get("export_plain").as_deref() == Some("true");
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
@@ -803,7 +819,7 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
     }
-    if let Some(on) = get("bursts").and_then(|value| value.parse().ok()) {
+    if let Some(on) = get("group_bursts").and_then(|value| value.parse().ok()) {
         out.bursts = on;
     }
     if let Some(on) = get("still").and_then(|value| value.parse().ok()) {
@@ -1191,6 +1207,37 @@ impl Coordinator {
         });
     }
 
+    /// Not before it is known where photos are copied to. Phones have none.
+    fn may_find_cameras(&self) -> bool {
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        !phone && self.imports.is_some() && !self.looking_for_cameras
+    }
+
+    fn cameras_found(&mut self, found: Vec<(Camera, Option<usize>)>) {
+        let there = |id: &String| found.iter().any(|(camera, _)| camera.id == *id);
+        for gone in self.cameras.iter().filter(|id| !there(id)) {
+            self.events.send(Event::CameraGone(gone.clone()));
+        }
+        self.cameras = found.iter().map(|(camera, _)| camera.id.clone()).collect();
+        for (camera, count) in found {
+            let Some(count) = count.filter(|count| *count > 0) else {
+                continue;
+            };
+            let rules = &self.preferences.cameras;
+            let rule = rules.iter().find(|rule| rule.id == camera.id);
+            info!("a camera or card with {count} new photos is connected");
+            match (rule.map(|rule| rule.always), self.imports.clone()) {
+                (Some(true), Some(into)) => {
+                    self.act(Command::Bring(camera.folders, Bring::Camera, into));
+                }
+                (None, _) if self.preferences.ask_cameras => {
+                    self.events.send(Event::Camera(camera, count));
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
         if self.layout_needed && !self.layout_running {
@@ -1213,6 +1260,9 @@ impl Coordinator {
         }
         if self.greeted || self.may_greet() {
             deadlines.push(self.day_at);
+        }
+        if self.may_find_cameras() {
+            deadlines.push(self.cameras_at);
         }
         if !self.looking_at_space {
             deadlines.push(self.space_at);
@@ -1677,6 +1727,10 @@ impl Coordinator {
             Command::Review(only) => {
                 let work = Work::Review(only);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::CamerasFound(found) => {
+                self.looking_for_cameras = false;
+                self.cameras_found(found);
             }
             Command::World => {
                 let _ = self
@@ -2354,11 +2408,13 @@ impl Coordinator {
             ("slide_seconds", new.slides.seconds.to_string()),
             ("slides_shuffled", new.slides.shuffled.to_string()),
             ("slides_places", slides_text(&new.slides.places)),
+            ("ask_cameras", new.ask_cameras.to_string()),
+            ("cameras", cameras::rules_text(&new.cameras)),
             ("criteria", layout_name(&new.criteria)),
             ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),
             ("font", new.font.clone()),
-            ("bursts", new.bursts.to_string()),
+            ("group_bursts", new.bursts.to_string()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -2550,6 +2606,11 @@ impl Coordinator {
         }
 
         self.forget_emptied();
+        if self.may_find_cameras() && self.cameras_at <= now {
+            self.cameras_at = now + CAMERA_INTERVAL;
+            let work = Work::Cameras(self.cameras.clone());
+            self.looking_for_cameras = self.submit(work, Priority::Maintenance, 0).is_some();
+        }
         if self.space_at <= now && !self.looking_at_space {
             // More often while something fills the disk.
             let busy = !self.is_settled() || self.bringing.is_some() || !self.exporting.is_empty();
@@ -2842,7 +2903,7 @@ impl Coordinator {
             && (done.result.photos + done.result.known > 0 || again && done.into.is_dir())
         {
             let came = match done.how {
-                Bring::Copy => Came::Copied,
+                Bring::Copy | Bring::Camera => Came::Copied,
                 _ => Came::Moved,
             };
             self.add(done.into, None, came);

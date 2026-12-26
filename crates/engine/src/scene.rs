@@ -1076,10 +1076,10 @@ fn trip_keys<'a>(
 const BURST_GAP: i64 = 1;
 const BURST_PHOTOS: usize = 3;
 
-/// Leaves one photo of each burst: of the same camera, in the same format, and hardly
-/// any time between them. Picked ones come first, then those with the most stars, and
-/// then the largest file, because blurred pictures compress better. Rejected ones are
-/// the last choice. Returns the bursts by that photo, and the rows of all others.
+/// Leaves one photo of each burst: of the same camera, in the same size, and hardly
+/// any time between them. A picked one stands for it, then the one with the most stars, and
+/// else the first: which shot is the best is for the user to say. Rejected ones are the last
+/// choice. Returns the bursts by that photo, and the rows of all others.
 fn without_bursts(
     photos: &Columns,
     shown: &mut Vec<u32>,
@@ -1087,8 +1087,8 @@ fn without_bursts(
 ) -> (HashMap<PhotoId, Vec<PhotoId>>, HashSet<u32>) {
     let camera = |row: u32| {
         let i = row as usize;
-        let upright = photos.height[i] > photos.width[i];
-        (photos.device[i], photos.folder[i], upright)
+        // A smaller copy of one of them is no shot.
+        (photos.device[i], photos.folder[i], photos.whole(i))
     };
     let taken = |row: u32| photos.taken[row as usize];
     let mut rows: Vec<u32> = shown
@@ -1106,8 +1106,11 @@ fn without_bursts(
         let value = |row: u32| {
             let mark = marks.get(&id(row)).copied().unwrap_or_default();
             let flag = mark.picked.map_or(1, |picked| 2 * picked as u8);
-            let size = photos.file_size[row as usize];
-            (flag, mark.stars, size, Reverse(row))
+            (
+                flag,
+                mark.stars,
+                Reverse((taken(row), photos.name[row as usize], row)),
+            )
         };
         let Some(best) = burst.iter().copied().max_by_key(|&row| value(row)) else {
             continue;

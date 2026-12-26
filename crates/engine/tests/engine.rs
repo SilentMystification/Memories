@@ -30,7 +30,12 @@ fn write_photo_at(path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
         exif: Some(Exif {
             make: "Test",
             model: ["One", "Two"][seed as usize % 2],
-            taken: &format!("2024:06:{day:02} 12:00:{:02}", seed % 60),
+            // Never the same time twice, or many of them would be a burst.
+            taken: &format!(
+                "2024:06:{day:02} {:02}:00:{:02}",
+                12 + seed / 60 % 12,
+                seed % 60
+            ),
             orientation: if seed == 0 { 6 } else { 1 },
             gps,
         }),
@@ -79,6 +84,7 @@ struct Ui {
     shortage: Shortage,
     on_this_day: Vec<usize>,
     plain: Vec<Option<Box<memories_engine::Original>>>,
+    cameras: Vec<(memories_engine::Camera, usize)>,
 }
 
 impl Ui {
@@ -114,6 +120,7 @@ impl Ui {
             brought: Vec::new(),
             exported: Vec::new(),
             plain: Vec::new(),
+            cameras: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -132,6 +139,8 @@ impl Ui {
             while let Some(event) = self.engine.poll() {
                 match event {
                     Event::World(_) | Event::Pins(..) => {}
+                    Event::Camera(camera, count) => self.cameras.push((camera, count)),
+                    Event::CameraGone(id) => self.cameras.retain(|(c, _)| c.id != id),
                     Event::Preferences(p) => self.preferences = Some(p),
                     Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                     Event::Scene(id, scene) => drop(self.views.insert(id, scene)),
@@ -254,6 +263,12 @@ fn imports_shows_and_remembers() {
     preferences.criteria = vec![Criterion::Device];
     preferences.theme = "Ember".into();
     preferences.system_notices = true;
+    preferences.ask_cameras = false;
+    preferences.cameras = vec![memories_engine::CameraRule {
+        id: "exFAT:12AB".into(),
+        name: "SONY".into(),
+        always: true,
+    }];
     preferences.slides = memories_engine::Slides {
         seconds: 15,
         shuffled: true,
@@ -1184,7 +1199,7 @@ fn identical_files_are_shown_once() {
     ui.engine.add_folder(photos.clone());
     ui.until("thumbnails", |ui| ui.progress.thumbs_done == 6);
     ui.until("one of each", |ui| {
-        ui.scene.base.len() == 4 && ui.progress.is_idle()
+        ui.scene.base.len() == 4 && ui.scene.copies.contains(&3) && ui.progress.is_idle()
     });
     let index = (0..4)
         .find(|&i| ui.scene.copies[i] == 3)
@@ -1913,7 +1928,7 @@ fn everything_can_have_keywords() {
 }
 
 #[test]
-fn bursts_show_their_best_photo() {
+fn bursts_are_shown_as_one_photo() {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     // The same camera: four within seconds, then two alone. Seconds are twice the number.
@@ -1935,11 +1950,15 @@ fn bursts_show_their_best_photo() {
         fs::write(photos.join(format!("{seed:02}.jpg")), file).unwrap();
     }
     let mut ui = Ui::start(&dir.path().join("data"));
+    ui.until("preferences", |ui| ui.preferences.is_some());
+    let mut new = ui.preferences.clone().unwrap();
+    assert!(new.bursts, "without asking for it");
+    new.bursts = false;
+    ui.engine.set_preferences(new.clone());
     ui.engine.add_folder(photos.clone());
     ui.until_imported(7);
-    assert!(ui.scene.bursts.is_empty(), "only if the user wants it");
+    assert!(ui.scene.bursts.is_empty());
     let whole = ui.scene.layout.groups[0].radius;
-    let mut new = ui.preferences.clone().unwrap();
     new.bursts = true;
     ui.engine.set_preferences(new.clone());
     ui.until("bursts", |ui| ui.scene.base.len() == 3);
@@ -1948,6 +1967,10 @@ fn bursts_show_their_best_photo() {
     let ids = ui.scene.snapshot.photos.id.to_vec();
     let shots: Vec<_> = ui.scene.bursts.values().cloned().collect();
     assert_eq!(shots, [ids[..5].to_vec()]);
+    assert!(
+        ui.scene.bursts.contains_key(&ids[0]),
+        "the first, not the largest"
+    );
     // The one the user likes is on top, whatever its size.
     ui.engine.assign(vec![ids[3]], fields::FLAG, fields::PICKED);
     ui.until("the picked one", |ui| ui.scene.bursts.contains_key(&ids[3]));
@@ -2359,6 +2382,8 @@ impl Disks {
             connected.push(Volume {
                 id: Some(id.into()),
                 root: self.at(to),
+                name: format!("Disk {id}"),
+                removable: true,
             });
         }
     }
@@ -3701,4 +3726,113 @@ fn groups_are_inside_other_groups() {
     ui.engine.nest(boston, None);
     ui.until("outside", |ui| way(ui, "Anime Boston") == 1);
     assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn cameras_are_offered_once_and_copied_as_the_user_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    let library = dir.path().join("library");
+    let card = |i: u64| disks.at(&format!("drawer/DCIM/100MSDCF/DSC{i:05}.jpg"));
+    for i in 1..4 {
+        write_photo(&card(i), i, 1);
+    }
+    ui.engine.watch_space(library.clone());
+    ui.until("preferences", |ui| ui.preferences.is_some());
+    disks.plug("card", "drawer", "e");
+    ui.until("the question", |ui| ui.cameras.len() == 1);
+    let (camera, count) = ui.cameras[0].clone();
+    assert_eq!((camera.name.as_str(), count), ("Disk card", 3));
+    let before = listing(&disks.at("e/DCIM/100MSDCF"));
+    ui.engine
+        .bring(camera.folders.clone(), Bring::Camera, library.clone());
+    ui.until_imported(3);
+    ui.until("the news", |ui| ui.brought.len() == 1);
+    assert_eq!(ui.brought[0].1.photos, 3);
+    assert_eq!(listing(&disks.at("e/DCIM/100MSDCF")), before);
+
+    // It goes, and comes back without anything new: no question.
+    disks.plug("card", "e", "drawer");
+    ui.until("it is gone", |ui| ui.cameras.is_empty());
+    disks.plug("card", "drawer", "f");
+    let start = Instant::now();
+    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    assert!(ui.cameras.is_empty());
+    disks.plug("card", "f", "drawer");
+    ui.until("a while", |_| start.elapsed() > Duration::from_secs(12));
+
+    // From now on always. What was removed from the library does not come back.
+    let copy = library.join("DCIM/100MSDCF/DSC00001.jpg");
+    fs::remove_file(&copy).unwrap();
+    write_photo(&card(9), 9, 1);
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.cameras = vec![memories_engine::CameraRule {
+        id: "card".into(),
+        name: "Mine".into(),
+        always: true,
+    }];
+    ui.engine.set_preferences(preferences.clone());
+    disks.plug("card", "drawer", "g");
+    ui.until("copied by itself", |ui| ui.brought.len() == 2);
+    assert_eq!(ui.brought[1].1.photos, 1);
+    assert!(!copy.exists() && library.join("DCIM/100MSDCF/DSC00009.jpg").exists());
+    assert!(ui.cameras.is_empty());
+
+    // Another one is ignored.
+    write_photo(&disks.at("drawer2/DCIM/a.jpg"), 20, 1);
+    preferences.cameras[0].id = "phone".into();
+    preferences.cameras[0].always = false;
+    ui.engine.set_preferences(preferences);
+    disks.plug("phone", "drawer2", "h");
+    let start = Instant::now();
+    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    assert!(ui.cameras.is_empty() && ui.brought.len() == 2);
+}
+
+#[test]
+fn shots_of_the_same_second_are_no_copies() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    // The same picture each time, as two shots can look on a tripod.
+    let write = |name: &str, width: u16, quality: u8| {
+        let file = jpeg(&JpegSpec {
+            width,
+            height: width * 2 / 3,
+            seed: 5,
+            quality,
+            exif: Some(Exif {
+                make: "Sony",
+                model: "A7",
+                taken: "2024:06:03 12:00:01",
+                orientation: 1,
+                gps: None,
+            }),
+            ..Default::default()
+        });
+        fs::write(photos.join(name), file).unwrap();
+    };
+    write("DSC1.jpg", 900, 95);
+    write("DSC2.jpg", 900, 94);
+    // A smaller copy of the first, as a messenger makes it.
+    let first = fs::read(photos.join("DSC1.jpg")).unwrap();
+    let small = memories_codec::image::decode(&first)
+        .unwrap()
+        .shrunk(450, 300);
+    let small = memories_codec::encode::jpeg(&small, 80, None).unwrap();
+    fs::write(photos.join("small.jpg"), small).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| {
+        ui.progress.thumbs_done == 3 && ui.progress.is_idle()
+    });
+    ui.engine.find_duplicates();
+    ui.until("the search", |ui| ui.duplicates_found == [1]);
+    ui.engine.show_all_photos();
+    ui.until("two pictures", |ui| {
+        !ui.scene.duplicates && ui.scene.base.len() == 2
+    });
+    let mut copies = ui.scene.copies.clone();
+    copies.sort();
+    assert_eq!(copies, [1, 2], "the small one belongs to one of the two");
 }
