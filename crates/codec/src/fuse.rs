@@ -936,7 +936,10 @@ mod tests {
         );
         let small = one.shrunk(300, 200);
         assert_eq!(fuse(&[one.clone(), small], 0, &alone), Err(Trouble::Sizes));
-        assert_eq!(fuse(&[one.clone()], 0, &alone), Err(Trouble::Sizes));
+        assert_eq!(
+            fuse(std::slice::from_ref(&one), 0, &alone),
+            Err(Trouble::Sizes)
+        );
         assert_eq!(fuse(&[], 0, &alone), Err(Trouble::Sizes));
         // Nothing to hold on to.
         let flat = Image::new(600, 400);

@@ -5372,6 +5372,7 @@ const EDIT_TURNS: u64 = 4010;
 const EDIT_ANGLE: u64 = 4020;
 const EDIT_SHAPES: u64 = 4030;
 const EDIT_COLORS: u64 = 4040;
+const EDIT_LENS: u64 = 4052;
 const EDIT_GRAY: u64 = 4050;
 const EDIT_MORE: u64 = 4051;
 const EDIT_COMPARE: u64 = 4061;
@@ -5462,6 +5463,14 @@ fn a_photo_is_changed_in_the_editor() {
         let at = test.center(EDIT_GRAY);
         test.tap(kind, at);
         assert!(edit(&test).light.gray);
+        let at = test.center(EDIT_TABS + 2);
+        test.tap(kind, at);
+        for i in 0..2 {
+            let line = test.viewer.target_rect(EDIT_LENS + i).unwrap();
+            test.tap(kind, [line.x + 0.85 * line.w, line.center()[1]]);
+        }
+        let lens = edit(&test).lens;
+        assert!(lens.bend > 40 && lens.corners > 40, "{lens:?}");
         // Without the buttons, which answer to the pointer.
         let photo = |t: &mut Test| {
             let mut bytes = t.bytes();

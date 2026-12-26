@@ -1187,6 +1187,7 @@ mod tests {
 
     const IDLE: Progress = Progress {
         bringing: [0; 2],
+        merging: 0,
         exporting: [0; 2],
         removing: [0; 2],
         folders_scanning: 0,

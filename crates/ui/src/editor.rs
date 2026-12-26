@@ -12,7 +12,7 @@ use crate::versions::seen;
 use crate::video::write;
 use crate::widgets::{Held, Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Edit, Flip, Light, Original, PhotoId};
+use memories_engine::{Edit, Flip, Lens, Light, Original, PhotoId};
 use memories_gpu::{wgpu, Gpu};
 
 pub const TABS: Id = 4000;
@@ -23,6 +23,8 @@ pub const SHAPES: Id = 4030;
 /// In the order of the sliders for colors.
 pub const COLORS: Id = 4040;
 pub const GRAY: Id = 4050;
+/// The sliders for the lens.
+pub const GLASS: Id = 4052;
 pub const MORE: Id = 4051;
 pub const RESET: Id = 4060;
 pub const COMPARE: Id = 4061;
@@ -59,6 +61,7 @@ const SMALLEST: f32 = 0.05;
 pub enum Tab {
     Crop,
     Colors,
+    Lens,
 }
 
 /// Which shape a crop keeps.
@@ -95,8 +98,19 @@ enum Row {
     Angle,
     Shapes,
     Number(usize),
+    Lens(usize),
     Gray,
     More(usize, usize),
+}
+
+/// Of the sliders for the lens.
+const LENS: [&str; 2] = ["Bent lines", "Dark corners"];
+
+fn lens_number(lens: &mut Lens, index: usize) -> &mut i8 {
+    match index {
+        0 => &mut lens.bend,
+        _ => &mut lens.corners,
+    }
 }
 
 const NAMES: [&str; 6] = [
@@ -515,7 +529,12 @@ impl Editor {
                 part(light.contrast),
                 light.colorful(),
             ],
-            bounds: [part(light.shadows), part(light.highlights), 0.0, 0.0],
+            bounds: [
+                part(light.shadows),
+                part(light.highlights),
+                part(edit.lens.bend),
+                part(edit.lens.corners),
+            ],
             layer: 0,
             alpha: self.shown(),
             turn,
@@ -590,10 +609,14 @@ impl Editor {
             y += row;
             rect
         };
-        let tabs = [(Tab::Crop, "Crop and turn"), (Tab::Colors, "Colors")];
+        let tabs = [
+            (Tab::Crop, "Crop"),
+            (Tab::Colors, "Colors"),
+            (Tab::Lens, "Lens"),
+        ];
         let place = line();
         for (i, (tab, label)) in tabs.into_iter().enumerate() {
-            let rect = part(place, i, 2, s);
+            let rect = part(place, i, 3, s);
             if ui.button(TABS + i as Id, rect, None, label, self.tab == tab) {
                 (self.tab, self.page) = (tab, 0);
             }
@@ -630,6 +653,7 @@ impl Editor {
                 .map(Row::Number)
                 .chain([Row::Gray])
                 .collect(),
+            Tab::Lens => (0..LENS.len()).map(Row::Lens).collect(),
         }
     }
 
@@ -689,6 +713,15 @@ impl Editor {
                     if ui.button(id, place, None, label, on) {
                         self.choose(shape);
                     }
+                }
+            }
+            Row::Lens(i) => {
+                let value = *lens_number(&mut self.edit.lens, i);
+                let shown = format!("{value:+}").replace("+0", "0");
+                let id = GLASS + i as Id;
+                let labels = (LENS[i], shown.as_str());
+                if let Some(new) = slider(ui, id, rect, labels, value as f32 / 100.0, 0.01) {
+                    *lens_number(&mut self.edit.lens, i) = (new * 100.0).round() as i8;
                 }
             }
             Row::Number(i) => {

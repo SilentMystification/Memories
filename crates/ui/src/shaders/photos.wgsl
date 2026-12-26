@@ -347,7 +347,7 @@ struct Edited {
     @builtin(position) position: vec4f,
     @location(0) uv: vec2f,
     @location(1) @interpolate(flat) first: vec4f,   // Warmth, brightness, contrast, color.
-    @location(2) @interpolate(flat) second: vec4f,  // Shadows and highlights.
+    @location(2) @interpolate(flat) second: vec4f,  // Shadows, highlights, and `Lens`.
     @location(3) alpha: f32,
 }
 
@@ -383,8 +383,24 @@ fn relit(color: vec3f, first: vec4f, second: vec4f) -> vec3f {
     return clamp((bright + (c - bright) * first.w) * gain, vec3f(), vec3f(1.0));
 }
 
+// The same as `Lens::scale` in the crate `core`.
+fn unbent(bend: f32, sides: vec2f, distance: f32) -> f32 {
+    let strength = -bend * 0.18;
+    let nearest = min(sides.x, sides.y) / length(sides);
+    let most = max(1.0 + strength * nearest * nearest, 1.0 + strength);
+    return (1.0 + strength * distance * distance) / most;
+}
+
 @fragment
 fn edited_fragment(in: Edited) -> @location(0) vec4f {
-    let color = textureSample(images, smooth_sampler, in.uv, 0u).rgb;
-    return vec4f(to_linear(relit(from_linear(color), in.first, in.second)), in.alpha);
+    let sides = vec2f(textureDimensions(images));
+    let way = (in.uv - 0.5) * sides;
+    let distance = length(way) / (0.5 * length(sides));
+    let scale = unbent(in.second.z, sides, distance);
+    let color = textureSample(images, smooth_sampler, 0.5 + way * scale / sides, 0u).rgb;
+    let far = distance * scale;
+    let strength = select(0.8, 2.0, in.second.w > 0.0);
+    let gain = pow(1.0 + in.second.w * strength * far * far, 1.0 / 2.2);
+    let lit = min(from_linear(color) * gain, vec3f(1.0));
+    return vec4f(to_linear(relit(lit, in.first, in.second)), in.alpha);
 }

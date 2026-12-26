@@ -45,28 +45,73 @@ enum Places {
         down: isize,
     },
     /// In between: like [`Edit::to_photo`], but from pixels to pixels.
-    Between([f32; 6]),
+    Between([f32; 6], Option<Glass>),
+}
+
+/// What is corrected because of the lens, in tables by the distance from the middle.
+struct Glass {
+    middle: [f32; 2],
+    corner: f32,
+    /// How much further the place in the file is, and how much brighter it gets.
+    steps: Vec<[f32; 2]>,
+}
+
+impl Glass {
+    const STEPS: usize = 2048;
+
+    fn new(image: &Image, edit: &Edit) -> Option<Self> {
+        if edit.lens.is_none() {
+            return None;
+        }
+        let (w, h) = (image.width as f32, image.height as f32);
+        let step = |i: usize| {
+            let distance = i as f32 / Self::STEPS as f32;
+            let scale = edit.lens.scale(w / h, distance);
+            [scale, edit.lens.gain(distance * scale)]
+        };
+        Some(Self {
+            middle: [w / 2.0 - 0.5, h / 2.0 - 0.5],
+            corner: w.hypot(h) / 2.0,
+            steps: (0..=Self::STEPS + 1).map(step).collect(),
+        })
+    }
+
+    /// The place in the file for one in the corrected photo, and how much brighter it gets.
+    fn place(&self, x: f32, y: f32) -> (f32, f32, f32) {
+        let (dx, dy) = (x - self.middle[0], y - self.middle[1]);
+        let at = (dx.hypot(dy) / self.corner).min(1.0) * Self::STEPS as f32;
+        let (low, part) = (at as usize, at.fract());
+        let (a, b) = (self.steps[low], self.steps[low + 1]);
+        let [scale, gain] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
+        (
+            self.middle[0] + dx * scale,
+            self.middle[1] + dy * scale,
+            gain,
+        )
+    }
 }
 
 impl Places {
     fn new(image: &Image, edit: &Edit) -> Self {
         let (w, h) = (image.width as usize, image.height as usize);
         let size = edit.size((image.width, image.height));
-        if edit.angle != 0 {
+        let glass = Glass::new(image, edit);
+        if edit.angle != 0 || glass.is_some() {
             let [a, b, c, d, e, f] = edit.to_photo((w as f32, h as f32));
             let (u, v) = (1.0 / size.0 as f32, 1.0 / size.1 as f32);
             let (w, h) = (w as f32, h as f32);
             // From the middle of a pixel to the middle of a pixel.
             let start =
                 |x: f32, y: f32, z: f32, side: f32| (x * u + y * v) * side / 2.0 + z * side - 0.5;
-            return Self::Between([
+            let way = [
                 a * u * w,
                 b * v * w,
                 start(a, b, c, w),
                 d * u * h,
                 e * v * h,
                 start(d, e, f, h),
-            ]);
+            ];
+            return Self::Between(way, glass);
         }
         let frame = edit.frame((image.width, image.height));
         let side = |all: u32, from: u16, size: u32| {
@@ -112,12 +157,17 @@ impl Places {
                     *out = pixels[(start + x as isize * across) as usize];
                 }
             }
-            Self::Between([a, b, c, d, e, f]) => {
+            Self::Between([a, b, c, d, e, f], glass) => {
                 let (w, h) = (image.width as usize, image.height as usize);
                 let (from_x, from_y) = (b * y as f32 + c, e * y as f32 + f);
                 for (x, out) in out.iter_mut().enumerate() {
-                    let sx = (a * x as f32 + from_x).clamp(0.0, (w - 1) as f32);
-                    let sy = (d * x as f32 + from_y).clamp(0.0, (h - 1) as f32);
+                    let (sx, sy) = (a * x as f32 + from_x, d * x as f32 + from_y);
+                    let (sx, sy, gain) = match glass {
+                        Some(glass) => glass.place(sx, sy),
+                        None => (sx, sy, 1.0),
+                    };
+                    let sx = sx.clamp(0.0, (w - 1) as f32);
+                    let sy = sy.clamp(0.0, (h - 1) as f32);
                     let (left, top) = (sx as usize, sy as usize);
                     let (right, low) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
                     let (u, v) = (sx - left as f32, sy - top as f32);
@@ -129,7 +179,7 @@ impl Places {
                     ];
                     *out = std::array::from_fn(|c| {
                         let sum: f32 = four.iter().map(|(p, part)| p[c] as f32 * part).sum();
-                        (sum + 0.5) as u8
+                        (sum * gain + 0.5) as u8
                     });
                 }
             }
@@ -283,6 +333,43 @@ mod tests {
             });
         };
         assert_eq!(apply(&image, &edit, &threads), out);
+    }
+
+    #[test]
+    fn bent_lines_become_straight_and_corners_bright() {
+        use memories_core::Lens;
+        // As a lens would show straight lines and an even wall: with the opposite numbers.
+        let (width, height) = (900, 600);
+        let mut wall = Image::new(width, height);
+        for (i, pixel) in wall.rgb.chunks_mut(3).enumerate() {
+            let y = i as u32 / width;
+            pixel.fill(if (y as i32 - 120).abs() < 5 { 20 } else { 150 });
+        }
+        let with = |image: &Image, bend, corners| {
+            let edit = Edit {
+                lens: Lens { bend, corners },
+                ..Default::default()
+            };
+            apply(image, &edit, &alone)
+        };
+        let line = |image: &Image, x: u32| {
+            let at = |y: u32| image.rgb[((y * width + x) * 3) as usize];
+            (0..270).min_by_key(|y| at(*y)).unwrap() as i32
+        };
+        // The line hangs down in the middle, as it does with a wide lens.
+        let bent = with(&wall, -40, 0);
+        let sag = |image: &Image| line(image, 450) - line(image, 36);
+        let (before, after) = (sag(&bent), sag(&with(&bent, 40, 0)));
+        assert!(before.abs() >= 7, "{before}");
+        assert!(after.abs() * 3 <= before.abs(), "{before} {after}");
+        let dark = with(&wall, 0, -60);
+        let corner = |image: &Image| image.rgb[((599 * width) * 3) as usize];
+        let middle = |image: &Image| image.rgb[((300 * width + 450) * 3) as usize];
+        assert_eq!((middle(&dark), middle(&with(&dark, 0, 100))), (150, 150));
+        assert!(corner(&dark) < 130 && corner(&with(&dark, 0, 50)) > corner(&dark) + 15);
+        // All of it is photo.
+        assert!(with(&wall, 100, 0).rgb.iter().all(|v| *v >= 20));
+        assert!(with(&wall, -100, 0).rgb.iter().all(|v| *v >= 20));
     }
 
     #[test]

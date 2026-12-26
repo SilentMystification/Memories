@@ -1,7 +1,7 @@
 //! Changes to a photo that are only stored, never written to its file: how it is turned, cut
 //! out and lit. Everything that shows or exports the photo applies them.
 //!
-//! In this order: the upright photo is mirrored, then turned by quarters. The result is the
+//! In this order: what the lens did to the upright photo is corrected, then it is mirrored, then turned by quarters. The result is the
 //! frame. That is straightened around its middle, and the crop is cut out of what is seen
 //! then. Colors come last.
 
@@ -24,6 +24,7 @@ pub struct Edit {
     /// Left, top, right and bottom, as parts of the frame.
     pub crop: [u16; 4],
     pub light: Light,
+    pub lens: Lens,
     /// The picture is one that was merged from this photo and others with other exposures, and is
     /// kept in the folder of the library. All the rest is done to that one.
     pub merged: bool,
@@ -40,6 +41,15 @@ pub struct Light {
     pub saturation: i8,
     /// Black and white.
     pub gray: bool,
+}
+
+/// What a lens did to a photo, and how much of it is taken back. From -100 to 100 each.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Lens {
+    /// Lines that bend outwards become straight above 0, and those that bend inwards below.
+    pub bend: i8,
+    /// The corners become brighter above 0.
+    pub corners: i8,
 }
 
 /// Which way a photo is flipped.
@@ -59,6 +69,7 @@ impl Default for Edit {
             angle: 0,
             crop: [0, 0, WHOLE, WHOLE],
             light: Light::default(),
+            lens: Lens::default(),
             merged: false,
         }
     }
@@ -281,6 +292,9 @@ impl Edit {
         for (to, number) in out[12..].iter_mut().zip(numbers) {
             *to = number as u8;
         }
+        // Older versions wrote 0 here.
+        out[18] = self.lens.bend as u8;
+        out[19] = self.lens.corners as u8;
         out
     }
 
@@ -310,7 +324,40 @@ impl Edit {
                 saturation: number(5),
                 gray: bytes[1] & 8 != 0,
             },
+            lens: Lens {
+                bend: number(6),
+                corners: number(7),
+            },
         })
+    }
+}
+
+impl Lens {
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// For a place in the corrected photo, at this distance from the middle, how much further
+    /// from it the place in the file is, as a factor. The corners are at 1. `shape` is width by
+    /// height. The photo stays as large as possible without empty edges. The shader of the
+    /// editor has the same formulas.
+    pub fn scale(&self, shape: f32, distance: f32) -> f32 {
+        const MOST: f32 = 0.18;
+        let strength = -(self.bend as f32) / 100.0 * MOST;
+        let at = |distance: f32| 1.0 + strength * distance * distance;
+        // The middle of a long side is the nearest edge, and a corner is the farthest one.
+        let short = shape.min(1.0 / shape);
+        let nearest = short / (1.0 + short * short).sqrt();
+        at(distance) / at(nearest).max(at(1.0))
+    }
+
+    /// How much brighter a pixel gets at a distance from the middle in the file, as a factor
+    /// for the numbers in the file.
+    pub fn gain(&self, distance: f32) -> f32 {
+        let part = self.corners as f32 / 100.0;
+        let strength = if part > 0.0 { 2.0 } else { 0.8 };
+        // Lenses lose light, and the numbers in files are not light but about its root.
+        (1.0 + part * strength * distance * distance).powf(1.0 / 2.2)
     }
 }
 
@@ -371,6 +418,11 @@ mod tests {
                     warmth: i as i8,
                     ..Default::default()
                 },
+                lens: Lens {
+                    bend: i as i8 - 30,
+                    corners: 2 * i as i8 - 60,
+                },
+                merged: i % 5 == 0,
             };
             out.push(edit);
         }
@@ -381,6 +433,33 @@ mod tests {
     fn seen(edit: &Edit, u: f32, v: f32) -> [f32; 2] {
         let m = edit.to_photo((6000.0, 4000.0));
         [m[0] * u + m[1] * v + m[2], m[3] * u + m[4] * v + m[5]]
+    }
+
+    #[test]
+    fn a_corrected_lens_leaves_no_empty_edges() {
+        for bend in [-100, -40, 0, 1, 60, 100] {
+            let lens = Lens { bend, corners: 0 };
+            for (w, h) in [(3.0, 2.0), (2.0, 3.0), (1.0, 1.0), (16.0, 5.0)] as [(f32, f32); 4] {
+                let corner = w.hypot(h);
+                let mut touching = false;
+                for i in 0..=100 {
+                    let along = i as f32 / 100.0;
+                    for (x, y) in [(w * along, h), (w, h * along)] {
+                        let scale = lens.scale(w / h, x.hypot(y) / corner);
+                        assert!(scale < 1.0001, "{bend} {w} {h}: {scale}");
+                        touching |= scale > 0.9999;
+                    }
+                }
+                assert!(touching, "it is as large as possible");
+            }
+            // What bent outwards gets further from the middle, the more the further it is.
+            let by = |distance| lens.scale(1.5, distance) / lens.scale(1.5, 0.0) - 1.0;
+            assert_eq!(by(1.0) < 0.0, bend > 0, "{bend}");
+        }
+        let lens = |corners| Lens { bend: 0, corners };
+        assert_eq!(lens(80).gain(0.0), 1.0);
+        assert!(lens(80).gain(1.0) > lens(80).gain(0.5) && lens(80).gain(0.5) > 1.0);
+        assert!((0.3..1.0).contains(&lens(-100).gain(1.0)));
     }
 
     #[test]

@@ -66,7 +66,7 @@ pub use memories_cluster::{
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
-    Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
+    Edit, Flip, FolderId, Lens, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
 };
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::map as world;
