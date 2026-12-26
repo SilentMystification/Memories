@@ -55,16 +55,55 @@ impl<'a> Table<'a> {
     }
 }
 
+/// Codes of frequencies together with the values that follow them, for all that fit into
+/// [`FAST`] bits, which are nearly all: bits in the lowest byte, then how many places it
+/// goes on, then the value. 0 for the others.
+fn values_too(slow: &HuffTable) -> Vec<u32> {
+    let entry = |bits: u32| {
+        let (length, symbol) = slow.lookup(bits << (16 - FAST))?;
+        let (run, size) = ((symbol >> 4) as u32, (symbol & 15) as u32);
+        let left = FAST.checked_sub(length + size)?;
+        if size == 0 || size > 10 {
+            return None;
+        }
+        let raw = (bits >> left & ((1 << size) - 1)) as i32;
+        let value = extended(raw, size);
+        Some((value as i16 as u16 as u32) << 16 | (run + 1) << 8 | (length + size))
+    };
+    (0..1 << FAST)
+        .map(|bits| entry(bits).unwrap_or(0))
+        .collect()
+}
+
+/// A value of so many bits as JPEG writes them: those that begin with 0 are negative.
+#[inline(always)]
+fn extended(raw: i32, size: u32) -> i32 {
+    if raw < 1 << (size - 1) {
+        raw - (1 << size) + 1
+    } else {
+        raw
+    }
+}
+
+/// What a frequency adds to the pixels.
+#[derive(Clone, Copy)]
+struct Wave {
+    /// The line of frequencies, or 8 for one that is finer than the pixels.
+    line: u8,
+    /// Along the line, with the quantization.
+    along: [f32; 16],
+}
+
 /// How a block of a component becomes pixels.
 struct Kind<'a> {
     component: usize,
     dc: Table<'a>,
     ac: Table<'a>,
-    /// Quantization, in zigzag order.
-    quant: [f32; 64],
+    values: Vec<u32>,
+    /// By their place in the file.
+    waves: Vec<Wave>,
     width: usize,
     height: usize,
-    across: Basis,
     down: Basis,
 }
 
@@ -156,11 +195,7 @@ impl<'a> Bits<'a> {
     fn value(&mut self, size: u32) -> i32 {
         let raw = (self.buffer >> (64 - size)) as i32;
         self.skip(size);
-        if raw < 1 << (size - 1) {
-            raw - (1 << size) + 1
-        } else {
-            raw
-        }
+        extended(raw, size)
     }
 }
 
@@ -193,6 +228,24 @@ impl Decoder<'_> {
     /// Decodes one block. Returns whether it is valid.
     #[inline(always)]
     fn block(&self, bits: &mut Bits, kind: &Kind, dc: &mut Dc, out: &mut [i16]) -> bool {
+        // The compiler makes a loop without a rest of each.
+        match kind.width {
+            16 => self.block_of::<16>(bits, kind, dc, out),
+            8 => self.block_of::<8>(bits, kind, dc, out),
+            4 => self.block_of::<4>(bits, kind, dc, out),
+            2 => self.block_of::<2>(bits, kind, dc, out),
+            _ => self.block_of::<1>(bits, kind, dc, out),
+        }
+    }
+
+    #[inline(always)]
+    fn block_of<const W: usize>(
+        &self,
+        bits: &mut Bits,
+        kind: &Kind,
+        dc: &mut Dc,
+        out: &mut [i16],
+    ) -> bool {
         let mut valid = true;
         bits.fill();
         match bits.code(&kind.dc) {
@@ -206,49 +259,58 @@ impl Decoder<'_> {
                 valid = false;
             }
         }
-        let (width, height) = (kind.width, kind.height);
         // Columns are done at once, one line of frequencies after the other.
-        let mut lines = [[0f32; 16]; 8];
+        let mut lines = [[0f32; W]; 8];
         let mut used = 1usize;
-        let brightness = dc[kind.component] as f32 * kind.quant[0] * POINT;
-        lines[0][..width].fill(brightness * kind.across[0][0]);
+        lines[0].fill(dc[kind.component] as f32 * kind.waves[0].along[0]);
         let mut place = 1;
         let mut flat = true;
+        let (values, waves) = (&kind.values[..1 << FAST], &kind.waves[..64]);
         while place < 64 {
-            bits.fill();
-            let Some(symbol) = bits.code(&kind.ac) else {
-                // Behind the end there are only such bits, so a block ends here.
-                bits.skip(1);
-                valid = false;
-                break;
+            // Enough for the longest code and its value.
+            if bits.count < 32 {
+                bits.fill();
+            }
+            let known = values[(bits.buffer >> (64 - FAST)) as usize];
+            let value = if known != 0 {
+                bits.skip(known & 0xFF);
+                place += (known >> 8 & 0xFF) as usize - 1;
+                if place > 63 {
+                    valid = false;
+                    break;
+                }
+                known as i32 >> 16
+            } else {
+                let Some(symbol) = bits.code(&kind.ac) else {
+                    // Behind the end there are only such bits, so a block ends here.
+                    bits.skip(1);
+                    valid = false;
+                    break;
+                };
+                let (run, size) = ((symbol >> 4) as usize, (symbol & 15) as u32);
+                if size == 0 {
+                    if run == 15 {
+                        place += 16;
+                        continue;
+                    }
+                    valid &= run == 0;
+                    break;
+                }
+                place += run;
+                if place > 63 || size > 10 {
+                    valid = false;
+                    bits.skip(size);
+                    break;
+                }
+                bits.value(size)
             };
-            let (run, size) = ((symbol >> 4) as usize, (symbol & 15) as u32);
-            if size == 0 {
-                if run == 15 {
-                    place += 16;
-                    continue;
+            let wave = &waves[place];
+            if let Some(line) = lines.get_mut(wave.line as usize) {
+                let value = value as f32;
+                for x in 0..W {
+                    line[x] += value * wave.along[x];
                 }
-                valid &= run == 0;
-                break;
-            }
-            place += run;
-            if place > 63 || size > 10 {
-                valid = false;
-                bits.skip(size);
-                break;
-            }
-            let value = bits.value(size);
-            let at = ZIGZAG[place] as usize;
-            let (u, v) = (at % 8, at / 8);
-            // Finer than the pixels.
-            if u < width && v < height {
-                let value = value as f32 * kind.quant[place] * POINT;
-                let line = &mut lines[v];
-                let wave = &kind.across[u];
-                for x in 0..16 {
-                    line[x] += value * wave[x];
-                }
-                used = used.max(v + 1);
+                used = used.max(wave.line as usize + 1);
                 flat = false;
             }
             place += 1;
@@ -258,29 +320,52 @@ impl Decoder<'_> {
             out.fill(value.round_ties_even() as i32 as i16);
             return valid;
         }
-        for (y, row) in out.chunks_exact_mut(width).enumerate() {
-            let mut sum = [0f32; 16];
+        for (y, row) in out.as_chunks_mut::<W>().0.iter_mut().enumerate() {
+            let mut sum = [0f32; W];
             for (line, wave) in lines[..used].iter().zip(&kind.down) {
-                let by = wave[y];
-                for x in 0..16 {
+                let by = wave[y & 15];
+                for x in 0..W {
                     sum[x] += line[x] * by;
                 }
             }
             // The offset rounds to whole numbers, and is far cheaper than a call.
-            for (pixel, value) in row.iter_mut().zip(sum) {
-                *pixel = ((value + 32768.5) as i32 - 32768) as i16;
+            for x in 0..W {
+                row[x] = ((sum[x] + 32768.5) as i32 - 32768) as i16;
             }
         }
         valid
     }
 
     /// Decodes groups until one starts at or behind a bit, or `stop` says so.
-    fn run(
+    fn run(&self, piece: &mut Piece, from: (u32, Dc), end: u32, stop: &mut dyn FnMut(u32) -> bool) {
+        #[cfg(target_arch = "x86_64")]
+        if has_wide() {
+            // SAFETY: the processor has what the function needs.
+            return unsafe { self.run_wide(piece, from, end, stop) };
+        }
+        self.run_with(piece, from, end, stop);
+    }
+
+    /// The same, made by the compiler for processors that work on eight numbers at once.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma,bmi2")]
+    fn run_wide(
+        &self,
+        piece: &mut Piece,
+        from: (u32, Dc),
+        end: u32,
+        stop: &mut dyn FnMut(u32) -> bool,
+    ) {
+        self.run_with(piece, from, end, stop);
+    }
+
+    #[inline(always)]
+    fn run_with(
         &self,
         piece: &mut Piece,
         (bit, mut dc): (u32, Dc),
         end: u32,
-        mut stop: impl FnMut(u32) -> bool,
+        stop: &mut dyn FnMut(u32) -> bool,
     ) {
         let mut bits = Bits::new(&self.scan.bytes, bit);
         loop {
@@ -304,6 +389,14 @@ impl Decoder<'_> {
     }
 }
 
+/// All processors since about 2015 have these.
+#[cfg(target_arch = "x86_64")]
+fn has_wide() -> bool {
+    std::arch::is_x86_feature_detected!("avx2")
+        && std::arch::is_x86_feature_detected!("fma")
+        && std::arch::is_x86_feature_detected!("bmi2")
+}
+
 /// Decodes a JPEG into RGBA, `divisor` times smaller in each direction: 1, 2, 4 or 8.
 pub fn decode(file: &[u8], divisor: u32, split: Split) -> Result<(u32, u32, Vec<u8>), Error> {
     let header = Header::parse(file)?;
@@ -323,14 +416,24 @@ pub fn decode(file: &[u8], divisor: u32, split: Split) -> Result<(u32, u32, Vec<
             let missing = Error::Malformed("missing table");
             let dc = header.dc[c.dc as usize].as_ref().ok_or(missing)?;
             let ac = header.ac[c.ac as usize].as_ref().ok_or(missing)?;
+            let across = basis(width);
+            let waves = (0..64).map(|place| {
+                let at = ZIGZAG[place] as usize;
+                let (u, v) = (at % 8, at / 8);
+                let by = quant[place] as f32 * POINT;
+                Wave {
+                    line: if u < width && v < height { v as u8 } else { 8 },
+                    along: across[u].map(|value| value * by),
+                }
+            });
             blocks.push(Kind {
                 component,
                 dc: Table::new(dc),
                 ac: Table::new(ac),
-                quant: quant.map(f32::from),
+                values: values_too(ac),
+                waves: waves.collect(),
                 width,
                 height,
-                across: basis(width),
                 down: basis(height),
             });
         }
@@ -370,7 +473,7 @@ fn decode_pieces(decoder: &Decoder, header: &Header, split: Split) -> Result<Vec
             &mut piece,
             (border(i), [0; 3]),
             border(i + 1).min(last),
-            |_| {
+            &mut |_| {
                 known += 1;
                 known > groups + 1
             },
@@ -387,7 +490,7 @@ fn decode_pieces(decoder: &Decoder, header: &Header, split: Split) -> Result<Vec
         let next = &starts[i + 1];
         let mut found = None;
         let from = piece.end;
-        decoder.run(&mut piece, from, border(i + 2).min(last), |at| {
+        decoder.run(&mut piece, from, border(i + 2).min(last), &mut |at| {
             found = next.binary_search(&at).ok();
             found.is_some()
         });
@@ -431,11 +534,16 @@ fn decode_segments(decoder: &Decoder, groups: usize, split: Split) -> Result<Vec
             let before = piece.starts.len();
             let wanted = (segment.blocks / per_group) as usize;
             let mut left = wanted;
-            decoder.run(piece, (segment.start_bit, [0; 3]), segment.end_bit, |_| {
-                let done = left == 0;
-                left = left.saturating_sub(1);
-                done
-            });
+            decoder.run(
+                piece,
+                (segment.start_bit, [0; 3]),
+                segment.end_bit,
+                &mut |_| {
+                    let done = left == 0;
+                    left = left.saturating_sub(1);
+                    done
+                },
+            );
             *valid &= piece.starts.len() - before == wanted && piece.end.0 <= segment.end_bit;
         }
     });
@@ -489,19 +597,74 @@ fn put_together(
         before = Some(std::array::from_fn(|c| piece.end.1[c].wrapping_add(own[c])));
     }
 
-    let (most_h, most_v) = header.max_sampling();
-    let (mcus_x, _) = header.mcus();
+    let (_, most_v) = header.max_sampling();
     let divisor = 8 / size as u32;
     let (width, height) = (
         header.width.div_ceil(divisor),
         header.height.div_ceil(divisor),
     );
-    let (across, down) = (size * most_h as usize, size * most_v as usize);
+    let down = size * most_v as usize;
     let row_bytes = width as usize * 4;
     let mut out = vec![255u8; row_bytes * height as usize];
     let strips: Vec<Mutex<&mut [u8]>> = out.chunks_mut(row_bytes * down).map(Mutex::new).collect();
+    let work = Rows {
+        decoder,
+        header,
+        pieces,
+        shifts: &shifts,
+        firsts: &firsts,
+        size,
+        width: width as usize,
+    };
     split(strips.len(), &|row| {
         let mut strip = strips[row].lock().unwrap_or_else(PoisonError::into_inner);
+        #[cfg(target_arch = "x86_64")]
+        if has_wide() {
+            // SAFETY: the processor has what the function needs.
+            return unsafe { work.make_wide(row, &mut strip) };
+        }
+        work.make(row, &mut strip);
+    });
+    drop(strips);
+    (width, height, out)
+}
+
+/// What is needed to put rows of groups together.
+struct Rows<'a> {
+    decoder: &'a Decoder<'a>,
+    header: &'a Header,
+    pieces: &'a [Piece],
+    shifts: &'a [[i16; 3]],
+    /// The number of the first group of each piece.
+    firsts: &'a [usize],
+    size: usize,
+    /// Of the picture, in pixels.
+    width: usize,
+}
+
+impl Rows<'_> {
+    /// See `Decoder::run_wide`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma,bmi2")]
+    fn make_wide(&self, row: usize, strip: &mut [u8]) {
+        self.make(row, strip);
+    }
+
+    #[inline(always)]
+    fn make(&self, row: usize, strip: &mut [u8]) {
+        let Self {
+            decoder,
+            header,
+            pieces,
+            shifts,
+            firsts,
+            size,
+            width,
+        } = *self;
+        let (most_h, most_v) = header.max_sampling();
+        let (mcus_x, _) = header.mcus();
+        let (across, down) = (size * most_h as usize, size * most_v as usize);
+        let row_bytes = width * 4;
         let first = row * mcus_x as usize;
         let mut piece = firsts.partition_point(|&start| start <= first) - 1;
         let planes = header.components.len();
@@ -517,23 +680,23 @@ fn put_together(
             let mut placed = [0usize; 3];
             for kind in &decoder.blocks {
                 let c = kind.component;
-                let own = &header.components[c];
-                let (h, v) = (own.h as usize, own.v as usize);
+                let h = header.components[c].h as usize;
                 let (x, y) = (placed[c] % h * kind.width, placed[c] / h * kind.height);
                 placed[c] += 1;
-                debug_assert!(placed[c] <= h * v);
                 let (block, rest) = pixels.split_at(kind.width * kind.height);
                 pixels = rest;
                 let shift = shifts[piece][c];
-                for (line, from) in block.chunks_exact(kind.width).enumerate() {
-                    let to = &mut group[c * down + y + line][x..x + kind.width];
-                    for (to, from) in to.iter_mut().zip(from) {
-                        *to = from.wrapping_add(shift);
-                    }
+                let lines = &mut group[c * down + y..];
+                match kind.width {
+                    16 => place::<16>(block, lines, x, shift),
+                    8 => place::<8>(block, lines, x, shift),
+                    4 => place::<4>(block, lines, x, shift),
+                    2 => place::<2>(block, lines, x, shift),
+                    _ => place::<1>(block, lines, x, shift),
                 }
             }
             let left = column * across;
-            let wide = across.min((width as usize).saturating_sub(left));
+            let wide = across.min(width.saturating_sub(left));
             for (y, line) in strip.chunks_exact_mut(row_bytes).enumerate() {
                 let to = &mut line[left * 4..(left + wide) * 4];
                 let bright = &group[y];
@@ -547,9 +710,18 @@ fn put_together(
                 }
             }
         }
-    });
-    drop(strips);
-    (width, height, out)
+    }
+}
+
+#[inline(always)]
+fn place<const W: usize>(block: &[i16], lines: &mut [[i16; 64]], x: usize, shift: i16) {
+    for (from, to) in block.as_chunks::<W>().0.iter().zip(lines) {
+        if let Some(to) = to[x..].first_chunk_mut::<W>() {
+            for i in 0..W {
+                to[i] = from[i].wrapping_add(shift);
+            }
+        }
+    }
 }
 
 /// One line of a group.

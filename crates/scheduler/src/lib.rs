@@ -7,8 +7,11 @@
 //! atomics and send a message, so they are safe on the UI thread.
 
 mod lane;
+mod split;
 
 pub use lane::{Job, Lane, LaneConfig, LaneStats, SubmitError, Task, Ticket};
+
+pub use split::{split, Crew};
 
 /// Owns the threads of every lane.
 ///

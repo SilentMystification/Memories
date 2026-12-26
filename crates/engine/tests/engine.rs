@@ -3168,3 +3168,42 @@ fn raw_files_of_sony_are_developed() {
     let size = memories_ingest::read_metadata(&out.join("b.png")).unwrap();
     assert_eq!((size.width, size.height), (800, 1200));
 }
+
+#[test]
+fn a_large_photo_opens_as_it_is_in_its_thumbnail() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir(&photos).unwrap();
+    // Large enough for the decoder that uses all processors, and a damaged one.
+    let file = jpeg(&JpegSpec {
+        width: 2700,
+        height: 1800,
+        seed: 3,
+        ..Default::default()
+    });
+    fs::write(photos.join("a.jpg"), &file).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until("the thumbnail", |ui| ui.progress.thumbs_done == 1);
+    ui.until_imported(1);
+    let photo = ui.scene.snapshot.photos.id[0];
+    let expected = memories_codec::image::decode(&file).unwrap();
+    let mean = |pixels: &[u8], step: usize| -> [f64; 3] {
+        std::array::from_fn(|c| {
+            let own = pixels.chunks(step).map(|pixel| pixel[c] as f64);
+            own.sum::<f64>() / (pixels.len() / step) as f64
+        })
+    };
+    for (px, size) in [(2700, (2700, 1800)), (1300, (1350, 900)), (600, (675, 450))] {
+        ui.originals.clear();
+        ui.engine.want(vec![want(photo, Source::Original(px))]);
+        ui.until("the photo", |ui| !ui.originals.is_empty());
+        let made = &ui.originals[0];
+        assert_eq!((made.width, made.height), size);
+        // No change of brightness or color is seen when one takes the place of the other.
+        let (new, old) = (mean(&made.rgba, 4), mean(&expected.rgb, 3));
+        for c in 0..3 {
+            assert!((new[c] - old[c]).abs() < 0.6, "{px}: {new:?} and {old:?}");
+        }
+    }
+}

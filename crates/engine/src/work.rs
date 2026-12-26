@@ -27,7 +27,7 @@ use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
 use memories_codec::develop::{self, Sensor};
 use memories_codec::image::{self, Health, Rgba};
-use memories_codec::jpeg::{entropy, Header};
+use memories_codec::jpeg::{cpu, entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{
@@ -1493,7 +1493,8 @@ impl Context {
         let ready = developed.is_some();
         let mut image = match developed {
             Some(image) => image,
-            None => image::decode_rgba(picture, px.min(fitting)).ok()?,
+            None => quickly(picture, px.min(fitting))
+                .or_else(|| image::decode_rgba(picture, px.min(fitting)).ok())?,
         };
         if stop() {
             return None;
@@ -1700,6 +1701,30 @@ impl GpuLane {
             }
         }
     }
+}
+
+/// Decodes a usual JPEG on all processors. `None` for everything that the new decoder does
+/// not know, or if there are damaged parts, of which the other one shows as much as it can.
+fn quickly(picture: &[u8], longest: u32) -> Option<Rgba> {
+    /// With fewer processors, the other decoder is as fast.
+    const LEAST: usize = 4;
+    /// Small ones take no time anyway.
+    const PIXELS: u64 = 3_000_000;
+    let (width, height) = image::dimensions(picture)?;
+    if !picture.starts_with(&[0xFF, 0xD8]) || width as u64 * height as u64 <= PIXELS {
+        return None;
+    }
+    let crew = memories_scheduler::Crew::take(LEAST)?;
+    // As the other one does it.
+    let enough = |divisor: &u32| width.max(height) / divisor >= longest;
+    let divisor = [8, 4, 2].into_iter().find(enough).unwrap_or(1);
+    let split = |count: usize, run: &(dyn Fn(usize) + Sync)| crew.split(count, run);
+    let (width, height, pixels) = cpu::decode(picture, divisor, &split).ok()?;
+    Some(Rgba {
+        width,
+        height,
+        pixels,
+    })
 }
 
 /// What can be shown of a file: itself, or the preview in a RAW file.
