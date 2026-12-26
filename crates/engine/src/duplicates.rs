@@ -9,7 +9,8 @@ use memories_duplicates::{
 use memories_thumbdb::{Reader, Thumb};
 use std::collections::HashMap;
 
-/// Photos that show the same picture.
+/// Photos that show the same picture, at least two of them for the same: see
+/// [`Columns::duplicates`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DuplicateSet {
     pub photos: Vec<PhotoId>,
@@ -23,7 +24,11 @@ impl DuplicateSet {
         let row = |photo: &PhotoId| photos.position(*photo);
         self.photos
             .retain(|photo| row(photo).is_some_and(|row| !photos.missing[row]));
-        (self.photos.len() > 1).then_some(self)
+        let rows = self
+            .photos
+            .iter()
+            .filter_map(|photo| photos.position(*photo));
+        (photos.duplicates(rows) > 1).then_some(self)
     }
 }
 

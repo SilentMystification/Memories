@@ -1,5 +1,6 @@
 use crate::columns::{
-    Columns, Condition, Device, Folder, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
+    Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE,
+    NO_LOCATION,
 };
 use crate::{fields, graph, sources, Error};
 use memories_core::{FolderId, PhotoId};
@@ -498,6 +499,11 @@ impl Catalog {
                     if let Some(raw) = &link.raw {
                         columns.raw_size.set(i, raw.file_size);
                     }
+                    let raw = match &link.raw {
+                        Some(raw) => Kind::of(&raw.path),
+                        None => columns.kinds[i][1],
+                    };
+                    columns.kinds.set(i, [Kind::of(&link.path), raw]);
                 }
             }
             Ok(done)
@@ -1132,6 +1138,13 @@ impl Writer {
                     Some(raw) => raw.file_size,
                     None => row.map_or(0, |i| old.raw_size[i]),
                 },
+                kinds: [
+                    Kind::of(&photo.path),
+                    match &photo.raw {
+                        Some(raw) => Kind::of(&raw.path),
+                        None => row.map_or(Kind::default(), |i| old.kinds[i][1]),
+                    },
+                ],
                 fingerprint: row.map_or(0, |i| old.fingerprint[i]),
                 picture: row.map_or(0, |i| old.picture[i]),
                 condition: Condition::Unknown,
@@ -1383,7 +1396,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
                 file_size, fingerprint, picture, condition, latitude, longitude,
-                raw_size
+                raw_size, path, raw_path
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1402,6 +1415,11 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             missing: r.get(8)?,
             file_size: r.get::<_, i64>(9)? as u64,
             raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
+            // Without making a text of each path.
+            kinds: [16, 17].map(|column| {
+                let path = r.get_ref(column).ok().and_then(|path| path.as_str().ok());
+                path.map_or(Kind::default(), Kind::of)
+            }),
             fingerprint: r
                 .get::<_, Option<ContentHash>>(10)?
                 .map_or(0, u128::from_le_bytes),

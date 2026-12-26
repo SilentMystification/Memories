@@ -174,6 +174,9 @@ impl Menu {
                 };
                 let label = format!("Show {copies} {kind}");
                 add(COPIES, &label, Choice::Copies(index));
+            } else if scene.copies_of(index).len() > 1 {
+                let label = format!("Show {}", scene.kinds(index).join(" and "));
+                add(COPIES, &label, Choice::Copies(index));
             }
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());

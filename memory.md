@@ -12,6 +12,9 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - **"we should display what the user is trying to look at ASAP instead of showing them a grey rectangle."** Clicking or zooming moves photos forward in the import, as "a priority queue" in which "things can be bumped up". "No point in stopping or removing existing work". Areas fill in random order.
 - Far out, photos must shrink and not "turn into static noise". Clouds must stay dense after copies are found, and the number beside a cloud is that of different pictures.
 - **Numbers of the library** at the bottom while "the whole library is zoomed out", fading in and out, and only then. Asked for: photos, duplicates, size, size of the duplicates, devices, days with photos. Added by the assistant: years and photos with stars. "Gradually center the whole field" while zooming out to that.
+- Types of files are "a badge on each photo when zooming in", like the number of duplicates. "A photo can have multiple badges."
+- "raw + jpeg shouldn't be counted as a duplicate, but should be a badge signifying both. Same with jpeg+mpo." Duplicates are "multiple duplicate files + converted copies of files".
+- Asked for: 3D pictures with a toggle between the eyes, and a mode in which they tilt with mouse or touch.
 - **Versions**: releases are named "Memories v0.2.3". 0 because it is a beta; the first true release will be 1. The second number is raised by hand for much that is new, the third by each release. The format of the catalog is not in it, because the user found that confusing, but is shown beside it.
 - Files for 3D (`.mpo`) are photos too. **RAW files must be developed** where the camera stored only a small preview: "Sony RAWs should just be read, we might need to implement a raw reader".
 

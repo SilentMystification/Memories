@@ -1008,6 +1008,7 @@ mod tests {
                 content: vec![0; 4].into(),
                 file_size: vec![20_000_000, 3_000_000, 9_000_000, 100_000].into(),
                 raw_size: vec![0; 4].into(),
+                kinds: vec![Default::default(); 4].into(),
                 fingerprint: vec![0; 4].into(),
                 picture: vec![0; 4].into(),
                 condition: vec![Condition::Unknown; 4].into(),

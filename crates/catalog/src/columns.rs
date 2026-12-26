@@ -64,6 +64,53 @@ impl Condition {
     }
 }
 
+/// The types of files that there are, as people know them. Never stored, so the order can
+/// change.
+const KINDS: [&str; 18] = [
+    "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
+    "PEF", "RAF", "RAW", "RW2", "SRW",
+];
+
+/// What a file is for. Two files of one shot are duplicates only if they have the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    Picture,
+    Raw,
+    /// For 3D, with a picture for each eye.
+    Stereo,
+}
+
+/// Type of a file, by its name.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Kind(u8);
+
+impl Kind {
+    pub fn of(path: &str) -> Self {
+        let extension = path.rsplit_once('.').map_or("", |(_, extension)| extension);
+        let is = |name: &str| extension.eq_ignore_ascii_case(name);
+        let same = [("JPEG", "JPG"), ("HEIF", "HEIC"), ("HIF", "HEIC")];
+        let usual = same.iter().find(|(other, _)| is(other));
+        let found = KINDS.iter().position(|name| match usual {
+            Some((_, usual)) => name == usual,
+            None => is(name),
+        });
+        Self(found.map_or(0, |i| i as u8 + 1))
+    }
+
+    pub fn role(self) -> Role {
+        match self.name() {
+            None | Some("JPG" | "PNG" | "HEIC") => Role::Picture,
+            Some("MPO") => Role::Stereo,
+            Some(_) => Role::Raw,
+        }
+    }
+
+    /// `None` if it is not known, or if there is no file.
+    pub fn name(self) -> Option<&'static str> {
+        KINDS.get((self.0 as usize).checked_sub(1)?).copied()
+    }
+}
+
 /// One entry per photo in every column, sorted by photo ID.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Columns {
@@ -86,6 +133,8 @@ pub struct Columns {
     pub file_size: Column<u64>,
     /// Size of the RAW file that belongs to it, or 0 without one.
     pub raw_size: Column<u64>,
+    /// Type of the file, and of the RAW file that belongs to it.
+    pub kinds: Column<[Kind; 2]>,
     /// Describes the picture for finding converted copies, or 0 if unknown.
     pub fingerprint: Column<u128>,
     /// The first photo of the set of copies this one belongs to, or 0.
@@ -107,6 +156,7 @@ pub(crate) struct Row {
     pub content: u128,
     pub file_size: u64,
     pub raw_size: u64,
+    pub kinds: [Kind; 2],
     pub fingerprint: u128,
     pub picture: u64,
     pub condition: Condition,
@@ -114,6 +164,14 @@ pub(crate) struct Row {
 }
 
 impl Columns {
+    /// How many files of a picture are for the same. A RAW file beside a JPEG makes no
+    /// duplicate, and two of each are two, not four.
+    pub fn duplicates(&self, rows: impl Iterator<Item = usize>) -> u32 {
+        let mut counts = [0; 3];
+        rows.for_each(|row| counts[self.kinds[row][0].role() as usize] += 1);
+        counts.into_iter().max().unwrap_or(0)
+    }
+
     pub fn len(&self) -> usize {
         self.id.len()
     }
@@ -140,6 +198,7 @@ impl Columns {
                 self.content.set(i, row.content);
                 self.file_size.set(i, row.file_size);
                 self.raw_size.set(i, row.raw_size);
+                self.kinds.set(i, row.kinds);
                 self.fingerprint.set(i, row.fingerprint);
                 self.picture.set(i, row.picture);
                 self.condition.set(i, row.condition);
@@ -158,6 +217,7 @@ impl Columns {
                 self.content.push(row.content);
                 self.file_size.push(row.file_size);
                 self.raw_size.push(row.raw_size);
+                self.kinds.push(row.kinds);
                 self.fingerprint.push(row.fingerprint);
                 self.picture.push(row.picture);
                 self.condition.push(row.condition);
@@ -186,6 +246,7 @@ impl Columns {
         filter(&mut self.content, &keep);
         filter(&mut self.file_size, &keep);
         filter(&mut self.raw_size, &keep);
+        filter(&mut self.kinds, &keep);
         filter(&mut self.fingerprint, &keep);
         filter(&mut self.picture, &keep);
         filter(&mut self.condition, &keep);

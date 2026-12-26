@@ -766,6 +766,9 @@ fn keys_act_on_a_selected_photo_at_any_zoom() {
 #[test]
 fn fingers_pinch_and_drag() {
     let Some(mut test) = Test::new() else { return };
+    // While everything can be seen, there is nowhere to drag it to.
+    test.input(Input::Magnify([400.0, 300.0], 3.0));
+    test.rest();
     let before = test.viewer.view();
     test.input(Input::Down(Touch, 1, [300.0, 300.0]));
     test.input(Input::Down(Touch, 2, [500.0, 300.0]));

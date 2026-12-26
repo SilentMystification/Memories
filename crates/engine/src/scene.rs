@@ -5,7 +5,7 @@ use crate::trips::Trips;
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::{
-    fields, Column, Columns, Condition, Folder, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
+    fields, Column, Columns, Condition, Folder, Role, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
     NO_LOCATION,
 };
 use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
@@ -88,8 +88,8 @@ pub struct Scene {
     pub base: Arc<Vec<BasePhoto>>,
     /// Those of them that have stars.
     pub glowing: Arc<Vec<BasePhoto>>,
-    /// Same order as `layout.photos`: how many files show the same picture. Only
-    /// the best of them is shown.
+    /// Same order as `layout.photos`: how many files show the same picture and are for the
+    /// same. Only the best of them is shown. See [`Columns::duplicates`].
     pub copies: Vec<u32>,
     /// All files of the pictures that have several, by the photo shown.
     pub versions: HashMap<PhotoId, Vec<PhotoId>>,
@@ -130,6 +130,20 @@ impl Scene {
     pub fn copies_of(&self, index: usize) -> Vec<PhotoId> {
         let photo = self.photo_id(index);
         self.versions.get(&photo).cloned().unwrap_or(vec![photo])
+    }
+
+    /// Types of all files of a photo, RAW files too. That of the file shown comes first.
+    pub fn kinds(&self, index: usize) -> Vec<&'static str> {
+        let photos = &self.snapshot.photos;
+        let files = self.copies_of(index);
+        let rows = files.iter().filter_map(|file| photos.position(*file));
+        let mut out = Vec::new();
+        for kind in rows.flat_map(|row| photos.kinds[row]) {
+            if let Some(name) = kind.name().filter(|name| !out.contains(name)) {
+                out.push(name);
+            }
+        }
+        out
     }
 
     /// The groups, tags, stars and color of a photo.
@@ -829,6 +843,10 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
         rows.sort_by_key(|&row| {
             let i = row as usize;
             let pixels = photos.width[i] as u64 * photos.height[i] as u64;
+            // A RAW file has a few more pixels at its edges than the JPEG of the camera,
+            // but takes longer to open and has not its colors.
+            let raw = photos.kinds[i][0].role() == Role::Raw;
+            let pixels = if raw { pixels / 10 * 9 } else { pixels };
             (
                 photos.condition[i].max(Condition::Good),
                 Reverse(pixels),
@@ -1000,9 +1018,10 @@ impl Scene {
 
     fn with_versions(mut self, versions: HashMap<u32, Vec<u32>>) -> Self {
         for (copies, placed) in self.copies.iter_mut().zip(&self.layout.photos) {
-            *copies = versions
-                .get(&placed.row)
-                .map_or(1, |rows| rows.len() as u32);
+            *copies = versions.get(&placed.row).map_or(1, |rows| {
+                let rows = rows.iter().map(|&row| row as usize);
+                self.snapshot.photos.duplicates(rows)
+            });
         }
         let id = |row: u32| self.snapshot.photos.id[row as usize];
         self.versions = versions
@@ -1172,6 +1191,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use memories_catalog::Kind;
     use memories_testkit::Rng;
 
     fn library(count: usize) -> Snapshot {
@@ -1190,6 +1210,7 @@ mod tests {
                 .collect(),
             file_size: vec![1000; count].into(),
             raw_size: vec![0; count].into(),
+            kinds: vec![Default::default(); count].into(),
             fingerprint: vec![0; count].into(),
             picture: vec![0; count].into(),
             condition: vec![Condition::Unknown; count].into(),
@@ -1294,7 +1315,8 @@ mod tests {
             photos: 399,
             copies: 1,
             size: 400_057,
-            copies_size: 1007,
+            // The only RAW file of the two is no duplicate.
+            copies_size: 1000,
             devices: 2,
             days: 397,
             years: Some([2020, 2021]),
@@ -1303,6 +1325,31 @@ mod tests {
         let count = |once: &[u32]| Numbers::count(&snapshot.photos, once, &versions, &marks);
         assert_eq!(count(&once), expected);
         assert_eq!(count(&[]), Numbers::default());
+    }
+
+    #[test]
+    fn a_raw_file_or_one_for_3d_is_no_duplicate() {
+        let mut snapshot = library(4);
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        photos.picture = vec![1; 4].into();
+        let kind = |name| [Kind::of(name), Kind::default()];
+        photos.kinds = vec![kind("a.jpg"), kind("a.arw"), kind("a.mpo"), kind("a.heic")].into();
+        photos.width[1] = 6048;
+        let photos = photos.clone();
+        assert_eq!(photos.duplicates([0, 1, 2].into_iter()), 1);
+        assert_eq!(photos.duplicates([0, 1, 2, 3].into_iter()), 2);
+        let set = |rows: &[usize]| DuplicateSet {
+            photos: rows.iter().map(|row| photos.id[*row]).collect(),
+            exact: false,
+        };
+        assert_eq!(set(&[0, 1, 2]).present(&photos), None);
+        assert!(set(&[0, 1, 3]).present(&photos).is_some());
+        // The RAW file has more pixels, but only because of its edges.
+        let (once, versions) = without_copies(&snapshot, &[0, 1]);
+        assert_eq!((once, &versions[&0][..]), (vec![0], &[0, 1][..]));
+        let numbers = Numbers::count(&photos, &[0], &versions, &HashMap::new());
+        assert_eq!((numbers.photos, numbers.copies), (1, 0));
+        assert_eq!((numbers.size, numbers.copies_size), (2000, 0));
     }
 
     #[test]

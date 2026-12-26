@@ -1075,7 +1075,11 @@ fn photos_in_3d_are_shown_like_others() {
     ui.until("the copy", |ui| ui.scene.base.len() == 2);
     assert_eq!(ui.scene.snapshot.photos.width.to_vec(), [640; 3]);
     assert!(ui.scene.troubles.is_empty());
-    assert_eq!((ui.scene.numbers.photos, ui.scene.numbers.copies), (2, 1));
+    assert_eq!((ui.scene.numbers.photos, ui.scene.numbers.copies), (2, 0));
+    let mut kinds: Vec<_> = (0..2).map(|index| ui.scene.kinds(index)).collect();
+    kinds.iter_mut().for_each(|kinds| kinds.sort_unstable());
+    kinds.sort_unstable();
+    assert_eq!(kinds, [vec!["JPG", "MPO"], vec!["MPO"]]);
 }
 
 #[test]

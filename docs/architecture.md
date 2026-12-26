@@ -138,7 +138,7 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 
 **In the background.** While another program is in front, or all windows are minimized or covered, nothing is drawn. A window that is still visible keeps its last picture. It goes on for one second to come to rest, and also after input, because the wheel and dragged files can reach it. The engine works on: imports, thumbnails, notices of the system. The debug overlay goes on once a second while its window can be seen, and stops when none can.
 
-**Marks.** A color label is an outline of that color, and stars are a golden glow that reaches further with each star. Both are drawn by the shader, from three bits each beside the size of the 8 px image. They fade while zooming in and are gone when the original takes the place of the largest thumbnail.
+**Marks.** A color label is an outline of that color, and stars are a golden glow that reaches further with each star. Both are drawn by the shader, from three bits each beside the size of the 8 px image. They fade while zooming in and are gone when the original takes the place of the largest thumbnail. Up close, small labels in the corners of a photo tell how many files show the same picture, the stars and the color, and the types of all of its files, such as JPG and ARW.
 
 **Debug overlay.** The engine measures the computer once a second, as a job of the scheduler, and sends the numbers as an event. While the overlay is off there is no sampler, no open counter and no clock. The UI adds what only it knows: frames and originals on the GPU. The overlay asks for no frames; the event of the measurement causes one.
 

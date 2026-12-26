@@ -15,7 +15,8 @@ mod writer;
 
 pub use column::Column;
 pub use columns::{
-    Columns, Condition, Device, Folder, OnVolume, Snapshot, NO_DATE, NO_DEVICE, NO_LOCATION,
+    Columns, Condition, Device, Folder, Kind, OnVolume, Role, Snapshot, NO_DATE, NO_DEVICE,
+    NO_LOCATION,
 };
 pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};

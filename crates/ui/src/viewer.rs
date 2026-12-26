@@ -1547,6 +1547,8 @@ impl Viewer {
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
         let values = self.scene.values(index);
         parts.extend(values.iter().map(|value| value.name.clone()));
+        let kinds = self.scene.kinds(index);
+        parts.extend((!kinds.is_empty()).then(|| kinds.join(" + ")));
         let copies = self.scene.copies[index];
         if copies > 1 {
             let kind = if self.scene.is_identical(index) {
@@ -1835,6 +1837,7 @@ impl Viewer {
         self.draw_troubles(shared);
         self.draw_copies(shared);
         self.draw_marks(shared);
+        self.draw_kinds(shared);
         self.draw_selection(shared);
         self.draw_labels(shared);
         drop(step);
@@ -2203,6 +2206,48 @@ impl Viewer {
             shared
                 .text
                 .draw(shapes, &text, left, middle, size, theme.ink);
+        }
+    }
+
+    /// Types of the files of a photo, in its lower right corner.
+    fn draw_kinds(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if zoom * 0.83 < 70.0 * s {
+            return;
+        }
+        let (size, gap) = (11.0 * s, 3.0 * s);
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let at = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let swell = zoom * self.motion.swell(&self.scene, index) as f32;
+            let (w, h) = (photo.width * swell, photo.height * swell);
+            // The stars and the color have the other half.
+            let marked = self.scene.marks.contains_key(&self.scene.photo_id(index));
+            let mut room = w * if marked { 0.5 } else { 1.0 } - 8.0 * s;
+            let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
+            // From the right, so that the type of the file shown ends up at the left.
+            let mut kinds = Vec::new();
+            for kind in self.scene.kinds(index) {
+                let width = shared.text.width(kind, size) + 10.0 * s;
+                if width > room {
+                    break;
+                }
+                room -= width + gap;
+                kinds.push((kind, width));
+            }
+            for (kind, width) in kinds.into_iter().rev() {
+                let pill = Rect::new(right - width, bottom - 20.0 * s, width, 20.0 * s);
+                right = pill.x - gap;
+                let shapes = &mut self.shapes;
+                shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+                let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+                shared
+                    .text
+                    .draw(shapes, kind, left, middle, size, theme.ink);
+            }
         }
     }
 

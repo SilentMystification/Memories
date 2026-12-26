@@ -1,7 +1,7 @@
 //! What there is, in numbers.
 
 use crate::Mark;
-use memories_catalog::{Columns, NO_DATE, NO_DEVICE};
+use memories_catalog::{Columns, Role, NO_DATE, NO_DEVICE};
 use memories_core::PhotoId;
 use std::collections::HashMap;
 
@@ -10,7 +10,8 @@ use std::collections::HashMap;
 pub struct Numbers {
     /// Different pictures.
     pub photos: u64,
-    /// Files that show the same as another one.
+    /// Files that show the same as another one and are for the same: not the RAW file or
+    /// the one for 3D of a shot.
     pub copies: u64,
     /// Bytes of all files, with the RAW files that belong to them.
     pub size: u64,
@@ -43,13 +44,26 @@ impl Numbers {
         let (mut devices, mut taken) = (Vec::new(), Vec::new());
         for &best in once {
             let row = best as usize;
-            let size = |row: usize| photos.file_size[row] + photos.raw_size[row];
-            let copies = versions.get(&best).map_or(&[][..], |rows| &rows[1..]);
-            let copies_size: u64 = copies.iter().map(|&row| size(row as usize)).sum();
+            let rows = versions
+                .get(&best)
+                .map_or(std::slice::from_ref(&best), |rows| rows);
+            let rows = || rows.iter().map(|&row| row as usize);
             out.photos += 1;
-            out.copies += copies.len() as u64;
-            out.size += size(row) + copies_size;
-            out.copies_size += copies_size;
+            out.copies += photos.duplicates(rows()) as u64 - 1;
+            // The first of each role, which is the best, is no duplicate.
+            let mut seen = [false; 3];
+            let mut add = |role: Role, size: u64| {
+                out.size += size;
+                if std::mem::replace(&mut seen[role as usize], true) {
+                    out.copies_size += size;
+                }
+            };
+            for row in rows() {
+                add(photos.kinds[row][0].role(), photos.file_size[row]);
+                if photos.raw_size[row] > 0 {
+                    add(Role::Raw, photos.raw_size[row]);
+                }
+            }
             let mark = marks.get(&photos.id[row]);
             out.rated += mark.is_some_and(|mark| mark.stars > 0) as u64;
             devices.extend(Some(photos.device[row]).filter(|device| *device != NO_DEVICE));
