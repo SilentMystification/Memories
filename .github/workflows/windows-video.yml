@@ -1,0 +1,19 @@
+name: Windows video
+on:
+  push:
+    branches: ["dev/windows-video"]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p memories-ui --test viewer --no-run
+      - run: for i in 1 2 3; do cargo test -p memories-ui --test viewer -- a_video --nocapture --test-threads 1 || true; done

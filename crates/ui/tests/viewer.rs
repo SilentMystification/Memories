@@ -188,8 +188,9 @@ impl Test {
             let frame = Instant::now();
             assert!(
                 start.elapsed() < Duration::from_secs(120),
-                "timed out: {what}, with {} photos, {:?}",
+                "timed out: {what}, with {} photos, {:?}, {:?}",
                 self.viewer.scene().base.len(),
+                self.viewer.video(),
                 self.shared.progress()
             );
             self.frame();

@@ -280,11 +280,16 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
     // The picture that is there is wanted again, at another size.
     let mut again = false;
     let mut jumps = Jumps::default();
+    let began = Instant::now();
+    let mut told = None;
     let mut duration = 0;
     loop {
         let waiting = wishes.playing || jumps.is_busy();
         let wait = if waiting { PLAYING } else { STILL };
         let next = stage.next(wait);
+        if let Next::Ask(ask) = next {
+            eprintln!("{:?} ask {ask:?}", began.elapsed());
+        }
         // SAFETY: all calls get valid values.
         unsafe {
             match next {
@@ -321,6 +326,7 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                 }
             }
             while let Ok(event) = events.try_recv() {
+                eprintln!("{:?} event {event}", began.elapsed());
                 if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 {
                     return Outcome::Failed(engine.error());
                 }
@@ -374,6 +380,11 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                 duration,
                 playing: wishes.playing,
             });
+            let now = (step, player.IsSeeking().as_bool(), position, player.IsPaused().as_bool(), player.IsEnded().as_bool(), player.GetReadyState());
+            if told != Some(now) {
+                eprintln!("{:?} {now:?}", began.elapsed());
+                told = Some(now);
+            }
             match step {
                 Step::Go(at) => {
                     let _ = player.SetCurrentTime(at as f64 / 1000.0);
@@ -391,6 +402,7 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
             if new.is_none() && !std::mem::take(&mut again) {
                 continue;
             }
+            eprintln!("{:?} picture {new:?}", began.elapsed());
             last = new.or(last);
             if target.is_none() {
                 target = match Target::new(device, fitted(native, wishes.longest)) {
