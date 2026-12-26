@@ -3081,7 +3081,7 @@ fn originals_are_asked_for_while_the_camera_zooms_in() {
     assert!(test.viewer.is_heading(), "the camera is still moving");
     // Before the 512 px thumbnail runs out.
     assert!(test.longest(4) < 512.0, "{}", test.longest(4));
-    assert_eq!(test.asked(4), [1024]);
+    assert_eq!(test.asked(4), [900]);
     assert_eq!(test.shared.originals_asked().len(), 1, "only this one");
 
     // Zooming on keeps the load that runs.
@@ -3089,14 +3089,14 @@ fn originals_are_asked_for_while_the_camera_zooms_in() {
         test.wheel(4, 1.0);
         for _ in 0..4 {
             test.unheard();
-            assert_eq!(test.asked(4), [1024]);
+            assert_eq!(test.asked(4), [900]);
         }
     }
     for _ in 0..20 {
         test.unheard();
     }
     assert!(test.longest(4) > 900.0);
-    assert_eq!(test.asked(4), [1024]);
+    assert_eq!(test.asked(4), [900]);
 
     // Zooming out cancels it, as soon as the thumbnail is enough again.
     for _ in 0..24 {
@@ -3139,7 +3139,7 @@ fn opening_a_photo_asks_for_it_at_once() {
     let open = test.viewer.focused().unwrap();
     assert!(test.viewer.is_heading());
     assert!(test.longest(open) < 512.0);
-    assert_eq!(test.asked(open), [1024]);
+    assert_eq!(test.asked(open), [900]);
 }
 
 #[test]
