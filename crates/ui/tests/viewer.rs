@@ -7371,3 +7371,25 @@ fn open_duplicates(mut test: Test, first_goes: bool) {
         test.until_shown(one);
     }
 }
+
+#[test]
+fn a_new_version_is_only_looked_for_if_the_user_wants_it() {
+    const UPDATES: u64 = 1766;
+    const UPDATE: u64 = 1767;
+    let Some(mut test) = Test::new() else { return };
+    assert!(!test.shared.preferences().updates, "off at first");
+    for kind in [Touch, Mouse] {
+        test.tap_control(kind, SETTINGS);
+        test.turn_to(UPDATES);
+        test.tap_control(kind, UPDATES);
+        assert!(test.shared.preferences().updates);
+        test.tap_control(kind, UPDATES);
+        assert!(!test.shared.preferences().updates);
+        // Without a program that can be replaced, as in tests, nothing is asked.
+        test.tap_control(kind, UPDATE);
+        test.give_it_time();
+        assert!(test.titles().is_empty() && test.viewer.take_actions().is_empty());
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}

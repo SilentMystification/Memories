@@ -16,6 +16,7 @@ use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
 use crate::motion::{Motion, CLICKED, OPENED};
+use crate::notices::Offer;
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
     absent, group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look,
@@ -116,6 +117,8 @@ pub enum Action {
     /// Ask for a folder for exports, then call [`Shared::export_picked`]. With photos,
     /// they are exported into it, and otherwise it is kept for all exports.
     PickExportFolder(Option<(Vec<PhotoId>, ExportFormat)>),
+    /// End the program and start it again, because there is a new version.
+    StartAgain,
     /// Close the library, go back to this backup, and open it again.
     Restore(PathBuf),
     /// Ask for a folder and pass it to [`Shared::library_picked`].
@@ -1014,6 +1017,12 @@ impl Viewer {
         self.close_picker();
         self.interaction.focus = None;
         self.resolving = Some(Resolving::new(&self.scene));
+    }
+
+    fn go_on_with_update(&mut self, shared: &mut Shared) {
+        if shared.go_on_with_update() {
+            self.actions.push(Action::StartAgain);
+        }
     }
 
     /// Shows what was merged into a group.
@@ -4674,6 +4683,7 @@ impl Viewer {
                 recording,
                 linked: &shared.linked,
                 possible: resolve::open_questions(&self.scene),
+                update: shared.update.as_ref(),
                 searched: self.examples.iter().any(|example| example.times > 0),
                 merged: merges::count(&self.scene),
                 backups: &shared.backups,
@@ -4794,7 +4804,12 @@ impl Viewer {
         if let Some((camera, answer)) = shared.notices.answered.take() {
             shared.answer_camera(camera, answer);
         }
-        if let Some(text) = shared.notices.search.take() {
+        let mut pressed = shared.notices.pressed.take();
+        if let Some(Offer::Install | Offer::Restart) = pressed {
+            pressed = None;
+            self.go_on_with_update(shared);
+        }
+        if let Some(Offer::Search(text)) = pressed {
             // With a space, the word is complete.
             self.open_search_with(format!("{text} "));
             self.search_as_typed(shared);
@@ -4845,6 +4860,7 @@ impl Viewer {
                     self.open_merges(value);
                 }
             }
+            Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {
                 shared.engine.forget_searches();
                 self.examples = Default::default();

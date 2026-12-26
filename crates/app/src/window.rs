@@ -281,6 +281,8 @@ struct App {
     running: Option<Running>,
     shaders: Option<SystemTime>,
     error: Option<String>,
+    /// Starts once more after the end, because there is a new version.
+    again: bool,
 }
 
 pub fn run(
@@ -308,6 +310,7 @@ pub fn run(
         running: None,
         shaders: shaders_modified(),
         error: None,
+        again: false,
     };
     // Finding system fonts reads many files. The window does not wait for it.
     std::thread::spawn(move || {
@@ -316,7 +319,18 @@ pub fn run(
     event_loop
         .run_app(&mut app)
         .map_err(|error| error.to_string())?;
-    app.error.map_or(Ok(()), Err)
+    let again = app.again;
+    let result = app.error.take().map_or(Ok(()), Err);
+    // Closes the library, which the next one opens.
+    drop(app);
+    if again {
+        if let Some(program) = crate::program() {
+            let arguments = std::env::args_os().skip(1);
+            let started = std::process::Command::new(program).args(arguments).spawn();
+            started.map_err(|error| format!("please start Memories again: {error}"))?;
+        }
+    }
+    result
 }
 
 /// Newest change among the shader sources, in development builds.
@@ -561,6 +575,10 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Backup(id, path));
                     });
                 }
+                Action::StartAgain => {
+                    self.again = true;
+                    return event_loop.exit();
+                }
                 Action::Restore(backup) => return running.go_back(backup),
                 Action::PickLibrary => {
                     let proxy = self.proxy.clone();
@@ -628,7 +646,11 @@ fn start_engine(
     let waker = Arc::new(move || {
         let _ = proxy.send_event(UserEvent::Wake);
     });
-    Engine::with_album(folder.to_owned(), GpuImport::Real, album, waker)
+    let engine = Engine::with_album(folder.to_owned(), GpuImport::Real, album, waker);
+    if let Some(program) = crate::program() {
+        engine.set_program(memories_ui::VERSION, program);
+    }
+    engine
 }
 
 fn share(gpu: &Gpu, engine: Engine, format: wgpu::TextureFormat, library: &Library) -> Shared {

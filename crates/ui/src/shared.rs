@@ -2,6 +2,7 @@
 //! settings.
 
 use crate::atlas::World;
+use crate::notices::Offer;
 use crate::notices::{Activity, CameraAnswer, Notice, Notices, SystemNotice};
 use crate::overlay::Overlay;
 use crate::photos::Photos;
@@ -11,6 +12,7 @@ use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
+use memories_engine::Update;
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Edit, Engine, Event, ExportFormat, Folder, FolderId,
     Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View,
@@ -91,6 +93,8 @@ pub struct Shared {
     wants_changed: bool,
     wants_sent: f64,
     /// Originals in the last list that was sent.
+    /// What is known about a new version of the program.
+    pub(crate) update: Option<Update>,
     originals_sent: HashSet<(PhotoId, Source)>,
     last_view: ViewId,
     /// Groups of the user, by the windows opened for them.
@@ -175,6 +179,7 @@ impl Shared {
             wants: BTreeMap::new(),
             wants_changed: false,
             wants_sent: f64::MIN,
+            update: None,
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
             bound: HashMap::new(),
@@ -816,6 +821,7 @@ impl Shared {
                         window.original_searched(self, &found);
                     }
                 }
+                Event::Update(news) => self.show_update(news),
                 Event::MergesRefused(why) => {
                     let text = format!("Your changes were not saved. {why}");
                     self.notices.problem(&text);
@@ -906,6 +912,48 @@ impl Shared {
             self.wants_changed = true;
         }
         self.send_wants(now)
+    }
+
+    fn show_update(&mut self, news: Update) {
+        match &news {
+            Update::Found(release) if release.file.is_some() => {
+                let title = format!("Memories {} is there", release.version);
+                let note = "The library is backed up before it is installed";
+                self.notices.new_version(&title, note, Some(Offer::Install));
+            }
+            Update::Ready(version) => {
+                let title = format!("Memories {version} is installed");
+                let note = "It is used from the next start on";
+                self.notices.new_version(&title, note, Some(Offer::Restart));
+            }
+            Update::Failed(why) => {
+                let text = format!("Nothing was updated, because {why}");
+                self.notices.problem(&text);
+            }
+            _ => {}
+        }
+        self.update = Some(news);
+    }
+
+    /// What the button about updates in the settings does, which depends on what is known.
+    /// Returns whether the program should start again.
+    pub(crate) fn go_on_with_update(&mut self) -> bool {
+        match self.update.take() {
+            Some(Update::Found(release)) if release.file.is_some() => {
+                self.engine.install_update(release);
+                self.update = Some(Update::Loading(0.0));
+            }
+            Some(Update::Loading(share)) => {
+                self.engine.stop_update();
+                self.update = Some(Update::Loading(share));
+            }
+            Some(Update::Ready(version)) => {
+                self.update = Some(Update::Ready(version));
+                return true;
+            }
+            _ => self.engine.look_for_update(),
+        }
+        false
     }
 
     /// Everything is asked for once more in the next frame. The engine answers the same wish

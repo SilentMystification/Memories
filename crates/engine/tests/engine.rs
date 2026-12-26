@@ -153,6 +153,7 @@ impl Ui {
                     Event::OriginalSearched(found) => self.searched.push(found),
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),
+                    Event::Update(_) => {}
                     Event::LensesCorrected {
                         corrected,
                         unknown,

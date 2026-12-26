@@ -76,6 +76,7 @@ pub use memories_core::{
 };
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
+pub use memories_online::update::{clear_up as clear_up_after_update, Release};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
@@ -103,6 +104,21 @@ pub use trips::Trips;
 pub use video::Opened;
 
 pub use memories_catalog::backup::{Backup, Reason};
+
+/// What is known about a new version of the program.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Update {
+    /// There is none. Only told if the user has asked.
+    Latest,
+    Found(Release),
+    /// How much of it is there, from 0 to 1.
+    Loading(f32),
+    /// It runs from the next start on.
+    Ready(String),
+    Stopped,
+    /// Why it was not possible. Everything is as it was.
+    Failed(String),
+}
 
 /// Folder for backups, inside that of the library.
 pub const BACKUPS: &str = "backups";
@@ -153,6 +169,8 @@ pub struct Preferences {
     pub font: String,
     /// Shows one photo of each burst.
     pub bursts: bool,
+    /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
+    pub updates: bool,
     /// Remembers what the user searches for, to suggest it. Only in the library.
     pub habits: bool,
     /// Nothing leaves its place by itself, whatever the next two say. What answers to
@@ -247,6 +265,7 @@ impl Default for Preferences {
             font: String::new(),
             bursts: true,
             habits: true,
+            updates: false,
             still: false,
             motion: true,
             breathing: true,
@@ -415,6 +434,8 @@ pub enum Event {
     Spread(Spread),
     /// Answer to [`Engine::find_original`].
     OriginalSearched(OriginalSearch),
+    /// News about a new version of the program.
+    Update(Update),
     /// Changes of merged groups were not saved, and why.
     MergesRefused(String),
     /// What can be searched for, see [`Engine::suggest_searches`].
@@ -657,6 +678,26 @@ impl Engine {
     /// Follows a catalog of [`Event::Linked`] no more. What it has given stays.
     pub fn unlink(&self, catalog: u32) {
         self.send(Command::Unlink(catalog));
+    }
+
+    /// Tells which version runs and where it is. Without that, there are no updates.
+    pub fn set_program(&self, version: &str, file: PathBuf) {
+        self.send(Command::Program(version.into(), file));
+    }
+
+    /// Asks GitHub for a new version now, because the user has asked for it.
+    pub fn look_for_update(&self) {
+        self.send(Command::LookForUpdate);
+    }
+
+    /// Backs up the library, and then downloads a version and puts it in the place of this
+    /// one, which goes on running. Answered with [`Event::Update`].
+    pub fn install_update(&self, release: Release) {
+        self.send(Command::InstallUpdate(release));
+    }
+
+    pub fn stop_update(&self) {
+        self.send(Command::StopUpdate);
     }
 
     /// Looks for searches that find something: first those that the user has done most often,

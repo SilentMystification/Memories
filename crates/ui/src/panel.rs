@@ -6,6 +6,7 @@ use crate::prompts::Prompt;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
+use memories_engine::Update;
 use memories_engine::{
     Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
     Spread, ThumbSize,
@@ -54,6 +55,8 @@ pub enum Change {
     Resolve,
     /// Forget what was searched for.
     ForgetSearches,
+    /// Goes on with looking for a new version: look, install, stop or start again.
+    Update,
     /// Show what was merged into groups.
     Merges,
     EnableFolder(FolderId, bool),
@@ -179,6 +182,8 @@ const RESOLVE: Id = 1661;
 const MERGES: Id = 1763;
 const FORGET: Id = 1764;
 const REMEMBER: Id = 1765;
+const UPDATES: Id = 1766;
+const UPDATE: Id = 1767;
 const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
@@ -204,6 +209,8 @@ pub struct Shown<'a> {
     pub linked: &'a [(u32, PathBuf)],
     /// Pairs of photos that may be the same picture.
     pub possible: usize,
+    /// What is known about a new version of the program.
+    pub update: Option<&'a Update>,
     /// There are searches that can be forgotten.
     pub searched: bool,
     /// Groups that others were merged into.
@@ -569,6 +576,50 @@ impl Panel {
                     set(&|new| new.settings.photo_memory = steps[chosen]);
                 }
                 y += target + gap;
+
+                // Phones install programs by themselves.
+                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                    heading(ui, &mut y, "New versions");
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let (name, note) = (
+                        "Look for new versions",
+                        "Asks GitHub once a day. Nothing about you is sent",
+                    );
+                    if ui.toggle(UPDATES, toggle, name, note, preferences.updates) {
+                        let mut new = preferences.clone();
+                        new.updates = !new.updates;
+                        change = Some(Change::Preferences(new.into()));
+                    }
+                    y += toggle.h + gap;
+                    let (label, main) = match shared.update {
+                        None => ("Look now".into(), false),
+                        Some(Update::Latest) => {
+                            ("This is the latest one. Look again".into(), false)
+                        }
+                        Some(Update::Found(new)) if new.file.is_some() => {
+                            (format!("Install Memories {}", new.version), true)
+                        }
+                        Some(Update::Found(new)) => {
+                            let text = "is there, but not for this computer yet";
+                            (format!("Memories {} {text}", new.version), false)
+                        }
+                        Some(Update::Loading(share)) => {
+                            (format!("Downloading: {:.0} %. Stop", share * 100.0), false)
+                        }
+                        Some(Update::Ready(version)) => {
+                            (format!("Start again with Memories {version}"), true)
+                        }
+                        Some(Update::Stopped) => ("Stopped. Look again".into(), false),
+                        Some(Update::Failed(_)) => {
+                            ("It was not possible. Look again".into(), false)
+                        }
+                    };
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(UPDATE, rect, None, &label, main) {
+                        change = Some(Change::Update);
+                    }
+                    y += target + gap;
+                }
 
                 heading(ui, &mut y, "This computer");
                 let mut lines = vec![format!("Drawn by {}", shared.gpu)];

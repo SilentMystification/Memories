@@ -39,7 +39,7 @@ const READING_TIME: f64 = 6.0;
 const NOTEWORTHY_QUIET: f64 = 2.0;
 /// Of the small line.
 pub(crate) const LINE_WIDTH: f32 = 420.0;
-/// More different problems than this are not worth remembering.
+/// Offer different problems than this are not worth remembering.
 const MAX_PROBLEMS: usize = 100;
 /// Identifier of the first close button.
 const FIRST: Id = 1 << 40;
@@ -112,6 +112,17 @@ enum Topic {
     Space,
     /// What the user has just changed.
     Change,
+    /// A new version of the program.
+    Update,
+}
+
+/// What a notice offers besides closing it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Offer {
+    /// This search shows what it is about.
+    Search(&'static str),
+    Install,
+    Restart,
 }
 
 /// What to do with a camera or memory card.
@@ -131,8 +142,8 @@ struct Card {
     names: Vec<String>,
     /// The user has switched on that it never shows again, which counts once it closes.
     never: bool,
-    /// The search that shows what this is about.
-    search: Option<&'static str>,
+    /// What the second button does.
+    more: Option<Offer>,
     /// It asks what to do with this one, and stays until that is said.
     camera: Option<Camera>,
     /// 0 is hidden, 1 completely visible.
@@ -166,7 +177,8 @@ impl Card {
     }
 
     fn is_counting(&self) -> bool {
-        let stays = self.notice.kind == Kind::Problem || self.camera.is_some();
+        let waits = matches!(self.more, Some(Offer::Install | Offer::Restart));
+        let stays = self.notice.kind == Kind::Problem || self.camera.is_some() || waits;
         self.visible && !self.closing && !stays
     }
 }
@@ -192,8 +204,8 @@ pub struct Notices {
     unwanted: Vec<String>,
     /// A window of the app is in front.
     pub active: bool,
-    /// The user wants to see what a notice is about.
-    pub search: Option<&'static str>,
+    /// The second button of a notice was pressed.
+    pub pressed: Option<Offer>,
     /// What the user has said about a camera.
     pub answered: Option<(Camera, CameraAnswer)>,
     /// Angle of the icon for work.
@@ -234,7 +246,7 @@ impl Default for Notices {
             silenced: Vec::new(),
             unwanted: Vec::new(),
             active: true,
-            search: None,
+            pressed: None,
             answered: None,
             angle: 0.0,
         }
@@ -341,7 +353,7 @@ impl Notices {
             notice,
             names,
             never: false,
-            search: None,
+            more: None,
             camera: None,
             shown: 0.0,
             closing: false,
@@ -351,6 +363,16 @@ impl Notices {
             height: [0.0; 2],
             bar: 0.0,
         });
+    }
+
+    /// A new version of the program, or one that was installed.
+    pub fn new_version(&mut self, title: &str, note: &str, more: Option<Offer>) {
+        self.tell_system(title, note);
+        self.show(Topic::Update, Kind::Done, title, note.into(), &[]);
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|card| card.topic == Topic::Update && !card.closing) {
+            card.more = more;
+        }
     }
 
     /// Photos were taken on this day in earlier years. Comes once a day.
@@ -363,7 +385,7 @@ impl Notices {
         self.show(Topic::OnThisDay, Kind::Done, "On this day", note, &names);
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
-            card.search = Some("is:onthisday");
+            card.more = Some(Offer::Search("is:onthisday"));
         }
     }
 
@@ -745,13 +767,18 @@ impl Notices {
                     right -= width * s + gap;
                     Rect::new(right + gap, y, width * s, target)
                 };
-                let main = card.search.is_none();
+                let main = card.more.is_none();
                 if ui.button(card.id, place(DISMISS), None, "Dismiss", main) {
                     closed = Some(card.id);
                 }
-                if let Some(search) = card.search {
-                    if ui.button(card.id + SHOW, place(72.0), None, "Show", true) {
-                        self.search = Some(search);
+                if let Some(more) = card.more {
+                    let (name, wide) = match more {
+                        Offer::Search(_) => ("Show", 72.0),
+                        Offer::Install => ("Install", 84.0),
+                        Offer::Restart => ("Restart", 84.0),
+                    };
+                    if ui.button(card.id + SHOW, place(wide), None, name, true) {
+                        self.pressed = Some(more);
                         closed = Some(card.id);
                     }
                 }

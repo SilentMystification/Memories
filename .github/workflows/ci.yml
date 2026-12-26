@@ -77,6 +77,8 @@ jobs:
           echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
       # Report every failure on a system at once.
       - run: cargo test --workspace --no-fail-fast
+      # Whether GitHub still answers as the updater expects.
+      - run: cargo test -p memories-online -- --ignored
 
   build:
     needs: version
@@ -110,10 +112,14 @@ jobs:
             cp target/release/memories LICENSE package/
             tar -czf "memories-${{ matrix.name }}.tar.gz" -C package .
           fi
+          # What the program itself fetches as a new version, and what that must be.
+          packaging/update.sh "${{ matrix.name }}"
       - uses: actions/upload-artifact@v4
         with:
           name: memories-${{ matrix.name }}
-          path: memories-${{ matrix.name }}.*
+          path: |
+            memories-${{ matrix.name }}.*
+            update-${{ matrix.name }}.*
           if-no-files-found: error
 
   # Tests and build in one, to need fewer Macs.
@@ -133,10 +139,13 @@ jobs:
           mkdir package
           cp target/release/memories LICENSE package/
           tar -czf memories-macos-arm64.tar.gz -C package .
+          packaging/update.sh macos-arm64
       - uses: actions/upload-artifact@v4
         with:
           name: memories-macos-arm64
-          path: memories-macos-arm64.tar.gz
+          path: |
+            memories-macos-arm64.tar.gz
+            update-macos-arm64.*
           if-no-files-found: error
 
   android:

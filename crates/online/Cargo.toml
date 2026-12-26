@@ -1,0 +1,18 @@
+[package]
+name = "memories-online"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+flate2 = { workspace = true }
+memories-log = { workspace = true }
+ring = { workspace = true }
+rustls = { workspace = true }
+ureq = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

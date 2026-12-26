@@ -25,7 +25,7 @@ use crate::trips::Trips;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
-use crate::{Event, Original, Pins, Scene, ViewId, Waker, BACKUPS, PROFILES};
+use crate::{Event, Original, Pins, Scene, Update, ViewId, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
     Batch, Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known,
@@ -43,6 +43,8 @@ use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
+use memories_online::update::Release;
+use memories_online::Online;
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
@@ -158,6 +160,10 @@ pub(crate) enum Work {
     /// Whether the drives of missing folders are back.
     Drives,
     /// Searches the folder of a photo, and all others that are missing.
+    /// Asks for a version newer than this one. `true` if the user waits for the answer.
+    LookForUpdate(String, bool),
+    /// Puts a version in the place of this file, unless it is stopped.
+    InstallUpdate(Release, PathBuf, Arc<AtomicBool>),
     /// Backs up the library before these changes.
     BackUpForMerges(Vec<memories_catalog::Step>),
     /// Looks for searches that find something, today being this day.
@@ -230,6 +236,8 @@ impl Work {
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Drives => "look for drives",
+            Work::LookForUpdate(..) => "look for a new version",
+            Work::InstallUpdate(..) => "install a new version",
             Work::Examples(..) => "suggest searches",
             Work::FindOriginal(_) => "look for a missing original",
             Work::Lenses(..) => "look for lenses",
@@ -396,6 +404,24 @@ impl Context {
     fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::LookForUpdate(this, asked) => {
+                let found = Online::new().newer(this);
+                self.done(Command::LookedForUpdate(found.is_ok()));
+                match found {
+                    Ok(Some(release)) => self.event(Event::Update(Update::Found(release))),
+                    Ok(None) if *asked => self.event(Event::Update(Update::Latest)),
+                    Err(error) if *asked => {
+                        self.event(Event::Update(Update::Failed(error.to_string())));
+                    }
+                    // Without a connection, nobody has to know.
+                    _ => {}
+                }
+            }
+            Work::InstallUpdate(release, program, stop) => {
+                let news = self.install_update(release, program, stop);
+                self.done(Command::UpdateDone);
+                self.event(Event::Update(news));
+            }
             Work::BackUpForMerges(steps) => {
                 let folder = self.library.join(BACKUPS);
                 let catalog = self.library.join(backup::CATALOG);
@@ -953,6 +979,34 @@ impl Context {
             stop?;
         }
         Ok(())
+    }
+
+    fn install_update(&self, release: &Release, program: &Path, stop: &AtomicBool) -> Update {
+        let Some(file) = &release.file else {
+            return Update::Failed("there is no file for this computer yet".into());
+        };
+        // The new version can change the library so that this one cannot open it any more.
+        let folder = self.library.join(BACKUPS);
+        let catalog = self.library.join(backup::CATALOG);
+        if let Err(error) = backup::back_up(&catalog, &folder, backup::Reason::Upgrade) {
+            return Update::Failed(format!("the backup before it has failed: {error}"));
+        }
+        backup::tidy(&folder);
+        self.event(Event::Backups(backup::backups(&folder), false));
+        let mut told = -1.0;
+        let mut progress = |bytes: u64| {
+            let share = bytes as f32 / file.bytes as f32;
+            if share - told >= 0.01 {
+                told = share;
+                self.event(Event::Update(Update::Loading(share)));
+            }
+            !stop.load(Relaxed)
+        };
+        match Online::new().install(file, program, &mut progress) {
+            Ok(()) => Update::Ready(release.version.clone()),
+            Err(memories_online::Error::Stopped) => Update::Stopped,
+            Err(error) => Update::Failed(error.to_string()),
+        }
     }
 
     fn back_up(&self, second: Option<&Path>) -> Result<(), String> {

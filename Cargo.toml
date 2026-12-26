@@ -24,6 +24,7 @@ memories-lenses = { path = "crates/lenses" }
 memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
 memories-lightroom = { path = "crates/lightroom" }
+memories-online = { path = "crates/online" }
 memories-profile = { path = "crates/profile" }
 memories-video = { path = "crates/video" }
 memories-ui = { path = "crates/ui" }
@@ -32,6 +33,8 @@ memories-testkit = { path = "crates/testkit" }
 blake3 = { version = "1", default-features = false }
 crc32fast = "1"
 block2 = "0.6"
+# Unpacks a new version of the program. It was there already, for PNG files.
+flate2 = "1"
 fontdb = "0.24"
 jni = "0.22"
 libc = "0.2"
@@ -50,6 +53,9 @@ log = { version = "0.4", features = ["std"] }
 kamadak-exif = "0.6"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 # Runs the models for faces. The original of SFace has a step that needs "random".
+# Encrypted downloads, only in `memories-online`. With ring, which needs no other tools.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format", "random"] }
 rten-tensor = "0.28"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
@@ -58,6 +64,7 @@ tauri-winrt-notification = "0.8"
 tempfile = "3"
 unicode-bidi = "0.3"
 unicode-segmentation = "1"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 wgpu = "31"
 windows = "0.62"
 windows-core = "0.62"

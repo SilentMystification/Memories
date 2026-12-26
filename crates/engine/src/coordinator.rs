@@ -106,6 +106,11 @@ const SPACE_BUSY: Duration = Duration::from_secs(20);
 const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The setting with the last day whose photos of earlier years the user was told about.
 const GREETED: &str = "on_this_day";
+/// Until the first look for a new version after the start, between two looks, and after one
+/// without an answer.
+const UPDATE_FIRST: Duration = Duration::from_secs(20);
+const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
 /// Time between two backups.
@@ -154,6 +159,13 @@ pub(crate) enum Command {
     Note(Vec<PhotoId>, String),
     FindOriginal(PhotoId),
     FoldersSearched(Option<Searched>),
+    Program(String, PathBuf),
+    LookForUpdate,
+    /// Whether there was an answer.
+    LookedForUpdate(bool),
+    InstallUpdate(memories_online::update::Release),
+    StopUpdate,
+    UpdateDone,
     SuggestSearches,
     Searched(String),
     ForgetSearches,
@@ -476,6 +488,12 @@ struct Coordinator {
     greeted: bool,
     /// What the user has searched for.
     habits: Habits,
+    /// The version that runs, and its file.
+    program: Option<(String, PathBuf)>,
+    /// When to look for a new one, if the user wants that.
+    update_at: Instant,
+    /// One is on its way. Set to stop it.
+    updating: Option<Arc<AtomicBool>>,
     /// The folder of the catalog and the thumbnails.
     data: PathBuf,
     /// Where imported photos go.
@@ -750,6 +768,9 @@ pub(crate) fn run(
         day_at: Instant::now(),
         greeted: false,
         habits,
+        program: None,
+        update_at: Instant::now(),
+        updating: None,
         data: data_dir.clone(),
         imports: None,
         cameras: Vec::new(),
@@ -870,6 +891,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     }
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
+    }
+    if let Some(on) = get("look_for_updates").and_then(|value| value.parse().ok()) {
+        out.updates = on;
     }
     if let Some(on) = get("remember_searches").and_then(|value| value.parse().ok()) {
         out.habits = on;
@@ -1351,6 +1375,9 @@ impl Coordinator {
         }
         if !self.looking_at_space {
             deadlines.push(self.space_at);
+        }
+        if self.preferences.updates && self.program.is_some() {
+            deadlines.push(self.update_at);
         }
         deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
         let watch = self.watch.as_ref().filter(|w| !w.busy);
@@ -1958,6 +1985,36 @@ impl Coordinator {
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::FoldersSearched(found) => self.folders_searched(found),
+            Command::Program(version, file) => {
+                self.program = Some((version, file));
+                self.update_at = Instant::now() + UPDATE_FIRST;
+            }
+            Command::LookForUpdate => self.look_for_update(true),
+            Command::LookedForUpdate(answered) => {
+                let wait = if answered {
+                    UPDATE_INTERVAL
+                } else {
+                    UPDATE_AGAIN
+                };
+                self.update_at = Instant::now() + wait;
+            }
+            Command::InstallUpdate(release) => {
+                let Some((_, file)) = self.program.clone().filter(|_| self.updating.is_none())
+                else {
+                    return;
+                };
+                let stop = Arc::new(AtomicBool::new(false));
+                let work = Work::InstallUpdate(release, file, stop.clone());
+                if self.submit(work, Priority::Visible, 0).is_some() {
+                    self.updating = Some(stop);
+                }
+            }
+            Command::StopUpdate => {
+                if let Some(stop) = &self.updating {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::UpdateDone => self.updating = None,
             Command::SuggestSearches => {
                 let work = Work::Examples(
                     Box::new(self.catalog.snapshot()),
@@ -2473,6 +2530,19 @@ impl Coordinator {
         self.events.send(Event::Problem(error.to_string()));
     }
 
+    /// `asked` if the user waits for an answer.
+    fn look_for_update(&mut self, asked: bool) {
+        // Until there is an answer.
+        self.update_at = Instant::now() + UPDATE_INTERVAL;
+        if let Some((version, _)) = self.program.clone() {
+            let _ = self.submit(
+                Work::LookForUpdate(version, asked),
+                Priority::Maintenance,
+                0,
+            );
+        }
+    }
+
     /// None if the user does not want them to be used.
     fn known_habits(&self) -> Habits {
         match self.preferences.habits {
@@ -2702,6 +2772,7 @@ impl Coordinator {
             ("font", new.font.clone()),
             ("group_bursts", new.bursts.to_string()),
             ("remember_searches", new.habits.to_string()),
+            ("look_for_updates", new.updates.to_string()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -2912,6 +2983,10 @@ impl Coordinator {
             folders.extend(self.imports.clone());
             let work = Work::Space(folders);
             self.looking_at_space = self.submit(work, Priority::Maintenance, 0).is_some();
+        }
+
+        if self.preferences.updates && self.update_at <= now {
+            self.look_for_update(false);
         }
 
         // Its photos have to be here first.
