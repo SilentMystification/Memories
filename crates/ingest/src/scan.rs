@@ -85,7 +85,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             continue;
         };
         let mut photos = Vec::new();
-        let mut raw = HashMap::new();
+        let mut raw: HashMap<String, Vec<RawFile>> = HashMap::new();
         let mut videos = Vec::new();
         for entry in entries {
             let Ok(entry) = entry else {
@@ -137,7 +137,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 // Never belongs to a photo or RAW file of the same name.
                 videos.push(file);
             } else if is_raw {
-                raw.insert(stem, file);
+                raw.entry(stem).or_default().push(file);
             } else {
                 photos.push((stem, file));
             }
@@ -150,13 +150,28 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             is_raw,
         };
         let before = out.files.len();
+        // The disk lists files in any order, but a RAW file always gets the same photo: the
+        // usual picture before the one for 3D. Of two RAW files, the other is on its own.
+        photos.sort_unstable_by(|(_, a), (_, b)| {
+            let deep = |file: &RawFile| file.path.to_ascii_lowercase().ends_with(".mpo");
+            (deep(a), &a.path).cmp(&(deep(b), &b.path))
+        });
+        for all in raw.values_mut() {
+            all.sort_unstable_by(|a, b| b.path.cmp(&a.path));
+        }
+        let mut served = HashSet::new();
         for (stem, file) in photos {
-            let own = raw.remove(&stem);
+            let own = raw.get_mut(&stem).filter(|_| !served.contains(&stem));
+            let own = own.and_then(Vec::pop);
+            served.insert(stem);
             out.files.push(found(file, own, false));
         }
         out.files
             .extend(videos.into_iter().map(|file| found(file, None, false)));
-        let alone = raw.into_values().map(|file| found(file, None, true));
+        let alone = raw
+            .into_values()
+            .flatten()
+            .map(|file| found(file, None, true));
         out.files.extend(alone);
         counted(out.files.len() - before);
     }
