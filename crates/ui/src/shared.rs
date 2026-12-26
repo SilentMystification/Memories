@@ -97,6 +97,7 @@ pub struct Shared {
     /// What is known about a new version of the program.
     pub(crate) update: Option<Update>,
     pub(crate) screens: Vec<Screen>,
+    of_bursts: HashSet<ViewId>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
     /// Who faces probably are.
@@ -187,6 +188,7 @@ impl Shared {
             wants_sent: f64::MIN,
             update: None,
             screens: Vec::new(),
+            of_bursts: HashSet::new(),
             face_model: None,
             people: Arc::default(),
             originals_sent: HashSet::new(),
@@ -701,6 +703,15 @@ impl Shared {
     /// The group of the user that a window was opened for.
     pub(crate) fn bound(&self, view: ViewId) -> Option<u32> {
         self.bound.get(&view).copied()
+    }
+
+    /// The view that was made last shows all shots of a burst.
+    pub(crate) fn burst_opened(&mut self) {
+        self.of_bursts.insert(self.last_view);
+    }
+
+    pub(crate) fn is_burst(&self, view: ViewId) -> bool {
+        self.of_bursts.contains(&view)
     }
 
     pub(crate) fn new_view(&mut self) -> ViewId {

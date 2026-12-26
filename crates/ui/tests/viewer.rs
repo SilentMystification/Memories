@@ -124,6 +124,16 @@ impl Test {
         write: impl Fn(&Path),
         start: impl Fn(&Path) -> Engine,
     ) -> Option<Self> {
+        Self::with_shown(pixels, [count; 2], write, start)
+    }
+
+    /// The same if some of them are shown as one.
+    fn with_shown(
+        pixels: [u32; 2],
+        [count, shown]: [usize; 2],
+        write: impl Fn(&Path),
+        start: impl Fn(&Path) -> Engine,
+    ) -> Option<Self> {
         let gpu = Gpu::for_test()?;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
@@ -165,7 +175,7 @@ impl Test {
             _dir: dir,
         };
         test.until("import", |t| {
-            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == count
+            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == shown
         });
         // The notice about the result comes and goes, quickly here.
         test.step = 0.2;
@@ -7780,4 +7790,94 @@ fn one_picture_is_shown_on_several_screens() {
         assert!(other < 400 * width / 100, "{corner:?}: {other}");
     }
     assert!(Canvas::new(&test.gpu, format, [1 << 20, 100]).is_none());
+}
+
+/// The one in the middle stands for a burst, until the user chooses another one.
+#[test]
+fn another_shot_stands_for_a_burst() {
+    const BURST: u64 = 954;
+    const BURST_TOP: u64 = 1735;
+    let write = |photos: &Path| {
+        for seed in 0..6u64 {
+            // The last one is alone, and picked.
+            let taken = match seed {
+                5 => "2024:06:02 12:00:00".to_owned(),
+                _ => format!("2024:06:01 12:00:0{seed}"),
+            };
+            let file = jpeg(&JpegSpec {
+                width: 600,
+                height: 400,
+                seed,
+                exif: Some(Exif {
+                    make: "Test",
+                    model: "One",
+                    taken: &taken,
+                    orientation: 1,
+                    gps: None,
+                    shot: None,
+                }),
+                ..Default::default()
+            });
+            std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
+        }
+    };
+    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, Arc::new(|| {}));
+    // Two pictures of six photos.
+    let Some(mut test) = Test::with_shown(UNSEEN, [6, 2], write, start) else {
+        return;
+    };
+    let burst = |t: &Test| -> (memories_engine::PhotoId, Vec<memories_engine::PhotoId>) {
+        let (top, all) = t.viewer.scene().bursts.iter().next().unwrap();
+        (*top, all.clone())
+    };
+    let (top, all) = burst(&test);
+    assert_eq!((all.len(), top), (5, all[2]), "the middle");
+    let place = |t: &Test, photo| {
+        let scene = t.viewer.scene();
+        (0..scene.base.len()).find(|i| scene.photo_id(*i) == photo)
+    };
+    let alone = (0..2)
+        .find(|i| test.viewer.scene().photo_id(*i) != top)
+        .unwrap();
+    let alone = test.viewer.scene().photo_id(alone);
+    let at = test.viewer.photo_position(place(&test, alone).unwrap());
+    test.menu(Mouse, at);
+    test.tap_control(Mouse, 952);
+    test.until("picked", |t| t.viewer.scene().marks.contains_key(&alone));
+    for (kind, wanted) in [(Mouse, all[4]), (Touch, all[0])] {
+        let (top, _) = burst(&test);
+        let at = test.viewer.photo_position(place(&test, top).unwrap());
+        test.menu(kind, at);
+        assert!(!test.there(BURST_TOP), "only among the shots");
+        test.viewer.take_actions();
+        // The tab has to be there before the engine answers.
+        let button = test.center(BURST);
+        test.input(Input::Down(kind, 7, button));
+        test.input(Input::Up(kind, 7, button));
+        test.frame();
+        let actions = test.viewer.take_actions();
+        let [Action::OpenTab(id, _)] = actions[..] else {
+            panic!("no tab: {actions:?}")
+        };
+        let view = Viewer::with_id(&test.shared, id, SIZE.map(|side| side as f32), 1.0);
+        let main = std::mem::replace(&mut test.viewer, view);
+        test.windows.push(main);
+        test.until("the shots", |t| t.viewer.scene().base.len() == 5);
+        test.rest();
+        let at = test.viewer.photo_position(place(&test, wanted).unwrap());
+        test.menu(kind, at);
+        test.tap_control(kind, BURST_TOP);
+        test.viewer = test.windows.pop().unwrap();
+        test.until("the other one", |t| {
+            t.viewer.scene().bursts.contains_key(&wanted)
+        });
+        test.rest();
+        // Only one of them is picked, and nothing changes for other photos.
+        let marks = &test.viewer.scene().marks;
+        let picked = |id: &memories_engine::PhotoId| {
+            marks.get(id).is_some_and(|mark| mark.picked == Some(true))
+        };
+        assert!(picked(&alone));
+        assert_eq!(all.iter().filter(|id| picked(id)).count(), 1);
+    }
 }

@@ -23,7 +23,7 @@ pub struct Menu {
     /// Of the entries, if the window is too small for all of them.
     page: usize,
     /// Offers new windows besides new tabs, and what was copied from another photo.
-    offers: [bool; 2],
+    offers: [bool; 3],
     fade: Fade,
 }
 
@@ -115,6 +115,8 @@ pub enum Choice {
     Merge(usize, bool),
     /// All photos of the same burst.
     Burst(usize),
+    /// This one stands for its burst.
+    BurstTop(usize),
     /// 0 takes them away.
     Stars(usize, u8),
     Color(usize, Option<u8>),
@@ -150,6 +152,7 @@ const TAG_GROUP: Id = 951;
 const PICK: Id = 952;
 const REJECT: Id = 953;
 const BURST: Id = 954;
+pub const BURST_TOP: Id = 1735;
 /// One for each format.
 const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
@@ -196,7 +199,7 @@ impl Menu {
         photo: Option<usize>,
         group: Option<u32>,
         many: usize,
-        offers: [bool; 2],
+        offers: [bool; 3],
     ) -> Option<Self> {
         let entries = Self::entries(scene, photo, group, many, offers);
         (!entries.is_empty()).then_some(Self {
@@ -223,7 +226,7 @@ impl Menu {
         photo: Option<usize>,
         group: Option<u32>,
         many: usize,
-        [windows, copied]: [bool; 2],
+        [windows, copied, of_burst]: [bool; 3],
     ) -> Vec<Entry> {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
@@ -286,6 +289,15 @@ impl Menu {
                     false => (format!("Merge {} exposures", shots.len()), true),
                 };
                 add(MERGE, &label, Choice::Merge(index, merge));
+            }
+            let mark = scene.marks.get(&scene.photo_id(index));
+            let picked = mark.is_some_and(|mark| mark.picked == Some(true));
+            if of_burst && !picked && many < 2 {
+                add(
+                    BURST_TOP,
+                    "Show this one for the burst",
+                    Choice::BurstTop(index),
+                );
             }
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());

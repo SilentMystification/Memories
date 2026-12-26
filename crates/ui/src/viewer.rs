@@ -209,6 +209,8 @@ pub struct Viewer {
     scale: f32,
     /// Parts of the window that the system covers: left, top, right, bottom.
     insets: [f32; 4],
+    /// It shows all shots of one burst.
+    of_burst: bool,
     /// See [`Viewer::set_room`].
     room: Option<[f32; 2]>,
     /// Parts of the window beyond the edge of the screen, in the same order.
@@ -350,6 +352,7 @@ impl Viewer {
         let scale = fitting_scale(size, scale);
         Self {
             id,
+            of_burst: shared.is_burst(id),
             base: Base::new(&shared.gpu),
             arriving: None,
             shapes: Shapes::default(),
@@ -2168,8 +2171,8 @@ impl Viewer {
     }
 
     /// For the photo and the innermost group at a place in the window.
-    fn offers(&self) -> [bool; 2] {
-        [self.windows, self.has_copied]
+    fn offers(&self) -> [bool; 3] {
+        [self.windows, self.has_copied, self.of_burst]
     }
 
     fn open_menu(&mut self, at: Point) {
@@ -2962,6 +2965,23 @@ impl Viewer {
                     criteria: Vec::new(),
                 };
                 self.open_view(shared, view, window);
+                shared.burst_opened();
+            }
+            Choice::BurstTop(index) => {
+                let photo = self.scene.photo_id(index);
+                // Only one of them can be.
+                let marks = &self.scene.marks;
+                let picked = |id: &PhotoId| marks.get(id).is_some_and(|m| m.picked == Some(true));
+                let shown = (0..self.scene.layout.photos.len()).map(|i| self.scene.photo_id(i));
+                let others: Vec<PhotoId> = shown.filter(|id| *id != photo && picked(id)).collect();
+                if let Some(field) = self.scene.snapshot.fields.flags() {
+                    if !others.is_empty() {
+                        shared.engine.clear(others, field);
+                    }
+                }
+                let (field, value) = (fields::FLAG, fields::PICKED);
+                shared.engine.assign(vec![photo], field, value);
+                self.show_message("It stands for the burst now".into());
             }
             Choice::Merge(index, true) => {
                 let mut photos = self.acted_on(index);
