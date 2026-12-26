@@ -2,11 +2,12 @@
 //! keeps both together. Pictures are decoded by the GPU where it can.
 
 use super::{open, start, text};
+use crate::jumps::{Jumps, Now, Step};
 use crate::player::{Ask, Next, Stage};
 use crate::Picture;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, BSTR};
 use windows::Win32::Foundation::{HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{
@@ -24,7 +25,8 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
     MFCreateAttributes, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_CALLBACK,
     MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
-    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
+    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 
@@ -277,13 +279,10 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
     let mut last = None;
     // The picture that is there is wanted again, at another size.
     let mut again = false;
-    // Where to jump next, in milliseconds. One that is sent while the engine still jumps can
-    // get lost, and a finger on the line sends many.
-    let mut jump: Option<u32> = None;
+    let mut jumps = Jumps::default();
+    let mut duration = 0;
     loop {
-        // SAFETY: no conditions.
-        let jumping = unsafe { player.IsSeeking().as_bool() };
-        let waiting = wishes.playing || jump.is_some() || jumping;
+        let waiting = wishes.playing || jumps.is_busy();
         let wait = if waiting { PLAYING } else { STILL };
         let next = stage.next(wait);
         // SAFETY: all calls get valid values.
@@ -303,7 +302,8 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                     });
                 }
                 Next::Ask(Ask::Seek(at)) => {
-                    (wishes.at, jump) = (at, Some(at));
+                    wishes.at = at;
+                    jumps.ask(at);
                     stage.tell(|state| (state.position, state.ended) = (at, false));
                     continue;
                 }
@@ -340,13 +340,19 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                         if length.is_finite() && length > 0.0 {
                             state.duration = (length * 1000.0) as u32;
                         }
+                        duration = state.duration;
                     });
                     // As it was on the device before this one.
                     let _ = player.SetVolume(wishes.volume.into());
-                    jump = (wishes.at > 0).then_some(wishes.at);
+                    if wishes.at > 0 {
+                        jumps.ask(wishes.at);
+                    }
                     if wishes.playing {
                         let _ = player.Play();
                     }
+                }
+                if event == MF_MEDIA_ENGINE_EVENT_SEEKED.0 as u32 {
+                    jumps.arrived();
                 }
                 if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 {
                     wishes.playing = false;
@@ -360,11 +366,24 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
             if native.contains(&0) {
                 continue;
             }
-            if !player.IsSeeking().as_bool() {
-                if let Some(at) = jump.take() {
+            let position = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
+            let step = jumps.step(&Now {
+                time: Instant::now(),
+                seeking: player.IsSeeking().as_bool(),
+                position,
+                duration,
+                playing: wishes.playing,
+            });
+            match step {
+                Step::Go(at) => {
                     let _ = player.SetCurrentTime(at as f64 / 1000.0);
                     continue;
                 }
+                Step::Arrived => {
+                    wishes.at = position;
+                    stage.tell(|state| state.position = position);
+                }
+                Step::Wait | Step::Nothing => {}
             }
             // Fails if there is no new one, too.
             let new = player.OnVideoStreamTick().ok();
@@ -386,7 +405,7 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
                 }
             }
             // Until it is there, the place that was asked for counts.
-            if jump.is_none() && !player.IsSeeking().as_bool() {
+            if !jumps.is_busy() && !player.IsSeeking().as_bool() {
                 let now = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
                 wishes.at = now;
                 stage.tell(|state| state.position = now);

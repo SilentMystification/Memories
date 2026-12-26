@@ -6,6 +6,8 @@
 
 mod avi;
 mod h264;
+#[cfg(any(windows, test))]
+mod jumps;
 mod mp4;
 mod mts;
 mod picture;
