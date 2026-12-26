@@ -123,6 +123,26 @@ fn use_all(c: &Catalog) {
     c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
     c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();
 
+    let found = crate::FoundFace {
+        rect: [1, 2, 3, 4],
+        sure: 90,
+    };
+    let faces = c.set_faces(vec![(ids[0], 1, vec![found])]).wait().unwrap();
+    let told = crate::FaceTold {
+        person: Some(1),
+        not: [2].into(),
+        ignored: false,
+    };
+    c.tell_faces(vec![(faces[0][0], told)]).wait().unwrap();
+    c.set_faces(vec![(ids[0], 1, vec![found])]).wait().unwrap();
+    c.tell_faces(vec![(faces[0][0], Default::default())])
+        .wait()
+        .unwrap();
+    c.set_faces(vec![(ids[0], 1, vec![])]).wait().unwrap();
+    c.unseen_faces(PhotoId(0), 9).unwrap();
+    c.seen_faces().unwrap();
+    c.forget_faces(true).wait().unwrap();
+
     let before = c.snapshot().fields;
     let rome = c.assign(ids.clone(), "Group", "Rome").wait().unwrap();
     let italy = c.assign(ids.clone(), "Group", "Italy").wait().unwrap();

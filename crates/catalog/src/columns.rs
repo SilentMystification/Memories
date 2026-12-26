@@ -189,6 +189,8 @@ pub struct Columns {
     pub pairs: Pairs,
     /// What the user has written about photos.
     pub notes: Texts,
+    /// Faces that were found, if the user wants that.
+    pub faces: crate::Faces,
     /// What other programs have written into the files.
     pub captions: Texts,
 }
@@ -318,6 +320,9 @@ impl Columns {
             let mut left = (*self.facts).clone();
             left.retain(|photo, _| !gone(photo));
             self.facts = Arc::new(left);
+        }
+        if self.faces.values().any(|face| gone(&face.photo)) {
+            Arc::make_mut(&mut self.faces).retain(|_, face| !gone(&face.photo));
         }
         for texts in [&mut self.notes, &mut self.captions] {
             if texts.keys().any(gone) {

@@ -10,6 +10,7 @@ mod clocks;
 mod column;
 mod columns;
 mod edits;
+mod faces;
 mod facts;
 pub mod fields;
 mod graph;
@@ -28,6 +29,7 @@ pub use columns::{
     NO_DEVICE, NO_LOCATION,
 };
 pub use edits::{AllEdited, Edited};
+pub use faces::{Face, FaceNumbers, FaceTold, Faces, FoundFace, Looked, People, Unseen, PERSON};
 pub use facts::{Fact, Facts};
 pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};

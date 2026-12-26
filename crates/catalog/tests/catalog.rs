@@ -1718,3 +1718,118 @@ fn a_merged_group_is_never_inside_itself() {
     assert_eq!(has(outer), [thing(middle)]);
     assert!(has(middle).is_empty());
 }
+
+#[test]
+fn faces_and_what_the_user_said_about_them_are_kept() {
+    use memories_catalog::{FaceNumbers, FaceTold, FoundFace, People, PERSON};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let c = Catalog::open(&path).unwrap();
+    let folder = c.add_folder("/p".into()).wait().unwrap();
+    let new = ["0", "1", "2"].map(photo).to_vec();
+    let ids = c.put_photos(folder, new).wait().unwrap();
+    let unseen = |c: &Catalog| -> Vec<PhotoId> {
+        let all = c.unseen_faces(PhotoId(0), 9).unwrap();
+        all.into_iter().map(|unseen| unseen.photo).collect()
+    };
+    assert_eq!(unseen(&c), ids);
+    let keys: Vec<u64> = c
+        .unseen_faces(PhotoId(0), 9)
+        .unwrap()
+        .iter()
+        .map(|u| u.source_key)
+        .collect();
+    let face = |x: u16| FoundFace {
+        rect: [x, 1000, 5000, 6000],
+        sure: 90,
+    };
+    let looked = vec![
+        (ids[0], keys[0], vec![face(1000), face(30_000)]),
+        (ids[1], keys[1], vec![face(1000)]),
+        (ids[2], keys[2], vec![]),
+    ];
+    let faces = c.set_faces(looked).wait().unwrap();
+    assert_eq!(faces.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1, 0]);
+    assert!(unseen(&c).is_empty());
+    assert_eq!(c.seen_faces().unwrap(), 3);
+
+    // Two people, of whom one becomes part of the other.
+    let anna = c.assign(vec![ids[0]], PERSON, "Anna").wait().unwrap();
+    let ann = c.assign(vec![ids[1]], PERSON, "Ann").wait().unwrap();
+    let told = |person| FaceTold {
+        person: Some(person),
+        ..Default::default()
+    };
+    let not_ann = FaceTold {
+        not: [ann].into(),
+        ..Default::default()
+    };
+    let say = vec![
+        (faces[0][0], told(anna)),
+        (faces[1][0], told(ann)),
+        (faces[0][1], not_ann),
+        (9999, told(anna)),
+    ];
+    c.tell_faces(say).wait().unwrap();
+    let who = |c: &Catalog, face: u32| {
+        let snapshot = c.snapshot();
+        let people = People::new(&snapshot.fields);
+        people.of(&snapshot.photos.faces[&face])
+    };
+    assert_eq!(
+        (who(&c, faces[0][0]), who(&c, faces[1][0])),
+        (Some(anna), Some(ann))
+    );
+    c.change_merges(vec![Step::Merge(ann, anna)])
+        .wait()
+        .unwrap();
+    assert_eq!(who(&c, faces[1][0]), Some(anna), "both are her");
+    let snapshot = c.snapshot();
+    let other = &snapshot.photos.faces[&faces[0][1]];
+    assert!(People::new(&snapshot.fields).is_not(other, anna));
+    c.change_merges(vec![Step::Separate(ann)]).wait().unwrap();
+    assert_eq!(
+        (who(&c, faces[0][0]), who(&c, faces[1][0])),
+        (Some(anna), Some(ann))
+    );
+
+    // Another model finds nearly the same, one more, and misses two.
+    let again = vec![
+        (ids[0], keys[0], vec![face(1300), face(50_000)]),
+        (ids[1], keys[1], vec![]),
+    ];
+    let second = c.set_faces(again).wait().unwrap();
+    assert_eq!(second[0][0], faces[0][0], "the same face");
+    assert_ne!(second[0][1], faces[0][1]);
+    let all = c.snapshot().photos.faces.clone();
+    assert!(all.contains_key(&faces[1][0]), "the user has confirmed it");
+    assert!(!all.contains_key(&faces[0][1]));
+    drop(c);
+    let c = Catalog::open(&path).unwrap();
+    assert_eq!(c.snapshot().photos.faces, all);
+
+    // The numbers have a file of their own, for one model.
+    let file = dir.path().join(FaceNumbers::FILE);
+    let numbers = FaceNumbers::open(&file, "a").unwrap();
+    let some = [(faces[0][0], vec![1, -2, 127]), (12_345, vec![0; 3])];
+    numbers.put(&some).unwrap();
+    numbers.clear_up(&all).unwrap();
+    drop(numbers);
+    let known = FaceNumbers::open(&file, "a").unwrap().all().unwrap();
+    assert_eq!(known, [some[0].clone()].into());
+    assert!(FaceNumbers::open(&file, "b")
+        .unwrap()
+        .all()
+        .unwrap()
+        .is_empty());
+
+    c.forget_faces(false).wait().unwrap();
+    assert_eq!(
+        (unseen(&c), c.snapshot().photos.faces.len()),
+        (ids.clone(), all.len())
+    );
+    c.remove_value(anna).wait().unwrap();
+    assert_eq!(who(&c, faces[0][0]), None, "she was deleted");
+    c.forget_faces(true).wait().unwrap();
+    assert!(c.snapshot().photos.faces.is_empty());
+}

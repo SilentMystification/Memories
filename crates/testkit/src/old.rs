@@ -3,6 +3,9 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TABLE face_seen;
+DROP TABLE face_not;
+DROP TABLE face;
 DROP TABLE merged_photo;
 DROP TABLE merged;
 DROP TABLE note;
