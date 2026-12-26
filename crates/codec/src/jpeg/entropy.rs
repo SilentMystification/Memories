@@ -76,6 +76,16 @@ impl Scan {
         let mut first_mcu = 0;
         let mut i = 0;
         loop {
+            // Eight bytes at once while none of them is special.
+            while let Some(some) = data[i..].first_chunk::<8>() {
+                let word = u64::from_ne_bytes(*some);
+                const ONES: u64 = u64::MAX / 0xFF;
+                if (!word).wrapping_sub(ONES) & word & (ONES << 7) != 0 {
+                    break;
+                }
+                bytes.extend_from_slice(some);
+                i += 8;
+            }
             // Running out of data counts as the end; missing blocks are caught later.
             let marker = match data.get(i..) {
                 Some([0xFF, 0x00, ..]) => {

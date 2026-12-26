@@ -126,7 +126,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Select a photo, at any zoom | tap | click | |
 | Open the selected photo in the whole window | menu | menu | Enter |
 | Go to a group | tap beside its photos | click | |
-| Show a photo as large as its largest thumbnail. Beside the photos: nothing | double tap | double click | |
+| Show a photo as large as its largest thumbnail, and again: in the whole window. Beside the photos: nothing | double tap | double click | |
 | In a window for one photo: its real pixels, or all of it | double tap | double click | + and - |
 | Next photo | | | left, right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |

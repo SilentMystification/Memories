@@ -6,7 +6,7 @@ use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
-use crate::gpu_import::{Importers, Prepared};
+use crate::gpu_import::{self, Importers, Prepared};
 use crate::lightroom::{self, Outcome};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
@@ -487,8 +487,10 @@ impl Context {
                     if self.became_damaged(*photo, &file) {
                         return None;
                     }
-                    if !cpu_only && self.importers.usable() {
-                        if let Some(job) = prepare(target, &file) {
+                    let urgent = job.priority > memories_core::Priority::Import;
+                    let place = || self.importers.place(urgent);
+                    if let Some(place) = (!cpu_only).then(place).flatten() {
+                        if let Some(job) = prepare(target, &file, place) {
                             return Some(Made::Prepared(Box::new(job)));
                         }
                     }
@@ -1321,6 +1323,8 @@ pub(crate) struct Target {
 
 /// A photo waiting for a GPU.
 pub(crate) struct GpuJob {
+    /// Free for another photo once this one is made.
+    _place: gpu_import::Place,
     target: Target,
     size: (u32, u32),
     hash: ContentHash,
@@ -1340,7 +1344,7 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 }
 
 /// `None` if the GPU decoder does not support the file.
-fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
+fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> Option<GpuJob> {
     let _scope = scope("prepare for the GPU");
     let picture = picture(file)?;
     let header = Header::parse(picture).ok()?;
@@ -1348,6 +1352,7 @@ fn prepare(target: Target, file: &[u8]) -> Option<GpuJob> {
     let metadata = Metadata::parse(file)?;
     let size = (metadata.width, metadata.height);
     Some(GpuJob {
+        _place: place,
         target,
         size,
         hash: content_hash(file),

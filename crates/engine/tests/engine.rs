@@ -1828,10 +1828,13 @@ fn bursts_show_their_best_photo() {
     ui.engine.add_folder(photos.clone());
     ui.until_imported(7);
     assert!(ui.scene.bursts.is_empty(), "only if the user wants it");
+    let whole = ui.scene.layout.groups[0].radius;
     let mut new = ui.preferences.clone().unwrap();
     new.bursts = true;
     ui.engine.set_preferences(new.clone());
     ui.until("bursts", |ui| ui.scene.base.len() == 3);
+    let radius = ui.scene.layout.groups[0].radius;
+    assert!(radius < whole * 0.85, "a hole is left: {radius} of {whole}");
     let ids = ui.scene.snapshot.photos.id.to_vec();
     let shots: Vec<_> = ui.scene.bursts.values().cloned().collect();
     assert_eq!(shots, [ids[..5].to_vec()]);

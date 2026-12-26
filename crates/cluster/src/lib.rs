@@ -5,6 +5,7 @@
 
 mod criteria;
 mod motion;
+mod near;
 mod pack;
 mod pattern;
 mod scatter;
@@ -53,8 +54,9 @@ pub struct Photos<'a> {
     /// The fields among the criteria. Others are ignored, and photos have no
     /// value in one that is not here.
     pub fields: &'a [Field],
-    /// Rows of files that show the same picture as another one, ascending. They are not
-    /// shown and, unlike what is only hidden, give up their slots.
+    /// Rows of files that another one stands for, ascending: the same picture, or one of
+    /// the same burst. They are not shown and, unlike what is only hidden, give up their
+    /// slots.
     pub copies: &'a [u32],
 }
 

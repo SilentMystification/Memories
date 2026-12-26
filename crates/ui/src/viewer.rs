@@ -837,8 +837,12 @@ impl Viewer {
                 if self.is_single() {
                     self.camera.toggle_detail(at);
                 } else if let Some(index) = self.photo_under(at) {
-                    let max = shared.preferences.settings.max_thumb;
-                    self.enlarge(index, max.px() as f64);
+                    let max = shared.preferences.settings.max_thumb.px() as f64;
+                    if self.focused == Some(index) && self.is_enlarged(index, max) {
+                        self.open_photo(Some(index));
+                    } else {
+                        self.enlarge(index, max);
+                    }
                 }
             }
             Gesture::LongPress(_) if self.close_arrival() || self.close_picker() => {}
@@ -874,6 +878,18 @@ impl Viewer {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.fly_to_size(x, y, size, pixels);
         self.opened_zoom = self.camera.target().zoom;
+    }
+
+    /// Whether a photo is as large as [`Viewer::enlarge`] makes it, but does not fill the
+    /// window yet.
+    fn is_enlarged(&self, index: usize, pixels: f64) -> bool {
+        let photo = &self.scene.base[index];
+        let [width, height] = [photo.width as f64, photo.height as f64];
+        let mut whole = self.camera.clone();
+        whole.fly_to(0.0, 0.0, width, height);
+        let zoom = self.camera.target().zoom;
+        let size = zoom * width.max(height);
+        size >= pixels * 0.9 && zoom < whole.target().zoom * 0.99
     }
 
     /// Selects a photo without moving anything. Returns false where a tap does
@@ -1871,6 +1887,7 @@ impl Viewer {
             movement,
             asked: &self.loading,
             focused: self.focused,
+            selected: self.selected,
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };

@@ -10,8 +10,9 @@ use memories_engine::PhotoId;
 use std::collections::HashMap;
 
 /// A photo that the view zooms in on is loaded from this share of its largest
-/// thumbnail on, so that the original is there when the thumbnail runs out.
-pub const LEAD: f32 = 0.6;
+/// thumbnail on, so that the original is there when the thumbnail runs out. A quick zoom
+/// from there on takes about as long as decoding.
+pub const LEAD: f32 = 0.3;
 /// Most photos for which loading starts while the view moves.
 const HEADED: usize = 2;
 
@@ -141,9 +142,9 @@ mod tests {
     fn starts_before_the_thumbnail_runs_out_when_zooming_in() {
         use Movement::*;
         let small = |longest| vec![photo(1, longest, 0.0)];
-        assert_eq!(choose_from(small(300.0), ZoomingIn, &[]), []);
+        assert_eq!(choose_from(small(150.0), ZoomingIn, &[]), []);
         // One load that lasts, not one of the size that is needed right now.
-        assert_eq!(choose_from(small(320.0), ZoomingIn, &[]), [(1, 2048)]);
+        assert_eq!(choose_from(small(160.0), ZoomingIn, &[]), [(1, 2048)]);
         assert_eq!(choose_from(small(320.0), Rest, &[]), []);
         assert_eq!(choose_from(small(320.0), Flying, &[]), []);
         assert_eq!(choose_from(small(3000.0), Flying, &[]), [(1, 4096)]);

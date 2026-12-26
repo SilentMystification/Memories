@@ -454,10 +454,10 @@ pub(crate) fn build(
     let step = scope("layout: numbers").of(once.len());
     let numbers = Numbers::count(&photos, &once, &versions, &marks);
     drop(step);
-    let bursts = if bursts && !all {
+    let (bursts, others) = if bursts && !all {
         without_bursts(&photos, &mut once, &marks)
     } else {
-        HashMap::new()
+        Default::default()
     };
     let finish = |scene: &mut Scene| {
         scene.spacing = spacing;
@@ -481,7 +481,7 @@ pub(crate) fn build(
                     let whole = whole();
                     let mut input = whole.photos(&fields, &located, &trip_keys);
                     let copies = versions.values().flat_map(|rows| &rows[1..]);
-                    let mut copies: Vec<u32> = copies.copied().collect();
+                    let mut copies: Vec<u32> = copies.chain(&others).copied().collect();
                     copies.sort_unstable();
                     input.copies = &copies;
                     Arc::new(layout(input, &once, &criteria, slots, places, share))
@@ -963,12 +963,12 @@ const BURST_PHOTOS: usize = 3;
 /// Leaves one photo of each burst: of the same camera, in the same format, and hardly
 /// any time between them. Picked ones come first, then those with the most stars, and
 /// then the largest file, because blurred pictures compress better. Rejected ones are
-/// the last choice.
+/// the last choice. Returns the bursts by that photo, and the rows of all others.
 fn without_bursts(
     photos: &Columns,
     shown: &mut Vec<u32>,
     marks: &HashMap<PhotoId, Mark>,
-) -> HashMap<PhotoId, Vec<PhotoId>> {
+) -> (HashMap<PhotoId, Vec<PhotoId>>, HashSet<u32>) {
     let camera = |row: u32| {
         let i = row as usize;
         let upright = photos.height[i] > photos.width[i];
@@ -999,7 +999,7 @@ fn without_bursts(
         out.insert(id(best), burst.iter().map(|&row| id(row)).collect());
     }
     shown.retain(|row| !hidden.contains(row));
-    out
+    (out, hidden)
 }
 
 /// The best version of a picture may have lost its date or camera. A copy that

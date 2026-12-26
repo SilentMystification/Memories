@@ -2,7 +2,10 @@
 //! by d3-hierarchy. Circles go, in order, to the free place nearest the origin,
 //! so appending a circle never moves the earlier ones.
 
+use crate::near::Near;
 use crate::pattern::random;
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Circle {
@@ -166,6 +169,13 @@ pub fn pack_closely(circles: &mut [Circle]) {
     if (4..=FEW).contains(&count) {
         squeeze(&mut best);
     }
+    if count > FEW {
+        let mut filled = circles.to_vec();
+        fill_gaps(&mut filled);
+        if enclose(&filled).r < radius {
+            best = filled;
+        }
+    }
     circles.copy_from_slice(&best);
 }
 
@@ -251,6 +261,90 @@ fn fill(circles: &mut [Circle]) {
             }
         }
         (new.x, new.y) = at;
+    }
+}
+
+/// Sizes this close to each other look for gaps together.
+const ALIKE: f64 = 1.03;
+
+/// Places circles one by one, large ones first, each in the free spot closest to the
+/// middle. Unlike with [`pack`], small ones fill the gaps between large ones.
+fn fill_gaps(circles: &mut [Circle]) {
+    let mut order: Vec<usize> = (0..circles.len()).collect();
+    order.sort_by(|&a, &b| circles[b].r.total_cmp(&circles[a].r));
+    let mut placed: Vec<Circle> = Vec::with_capacity(circles.len());
+    let mut near = Near::new();
+    // Pairs that something might fit between, each on one side, and what was in the way
+    // there the last time. It is likely in the way of the next size as well.
+    let mut pairs: Vec<[u32; 3]> = Vec::new();
+    let spot = |placed: &[Circle], [a, b, _]: [u32; 3], r: f64| {
+        let mut spot = Circle { x: 0.0, y: 0.0, r };
+        touch(placed[b as usize], placed[a as usize], &mut spot);
+        spot
+    };
+    let out = |spot: Circle| spot.x * spot.x + spot.y * spot.y;
+    let size = |i: usize| (circles[i].r.max(1e-9).ln() / ALIKE.ln()).floor() as i64;
+    let sizes: Vec<i64> = order.iter().map(|&i| size(i)).collect();
+    let mut rest = &order[..];
+    for alike in sizes.chunk_by(|a, b| a == b) {
+        let alike = rest.split_off(..alike.len()).unwrap_or_default();
+        // The gaps for this size, the one closest to the middle first. One that turns
+        // out to be too small is not looked at again before the next size.
+        let r = circles[alike[0]].r;
+        let gap = |placed: &[Circle], index: usize, pair: [u32; 3]| {
+            let spot = spot(placed, pair, r);
+            let blocked = overlap(placed[pair[2] as usize], spot);
+            // Never negative, so the order of the bits is that of the numbers.
+            (!blocked).then(|| Reverse((out(spot).to_bits(), index)))
+        };
+        let gaps = pairs.iter().enumerate();
+        let mut gaps: BinaryHeap<_> = gaps.filter_map(|(i, &p)| gap(&placed, i, p)).collect();
+        for &i in alike {
+            let r = circles[i].r;
+            let mut new = loop {
+                let Some(Reverse((_, index))) = gaps.pop() else {
+                    // The first two, as there is always a gap at the edge.
+                    let edge = placed.iter().map(|c| c.x.hypot(c.y) + c.r + r);
+                    break Circle {
+                        x: edge.fold(0.0, f64::max),
+                        y: 0.0,
+                        r,
+                    };
+                };
+                let spot = spot(&placed, pairs[index], r);
+                let mut blocker = pairs[index][2];
+                let hits = |other: usize| {
+                    blocker = other as u32;
+                    overlap(placed[other], spot)
+                };
+                if !overlap(placed[pairs[index][2] as usize], spot) && !near.any(&spot, hits) {
+                    break spot;
+                }
+                pairs[index][2] = blocker;
+            };
+            new.r = r;
+            let index = placed.len() as u32;
+            // Circles that come later are not larger than this one.
+            let around = Circle { r: 3.0 * r, ..new };
+            let mut beside = Vec::new();
+            near.any(&around, |other| {
+                if overlap(placed[other], around) {
+                    beside.push(other as u32);
+                }
+                false
+            });
+            // In the same order every time, unlike the grids.
+            beside.sort_unstable();
+            placed.push(new);
+            near.add(index as usize, &new);
+            for other in beside {
+                for pair in [[index, other, other], [other, index, other]] {
+                    gaps.extend(gap(&placed, pairs.len(), pair));
+                    pairs.push(pair);
+                }
+            }
+            circles[i] = new;
+        }
     }
 }
 

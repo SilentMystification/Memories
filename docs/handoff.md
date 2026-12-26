@@ -2,6 +2,25 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Start here: 2026-12-26, from the laptop to the cloud
+Everything is on `cloud/location-grouping`; `main` has none of it yet. The goal of the user: all of it merged into `main` with all tests, which publishes v0.2.0, and a quick build to try.
+
+**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md`: `raw-reader` (Sony RAW), `stereo-photos` (both eyes of MPO files, tilting), `remove-duplicates`, `videos`, `timeline` (also "On this day" and camera clocks). `raw-reader` started at 264d488 and `stereo-photos` at f7d3a4e, the others at 8277d70. `raw-reader` was meant to raise the format of the catalog to 14: if another branch raises it too, give each its own step. Expect conflicts in `viewer.rs`, `coordinator.rs` and `scene.rs`. Merge one at a time and test after each.
+
+**Next, in this order:**
+1. **A faster change from the thumbnail to the photo.** The user sees it and wants to never see it, for photos of any camera. `crates/codec/src/jpeg/cpu.rs` decodes one JPEG on all cores and is right, but **not used by the app yet**. On the busy laptop a 24 MP photo at half size took 394 ms with the decoder of today, 834 ms with this one on one thread and 222 ms on 16 (example `one_photo`). To do: measure on an idle computer, make one thread as fast as zune-jpeg (codes and values in one lookup, integers and fewer steps in `Decoder::block`), remove the byte stuffing in parallel, then use it for `Work::Original` with threads that belong to `crates/scheduler`, because of the rule about thread pools. Everything that it does not support goes to zune-jpeg.
+2. Measure the other parts of that change: waiting for the load, decoding, upload, the fade of 0.18 s (`FADE` in `photos.rs`), and whether brightness or color differ between thumbnail and photo.
+3. In a sample of 400 large JPEGs of the user, all 202 of Sony cameras had a second picture of 1616 x 1080 inside (MPF segment, for which `stereo-photos` has a parser in `mpo.rs`). It could make their thumbnails much faster and be shown first. Only an addition: the user does not want to depend on it. Its shape must match the photo, and a damaged photo must still be noticed.
+4. The table `slot` holds one row for each photo and each grouping that was ever used: 298,056 rows for 32,895 photos, 11.6 of 18.5 MB. Forget groupings that were not used for long, and store the rest smaller. This needs a new format.
+5. `a_large_library_stays_fast`: "a keyword for a tenth of the photos" took 3.8 to 4.8 s, against 2.5 s at commit 48e9a23 and a limit of 2.5 s, on a busy laptop. Measure it on an idle computer first.
+6. Not started, wanted by the user: an offline map, sorting quickly with keys, similar photos (the best of many). After those, a trial with faces, only on the computer itself.
+
+**The processor and the GPU make thumbnails together** (`gpu_import.rs`, `Verdict::Helps`): tested, but the gain in the app was not measured. `gpu_speed` promised 66 photos/s instead of 54.
+
+**Tried: hardware for JPEGs.** With ffmpeg on the busy laptop, the block of the Intel GPU (Quick Sync) decoded 13 photos of 24 MP per second and the RTX 3050 through CUVID 4.7, against 54 of 21 MP for the processor. Not worth it for thumbnails. For playing videos the user wants the hardware of every platform.
+
+**Stars:** `★★★` finds exactly three now, because that is what the user expected. `stars>=3` finds more.
+
 ## Export, settings, imports and recovery
 Written 2026-12-26 on the user's laptop, on the branch `cloud/location-grouping`. See "Nothing is lost by a crash", "What the user looks at comes first", "Far out" and "Export" in `docs/architecture.md`, and `memory.md` for what the user asked for.
 
@@ -17,7 +36,6 @@ Written 2026-12-26 on the user's laptop, on the branch `cloud/location-grouping`
 
 **Known limits:**
 - If the process ends between the removal of a photo and its RAW file while both are moved under a new number, such as "a (2)", the RAW file can get another number. Nothing is lost.
-- Quick Sync could decode JPEGs for thumbnails on Intel GPUs. Not tried.
 
 ## Search, location and the catalog as a graph: cloud/location-grouping
 Written 2026-12-25 in the cloud. The catalog has format 13 now: **an older version of the app refuses to open a library that this one has opened.** Upgrading from formats 1 and 9 is tested; nothing is lost.

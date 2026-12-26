@@ -426,6 +426,8 @@ pub struct Look<'a> {
     pub asked: &'a HashMap<PhotoId, u32>,
     /// The photo that was opened, as an index into the scene.
     pub focused: Option<usize>,
+    /// The photo that was clicked, which is likely to be opened next.
+    pub selected: Option<usize>,
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
@@ -921,9 +923,53 @@ impl Photos {
             near: false,
         }));
         if !matches!(movement, Movement::ZoomingOut | Movement::Panning) && !whole {
+            self.want_opened(scene, look, wants);
             self.want_neighbors(scene, look, wants);
             self.want_all_of_it(scene, look, wants);
         }
+    }
+
+    /// The photo that was opened or only clicked, however small it still is. It is there
+    /// by the time it fills the window.
+    fn want_opened(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
+        let [w, h] = look.size;
+        let px = (w.max(h) as u32).next_power_of_two();
+        let clicked = look.selected.filter(|_| look.focused.is_none());
+        for (index, opened) in [(look.focused, true), (clicked, false)] {
+            let Some(index) = index.filter(|&i| i < scene.base.len()) else {
+                continue;
+            };
+            let photo = scene.photo_id(index);
+            let (width, height) = scene.photo_size(index);
+            if self.is_enough(photo, width.max(height), look, wants)
+                || !opened && self.used() + decoded_bytes(width, height, px) > self.limit
+            {
+                continue;
+            }
+            wants.push(Want {
+                photo,
+                source: Source::Original(look.asked.get(&photo).copied().unwrap_or(px)),
+                rank: 0,
+                near: !opened,
+            });
+        }
+    }
+
+    /// Nothing of this photo has to be loaded that is not here or asked for already.
+    /// `all` is its longest side.
+    fn is_enough(&self, photo: PhotoId, all: u32, look: &Look, wants: &[Want]) -> bool {
+        let asked = |want: &Want| want.photo == photo && matches!(want.source, Source::Original(_));
+        all <= stored_size(look.max, all).px()
+            || self.unreadable.contains(&photo)
+            || self.have(photo).is_some()
+            || wants.iter().any(asked)
+    }
+
+    /// Memory of all originals that are here or on their way to the GPU.
+    fn used(&self) -> u64 {
+        let held = self.originals.values().map(Sharp::bytes).sum::<u64>();
+        let arriving = self.arriving.iter();
+        held + arriving.map(|a| Texture::bytes(&a.texture)).sum::<u64>()
     }
 
     /// The photos before and after an open one, so that going to them is
@@ -941,9 +987,7 @@ impl Photos {
             return;
         }
         let px = (w.max(h) as u32).next_power_of_two();
-        let held = self.originals.values().map(Sharp::bytes).sum::<u64>();
-        let arriving = self.arriving.iter();
-        let mut used = held + arriving.map(|a| Texture::bytes(&a.texture)).sum::<u64>();
+        let mut used = self.used();
         let neighbors = [open.checked_add(1), open.checked_sub(1)];
         for index in neighbors.into_iter().flatten() {
             if index >= scene.base.len() {
@@ -951,23 +995,10 @@ impl Photos {
             }
             let photo = scene.photo_id(index);
             let (width, height) = scene.photo_size(index);
-            let all = width.max(height);
-            if all <= stored_size(look.max, all).px()
-                || self.unreadable.contains(&photo)
-                || self.have(photo).is_some()
-                || wants
-                    .iter()
-                    .any(|want| want.photo == photo && matches!(want.source, Source::Original(_)))
-            {
+            if self.is_enough(photo, width.max(height), look, wants) {
                 continue;
             }
-            // The smallest size that a JPEG is decoded to, which is enough.
-            let mut divisor = 1;
-            while divisor < 8 && all / (divisor * 2) >= px {
-                divisor *= 2;
-            }
-            let pixels = (width / divisor) as u64 * (height / divisor) as u64;
-            used += pixels * 16 / 3;
+            used += decoded_bytes(width, height, px);
             if used > self.limit {
                 break;
             }
@@ -1340,6 +1371,16 @@ impl Look<'_> {
         }
         rank
     }
+}
+
+/// Memory of the smallest size that a JPEG is decoded to of which the longest side has
+/// `px` pixels, with its smaller versions.
+fn decoded_bytes(width: u32, height: u32, px: u32) -> u64 {
+    let mut divisor = 1;
+    while divisor < 8 && width.max(height) / (divisor * 2) >= px {
+        divisor *= 2;
+    }
+    (width / divisor) as u64 * (height / divisor) as u64 * 16 / 3
 }
 
 fn fade(loaded: f64, now: f64) -> f32 {

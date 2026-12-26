@@ -319,9 +319,14 @@ fn a_double_tap_shows_a_photo_as_large_as_its_thumbnail() {
         assert!((longest(&test, 4) - 512.0).abs() < 1.0);
         let [x, y] = test.viewer.photo_position(4);
         assert!((x - 400.0).abs() < 1.0 && (y - 300.0).abs() < 1.0);
-        // From the whole window back to that size as well.
-        test.input(Input::Key(Key::Enter));
-        test.rest();
+        // The next one shows it in the whole window, and it is loaded by then.
+        let photo = test.viewer.scene().photo_id(4);
+        test.until("the whole photo", |t| {
+            t.shared.original_size(photo).is_some()
+        });
+        test.double_tap(kind, [400.0, 300.0]);
+        assert_eq!(test.viewer.focused(), Some(4), "{kind:?}");
+        // And from there back to that size.
         assert!(longest(&test, 4) > 600.0);
         test.double_tap(kind, [400.0, 300.0]);
         assert_eq!(test.viewer.focused(), Some(4), "{kind:?}");
@@ -3029,7 +3034,7 @@ fn originals_are_asked_for_while_the_camera_zooms_in() {
     assert_eq!(test.shared.originals_asked().len(), 1, "only this one");
 
     // Zooming on keeps the load that runs.
-    for _ in 0..6 {
+    for _ in 0..12 {
         test.wheel(4, 1.0);
         for _ in 0..4 {
             test.unheard();

@@ -65,7 +65,7 @@ fn is_stars(word: &str) -> bool {
     !word.is_empty() && word.chars().all(|c| c == '★')
 }
 
-/// Stars that a photo needs at least.
+/// Stars that a photo needs, no more and no less.
 fn stars(text: &str) -> usize {
     let word = text.split_whitespace().find(|word| is_stars(word));
     word.map_or(0, |word| word.chars().count())

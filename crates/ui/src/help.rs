@@ -38,7 +38,10 @@ pub const SHORTCUTS: [(&str, Rows); 5] = [
         "Photos",
         &[
             (&["Click"], "Select a photo"),
-            (&["Double click"], "Enlarge it"),
+            (
+                &["Double click"],
+                "Enlarge it, and again to fill the window",
+            ),
             (&["Enter"], "Open it in the whole window"),
             (&["←", "→"], "Next photo while one is open"),
             (&["Right click", "M"], "Menu"),

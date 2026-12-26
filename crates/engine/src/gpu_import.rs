@@ -1,8 +1,11 @@
 //! Making thumbnails on GPUs, with the CPU as judge and as fallback.
 //!
 //! Each GPU is tried on the user's own photos first: the CPU makes a few of the
-//! same thumbnails, and the GPU is used only if they look alike and it is
-//! faster. So a driver bug cannot fill the library with broken images.
+//! same thumbnails, and the GPU is used only if they look alike. So a driver bug
+//! cannot fill the library with broken images.
+//!
+//! One that is faster than the whole CPU gets all photos. A slower one helps: it gets
+//! some while it has room, and the CPU makes the others at the same time.
 //!
 //! Imports use their own device on each GPU, apart from the one that draws the
 //! window, so submitting work never makes drawing wait for a lock.
@@ -17,8 +20,8 @@ use memories_gpu::Gpu;
 use memories_log::{debug, warn};
 use memories_profile::scope;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Condvar, Mutex, OnceLock, PoisonError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Batches in progress, so that one is prepared while another runs.
@@ -30,6 +33,11 @@ pub const BATCH_BYTES: u64 = 96 << 20;
 const TRIAL_PHOTOS: usize = 4;
 /// A GPU needs a full load to show its speed.
 const TIMED_PHOTOS: usize = BATCH_PHOTOS / 2;
+/// How many times slower than the whole CPU a GPU may be. Preparing photos for one, and
+/// the power and memory that it shares with the CPU, cost more than a very slow one gives.
+const WORTHWHILE: u32 = 4;
+/// Photos on their way to GPUs that only help: what they work on, and one batch more.
+const AHEAD: usize = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
 /// Lowest similarity of a GPU thumbnail to that of the CPU, in decibels. Both
 /// are compressed, which alone accounts for differences of 30 to 35.
 const SIMILAR: f64 = 24.0;
@@ -73,8 +81,21 @@ pub(crate) struct Importers {
     returned: Condvar,
     /// No GPU is left to use.
     off: AtomicBool,
+    /// One is faster than the whole CPU.
+    fast: AtomicBool,
+    /// Places taken.
+    taken: Arc<AtomicUsize>,
     /// CPU workers, for judging whether a GPU is faster than all of them.
     workers: u32,
+}
+
+/// A place in the line for a GPU. Dropping it makes room for another photo.
+pub(crate) struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Relaxed);
+    }
 }
 
 /// BC1 data of each size, or `None` if the CPU has to make them.
@@ -87,6 +108,8 @@ enum Verdict {
     Untimed,
     /// The CPU could not read these photos either.
     Unknown,
+    /// Slower than the CPU, but worth having beside it.
+    Helps,
     Slower,
     Wrong,
 }
@@ -99,6 +122,8 @@ impl Importers {
             free: Mutex::new(Vec::new()),
             returned: Condvar::new(),
             off: AtomicBool::new(mode == GpuImport::Off),
+            fast: AtomicBool::new(mode == GpuImport::Any),
+            taken: Arc::default(),
             workers: workers as u32,
         }
     }
@@ -106,6 +131,18 @@ impl Importers {
     /// Whether preparing photos for a GPU makes sense.
     pub fn usable(&self) -> bool {
         !self.off.load(Relaxed)
+    }
+
+    /// A place for a photo, unless the CPU had better make it. The user waits for a
+    /// photo that is `urgent`, and a slow GPU takes long for a batch.
+    pub fn place(&self, urgent: bool) -> Option<Place> {
+        let fast = self.fast.load(Relaxed);
+        if !self.usable() || urgent && !fast {
+            return None;
+        }
+        let place = Place(self.taken.clone());
+        let before = self.taken.fetch_add(1, Relaxed);
+        (fast || before < AHEAD).then_some(place)
     }
 
     fn open(&self) -> &[Importer] {
@@ -170,7 +207,16 @@ impl Importers {
         let made = match result {
             Ok((made, Verdict::Trusted)) => {
                 if !importer.trusted.swap(true, Relaxed) {
+                    self.fast.store(true, Relaxed);
                     report(format!("Thumbnails are made by {name}"));
+                }
+                made
+            }
+            Ok((made, Verdict::Helps)) => {
+                if !importer.trusted.swap(true, Relaxed) && !self.fast.load(Relaxed) {
+                    report(format!(
+                        "Thumbnails are made by the processor, with help from {name}"
+                    ));
                 }
                 made
             }
@@ -264,8 +310,11 @@ impl Importers {
         let start = Instant::now();
         importer.make(photos);
         let gpu = start.elapsed() / photos.len() as u32;
-        if gpu < cpu_time / compared / self.workers {
+        let cpu = cpu_time / compared / self.workers;
+        if gpu < cpu {
             Verdict::Trusted
+        } else if gpu < cpu * WORTHWHILE {
+            Verdict::Helps
         } else {
             Verdict::Slower
         }
@@ -310,4 +359,28 @@ fn similarity(a: &Image, b: &Image) -> f64 {
     let squares = a.rgb.iter().zip(&b.rgb);
     let sum: f64 = squares.map(|(&a, &b)| (a as f64 - b as f64).powi(2)).sum();
     10.0 * (255.0f64.powi(2) / (sum / a.rgb.len() as f64).max(1e-3)).log10()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slow_gpu_gets_only_what_it_has_room_for() {
+        let importers = Importers::new(GpuImport::Real, 4);
+        assert!(importers.place(true).is_none(), "the user waits for it");
+        let mut places: Vec<Place> = (0..AHEAD).filter_map(|_| importers.place(false)).collect();
+        assert_eq!(places.len(), AHEAD);
+        assert!(importers.place(false).is_none());
+        places.pop();
+        assert!(importers.place(false).is_some());
+        // A fast one gets all.
+        importers.fast.store(true, Relaxed);
+        places.extend((0..100).filter_map(|_| importers.place(true)));
+        assert_eq!(places.len(), AHEAD + 99);
+        importers.off.store(true, Relaxed);
+        assert!(importers.place(false).is_none());
+        drop(places);
+        assert_eq!(importers.taken.load(Relaxed), 0);
+    }
 }

@@ -9,7 +9,7 @@
 //! - Dates: `2023`, `2023-05`, `2023-05-17`, `may`, `monday`, `weekend`, ranges such as
 //!   `2019..2022-05`, `before:2020`, `after:2020-05`, and `hour:18..21`.
 //! - Numbers: `stars`, `mp` (megapixels), `mb`, `width` and `height` with `:`, `>`, `<`,
-//!   `>=`, `<=` or a range. `★★★` means at least so many.
+//!   `>=`, `<=` or a range. `★★★` means exactly so many, and `stars>=3` at least.
 //! - `near:rome` is within 30 km, and `near:rome,100` within 100 km.
 //! - `is:` one of [`IS`].
 
@@ -330,7 +330,11 @@ fn tokens(text: &str) -> Vec<Token> {
             // "4 stars" is one thing.
             ("star" | "stars", Some(count)) => {
                 out.pop();
-                out.push(Token::Term(Term::Number(Number::Stars, count.into(), 5.0)));
+                out.push(Token::Term(Term::Number(
+                    Number::Stars,
+                    count.into(),
+                    count.into(),
+                )));
             }
             (word, _) => {
                 last_number = word.parse().ok().filter(|count| (0..=5).contains(count));
@@ -383,7 +387,8 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
         "" if !phrase => {
             let count = value.chars().count();
             if value.chars().all(|c| c == '★' || c == '*') {
-                return Term::Number(Number::Stars, count.min(5) as f64, 5.0);
+                let count = count.min(5) as f64;
+                return Term::Number(Number::Stars, count, count);
             }
             if value.contains("..") {
                 if let Some((from, to)) = dates(value) {
@@ -1092,7 +1097,8 @@ mod tests {
             ("weekend -berlin", &[0]),
             ("hour:22..4", &[1]),
             ("hour<12", &[0]),
-            ("★★", &[0]),
+            ("★★★★", &[0]),
+            ("★★", &[]),
             ("4 stars", &[0]),
             ("stars:1", &[2]),
             ("stars<4", &[1, 2, 3]),
@@ -1194,7 +1200,7 @@ mod tests {
             ("hour:9..12", &[0, 2]),
             ("time>=12", &[1, 2]),
             ("hour:23..9", &[0, 1]),
-            ("*", &[0, 2]),
+            ("*", &[2]),
             ("****", &[0]),
             ("★★★★★", &[]),
             ("rating:4", &[0]),
@@ -1203,7 +1209,7 @@ mod tests {
             ("stars>4", &[]),
             ("stars<=1", &[1, 2, 3]),
             ("stars:0", &[1, 3]),
-            ("0 stars", &[0, 1, 2, 3]),
+            ("0 stars", &[1, 3]),
             ("canon 1 star", &[0, 2]),
             ("mp:45", &[0, 2]),
             ("mp:12.19", &[]),

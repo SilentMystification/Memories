@@ -6,16 +6,21 @@
 //! large ones first, so that few have to look for one.
 //! New ones go near the group before them.
 
+use crate::near::Near;
 use crate::pack::{enclose, pack_closely, Circle};
 use memories_profile::scope;
-use std::collections::HashMap;
 
 /// Rounds of pushing neighbors aside.
 const ROUNDS: usize = 60;
-/// Once the arrangement needs this much more space than a new one, it is given
-/// up. A few groups are found again anywhere, and many of them fill gaps anyway.
-const LOOSEST: f64 = 1.7;
+/// Once the arrangement needs this much more space than a new one, it is given up. The
+/// user sees every gap between hundreds of days, and finds them by their labels.
+const LOOSEST: f64 = 1.13;
+/// A few are found again anywhere. For those in between, the edge is drawn in instead.
 const LOOSEST_FEW: f64 = 1.1;
+const LOOSEST_DRAWN: f64 = 1.35;
+/// The best that a new arrangement of many groups does: the share of the circle around
+/// all that they cover. While the old one is nearly as good, no new one has to be made.
+const DENSEST: f64 = 0.9;
 const FEW: usize = 40;
 /// From this much more space than a new arrangement on, groups at the edge are pushed
 /// inwards, until this much is left. A large new group stands out there otherwise.
@@ -28,75 +33,19 @@ const HOPELESS: f64 = 2.2;
 const STEP: f64 = 0.985;
 const STEP_ROUNDS: usize = 60;
 const PATIENCE: usize = 3;
-/// With more groups the edge stays as it is. They fill gaps well enough, and this
-/// would take long.
-const MOST_DRAWN: usize = 1000;
+/// With more groups the edge stays as it is, because this would take long.
+const MOST_DRAWN: usize = 400;
+/// Most that everything moves apart for the sake of a few that still overlap.
+const SPREAD: f64 = 1.08;
+/// Spots looked at in one search for free places. Among thousands of groups that have
+/// grown, small ones would look at millions. A new arrangement is faster by then.
+const MOST_SPOTS: usize = 200_000;
 /// Up to this many are compared with all others, which is faster than a grid.
 const ALL_PAIRS: usize = 1000;
 
 /// Circles this far into each other still count as apart, relative to the size of
 /// one. Places are saved with less precision than they are computed.
 const TOLERANCE: f64 = 1e-4;
-
-/// Finds circles near a place. They are kept in grids by size, because groups of
-/// one photo and of thousands are next to each other.
-struct Near {
-    grids: HashMap<i32, HashMap<(i32, i32), Vec<u32>>>,
-}
-
-impl Near {
-    fn new() -> Self {
-        Self {
-            grids: HashMap::new(),
-        }
-    }
-
-    /// Circles of up to this radius are in the same grid.
-    fn class(r: f64) -> i32 {
-        r.max(1e-6).log2().ceil() as i32
-    }
-
-    fn add(&mut self, index: usize, circle: &Circle) {
-        let class = Self::class(circle.r);
-        let cell = 2.0 * 2f64.powi(class);
-        let at = (
-            (circle.x / cell).floor() as i32,
-            (circle.y / cell).floor() as i32,
-        );
-        let grid = self.grids.entry(class).or_default();
-        grid.entry(at).or_default().push(index as u32);
-    }
-
-    /// Calls `visit` for all circles that may touch one, until it returns true.
-    /// Returns whether it did.
-    fn any(&self, circle: &Circle, mut visit: impl FnMut(usize) -> bool) -> bool {
-        for (class, grid) in &self.grids {
-            let largest = 2f64.powi(*class);
-            let cell = 2.0 * largest;
-            let reach = circle.r + largest;
-            let range =
-                |v: f64| ((v - reach) / cell).floor() as i32..=((v + reach) / cell).floor() as i32;
-            let (across, down) = (range(circle.x), range(circle.y));
-            let cells = across.clone().count() * down.clone().count();
-            if cells > grid.len() {
-                // A large circle among small ones.
-                if grid.values().flatten().any(|&i| visit(i as usize)) {
-                    return true;
-                }
-                continue;
-            }
-            for x in across {
-                for y in down.clone() {
-                    let found = grid.get(&(x, y)).into_iter().flatten();
-                    if found.copied().any(|i| visit(i as usize)) {
-                        return true;
-                    }
-                }
-            }
-        }
-        false
-    }
-}
 
 /// How far two circles are into each other.
 fn depth(a: &Circle, b: &Circle) -> f64 {
@@ -107,14 +56,10 @@ fn depth(a: &Circle, b: &Circle) -> f64 {
 /// somewhere before.
 pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
     let known = old.iter().flatten().count();
-    let mut fresh = circles.to_vec();
-    let step = scope("arrange: pack new");
-    pack_closely(&mut fresh);
-    drop(step);
     // Too little to be recognized.
     if known < 2 || known * 4 < circles.len() {
-        circles.copy_from_slice(&fresh);
-        return;
+        let _scope = scope("arrange: pack new");
+        return pack_closely(circles);
     }
     let mut order: Vec<usize> = (0..circles.len()).filter(|&i| old[i].is_some()).collect();
     order.sort_by(|&a, &b| circles[b].r.total_cmp(&circles[a].r));
@@ -131,7 +76,11 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
         }
     }
     push_apart(circles, &order);
-    let mut near = place_freely(circles, &order);
+    spread(circles, &order);
+    let mut spots = MOST_SPOTS;
+    let Some(mut near) = place_freely(circles, &order, &mut spots) else {
+        return pack_closely(circles);
+    };
     for i in 0..circles.len() {
         if old[i].is_some() {
             continue;
@@ -140,14 +89,27 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
         // before.
         let neighbor = circles[if i > 0 { i - 1 } else { order[0] }];
         let r = circles[i].r;
-        (circles[i].x, circles[i].y) = free_place(circles, &near, neighbor, r);
+        let Some(place) = free_place(circles, &near, neighbor, r, &mut spots) else {
+            return pack_closely(circles);
+        };
+        (circles[i].x, circles[i].y) = place;
         near.add(i, &circles[i]);
     }
     let loosest = if circles.len() <= FEW {
         LOOSEST_FEW
+    } else if circles.len() <= MOST_DRAWN {
+        LOOSEST_DRAWN
     } else {
         LOOSEST
     };
+    let whole = circles.iter().fold(0.0, area);
+    if circles.len() > FEW && enclose(circles).r <= LOOSE * (whole / DENSEST).sqrt() {
+        return;
+    }
+    let mut fresh = circles.to_vec();
+    let step = scope("arrange: pack new");
+    pack_closely(&mut fresh);
+    drop(step);
     let best = enclose(&fresh).r;
     let loose = LOOSE * best..HOPELESS * best;
     if circles.len() <= MOST_DRAWN && loose.contains(&enclose(circles).r) {
@@ -169,6 +131,7 @@ fn draw_in(circles: &mut [Circle], radius: f64) {
     let mut goal = around.r;
     let mut new = circles.to_vec();
     let mut useless = 0;
+    let mut spots = MOST_SPOTS;
     while best > radius && useless < PATIENCE {
         goal = (goal * STEP).max(radius);
         for _ in 0..STEP_ROUNDS {
@@ -185,7 +148,9 @@ fn draw_in(circles: &mut [Circle], radius: f64) {
             }
         }
         let mut done = new.clone();
-        place_freely(&mut done, &order);
+        if place_freely(&mut done, &order, &mut spots).is_none() {
+            return;
+        }
         let now = enclose(&done).r;
         if now < best * 0.998 {
             best = now;
@@ -197,8 +162,9 @@ fn draw_in(circles: &mut [Circle], radius: f64) {
     }
 }
 
-/// Gives circles that still overlap the closest free place, in this order.
-fn place_freely(circles: &mut [Circle], order: &[usize]) -> Near {
+/// Gives circles that still overlap the closest free place, in this order. `None` if
+/// that takes more than this many spots.
+fn place_freely(circles: &mut [Circle], order: &[usize], spots: &mut usize) -> Option<Near> {
     let mut near = Near::new();
     for &i in order {
         let r = circles[i].r;
@@ -206,10 +172,10 @@ fn place_freely(circles: &mut [Circle], order: &[usize]) -> Near {
             r: 0.0,
             ..circles[i]
         };
-        (circles[i].x, circles[i].y) = free_place(circles, &near, place, r);
+        (circles[i].x, circles[i].y) = free_place(circles, &near, place, r, spots)?;
         near.add(i, &circles[i]);
     }
-    near
+    Some(near)
 }
 
 /// Lets neighbors that overlap give way to each other, the smaller ones more.
@@ -221,10 +187,45 @@ fn push_apart(circles: &mut [Circle], some: &[usize]) {
     }
 }
 
+/// What still overlaps only a little moves apart by the same small factor for all. In a
+/// dense arrangement there is no free place nearby.
+fn spread(circles: &mut [Circle], some: &[usize]) {
+    let mut factor = 1.0f64;
+    for_neighbors(circles, some, |i, j| {
+        let (a, b) = (circles[i], circles[j]);
+        let distance = (a.x - b.x).hypot(a.y - b.y).max(1e-9);
+        factor = factor.max((a.r + b.r) / distance);
+    });
+    if factor > 1.0 + TOLERANCE && factor < SPREAD {
+        for &i in some {
+            circles[i].x *= factor;
+            circles[i].y *= factor;
+        }
+    }
+}
+
+/// Calls `meet` for all pairs that may overlap.
+fn for_neighbors(circles: &[Circle], some: &[usize], mut meet: impl FnMut(usize, usize)) {
+    if some.len() <= ALL_PAIRS {
+        for (n, &i) in some.iter().enumerate() {
+            some[..n].iter().for_each(|&j| meet(i, j));
+        }
+    } else {
+        let mut near = Near::new();
+        for &i in some {
+            near.any(&circles[i], |j| {
+                meet(i, j);
+                false
+            });
+            near.add(i, &circles[i]);
+        }
+    }
+}
+
 /// One round of it. Returns whether any overlapped.
 fn push_once(circles: &mut [Circle], some: &[usize]) -> bool {
     let mut shifts = vec![(0.0, 0.0, 0u32); circles.len()];
-    let mut meet = |i: usize, j: usize| {
+    let meet = |i: usize, j: usize| {
         let (a, b) = (circles[i], circles[j]);
         let (mut dx, mut dy) = (a.x - b.x, a.y - b.y);
         let reach = a.r + b.r;
@@ -249,20 +250,7 @@ fn push_once(circles: &mut [Circle], some: &[usize]) -> bool {
             shifts[k] = (x + dx * by, y + dy * by, count + 1);
         }
     };
-    if some.len() <= ALL_PAIRS {
-        for (n, &i) in some.iter().enumerate() {
-            some[..n].iter().for_each(|&j| meet(i, j));
-        }
-    } else {
-        let mut near = Near::new();
-        for &i in some {
-            near.any(&circles[i], |j| {
-                meet(i, j);
-                false
-            });
-            near.add(i, &circles[i]);
-        }
-    }
+    for_neighbors(circles, some, meet);
     let mut pushed = false;
     for (circle, (x, y, count)) in circles.iter_mut().zip(shifts) {
         if count > 0 {
@@ -277,8 +265,14 @@ fn push_once(circles: &mut [Circle], some: &[usize]) -> bool {
 }
 
 /// The free place closest to another circle, or to a point if that has no
-/// radius. Looks along a spiral.
-fn free_place(circles: &[Circle], near: &Near, from: Circle, r: f64) -> (f64, f64) {
+/// radius. Looks along a spiral, at no more than this many spots.
+fn free_place(
+    circles: &[Circle],
+    near: &Near,
+    from: Circle,
+    r: f64,
+    spots: &mut usize,
+) -> Option<(f64, f64)> {
     let step = r * 0.2;
     let mut distance = if from.r > 0.0 { from.r + r } else { 0.0 };
     // Outwards first, where there is most room.
@@ -294,8 +288,9 @@ fn free_place(circles: &[Circle], near: &Near, from: Circle, r: f64) -> (f64, f6
             depth(other, &place) > TOLERANCE * r.min(other.r)
         };
         if !near.any(&place, blocked) {
-            return (place.x, place.y);
+            return Some((place.x, place.y));
         }
+        *spots = spots.checked_sub(1)?;
         // One turn moves out by one step.
         let turn = (step / distance.max(step)).min(1.0);
         angle += turn;
@@ -380,6 +375,66 @@ mod tests {
             println!("grown {grown:.3}, half moved {half:.3}, most {most:.3}");
             // Packed anew, it would grow 1.01 to 1.15 times.
             assert!(grown < 1.3, "{grown}");
+        }
+    }
+
+    /// Years of days, from many cameras. Each day has one of a few sizes, as the layout
+    /// makes them, and a few are far larger.
+    #[test]
+    fn many_groups_are_dense_and_quick() {
+        for count in [1000, 5000, 20_000] {
+            let mut rng = Rng(count as u64);
+            let mut circles = some(&mut rng, count);
+            for circle in &mut circles {
+                circle.r = 1.05f64.powi((circle.r.ln() / 1.05f64.ln()).ceil() as i32);
+            }
+            let filled = |circles: &[Circle]| {
+                let area: f64 = circles.iter().map(|c| c.r * c.r).sum();
+                area / enclose(circles).r.powi(2)
+            };
+            let mut start = std::time::Instant::now();
+            settle(&mut circles, &vec![None; count]);
+            let took = start.elapsed();
+            println!("{count}: filled {:.3} in {took:?}", filled(&circles));
+            assert!(filled(&circles) > 0.85, "{count}: {}", filled(&circles));
+            // Several times what it needs, for a machine that does other things.
+            assert!(took.as_secs() < 10, "{count}: {took:?}");
+            let mut near = Near::new();
+            for (i, circle) in circles.iter().enumerate() {
+                let hits = |j: usize| depth(circle, &circles[j]) > 1e-6;
+                assert!(!near.any(circle, hits), "{i} overlaps");
+                near.add(i, circle);
+            }
+            // The user puts up with gaps while days grow, but not with large ones.
+            let mut stayed = 0;
+            let times = if count > 1000 { 2 } else { 12 };
+            for _ in 0..times {
+                let old: Vec<_> = circles.iter().copied().map(Some).collect();
+                let before = circles.clone();
+                for _ in 0..count / 10 {
+                    let at = rng.below(count as u64) as usize;
+                    circles[at].r *= 1.05;
+                }
+                start = std::time::Instant::now();
+                settle(&mut circles, &old);
+                let took = start.elapsed();
+                let mut moved: Vec<f64> = before
+                    .iter()
+                    .zip(&circles)
+                    .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y) / enclose(&before).r)
+                    .collect();
+                moved.sort_by(f64::total_cmp);
+                let half = moved[count / 2];
+                println!(
+                    "{count} grown: filled {:.3} in {took:?}, half moved {half:.3}",
+                    filled(&circles)
+                );
+                stayed += (half < 0.05) as usize;
+                assert!(took.as_secs() < 10, "{count}: {took:?}");
+                assert!(filled(&circles) > 0.67, "{count}: {}", filled(&circles));
+            }
+            // Only rarely is everything arranged anew.
+            assert!(stayed * 4 >= times * 3, "{count}: {stayed} of {times}");
         }
     }
 

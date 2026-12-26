@@ -1,5 +1,6 @@
 //! Baseline JPEG, laid out for parallel decoding on a GPU.
 
+pub mod cpu;
 pub mod entropy;
 pub mod gpu;
 mod header;
