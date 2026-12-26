@@ -576,6 +576,7 @@ fn the_first_setup_can_be_opened_again() {
         test.input(Input::Wheel([700.0, 300.0], -60.0));
         test.rest();
         test.tap_control(kind, SETUP);
+        test.read_promise(kind);
         // It covers everything, and shows what a new user sees.
         assert!(test.viewer.target_rect(CLOSE).is_none());
         assert!(test.viewer.target_rect(SETTINGS).is_none());
@@ -2359,7 +2360,8 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     let corner = |pixels: &[u32]| pixels[5].to_le_bytes()[2];
     let dark = test.pixels();
     assert!(corner(&dark) < corner(&before) && light(&dark) != light(&before));
-    assert!(test.viewer.target_rect(ROWS + 5).is_some(), "six examples");
+    // All of them find something in this library.
+    test.until("examples", |t| t.there(ROWS));
     assert_eq!(test.shown(), 9);
 
     // With a letter too many, and not finished. What fits is shown at once.
@@ -2377,11 +2379,21 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.rest();
     assert!(test.viewer.target_rect(LEAVE_SEARCH).is_none());
 
-    // An example with a finger, then Escape, which leaves nothing behind.
+    test.until("it is remembered", |t| {
+        let first = t.viewer.examples().first();
+        first.is_some_and(|first| first.text == "holliday or winter" && first.times == 1)
+    });
+    // What was searched for comes first. Escape closes the search and keeps what it found,
+    // and only then brings back everything.
     test.tap_control(Touch, SEARCH);
     test.tap_control(Touch, ROWS);
-    test.until("nothing", |t| t.shown() == 0);
+    test.until("the same three", |t| t.shown() == 3);
+    test.input(Input::Key(Key::Escape));
     test.rest();
+    test.give_it_time();
+    assert!(!test.viewer.wants_text());
+    assert_eq!(test.shown(), 3, "it stays");
+    assert!(test.there(LEAVE_SEARCH));
     test.input(Input::Key(Key::Escape));
     test.until("all again", |t| t.shown() == 9);
     test.rest();
@@ -2395,6 +2407,14 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.rest();
     test.until("the whole word", |t| t.viewer.scene().search == "Winter ");
     assert_eq!(test.shown(), 1);
+    std::fs::write("/tmp/x.rgba", test.bytes()).unwrap();
+    test.input(Input::Key(Key::Search));
+    test.write("keyword:hol");
+    test.until("two", |t| t.shown() == 2);
+    for _ in 0..20 {
+        test.frame();
+    }
+    std::fs::write("/tmp/y.rgba", test.bytes()).unwrap();
 }
 
 #[test]
@@ -2897,6 +2917,10 @@ fn a_new_user_is_welcomed_until_there_is_a_folder() {
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert_eq!(test.viewer.scene().snapshot.folder(folder), None);
+    // Before anything else, what the author promises. Nothing of it is cut off anywhere.
+    assert!(gone(&test, WELCOME_FOLDER) && gone(&test, WELCOME_IMPORT));
+    std::fs::write("/tmp/p.rgba", test.bytes()).unwrap();
+    test.read_promise(Touch);
     for kind in [Touch, Mouse] {
         test.tap_control(kind, WELCOME_FOLDER);
         test.tap_control(kind, WELCOME_IMPORT);
@@ -4728,6 +4752,18 @@ impl Test {
     fn in_bin(&self) -> usize {
         let bin = self.photos.parent().unwrap().join("bin");
         std::fs::read_dir(bin).unwrap().count()
+    }
+
+    /// Goes on to the setup, which can take several pages in a small window.
+    fn read_promise(&mut self, kind: PointerKind) {
+        const NEXT: u64 = 904;
+        assert!(self.there(NEXT));
+        for _ in 0..12 {
+            if self.there(NEXT) {
+                self.tap_control(kind, NEXT);
+            }
+        }
+        assert!(!self.there(NEXT));
     }
 
     fn there(&self, id: u64) -> bool {
@@ -7218,4 +7254,82 @@ fn a_missing_original_is_looked_for_from_the_menu() {
     let at = test.viewer.photo_position(0);
     test.menu(Mouse, at);
     assert!(!test.there(FIND_ORIGINAL));
+}
+
+/// The original of a photo is shown as soon as any of its files can be read, whichever drive
+/// goes away or comes back.
+#[test]
+fn a_duplicate_on_another_drive_is_opened_instead() {
+    for first_goes in [true, false] {
+        let Some(test) = Test::with_pixels() else {
+            return;
+        };
+        open_duplicates(test, first_goes);
+    }
+}
+
+fn open_duplicates(mut test: Test, first_goes: bool) {
+    let first = test.photos.clone();
+    let second = first.with_file_name("second");
+    let away = |path: &std::path::Path| path.with_extension("away");
+    std::fs::create_dir(&second).unwrap();
+    for file in std::fs::read_dir(&first).unwrap() {
+        let file = file.unwrap().path();
+        std::fs::copy(&file, second.join(file.file_name().unwrap())).unwrap();
+    }
+    test.shared.folder_picked(None, second.clone());
+    test.until("both folders", |t| {
+        let scene = t.viewer.scene();
+        let idle = t.shared.progress().is_idle();
+        idle && scene.base.len() == 9 && scene.copies.iter().all(|n| *n == 2)
+    });
+    let offline = |t: &Test| {
+        let folders = &t.viewer.scene().snapshot.folders;
+        folders.iter().filter(|folder| folder.offline).count()
+    };
+    // Each time a photo that was not opened before, and not beside one that was, because those
+    // are loaded as well. Else its picture would be there already.
+    let mut index = 0;
+    let mut next = |test: &mut Test| {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.open(index);
+        index += 2;
+        index - 2
+    };
+    let (gone, other) = match first_goes {
+        true => (&first, &second),
+        false => (&second, &first),
+    };
+    {
+        // One of them is away before the photo is opened.
+        std::fs::rename(gone, away(gone)).unwrap();
+        test.input(Input::Key(Key::Rescan));
+        test.until("one is away", |t| offline(t) == 1);
+        let one = next(&mut test);
+        test.until_shown(one);
+        // Gone without anybody noticing, as a drive that was just pulled out.
+        std::fs::rename(other, away(other)).unwrap();
+        let one = next(&mut test);
+        test.give_it_time();
+        let photo = test.viewer.scene().photo_id(one);
+        assert_eq!(test.shared.original_opacity(photo, test.now), None);
+        // The other one is back, while the photo is open, and before a scan saw it leave.
+        std::fs::rename(away(other), other).unwrap();
+        test.input(Input::Key(Key::Rescan));
+        test.until_shown(one);
+        // Both are known to be away.
+        std::fs::rename(other, away(other)).unwrap();
+        test.input(Input::Key(Key::Rescan));
+        test.until("both are away", |t| offline(t) == 2);
+        let one = next(&mut test);
+        test.give_it_time();
+        std::fs::rename(away(other), other).unwrap();
+        test.until("one is back", |t| offline(t) == 1);
+        test.until_shown(one);
+        std::fs::rename(away(gone), gone).unwrap();
+        test.until("both are back", |t| offline(t) == 0);
+        let one = next(&mut test);
+        test.until_shown(one);
+    }
 }

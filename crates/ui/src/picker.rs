@@ -4,18 +4,23 @@ use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::text::erase_last;
-use crate::theme::alpha;
+use crate::theme::{alpha, readable_on, Color};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
-    EditChange, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value, LONGEST_NOTE,
+    complete_search, fields, group_path, groups_around, parse_time, search_filters, shift_text,
+    time_text, EditChange, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing,
+    Value, LONGEST_NOTE,
 };
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
 const PADDING: f32 = 12.0;
+/// Beside the letters of a badge.
+const BADGE: f32 = 6.0;
 const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
 /// Of all that fit. More can be reached with the arrow keys, or by typing more.
@@ -183,30 +188,60 @@ impl Suggestion {
     }
 }
 
-/// What can be searched for, and what it means. Shown while nothing is typed.
-pub const EXAMPLES: [(&str, &str); 6] = [
-    (
-        "rome 2023 4 stars",
-        "All of it: a place, a year, and four stars or more",
-    ),
-    (
-        "(iphone or canon) -rejected",
-        "One of two cameras, without rejected photos",
-    ),
-    (
-        "near:paris,50km 2019..2022",
-        "Up to 50 km around Paris, in four years",
-    ),
-    ("weekend hour:18..21", "Evenings on Saturdays and Sundays"),
-    (
-        "is:untagged mp>20",
-        "No keyword yet, and more than 20 megapixels",
-    ),
-    (
-        "keyword:beach before:2020",
-        "Only a keyword, not a place called Beach",
-    ),
-];
+/// What a part of a search is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    /// Such as `near:` or `camera:`, which tells where to look for the value behind it.
+    Filter,
+    /// "or", "not" and "-", between terms.
+    Link,
+    Value,
+}
+
+/// The parts of a search. Together they are the whole text.
+fn pieces<'a>(text: &'a str, filters: &[String]) -> Vec<(Piece, &'a str)> {
+    let mut out: Vec<(Piece, &str)> = Vec::new();
+    let mut from = 0;
+    let mut cut = |piece, start: usize, end: usize| {
+        if from < start {
+            out.push((Piece::Value, &text[from..start]));
+        }
+        if start < end {
+            out.push((piece, &text[start..end]));
+        }
+        from = end;
+    };
+    let (mut word, mut quoted) = (0, false);
+    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
+        let end = (at + c.len_utf8()).min(text.len());
+        let own = || text[word..at].to_lowercase();
+        match c {
+            '"' => (quoted, word) = (!quoted, end),
+            _ if quoted => {}
+            ':' => {
+                if filters.contains(&own()) {
+                    cut(Piece::Filter, word, end);
+                }
+                word = end;
+            }
+            '-' | '!' if at == word => {
+                cut(Piece::Link, at, end);
+                word = end;
+            }
+            c if !c.is_alphanumeric() => {
+                let before = text[..word].chars().next_back();
+                let alone = before.is_none_or(|c| c.is_whitespace() || c == '(');
+                if alone && ["or", "not"].contains(&own().as_str()) && c.is_whitespace() {
+                    cut(Piece::Link, word, at);
+                }
+                word = end;
+            }
+            _ => {}
+        }
+    }
+    cut(Piece::Value, text.len(), text.len());
+    out
+}
 
 /// What the engine found for a text.
 #[derive(Default)]
@@ -225,6 +260,10 @@ pub struct Picker {
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
     results: Results,
+    examples: Arc<Vec<Example>>,
+    /// See [`search_filters`], and the colors of their badges.
+    filters: Vec<String>,
+    colors: HashMap<String, Color>,
     fade: Fade,
     /// Seconds since the last letter, for the blinking cursor.
     idle: f64,
@@ -550,6 +589,9 @@ impl Picker {
             selected: 0,
             keyboard: touch,
             results: Results::default(),
+            examples: Default::default(),
+            filters: search_filters(known),
+            colors: crate::badges::colors(known),
             fade: Fade::new(OPENING),
             idle: 0.0,
         };
@@ -562,6 +604,23 @@ impl Picker {
     }
 
     /// What the text that was typed finds. It can be behind what is typed by now.
+    /// What can be searched for in this library.
+    pub fn show_examples(&mut self, examples: Arc<Vec<Example>>, known: &Fields) {
+        self.examples = examples;
+        self.renew(known);
+    }
+
+    /// None are shown now.
+    pub fn needs_examples(&self) -> bool {
+        self.examples.is_empty() || !self.text.trim().is_empty()
+    }
+
+    /// The text of a search that is complete and has found something.
+    pub fn completed(&self) -> Option<&str> {
+        let found = self.is_search() && self.results.text == self.text;
+        (found && self.results.photos > 0 && !self.text.trim().is_empty()).then_some(&self.text)
+    }
+
     pub fn found(&mut self, scene: &Scene) {
         self.results = Results {
             text: scene.search.clone(),
@@ -573,10 +632,11 @@ impl Picker {
 
     fn suggest_searches(&self) -> Vec<Suggestion> {
         if self.text.trim().is_empty() {
-            let examples = EXAMPLES.into_iter();
-            return examples
-                .map(|(text, note)| Suggestion::of(text.into(), note, Answer::Search(text.into())))
-                .collect();
+            let one = |example: &Example| {
+                let answer = Answer::Search(example.text.clone());
+                Suggestion::of(example.text.clone(), &example.note, answer)
+            };
+            return self.examples.iter().take(MOST_ROWS).map(one).collect();
         }
         let known = self.results.text == self.text;
         let show = match self.results.photos {
@@ -586,13 +646,27 @@ impl Picker {
             count => format!("Show {count} photos"),
         };
         let mut out = vec![Suggestion::of(show, "", Answer::Found)];
-        for (name, count) in self
-            .results
-            .names
-            .iter()
-            .filter(|_| known)
-            .take(MOST_ROWS - 2)
-        {
+        // What the user has searched for before and begins like this.
+        let small = self.text.trim_start().to_lowercase().replace('"', "");
+        let habits = self.examples.iter().filter(|example| {
+            let own = example.text.to_lowercase().replace('"', "");
+            example.times > 0 && own.starts_with(&small) && own != small.trim_end()
+        });
+        for example in habits.take(2) {
+            let answer = Answer::Search(example.text.clone());
+            out.push(Suggestion::of(example.text.clone(), &example.note, answer));
+        }
+        // Names in frequent searches come first.
+        let used = |name: &str| -> u32 {
+            let name = name.to_lowercase();
+            let with = self.examples.iter();
+            let with = with.filter(|example| example.text.to_lowercase().contains(&name));
+            with.map(|example| example.times).sum()
+        };
+        let mut names: Vec<&(String, u32)> = self.results.names.iter().collect();
+        names.sort_by_key(|(name, _)| std::cmp::Reverse(used(name)));
+        let room = (MOST_ROWS - 1).saturating_sub(out.len());
+        for (name, count) in names.into_iter().filter(|_| known).take(room) {
             let text = complete_search(&self.text, name);
             let label = format!("{name}  ·  {count}");
             // It would change nothing.
@@ -700,6 +774,29 @@ impl Picker {
             self.text.clone_from(&chosen.label);
             self.edited(known);
         }
+    }
+
+    /// What [`Picker::complete`] would add to the text of a search, if that only goes on.
+    pub fn rest(&self) -> Option<String> {
+        if self.text.trim().is_empty() {
+            return None;
+        }
+        let row = self.suggestions.get(self.selected.max(1))?;
+        let Some(Answer::Search(whole)) = &row.answer else {
+            return None;
+        };
+        // Names of several words get quotation marks, which nobody has to type.
+        let plain = |text: &str| text.replace('"', "");
+        let (typed, whole) = (plain(&self.text), plain(whole));
+        let mut letters = whole.char_indices();
+        for typed in typed.chars() {
+            let (_, own) = letters.next()?;
+            if !own.to_lowercase().eq(typed.to_lowercase()) {
+                return None;
+            }
+        }
+        let rest = letters.next().map(|(at, _)| whole[at..].trim_end())?;
+        (!rest.is_empty()).then(|| rest.to_owned())
     }
 
     /// What the Enter key stands for.
@@ -817,10 +914,17 @@ impl Picker {
             theme.accent,
         );
         let (size, middle) = (16.0 * s, field.center()[1]);
+        let search = self.is_search();
+        let badges = pieces(&self.text, &self.filters)
+            .iter()
+            .filter(|(piece, _)| *piece == Piece::Filter)
+            .count();
+        let badges = if search { badges } else { 0 };
         let room = inner - 28.0 * s;
         // The end stays visible, because that is where letters are added.
-        let shown_text = ui.text.last_part(&self.text, size, room);
-        let end = ui.text.width(shown_text, size);
+        let most = (room - badges as f32 * 2.0 * BADGE * s).max(room / 2.0);
+        let shown_text = ui.text.last_part(&self.text, size, most);
+        let mut end = ui.text.width(shown_text, size);
         let text_x = left + 12.0 * s;
         if shown_text.is_empty() {
             let hint = match self.purpose {
@@ -839,6 +943,37 @@ impl Picker {
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+        } else if search {
+            // "near:" tells how to look for what follows, so it is a badge of its own.
+            let mut x = text_x;
+            for (piece, part) in pieces(shown_text, &self.filters) {
+                let mut wide = ui.text.width(part, size);
+                let mut start = x;
+                let mut ink = match piece {
+                    Piece::Link => alpha(theme.ink, 0.6),
+                    _ => theme.ink,
+                };
+                if piece == Piece::Filter {
+                    wide += 2.0 * BADGE * s;
+                    start += BADGE * s;
+                    let name = part.trim_end_matches(':').to_lowercase();
+                    let color = self.colors.get(&name).copied().unwrap_or(theme.accent);
+                    ink = readable_on(color);
+                    let back = Rect::new(x, middle - 13.0 * s, wide - 1.0 * s, 26.0 * s);
+                    ui.shapes.rounded(back, 7.0 * s, color);
+                }
+                ui.text.draw(ui.shapes, part, start, middle, size, ink);
+                x += wide;
+            }
+            end = x - text_x;
+            // What the Tab key would add.
+            if let Some(rest) = self.rest() {
+                let left = (room - end - 4.0 * s).max(0.0);
+                let rest = ui.text.fitted(&rest, size, left);
+                let ink = alpha(theme.ink, 0.45);
+                ui.text
+                    .draw(ui.shapes, &rest, x + 2.0 * s, middle, size, ink);
+            }
         } else {
             ui.text
                 .draw(ui.shapes, shown_text, text_x, middle, size, theme.ink);
@@ -1112,6 +1247,69 @@ mod tests {
         picker.clear(&known);
         picker.typed("BEACH", &known);
         assert_eq!(labels(&picker), ["Beach"], "not a second one");
+    }
+
+    #[test]
+    fn words_that_tell_how_to_look_are_badges() {
+        let filters = search_filters(&known());
+        let all = |text, wanted| -> Vec<&str> {
+            let all = pieces(text, &filters);
+            assert_eq!(all.iter().map(|p| p.1).collect::<String>(), text);
+            let fits = all.into_iter().filter(|(piece, _)| *piece == wanted);
+            fits.map(|(_, own)| own).collect()
+        };
+        let badges = |text| all(text, Piece::Filter);
+        assert_eq!(badges("near:paris,50km 2019"), ["near:"]);
+        assert_eq!(
+            badges("rome (Camera:sony or -lens:50mm)"),
+            ["Camera:", "lens:"]
+        );
+        assert_eq!(badges("place:\"New: York\" is:"), ["place:", "is:"]);
+        // A field of the user, and a mistake.
+        assert_eq!(badges("person:anna camrea:sony"), ["person:"]);
+        for text in ["12", ": \"a:b\" \"near:x\"", "", "ä:ö \"", "::", "near"] {
+            assert!(badges(text).is_empty(), "{text}");
+        }
+        let links = |text| all(text, Piece::Link);
+        assert_eq!(links("rome or -winter not cats"), ["or", "-", "not"]);
+        assert!(links("orange knot x-ray \"a or b\" is:or").is_empty());
+    }
+
+    #[test]
+    fn frequent_searches_complete_what_is_typed() {
+        let known = known();
+        let example = |text: &str, times| Example {
+            text: text.into(),
+            note: String::new(),
+            times,
+        };
+        let title = "Search".to_owned();
+        let mut picker = Picker::new(Purpose::Search, title, String::new(), &known, false);
+        let all = vec![
+            example("rome 2023", 5),
+            example("Romeo", 2),
+            example("\"New York\"", 1),
+            example("is:portrait", 0),
+        ];
+        picker.show_examples(Arc::new(all), &known);
+        assert_eq!(picker.suggestions.len(), 4);
+        assert_eq!(picker.rest(), None, "nothing is typed");
+        picker.set_text("Ro".into(), &known);
+        assert_eq!(picker.rest().as_deref(), Some("me 2023"));
+        picker.complete(&known);
+        assert_eq!(picker.text, "rome 2023");
+        assert_eq!(picker.rest(), None);
+        picker.set_text("new y".into(), &known);
+        assert_eq!(picker.rest().as_deref(), Some("ork"));
+        // What was never searched for is only an example.
+        picker.set_text("is:por".into(), &known);
+        assert_eq!(picker.rest(), None);
+        // Only complete searches that have found something count.
+        assert_eq!(picker.completed(), None);
+        picker.results.text = "is:por".into();
+        assert_eq!(picker.completed(), None);
+        picker.results.photos = 3;
+        assert_eq!(picker.completed(), Some("is:por"));
     }
 
     #[test]

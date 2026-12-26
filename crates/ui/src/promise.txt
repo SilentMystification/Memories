@@ -1,0 +1,21 @@
+# What a new user reads first, before the setup of the library. In the words of the author.
+#
+# Lines that start with # are not shown. The first line is the heading, and every other line
+# is a paragraph. **Words between stars** are bold, a line that starts with "* " is a point of
+# a list, and one that ends with a colon and is short is a small heading.
+
+Welcome to Memories
+
+This is free software I designed to solve the problems I had managing my growing photo library. It will not be sold to you. If you bought it you were SCAMMED and should demand a refund.
+
+My Promise to You:
+
+This app will **NEVER** submit anything to the internet.
+
+It will **NEVER** harvest any data from you and anything that is put into this application will never leave the machine it's running on.
+
+I have done everything in my power to minimize any web interaction. The two exceptions to this are both opt in:
+
+* Automatic Updater - To download the latest release of the application
+
+* Facial Recognition **DOWNLOAD ONLY** - The models run entirely locally and do not submit anything to the internet. But they are too large to reasonably include with every release so they can be downloaded and updated from within the application.

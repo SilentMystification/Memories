@@ -52,6 +52,8 @@ pub enum Change {
     FindDuplicates,
     /// Decide about photos that may be the same picture.
     Resolve,
+    /// Forget what was searched for.
+    ForgetSearches,
     /// Show what was merged into groups.
     Merges,
     EnableFolder(FolderId, bool),
@@ -175,6 +177,7 @@ const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
 const RESOLVE: Id = 1661;
 const MERGES: Id = 1763;
+const FORGET: Id = 1764;
 const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
@@ -672,6 +675,11 @@ impl Panel {
                     }
                     y += row + gap;
                     if folder.offline {
+                        let forget = Rect::new(left, y, width, target);
+                        if ui.button(FORGET, forget, None, "Forget my searches", false) {
+                            change = Some(Change::ForgetSearches);
+                        }
+                        y += target + gap;
                         let find = Rect::new(left, y, width, target);
                         if ui.button(id + 2, find, None, "Find folder", false) {
                             change = Some(Change::FindFolder(folder.id));

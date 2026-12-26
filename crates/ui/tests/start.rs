@@ -1,7 +1,7 @@
 //! What the window shows before anything else is ready.
 
 use memories_gpu::{wgpu, Gpu};
-use memories_ui::StartScreen;
+use memories_ui::{Stage, StartScreen};
 
 fn picture(gpu: &Gpu, screen: &StartScreen, size: [u32; 2], scale: f32) -> Vec<[u8; 4]> {
     let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -71,11 +71,12 @@ fn the_name_fades_in_on_the_colors_of_the_user_and_makes_way() {
         0,
         "nothing but the background at first"
     );
+    assert_eq!(screen.news(), None, "most starts are over soon");
     assert!(screen.moves() && screen.covers());
     for i in 0..60 {
         screen.update(3.0 + i as f64 / 60.0, false);
     }
-    assert!(!screen.moves(), "it waits without drawing again");
+    assert!(screen.moves(), "the name breathes");
     let (count, (Some(left), Some(right))) = dark(&screen, size) else {
         panic!("no name");
     };
@@ -88,10 +89,28 @@ fn the_name_fades_in_on_the_colors_of_the_user_and_makes_way() {
         "{left:?} {right:?}"
     );
 
-    screen.update(4.0, true);
+    // It takes longer, so there is news about it.
+    assert!(screen.news().is_some());
+    let (_, before) = screen.news().unwrap();
+    screen.set_stage(Stage::Arranging);
+    screen.set_stage(Stage::Reading);
+    for i in 0..60 {
+        screen.update(4.0 + i as f64 / 60.0, false);
+    }
+    let (text, share) = screen.news().unwrap();
+    assert_eq!(text, "Arranging your photos", "it never goes back");
+    assert!(share > before && share < 0.97);
+    let still = picture(&gpu, &screen, size, 1.0);
+    screen.update(5.2, false);
+    assert!(picture(&gpu, &screen, size, 1.0) != still, "it moves");
+    if let Ok(path) = std::env::var("MEMORIES_PICTURE") {
+        std::fs::write(path, still.concat()).unwrap();
+    }
+
+    screen.update(6.0, true);
     assert!(!screen.covers() && !screen.is_over() && screen.moves());
     for i in 0..40 {
-        screen.update(4.0 + i as f64 / 60.0, true);
+        screen.update(6.0 + i as f64 / 60.0, true);
     }
     assert!(screen.is_over() && !screen.moves());
 }

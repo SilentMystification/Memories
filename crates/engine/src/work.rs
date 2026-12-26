@@ -10,14 +10,18 @@ use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gather;
 use crate::gpu_import::{self, Importers, Prepared};
+use crate::habits::Habits;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
 use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
+use crate::search;
 use crate::stats::Sampler;
 use crate::stereo;
+use crate::things::{place_keys, spots, Facts, Searches};
+use crate::trips::Trips;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
@@ -154,6 +158,8 @@ pub(crate) enum Work {
     /// Whether the drives of missing folders are back.
     Drives,
     /// Searches the folder of a photo, and all others that are missing.
+    /// Looks for searches that find something, today being this day.
+    Examples(Box<Snapshot>, i64, Habits),
     FindOriginal(PhotoId),
     /// Looks what is known about the lenses of photos. `true` only to tell the editor.
     Lenses(Vec<PhotoId>, bool),
@@ -222,6 +228,7 @@ impl Work {
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Drives => "look for drives",
+            Work::Examples(..) => "suggest searches",
             Work::FindOriginal(_) => "look for a missing original",
             Work::Lenses(..) => "look for lenses",
             Work::Merge(..) => "merge exposures",
@@ -247,6 +254,20 @@ impl Work {
             Work::OpenVideo(_) => "open a video",
         }
     }
+}
+
+/// All files of a picture, those first that can be read now. Asking a drive that is not
+/// connected can take very long, for example in a network.
+fn by_reach(snapshot: &Snapshot, photo: PhotoId, others: &[PhotoId]) -> Vec<PhotoId> {
+    let photos = &snapshot.photos;
+    let away = |file: &PhotoId| {
+        let row = photos.position(*file);
+        let folder = row.and_then(|row| snapshot.folder(photos.folder[row]));
+        folder.is_none_or(|folder| folder.offline)
+    };
+    let mut files: Vec<PhotoId> = [photo].iter().chain(others).copied().collect();
+    files.sort_by_key(away);
+    files
 }
 
 /// See [`Work::FindOriginal`].
@@ -569,6 +590,20 @@ impl Context {
                 });
                 self.done(Command::DuplicatesFound(found));
             }
+            Work::Examples(snapshot, today, habits) => {
+                let files = || self.catalog.paths().unwrap_or_default();
+                let spots = spots(snapshot);
+                let facts = Facts {
+                    snapshot,
+                    places: &place_keys(snapshot, &spots, std::iter::empty()),
+                    searches: &Searches::new(),
+                    trips: &Trips::find(&snapshot.photos),
+                    spots: &spots,
+                    today: *today,
+                };
+                let found = self.guarded(|| Some(search::examples(facts, &files, habits)));
+                self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
+            }
             Work::Drives => {
                 let folders = self.catalog.snapshot().folders;
                 let seen = drives::look(&(self.volumes)(), &folders);
@@ -772,7 +807,17 @@ impl Context {
             } => {
                 let stop = || cancelled.load(Relaxed) || job.is_cancelled();
                 let started = Instant::now();
-                let original = self.any_original(*photo, others, *px, &stop);
+                let places = || {
+                    let folders = self.catalog.snapshot().folders;
+                    let place = |folder: &Folder| (folder.offline, folder.path.clone());
+                    folders.iter().map(place).collect::<Vec<_>>()
+                };
+                let before = places();
+                let mut original = self.any_original(*photo, others, *px, &stop);
+                // A drive may have come back while one waited for another.
+                if original.is_none() && !stop() && places() != before {
+                    original = self.any_original(*photo, others, *px, &stop);
+                }
                 match original {
                     Some(original) => {
                         let took = started.elapsed().as_secs_f32() * 1000.0;
@@ -1546,7 +1591,7 @@ impl Context {
                 return original;
             }
         }
-        for &candidate in [photo].iter().chain(others) {
+        for candidate in by_reach(&self.catalog.snapshot(), photo, others) {
             if stop() {
                 return None;
             }

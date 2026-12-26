@@ -10,7 +10,8 @@ use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
 use memories_profile::scope;
 use memories_ui::{
-    Absence, Action, Fonts, Input, Key, More, Next, Point, PointerKind, Shared, StartScreen, Viewer,
+    Absence, Action, Fonts, Input, Key, More, Next, Point, PointerKind, Shared, Stage, StartScreen,
+    Viewer,
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
@@ -1141,6 +1142,10 @@ impl Running {
         if let Some(start) = self.start_screen.as_mut().filter(|_| is_main) {
             let shared = &self.shared;
             let settled = shared.absence().is_some() || shared.has_failed();
+            start.set_stage(match shared.is_ready() {
+                true => Stage::Arranging,
+                false => Stage::Reading,
+            });
             start.update(now, settled || shared.is_ready() && viewer.has_arrived());
             if start.is_over() {
                 info!("the library shows after {now:.2} s");

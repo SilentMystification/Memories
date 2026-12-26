@@ -18,6 +18,7 @@ mod export;
 mod first_look;
 mod gather;
 mod gpu_import;
+mod habits;
 mod history;
 mod lenses;
 mod lightroom;
@@ -91,7 +92,8 @@ pub use prune::{Bin, OpenBin, Refusal};
 pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
-pub use search::{complete as complete_search, IS as SEARCH_IS};
+pub use search::Example;
+pub use search::{complete as complete_search, filters as search_filters, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
@@ -410,6 +412,8 @@ pub enum Event {
     Spread(Spread),
     /// Answer to [`Engine::find_original`].
     OriginalSearched(OriginalSearch),
+    /// What can be searched for, see [`Engine::suggest_searches`].
+    Examples(Arc<Vec<Example>>),
     /// Answer to [`Engine::lens`]: the name of the lens, and what it does to this photo.
     Lens(PhotoId, Option<String>, Result<KnownLens, NoLens>),
     /// Answer to [`Engine::correct_lenses`]: numbers of photos.
@@ -648,6 +652,22 @@ impl Engine {
     /// Follows a catalog of [`Event::Linked`] no more. What it has given stays.
     pub fn unlink(&self, catalog: u32) {
         self.send(Command::Unlink(catalog));
+    }
+
+    /// Looks for searches that find something: first those that the user has done most often,
+    /// then others for what is in the library. Answered with [`Event::Examples`].
+    pub fn suggest_searches(&self) {
+        self.send(Command::SuggestSearches);
+    }
+
+    /// The user has completed a search, and it found something.
+    pub fn searched(&self, text: &str) {
+        self.send(Command::Searched(text.into()));
+    }
+
+    /// Forgets what the user has searched for.
+    pub fn forget_searches(&self) {
+        self.send(Command::ForgetSearches);
     }
 
     /// Looks for the file of a photo that is missing: at its place, on other drives and in

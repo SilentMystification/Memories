@@ -1,0 +1,33 @@
+# GitHub gives up after 15 minutes without a free Mac. This asks again, up to ten times, so that
+# the builds for macOS and iOS come into the release later. Jobs that ran and failed are left
+# alone.
+name: Ask for a Mac again
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: write
+
+jobs:
+  again:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt < 10
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: repos/${{ github.repository }}/actions/runs/${{ github.event.workflow_run.id }}
+        run: |
+          jobs=$(gh api "$RUN/jobs?per_page=100")
+          # Never got a computer.
+          waiting=$(jq '[.jobs[] | select(.conclusion == "cancelled" and .runner_name == ""
+            and (.labels | index("macos-latest")))] | length' <<< "$jobs")
+          failed=$(jq '[.jobs[] | select(.conclusion == "failure")] | length' <<< "$jobs")
+          echo "$waiting without a Mac, $failed failed"
+          if [ "$waiting" -gt 0 ] && [ "$failed" = 0 ]; then
+            sleep 900
+            gh api -X POST "$RUN/rerun-failed-jobs"
+          fi

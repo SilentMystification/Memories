@@ -688,7 +688,7 @@ impl Shared {
                     self.watch_space();
                 }
                 Event::Scene(id, scene) => {
-                    self.photos.set_epoch(scene.epoch);
+                    let mut again = self.photos.set_epoch(scene.epoch);
                     if id == MAIN_VIEW {
                         self.photos.versions.note(&scene.snapshot.photos);
                         let old = std::mem::replace(&mut self.library, scene.clone());
@@ -696,10 +696,13 @@ impl Shared {
                         if old.snapshot.folders != scene.snapshot.folders
                             || old.troubles != scene.troubles
                         {
-                            self.photos.forget_substitutes();
+                            again |= self.photos.forget_substitutes();
                             self.pairs.forget_failures();
                         }
                         self.activity.library(&scene.snapshot);
+                    }
+                    if again {
+                        self.want_again();
                     }
                     if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {
                         window.set_scene(self, scene);
@@ -813,6 +816,11 @@ impl Shared {
                         window.original_searched(self, &found);
                     }
                 }
+                Event::Examples(examples) => {
+                    for window in windows.iter_mut() {
+                        window.show_examples(&examples);
+                    }
+                }
                 Event::Lens(photo, name, known) => {
                     for window in windows.iter_mut() {
                         window.lens_found(photo, &name, known);
@@ -891,6 +899,15 @@ impl Shared {
             self.wants_changed = true;
         }
         self.send_wants(now)
+    }
+
+    /// Everything is asked for once more in the next frame. The engine answers the same wish
+    /// only once, so it has to forget what it has answered.
+    fn want_again(&mut self) {
+        self.engine.want(Vec::new());
+        self.wants.clear();
+        self.originals_sent.clear();
+        self.wants_changed = true;
     }
 
     fn send_wants(&mut self, now: f64) -> bool {

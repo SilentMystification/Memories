@@ -89,6 +89,7 @@ struct Ui {
     compared: Vec<Arc<memories_engine::Compared>>,
     lenses: Vec<[usize; 3]>,
     searched: Vec<memories_engine::OriginalSearch>,
+    examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
 }
 
 impl Ui {
@@ -128,6 +129,7 @@ impl Ui {
             compared: Vec::new(),
             lenses: Vec::new(),
             searched: Vec::new(),
+            examples: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -149,6 +151,7 @@ impl Ui {
                     Event::World(_) | Event::Pins(..) => {}
                     Event::Lens(..) => {}
                     Event::OriginalSearched(found) => self.searched.push(found),
+                    Event::Examples(found) => self.examples.push(found),
                     Event::LensesCorrected {
                         corrected,
                         unknown,
@@ -2301,15 +2304,19 @@ fn bursts_are_shown_as_one_photo() {
     let shots: Vec<_> = ui.scene.bursts.values().cloned().collect();
     assert_eq!(shots, [ids[..5].to_vec()]);
     assert!(
-        ui.scene.bursts.contains_key(&ids[0]),
-        "the first, not the largest"
+        ui.scene.bursts.contains_key(&ids[2]),
+        "the middle one, not the largest"
     );
     // The one the user likes is on top, whatever its size.
     ui.engine.assign(vec![ids[3]], fields::FLAG, fields::PICKED);
     ui.until("the picked one", |ui| ui.scene.bursts.contains_key(&ids[3]));
     ui.engine
         .assign(vec![ids[3]], fields::FLAG, fields::REJECTED);
-    ui.until("another one", |ui| !ui.scene.bursts.contains_key(&ids[3]));
+    ui.until("the middle", |ui| ui.scene.bursts.contains_key(&ids[2]));
+    // Without the middle one, one beside it.
+    ui.engine
+        .assign(vec![ids[2]], fields::FLAG, fields::REJECTED);
+    ui.until("the next", |ui| ui.scene.bursts.contains_key(&ids[1]));
     assert_eq!(ui.scene.marks[&ids[3]].picked, Some(false), "one flag only");
     new.bursts = false;
     ui.engine.set_preferences(new);
@@ -4393,4 +4400,93 @@ fn shots_of_the_same_second_are_no_copies() {
     let mut copies = ui.scene.copies.clone();
     copies.sort();
     assert_eq!(copies, [1, 2], "the small one belongs to one of the two");
+}
+
+#[test]
+fn frequent_searches_are_suggested_and_can_be_forgotten() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..3 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32);
+    }
+    let data = dir.path().join("data");
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until_imported(3);
+    let ids = vec![ui.scene.photo_id(0)];
+    ui.engine.assign(ids, "Keyword", "Beach");
+    ui.until("the keyword", |ui| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.values.iter().any(|value| value.name == "Beach")
+    });
+    let suggested = |ui: &mut Ui| -> Vec<(String, u32)> {
+        let before = ui.examples.len();
+        ui.engine.suggest_searches();
+        ui.until("suggestions", |ui| ui.examples.len() > before);
+        let found = ui.examples.last().unwrap().iter();
+        found.map(|e| (e.text.clone(), e.times)).collect()
+    };
+    let first = suggested(&mut ui);
+    assert!(first.contains(&("Beach".into(), 0)), "{first:?}");
+    assert!(first.iter().all(|(_, times)| *times == 0));
+    // One of them finds nothing, so it is not suggested.
+    for text in [
+        "beach mp<99",
+        "nowhere",
+        "nowhere",
+        "is:landscape",
+        "is:landscape",
+    ] {
+        ui.engine.searched(text);
+    }
+    let expected = [("is:landscape", 2), ("beach mp<99", 1)];
+    let expected = expected.map(|(text, times)| (text.to_owned(), times));
+    assert_eq!(suggested(&mut ui)[..2], expected);
+    // Still after a start.
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the library", |ui| ui.scene.base.len() == 3);
+    assert_eq!(suggested(&mut ui)[..2], expected);
+    ui.engine.forget_searches();
+    assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
+}
+
+/// Nobody waits for a drive that is not connected if the same picture is on another one.
+#[cfg(unix)]
+#[test]
+fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let [large, small] = ["large", "small"].map(|name| dir.path().join(name));
+    three_versions(&large);
+    fs::create_dir(&small).unwrap();
+    fs::remove_file(large.join("small.png")).unwrap();
+    fs::rename(large.join("middle.png"), small.join("a.png")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(large.clone());
+    ui.engine.add_folder(small);
+    ui.until_imported(2);
+    ui.until("one picture", |ui| ui.scene.copies == [2]);
+    let photo = ui.scene.photo_id(0);
+    assert_eq!(ui.scene.photo_size(0), (600, 400));
+    rename(&large, &dir.path().join("away"));
+    ui.engine.rescan();
+    ui.until("it is away", |ui| {
+        ui.scene
+            .snapshot
+            .folders
+            .iter()
+            .any(|folder| folder.offline)
+    });
+    // At its place is something that never answers when it is opened.
+    fs::create_dir(&large).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(large.join("large.png"))
+        .status();
+    assert!(status.unwrap().success());
+    ui.originals.clear();
+    ui.engine.want(vec![want(photo, Source::Original(600))]);
+    ui.until("the other file", |ui| !ui.originals.is_empty());
+    let shown = &ui.originals[0];
+    assert_eq!((shown.photo, shown.substitute), (photo, true));
+    assert_eq!((shown.width, shown.height), (450, 300));
 }

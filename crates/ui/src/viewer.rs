@@ -15,6 +15,7 @@ use crate::icons::Icon;
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
+use crate::promise;
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
@@ -39,6 +40,7 @@ use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
+use memories_engine::Example;
 use memories_engine::{
     fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup, Compared,
     Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
@@ -248,6 +250,9 @@ pub struct Viewer {
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
     opened: f32,
+    /// What can be searched for in this library, as of the last time, and whether to ask.
+    examples: Arc<Vec<Example>>,
+    wants_examples: bool,
     /// The user decides about photos that may be the same picture.
     resolving: Option<Resolving>,
     /// What was merged into a group, in front of everything.
@@ -288,6 +293,9 @@ pub struct Viewer {
     choosing: Choosing,
     /// The first-time setup is shown although there are photos.
     setup: bool,
+    /// The promise of the author was read, up to this page.
+    promised: bool,
+    promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
     message: Option<(String, f64)>,
@@ -366,6 +374,8 @@ impl Viewer {
             opened: 0.0,
             resolving: None,
             merges: None,
+            examples: Default::default(),
+            wants_examples: false,
             editor: None,
             has_copied: false,
             show: None,
@@ -386,6 +396,8 @@ impl Viewer {
             choosing: Choosing::default(),
             opened_zoom: 0.0,
             setup: false,
+            promised: false,
+            promise_page: 0,
             message: None,
             asked: None,
             described: None,
@@ -2123,7 +2135,24 @@ impl Viewer {
         self.close_menu();
         self.pick(Purpose::Search, "Search".into(), text);
         if let Some(picker) = &mut self.picker {
+            picker.show_examples(self.examples.clone(), &self.scene.snapshot.fields);
             picker.found(&self.scene);
+        }
+        self.wants_examples = true;
+    }
+
+    /// For tests: what can be searched for, as of now.
+    #[doc(hidden)]
+    pub fn examples(&self) -> &[Example] {
+        &self.examples
+    }
+
+    pub(crate) fn show_examples(&mut self, examples: &Arc<Vec<Example>>) {
+        self.examples = examples.clone();
+        // Not while the user may be about to press one of them.
+        let waits = |picker: &&mut Picker| picker.is_search() && picker.needs_examples();
+        if let Some(picker) = self.picker.as_mut().filter(waits) {
+            picker.show_examples(examples.clone(), &self.scene.snapshot.fields);
         }
     }
 
@@ -2175,14 +2204,8 @@ impl Viewer {
             return false;
         };
         match key {
-            Key::Escape => {
-                // Not what was found before it was opened again.
-                if picker.is_search() {
-                    shared.engine.search("");
-                }
-                picker.close();
-            }
-            // The same key closes it, and what was found stays.
+            // What was found stays. Once this is closed, Escape brings back everything.
+            Key::Escape => picker.close(),
             Key::Search if picker.is_search() => picker.close(),
             Key::Backspace => picker.erase(known),
             Key::Up | Key::Down => picker.select(key == Key::Down),
@@ -2256,7 +2279,15 @@ impl Viewer {
         }
         self.close_dialog();
         match answer {
-            Answer::Found | Answer::Search(_) => {}
+            Answer::Found => {
+                let picker = self.picker.as_ref();
+                if let Some(text) = picker.and_then(Picker::completed) {
+                    shared.engine.searched(text);
+                    // So that they do not change while the user is about to press one.
+                    self.wants_examples = true;
+                }
+            }
+            Answer::Search(_) => {}
             Answer::AskName(text) => {
                 let title = format!("Group for “{text}”");
                 self.pick(Purpose::SaveSearch(text), title, String::new());
@@ -3289,6 +3320,9 @@ impl Viewer {
             busy |= dialog.update(seconds);
         }
         self.dialog.take_if(|dialog| dialog.is_gone());
+        if std::mem::take(&mut self.wants_examples) {
+            shared.engine.suggest_searches();
+        }
         if let Some(review) = &mut self.review {
             busy |= review.update(seconds);
         }
@@ -4495,7 +4529,14 @@ impl Viewer {
             let area = Rect::new(left, first, w - left - right, room);
             // Phones keep all photos in one place already.
             let import = !cfg!(any(target_os = "android", target_os = "ios"));
-            match welcome::draw(&mut ui, area, import, shared.place.as_deref(), &known) {
+            let start = match self.promised {
+                true => welcome::draw(&mut ui, area, import, shared.place.as_deref(), &known),
+                false => {
+                    self.promised = promise::draw(&mut ui, area, &mut self.promise_page);
+                    None
+                }
+            };
+            match start {
                 None => {}
                 Some(Start::Folder) => pick = true,
                 Some(Start::Import) => self.actions.push(Action::PickImport),
@@ -4789,6 +4830,11 @@ impl Viewer {
                     self.open_merges(value);
                 }
             }
+            Some(Change::ForgetSearches) => {
+                shared.engine.forget_searches();
+                self.examples = Default::default();
+                self.show_message("Your searches are forgotten".into());
+            }
             Some(Change::FindDuplicates) => {
                 self.panel.drawer.open = false;
                 shared.engine.find_duplicates();
@@ -4800,6 +4846,7 @@ impl Viewer {
             Some(Change::Log(levels)) => shared.set_log(levels),
             Some(Change::Setup) => {
                 self.setup = true;
+                (self.promised, self.promise_page) = (false, 0);
                 self.panel.drawer.open = false;
             }
             Some(Change::ForgetFolder(id)) => self.ask_to_forget(id),

@@ -15,6 +15,7 @@
 //!   were counted, and a date such as `import:2026-12` for when they came.
 //! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
+use crate::habits::Habits;
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
@@ -468,6 +469,60 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
     word(scope, value, phrase)
 }
 
+/// Filters that every library has: what can be before a colon and tells where to look for the
+/// value behind it.
+const FILTERS: [&str; 42] = [
+    "stars",
+    "star",
+    "rating",
+    "mp",
+    "megapixels",
+    "mb",
+    "size",
+    "width",
+    "height",
+    "hour",
+    "time",
+    "date",
+    "taken",
+    "year",
+    "before",
+    "until",
+    "after",
+    "since",
+    "from",
+    "near",
+    "import",
+    "imported",
+    "imports",
+    "is",
+    "camera",
+    "device",
+    "lens",
+    "note",
+    "notes",
+    "caption",
+    "title",
+    "folder",
+    "file",
+    "path",
+    "place",
+    "location",
+    "town",
+    "city",
+    "state",
+    "country",
+    "continent",
+    "keywords",
+];
+
+/// All filters of a library, in small letters: "camera", or "person" for a field of the user.
+pub fn filters(fields: &memories_catalog::Fields) -> Vec<String> {
+    let own = fields.fields.iter().map(|field| plain(&field.name));
+    let own = own.flat_map(|name| [format!("{name}s"), name]);
+    FILTERS.map(str::to_owned).into_iter().chain(own).collect()
+}
+
 struct Parser {
     tokens: std::iter::Peekable<std::vec::IntoIter<Token>>,
 }
@@ -652,6 +707,134 @@ pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
         None => Vec::new(),
     };
     Found { rows, hints }
+}
+
+/// Something to search for that finds photos in this library.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Example {
+    pub text: String,
+    /// What it means.
+    pub note: String,
+    /// How often the user has searched for it. 0 if it only comes from the library.
+    pub times: u32,
+}
+
+/// Most of those that the user has searched for, and of those from the library.
+const MOST_HABITS: usize = 12;
+const MOST_EXAMPLES: usize = 6;
+
+/// What can be searched for: what the user has searched for before, then what there is much
+/// of in the library. Each of them finds something.
+pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits) -> Vec<Example> {
+    let snapshot = facts.snapshot;
+    let photos = &snapshot.photos;
+    let shown = snapshot.shown();
+    let mut search = Search {
+        facts,
+        files,
+        places: None,
+        paths: None,
+    };
+    let mut out: Vec<Example> = Vec::new();
+    let finds = |search: &mut Search, text: &str| {
+        let found = search.run(&parse(text));
+        shown.iter().any(|row| found[*row as usize])
+    };
+    for habit in &habits.0 {
+        if out.len() == MOST_HABITS {
+            break;
+        }
+        if finds(&mut search, &habit.text) {
+            out.push(Example {
+                text: habit.text.clone(),
+                note: match habit.times {
+                    1 => "Searched once".into(),
+                    times => format!("Searched {times} times"),
+                },
+                times: habit.times,
+            });
+        }
+    }
+    let known = out.len();
+
+    let most = |keys: &mut dyn Iterator<Item = i64>| -> Option<i64> {
+        let mut counts: HashMap<i64, u32> = HashMap::new();
+        keys.for_each(|key| *counts.entry(key).or_default() += 1);
+        let best = counts.into_iter().max_by_key(|(key, count)| (*count, *key));
+        best.map(|(key, _)| key)
+    };
+    let name = |name: &str| complete("", name).trim().to_owned();
+    let year = |row: u32| {
+        let taken = photos.taken[row as usize];
+        let text = crate::clock::time_text(taken);
+        (taken != NO_DATE).then(|| text.get(..4)?.parse().ok())?
+    };
+    let mut ideas: Vec<(String, String)> = Vec::new();
+    let mut idea = |text: String, note: &str| ideas.push((text, note.to_owned()));
+    let level = Level::ALL.iter().position(|level| *level == Level::City);
+    let cities = search.place_keys();
+    let cities = level.and_then(|level| cities.get(level)).cloned();
+    let cities = cities.unwrap_or_default();
+    let place = most(&mut shown.iter().filter_map(|row| cities[*row as usize]));
+    let named = place.and_then(|key| Some((key, memories_places::name(key)?)));
+    if let Some((key, place)) = named {
+        let there = shown
+            .iter()
+            .filter(|row| cities[**row as usize] == Some(key));
+        match most(&mut there.filter_map(|row| year(*row))) {
+            Some(year) => idea(format!("{} {year}", name(place)), "A place and a year"),
+            None => idea(name(place), "A place"),
+        }
+    }
+    for field in snapshot
+        .fields
+        .fields
+        .iter()
+        .filter(|field| !field.exclusive)
+    {
+        let values = snapshot.fields.values_of(field.id).into_iter();
+        if let Some(value) = values.max_by_key(|value| value.photos.len()) {
+            idea(name(&value.name), &field.name);
+        }
+    }
+    let devices = shown.iter().map(|row| photos.device[*row as usize]);
+    let device = most(
+        &mut devices
+            .filter(|device| *device != memories_catalog::NO_DEVICE)
+            .map(i64::from),
+    );
+    if let Some(device) = device.and_then(|id| snapshot.device_name(id as u32)) {
+        idea(name(device), "A camera");
+    }
+    idea("4 stars".into(), "Four stars or more");
+    idea("is:picked".into(), "Everything that you have picked");
+    idea(
+        "weekend hour:18..21".into(),
+        "Evenings on Saturdays and Sundays",
+    );
+    if let Some(year) = most(&mut shown.iter().filter_map(|row| year(*row))) {
+        idea(year.to_string(), "A year");
+    }
+    idea(
+        "is:untagged mp>20".into(),
+        "No keyword yet, and more than 20 megapixels",
+    );
+    idea("is:portrait".into(), "Upright photos");
+    idea("is:landscape".into(), "Photos that are wider than high");
+    for (text, note) in ideas {
+        if out.len() >= known + MOST_EXAMPLES {
+            break;
+        }
+        let small = text.to_lowercase();
+        if out.iter().all(|other| other.text.to_lowercase() != small) && finds(&mut search, &text) {
+            out.push(Example {
+                text,
+                note,
+                times: 0,
+            });
+        }
+    }
+    out
 }
 
 fn last(query: &Query) -> Option<&Word> {
@@ -1185,6 +1368,74 @@ mod tests {
             today: TODAY,
         };
         find(facts, &files, text)
+    }
+
+    /// A filter that does not exist finds nothing, and each that exists is told as one.
+    #[test]
+    fn all_filters_are_known() {
+        let known = filters(&library().fields);
+        for text in [
+            "camera:canon",
+            "place:berlin",
+            "city:berlin",
+            "country:germany",
+            "folder:trip",
+            "file:1234",
+            "path:trip",
+            "near:berlin",
+            "year:2022",
+            "before:2020",
+            "since:2022",
+            "stars:4",
+            "mp:0..999",
+            "is:picked",
+            "person:anna",
+            "keyword:holiday",
+            "keywords:hol",
+        ] {
+            assert!(!rows(text).is_empty(), "{text}");
+            let filter = text.split(':').next().unwrap();
+            assert!(known.iter().any(|name| name == filter), "{text}");
+        }
+        assert!(rows("camrea:canon").is_empty());
+        assert!(!known.iter().any(|name| name == "camrea"));
+    }
+
+    #[test]
+    fn examples_are_about_what_there_is() {
+        let snapshot = library();
+        let facts = Facts {
+            snapshot: &snapshot,
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+            today: TODAY,
+        };
+        let mut habits = Habits::default();
+        for text in ["anna", "tokyo", "tokyo", "berlin 2022", "berlin 2022"] {
+            habits.add(text);
+        }
+        let found = examples(facts, &Vec::new, &habits);
+        let texts: Vec<&str> = found.iter().map(|example| &*example.text).collect();
+        // Nothing in Tokyo, however often one looks for it.
+        assert_eq!(texts[..2], ["berlin 2022", "anna"]);
+        assert!(texts[2].starts_with("Berlin 202"), "{texts:?}");
+        assert!(
+            texts.contains(&"Holiday") && texts.contains(&"\"Canon EOS R5\""),
+            "{texts:?}"
+        );
+        assert!(texts.len() <= 2 + MOST_EXAMPLES);
+        for example in &found {
+            assert!(!rows(&example.text).is_empty(), "{example:?}");
+        }
+        // Without any photos there is nothing to suggest.
+        let empty = Snapshot::default();
+        let facts = Facts {
+            snapshot: &empty,
+            ..facts
+        };
+        assert_eq!(examples(facts, &Vec::new, &habits), []);
     }
 
     fn rows(text: &str) -> Vec<usize> {

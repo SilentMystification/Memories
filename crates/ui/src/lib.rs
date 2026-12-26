@@ -8,6 +8,7 @@
 mod appear;
 mod arrivals;
 mod atlas;
+mod badges;
 mod bring;
 pub mod camera;
 mod choosing;
@@ -27,6 +28,7 @@ mod overlay;
 mod panel;
 mod photos;
 mod picker;
+mod promise;
 mod prompts;
 mod renderer;
 mod resolve;
@@ -53,7 +55,7 @@ pub use notices::{Kind, Notice, SystemNotice};
 pub use photos::Layer;
 pub use shared::{Absence, Shared};
 #[doc(hidden)]
-pub use start::StartScreen;
+pub use start::{Stage, StartScreen};
 pub use stereo::Mode as StereoMode;
 pub use text::{Fonts, Missing, More};
 pub use viewer::{Action, Next, Viewer};

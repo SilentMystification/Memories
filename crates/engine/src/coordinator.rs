@@ -10,6 +10,7 @@ use crate::export::{Export, ExportChoices, ExportFormat, Exported};
 use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
+use crate::habits::Habits;
 use crate::history::{Change, History, Noted};
 use crate::lenses::NoLens;
 use crate::lightroom::{Found, Lightroom, Outcome};
@@ -105,6 +106,8 @@ const SPACE_BUSY: Duration = Duration::from_secs(20);
 const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// The setting with the last day whose photos of earlier years the user was told about.
 const GREETED: &str = "on_this_day";
+/// The setting with what the user has searched for.
+const HABITS: &str = "searches";
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After one that has failed.
@@ -151,6 +154,9 @@ pub(crate) enum Command {
     Note(Vec<PhotoId>, String),
     FindOriginal(PhotoId),
     FoldersSearched(Option<Searched>),
+    SuggestSearches,
+    Searched(String),
+    ForgetSearches,
     DrivesSeen(Seen),
     /// Looks what is known about the lens of a photo, for the editor.
     Lens(PhotoId),
@@ -466,6 +472,8 @@ struct Coordinator {
     day_at: Instant,
     /// The user was told about this day in earlier years.
     greeted: bool,
+    /// What the user has searched for.
+    habits: Habits,
     /// The folder of the catalog and the thumbnails.
     data: PathBuf,
     /// Where imported photos go.
@@ -549,6 +557,8 @@ pub(crate) fn run(
     let catalog = Arc::new(catalog);
     let reader = db.reader();
     let preferences = load_preferences(&catalog);
+    let habits = catalog.setting(HABITS).ok().flatten();
+    let habits = Habits::read(&habits.unwrap_or_default());
     let snapshot = catalog.snapshot();
     info!(
         "library {} with {} photos in {} folders, opened in {:?}",
@@ -737,6 +747,7 @@ pub(crate) fn run(
         last_batch: 0,
         day_at: Instant::now(),
         greeted: false,
+        habits,
         data: data_dir.clone(),
         imports: None,
         cameras: Vec::new(),
@@ -1942,6 +1953,22 @@ impl Coordinator {
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::FoldersSearched(found) => self.folders_searched(found),
+            Command::SuggestSearches => {
+                let work = Work::Examples(
+                    Box::new(self.catalog.snapshot()),
+                    self.today,
+                    self.habits.clone(),
+                );
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::Searched(text) => {
+                self.habits.add(&text);
+                self.catalog.save_setting(HABITS.into(), self.habits.text());
+            }
+            Command::ForgetSearches => {
+                self.habits = Habits::default();
+                self.catalog.save_setting(HABITS.into(), String::new());
+            }
             Command::DrivesSeen(seen) => {
                 self.looking_for_drives = false;
                 for (folder, now) in &seen {

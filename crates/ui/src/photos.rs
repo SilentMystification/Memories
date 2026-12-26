@@ -601,14 +601,18 @@ impl Photos {
     }
 
     /// Prepares for scenes with this [`Scene::epoch`].
-    pub fn set_epoch(&mut self, epoch: u32) {
+    /// Returns whether photos that could not be read have to be asked for again: their files
+    /// may be back, or in another place.
+    #[must_use]
+    pub fn set_epoch(&mut self, epoch: u32) -> bool {
         self.epoch = epoch;
-        // Files may be back, or in another place.
+        let again = !self.unreadable.is_empty();
         self.unreadable.clear();
         // Before those that came later.
         for lines in std::mem::take(&mut self.tiny_pending).into_iter().rev() {
             self.tiny_waiting.push_front(lines);
         }
+        again
     }
 
     /// They are copied to the GPU with the next frames.
@@ -840,8 +844,11 @@ impl Photos {
     }
 
     /// Files shown in place of others are loaded again, in case those are back.
-    pub fn forget_substitutes(&mut self) {
+    #[must_use]
+    pub fn forget_substitutes(&mut self) -> bool {
+        let before = self.originals.len();
         self.originals.retain(|_, sharp| !sharp.substitute);
+        self.originals.len() < before
     }
 
     pub fn set_unreadable(&mut self, photo: PhotoId) {

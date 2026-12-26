@@ -45,6 +45,15 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - **The start screen** on Windows and macOS, which the cloud does not have: whether the window appears without any white, also if it is slow to find the GPU, and how long it takes with the real library. `--log info` says "the window shows after", "everything is ready after" and "the library shows after". On Linux with a software GPU it was 0.07 s, 0.2 s and 0.55 s with an empty library. On phones, whether going away during the start does harm.
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
+**List of 2026-12-26, agreed with the user, who said "continue through to completion".** Cross out what is done:
+- [ ] A. Search: suggestions from the library and from what is searched for often, badges for filters, Escape keeps the search, the red box "Filtered by:". Duplicates on a drive that is away. The middle photo of a burst on top; the user can choose another one. Releases that do not wait for Macs. The promise of the author before the first setup, with "Next". Progress and text at the start, and a title that breathes.
+- [ ] B. Badges everywhere, × for one term, "Did you mean camera:?", filters as suggestions, icons in badges, a switch for remembering searches, a backup before merges are saved.
+- [ ] C. Updater (off until turned on; tells, then installs after one click, with a backup first) and downloading the models from inside the app.
+- [ ] D. Faces: opt-in, `crates/faces` has the models (YuNet inside, SFace as a file), people as groups. AuraFace is left for the laptop of the user, because `huggingface.co` cannot be reached from the cloud.
+- [ ] E. Random tests for other parts with much logic, as in `unions.rs`.
+- [ ] F. One picture across several screens (plan below). G. Colored edges from Lensfun.
+- Crops from Lightroom wait: the user cannot give a catalog for tests now.
+
 **Next, in this order:**
 3. **Colored edges**, optional: Lensfun has numbers for them as well.
 

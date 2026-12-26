@@ -1114,8 +1114,8 @@ const BURST_PHOTOS: usize = 3;
 
 /// Leaves one photo of each burst: of the same camera, in the same size, and hardly
 /// any time between them. A picked one stands for it, then the one with the most stars, and
-/// else the first: which shot is the best is for the user to say. Rejected ones are the last
-/// choice. Returns the bursts by that photo, and the rows of all others.
+/// else the one in the middle: which shot is the best is for the user to say. Rejected ones
+/// are the last choice. Returns the bursts by that photo, and the rows of all others.
 fn without_bursts(
     photos: &Columns,
     shown: &mut Vec<u32>,
@@ -1135,22 +1135,21 @@ fn without_bursts(
         .filter(|&row| !photos.is_video(row as usize))
         .filter(|&row| !brackets.contains_key(&photos.id[row as usize]))
         .collect();
-    rows.sort_unstable_by_key(|&row| (camera(row), taken(row), row));
+    let name = |row: u32| photos.name[row as usize];
+    rows.sort_unstable_by_key(|&row| (camera(row), taken(row), name(row), row));
     let near = |a: &u32, b: &u32| camera(*a) == camera(*b) && taken(*b) - taken(*a) <= BURST_GAP;
     let mut out = HashMap::new();
     let mut hidden = HashSet::new();
     for burst in rows.chunk_by(near).filter(|b| b.len() >= BURST_PHOTOS) {
         let id = |row: u32| photos.id[row as usize];
-        let value = |row: u32| {
+        let middle = (burst.len() - 1) / 2;
+        let value = |(place, &row): &(usize, &u32)| {
             let mark = marks.get(&id(row)).copied().unwrap_or_default();
             let flag = mark.picked.map_or(1, |picked| 2 * picked as u8);
-            (
-                flag,
-                mark.stars,
-                Reverse((taken(row), photos.name[row as usize], row)),
-            )
+            let away = place.abs_diff(middle);
+            (flag, mark.stars, Reverse((away, *place)))
         };
-        let Some(best) = burst.iter().copied().max_by_key(|&row| value(row)) else {
+        let Some((_, &best)) = burst.iter().enumerate().max_by_key(value) else {
             continue;
         };
         hidden.extend(burst.iter().copied().filter(|&row| row != best));

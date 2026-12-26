@@ -1,6 +1,7 @@
 //! The buttons that float above the photos, and lines that say what is shown.
 
 use crate::icons::Icon;
+use crate::theme::FILTER;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::CAN_REMOVE;
@@ -189,7 +190,8 @@ impl Toolbar<'_> {
             count => format!("{count} photos chosen: what to do…"),
         });
         let search = self.search;
-        let search = search.map(|text| format!("“{text}”  ·  {}  ·  Show all", self.found));
+        let search =
+            search.map(|text| format!("Filtered by: {text}  ·  {}  ·  Show all", self.found));
         let duplicates = self.duplicates;
         let review = duplicates.filter(|sets| *sets > 0 && CAN_REMOVE);
         let review = review.map(|_| "Remove duplicates…".to_owned());
@@ -206,7 +208,12 @@ impl Toolbar<'_> {
         ] {
             let Some(label) = label else { continue };
             ui.surface(line, 14.0);
-            if ui.button(id, line, None, &label, main) {
+            // Not all photos are there, which must not be overlooked.
+            let clicked = match id == LEAVE_SEARCH {
+                true => ui.strong_button(id, line, &label, FILTER),
+                false => ui.button(id, line, None, &label, main),
+            };
+            if clicked {
                 tool = Some(what);
             }
             line.y += target + margin;

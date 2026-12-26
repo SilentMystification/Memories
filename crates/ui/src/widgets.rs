@@ -3,7 +3,7 @@
 use crate::icons::{self, Icon};
 use crate::shape::{Effect, Shapes};
 use crate::text::{Style, Text};
-use crate::theme::{alpha, mix, Color, Theme};
+use crate::theme::{alpha, mix, readable_on, Color, Theme};
 use crate::{Point, Rect};
 use std::collections::HashMap;
 
@@ -417,6 +417,27 @@ impl<'a> Widgets<'a> {
         } else {
             (alpha(theme.ink, 0.08 + highlight), theme.ink)
         };
+        self.fill_button(rect, icon, label, fill, ink);
+        clicked
+    }
+
+    /// With a color of its own, for what must not be overlooked.
+    pub fn strong_button(&mut self, id: Id, rect: Rect, label: &str, color: Color) -> bool {
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
+        let ink = readable_on(color);
+        self.fill_button(rect, None, label, mix(color, ink, highlight), ink);
+        clicked
+    }
+
+    fn fill_button(
+        &mut self,
+        rect: Rect,
+        icon: Option<Icon>,
+        label: &str,
+        fill: Color,
+        ink: Color,
+    ) {
         self.shapes.rounded(rect, 12.0 * self.scale, fill);
         let size = 15.0 * self.scale;
         let space = if icon.is_some() {
@@ -435,7 +456,6 @@ impl<'a> Widgets<'a> {
             icons::draw(self.shapes, icon, at, 8.0 * self.scale, 0.0, ink);
         }
         self.write(&label, [left + space, y], size, ink);
-        clicked
     }
 
     fn write(&mut self, text: &str, at: [f32; 2], size: f32, color: Color) {

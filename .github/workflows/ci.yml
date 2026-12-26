@@ -1,5 +1,7 @@
 # Branches and pull requests: checks, tests, and builds to download from the run.
-# main: the same, then a GitHub release with those builds.
+# main: the same, then a GitHub release with those builds. It does not wait for macOS and iOS,
+# because GitHub often has no Mac for hours. Their builds are added to the release once they
+# are there; mac-again.yml asks again.
 name: CI
 
 on:
@@ -56,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        os: [windows-latest, ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -86,8 +88,6 @@ jobs:
         include:
           - os: windows-latest
             name: windows-x64
-          - os: macos-latest
-            name: macos-arm64
           # The oldest runner, so that the program also starts on older systems.
           - os: ubuntu-22.04
             name: linux-x64
@@ -114,6 +114,29 @@ jobs:
         with:
           name: memories-${{ matrix.name }}
           path: memories-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  # Tests and build in one, to need fewer Macs.
+  mac:
+    needs: version
+    env:
+      MEMORIES_VERSION: ${{ needs.version.outputs.version }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --no-fail-fast
+      - run: cargo build --release --locked -p memories-app
+      - name: Package
+        run: |
+          mkdir package
+          cp target/release/memories LICENSE package/
+          tar -czf memories-macos-arm64.tar.gz -C package .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: memories-macos-arm64
+          path: memories-macos-arm64.tar.gz
           if-no-files-found: error
 
   android:
@@ -178,7 +201,7 @@ jobs:
 
   release:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [version, lint, test, build, android, ios]
+    needs: [version, lint, test, build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -186,7 +209,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           path: builds
-          pattern: memories-*
+          pattern: memories-{windows-x64,linux-x64,android}
           merge-multiple: true
       - name: Publish
         env:
@@ -200,3 +223,27 @@ jobs:
             --title "Memories v$VERSION" \
             --notes "Catalog format $FORMAT. Older catalogs are upgraded, newer ones cannot be opened." \
             --generate-notes
+
+  # Each on its own, so that neither waits for the other.
+  release-mac:
+    needs: [version, release, mac]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps: &add
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ github.job == 'release-mac' && 'memories-macos-arm64' || 'memories-ios-unsigned' }}
+          path: builds
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: gh release upload "v$VERSION" builds/* --clobber
+
+  release-ios:
+    needs: [version, release, ios]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps: *add

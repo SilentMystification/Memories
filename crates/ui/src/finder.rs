@@ -409,7 +409,7 @@ fn grouping(
     let toggle = Rect::new(left, y, width, 56.0 * s);
     let (name, note) = (
         "Bursts as one photo",
-        "Three or more in quick succession, the best on top",
+        "Three or more in quick succession, the middle one on top",
     );
     if ui.toggle(BURSTS, toggle, name, note, preferences.bursts) {
         set(&|new| new.bursts = !new.bursts);

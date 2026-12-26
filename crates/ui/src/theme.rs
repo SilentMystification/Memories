@@ -14,6 +14,18 @@ pub fn alpha(color: Color, alpha: f32) -> Color {
     [color[0], color[1], color[2], color[3] * alpha]
 }
 
+/// Letters that can be read on a color.
+pub fn readable_on(color: Color) -> Color {
+    let [light, dark] = [LIGHT, rgb(0x1B1D21)];
+    match contrast(light, color) >= contrast(dark, color) {
+        true => light,
+        false => dark,
+    }
+}
+
+/// Of the notice that only a part of the photos is shown.
+pub const FILTER: Color = rgb(0xB3323A);
+
 pub fn mix(a: Color, b: Color, t: f32) -> Color {
     std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
 }

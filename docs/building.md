@@ -56,7 +56,7 @@ cd Memories
 cargo run --release -p memories-app
 ```
 
-CI builds and tests on Apple silicon. Intel Macs were never tried.
+CI builds and tests on Apple silicon. GitHub often has no free Mac, so a release appears without the builds for macOS and iOS, and they are added when they are ready. Intel Macs were never tried.
 
 ## Linux
 Debian and Ubuntu; other systems have the same packages under similar names.
