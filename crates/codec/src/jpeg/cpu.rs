@@ -217,9 +217,10 @@ impl Decoder<'_> {
         while place < 64 {
             bits.fill();
             let Some(symbol) = bits.code(&kind.ac) else {
+                // Behind the end there are only such bits, so a block ends here.
                 bits.skip(1);
                 valid = false;
-                continue;
+                break;
             };
             let (run, size) = ((symbol >> 4) as usize, (symbol & 15) as u32);
             if size == 0 {

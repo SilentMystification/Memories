@@ -3798,14 +3798,16 @@ fn filters_narrow_down_the_library() {
     for kind in [Touch, Mouse] {
         test.tap_control(kind, SEARCH);
         test.tap_control(kind, FIND_STARS + 1);
-        test.until("two stars or more", |t| t.shown() == 2);
+        test.until("exactly two stars", |t| t.shown() == 1);
         test.tap_control(kind, FIND_STARS + 2);
-        test.until("three or more", |t| t.shown() == 1);
+        test.until("no photo has three", |t| t.shown() == 0);
+        test.tap_control(kind, FIND_STARS + 3);
+        test.until("four", |t| t.shown() == 1);
         test.tap_control(kind, FIND_COLORS);
         test.until("and red", |t| t.viewer.scene().search.contains("color:red"));
         assert_eq!(test.shown(), 1);
         // The same again takes it away.
-        test.tap_control(kind, FIND_STARS + 2);
+        test.tap_control(kind, FIND_STARS + 3);
         test.until("only red", |t| {
             t.viewer.scene().search.trim() == "color:red"
         });

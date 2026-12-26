@@ -35,11 +35,13 @@ const STEP_ROUNDS: usize = 60;
 const PATIENCE: usize = 3;
 /// With more groups the edge stays as it is, because this would take long.
 const MOST_DRAWN: usize = 400;
-/// Most that everything moves apart for the sake of a few that still overlap.
-const SPREAD: f64 = 1.08;
+/// Most that everything moves apart at a time for the sake of a few that still overlap,
+/// and how often.
+const SPREAD: f64 = 1.02;
+const SPREADS: usize = 5;
 /// Spots looked at in one search for free places. Among thousands of groups that have
 /// grown, small ones would look at millions. A new arrangement is faster by then.
-const MOST_SPOTS: usize = 200_000;
+const MOST_SPOTS: usize = 2_000_000;
 /// Up to this many are compared with all others, which is faster than a grid.
 const ALL_PAIRS: usize = 1000;
 
@@ -75,8 +77,7 @@ pub fn settle(circles: &mut [Circle], old: &[Option<Circle>]) {
             (circles[i].x, circles[i].y) = (place.x * factor, place.y * factor);
         }
     }
-    push_apart(circles, &order);
-    spread(circles, &order);
+    make_room(circles, &order);
     let mut spots = MOST_SPOTS;
     let Some(mut near) = place_freely(circles, &order, &mut spots) else {
         return pack_closely(circles);
@@ -187,19 +188,27 @@ fn push_apart(circles: &mut [Circle], some: &[usize]) {
     }
 }
 
-/// What still overlaps only a little moves apart by the same small factor for all. In a
-/// dense arrangement there is no free place nearby.
-fn spread(circles: &mut [Circle], some: &[usize]) {
-    let mut factor = 1.0f64;
-    for_neighbors(circles, some, |i, j| {
-        let (a, b) = (circles[i], circles[j]);
-        let distance = (a.x - b.x).hypot(a.y - b.y).max(1e-9);
-        factor = factor.max((a.r + b.r) / distance);
-    });
-    if factor > 1.0 + TOLERANCE && factor < SPREAD {
+/// Neighbors push each other aside. In a dense arrangement they cannot, so all move apart
+/// by the same small factor, and try again.
+fn make_room(circles: &mut [Circle], some: &[usize]) {
+    for _ in 0..SPREADS {
+        push_apart(circles, some);
+        let mut factor = 1.0f64;
+        for_neighbors(circles, some, |i, j| {
+            let (a, b) = (circles[i], circles[j]);
+            let distance = (a.x - b.x).hypot(a.y - b.y).max(1e-9);
+            factor = factor.max((a.r + b.r) / distance);
+        });
+        if factor <= 1.0 + TOLERANCE {
+            return;
+        }
+        let by = factor.min(SPREAD);
         for &i in some {
-            circles[i].x *= factor;
-            circles[i].y *= factor;
+            circles[i].x *= by;
+            circles[i].y *= by;
+        }
+        if factor <= SPREAD {
+            return;
         }
     }
 }
@@ -418,10 +427,11 @@ mod tests {
                 start = std::time::Instant::now();
                 settle(&mut circles, &old);
                 let took = start.elapsed();
+                let radius = enclose(&before).r;
                 let mut moved: Vec<f64> = before
                     .iter()
                     .zip(&circles)
-                    .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y) / enclose(&before).r)
+                    .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y) / radius)
                     .collect();
                 moved.sort_by(f64::total_cmp);
                 let half = moved[count / 2];
