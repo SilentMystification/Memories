@@ -87,6 +87,7 @@ struct Ui {
     plain: Vec<Option<Box<memories_engine::Original>>>,
     cameras: Vec<(memories_engine::Camera, usize)>,
     compared: Vec<Arc<memories_engine::Compared>>,
+    lenses: Vec<[usize; 3]>,
 }
 
 impl Ui {
@@ -124,6 +125,7 @@ impl Ui {
             plain: Vec::new(),
             cameras: Vec::new(),
             compared: Vec::new(),
+            lenses: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -143,6 +145,12 @@ impl Ui {
                 match event {
                     Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
+                    Event::Lens(..) => {}
+                    Event::LensesCorrected {
+                        corrected,
+                        unknown,
+                        already,
+                    } => self.lenses.push([corrected, unknown, already]),
                     Event::Camera(camera, count) => self.cameras.push((camera, count)),
                     Event::CameraGone(id) => self.cameras.retain(|(c, _)| c.id != id),
                     Event::Preferences(p) => self.preferences = Some(p),
@@ -3459,6 +3467,71 @@ fn sony_photo(path: &Path, stored: raw::Stored, orientation: u16) -> Vec<u8> {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, &file).unwrap();
     file
+}
+
+#[test]
+fn lenses_are_corrected_once_and_only_if_they_are_known() {
+    use memories_engine::{Edit, EditChange};
+    use memories_testkit::exif::Shot;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    for (i, lens) in ["FE 24-105mm F4 G OSS", "----"].into_iter().enumerate() {
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed: 7 + i as u64,
+            exif: Some(Exif {
+                make: "SONY",
+                model: "ILCE-7M4",
+                taken: &format!("2024:07:0{} 12:00:00", i + 1),
+                orientation: 1,
+                gps: None,
+                shot: Some(Shot {
+                    time: [1, 250],
+                    aperture: [4, 1],
+                    iso: 100,
+                    bias: [0, 1],
+                    focal: 24,
+                    bracket: false,
+                    lens,
+                }),
+            }),
+            ..Default::default()
+        });
+        fs::write(photos.join(format!("{i}.jpg")), file).unwrap();
+    }
+    // It has its own numbers.
+    sony_photo(&photos.join("2.arw"), raw::Stored::Plain, 1);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let all: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
+    ui.engine.correct_lenses(all.clone());
+    ui.until("the lenses", |ui| ui.lenses == [[1, 1, 1]]);
+    let edits = |ui: &Ui| -> Vec<Edit> {
+        let photos = &ui.scene.snapshot.photos;
+        all.iter().map(|photo| photos.edit(*photo)).collect()
+    };
+    let corrected = |ui: &Ui| {
+        let edits = edits(ui).into_iter();
+        edits.filter(|edit| !edit.lens.known.is_none()).count()
+    };
+    ui.until("one that is corrected", |ui| corrected(ui) == 1);
+    let known = edits(&ui).into_iter().find(|edit| !edit.is_none()).unwrap();
+    // Pasting its changes to others leaves out what only fits this photo.
+    let mut colors = known;
+    colors.light.brightness = 20;
+    ui.engine.edit(all.clone(), EditChange::Set(colors));
+    ui.until("all are brighter", |ui| {
+        edits(ui).iter().all(|edit| edit.light.brightness == 20)
+    });
+    assert_eq!(corrected(&ui), 1);
+    drop(ui);
+    let mut ui = Ui::start(&data);
+    ui.until("the next start", |ui| ui.scene.base.len() == 3);
+    assert!(edits(&ui).iter().any(|edit| edit.lens == known.lens));
+    assert_eq!(ui.problems, Vec::<String>::new());
 }
 
 #[test]

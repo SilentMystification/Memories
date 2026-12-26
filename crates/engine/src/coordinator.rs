@@ -10,6 +10,7 @@ use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
+use crate::lenses::NoLens;
 use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
 use crate::nest;
@@ -33,7 +34,7 @@ use memories_catalog::{
     Source as Origin, Thing, NO_DEVICE,
 };
 use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
-use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
+use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter, Levels};
 use memories_profile::scope;
@@ -142,6 +143,11 @@ pub(crate) enum Command {
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
+    /// Looks what is known about the lens of a photo, for the editor.
+    Lens(PhotoId),
+    /// Corrects what the lenses of these photos did.
+    CorrectLenses(Vec<PhotoId>),
+    LensesFound(Vec<(PhotoId, Result<KnownLens, NoLens>)>),
     /// Why there is no merged picture, if there is none.
     Merged(PhotoId, Result<(), String>),
     Plain(PhotoId, u32),
@@ -1445,6 +1451,40 @@ impl Coordinator {
         self.after(result);
     }
 
+    fn correct_lenses(&mut self, found: &[(PhotoId, Result<KnownLens, NoLens>)]) {
+        let photos = self.catalog.snapshot().photos;
+        let mut changes = edits::Changes::default();
+        for (photo, known) in found {
+            let before = photos.edit(*photo);
+            let Ok(known) = *known else { continue };
+            if photos.position(*photo).is_some() && before.lens.known != known {
+                let mut after = before;
+                after.lens.known = known;
+                changes[0].push((*photo, before));
+                changes[1].push((*photo, after));
+            }
+        }
+        if !changes[1].is_empty() {
+            let count = changes[1].len();
+            let result = self.catalog.set_edits(changes[1].clone()).wait();
+            if result.is_ok() {
+                let name = match count {
+                    1 => "Lens corrected: one photo".to_owned(),
+                    _ => format!("Lens corrected: {count} photos"),
+                };
+                info!("the user: {name}");
+                self.remember(name, Change::Edits(Arc::new(changes)));
+            }
+            self.after(result);
+        }
+        let count = |why| found.iter().filter(|(_, known)| *known == Err(why)).count();
+        self.events.send(Event::LensesCorrected {
+            corrected: found.iter().filter(|(_, known)| known.is_ok()).count(),
+            unknown: count(NoLens::Unknown),
+            already: count(NoLens::Already),
+        });
+    }
+
     /// Puts a group into another one, or takes it out of all.
     fn nest(&mut self, inner: u32, outer: Option<&str>) {
         let fields = self.catalog.snapshot().fields;
@@ -1528,7 +1568,7 @@ impl Coordinator {
                 continue;
             };
             if changed != first {
-                let change = EditChange::Set(photos.edit(*changed));
+                let change = EditChange::Edited(photos.edit(*changed));
                 let [_, after] = edits::plan(&photos, &[vec![*first]], change);
                 let whole = |file| photos.position(file).map(|row| photos.whole(row));
                 let same = whole(*changed).zip(whole(*first));
@@ -1798,6 +1838,15 @@ impl Coordinator {
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
             Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Lens(photo) => {
+                let work = Work::Lenses(vec![photo], true);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::CorrectLenses(photos) => {
+                let work = Work::Lenses(photos, false);
+                let _ = self.headers.submit(Task::new(Priority::Import, work));
+            }
+            Command::LensesFound(found) => self.correct_lenses(&found),
             Command::Merge(photos) => {
                 for photo in photos {
                     let Some(series) = self.scene.brackets.get(&photo).cloned() else {

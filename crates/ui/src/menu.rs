@@ -75,6 +75,8 @@ pub enum Choice {
     CopyEdit(usize),
     PasteEdit(usize),
     ResetEdit(usize),
+    /// By what is known about the lens.
+    CorrectLens(usize),
     ExportPhoto(usize, ExportFormat),
     ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
@@ -140,6 +142,7 @@ pub const EDIT: Id = 1710;
 pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
 pub const RESET_EDIT: Id = 1713;
+pub const CORRECT_LENS: Id = 1723;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
 const CLOCK: Id = 1700;
@@ -279,6 +282,8 @@ impl Menu {
                     let label = format!("Paste changes to {what}");
                     add(PASTE_EDIT, &label, Choice::PasteEdit(index));
                 }
+                let label = format!("Correct the lens of {what}");
+                add(CORRECT_LENS, &label, Choice::CorrectLens(index));
                 if chosen() {
                     let choice = Choice::ResetEdit(index);
                     add(RESET_EDIT, "Back to the original", choice);

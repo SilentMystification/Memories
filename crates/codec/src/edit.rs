@@ -64,9 +64,10 @@ impl Glass {
             return None;
         }
         let (w, h) = (image.width as f32, image.height as f32);
+        let zoom = edit.lens.zoom(w / h);
         let step = |i: usize| {
             let distance = i as f32 / Self::STEPS as f32;
-            let scale = edit.lens.scale(w / h, distance);
+            let scale = edit.lens.scale(zoom, distance);
             [scale, edit.lens.gain(distance * scale)]
         };
         Some(Self {
@@ -347,7 +348,11 @@ mod tests {
         }
         let with = |image: &Image, bend, corners| {
             let edit = Edit {
-                lens: Lens { bend, corners },
+                lens: Lens {
+                    bend,
+                    corners,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             apply(image, &edit, &alone)

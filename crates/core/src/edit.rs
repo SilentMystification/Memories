@@ -9,9 +9,13 @@
 pub const WHOLE: u16 = u16::MAX;
 /// Largest angle for straightening, in hundredths of a degree.
 pub const MOST_ANGLE: i16 = 4500;
-/// Of the bytes that [`Edit::to_bytes`] writes.
+/// Of the bytes that [`Edit::to_bytes`] writes. Thumbnails are known by these bytes, so photos
+/// without anything newer keep the oldest form.
 const VERSION: u8 = 1;
 const BYTES: usize = 20;
+/// The same, and then the numbers of [`KnownLens`].
+const WITH_LENS: u8 = 2;
+const MORE_BYTES: usize = BYTES + 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edit {
@@ -50,6 +54,45 @@ pub struct Lens {
     pub bend: i8,
     /// The corners become brighter above 0.
     pub corners: i8,
+    pub known: KnownLens,
+}
+
+/// What a certain lens does, at the focal length and aperture of a photo. Nothing if all
+/// numbers are 0. They are stored with the photo, so a newer table of lenses does not change
+/// how it looks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct KnownLens {
+    /// In the file, something is further from the middle by the factor
+    /// `1 + bend[0] * d + bend[1] * d² + bend[2] * d³`, times [`KnownLens::BEND`].
+    pub bend: [i16; 3],
+    /// So much light arrives: `1 + corners[0] * d² + corners[1] * d⁴ + corners[2] * d⁶`, times
+    /// [`KnownLens::CORNERS`].
+    pub corners: [i16; 3],
+}
+
+impl KnownLens {
+    pub const BEND: f32 = 16_384.0;
+    pub const CORNERS: f32 = 4096.0;
+
+    pub fn new(bend: [f32; 3], corners: [f32; 3]) -> Self {
+        // Casting keeps it within what fits.
+        Self {
+            bend: bend.map(|v| (v * Self::BEND).round() as i16),
+            corners: corners.map(|v| (v * Self::CORNERS).round() as i16),
+        }
+    }
+
+    pub fn is_none(&self) -> bool {
+        *self == Self::default()
+    }
+
+    pub fn bend(&self) -> [f32; 3] {
+        self.bend.map(|v| v as f32 / Self::BEND)
+    }
+
+    pub fn corners(&self) -> [f32; 3] {
+        self.corners.map(|v| v as f32 / Self::CORNERS)
+    }
 }
 
 /// Which way a photo is flipped.
@@ -269,9 +312,9 @@ impl Edit {
         hash.max(1)
     }
 
-    pub fn to_bytes(self) -> [u8; BYTES] {
+    pub fn to_bytes(self) -> Vec<u8> {
         let light = self.light;
-        let mut out = [0; BYTES];
+        let mut out = vec![0; BYTES];
         out[0] = VERSION;
         out[1] = self.turns
             | (self.mirrored as u8) << 2
@@ -295,20 +338,31 @@ impl Edit {
         // Older versions wrote 0 here.
         out[18] = self.lens.bend as u8;
         out[19] = self.lens.corners as u8;
+        let known = self.lens.known;
+        if !known.is_none() {
+            out[0] = WITH_LENS;
+            let numbers = known.bend.into_iter().chain(known.corners);
+            out.extend(numbers.flat_map(i16::to_le_bytes));
+        }
         out
     }
 
     /// `None` if this was not written by [`Edit::to_bytes`], or by a newer version.
     pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
-        let bytes: &[u8; BYTES] = bytes.try_into().ok()?;
+        let length = match *bytes.first()? {
+            VERSION => BYTES,
+            WITH_LENS => MORE_BYTES,
+            _ => return None,
+        };
+        if bytes.len() != length {
+            return None;
+        }
         let two = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
         let number = |at: usize| (bytes[12 + at] as i8).clamp(-100, 100);
         let crop = [two(4), two(6), two(8), two(10)];
         let angle = two(2) as i16;
-        let valid = bytes[0] == VERSION
-            && crop[0] < crop[2]
-            && crop[1] < crop[3]
-            && (-MOST_ANGLE..=MOST_ANGLE).contains(&angle);
+        let valid =
+            crop[0] < crop[2] && crop[1] < crop[3] && (-MOST_ANGLE..=MOST_ANGLE).contains(&angle);
         valid.then_some(Self {
             turns: bytes[1] & 3,
             mirrored: bytes[1] & 4 != 0,
@@ -327,6 +381,13 @@ impl Edit {
             lens: Lens {
                 bend: number(6),
                 corners: number(7),
+                known: match bytes[0] {
+                    WITH_LENS => KnownLens {
+                        bend: [20, 22, 24].map(|at| two(at) as i16),
+                        corners: [26, 28, 30].map(|at| two(at) as i16),
+                    },
+                    _ => KnownLens::default(),
+                },
             },
         })
     }
@@ -337,18 +398,37 @@ impl Lens {
         *self == Self::default()
     }
 
-    /// For a place in the corrected photo, at this distance from the middle, how much further
-    /// from it the place in the file is, as a factor. The corners are at 1. `shape` is width by
-    /// height. The photo stays as large as possible without empty edges. The shader of the
-    /// editor has the same formulas.
-    pub fn scale(&self, shape: f32, distance: f32) -> f32 {
+    /// How far from the middle something is in the file, before the photo is fitted into its
+    /// frame. The corners are at 1. The slider comes on top of what is known about the lens.
+    fn bent(&self, distance: f32) -> f32 {
         const MOST: f32 = 0.18;
         let strength = -(self.bend as f32) / 100.0 * MOST;
-        let at = |distance: f32| 1.0 + strength * distance * distance;
+        let distance = distance * (1.0 + strength * distance * distance);
+        let [a, b, c] = self.known.bend();
+        distance * (1.0 + distance * (a + distance * (b + distance * c)))
+    }
+
+    /// By how much the corrected photo is enlarged, so that it is as large as possible without
+    /// empty edges. `shape` is width by height.
+    pub fn zoom(&self, shape: f32) -> f32 {
         // The middle of a long side is the nearest edge, and a corner is the farthest one.
         let short = shape.min(1.0 / shape);
         let nearest = short / (1.0 + short * short).sqrt();
-        at(distance) / at(nearest).max(at(1.0))
+        let edges = (0..=16).map(|i| nearest + (1.0 - nearest) * i as f32 / 16.0);
+        let mut zoom = 1.0;
+        for _ in 0..8 {
+            let farthest = edges.clone().map(|at| self.bent(at / zoom) / at);
+            zoom *= farthest.fold(0.5, f32::max).min(2.0);
+        }
+        zoom
+    }
+
+    /// For a place in the corrected photo, at this distance from the middle, how much further
+    /// from it the place in the file is, as a factor. `zoom` is from [`Lens::zoom`]. The shader
+    /// of the editor has the same formulas.
+    pub fn scale(&self, zoom: f32, distance: f32) -> f32 {
+        let distance = distance.max(1e-4);
+        (self.bent(distance / zoom) / distance).clamp(0.3, 3.0)
     }
 
     /// How much brighter a pixel gets at a distance from the middle in the file, as a factor
@@ -356,8 +436,12 @@ impl Lens {
     pub fn gain(&self, distance: f32) -> f32 {
         let part = self.corners as f32 / 100.0;
         let strength = if part > 0.0 { 2.0 } else { 0.8 };
-        // Lenses lose light, and the numbers in files are not light but about its root.
-        (1.0 + part * strength * distance * distance).powf(1.0 / 2.2)
+        let square = distance * distance;
+        let [a, b, c] = self.known.corners();
+        let left = 1.0 + square * (a + square * (b + square * c));
+        // Lenses lose light, and the numbers in files are not light but about its root. More
+        // than a few steps would only show noise.
+        ((1.0 + part * strength * square) / left.max(0.1)).powf(1.0 / 2.2)
     }
 }
 
@@ -421,6 +505,10 @@ mod tests {
                 lens: Lens {
                     bend: i as i8 - 30,
                     corners: 2 * i as i8 - 60,
+                    known: KnownLens {
+                        bend: [i as i16 % 3 * 500, -300, 40],
+                        corners: [-(i as i16) % 2 * 900, 0, 0],
+                    },
                 },
                 merged: i % 5 == 0,
             };
@@ -438,25 +526,50 @@ mod tests {
     #[test]
     fn a_corrected_lens_leaves_no_empty_edges() {
         for bend in [-100, -40, 0, 1, 60, 100] {
-            let lens = Lens { bend, corners: 0 };
-            for (w, h) in [(3.0, 2.0), (2.0, 3.0), (1.0, 1.0), (16.0, 5.0)] as [(f32, f32); 4] {
-                let corner = w.hypot(h);
-                let mut touching = false;
-                for i in 0..=100 {
-                    let along = i as f32 / 100.0;
-                    for (x, y) in [(w * along, h), (w, h * along)] {
-                        let scale = lens.scale(w / h, x.hypot(y) / corner);
-                        assert!(scale < 1.0001, "{bend} {w} {h}: {scale}");
-                        touching |= scale > 0.9999;
+            for known in [[0; 3], [900, -2000, 500], [-600, 1500, 0]] {
+                let known = KnownLens {
+                    bend: known,
+                    corners: [0; 3],
+                };
+                let lens = Lens {
+                    bend,
+                    corners: 0,
+                    known,
+                };
+                for (w, h) in [(3.0, 2.0), (2.0, 3.0), (1.0, 1.0), (16.0, 5.0)] as [(f32, f32); 4] {
+                    let corner = w.hypot(h);
+                    let zoom = lens.zoom(w / h);
+                    let mut touching = false;
+                    for i in 0..=100 {
+                        let along = i as f32 / 100.0;
+                        for (x, y) in [(w * along, h), (w, h * along)] {
+                            let scale = lens.scale(zoom, x.hypot(y) / corner);
+                            assert!(scale < 1.0005, "{bend} {w} {h}: {scale}");
+                            touching |= scale > 0.999;
+                        }
                     }
+                    assert!(touching, "it is as large as possible");
                 }
-                assert!(touching, "it is as large as possible");
             }
+            let lens = Lens {
+                bend,
+                ..Default::default()
+            };
             // What bent outwards gets further from the middle, the more the further it is.
-            let by = |distance| lens.scale(1.5, distance) / lens.scale(1.5, 0.0) - 1.0;
+            let by = |distance| lens.scale(1.0, distance) - 1.0;
             assert_eq!(by(1.0) < 0.0, bend > 0, "{bend}");
         }
-        let lens = |corners| Lens { bend: 0, corners };
+        let lens = |corners| Lens {
+            corners,
+            ..Default::default()
+        };
+        // Half of the light is missing in the corners.
+        let known = KnownLens::new([0.0; 3], [-0.5, 0.0, 0.0]);
+        let dark = Lens {
+            known,
+            ..Default::default()
+        };
+        assert!((dark.gain(1.0) - 2f32.powf(1.0 / 2.2)).abs() < 0.01);
         assert_eq!(lens(80).gain(0.0), 1.0);
         assert!(lens(80).gain(1.0) > lens(80).gain(0.5) && lens(80).gain(0.5) > 1.0);
         assert!((0.3..1.0).contains(&lens(-100).gain(1.0)));
@@ -538,7 +651,7 @@ mod tests {
         let good = some()[3].to_bytes();
         assert_eq!(Edit::from_bytes(&good[1..]), None);
         for (at, byte) in [(0, 9), (3, 0x7F), (9, 0)] {
-            let mut bad = good;
+            let mut bad = good.clone();
             bad[at] = byte;
             assert_eq!(Edit::from_bytes(&bad), None);
         }

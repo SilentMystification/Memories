@@ -144,6 +144,14 @@ node crates/places/tools/make_map.mjs node_modules/world-atlas node_modules/earc
 
 Coasts and borders are from Natural Earth 4.1 (public domain), cities from GeoNames (CC BY 4.0). The map names both.
 
+## The table of lenses
+`crates/lenses/data/lenses.bin` comes from the database of Lensfun, as it is in the package `lensfunpy` 1.18.0. To make it anew, with Python:
+
+```
+pip download --no-deps lensfunpy && unzip lensfunpy-*.whl -d lensfun
+python3 crates/lenses/tools/make_lenses.py lensfun/lensfunpy/db_files crates/lenses/data/lenses.bin
+```
+
 ## If something goes wrong
 - **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` in the folder of the library has the reason for a crash. Start with `--log-file debug` for more; see "The log" in `docs/development.md`. The one before is kept as `log-before.txt`.
 - **Wrong picture or crash in the graphics driver:** update the driver, then try the other interface: `WGPU_BACKEND=vulkan` or `WGPU_BACKEND=dx12`. In PowerShell: `$env:WGPU_BACKEND = "vulkan"`.

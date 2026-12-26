@@ -39,8 +39,8 @@ use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
     fields, groups_around, import_label, is_lightroom_catalog, Backup, Compared, Criterion,
-    EditChange, ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Shot,
-    Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original, PhotoId, Removed,
+    Review, Scene, Shot, Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -1477,6 +1477,18 @@ impl Viewer {
         // Sharp enough for the window, and a little closer.
         let px = self.size[0].max(self.size[1]) as u32 * 5 / 4;
         shared.engine.plain(photo, px.max(1024));
+        shared.engine.lens(photo);
+    }
+
+    pub(crate) fn lens_found(
+        &mut self,
+        photo: PhotoId,
+        name: &Option<String>,
+        known: Result<KnownLens, NoLens>,
+    ) {
+        if let Some(editor) = self.editor.as_mut().filter(|own| own.photo == photo) {
+            editor.lens_found(name.clone(), known);
+        }
     }
 
     pub(crate) fn plain_arrived(
@@ -1505,7 +1517,7 @@ impl Viewer {
             Verdict::Done(edit) if editor.is_changed() => {
                 editor.leave();
                 let photos = vec![editor.photo];
-                shared.engine.edit(photos, EditChange::Set(edit));
+                shared.engine.edit(photos, EditChange::Edited(edit));
             }
             _ => editor.close(),
         }
@@ -2501,6 +2513,10 @@ impl Viewer {
             Choice::Edit(index) => self.open_editor(shared, index),
             Choice::CopyEdit(index) => self.copy_edit(shared, index),
             Choice::PasteEdit(index) => self.paste_edit(shared, index),
+            Choice::CorrectLens(index) => {
+                let photos = self.acted_on(index);
+                shared.engine.correct_lenses(photos);
+            }
             Choice::ResetEdit(index) => self.change_photos(shared, index, EditChange::Reset),
             Choice::ExportPhoto(index, format) => {
                 let photos = self.acted_on(index);
@@ -3342,6 +3358,8 @@ impl Viewer {
         plan.quads.extend(film);
         let edited_at = plan.quads.len() as u32;
         plan.quads.extend(editing);
+        let numbers = self.editor.as_ref().filter(|_| editing.is_some());
+        plan.quads.extend(numbers.map(Editor::numbers));
         let negative_at = plan.quads.len() as u32;
         plan.quads.extend(negative);
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);

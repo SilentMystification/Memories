@@ -10,8 +10,11 @@ pub enum EditChange {
     /// By a quarter, clockwise or back.
     Turn(bool),
     Flip(Flip),
-    /// Exactly this, whatever it was before.
+    /// The same as another photo, but for what belongs to that one alone: a merged picture and
+    /// what is known about its lens.
     Set(Edit),
+    /// Exactly this, from the editor.
+    Edited(Edit),
     /// The colors only.
     Light(Light),
     /// Shows the picture that was merged from several exposures, or the photo itself again.
@@ -26,7 +29,7 @@ impl EditChange {
             Self::Turn(clockwise) => edit.turned(clockwise),
             Self::Flip(flip) => edit.flipped(flip),
             // It may come from a photo of another shape.
-            Self::Set(new) => new.fitted(whole),
+            Self::Set(new) | Self::Edited(new) => new.fitted(whole),
             Self::Light(light) => Edit { light, ..edit },
             Self::Merged(merged) => Edit { merged, ..edit },
             Self::Reset => Edit::default(),
@@ -39,7 +42,7 @@ impl EditChange {
             Self::Turn(true) => "Turned right",
             Self::Turn(false) => "Turned left",
             Self::Flip(_) => "Flipped",
-            Self::Set(_) => "Edited",
+            Self::Set(_) | Self::Edited(_) => "Edited",
             Self::Light(_) => "Colors",
             Self::Merged(true) => "Exposures merged",
             Self::Merged(false) => "Without merging",
@@ -78,7 +81,10 @@ pub(crate) fn plan(photos: &Columns, chosen: &[Vec<PhotoId>], change: EditChange
                 EditChange::Reset => false,
                 _ => before.merged,
             };
-            let edit = Edit { merged, ..edit };
+            let mut edit = Edit { merged, ..edit };
+            if let EditChange::Set(_) = change {
+                edit.lens.known = before.lens.known;
+            }
             if before != edit && same_shape(whole, photos.whole(row)) {
                 out[0].push((*file, before));
                 out[1].push((*file, edit));

@@ -1019,6 +1019,7 @@ dependencies = [
  "memories-duplicates",
  "memories-gpu",
  "memories-ingest",
+ "memories-lenses",
  "memories-lightroom",
  "memories-log",
  "memories-places",
@@ -1057,6 +1058,10 @@ dependencies = [
  "memories-video",
  "tempfile",
 ]
+
+[[package]]
+name = "memories-lenses"
+version = "0.2.0"
 
 [[package]]
 name = "memories-lightroom"

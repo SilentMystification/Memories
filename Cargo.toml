@@ -19,6 +19,7 @@ memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
+memories-lenses = { path = "crates/lenses" }
 memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
 memories-lightroom = { path = "crates/lightroom" }

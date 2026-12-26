@@ -252,6 +252,11 @@ impl Sensor {
     }
 
     /// Of the photo, before applying the orientation.
+    /// The file says what the lens does, and it is corrected when the photo is developed.
+    pub fn knows_lens(&self) -> bool {
+        self.lens != Lens::default()
+    }
+
     pub fn size(&self) -> (u32, u32) {
         (self.crop.width, self.crop.height)
     }

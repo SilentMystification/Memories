@@ -349,6 +349,9 @@ struct Edited {
     @location(1) @interpolate(flat) first: vec4f,   // Warmth, brightness, contrast, color.
     @location(2) @interpolate(flat) second: vec4f,  // Shadows, highlights, and `Lens`.
     @location(3) alpha: f32,
+    // What is known about the lens: `KnownLens`, and `Lens::zoom` at the end of the first.
+    @location(4) @interpolate(flat) bend: vec4f,
+    @location(5) @interpolate(flat) corners: vec4f,
 }
 
 @vertex
@@ -361,6 +364,9 @@ fn edited_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32)
     out.first = photo.uv;
     out.second = photo.bounds;
     out.alpha = photo.alpha;
+    // The one after it is not drawn and only holds numbers.
+    out.bend = photos[i + 1u].uv;
+    out.corners = photos[i + 1u].bounds;
     return out;
 }
 
@@ -383,24 +389,24 @@ fn relit(color: vec3f, first: vec4f, second: vec4f) -> vec3f {
     return clamp((bright + (c - bright) * first.w) * gain, vec3f(), vec3f(1.0));
 }
 
-// The same as `Lens::scale` in the crate `core`.
-fn unbent(bend: f32, sides: vec2f, distance: f32) -> f32 {
-    let strength = -bend * 0.18;
-    let nearest = min(sides.x, sides.y) / length(sides);
-    let most = max(1.0 + strength * nearest * nearest, 1.0 + strength);
-    return (1.0 + strength * distance * distance) / most;
+// The same as `Lens::bent` in the crate `core`.
+fn bent(slider: f32, known: vec3f, corrected: f32) -> f32 {
+    let d = corrected * (1.0 - slider * 0.18 * corrected * corrected);
+    return d * (1.0 + d * (known.x + d * (known.y + d * known.z)));
 }
 
 @fragment
 fn edited_fragment(in: Edited) -> @location(0) vec4f {
     let sides = vec2f(textureDimensions(images));
     let way = (in.uv - 0.5) * sides;
-    let distance = length(way) / (0.5 * length(sides));
-    let scale = unbent(in.second.z, sides, distance);
+    let distance = max(length(way) / (0.5 * length(sides)), 1e-4);
+    let far = bent(in.second.z, in.bend.xyz, distance / in.bend.w);
+    let scale = clamp(far / distance, 0.3, 3.0);
     let color = textureSample(images, smooth_sampler, 0.5 + way * scale / sides, 0u).rgb;
-    let far = distance * scale;
+    let square = pow(distance * scale, 2.0);
     let strength = select(0.8, 2.0, in.second.w > 0.0);
-    let gain = pow(1.0 + in.second.w * strength * far * far, 1.0 / 2.2);
+    let left = 1.0 + square * (in.corners.x + square * (in.corners.y + square * in.corners.z));
+    let gain = pow((1.0 + in.second.w * strength * square) / max(left, 0.1), 1.0 / 2.2);
     let lit = min(from_linear(color) * gain, vec3f(1.0));
     return vec4f(to_linear(relit(lit, in.first, in.second)), in.alpha);
 }

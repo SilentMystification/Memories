@@ -18,6 +18,7 @@ mod first_look;
 mod gather;
 mod gpu_import;
 mod history;
+mod lenses;
 mod lightroom;
 mod memory;
 mod merged;
@@ -55,6 +56,7 @@ pub use export::{ExportChoices, ExportFormat, Exported};
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
+pub use lenses::NoLens;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Thing, Value,
@@ -66,8 +68,9 @@ pub use memories_cluster::{
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
-    Edit, Flip, FolderId, Lens, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
+    Edit, Flip, FolderId, KnownLens, Lens, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
 };
+pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
@@ -402,6 +405,14 @@ pub enum Event {
     LowSpace(LowSpace),
     /// Answer to [`Engine::look_outside`].
     Spread(Spread),
+    /// Answer to [`Engine::lens`]: the name of the lens, and what it does to this photo.
+    Lens(PhotoId, Option<String>, Result<KnownLens, NoLens>),
+    /// Answer to [`Engine::correct_lenses`]: numbers of photos.
+    LensesCorrected {
+        corrected: usize,
+        unknown: usize,
+        already: usize,
+    },
     /// Answer to [`Engine::compare`].
     Compared(Arc<Compared>),
     /// Answer to [`Engine::review_duplicates`].
@@ -745,6 +756,17 @@ impl Engine {
     /// changed.
     pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
         self.send(Command::Edit(photos, change));
+    }
+
+    /// Asks what is known about the lens of a photo.
+    pub fn lens(&self, photo: PhotoId) {
+        self.send(Command::Lens(photo));
+    }
+
+    /// Corrects bent lines and dark corners by what is known about the lens of each photo, at
+    /// its focal length and aperture. Can be undone.
+    pub fn correct_lenses(&self, photos: Vec<PhotoId>) {
+        self.send(Command::CorrectLenses(photos));
     }
 
     /// Merges the exposures that each of these photos stands for into one picture, which is shown

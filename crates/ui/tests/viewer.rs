@@ -5373,6 +5373,9 @@ const EDIT_ANGLE: u64 = 4020;
 const EDIT_SHAPES: u64 = 4030;
 const EDIT_COLORS: u64 = 4040;
 const EDIT_LENS: u64 = 4052;
+const EDIT_KNOWN: u64 = 4054;
+/// From menu.rs.
+const CORRECT_LENS: u64 = 1723;
 const EDIT_GRAY: u64 = 4050;
 const EDIT_MORE: u64 = 4051;
 const EDIT_COMPARE: u64 = 4061;
@@ -5532,6 +5535,140 @@ fn a_photo_is_changed_in_the_editor() {
         test.until("the original", |t| t.edit_of(4).is_none());
     }
     assert_eq!(std::fs::read(test.photos.join("4.jpg")).unwrap(), before);
+}
+
+/// The brightness of red at 49 places of a part of the window, a few pixels together.
+fn look(pixels: &[u8], rect: Rect) -> Vec<f32> {
+    let place = |x: f32, y: f32| (y as usize * SIZE[0] as usize + x as usize) * 4;
+    let mut out = Vec::new();
+    for (i, j) in (1..8).flat_map(|i| (1..8).map(move |j| (i, j))) {
+        let x = rect.x + rect.w * i as f32 / 8.0;
+        let y = rect.y + rect.h * j as f32 / 8.0;
+        let near = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a as f32, b as f32)));
+        let sum: f32 = near.map(|(a, b)| pixels[place(x + a, y + b)] as f32).sum();
+        out.push(sum / 25.0);
+    }
+    out
+}
+
+#[test]
+fn a_known_lens_is_corrected_in_the_editor() {
+    use memories_testkit::exif::Shot;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let shot = |lens| Shot {
+        time: [1, 100],
+        aperture: [4, 1],
+        iso: 100,
+        bias: [0, 1],
+        focal: 24,
+        bracket: false,
+        lens,
+    };
+    for (name, lens) in [
+        ("known", "FE 24-105mm F4 G OSS"),
+        ("strange", "XY 24-99mm F4"),
+    ] {
+        let file = jpeg(&JpegSpec {
+            width: 900,
+            height: 600,
+            seed: 60 + name.len() as u64,
+            exif: Some(Exif {
+                make: "SONY",
+                model: "ILCE-7M4",
+                taken: if name == "known" {
+                    "2024:07:01 12:00:00"
+                } else {
+                    "2024:07:02 12:00:00"
+                },
+                orientation: 1,
+                gps: None,
+                shot: Some(shot(lens)),
+            }),
+            ..Default::default()
+        });
+        std::fs::write(test.photos.join(format!("{name}.jpg")), file).unwrap();
+    }
+    test.input(Input::Key(Key::Rescan));
+    test.until("two more", |t| {
+        t.viewer.scene().base.len() == 11 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    let place = |t: &Test, day: i64| {
+        let scene = t.viewer.scene();
+        let photos = &scene.snapshot.photos;
+        let taken = |i: &usize| {
+            let row = photos.position(scene.photo_id(*i)).unwrap();
+            photos.taken[row].div_euclid(86_400) == day
+        };
+        (0..11).find(taken).unwrap()
+    };
+    // The first and the second of July 2024.
+    let (known, strange) = (place(&test, 19_905), place(&test, 19_906));
+    let edit = |t: &mut Test, index| {
+        t.input(Input::Key(Key::Home));
+        t.rest();
+        t.open(index);
+        t.input(Input::Secondary([400.0, 300.0]));
+        t.rest();
+        t.tap_control(Mouse, MENU_EDIT);
+        t.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
+        t.rest();
+        let at = t.center(EDIT_TABS + 2);
+        t.tap(Mouse, at);
+    };
+    edit(&mut test, strange);
+    test.wait();
+    assert!(!test.there(EDIT_KNOWN), "nobody has measured it");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+
+    edit(&mut test, known);
+    test.until("the lens", |t| t.there(EDIT_KNOWN));
+    let rect = test.viewer.editor().unwrap().crop_rect();
+    let plain = look(&test.bytes(), rect);
+    let at = test.center(EDIT_KNOWN);
+    test.tap(Touch, at);
+    test.rest();
+    let lens = test.viewer.editor().unwrap().edit.lens;
+    assert!(!lens.known.is_none());
+    let in_editor = look(&test.bytes(), rect);
+    let at = test.center(EDIT_DONE);
+    test.tap(Mouse, at);
+    test.until("the end", |t| t.viewer.editor().is_none());
+    assert_eq!(test.edit_of(known).lens, lens);
+    test.input(Input::Key(Key::Enter));
+    test.until_shown(known);
+    // The photo looks as it did in the editor.
+    let photo = test.viewer.scene().base[known];
+    let zoom = test.viewer.view().zoom as f32;
+    let (w, h) = (photo.width * zoom, photo.height * zoom);
+    let [x, y] = test.viewer.photo_position(known);
+    let outside = look(&test.bytes(), Rect::new(x - w / 2.0, y - h / 2.0, w, h));
+    // The one in the middle, because the pattern has hard edges, which some of the places hit.
+    let mut far: Vec<f32> = in_editor
+        .iter()
+        .zip(&outside)
+        .map(|(a, b)| (a - b).abs())
+        .collect();
+    far.sort_by(f32::total_cmp);
+    assert!(far[24] < 6.0, "{far:?}");
+    let mean = |all: &[f32]| all.iter().sum::<f32>() / all.len() as f32;
+    let brighter = mean(&in_editor) - mean(&plain);
+    assert!(brighter > 3.0, "the corners are not: {brighter}");
+
+    // The same for many from the menu, and undone.
+    test.input(Input::Key(Key::Undo));
+    test.until("the original", |t| t.edit_of(known).is_none());
+    test.open(known);
+    test.input(Input::Secondary([400.0, 300.0]));
+    test.rest();
+    let entry = test.center(CORRECT_LENS);
+    test.input(Input::Down(Mouse, 7, entry));
+    test.input(Input::Up(Mouse, 7, entry));
+    test.until("it is corrected", |t| t.edit_of(known).lens == lens);
+    test.until("the news", |t| t.titles() == ["Lens corrected in 1 photo"]);
 }
 
 #[test]

@@ -6,7 +6,7 @@ pub mod settings;
 pub mod shot;
 pub mod thumb;
 
-pub use edit::{Edit, Flip, Lens, Light, WHOLE};
+pub use edit::{Edit, Flip, KnownLens, Lens, Light, WHOLE};
 pub use job::Priority;
 pub use settings::Settings;
 pub use shot::Shot;

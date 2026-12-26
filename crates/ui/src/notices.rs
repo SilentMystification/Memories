@@ -97,6 +97,7 @@ enum Topic {
     Bring,
     Export,
     Duplicates,
+    Lenses,
     /// Moving duplicates to the recycle bin.
     Remove,
     Folders,
@@ -913,6 +914,27 @@ impl Activity {
         }
         let note = notes.join(", ");
         notices.done(Topic::Bring, &title, note, true, None);
+    }
+
+    /// Numbers of photos: corrected, with an unknown lens, and corrected by their file.
+    pub fn lenses_corrected(&self, counts: [usize; 3], notices: &mut Notices) {
+        let [corrected, unknown, already] = counts;
+        let title = match corrected {
+            0 => "No lens was corrected".to_owned(),
+            _ => format!("Lens corrected in {}", counted(corrected, "photo")),
+        };
+        let mut note = Vec::new();
+        if unknown > 0 {
+            note.push(format!(
+                "Not known: the lens of {}",
+                counted(unknown, "photo")
+            ));
+        }
+        if already > 0 {
+            let photos = counted(already, "photo");
+            note.push(format!("Done before with numbers from the file: {photos}"));
+        }
+        notices.done(Topic::Lenses, &title, note.join(" · "), true, None);
     }
 
     pub fn exported(&mut self, format: ExportFormat, result: &Exported, notices: &mut Notices) {

@@ -12,7 +12,7 @@ use crate::versions::seen;
 use crate::video::write;
 use crate::widgets::{Held, Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Edit, Flip, Lens, Light, Original, PhotoId};
+use memories_engine::{Edit, Flip, KnownLens, Lens, Light, NoLens, Original, PhotoId};
 use memories_gpu::{wgpu, Gpu};
 
 pub const TABS: Id = 4000;
@@ -25,6 +25,7 @@ pub const COLORS: Id = 4040;
 pub const GRAY: Id = 4050;
 /// The sliders for the lens.
 pub const GLASS: Id = 4052;
+pub const KNOWN: Id = 4054;
 pub const MORE: Id = 4051;
 pub const RESET: Id = 4060;
 pub const COMPARE: Id = 4061;
@@ -98,6 +99,8 @@ enum Row {
     Angle,
     Shapes,
     Number(usize),
+    /// What is known about the lens.
+    Known,
     Lens(usize),
     Gray,
     More(usize, usize),
@@ -154,6 +157,8 @@ pub struct Editor {
     pub tab: Tab,
     page: usize,
     picture: Option<Picture>,
+    /// The name of the lens and what it does, once somebody has looked.
+    lens: Option<(Option<String>, Result<KnownLens, NoLens>)>,
     /// The file cannot be read.
     pub failed: bool,
     comparing: bool,
@@ -186,6 +191,7 @@ impl Editor {
             tab: Tab::Crop,
             page: 0,
             picture: None,
+            lens: None,
             failed: false,
             comparing: false,
             held: None,
@@ -196,6 +202,10 @@ impl Editor {
             veil: 0.0,
             area: Rect::default(),
         }
+    }
+
+    pub fn lens_found(&mut self, name: Option<String>, known: Result<KnownLens, NoLens>) {
+        self.lens = Some((name, known));
     }
 
     /// All of the photo has arrived.
@@ -542,6 +552,25 @@ impl Editor {
         })
     }
 
+    /// Numbers for the shader, right after [`Editor::quad`]. Never drawn.
+    pub fn numbers(&self) -> PhotoQuad {
+        let edit = if self.comparing {
+            Edit::default()
+        } else {
+            self.edit
+        };
+        let [a, b, c] = edit.lens.known.bend();
+        let [d, e, f] = edit.lens.known.corners();
+        let zoom = edit
+            .lens
+            .zoom(self.whole.0 as f32 / self.whole.1.max(1) as f32);
+        PhotoQuad {
+            uv: [a, b, c, zoom],
+            bounds: [d, e, f, 0.0],
+            ..Default::default()
+        }
+    }
+
     /// Call before [`Editor::images`], after the quads were uploaded.
     pub fn bind(&mut self, gpu: &Gpu, renderer: &Renderer) {
         if let Some(picture) = &mut self.picture {
@@ -653,7 +682,10 @@ impl Editor {
                 .map(Row::Number)
                 .chain([Row::Gray])
                 .collect(),
-            Tab::Lens => (0..LENS.len()).map(Row::Lens).collect(),
+            Tab::Lens => {
+                let sliders = (0..LENS.len()).map(Row::Lens);
+                [Row::Known].into_iter().chain(sliders).collect()
+            }
         }
     }
 
@@ -713,6 +745,35 @@ impl Editor {
                     if ui.button(id, place, None, label, on) {
                         self.choose(shape);
                     }
+                }
+            }
+            Row::Known => {
+                let on = !self.edit.lens.known.is_none();
+                let label = "Correct this lens";
+                let (name, known) = match &self.lens {
+                    Some((name, known)) => (name.as_deref(), Some(*known)),
+                    None => (None, None),
+                };
+                let credit;
+                let note = match (name, known) {
+                    (_, None) => "Looking it up…",
+                    (_, Some(Err(NoLens::Already))) => "The file did it already",
+                    (None, _) => "The file does not name it",
+                    (Some(name), Some(Ok(_))) => {
+                        credit = format!("{name}  ·  Lensfun, CC BY-SA 3.0");
+                        &credit
+                    }
+                    (Some(_), Some(Err(NoLens::Unknown))) => "Nobody has measured it",
+                };
+                let new = known.and_then(Result::ok);
+                // What was chosen once can always be taken away.
+                if on || new.is_some() {
+                    if ui.toggle(KNOWN, rect, label, note, on) {
+                        let new = new.filter(|_| !on);
+                        self.edit.lens.known = new.unwrap_or_default();
+                    }
+                } else {
+                    ui.blocked_choice(rect, label, note);
                 }
             }
             Row::Lens(i) => {

@@ -808,6 +808,19 @@ impl Shared {
                         window.renew_dialog(self);
                     }
                 }
+                Event::Lens(photo, name, known) => {
+                    for window in windows.iter_mut() {
+                        window.lens_found(photo, &name, known);
+                    }
+                }
+                Event::LensesCorrected {
+                    corrected,
+                    unknown,
+                    already,
+                } => {
+                    let counts = [corrected, unknown, already];
+                    self.activity.lenses_corrected(counts, &mut self.notices);
+                }
                 Event::Compared(compared) => {
                     for window in windows.iter_mut() {
                         window.compared(self, &compared);

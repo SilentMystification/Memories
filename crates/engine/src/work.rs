@@ -9,6 +9,7 @@ use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gather;
 use crate::gpu_import::{self, Importers, Prepared};
+use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
@@ -149,6 +150,8 @@ pub(crate) enum Work {
     /// Merges photos with different exposures, from the darkest to the brightest, for the one
     /// that is shown for them.
     Merge(PhotoId, Vec<PhotoId>),
+    /// Looks what is known about the lenses of photos. `true` only to tell the editor.
+    Lenses(Vec<PhotoId>, bool),
     /// `true` to look also for what may be the same picture.
     Duplicates(Snapshot, bool),
     /// Shows how two photos differ.
@@ -213,6 +216,7 @@ impl Work {
             Work::Bring(..) => "copy photos",
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
+            Work::Lenses(..) => "look for lenses",
             Work::Merge(..) => "merge exposures",
             Work::Compare(_) => "compare two photos",
             Work::Duplicates(..) => "find duplicates",
@@ -549,6 +553,20 @@ impl Context {
                         .collect()
                 });
                 self.done(Command::DuplicatesFound(found));
+            }
+            Work::Lenses(photos, true) => {
+                for photo in photos {
+                    let found = self.guarded(|| Some(self.lens(*photo)));
+                    let found = found.unwrap_or((None, Err(NoLens::Unknown)));
+                    self.event(Event::Lens(*photo, found.0, found.1));
+                }
+            }
+            Work::Lenses(photos, false) => {
+                let found = photos.iter().map(|photo| {
+                    let found = self.guarded(|| Some(self.lens(*photo).1));
+                    (*photo, found.unwrap_or(Err(NoLens::Unknown)))
+                });
+                self.done(Command::LensesFound(found.collect()));
             }
             Work::Merge(photo, series) => {
                 let made = std::panic::AssertUnwindSafe(|| self.merge(*photo, series, &cancelled));
