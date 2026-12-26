@@ -6325,21 +6325,10 @@ fn names_can_have_any_characters() {
     let pixels = test.bytes();
     let vivid = |p: &&[u8]| p[0] > 200 && p[1] > 120 && p[2] < 90;
     let colored = pixels.chunks(4).filter(vivid).count();
-    std::fs::write("/tmp/x.rgba", &pixels).unwrap();
     if test.has_emoji() {
         assert!(colored > 15, "{colored}");
     }
     test.input(Input::Key(Key::Enter));
     let photo = test.viewer.scene().photo_id(0);
     test.until("the group", |t| t.values(photo) == [name]);
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-    test.viewer.show_message(
-        "العربية مُحَمَّد 12 · עִבְרִית · हिन्दी क्षत्रिय · ไทย ที่ · 中文 한국어 · 👨‍👩‍👧 🇩🇪 👍🏽 ❤️ 1️⃣ · Ελ Мо ™"
-            .into(),
-    );
-    for _ in 0..40 {
-        test.frame();
-    }
-    std::fs::write("/tmp/y.rgba", test.bytes()).unwrap();
 }
