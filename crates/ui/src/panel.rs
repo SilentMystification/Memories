@@ -149,6 +149,7 @@ const BACKUP: Id = 70;
 const TABS: Id = 80;
 /// Two buttons and two sliders.
 const EXPORT: Id = 84;
+const EXPORT_CHANGES: Id = 4100;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
@@ -809,7 +810,7 @@ impl Panel {
                 let plain = preferences.export.plain;
                 let rect = Rect::new(left, y, width, target);
                 let note = "Crops, turns and colors of your own are in the copies";
-                if ui.toggle(EXPORT + 4, rect, "With your changes", note, !plain) {
+                if ui.toggle(EXPORT_CHANGES, rect, "With your changes", note, !plain) {
                     set(&|new| new.export.plain = !plain);
                 }
                 y += target + gap;
