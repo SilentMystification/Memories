@@ -360,11 +360,13 @@ fn with_fields(library: &mut Library) {
     library.fields = vec![
         Field {
             id: 1,
+            paths: Vec::new(),
             keys: vec![50, 10, 40, 20, 30],
             members: tags,
         },
         Field {
             id: 2,
+            paths: Vec::new(),
             keys: vec![7, 8, 9],
             members: stars.map(|row| (row, row % 3)).collect(),
         },

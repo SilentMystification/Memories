@@ -27,8 +27,10 @@ use memories_core::{FolderId, PhotoId};
 use pack::Circle;
 use std::collections::HashMap;
 
-/// Deepest nesting supported.
-pub const MAX_LEVELS: usize = 4;
+/// Deepest nesting supported, with groups inside groups of the user.
+pub const MAX_LEVELS: usize = 8;
+/// So many criteria can be chosen.
+pub const MOST_CRITERIA: usize = 4;
 /// `Group::parent` of the root.
 pub const NO_PARENT: u32 = u32::MAX;
 /// Space around a group of groups, relative to its radius.
@@ -70,6 +72,9 @@ pub struct Field {
     pub id: u32,
     /// [`Group::key`] of each value, in the order that groups are placed in.
     pub keys: Vec<i64>,
+    /// For values inside others: the way to each as indices into `keys`, from the outermost
+    /// to itself. Empty if none is inside another one.
+    pub paths: Vec<Vec<u32>>,
     /// Index of a photo and index into `keys`. Sorted, without repetitions.
     pub members: Vec<(u32, u32)>,
 }
@@ -104,6 +109,9 @@ pub struct Group {
     pub x: f64,
     pub y: f64,
     pub radius: f64,
+    /// It has everything of the group around it, which has no other groups inside. It stands
+    /// for that one, and is not shown.
+    pub alone: bool,
     /// Range in [`Layout::photos`], including nested groups.
     pub photos: std::ops::Range<u32>,
     /// Different photos in that range. A photo can be in several nested groups.
@@ -175,7 +183,14 @@ impl Sorted {
     /// The same photo with a value at a level.
     fn with(&self, level: usize, field: &Field, value: u32) -> Self {
         let mut keys = self.keys;
-        keys[level] = value.into();
+        match field.paths.get(value as usize) {
+            None => keys[level] = value.into(),
+            Some(path) => {
+                for (key, value) in keys[level..].iter_mut().zip(path) {
+                    *key = (*value).into();
+                }
+            }
+        }
         // Follows what the value is, not its order, which can change.
         let mark = (field.keys[value as usize] as u64) << 3 | (level as u64 + 1);
         let place = (self.place ^ mark).wrapping_mul(0x9E37_79B9_7F4A_7C15);
@@ -309,9 +324,19 @@ pub fn layout(
             spacing,
             saved,
             places,
-            keys: fields
+            keys: criteria
                 .iter()
-                .map(|f| Some(f.as_ref()?.0.keys.as_slice()))
+                .map(|criterion| match criterion {
+                    Criterion::Field(id) | Criterion::Inner(id, _) => {
+                        let field = photos.fields.iter().find(|field| field.id == *id);
+                        field.map(|field| field.keys.as_slice())
+                    }
+                    _ => None,
+                })
+                .collect(),
+            inner: criteria
+                .iter()
+                .map(|criterion| matches!(criterion, Criterion::Inner(..)))
                 .collect(),
         };
         build(&mut out, &sorted, &known, 0, 0, NO_PARENT, &mut seen);
@@ -346,6 +371,8 @@ struct Known<'a> {
     places: &'a Places,
     /// For each level by a field: the key of each value.
     keys: Vec<Option<&'a [i64]>>,
+    /// For each level: whether it is inside of groups by the same field.
+    inner: Vec<bool>,
 }
 
 /// Adds the group holding `members` and everything nested in it. Returns its
@@ -378,6 +405,7 @@ fn build(
         x: 0.0,
         y: 0.0,
         radius: 0.0,
+        alone: false,
         photos: 0..0,
         count: 0,
         end: 0,
@@ -415,6 +443,19 @@ fn build(
             })
             .collect();
         let _scope = scope("arrange: groups").of(circles.len());
+        let alone = known.inner[depth] && members[0].keys[depth] == NO_KEY && children.len() == 1;
+        if let (true, [child], [circle]) = (alone, &children[..], &circles[..]) {
+            // Nothing is inside of this group. It is as large as its photos need it.
+            out.groups[*child as usize].alone = true;
+            let end = out.groups.len() as u32;
+            let radius = circle.r;
+            let last_photo = out.photos.len() as u32;
+            let count = out.groups[*child as usize].count;
+            let group = &mut out.groups[index as usize];
+            (group.radius, group.end, group.count) = (radius, end, count);
+            group.photos = first_photo..last_photo;
+            return Some(index);
+        }
         settle::settle(&mut circles, &old);
         let around = pack::enclose_steadily(&circles);
         for (&child, circle) in children.iter().zip(&circles) {

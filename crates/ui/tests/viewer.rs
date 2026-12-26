@@ -5505,3 +5505,56 @@ fn an_import_is_shown_and_completed() {
         }
     }
 }
+
+#[test]
+fn a_group_is_put_into_another_one() {
+    const NEST: u64 = 1720;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    for (index, name) in [
+        (0, "Magfest"),
+        (1, "Magfest"),
+        (4, "Anime Boston"),
+        (5, "Anime Boston"),
+    ] {
+        let at = test.viewer.photo_position(index);
+        test.tap(Mouse, at);
+        test.input(Input::Key(Key::AddToGroup));
+        test.input(Input::Text(name.into()));
+        test.rest();
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    let group = |t: &Test, name: &str| {
+        let scene = t.viewer.scene();
+        let mut all = scene.labels.iter().zip(&scene.layout.groups);
+        all.position(|(label, group)| label == name && !group.alone)
+    };
+    let depth = |t: &Test, name: &str| {
+        group(t, name).map(|index| t.viewer.scene().layout.groups[index].depth)
+    };
+    test.until("the groups", |t| depth(t, "Magfest").is_some());
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    for (kind, name) in [(Touch, "Magfest"), (Mouse, "Anime Boston")] {
+        let at = test.viewer.group_edge(group(&test, name).unwrap());
+        test.menu(kind, at);
+        test.tap_control(kind, NEST);
+        test.input(Input::Text("Conventions".into()));
+        test.rest();
+        test.input(Input::Key(Key::Enter));
+        test.until("it is inside", |t| depth(t, name) == Some(2));
+        test.input(Input::Key(Key::Home));
+        test.rest();
+    }
+    let outer = group(&test, "Conventions").unwrap();
+    assert_eq!(test.viewer.scene().layout.groups[outer].count, 4);
+    test.input(Input::Key(Key::Undo));
+    test.until("outside again", |t| depth(t, "Anime Boston") == Some(1));
+}

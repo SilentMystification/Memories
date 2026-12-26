@@ -7,8 +7,8 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    complete_search, fields, parse_time, shift_text, time_text, EditChange, Fields, FolderId,
-    PhotoId, Removal, Scene, Telling, Thing, Value,
+    complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
+    EditChange, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value,
 };
 use std::path::PathBuf;
 
@@ -44,6 +44,8 @@ pub enum Purpose {
     /// Says with which camera these photos were taken. With the names that are known, and
     /// whether the user has said something about them before.
     Camera(Vec<PhotoId>, Vec<String>, bool),
+    /// The group that this one goes into, and whether it is inside of one now.
+    Nest(u32, bool),
     /// Says when they were taken.
     Taken(Vec<PhotoId>, bool),
 }
@@ -117,6 +119,8 @@ pub enum Answer {
     ResetClock(u32),
     /// The camera or date of photos whose files do not say it.
     Tell(Vec<PhotoId>, Telling),
+    /// Puts a group into the one with this name, or takes it out.
+    Nest(u32, Option<String>),
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
@@ -389,6 +393,33 @@ fn suggest_cameras(
     out
 }
 
+/// Groups that another one can go into: not itself, and none that is inside of it.
+fn suggest_outer(known: &Fields, value: u32, inside: bool, text: &str) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let around = groups_around(known, fields::GROUP);
+    let mut out = Vec::new();
+    let mut same = false;
+    for group in known.values_of(fields::GROUP) {
+        let name = group.name.to_lowercase();
+        same |= name == small;
+        let fits = name.contains(&small) && !group_path(&around, group.id).contains(&value);
+        if fits && around.get(&value) != Some(&group.id) && out.len() < MOST_ROWS - 1 {
+            let answer = Answer::Nest(value, Some(group.name.clone()));
+            out.push(Suggestion::of(group.name.clone(), "", answer));
+        }
+    }
+    if !typed.is_empty() && !same {
+        let answer = Answer::Nest(value, Some(typed.into()));
+        out.push(Suggestion::of(typed.into(), "New group", answer));
+    }
+    if inside && typed.is_empty() {
+        let label = "Not inside of another group".into();
+        out.push(Suggestion::of(label, "", Answer::Nest(value, None)));
+    }
+    out
+}
+
 fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
     let mut out = Vec::new();
     // A day is enough for old photos.
@@ -490,6 +521,7 @@ impl Picker {
             Purpose::Camera(photos, names, told) => {
                 suggest_cameras(photos, names, *told, &self.text)
             }
+            Purpose::Nest(value, inside) => suggest_outer(known, *value, *inside, &self.text),
             Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
             Purpose::Search => self.suggest_searches(),
             Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
@@ -589,9 +621,11 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search | Purpose::Clock(_) | Purpose::Camera(..) | Purpose::Taken(..) => {
-                self.suggestions.get(row)?.answer.clone()
-            }
+            Purpose::Search
+            | Purpose::Clock(_)
+            | Purpose::Camera(..)
+            | Purpose::Nest(..)
+            | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -684,6 +718,7 @@ impl Picker {
                 Purpose::Keywords(_) => "Keyword",
                 Purpose::Clock(_) => "Date and time",
                 Purpose::Camera(..) => "Name of the camera",
+                Purpose::Nest(..) => "Name of the group around it",
                 Purpose::Taken(..) => "Such as 1998-07-04 14:30",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };

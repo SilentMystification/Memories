@@ -21,6 +21,9 @@ pub enum Criterion {
     Location(Level),
     /// A field of the user, by its number in the catalog.
     Field(u32),
+    /// Groups inside the groups of a field, so many steps in. Comes directly after the
+    /// field, and is made by the engine: nobody chooses it.
+    Inner(u32, u8),
 }
 
 impl Criterion {
@@ -45,6 +48,7 @@ impl Criterion {
             Self::Import => "import",
             Self::Location(level) => return format!("location:{}", level.name()).into(),
             Self::Field(id) => return format!("field:{id}").into(),
+            Self::Inner(id, step) => return format!("inner:{id}:{step}").into(),
         };
         name.into()
     }
@@ -58,6 +62,10 @@ impl Criterion {
         }
         if name == "import" {
             return Some(Self::Import);
+        }
+        if let Some(inner) = name.strip_prefix("inner:") {
+            let (id, step) = inner.split_once(':')?;
+            return Some(Self::Inner(id.parse().ok()?, step.parse().ok()?));
         }
         match name.strip_prefix("field:") {
             Some(id) => id.parse().ok().map(Self::Field),
@@ -80,7 +88,9 @@ impl Criterion {
             Self::Device if device == u32::MAX => NO_KEY,
             Self::Device => device.into(),
             Self::Folder => folder.0.into(),
-            Self::Field(_) | Self::Location(_) | Self::Trip | Self::Import => NO_KEY,
+            Self::Field(_) | Self::Inner(..) | Self::Location(_) | Self::Trip | Self::Import => {
+                NO_KEY
+            }
             _ if taken == i64::MIN => NO_KEY,
             _ => {
                 let day = taken.div_euclid(86_400);
@@ -106,6 +116,7 @@ impl Criterion {
             | Self::Location(_)
             | Self::Trip
             | Self::Import
+            | Self::Inner(..)
             | Self::Field(_) => None,
             Self::Year => Some(format!("{key}")),
             Self::Month => Some(format!(

@@ -87,6 +87,8 @@ impl Facts<'_> {
                 known.is_some_and(|(_, keys)| keys[row] == key)
             }
             Criterion::Trip => self.trips.key(photos.taken[row]) == key,
+            // Never part of a spot: see `Scene::thing`.
+            Criterion::Inner(..) => true,
             Criterion::Import => Criterion::import_key(photos.import[row]) == key,
             Criterion::Field(field) => {
                 let fields = &self.snapshot.fields;

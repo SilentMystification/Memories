@@ -12,7 +12,9 @@ use crate::picker::{Answer, Picker};
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{fields, Criterion, Level, Preferences, Snapshot, MAX_LEVELS, PLACES_CREDIT};
+use memories_engine::{
+    fields, Criterion, Level, Preferences, Snapshot, MOST_CRITERIA, PLACES_CREDIT,
+};
 
 /// Logical pixels.
 const WIDTH: f32 = 960.0;
@@ -378,7 +380,7 @@ fn grouping(
         if ui.button(id, rect, None, &label, position.is_some()) {
             set(&|new| match position {
                 Some(n) => drop(new.criteria.remove(n)),
-                None if new.criteria.len() < MAX_LEVELS => new.criteria.push(criterion),
+                None if new.criteria.len() < MOST_CRITERIA => new.criteria.push(criterion),
                 None => {}
             });
         }

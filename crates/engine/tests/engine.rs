@@ -3512,7 +3512,7 @@ fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
         write_photo(&photos.join(format!("{seed}.jpg")), seed, 1 + seed as u32);
     }
     // Scanned slides say nothing at all.
-    for (seed, (width, height)) in (10..).zip([(300, 200), (200, 300), (240, 240)]) {
+    for (seed, (width, height)) in (10..).zip([(320, 180), (180, 320), (240, 240)]) {
         let file = jpeg(&JpegSpec {
             width,
             height,
@@ -3597,4 +3597,97 @@ fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
     ui.engine.tell(slides, Telling::Camera(None));
     ui.until("nothing", |ui| groups(ui)[0].camera.is_none());
     assert_eq!(listing(&photos), before, "the files stay as they were");
+}
+
+#[test]
+fn groups_are_inside_other_groups() {
+    use memories_engine::{group_path, groups_around};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for seed in 0..8 {
+        write_photo(&photos.join(format!("{seed}.jpg")), seed, 1 + seed as u32);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos);
+    ui.until("the import", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.to_vec();
+    ui.engine
+        .assign(ids[..2].to_vec(), "Group", "Conventions/Magfest");
+    ui.engine
+        .assign(ids[2..5].to_vec(), "Group", "Anime Boston");
+    ui.engine.assign(ids[5..6].to_vec(), "Group", "Conventions");
+    let id = |ui: &Ui, name: &str| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.with_name(fields::GROUP, name).map(|value| value.id)
+    };
+    ui.until("the groups", |ui| id(ui, "Anime Boston").is_some());
+    let boston = id(&ui, "Anime Boston").unwrap();
+    ui.engine.nest(boston, Some("Conventions"));
+    let year = [Criterion::Field(fields::GROUP), Criterion::Year];
+    let mut new = ui.preferences.clone().unwrap();
+    new.criteria = year.to_vec();
+    ui.engine.set_preferences(new);
+    let tree = |ui: &Ui| -> Vec<String> {
+        let groups = ui.scene.layout.groups.iter().zip(&ui.scene.labels);
+        let shown = groups.filter(|(group, _)| !group.alone);
+        shown
+            .map(|(group, label)| format!("{} {label} {}", group.depth, group.count))
+            .collect()
+    };
+    ui.until("the inner groups", |ui| {
+        ui.scene.labels.contains(&"Anime Boston 2024".into())
+    });
+    let mut found = tree(&ui);
+    found.sort();
+    let mut expected = [
+        "0 All photos 8",
+        "1 Conventions 6",
+        "2 Anime Boston 3",
+        "2 Magfest 2",
+        "2 Others 1",
+        "3 Anime Boston 2024 3",
+        "3 Magfest 2024 2",
+        "3 Conventions 2024 1",
+        "1 No group 2",
+        "3 2024 2",
+    ];
+    expected.sort();
+    assert_eq!(found, expected);
+    // A group inside of its place, and the search for the outer one.
+    let groups = &ui.scene.layout.groups;
+    for group in groups.iter().filter(|group| group.depth > 1) {
+        let outer = &groups[group.parent as usize];
+        let far = (group.x - outer.x).hypot(group.y - outer.y);
+        assert!(far + group.radius <= outer.radius * 1.0001);
+    }
+    ui.engine.search("group:conventions");
+    ui.until("all conventions", |ui| ui.scene.base.len() == 6);
+    ui.engine.search("");
+    ui.until("everything", |ui| ui.scene.base.len() == 8);
+
+    // It cannot go around itself.
+    let outer = id(&ui, "Conventions").unwrap();
+    ui.engine.nest(outer, Some("Magfest"));
+    ui.until("the reason", |ui| !ui.problems.is_empty());
+    ui.problems.clear();
+    // One more around both, and then the middle one goes.
+    ui.engine.nest(outer, Some("Travel"));
+    ui.until("three steps", |ui| {
+        ui.scene.labels.contains(&"Travel".into())
+    });
+    let way = |ui: &Ui, name: &str| {
+        let around = groups_around(&ui.scene.snapshot.fields, fields::GROUP);
+        group_path(&around, id(ui, name).unwrap()).len()
+    };
+    assert_eq!(way(&ui, "Magfest"), 3);
+    ui.engine.remove_value(outer);
+    ui.until("it is gone", |ui| id(ui, "Conventions").is_none());
+    assert_eq!((way(&ui, "Magfest"), way(&ui, "Anime Boston")), (2, 2));
+    ui.engine.undo();
+    ui.until("it is back", |ui| id(ui, "Conventions").is_some());
+    assert_eq!(way(&ui, "Magfest"), 3);
+    ui.engine.nest(boston, None);
+    ui.until("outside", |ui| way(ui, "Anime Boston") == 1);
+    assert_eq!(ui.problems, Vec::<String>::new());
 }

@@ -1675,7 +1675,7 @@ pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32>
         let [group_x, group_y] = motion.group(index);
         let scale = motion.scale(index);
         let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
-        if inside {
+        if inside && !group.alone {
             found = Some(index as u32);
         }
         index = if inside {

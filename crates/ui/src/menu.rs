@@ -7,7 +7,7 @@ use crate::shape::Effect;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, ExportFormat, Flip, Scene, CAN_REMOVE};
+use memories_engine::{fields, Criterion, ExportFormat, Flip, Scene, CAN_REMOVE};
 
 pub struct Menu {
     at: Point,
@@ -71,6 +71,8 @@ pub enum Choice {
     /// Everything that has this keyword.
     Keyword(u32),
     Rename(u32),
+    /// Puts a group into another one, or takes it out.
+    Nest(u32),
     /// The camera of this photo had the wrong time.
     Clock(usize),
     Delete(u32),
@@ -94,6 +96,7 @@ const REVIEW: Id = 1413;
 const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
+pub const NEST: Id = 1720;
 const DELETE: Id = 919;
 const PHOTO_TAB: Id = 908;
 const GROUP_TAB: Id = 909;
@@ -312,6 +315,11 @@ impl Menu {
             }
             if let Some(value) = own_value(scene, index) {
                 add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
+                let field = scene.snapshot.fields.value(value).map(|value| value.field);
+                if field == Some(fields::GROUP) {
+                    let label = format!("Put {name} into another group…");
+                    add(NEST, label, Choice::Nest(value));
+                }
                 add(
                     DELETE,
                     format!("Delete group {name}"),
@@ -508,7 +516,7 @@ pub fn own_value(scene: &Scene, group: u32) -> Option<u32> {
 fn value_of(scene: &Scene, group: u32) -> Option<u32> {
     let group = scene.layout.groups.get(group as usize)?;
     let level = (group.depth as usize).checked_sub(1)?;
-    let Criterion::Field(_) = scene.criteria.get(level)? else {
+    let (Criterion::Field(_) | Criterion::Inner(..)) = scene.criteria.get(level)? else {
         return None;
     };
     let value = u32::try_from(group.key).ok()?;

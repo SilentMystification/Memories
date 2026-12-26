@@ -1,3 +1,4 @@
+use crate::nest;
 use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
@@ -9,7 +10,7 @@ use memories_catalog::{
     fields, Column, Columns, Condition, Folder, Role, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
     NO_LOCATION,
 };
-use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot};
+use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
 use memories_thumbdb::{Info, Reader};
@@ -226,7 +227,16 @@ impl Scene {
         let mut next = self.layout.groups.get(group as usize);
         while let Some(group) = next.filter(|group| group.depth > 0) {
             let level = group.depth as usize - 1;
-            parts.push((*self.criteria.get(level)?, group.key));
+            let own = match *self.criteria.get(level)? {
+                Criterion::Inner(..) if group.key == NO_KEY => None,
+                Criterion::Inner(field, _) => Some((Criterion::Field(field), group.key)),
+                other => Some((other, group.key)),
+            };
+            // Of groups inside each other, the innermost says all.
+            let same = |part: &(Criterion, i64)| own.is_some_and(|own| own.0 == part.0);
+            if !parts.last().is_some_and(same) {
+                parts.extend(own);
+            }
             next = self.layout.groups.get(group.parent as usize);
         }
         parts.reverse();
@@ -381,6 +391,9 @@ impl Sum {
         for field in fields {
             sum.add(field.id.into());
             sum.all(field.keys.iter().map(|&key| key as u64));
+            for path in &field.paths {
+                sum.all(path.iter().map(|&value| value.into()));
+            }
             sum.all(
                 field
                     .members
@@ -735,6 +748,7 @@ fn used_fields(facts: Facts, criteria: &[Criterion], best: &HashMap<u32, u32>) -
         }
         members.sort_unstable();
         members.dedup();
+        let paths = nest::paths(&snapshot.fields, field.id, &values, &mut members);
         if field.exclusive {
             // Files that turned out to be copies can have different ones.
             members.reverse();
@@ -744,6 +758,7 @@ fn used_fields(facts: Facts, criteria: &[Criterion], best: &HashMap<u32, u32>) -
         Field {
             id: field.id,
             keys: values.iter().map(|value| value.id.into()).collect(),
+            paths,
             members,
         }
     })
@@ -1218,7 +1233,19 @@ fn assemble(
                 kind.into()
             }
             None => title.into(),
-            Some(level) => label(facts, criteria[level as usize], group.key),
+            Some(level) => {
+                let own = label(facts, criteria[level as usize], group.key);
+                match (
+                    criteria[level as usize],
+                    outer_name(facts, &layout, &criteria, group),
+                ) {
+                    // Such as "Magfest 2023".
+                    (Criterion::Year, Some(outer)) if group.key != NO_KEY => {
+                        format!("{outer} {own}")
+                    }
+                    _ => own,
+                }
+            }
         })
         .collect();
     let new = || {
@@ -1317,6 +1344,26 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacin
     layout
 }
 
+/// The name of the group of the user directly around another one.
+fn outer_name(
+    facts: Facts,
+    layout: &Layout,
+    criteria: &[Criterion],
+    group: &memories_cluster::Group,
+) -> Option<String> {
+    let mut next = layout.groups.get(group.parent as usize);
+    while let Some(outer) = next.filter(|outer| outer.depth > 0) {
+        let criterion = criteria[outer.depth as usize - 1];
+        let nested = matches!(criterion, Criterion::Inner(..)) && outer.key == NO_KEY;
+        if !nested {
+            let own = matches!(criterion, Criterion::Field(_) | Criterion::Inner(..));
+            return (own && outer.key != NO_KEY).then(|| label(facts, criterion, outer.key));
+        }
+        next = layout.groups.get(outer.parent as usize);
+    }
+    None
+}
+
 /// Such as `Import 12, 2026-12-26 14:05`.
 pub fn import_label(import: &memories_catalog::Import) -> String {
     format!(
@@ -1335,7 +1382,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             let known = known.rfind(|import| import.id as i64 == key);
             known.map(import_label)
         }
-        Criterion::Field(_) => {
+        Criterion::Field(_) | Criterion::Inner(..) => {
             let value = u32::try_from(key)
                 .ok()
                 .and_then(|id| snapshot.fields.value(id));
@@ -1359,6 +1406,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             Criterion::Folder => "Unknown folder",
             Criterion::Location(_) => "Unknown place",
             Criterion::Trip => "Not on a trip",
+            Criterion::Inner(..) => "Others",
             Criterion::Import => "Before imports were counted",
             Criterion::Field(id) => {
                 let field = snapshot.fields.field(id).map(|f| f.name.to_lowercase());

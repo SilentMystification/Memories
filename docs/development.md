@@ -150,6 +150,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Copy the changes to other photos; back to the original | menu | menu | Ctrl+C, Ctrl+V |
 | What came with an import; set a camera or date | "What came with each import" in the settings; it opens by itself in large windows | the same | S, then Tab |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
+| Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
 | All shortcuts | | button with ? | F1 |
 | Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
 | Menu: open, new window, details | long press | right click | M or the menu key |

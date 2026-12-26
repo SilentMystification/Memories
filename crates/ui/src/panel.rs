@@ -853,7 +853,9 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Location(_) => "Location",
         Criterion::Trip => "Trip",
         Criterion::Import => "Import",
-        Criterion::Field(id) => snapshot.fields.field(id).map_or("", |field| &field.name),
+        Criterion::Field(id) | Criterion::Inner(id, _) => {
+            snapshot.fields.field(id).map_or("", |field| &field.name)
+        }
     }
 }
 fn ago(time: Duration) -> String {

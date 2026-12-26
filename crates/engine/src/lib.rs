@@ -17,6 +17,7 @@ mod gpu_import;
 mod history;
 mod lightroom;
 mod memory;
+mod nest;
 mod numbers;
 mod onthisday;
 mod overview;
@@ -53,7 +54,7 @@ pub use memories_catalog::{
 };
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
-    ROCKING, TILT,
+    MOST_CRITERIA, ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, ThumbSize};
@@ -62,6 +63,7 @@ pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
 pub use memory::Shortage;
+pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;
 pub use overview::{next_import, overview, Batch as ImportGroup, Telling};
 pub use prune::CAN_REMOVE;
@@ -694,6 +696,11 @@ impl Engine {
     /// Takes a keyword away from a group.
     pub fn untag(&self, thing: Thing, value: u32) {
         self.send(Command::Untag(thing, value));
+    }
+
+    /// Puts a group into another one, which can be new, or takes it out with `None`.
+    pub fn nest(&self, value: u32, outer: Option<&str>) {
+        self.send(Command::Nest(value, outer.map(str::to_owned)));
     }
 
     /// Takes a value away again. See [`Value::id`].

@@ -34,9 +34,9 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, import_label, is_lightroom_catalog, Backup, Criterion, EditChange, ExportFormat,
-    FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source, Trouble, View, ViewId,
-    CAN_REMOVE, MAIN_VIEW,
+    fields, groups_around, import_label, is_lightroom_catalog, Backup, Criterion, EditChange,
+    ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source, Trouble,
+    View, ViewId, CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -1600,6 +1600,7 @@ impl Viewer {
             Answer::CorrectClock(photo, taken, only_day) => {
                 shared.engine.correct_clock(photo, taken, only_day);
             }
+            Answer::Nest(value, outer) => shared.engine.nest(value, outer.as_deref()),
             Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
@@ -1926,6 +1927,13 @@ impl Viewer {
             Choice::Clock(index) => self.pick_time(index),
             Choice::Rename(value) => {
                 self.pick_name(value);
+            }
+            Choice::Nest(value) => {
+                let known = &self.scene.snapshot.fields;
+                let name = known.value(value).map_or("", |value| value.name.as_str());
+                let title = format!("Which group should {name} be in?");
+                let inside = groups_around(known, fields::GROUP).contains_key(&value);
+                self.pick(Purpose::Nest(value, inside), title, String::new());
             }
             Choice::Delete(value) => {
                 let known = self.scene.snapshot.fields.value(value);
@@ -2827,7 +2835,8 @@ impl Viewer {
                 };
                 // Rings much larger than the window are not recognizable as such.
                 let visible = (1.0 - radius / largest).clamp(0.0, 1.0) * strength;
-                if index > 0 && visible > 0.0 {
+                let alone = self.scene.layout.groups[index as usize].alone;
+                if index > 0 && !alone && visible > 0.0 {
                     let fill = alpha(ink, 0.012 * visible);
                     let ring = alpha(ink, 0.1 * visible);
                     shapes.circle(at, drawn, fill, line, ring);
@@ -3102,7 +3111,7 @@ impl Viewer {
                 if radius < 34.0 * s {
                     return false;
                 }
-                if index > 0 {
+                if index > 0 && !self.scene.layout.groups[index as usize].alone {
                     labels.push((index, at, radius));
                 }
                 true
@@ -3648,6 +3657,14 @@ impl Viewer {
     #[doc(hidden)]
     pub fn view(&self) -> crate::camera::View {
         self.camera.view
+    }
+
+    /// For tests: a place in a group near its edge, in the window.
+    #[doc(hidden)]
+    pub fn group_edge(&self, index: usize) -> Point {
+        let [x, y] = self.motion.group(index);
+        let radius = self.scene.layout.groups[index].radius * self.motion.scale(index);
+        self.camera.to_window(x, y + 0.96 * radius)
     }
 
     /// For tests: where a photo is in the window.

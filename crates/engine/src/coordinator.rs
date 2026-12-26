@@ -10,6 +10,7 @@ use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLE
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
+use crate::nest;
 use crate::overview::{self, Telling};
 use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
 use crate::review::{Removal, Step};
@@ -29,7 +30,7 @@ use memories_catalog::{
     backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
     Source as Origin, Thing, NO_DEVICE,
 };
-use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
+use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
 use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter, Levels};
@@ -132,6 +133,8 @@ pub(crate) enum Command {
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
     RemoveValue(u32),
+    /// A group, and the name of the one that it goes into.
+    Nest(u32, Option<String>),
     LookOutside(PathBuf),
     WatchSpace(PathBuf),
     /// Disks with little space left.
@@ -758,7 +761,8 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     out.export.plain = get("export_plain").as_deref() == Some("true");
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
-        out.criteria = criteria.take(MAX_LEVELS).collect();
+        let criteria = criteria.filter(|criterion| !matches!(criterion, Criterion::Inner(..)));
+        out.criteria = criteria.take(MOST_CRITERIA).collect();
     }
     let spacing = number("spacing").and_then(|n| u8::try_from(n).ok());
     if let Some(spacing) = spacing.filter(|n| Preferences::SPACINGS.contains(n)) {
@@ -1214,6 +1218,7 @@ impl Coordinator {
                 | Command::SaveSearch(..)
                 | Command::RenameValue(..)
                 | Command::RemoveValue(..)
+                | Command::Nest(..)
         );
         if !of_user {
             return None;
@@ -1238,6 +1243,8 @@ impl Coordinator {
             Command::SaveSearch(_, group) => format!("Search saved as {group}"),
             Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
+            Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
+            Command::Nest(value, None) => format!("{} taken out", known(value)),
             _ => return None,
         })
     }
@@ -1335,6 +1342,42 @@ impl Coordinator {
             };
             info!("the user: {name}");
             self.remember(name, Change::Edits(Arc::new(changes)));
+        }
+        self.after(result);
+    }
+
+    /// Puts a group into another one, or takes it out of all.
+    fn nest(&mut self, inner: u32, outer: Option<&str>) {
+        let fields = self.catalog.snapshot().fields;
+        let Some(field) = fields.value(inner).map(|value| value.field) else {
+            return;
+        };
+        let around = nest::around(&fields, field);
+        let known = outer.and_then(|name| fields.with_name(field, name));
+        if let Some(outer) = known {
+            if around.get(&inner) == Some(&outer.id) {
+                return;
+            }
+            if nest::path(&around, outer.id).contains(&inner) {
+                let name = fields.value(inner).map_or("", |value| &value.name);
+                let text = format!(
+                    "{} is inside {name} already, so it cannot go around it",
+                    outer.name
+                );
+                return self.problem(text);
+            }
+        }
+        let thing = nest::thing(field, inner);
+        let mut result = Ok(());
+        // One group is around it at most.
+        for value in fields.values_of(field) {
+            if value.things.contains(&thing) {
+                result = result.and(self.catalog.untag(thing.clone(), value.id).wait());
+            }
+        }
+        let name = fields.fields.iter().find(|other| other.id == field);
+        if let (Some(outer), Some(field)) = (outer, name) {
+            result = result.and(self.catalog.tag(thing, &field.name, outer).wait().map(drop));
         }
         self.after(result);
     }
@@ -1633,7 +1676,30 @@ impl Coordinator {
             }
             Command::Assign(photos, field, value) => {
                 let photos = self.all_versions(photos);
-                let result = self.catalog.assign(photos, &field, &value).wait();
+                // Such as "Conventions/Magfest".
+                let names: Vec<&str> = value.split('/').map(str::trim).collect();
+                let fields = self.catalog.snapshot().fields;
+                let whole = fields.with_name(fields::GROUP, &value).is_some();
+                let nested = field == "Group"
+                    && !whole
+                    && (2..=crate::nest::DEEPEST).contains(&names.len())
+                    && names.iter().all(|name| !name.is_empty());
+                let name = if nested {
+                    names[names.len() - 1]
+                } else {
+                    &value
+                };
+                let result = self.catalog.assign(photos, &field, name).wait();
+                if let (true, Ok(mut inner)) = (nested, &result) {
+                    for outer in names.iter().rev().skip(1) {
+                        self.nest(inner, Some(outer));
+                        let fields = self.catalog.snapshot().fields;
+                        match fields.with_name(fields::GROUP, outer) {
+                            Some(value) => inner = value.id,
+                            None => break,
+                        }
+                    }
+                }
                 self.after(result.map(drop));
             }
             Command::Tag(thing, keyword) => {
@@ -1669,7 +1735,17 @@ impl Coordinator {
                 let result = self.catalog.rename_value(value, &name, merge).wait();
                 self.after(result);
             }
+            Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
             Command::RemoveValue(value) => {
+                // Groups inside of it go one step out.
+                let fields = self.catalog.snapshot().fields;
+                if let Some(field) = fields.value(value).map(|value| value.field) {
+                    let around = nest::around(&fields, field);
+                    let outer = around.get(&value).and_then(|outer| fields.value(*outer));
+                    for (inner, _) in around.iter().filter(|(_, outer)| **outer == value) {
+                        self.nest(*inner, outer.map(|outer| outer.name.as_str()));
+                    }
+                }
                 let result = self.catalog.remove_value(value).wait();
                 self.after(result);
             }
@@ -2807,6 +2883,7 @@ impl Coordinator {
         };
         let criteria = self.preferences.criteria.iter().filter(exists);
         let criteria: Vec<Criterion> = criteria.copied().collect();
+        let criteria = nest::expanded(&criteria, &snapshot.fields);
         let spacing = self.preferences.spacing;
         let slots = self.slots.get(&layout_name(&criteria)).cloned();
         let places = self.places.get(&work::places_name(&criteria, spacing));
