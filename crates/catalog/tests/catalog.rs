@@ -1434,3 +1434,34 @@ fn the_user_can_say_what_a_file_does_not() {
     );
     assert!(photos.facts.is_empty());
 }
+
+#[test]
+fn a_group_keeps_its_color() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("catalog.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/photos".into()).wait().unwrap();
+    let photos = catalog.put_photos(folder, vec![photo("a.jpg")]);
+    let photos = photos.wait().unwrap();
+    catalog.assign(photos, "Group", "Magfest").wait().unwrap();
+    let color = |catalog: &Catalog| {
+        let fields = catalog.snapshot().fields;
+        let value = fields.values.iter().find(|v| v.name == "Magfest").cloned();
+        value.map(|value| (value.id, value.color)).unwrap()
+    };
+    let (group, none) = color(&catalog);
+    assert_eq!(none, 0);
+    let before = catalog.snapshot().fields;
+    catalog.color_value(group, 7).wait().unwrap();
+    assert_eq!(color(&catalog).1, 7);
+    let after = catalog.snapshot().fields;
+    catalog.restore_fields(before).wait().unwrap();
+    assert_eq!(color(&catalog).1, 0);
+    // Also for a group that was deleted meanwhile.
+    catalog.remove_value(group).wait().unwrap();
+    catalog.restore_fields(after).wait().unwrap();
+    assert_eq!(color(&catalog), (group, 7));
+    assert!(catalog.color_value(9999, 1).wait().is_err());
+    drop(catalog);
+    assert_eq!(color(&Catalog::open(&path).unwrap()), (group, 7));
+}

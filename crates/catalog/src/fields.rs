@@ -82,6 +82,9 @@ pub struct Value {
     pub photos: Arc<Vec<PhotoId>>,
     /// Other things that have it, such as a day or a place. Sorted.
     pub things: Arc<Vec<Thing>>,
+    /// That the user has given to the group itself, from 1. 0 for none. Only the UI knows how
+    /// they look.
+    pub color: u8,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -354,6 +357,10 @@ impl Catalog {
                     let sql = "INSERT INTO thing (id, field, name) VALUES (?1, ?2, ?3)";
                     db.execute(sql, params![value.id, value.field, value.name])?;
                 }
+                if old.as_ref().map_or(0, |old| old.color) != value.color {
+                    let sql = "UPDATE thing SET color = ?1 WHERE id = ?2";
+                    db.execute(sql, params![value.color, value.id])?;
+                }
                 let photos = old.map(|old| old.photos).unwrap_or_default();
                 let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
                 for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
@@ -373,6 +380,21 @@ impl Catalog {
             w.state.fields = target;
             if !same {
                 w.store_things()?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Gives a group a color of its own, or takes it away with 0. Its photos have nothing to do
+    /// with it.
+    pub fn color_value(&self, value: u32, color: u8) -> Reply<()> {
+        self.command(move |w| {
+            w.state.fields.value(value).ok_or(Error::NotFound)?;
+            let sql = "UPDATE thing SET color = ?1 WHERE id = ?2";
+            w.db.execute(sql, params![color, value])?;
+            let fields = Arc::make_mut(&mut w.state.fields);
+            if let Some(known) = fields.values_mut().find(|known| known.id == value) {
+                known.color = color;
             }
             Ok(())
         })
@@ -509,6 +531,7 @@ impl Writer {
                 name,
                 photos: Default::default(),
                 things: Default::default(),
+                color: 0,
             });
         }
         for known in fields.values_mut() {
@@ -520,6 +543,17 @@ impl Writer {
         }
         Ok(id)
     }
+}
+
+/// Format 21.
+pub(crate) fn add_colors(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE thing ADD COLUMN color INTEGER NOT NULL DEFAULT 0;
+         PRAGMA user_version = 21;
+         COMMIT;",
+    )?;
+    Ok(())
 }
 
 pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
@@ -534,7 +568,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
         })?
         .collect::<Result<_, _>>()?;
     let mut values: Vec<Value> = db
-        .prepare("SELECT id, field, name FROM thing WHERE kind = 1 ORDER BY id")?
+        .prepare("SELECT id, field, name, color FROM thing WHERE kind = 1 ORDER BY id")?
         .query_map([], |r| {
             Ok(Value {
                 id: r.get(0)?,
@@ -542,6 +576,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
                 name: r.get(2)?,
                 photos: Default::default(),
                 things: Default::default(),
+                color: r.get(3)?,
             })
         })?
         .collect::<Result<_, _>>()?;

@@ -4,7 +4,7 @@
 use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
-use crate::theme::{alpha, LABELS};
+use crate::theme::{alpha, Color, GROUP_COLORS, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{fields, Criterion, ExportFormat, Flip, Scene, CAN_REMOVE};
@@ -30,6 +30,8 @@ enum Entry {
     /// Of a photo, and how many it has.
     Stars(usize, u8),
     Colors(usize, Option<u8>),
+    /// Colors for the title of a group: its value, its color, and the first one of five.
+    Title(u32, u8, u8),
     /// Turning and flipping.
     Turns(usize),
     /// Picked or rejected.
@@ -53,6 +55,8 @@ pub enum Choice {
     OnMap(usize),
     /// Go through a group, or all chosen photos.
     Sort(u32),
+    /// A color for the title of a group, or 0.
+    ColorGroup(u32, u8),
     SortChosen(usize),
     SlidesChosen(usize),
     Group(u32),
@@ -124,6 +128,8 @@ const KEYWORDS: Id = 960;
 pub const SLIDES: Id = 1730;
 pub const ON_MAP: Id = 1731;
 pub const SORT: Id = 1732;
+/// One for each color of a title.
+const GROUP_COLOR: Id = 1740;
 pub const EDIT: Id = 1710;
 pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
@@ -338,6 +344,13 @@ impl Menu {
             }
             if let Some(value) = own_value(scene, index) {
                 add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
+                let known = scene.snapshot.fields.value(value);
+                let color = known.map_or(0, |known| known.color);
+                entries.push(Entry::Title(value, color, 0));
+                entries.push(Entry::Title(value, color, 5));
+                let mut add = |id, label: String, choice| {
+                    entries.push(Entry::Button(id, label, choice));
+                };
                 let field = scene.snapshot.fields.value(value).map(|value| value.field);
                 if field == Some(fields::GROUP) {
                     let label = format!("Put {name} into another group…");
@@ -475,6 +488,24 @@ impl Menu {
                         }
                     }
                 }
+                Entry::Title(value, color, first) => {
+                    let found = marks(ui, GROUP_COLOR + *first as Id, rect, area, |ui, n, at| {
+                        let n = *first as usize + n;
+                        let line = if *color as usize == n + 1 {
+                            3.0 * s
+                        } else {
+                            0.0
+                        };
+                        let ink = ui.theme.readable(GROUP_COLORS[n]);
+                        ui.shapes.circle(at, 11.0 * s, ink, line, ui.theme.ink);
+                    });
+                    if let Some(n) = found {
+                        let new = first + n as u8 + 1;
+                        // The same again takes it away.
+                        let new = if new == *color { 0 } else { new };
+                        chosen = Some(Choice::ColorGroup(*value, new));
+                    }
+                }
                 Entry::Colors(photo, color) => {
                     let current = color.map(usize::from);
                     let found = marks(ui, COLORS, rect, area, |ui, n, at| {
@@ -557,6 +588,22 @@ pub fn whole_value(scene: &Scene, group: u32) -> Option<u32> {
         around = groups.get(outer.parent as usize);
     }
     own_value(scene, group)
+}
+
+/// The color that the user gave to a group, or to the closest one around it.
+pub fn color_of(scene: &Scene, group: u32) -> Option<Color> {
+    let groups = &scene.layout.groups;
+    let mut next = Some(group);
+    while let Some(index) = next {
+        let value = value_of(scene, index).and_then(|id| scene.snapshot.fields.value(id));
+        let color = value.and_then(|value| (value.color as usize).checked_sub(1));
+        if let Some(color) = color.and_then(|color| GROUP_COLORS.get(color)) {
+            return Some(*color);
+        }
+        let parent = groups.get(index as usize)?.parent;
+        next = Some(parent).filter(|parent| (*parent as usize) < groups.len());
+    }
+    None
 }
 
 fn value_of(scene: &Scene, group: u32) -> Option<u32> {

@@ -180,6 +180,7 @@ mod tests {
                 name: String::new(),
                 photos: Arc::new(photos),
                 things: Default::default(),
+                color: 0,
             };
             Fields {
                 fields: Vec::new(),

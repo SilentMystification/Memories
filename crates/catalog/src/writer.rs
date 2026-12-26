@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 20;
+pub(crate) const FORMAT: i64 = 21;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -273,6 +273,7 @@ impl Catalog {
                 edits::upgrade(&db)?;
                 imports::upgrade(&db)?;
                 facts::upgrade(&db)?;
+                fields::add_colors(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -295,6 +296,7 @@ impl Catalog {
                     edits::upgrade,
                     imports::upgrade,
                     facts::upgrade,
+                    fields::add_colors,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {

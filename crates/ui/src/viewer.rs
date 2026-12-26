@@ -13,7 +13,7 @@ use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
 use crate::library::Library;
-use crate::menu::{own_group, own_value, whole_value, Choice, Menu};
+use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
@@ -2406,6 +2406,7 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::ColorGroup(value, color) => shared.engine.color_group(value, color),
             Choice::SortChosen(_) => self.open_usual_sorter(),
             Choice::Sort(index) => {
                 let name = self.scene.layout.groups[index as usize].name;
@@ -3777,7 +3778,9 @@ impl Viewer {
             if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
                 continue;
             }
-            let color = alpha(theme.ink, 0.88);
+            // One of the user's own color has a thin outline, to be read on everything.
+            let own = color_of(&self.scene, index).map(|color| theme.readable(color));
+            let color = own.unwrap_or(alpha(theme.ink, 0.88));
             let moving = shared.preferences.smooth;
             let pieces = [
                 (name.as_str(), rect.x, Style::Bold),
@@ -3785,6 +3788,14 @@ impl Viewer {
             ];
             for (text, x, style) in pieces {
                 let shapes = &mut self.shapes;
+                let (width, line) = ((0.045 * height).max(1.0), theme.text_outline());
+                for step in (0..8).filter(|_| own.is_some()) {
+                    let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let at = [x + width * cos, y + width * sin];
+                    shared
+                        .text
+                        .draw_styled(shapes, text, at, height, line, style, true);
+                }
                 shared
                     .text
                     .draw_styled(shapes, text, [x, y], height, color, style, moving);

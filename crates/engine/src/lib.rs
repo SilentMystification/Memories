@@ -774,6 +774,11 @@ impl Engine {
         self.send(Command::Nest(value, outer.map(str::to_owned)));
     }
 
+    /// Gives a group a color, see [`Value::color`]. 0 takes it away.
+    pub fn color_group(&self, value: u32, color: u8) {
+        self.send(Command::ColorValue(value, color));
+    }
+
     /// Takes a value away again. See [`Value::id`].
     pub fn unassign(&self, photos: Vec<PhotoId>, value: u32) {
         self.send(Command::Unassign(photos, value));

@@ -41,6 +41,21 @@ pub const LABELS: [Color; 5] = [
     rgb(0x9B5DE5),
 ];
 
+/// For titles of groups, in two rows. Their lightness follows from the background: see
+/// [`Theme::readable`].
+pub const GROUP_COLORS: [Color; 10] = [
+    rgb(0xE5484D),
+    rgb(0xF2783C),
+    rgb(0xF5C518),
+    rgb(0x9BC53D),
+    rgb(0x46A758),
+    rgb(0x1FB5A8),
+    rgb(0x3E8BFF),
+    rgb(0x6E6BF5),
+    rgb(0xB15DE5),
+    rgb(0xE85AA8),
+];
+
 /// Behind photos with stars.
 pub const GLOW: Color = rgb(0xFFC53D);
 

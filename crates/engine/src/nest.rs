@@ -128,6 +128,7 @@ mod tests {
                 let own = inside.iter().filter(|(_, outer)| *outer == id);
                 Arc::new(own.map(|(inner, _)| thing(1, *inner)).collect())
             },
+            color: 0,
         };
         Fields {
             fields: vec![Field {

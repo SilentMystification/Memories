@@ -892,6 +892,7 @@ mod tests {
             name: name.into(),
             photos: Default::default(),
             things: Default::default(),
+            color: 0,
         };
         Fields {
             fields: vec![
@@ -965,6 +966,7 @@ mod tests {
                 name: name.into(),
                 photos: Default::default(),
                 things: std::sync::Arc::new(vec![Thing::Search(thing.to_owned())]),
+                color: 0,
             });
         }
         let target = Target::Thing(Thing::Search("day=5".into()));

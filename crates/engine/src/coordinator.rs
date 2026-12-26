@@ -151,6 +151,8 @@ pub(crate) enum Command {
     Clear(Vec<PhotoId>, u32),
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
+    /// The number of a group, and its color.
+    ColorValue(u32, u8),
     RemoveValue(u32),
     /// A group, and the name of the one that it goes into.
     Nest(u32, Option<String>),
@@ -1299,6 +1301,7 @@ impl Coordinator {
                 | Command::Untag(..)
                 | Command::SaveSearch(..)
                 | Command::RenameValue(..)
+                | Command::ColorValue(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
         );
@@ -1324,6 +1327,8 @@ impl Coordinator {
             Command::Untag(_, value) => format!("{} taken from a group", known(value)),
             Command::SaveSearch(_, group) => format!("Search saved as {group}"),
             Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
+            Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
+            Command::ColorValue(value, _) => format!("Color of {}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
             Command::Nest(value, None) => format!("{} taken out", known(value)),
@@ -1828,6 +1833,10 @@ impl Coordinator {
             }
             Command::RenameValue(value, name, merge) => {
                 let result = self.catalog.rename_value(value, &name, merge).wait();
+                self.after(result);
+            }
+            Command::ColorValue(value, color) => {
+                let result = self.catalog.color_value(value, color).wait();
                 self.after(result);
             }
             Command::Nest(value, outer) => self.nest(value, outer.as_deref()),

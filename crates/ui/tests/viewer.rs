@@ -6411,3 +6411,73 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
     test.tap_control(Touch, ASK);
     assert!(!test.shared.preferences().ask_cameras);
 }
+
+#[test]
+fn a_group_gets_a_color_for_its_title() {
+    const COLORS: u64 = 1740;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let photo = test.viewer.scene().photo_id(0);
+    test.tap(Mouse, test.viewer.photo_position(0));
+    test.input(Input::Key(Key::AddToGroup));
+    test.input(Input::Text("Magfest".into()));
+    test.input(Input::Key(Key::Enter));
+    test.until("the group", |t| t.values(photo) == ["Magfest"]);
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    new.still = true;
+    test.shared.change_preferences(new);
+    let group = |t: &Test| {
+        let mut labels = t.viewer.scene().labels.iter();
+        labels.position(|label| label == "Magfest")
+    };
+    test.until("grouped", |t| group(t).is_some());
+    test.quiet();
+    test.input(Input::Key(Key::Home));
+    test.input(Input::Move(Mouse, 7, [5.0, 300.0]));
+    test.rest();
+    let color = |t: &Test| -> u8 {
+        let values = &t.viewer.scene().snapshot.fields.values;
+        values.iter().find(|v| v.name == "Magfest").unwrap().color
+    };
+    // Clear green, which nothing else on the canvas above the circle has.
+    let green = |t: &mut Test| {
+        let [x, y] = t.viewer.group_edge(group(t).unwrap());
+        let pixels = t.bytes();
+        let near = |i: usize| {
+            let at = [(i % 800) as f32, (i / 800) as f32];
+            (at[0] - x).abs() < 120.0 && y - at[1] > 0.0 && y - at[1] < 40.0
+        };
+        let clear = |p: &[u8]| p[1] as i32 > p[0] as i32 + 50 && p[1] as i32 > p[2] as i32 + 40;
+        let all = pixels.chunks(4).enumerate();
+        all.filter(|(i, p)| near(*i) && clear(p)).count()
+    };
+    let before = green(&mut test);
+    for kind in [Touch, Mouse] {
+        let at = test.viewer.group_edge(group(&test).unwrap());
+        test.menu(kind, at);
+        for n in 0..10 {
+            let rect = test.viewer.target_rect(COLORS + n).unwrap();
+            assert!(rect.w >= 47.9 && rect.h >= 47.9, "{n}: {rect:?}");
+        }
+        // The fifth is green. The same again takes it away.
+        test.tap_control(kind, COLORS + 4);
+        test.until("the color", |t| color(t) == 5);
+        test.input(Input::Move(Mouse, 7, [5.0, 300.0]));
+        test.rest();
+        assert!(green(&mut test) > before + 15, "{}", green(&mut test));
+        assert!(test.viewer.scene().marks.is_empty(), "photos have none");
+        let at = test.viewer.group_edge(group(&test).unwrap());
+        test.menu(kind, at);
+        test.tap_control(kind, COLORS + 4);
+        test.until("none", |t| color(t) == 0);
+        test.input(Input::Key(Key::Undo));
+        test.until("undone", |t| color(t) == 5);
+        test.input(Input::Key(Key::Redo));
+        test.until("done again", |t| color(t) == 0);
+        test.input(Input::Move(Mouse, 7, [5.0, 300.0]));
+        test.quiet();
+        test.rest();
+    }
+}

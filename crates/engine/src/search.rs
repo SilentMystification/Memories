@@ -1048,6 +1048,7 @@ mod tests {
             name: name.into(),
             photos: Arc::new(photos.iter().map(|id| PhotoId(*id)).collect()),
             things: Default::default(),
+            color: 0,
         };
         let field = |id, name: &str| Field {
             id,
@@ -1442,6 +1443,7 @@ mod tests {
                 name,
                 photos,
                 things: Default::default(),
+                color: 0,
             })
         };
         for stars in 1..=5 {

@@ -3,6 +3,7 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+ALTER TABLE thing DROP COLUMN color;
 DROP TABLE fact;
 DROP TABLE import;
 ALTER TABLE photo DROP COLUMN import;

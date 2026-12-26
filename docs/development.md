@@ -162,6 +162,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | S, then Tab |
 | What came with an import; set a camera or date | "What came with each import" in the settings; it opens by itself in large windows | the same | S, then Tab |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
+| A color for the title of a group; the same again takes it away | dots in its menu | the same | |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
 | All shortcuts | | button with ? | F1 |
 | Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
