@@ -124,3 +124,4 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Light and dark** (2026-12-26): "While we don't have an explicit dark or light mode, depending on the color scheme used for the ui we should aim to replicate a dark / light mode experience."
 - **Similar photos** (2026-12-26): "similar photos are meant to find recoded or different resolution photos instead of similar photos like a burst of photos that are all shot at slightly different times". So copies of the same picture, not the best of a series.
 - **Light and dark** may be computed: "light and dark mode can more or less be computed out of the color triangle or some other color theory to create pleasant mixes".
+- **Exposure brackets** (2026-12-26): "do we support opening something like a hdr shot taken with a 5 photo bracketed burst from a Sony camera? They should show up as a single picture".

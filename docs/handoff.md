@@ -40,6 +40,8 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
    **Light and dark by the colors**, wanted by the user on 2026-12-26, not started: the background that the user chose decides whether the program looks like a light or a dark mode, with text, panels, shadows, lines and the title bar of the window.
 
+   **Exposure brackets as one picture**, wanted by the user on 2026-12-26 (Sony, 5 shots), not started. Bursts are shown as one only if that is turned on and with at most a second between two shots, which long exposures exceed; nothing reads the exposure. Plan: read exposure time, aperture, ISO and exposure bias of each file (new step of the catalog format); shots of one camera in a row with the same scene but different exposure are one picture, without a setting. First stage: the middle exposure stands for all, and the others open from the menu. Second stage: the shots are aligned and merged into one well exposed picture that is kept in our own data, and the files never change. To check with real files of the user: what Sony writes for brackets, hand-held series, and RAW with JPEG.
+
    **More kinds of copies.** The user does not mean the best of a series with "similar photos", but copies of the same picture in another size or compression. "Find duplicates" finds those already. Not found yet: copies with another time in the file, turned, slightly cropped or with a border, and brightened or with a filter. Plan: a second, weaker level "probably the same", shown apart from the certain ones, never chosen for removal by itself, and never for shots of a burst.
 
    Not started, wanted by the user: a trial with faces, only on the computer itself, after asking about a trained model.
