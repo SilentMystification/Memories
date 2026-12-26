@@ -52,7 +52,8 @@ fn main() {
 
     let start = Instant::now();
     for (file, sizes) in files.iter().zip(&sizes) {
-        let decoded = image::decode(file).expect("a readable photo");
+        // As the app does it: no larger than the largest thumbnail needs.
+        let decoded = image::decode_reduced(file, max.px()).expect("a readable photo");
         std::hint::black_box(image::thumbnails(&decoded, sizes, None));
     }
     let core = files.len() as f64 / start.elapsed().as_secs_f64();
@@ -61,7 +62,7 @@ fn main() {
     // fast as one.
     let one = |i: usize| {
         let i = i % files.len();
-        let decoded = image::decode(&files[i]).expect("a readable photo");
+        let decoded = image::decode_reduced(&files[i], max.px()).expect("a readable photo");
         std::hint::black_box(image::thumbnails(&decoded, &sizes[i], None));
     };
     // Photos per second of these threads, while something else runs beside them.
@@ -111,13 +112,19 @@ fn main() {
             sizes: &sizes[i],
         })
         .collect();
-    for gpu in Gpu::all() {
+    let gpus = Gpu::all();
+    let gpus_are_software = gpus.iter().all(Gpu::is_software);
+    for gpu in gpus {
         let note = if gpu.is_software() {
             " (software, so its speed means nothing)"
         } else {
             ""
         };
         println!("{} ({:?}){note}", gpu.info.name, gpu.info.backend);
+        // Takes all processor cores for a long time, for a number that means nothing.
+        if gpu.is_software() && !gpus_are_software {
+            continue;
+        }
         let thumbnailer = Thumbnailer::new(&gpu);
         for bits in [1024, 2048, 4096] {
             let options = Options {
