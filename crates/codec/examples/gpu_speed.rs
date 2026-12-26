@@ -10,10 +10,13 @@ use memories_codec::jpeg::{entropy::Scan, Header};
 use memories_core::ThumbSize;
 use memories_gpu::Gpu;
 use memories_testkit::photo::{jpeg, JpegSpec};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+use std::time::{Duration, Instant};
 
 const BATCH: usize = 16;
 const ROUNDS: usize = 4;
+/// For each measurement with all threads.
+const LONG: Duration = Duration::from_secs(5);
 
 fn main() {
     let mut files: Vec<Vec<u8>> = std::env::args()
@@ -54,10 +57,37 @@ fn main() {
     }
     let core = files.len() as f64 / start.elapsed().as_secs_f64();
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-    println!(
-        "Processor: {core:.1} photos/s per thread, at most {:.0} with {cores} threads",
-        core * cores as f64
-    );
+    // Threads share the memory and the units of a core, so they are not `cores` times as
+    // fast as one.
+    let one = |i: usize| {
+        let i = i % files.len();
+        let decoded = image::decode(&files[i]).expect("a readable photo");
+        std::hint::black_box(image::thumbnails(&decoded, &sizes[i], None));
+    };
+    // Photos per second of these threads, while something else runs beside them.
+    let together = |threads: usize, beside: &mut dyn FnMut(&AtomicBool)| {
+        let (stop, done) = (AtomicBool::new(false), AtomicUsize::new(0));
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            for thread in 0..threads {
+                let (stop, done) = (&stop, &done);
+                scope.spawn(move || {
+                    for i in thread.. {
+                        if stop.load(Relaxed) {
+                            break;
+                        }
+                        one(i);
+                        done.fetch_add(1, Relaxed);
+                    }
+                });
+            }
+            beside(&stop);
+            stop.store(true, Relaxed);
+        });
+        done.load(Relaxed) as f64 / start.elapsed().as_secs_f64()
+    };
+    let all = together(cores, &mut |_| std::thread::sleep(LONG));
+    println!("Processor: {core:.1} photos/s with one thread, {all:.0} with {cores}");
 
     let start = Instant::now();
     let parsed: Vec<(Header, Scan)> = files
@@ -117,5 +147,46 @@ fn main() {
                 "  {bits:4} bits: {speed:.0} photos/s, {failed} of {BATCH} need the processor"
             );
         }
+        // Two threads prepare batches for it and wait.
+        let made = AtomicUsize::new(0);
+        let start = Instant::now();
+        let processor = together(cores.saturating_sub(2).max(1), &mut |_| {
+            std::thread::scope(|scope| {
+                for _ in 0..2 {
+                    scope.spawn(|| {
+                        while start.elapsed() < LONG {
+                            let options = Options::default();
+                            let again: Vec<(Header, Scan)> = (0..BATCH)
+                                .map(|i| {
+                                    let file = &files[i % files.len()];
+                                    let header = Header::parse(file).expect("parsed above");
+                                    let scan = Scan::new(&header, file).expect("parsed above");
+                                    (header, scan)
+                                })
+                                .collect();
+                            let batch: Vec<Photo> = again
+                                .iter()
+                                .zip(&batch)
+                                .map(|((header, scan), photo)| Photo {
+                                    header,
+                                    scan,
+                                    ..*photo
+                                })
+                                .collect();
+                            let Ok(pending) = thumbnailer.submit(&gpu, &batch, options) else {
+                                return;
+                            };
+                            let results = pending.wait(&gpu).expect("the GPU still works");
+                            made.fetch_add(results.iter().filter(|r| r.is_ok()).count(), Relaxed);
+                        }
+                    });
+                }
+            });
+        });
+        let gpu = made.load(Relaxed) as f64 / start.elapsed().as_secs_f64();
+        println!(
+            "  Together: {:.0} photos/s, {gpu:.0} of them by the GPU",
+            processor + gpu
+        );
     }
 }

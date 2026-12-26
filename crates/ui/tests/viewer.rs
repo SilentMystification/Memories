@@ -109,7 +109,9 @@ impl Test {
             gpu,
             texture,
             now: 0.0,
-            step: 1.0 / 60.0,
+            // Slower than the real time. Otherwise a break of a busy computer looks like the
+            // end of the import, and the notice comes with fewer photos.
+            step: 1.0 / 1000.0,
             _dir: dir,
         };
         test.until("import", |t| {
