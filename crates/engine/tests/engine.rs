@@ -161,7 +161,7 @@ impl Ui {
                     Event::Exported(_, result) => self.exported.push(result),
                     Event::Resumed { added, exported } => self.resumed.push([added, exported]),
                     Event::Brought(how, result) => self.brought.push((how, result)),
-                    Event::DuplicatesFound(count) => self.duplicates_found.push(count),
+                    Event::DuplicatesFound(count, _) => self.duplicates_found.push(count),
                     Event::History { undo, redo, done } => {
                         self.history = [undo, redo];
                         self.steps.extend(done);

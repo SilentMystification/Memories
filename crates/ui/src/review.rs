@@ -752,7 +752,7 @@ impl Card<'_> {
     }
 }
 
-fn date(taken: i64) -> String {
+pub fn date(taken: i64) -> String {
     let day = Criterion::Day.date_label(taken.div_euclid(86_400));
     let minutes = taken.rem_euclid(86_400) / 60;
     let day = day.unwrap_or_default();

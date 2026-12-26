@@ -1724,7 +1724,9 @@ impl Coordinator {
                     return;
                 }
                 if let Some(sets) = &found {
-                    self.events.send(Event::DuplicatesFound(sets.len()));
+                    let pairs = self.catalog.snapshot().photos.pairs.clone();
+                    let open = pairs.values().filter(|pair| pair.same.is_none()).count();
+                    self.events.send(Event::DuplicatesFound(sets.len(), open));
                 }
                 match found {
                     Some(sets) if sets.is_empty() => {}

@@ -957,13 +957,20 @@ impl Activity {
         notices.done(Topic::Remove, &moved, notes.join(" · "), true, None);
     }
 
-    pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
+    pub fn duplicates_found(&mut self, count: usize, possible: usize, notices: &mut Notices) {
         self.comparing = 0;
         let title = match count {
             0 => "No duplicates found".to_owned(),
             _ => format!("{} with duplicates", counted(count, "picture")),
         };
-        notices.done(Topic::Duplicates, &title, String::new(), true, None);
+        let note = match possible {
+            0 => String::new(),
+            _ => format!(
+                "{} may be the same picture. You decide with \"Possible duplicates\" in the settings",
+                counted(possible, "pair")
+            ),
+        };
+        notices.done(Topic::Duplicates, &title, note, true, None);
     }
 
     /// When the next update is due without news.
@@ -1376,7 +1383,7 @@ mod tests {
         notices.close(notices.cards[0].id);
         activity.update(11.0, &comparing, &mut notices);
         assert!(titles(&notices).is_empty());
-        activity.duplicates_found(1, &mut notices);
+        activity.duplicates_found(1, 0, &mut notices);
         activity.update(12.0, &IDLE, &mut notices);
         assert_eq!(titles(&notices), ["1 picture with duplicates"]);
         // A search that is stopped just disappears.

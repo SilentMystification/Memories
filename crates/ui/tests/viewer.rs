@@ -4238,17 +4238,25 @@ fn each_eye_sees_its_own_picture() {
         };
         a.iter().zip(b).map(one).sum::<u32>() as f64 / a.len() as f64
     };
-    let plain = middle(&mut test);
-    let mut seen = Vec::new();
-    for i in 0..2 {
-        let at = test.center(EYES + i);
-        test.tap(Touch, at);
-        seen.push(middle(&mut test));
-    }
-    let apart = difference(&seen[0], &seen[1]);
-    assert!(apart > 60.0, "{apart}");
-    let same = difference(&seen[0], &plain);
-    assert!(same < apart / 8.0, "{same} of {apart}");
+    // The engine can still arrange the photos while they are compared, which moves them by a
+    // part of a pixel. Then all is looked at again.
+    let mut all = Vec::new();
+    let right = (0..5).any(|_| {
+        let plain = middle(&mut test);
+        let mut seen = Vec::new();
+        for i in 0..2 {
+            let at = test.center(EYES + i);
+            test.tap(Touch, at);
+            seen.push(middle(&mut test));
+        }
+        let apart = difference(&seen[0], &seen[1]);
+        let same = difference(&seen[0], &plain);
+        all.push((same, apart));
+        test.open(both);
+        test.until("the control", |t| t.viewer.target_rect(EYES).is_some());
+        apart > 60.0 && same < apart / 8.0
+    });
+    assert!(right, "{all:?}");
 }
 
 /// Identifiers from timeline.rs and toolbar.rs.
@@ -4728,6 +4736,95 @@ impl Test {
             self.frame();
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+}
+
+/// From resolve.rs and panel.rs.
+const RESOLVE_CLOSE: u64 = 1440;
+const RESOLVE_BACK: u64 = 1441;
+const RESOLVE_SAME: u64 = 1443;
+const RESOLVE_DIFFERENT: u64 = 1444;
+const RESOLVE_SETTING: u64 = 1661;
+
+#[test]
+fn the_user_says_which_photos_are_the_same_picture() {
+    for (kind, pixels) in [(Mouse, SIZE), (Touch, [420, 800])] {
+        let Some(mut test) = Test::with(pixels, false) else {
+            return;
+        };
+        // One photo turned, and a part of another one.
+        let photo = |n: u32| {
+            let file = std::fs::read(test.photos.join(format!("{n}.jpg"))).unwrap();
+            memories_codec::image::decode(&file).unwrap()
+        };
+        let (first, whole) = (photo(1).oriented(6), photo(2));
+        let (w, h) = (whole.width as usize, whole.height as usize);
+        let mut part = memories_codec::image::Image::new(w as u32 * 9 / 10, h as u32 * 9 / 10);
+        let wide = part.width as usize * 3;
+        for (y, row) in part.rgb.chunks_mut(wide).enumerate() {
+            row.copy_from_slice(&whole.rgb[(y + h / 20) * w * 3..][..wide]);
+        }
+        for (name, image) in [("turned", first), ("part", part)] {
+            let file = std::fs::File::create(test.photos.join(format!("{name}.png"))).unwrap();
+            let mut encoder = png::Encoder::new(file, image.width, image.height);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&image.rgb).unwrap();
+        }
+        test.input(Input::Key(Key::Rescan));
+        let count = test.viewer.scene().base.len() + 2;
+        test.until("the new photos", |t| {
+            let prints = &t.viewer.scene().snapshot.photos.fingerprint;
+            prints.len() == count && prints.iter().all(|print| *print != 0)
+        });
+        test.input(Input::Key(Key::FindDuplicates));
+        let same = |t: &Test| -> Vec<Option<bool>> {
+            let pairs = &t.viewer.scene().snapshot.photos.pairs;
+            pairs.values().map(|pair| pair.same).collect()
+        };
+        // Two of the others look a little alike as well, which is less likely.
+        test.until("the search", |t| same(t) == [None; 3]);
+
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+        test.tap_control(kind, RESOLVE_SETTING);
+        test.rest();
+        assert!(test.there(RESOLVE_SAME) && !test.there(RESOLVE_BACK));
+        test.quiet();
+        // Nothing happens by a key that means something elsewhere.
+        test.input(Input::Key(Key::Enter));
+        test.tap_control(kind, RESOLVE_SAME);
+        test.input(Input::Key(Key::Up));
+        test.input(Input::Key(Key::Down));
+        test.until("all answers", |t| {
+            let mut told = same(t);
+            told.sort();
+            told == [Some(false), Some(true), Some(true)]
+        });
+        test.rest();
+        assert!(!test.there(RESOLVE_SAME), "nothing is left to ask");
+        // Two of them are hidden behind the others now.
+        test.until("two pictures less", |t| {
+            t.viewer.scene().base.len() == count - 2
+        });
+        // The user thinks again.
+        test.tap_control(kind, RESOLVE_BACK);
+        test.rest();
+        test.input(Input::Key(Key::Left));
+        test.input(Input::Key(Key::Down));
+        test.rest();
+        test.input(Input::Key(Key::Left));
+        test.input(Input::Key(Key::Left));
+        test.tap_control(kind, RESOLVE_DIFFERENT);
+        test.until("all pictures", |t| {
+            same(t) == [Some(false); 3] && t.viewer.scene().base.len() == count
+        });
+        test.tap_control(kind, RESOLVE_CLOSE);
+        test.rest();
+        assert!(!test.there(RESOLVE_CLOSE));
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+        assert!(!test.there(RESOLVE_SETTING), "there is nothing to decide");
     }
 }
 

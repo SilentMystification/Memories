@@ -10,6 +10,7 @@ const ADD_FOLDER: Id = 901;
 const SHOW_ALL: Id = 902;
 const LEAVE_DUPLICATES: Id = 904;
 const REVIEW: Id = 1412;
+const RESOLVE: Id = 1445;
 const SEARCH: Id = 1100;
 const CHOOSE: Id = 1101;
 const CHOSEN: Id = 1102;
@@ -54,6 +55,8 @@ pub enum Tool {
     LeaveDuplicates,
     /// Go through the duplicates to remove some.
     Review,
+    /// Decide about photos that may be the same picture.
+    Resolve,
     Help,
     Settings,
 }
@@ -74,6 +77,8 @@ pub struct Toolbar<'a> {
     pub found: u32,
     /// Only pictures with copies are shown, and how many.
     pub duplicates: Option<usize>,
+    /// Pairs that may be the same picture.
+    pub possible: usize,
     /// Covered by what slides in from above.
     pub finding: bool,
     pub panel_open: bool,
@@ -188,6 +193,8 @@ impl Toolbar<'_> {
         let duplicates = self.duplicates;
         let review = duplicates.filter(|sets| *sets > 0 && CAN_REMOVE);
         let review = review.map(|_| "Remove duplicates…".to_owned());
+        let possible = Some(self.possible).filter(|n| *n > 0 && duplicates.is_some());
+        let possible = possible.map(|n| format!("Possible duplicates: {n}…"));
         let duplicates = duplicates.map(|sets| format!("{sets} duplicated  ·  Show all photos"));
         let below = [line.x, line.y + target];
         for (label, id, main, what) in [
@@ -195,6 +202,7 @@ impl Toolbar<'_> {
             (search, LEAVE_SEARCH, false, Tool::LeaveSearch),
             (duplicates, LEAVE_DUPLICATES, false, Tool::LeaveDuplicates),
             (review, REVIEW, false, Tool::Review),
+            (possible, RESOLVE, false, Tool::Resolve),
         ] {
             let Some(label) = label else { continue };
             ui.surface(line, 14.0);

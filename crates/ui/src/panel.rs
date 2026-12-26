@@ -50,6 +50,8 @@ pub enum Change {
     Restore(usize),
     Rescan,
     FindDuplicates,
+    /// Decide about photos that may be the same picture.
+    Resolve,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -169,6 +171,7 @@ const CAMERAS: Id = 1 << 22;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
+const RESOLVE: Id = 1661;
 const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
@@ -192,6 +195,8 @@ pub struct Shown<'a> {
     pub recording: bool,
     /// Catalogs of Lightroom that are followed.
     pub linked: &'a [(u32, PathBuf)],
+    /// Pairs of photos that may be the same picture.
+    pub possible: usize,
     /// The latest first.
     pub backups: &'a [Backup],
 }
@@ -771,6 +776,14 @@ impl Panel {
                     change = Some(Change::FindDuplicates);
                 }
                 y += target + gap;
+                if shared.possible > 0 {
+                    let rect = Rect::new(left, y, width, target);
+                    let label = format!("Possible duplicates: {}…", shared.possible);
+                    if ui.button(RESOLVE, rect, None, &label, false) {
+                        change = Some(Change::Resolve);
+                    }
+                    y += target + gap;
+                }
 
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let path = shared.imports.display().to_string();

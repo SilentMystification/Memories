@@ -77,7 +77,9 @@ fn note(event: &Event) {
         Event::Lightroom(news) => info!("Lightroom: {news:?}"),
         Event::Brought(how, result) => info!("import, {how:?}: {result:?}"),
         Event::Exported(format, result) => info!("export, {format:?}: {result:?}"),
-        Event::DuplicatesFound(count) => info!("{count} pictures have copies"),
+        Event::DuplicatesFound(count, open) => {
+            info!("{count} pictures have copies, {open} pairs may be the same");
+        }
         Event::Removed(result) => info!("removal of duplicates: {result:?}"),
         Event::Scene(view, scene) => debug!("view {view} has {} photos", scene.base.len()),
         Event::Progress(progress) => trace!("{progress:?}"),
@@ -545,6 +547,10 @@ impl Context {
                 self.done(Command::DuplicatesFound(found));
             }
             Work::Compare(photos) => {
+                let names = photos.map(|photo| {
+                    let path = self.catalog.photo_path(photo).ok()?;
+                    Some(path.file_name()?.to_string_lossy().into_owned())
+                });
                 let compared = self.guarded(|| {
                     let columns = &self.catalog.snapshot().photos;
                     let row = |photo| columns.position(photo).map(|row| row as u32);
@@ -552,9 +558,9 @@ impl Context {
                     let plain = |photo| self.guarded(|| self.plain_thumb(photo));
                     let read = possible::pictures(columns, &self.reader, &plain, &[pair]);
                     let pictures = read.into_iter().next().and_then(|[a, b]| Some([a?, b?]));
-                    Some(Compared::new(*photos, pictures))
+                    Some(Compared::new(*photos, names.clone(), pictures))
                 });
-                let compared = compared.unwrap_or_else(|| Compared::new(*photos, None));
+                let compared = compared.unwrap_or_else(|| Compared::new(*photos, names, None));
                 self.event(Event::Compared(Arc::new(compared)));
             }
             Work::Review(only) => {

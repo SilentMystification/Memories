@@ -808,6 +808,11 @@ impl Shared {
                         window.renew_dialog(self);
                     }
                 }
+                Event::Compared(compared) => {
+                    for window in windows.iter_mut() {
+                        window.compared(self, &compared);
+                    }
+                }
                 Event::Review(review) => {
                     for window in windows.iter_mut() {
                         window.reviewed(&review);
@@ -820,10 +825,11 @@ impl Shared {
                     self.progress.removing = [0; 2];
                     self.activity.removed(&result, &mut self.notices);
                 }
-                Event::DuplicatesFound(count) => {
+                Event::DuplicatesFound(count, possible) => {
                     // Reported a moment later as well.
                     self.progress.comparing = 0;
-                    self.activity.duplicates_found(count, &mut self.notices);
+                    self.activity
+                        .duplicates_found(count, possible, &mut self.notices);
                 }
                 Event::OnThisDay(count) => self.show_on_this_day(count),
                 Event::Problem(text) => {

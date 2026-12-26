@@ -136,6 +136,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Search, filter by stars, color or flag, and group | the caret at the top | the same | ~, / or Ctrl+F |
 | Play or pause an open video | tap it | click it | Space |
 | Another time or volume of a video | drag | drag | Tab to the line, then left and right |
+| Possible duplicates | "Possible duplicates…" in the settings, or beside the duplicates that were found | the same | in the window: up for the same picture, down for different ones, left and right for another pair |
 | Remove duplicates | "Remove duplicates…" beside the duplicates that were found, or in the menu of a photo with copies | the same | in the review: left and right for the picture, 1 to 9 for its files, Enter to choose, Delete to move, Esc to close |
 | Correct the clock of a camera | "Correct the time…" in the menu of a photo or of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |

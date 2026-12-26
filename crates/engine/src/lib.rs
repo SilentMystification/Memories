@@ -384,9 +384,9 @@ pub enum Event {
     Brought(Bring, Brought),
     /// Answer to [`Engine::export`].
     Exported(ExportFormat, Exported),
-    /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
-    /// sent if the search was stopped.
-    DuplicatesFound(usize),
+    /// Answer to [`Engine::find_duplicates`]: how many pictures have copies, and how
+    /// many pairs may be the same picture. Not sent if the search was stopped.
+    DuplicatesFound(usize, usize),
     /// So many photos were taken on this day in earlier years. Sent once a day, if there are
     /// enough. The search `is:onthisday` shows them.
     OnThisDay(usize),

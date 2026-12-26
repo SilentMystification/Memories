@@ -22,6 +22,7 @@ use crate::photos::{
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
+use crate::resolve::{self, Resolving};
 use crate::review::{self, Order, Reviewing};
 use crate::shape::{Effect, Shapes};
 use crate::shared::Shared;
@@ -37,9 +38,9 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, groups_around, import_label, is_lightroom_catalog, Backup, Criterion, EditChange,
-    ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source, Trouble,
-    View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    fields, groups_around, import_label, is_lightroom_catalog, Backup, Compared, Criterion,
+    EditChange, ExportFormat, FolderId, Opened, Original, PhotoId, Removed, Review, Scene, Source,
+    Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -242,6 +243,8 @@ pub struct Viewer {
     dialog: Option<Dialog>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
+    /// The user decides about photos that may be the same picture.
+    resolving: Option<Resolving>,
     /// Photos one after the other, in front of everything.
     show: Option<Show>,
     /// The photos on a map, in front of everything but a slideshow.
@@ -353,6 +356,7 @@ impl Viewer {
             timeline: Bar::default(),
             dialog: None,
             review: None,
+            resolving: None,
             editor: None,
             has_copied: false,
             show: None,
@@ -974,9 +978,58 @@ impl Viewer {
         shared.engine.review_duplicates(only);
     }
 
+    /// Asks about the photos that may be the same picture.
+    fn open_resolving(&mut self) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.resolving = Some(Resolving::new(&self.scene));
+    }
+
+    pub(crate) fn compared(&mut self, shared: &Shared, compared: &Arc<Compared>) {
+        if let Some(own) = &mut self.resolving {
+            own.compared(compared, &shared.gpu, &shared.photos.shrinker);
+        }
+    }
+
+    fn resolve_act(&mut self, shared: &Shared, act: resolve::Act) {
+        let Some(own) = &mut self.resolving else {
+            return;
+        };
+        if let Some((photos, same)) = own.act(act) {
+            shared.engine.tell_same(photos, Some(same));
+        }
+        self.interaction.focus = None;
+    }
+
+    fn resolve_key(&mut self, shared: &Shared, key: Key) {
+        let act = match key {
+            Key::Tab(backwards) => return self.interaction.move_focus(backwards),
+            Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => {
+                self.interaction.focus = None;
+                return;
+            }
+            Key::Escape => resolve::Act::Close,
+            Key::Enter | Key::Space => {
+                // Only what was chosen with Tab. There is no usual answer.
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+                return;
+            }
+            Key::Left | Key::Right => resolve::Act::Turn(key == Key::Right),
+            Key::Up | Key::Down => resolve::Act::Tell(key == Key::Up),
+            _ => return,
+        };
+        self.resolve_act(shared, act);
+    }
+
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
-        let map = self.atlas.is_some() || self.sorter.is_some();
+        let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 
@@ -2679,6 +2732,9 @@ impl Viewer {
         if self.review.as_ref().is_some_and(Reviewing::is_open) {
             return self.review_key(shared, key);
         }
+        if self.resolving.as_ref().is_some_and(Resolving::is_open) {
+            return self.resolve_key(shared, key);
+        }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
         }
@@ -2959,6 +3015,13 @@ impl Viewer {
             busy |= review.update(seconds);
         }
         self.review.take_if(|review| review.is_gone());
+        if let Some(own) = &mut self.resolving {
+            busy |= own.update(seconds);
+            if let Some(photos) = own.wish() {
+                shared.engine.compare(photos);
+            }
+        }
+        self.resolving.take_if(|own| own.is_gone());
         if let Some(editor) = &mut self.editor {
             // The photo behind it looks the same once it has arrived.
             let photo = editor.photo;
@@ -3113,6 +3176,16 @@ impl Viewer {
             }
             None => shared.photos.plan(&shared.gpu, &self.scene, &look),
         };
+        let there = |own: &&Resolving| own.covers() && shared.absence.is_none();
+        let resolving = self.resolving.as_ref().filter(there);
+        if let Some(own) = resolving {
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared.photos.plan_at(&shared.gpu, &own.places, max, now);
+            let shown = own.pictures();
+            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+        }
+        let negative = resolving.and_then(Resolving::quad);
+        let resolving = resolving.is_some();
         let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
         let editing = edited.and_then(Editor::quad);
         if edited.is_some_and(Editor::covers) {
@@ -3154,7 +3227,8 @@ impl Viewer {
                 .plan_slides(&shared.gpu, &places, &self.loading, max, now);
         }
         let sorting = sorter.is_some();
-        let reviewing = review.is_some() || edited.is_some() || showing || on_map || sorting;
+        let reviewing =
+            resolving || review.is_some() || edited.is_some() || showing || on_map || sorting;
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -3234,9 +3308,14 @@ impl Viewer {
         plan.quads.extend(film);
         let edited_at = plan.quads.len() as u32;
         plan.quads.extend(editing);
+        let negative_at = plan.quads.len() as u32;
+        plan.quads.extend(negative);
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
         if let Some(editor) = &mut self.editor {
             editor.bind(&shared.gpu, &shared.renderer);
+        }
+        if let Some(own) = &mut self.resolving {
+            own.bind(&shared.gpu, &shared.renderer);
         }
         if film.is_some() {
             self.screen.bind(&shared.gpu, &shared.renderer);
@@ -3271,6 +3350,15 @@ impl Viewer {
                 pair: None,
                 edited: true,
                 quads: edited_at..edited_at + 1,
+            });
+        }
+        let images = self.resolving.as_ref().and_then(Resolving::images);
+        if let Some(images) = images.filter(|_| negative.is_some()) {
+            draws.photos.push(Draw {
+                images,
+                pair: None,
+                edited: false,
+                quads: negative_at..negative_at + 1,
             });
         }
         let atlas = self.atlas.as_ref().filter(|_| on_map);
@@ -3825,6 +3913,7 @@ impl Viewer {
             Tool::LeaveSearch => shared.engine.search(""),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
             Tool::Review => self.open_review(shared, None),
+            Tool::Resolve => self.open_resolving(),
             Tool::Help => self.toggle_help(),
             Tool::Timeline => self.toggle_timeline(shared),
             Tool::Settings => self.toggle_settings(),
@@ -3912,6 +4001,29 @@ impl Viewer {
             }
             if let Some(act) = act {
                 self.review_act(shared, act);
+            }
+            return;
+        }
+        if let Some(own) = &mut self.resolving {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            ui.shapes.effect(Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.shown(),
+            });
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, &self.scene, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            self.review_shapes = ui.shapes.list.len() as u32;
+            ui.finish();
+            if let Some(act) = act {
+                self.resolve_act(shared, act);
             }
             return;
         }
@@ -4030,6 +4142,10 @@ impl Viewer {
             choosing: self.choosing.is_on().then(|| self.choosing.len()),
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),
             found: self.scene.layout.groups.first().map_or(0, |all| all.count),
+            possible: match self.scene.duplicates {
+                true => resolve::open_questions(&self.scene),
+                false => 0,
+            },
             duplicates: (self.scene.duplicates).then(|| self.scene.layout.groups.len() - 1),
             finding: self.finder.drawer.open,
             panel_open: self.panel.is_open(),
@@ -4170,6 +4286,7 @@ impl Viewer {
                 imports: &library,
                 recording,
                 linked: &shared.linked,
+                possible: resolve::open_questions(&self.scene),
                 backups: &shared.backups,
             };
             let snapshot = &self.scene.snapshot;
@@ -4333,6 +4450,7 @@ impl Viewer {
             }
             Some(Change::Unlink(catalog)) => shared.engine.unlink(catalog),
             Some(Change::Rescan) => shared.rescan(),
+            Some(Change::Resolve) => self.open_resolving(),
             Some(Change::FindDuplicates) => {
                 self.panel.drawer.open = false;
                 shared.engine.find_duplicates();

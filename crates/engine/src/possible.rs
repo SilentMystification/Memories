@@ -24,6 +24,8 @@ const NEIGHBORS: usize = 8;
 #[derive(Clone, Debug)]
 pub struct Compared {
     pub photos: [PhotoId; 2],
+    /// Of the files, if they are known.
+    pub names: [Option<String>; 2],
     /// White where both are the same, once one is laid on the other. `None` if there is no
     /// thumbnail of one of them.
     pub negative: Option<Rgba>,
@@ -35,7 +37,11 @@ pub struct Compared {
 }
 
 impl Compared {
-    pub(crate) fn new(photos: [PhotoId; 2], pictures: Option<[Image; 2]>) -> Self {
+    pub(crate) fn new(
+        photos: [PhotoId; 2],
+        names: [Option<String>; 2],
+        pictures: Option<[Image; 2]>,
+    ) -> Self {
         let seen = pictures.map(|[a, b]| {
             let seen = compare(&a, &b);
             (seen, seen.negative(&a, &b))
@@ -43,6 +49,7 @@ impl Compared {
         let is = |what: fn(&Comparison) -> bool| seen.as_ref().is_some_and(|(seen, _)| what(seen));
         Self {
             photos,
+            names,
             turned: is(|seen| matches!(seen.orientation, 3 | 5..=8)),
             mirrored: is(|seen| matches!(seen.orientation, 2 | 4 | 5 | 7)),
             cropped: is(Comparison::is_cropped),
