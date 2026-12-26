@@ -1,8 +1,10 @@
+use crate::scan::is_video;
 use exif::{Context, In, Tag, Value};
 use memories_codec::develop;
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
 use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
+use memories_video::{time, Info, Taken};
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -26,11 +28,20 @@ pub struct Metadata {
     pub location: Option<[i32; 2]>,
     /// Marked as Adobe RGB. Cameras often do not embed a profile then.
     pub adobe_rgb: bool,
+    /// Milliseconds that a video lasts, or 0.
+    pub duration: u32,
 }
 
-/// Reads the start of a photo file. Fails if it is not a photo we know.
+/// Reads the start of a photo file, or the headers of a video. Fails if it is neither
+/// that we know.
 pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
     let mut file = File::open(path)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    if is_video(&name) {
+        let info = memories_video::read(file);
+        let info = info.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "no video"))?;
+        return Ok(Metadata::of_video(info, &name, time::here));
+    }
     let mut head = Vec::new();
     file.by_ref().take(HEAD).read_to_end(&mut head)?;
     let unreadable = || io::Error::new(io::ErrorKind::InvalidData, "not a readable photo");
@@ -50,6 +61,36 @@ pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
 }
 
 impl Metadata {
+    /// `here` gives the time on clocks here for a time in the world, for videos that do
+    /// not say where they were taken.
+    fn of_video(video: Info, name: &str, here: impl Fn(i64) -> i64) -> Self {
+        // Cameras that write a JPEG for each picture say everything in the first one.
+        let first = video.first_frame.as_deref().and_then(Self::parse);
+        let (taken, device, location) = match first {
+            Some(first) => (first.taken, first.device, first.location),
+            None => (None, None, None),
+        };
+        let written = match video.taken {
+            Some(Taken::Local(time)) => Some(time),
+            Some(Taken::World(time)) => {
+                let named = time::by_name(time, name, video.duration);
+                Some(named.unwrap_or_else(|| here(time)))
+            }
+            None => None,
+        };
+        Self {
+            width: video.width,
+            height: video.height,
+            // Turning is part of decoding.
+            orientation: 1,
+            taken: taken.or(written).or_else(|| time::in_name(name)),
+            device: device.or_else(|| joined(video.make, video.model)),
+            location: location.or(video.location),
+            adobe_rgb: false,
+            duration: video.duration,
+        }
+    }
+
     fn of_heic<T: ZByteReaderTrait>(file: T) -> Option<Self> {
         let decoder = heic_decoder(file).ok()?;
         let size = heic_size(&decoder)?;
@@ -140,6 +181,7 @@ impl Metadata {
             device: None,
             location: None,
             adobe_rgb: false,
+            duration: 0,
         };
         // Missing or damaged EXIF is common and leaves these fields unknown.
         let Some(exif) = exif else {
@@ -216,8 +258,6 @@ fn ascii(value: &Value) -> Option<&[u8]> {
     }
 }
 
-/// Make and model, without the make repeated: `NIKON CORPORATION` and
-/// `NIKON D750` give `NIKON D750`.
 fn device_name(make: Option<&Value>, model: Option<&Value>) -> Option<String> {
     let text = |value: Option<&Value>| {
         let text = String::from_utf8_lossy(ascii(value?)?);
@@ -225,7 +265,13 @@ fn device_name(make: Option<&Value>, model: Option<&Value>) -> Option<String> {
         let text = text.trim().to_owned();
         (!text.is_empty()).then_some(text)
     };
-    match (text(make), text(model)) {
+    joined(text(make), text(model))
+}
+
+/// Make and model, without the make repeated: `NIKON CORPORATION` and
+/// `NIKON D750` give `NIKON D750`.
+fn joined(make: Option<String>, model: Option<String>) -> Option<String> {
+    match (make, model) {
         (Some(make), Some(model)) => {
             let brand = make.split_whitespace().next().unwrap_or(&make);
             let repeated = model.to_lowercase().starts_with(&brand.to_lowercase());
@@ -242,21 +288,10 @@ fn device_name(make: Option<&Value>, model: Option<&Value>) -> Option<String> {
 /// Parses `YYYY:MM:DD HH:MM:SS`. Cameras without a set clock write zeros.
 fn seconds(text: &[u8]) -> Option<i64> {
     let date = exif::DateTime::from_ascii(text).ok()?;
-    let in_range = date.year >= 1
-        && (1..=12).contains(&date.month)
-        && (1..=31).contains(&date.day)
-        && date.hour < 24
-        && date.minute < 60
-        && date.second <= 60;
-    if !in_range {
-        return None;
-    }
-    // Days since 1970 in the Gregorian calendar, counting years from March.
-    let (month, day) = (date.month as i64, date.day as i64);
-    let year = date.year as i64 - (month <= 2) as i64;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
-    Some(days * 86_400 + date.hour as i64 * 3600 + date.minute as i64 * 60 + date.second as i64)
+    let day = [date.year.into(), date.month.into(), date.day.into()];
+    let clock = [date.hour.into(), date.minute.into(), date.second.into()];
+    let ([year, month, day], [hour, minute, second]) = (day, clock);
+    time::seconds([year, month, day, hour, minute, second])
 }
 
 #[cfg(test)]
@@ -265,6 +300,7 @@ mod tests {
     use memories_testkit::exif::Exif;
     use memories_testkit::photo::{jpeg, JpegSpec};
     use memories_testkit::raw::{file as raw_file, Layout};
+    use memories_testkit::video::{avi, mp4, mts, Maker, Mp4};
 
     fn photo(make: &str, model: &str, taken: &str, orientation: u16) -> Vec<u8> {
         jpeg(&JpegSpec {
@@ -292,6 +328,7 @@ mod tests {
             device: Some("NIKON D750".into()),
             location: None,
             adobe_rgb: false,
+            duration: 0,
         };
         assert_eq!(Metadata::parse(&file), Some(expected));
         let file = photo("Canon", "EOS R5", "0000:00:00 00:00:00", 1);
@@ -408,6 +445,7 @@ mod tests {
             device: Some("Apple iPhone 15 Pro".into()),
             location: None,
             adobe_rgb: false,
+            duration: 0,
         };
         assert_eq!(read_metadata(Path::new(path)).unwrap(), expected);
         let file = std::fs::read(path).unwrap();
@@ -437,6 +475,52 @@ mod tests {
             let place = (layout == Layout::Cr3).then_some([52_500_000, -13_400_000]);
             assert_eq!(result.location, place, "{layout:?}");
         }
+    }
+
+    #[test]
+    fn reads_videos() {
+        let dir = tempfile::tempdir().unwrap();
+        let taken = 19_877 * 86_400 + 12 * 3600 + 30 * 60 + 5;
+        let read = |name: &str, file: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, file).unwrap();
+            read_metadata(&path)
+        };
+        for maker in Maker::ALL {
+            let file = mp4(&Mp4 {
+                maker,
+                rotation: 90,
+                ..Default::default()
+            });
+            // The name tells the time zone if the file does not.
+            let video = read("VID_20240603_123005.mp4", &file).unwrap();
+            assert_eq!((video.width, video.height), (360, 640));
+            assert_eq!((video.taken, video.duration), (Some(taken), 12_500));
+            let device = match maker {
+                Maker::Android => None,
+                Maker::Samsung => Some("samsung SM-G986U"),
+                Maker::Apple => Some("Apple iPhone 13"),
+                Maker::Sony => Some("SONY ILCE-7M4"),
+                Maker::GoPro => Some("GoPro HERO9 Black"),
+                Maker::Nikon => Some("NIKON D3200"),
+            };
+            assert_eq!(video.device.as_deref(), device);
+        }
+        let file = photo("Nintendo", "Nintendo 3DS", "2024:06:03 12:30:05", 1);
+        let video = read("HNI_0001.AVI", &avi(&[file.clone(), file], [60, 40], 50)).unwrap();
+        assert_eq!((video.taken, video.duration), (Some(taken), 100));
+        assert_eq!(video.device.as_deref(), Some("Nintendo 3DS"));
+        assert_eq!(read("00001.MTS", &mts(3)).unwrap().taken, Some(taken));
+        assert!(read("a.mov", b"not a video").is_err());
+        assert!(read("b.mp4", &photo("A", "B", "", 1)).is_err());
+    }
+
+    #[test]
+    fn a_video_without_a_time_zone_was_taken_here() {
+        let info = |file: &[u8]| memories_video::read(io::Cursor::new(file)).unwrap();
+        let video = info(&mp4(&Mp4::default()));
+        let taken = Metadata::of_video(video, "clip.mp4", |world| world + 3600).taken;
+        assert_eq!(taken, Some(19_877 * 86_400 + 11 * 3600 + 30 * 60 + 5));
     }
 
     #[test]

@@ -30,5 +30,6 @@ CREATE TABLE tagged (
 DROP TABLE link;
 DROP TABLE condition;
 DROP TABLE thing;
+ALTER TABLE photo DROP COLUMN duration;
 PRAGMA user_version = 12;
 ";

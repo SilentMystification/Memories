@@ -3,7 +3,7 @@
 use crate::album::{self, Album, AlbumPhoto};
 use crate::bring::{self, Bring, Brought, Shot};
 use crate::coordinator::Command;
-use crate::disk::{read_cached, read_once, real_path};
+use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gather;
@@ -15,6 +15,7 @@ use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
 use crate::stereo;
 use crate::unfinished;
+use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
@@ -30,7 +31,7 @@ use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_ingest::{
-    compare, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
+    compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
 use memories_profile::scope;
@@ -575,6 +576,10 @@ impl Context {
                         let store = self.album_thumbnail(target, album, &id)?;
                         return Some(Made::Finished(store));
                     }
+                    if is_video_file(&path) {
+                        let store = self.video_thumbnail(target, &path)?;
+                        return Some(Made::Finished(store));
+                    }
                     let file = read_once(&path)?;
                     if self.became_damaged(*photo, &file) {
                         return None;
@@ -848,7 +853,7 @@ impl Context {
             if !places.is_empty() {
                 // Some cameras write files that all have one size, so comparing with
                 // each of them would take too long.
-                let hash = read_cached(file).ok().map(|bytes| content_hash(&bytes));
+                let hash = hash_file(file);
                 let same = places
                     .into_iter()
                     .filter(|(_, other)| Some(other) == hash.as_ref());
@@ -904,6 +909,7 @@ impl Context {
                     location: photo.location,
                     width: photo.width,
                     height: photo.height,
+                    duration: 0,
                 })
             });
             self.catalog.put_photos(folder, new.collect()).wait()?;
@@ -930,6 +936,49 @@ impl Context {
             max: target.max,
             levels: image::thumbnails(&image, &sizes(size, target.max), None),
             hash: content_hash(name.as_bytes()),
+        })
+    }
+
+    /// If there is no picture of it, a sign stands for it.
+    fn video_thumbnail(&self, target: Target, path: &Path) -> Option<Store> {
+        let photos = self.catalog.snapshot().photos;
+        let row = photos.position(target.photo)?;
+        let hash = hash_file(path)?;
+        let whole = (photos.width[row], photos.height[row]);
+        let longest = target.max.px();
+        let poster = self.guarded(|| Some(video::poster(path, longest)));
+        let poster = poster.unwrap_or_else(|| Err("it is damaged".into()));
+        let image = poster.unwrap_or_else(|reason| {
+            info!("no picture of {}: {reason}", path.display());
+            video::placeholder(whole, longest)
+        });
+        let mut size = whole;
+        let largest = sizes(size, target.max).last().copied()?;
+        if image.width < largest.0 || image.height < largest.1 {
+            size = (image.width, image.height);
+        }
+        Some(Store {
+            photo: target.photo,
+            source_key: target.source_key,
+            size,
+            max: target.max,
+            levels: image::thumbnails(&image, &sizes(size, target.max), None),
+            hash,
+        })
+    }
+
+    /// The same picture as in its thumbnail, as sharp as it is.
+    fn video_original(&self, photo: PhotoId, path: &Path, px: u32) -> Option<Original> {
+        let most = self.max_original.load(Relaxed);
+        let image = self.guarded(|| video::poster(path, px.min(most)).ok())?;
+        Some(Original {
+            photo,
+            width: image.width,
+            height: image.height,
+            orientation: 1,
+            rgba: Rgba::from(&image).pixels,
+            substitute: false,
+            full: true,
         })
     }
 
@@ -1156,7 +1205,7 @@ impl Context {
         if candidates.is_empty() {
             return None;
         }
-        let hash = content_hash(&read_once(&root.join(&file.path))?);
+        let hash = hash_file(&root.join(&file.path))?;
         candidates.into_iter().find(|known| known.hash == hash)
     }
 
@@ -1217,6 +1266,20 @@ impl Context {
                         });
                     }
                 }
+            }
+            if let Some(path) = path.as_deref().filter(|path| is_video_file(path)) {
+                match self.video_original(photo, path, px) {
+                    Some(original) => {
+                        return Some(Original {
+                            substitute: candidate != photo,
+                            ..original
+                        });
+                    }
+                    // That says nothing about the file: the system may not know its kind.
+                    None if path.is_file() => {}
+                    None => self.done(Command::FileGone(candidate)),
+                }
+                continue;
             }
             match path.and_then(|path| read(&path)) {
                 None => self.done(Command::FileGone(candidate)),
@@ -1322,6 +1385,9 @@ impl Context {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             format!("{name}: {error}")
         };
+        if is_video_file(&path) {
+            return Err(named("it is a video".into()));
+        }
         if let Some(reason) = export::refusal(&how.folder, &path, folders) {
             return Err(reason);
         }
@@ -1347,6 +1413,18 @@ impl Context {
                 break;
             }
             let path = self.catalog.photo_path(photo).ok();
+            if let Some(path) = path.as_deref().filter(|path| is_video_file(path)) {
+                // Decoding all of it would take far too long.
+                let read = || read_metadata(path).ok();
+                if path.is_file() {
+                    let condition = match self.guarded(read) {
+                        Some(_) => Condition::Good,
+                        None => Condition::Unreadable,
+                    };
+                    found.push((photo, condition));
+                }
+                continue;
+            }
             // One that is gone is noticed by the next scan.
             let Some(file) = path.and_then(|path| read_once(&path)) else {
                 continue;
@@ -1666,11 +1744,9 @@ fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     })
 }
 
-/// The first half of BLAKE3, which is plenty to tell photos apart. Stored in the
-/// catalog, so it must never change.
-fn content_hash(file: &[u8]) -> ContentHash {
-    let hash = blake3::hash(file);
-    std::array::from_fn(|i| hash.as_bytes()[i])
+fn is_video_file(path: &Path) -> bool {
+    let name = path.file_name().and_then(|name| name.to_str());
+    name.is_some_and(is_video)
 }
 
 fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
@@ -1684,6 +1760,7 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
         location: metadata.location,
         width: metadata.width,
         height: metadata.height,
+        duration: metadata.duration,
     }
 }
 

@@ -10,6 +10,8 @@ use std::collections::HashMap;
 pub struct Numbers {
     /// Different pictures.
     pub photos: u64,
+    /// Different videos. Their files count in all of the following too.
+    pub videos: u64,
     /// Files that show the same as another one and are for the same: not the RAW file or
     /// the one for 3D of a shot.
     pub copies: u64,
@@ -48,10 +50,13 @@ impl Numbers {
                 .get(&best)
                 .map_or(std::slice::from_ref(&best), |rows| rows);
             let rows = || rows.iter().map(|&row| row as usize);
-            out.photos += 1;
+            match photos.is_video(row) {
+                true => out.videos += 1,
+                false => out.photos += 1,
+            }
             out.copies += photos.duplicates(rows()) as u64 - 1;
             // The first of each role, which is the best, is no duplicate.
-            let mut seen = [false; 3];
+            let mut seen = [false; Role::COUNT];
             let mut add = |role: Role, size: u64| {
                 out.size += size;
                 if std::mem::replace(&mut seen[role as usize], true) {

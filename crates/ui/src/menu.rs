@@ -156,7 +156,13 @@ impl Menu {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
         let photos = format!("{many} photos");
-        let what = if many > 1 { &photos } else { "photo" };
+        let video = many < 2 && photo.is_some_and(|index| scene.is_video(index));
+        let (one, named) = if video {
+            ("video", "Video")
+        } else {
+            ("photo", "Photo")
+        };
+        let what = if many > 1 { &photos } else { one };
         if let Some(index) = photo.filter(|_| many > 1) {
             let choice = Choice::PhotoTab(index);
             add(PHOTO_TAB, &format!("{photos} in new tab"), choice);
@@ -165,13 +171,14 @@ impl Menu {
                 add(PHOTO_WINDOW, &format!("{photos} in new window"), choice);
             }
         } else if let Some(index) = photo {
-            add(PHOTO, "Open photo", Choice::Photo(index));
-            add(PHOTO_TAB, "Photo in new tab", Choice::PhotoTab(index));
+            add(PHOTO, &format!("Open {one}"), Choice::Photo(index));
+            let label = format!("{named} in new tab");
+            add(PHOTO_TAB, &label, Choice::PhotoTab(index));
             if windows {
                 let choice = Choice::PhotoWindow(index);
-                add(PHOTO_WINDOW, "Photo in new window", choice);
+                add(PHOTO_WINDOW, &format!("{named} in new window"), choice);
             }
-            add(DETAILS, "Photo details", Choice::Details(index));
+            add(DETAILS, &format!("{named} details"), Choice::Details(index));
             let copies = scene.copies.get(index).copied().unwrap_or(1);
             if copies > 1 {
                 let kind = if scene.is_identical(index) {
@@ -198,7 +205,7 @@ impl Menu {
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");
             add(TAG_PHOTO, &label, Choice::TagPhoto(index));
-            if CAN_EXPORT {
+            if CAN_EXPORT && !video {
                 for (id, format) in (EXPORT..).zip(FORMATS) {
                     let label = format!("Export {what} as {}", format.name());
                     add(id, &label, Choice::ExportPhoto(index, format));

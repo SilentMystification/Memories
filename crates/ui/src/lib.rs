@@ -33,6 +33,7 @@ mod text;
 pub mod theme;
 mod timeline;
 mod toolbar;
+mod video;
 mod viewer;
 mod welcome;
 pub mod widgets;

@@ -1,0 +1,83 @@
+//! Videos: what their files say about them, one picture out of them, and playing them.
+//!
+//! The containers are read by our own code, on every system: MP4 and its relatives, AVI
+//! and MTS. Pictures are decoded by the operating system, later.
+//! Files are untrusted. All that is read of one is limited, whatever it says.
+
+mod avi;
+mod h264;
+mod mp4;
+mod mts;
+mod picture;
+mod source;
+pub mod time;
+#[cfg(windows)]
+mod windows;
+
+pub use picture::Picture;
+
+use source::Source;
+use std::io::{Read, Seek};
+
+/// What a file says about its video.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Info {
+    /// As displayed, after turning.
+    pub width: u32,
+    pub height: u32,
+    /// By how many degrees pictures have to be turned clockwise to be upright.
+    pub rotation: u16,
+    /// Milliseconds, or 0 if it is not known.
+    pub duration: u32,
+    pub taken: Option<Taken>,
+    pub make: Option<String>,
+    pub model: Option<String>,
+    /// Latitude and longitude in millionths of a degree.
+    pub location: Option<[i32; 2]>,
+    /// The first picture, if each is a JPEG. Its EXIF data can say more.
+    pub first_frame: Option<Vec<u8>>,
+}
+
+/// Seconds since 1970.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// What a clock showed at the place where it was taken.
+    Local(i64),
+    /// In world time. Nothing says where it was taken.
+    World(i64),
+}
+
+/// Reads what is needed, which is little even of a large file. `None` if this is not a
+/// video that we know.
+pub fn read<R: Read + Seek>(file: R) -> Option<Info> {
+    let mut file = Source::new(file)?;
+    let head = file.up_to(0, 12);
+    let info = if head.starts_with(b"RIFF") && head.ends_with(b"AVI ") {
+        avi::read(&mut file)
+    } else if mts::layout(&mut file).is_some() {
+        mts::read(&mut file)
+    } else {
+        mp4::read(&mut file)
+    }?;
+    (info.width > 0 && info.height > 0).then_some(info)
+}
+
+/// One picture that stands for the video, upright, from a little into it. Its longest side
+/// has `longest` pixels, or as many as there are. The operating system decodes it, and may
+/// not know its kind; the error is for people. Takes a while.
+pub fn picture(path: &std::path::Path, longest: u32) -> Result<Picture, String> {
+    #[cfg(windows)]
+    return windows::picture(path, longest);
+    #[cfg(not(windows))]
+    {
+        let _ = (path, longest);
+        // macOS, iOS and Android have decoders as well, which are not used yet.
+        Err("this system is not asked for pictures of videos yet".into())
+    }
+}
+
+/// The picture shown after so many milliseconds, or the last one before the end, if each
+/// is a JPEG in an AVI file.
+pub fn jpeg_frame<R: Read + Seek>(file: R, after: u32) -> Option<Vec<u8>> {
+    avi::frame(&mut Source::new(file)?, after)
+}

@@ -17,6 +17,7 @@ fn photo(path: &str) -> NewPhoto {
         location: None,
         width: 600,
         height: 400,
+        duration: 0,
     }
 }
 

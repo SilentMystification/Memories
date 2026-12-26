@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 15;
+pub(crate) const FORMAT: i64 = 16;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -116,6 +116,8 @@ pub struct NewPhoto {
     pub location: Option<[i32; 2]>,
     pub width: u32,
     pub height: u32,
+    /// Milliseconds that a video lasts, or 0.
+    pub duration: u32,
 }
 
 /// A photo of which nobody knows yet whether it has a location.
@@ -236,6 +238,7 @@ impl Catalog {
                 graph::upgrade(&db)?;
                 clocks::upgrade(&db)?;
                 read_again(&db)?;
+                add_durations(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -253,6 +256,7 @@ impl Catalog {
                     graph::upgrade,
                     clocks::upgrade,
                     read_again,
+                    add_durations,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1129,14 +1133,15 @@ impl Writer {
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
         let mut insert = self.db.prepare_cached(
             "INSERT INTO photo (folder, path, file_size, modified, taken, device, width, height, source_key,
-                                latitude, longitude, located)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 1)
+                                latitude, longitude, duration, located)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 1)
              ON CONFLICT (folder, path) DO UPDATE SET
                 file_size = excluded.file_size,
                 modified = excluded.modified, taken = excluded.taken,
                 device = excluded.device, width = excluded.width,
                 height = excluded.height, source_key = excluded.source_key,
                 latitude = excluded.latitude, longitude = excluded.longitude, located = 1,
+                duration = excluded.duration,
                 hash = NULL, condition = 0, missing = 0
              RETURNING id",
         )?;
@@ -1171,6 +1176,7 @@ impl Writer {
                     source_key as i64,
                     photo.location.map(|at| at[0]),
                     photo.location.map(|at| at[1]),
+                    photo.duration,
                 ],
                 |r| r.get(0),
             )?;
@@ -1199,6 +1205,7 @@ impl Writer {
                     Some(raw) => raw.file_size,
                     None => row.map_or(0, |i| old.raw_size[i]),
                 },
+                duration: photo.duration,
                 name: shot_name(&photo.path),
                 kinds: [
                     Kind::of(&photo.path),
@@ -1370,6 +1377,17 @@ fn read_again(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Upgrades format 15, in which there were only photos.
+fn add_durations(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         ALTER TABLE photo ADD COLUMN duration INTEGER NOT NULL DEFAULT 0;
+         PRAGMA user_version = 16;
+         COMMIT;",
+    )?;
+    Ok(())
+}
+
 /// From three columns: path, size and date. `None` without a path.
 fn raw_file(r: &rusqlite::Row, at: usize) -> rusqlite::Result<Option<RawFile>> {
     let Some(path) = r.get(at)? else {
@@ -1471,7 +1489,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
                 file_size, fingerprint, picture, condition, latitude, longitude,
-                raw_size, path, raw_path
+                raw_size, path, raw_path, duration
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1492,6 +1510,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             missing: r.get(8)?,
             file_size: r.get::<_, i64>(9)? as u64,
             raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
+            duration: r.get(18)?,
             name: r.get_ref(16)?.as_str().map_or(0, shot_name),
             // Without making a text of each path.
             kinds: [16, 17].map(|column| {

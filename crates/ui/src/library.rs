@@ -61,7 +61,7 @@ impl Library {
     /// Draws it at the bottom of `area`, in the middle.
     pub fn draw(&mut self, ui: &mut Widgets, area: Rect, numbers: &Numbers) {
         self.rect = Rect::default();
-        if self.shown == 0.0 || numbers.photos == 0 {
+        if self.shown == 0.0 || numbers.photos + numbers.videos == 0 {
             return;
         }
         let s = ui.scale;
@@ -123,14 +123,17 @@ impl Library {
 
 /// Values with their names. What everyone asks first comes first.
 fn items(numbers: &Numbers) -> Vec<(String, &'static str)> {
-    let mut out = vec![
-        (count(numbers.photos), "Photos"),
+    let mut out = vec![(count(numbers.photos), "Photos")];
+    if numbers.videos > 0 {
+        out.push((count(numbers.videos), "Videos"));
+    }
+    out.extend([
         (count(numbers.copies), "Duplicates"),
         (bytes(numbers.size), "Library size"),
         (bytes(numbers.copies_size), "In duplicates"),
         (count(numbers.devices.into()), "Devices"),
         (count(numbers.days.into()), "Days with photos"),
-    ];
+    ]);
     if let Some([first, last]) = numbers.years {
         let years = match first == last {
             true => first.to_string(),
@@ -198,6 +201,8 @@ mod tests {
             all[6..],
             [("2026".into(), "Years"), ("3".into(), "With stars")]
         );
+        numbers.videos = 2250;
+        assert_eq!(items(&numbers)[1], ("2,250".into(), "Videos"));
     }
 
     #[test]

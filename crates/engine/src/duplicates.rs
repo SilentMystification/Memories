@@ -86,6 +86,8 @@ pub(crate) fn find(
 
     let small = ThumbSize::new(32).expect("a valid size");
     let known = |row: &u32| photos.fingerprint[*row as usize] != 0;
+    // One picture of a video says too little about it. Only identical files are the same.
+    unique.retain(|&row| !photos.is_video(row as usize));
     let (mut compared, unknown): (Vec<u32>, Vec<u32>) = unique.into_iter().partition(known);
     let print = |row: &u32| Fingerprint(photos.fingerprint[*row as usize]);
     let mut prints: Vec<Fingerprint> = compared.iter().map(print).collect();

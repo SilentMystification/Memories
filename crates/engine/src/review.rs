@@ -208,7 +208,7 @@ impl Picture {
             files,
             best: Vec::new(),
         };
-        for role in [Role::Picture, Role::Raw, Role::Stereo] {
+        for role in [Role::Picture, Role::Raw, Role::Stereo, Role::Video] {
             let of_role = (0..out.files.len()).filter(|&i| out.files[i].role == role);
             let sound = of_role.filter(|&i| out.files[i].is_sound());
             // Of equal ones the first.
@@ -288,7 +288,7 @@ impl Picture {
             gone: v.seen(),
             kept: self.files[heir].seen(),
             identical: same,
-            decode: v.role != Role::Raw,
+            decode: matches!(v.role, Role::Picture | Role::Stereo),
         }];
         if let Some(raw) = &v.raw {
             let kept = self.raw_heir(raw, gone, keep);

@@ -23,6 +23,7 @@ memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
 memories-lightroom = { path = "crates/lightroom" }
 memories-profile = { path = "crates/profile" }
+memories-video = { path = "crates/video" }
 memories-ui = { path = "crates/ui" }
 memories-thumbdb = { path = "crates/thumbdb" }
 memories-testkit = { path = "crates/testkit" }

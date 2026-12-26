@@ -1,10 +1,11 @@
-//! Deterministic test data: photos with EXIF and large synthetic catalogs.
+//! Deterministic test data: photos with EXIF, videos and large synthetic catalogs.
 
 pub mod catalog;
 pub mod exif;
 pub mod old;
 pub mod photo;
 pub mod raw;
+pub mod video;
 
 /// SplitMix64: small, fast and reproducible on every platform.
 pub struct Rng(pub u64);

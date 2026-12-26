@@ -9,6 +9,7 @@ kamadak-exif.workspace = true
 memories-catalog.workspace = true
 memories-codec.workspace = true
 memories-core.workspace = true
+memories-video.workspace = true
 
 [dev-dependencies]
 memories-testkit.workspace = true

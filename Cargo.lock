@@ -1026,6 +1026,7 @@ dependencies = [
  "memories-scheduler",
  "memories-testkit",
  "memories-thumbdb",
+ "memories-video",
  "notify",
  "objc2-foundation 0.3.2",
  "png",
@@ -1053,6 +1054,7 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-testkit",
+ "memories-video",
  "tempfile",
 ]
 
@@ -1129,6 +1131,14 @@ dependencies = [
  "png",
  "swash",
  "tempfile",
+]
+
+[[package]]
+name = "memories-video"
+version = "0.2.0"
+dependencies = [
+ "memories-testkit",
+ "windows",
 ]
 
 [[package]]

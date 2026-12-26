@@ -18,6 +18,7 @@ fn photo(path: &str) -> NewPhoto {
         location: Some([52_500_000, -13_400_000]),
         width: 6000,
         height: 4000,
+        duration: 0,
     }
 }
 
@@ -30,6 +31,7 @@ fn survives_a_restart() {
     assert_eq!(catalog.add_folder("/photos".into()).wait().unwrap(), folder);
     let mut plain = photo("sub/b.jpg");
     (plain.taken, plain.device) = (None, None);
+    plain.duration = 12_500;
     let ids = catalog
         .put_photos(folder, vec![photo("a.jpg"), plain])
         .wait()
@@ -39,6 +41,7 @@ fn survives_a_restart() {
     assert_eq!(before.photos.id, ids);
     assert_eq!(before.photos.taken, [1_700_000_000, NO_DATE]);
     assert_eq!(before.photos.device[1], NO_DEVICE);
+    assert_eq!(before.photos.duration, [0, 12_500]);
     assert_eq!(
         before.device_name(before.photos.device[0]),
         Some("Camera One")
@@ -1038,6 +1041,7 @@ fn measure_a_million_photos() {
             device: Some(format!("Camera {}", p.device)),
             width: p.width,
             height: p.height,
+            duration: 0,
             ..photo("")
         })
         .collect();
@@ -1178,7 +1182,8 @@ fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
     assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
-    db.pragma_update(None, "user_version", 14).unwrap();
+    db.execute_batch("ALTER TABLE photo DROP COLUMN duration; PRAGMA user_version = 14;")
+        .unwrap();
     drop(db);
 
     let catalog = Catalog::open(&path).unwrap();
