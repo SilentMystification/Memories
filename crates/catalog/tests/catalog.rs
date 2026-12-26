@@ -1,6 +1,6 @@
 use memories_catalog::{
     fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume,
-    Pair, RawFile, Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
+    Pair, RawFile, Relink, Step, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -1643,36 +1643,43 @@ fn merged_groups_are_remembered_and_can_be_separated() {
     // What was taken out since stays out, and what both had stays in both.
     c.unassign(pick(&[2]), one).wait().unwrap();
     let again = c.assign(pick(&[5]), "Group", "Two").wait().unwrap();
-    c.separate(two).wait().unwrap();
+    c.change_merges(vec![Step::Separate(two)]).wait().unwrap();
     assert_eq!(photos(&c, one), Some(pick(&[0, 1])));
     assert_eq!(photos(&c, two), Some(pick(&[1, 3, 4])));
     let fields = c.snapshot().fields;
     assert_eq!(fields.value(two).unwrap().name, "Two 2");
     assert_eq!(fields.value(two).unwrap().color, 3);
     assert_eq!(fields.value(again).unwrap().name, "Two");
-    c.separate(three).wait().unwrap();
+    c.change_merges(vec![Step::Separate(three)]).wait().unwrap();
     assert_eq!(photos(&c, two), Some(pick(&[1, 3])));
     assert_eq!(photos(&c, three), Some(pick(&[3, 4])));
-    assert!(c.separate(three).wait().is_err());
+    assert!(c.change_merges(vec![Step::Separate(three)]).wait().is_err());
     drop(c);
     let c = Catalog::open(&path).unwrap();
     assert_eq!(photos(&c, three), Some(pick(&[3, 4])));
 
     // The user says where photos belong, and which name leads.
     c.restore_fields(merged).wait().unwrap();
-    c.attribute(one, pick(&[0, 1]), Some(two)).wait().unwrap();
-    c.attribute(one, pick(&[4]), None).wait().unwrap();
-    c.lead(two).wait().unwrap();
+    c.change_merges(vec![Step::Attribute(one, pick(&[0, 1]), Some(two))])
+        .wait()
+        .unwrap();
+    c.change_merges(vec![Step::Attribute(one, pick(&[4]), None)])
+        .wait()
+        .unwrap();
+    c.change_merges(vec![Step::Lead(two)]).wait().unwrap();
     let fields = c.snapshot().fields;
     let value = fields.value(one).unwrap();
     assert_eq!((&*value.name, value.color), ("Two", 3));
     assert_eq!(value.unions.last().unwrap().name, "One");
     assert_eq!(*value.photos, pick(&[0, 1, 2, 3, 4]));
-    c.separate(two).wait().unwrap();
+    c.change_merges(vec![Step::Separate(two)]).wait().unwrap();
     assert_eq!(photos(&c, two), Some(pick(&[4])));
     assert_eq!(photos(&c, one), Some(pick(&[0, 1, 2, 3])));
-    assert!(c.lead(9999).wait().is_err());
-    assert!(c.attribute(one, pick(&[0]), Some(9999)).wait().is_err());
+    assert!(c.change_merges(vec![Step::Lead(9999)]).wait().is_err());
+    assert!(c
+        .change_merges(vec![Step::Attribute(one, pick(&[0]), Some(9999))])
+        .wait()
+        .is_err());
 }
 
 #[test]

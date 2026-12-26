@@ -2,7 +2,7 @@
 //! at all of them is only fine if it is rare.
 
 use super::*;
-use crate::{By, Clause, Clock, Given, Thing};
+use crate::{By, Clause, Clock, Given, Step, Thing};
 use memories_core::Edit;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::collections::BTreeSet;
@@ -138,10 +138,12 @@ fn use_all(c: &Catalog) {
     c.untag(search, sun).wait().unwrap();
     c.rename_value(rome, "Roma", false).wait().unwrap();
     c.rename_value(rome, "Italy", true).wait().unwrap();
-    c.attribute(italy, ids.clone(), Some(rome)).wait().unwrap();
-    c.lead(rome).wait().unwrap();
-    c.lead(rome).wait().unwrap();
-    c.separate(rome).wait().unwrap();
+    c.change_merges(vec![Step::Attribute(italy, ids.clone(), Some(rome))])
+        .wait()
+        .unwrap();
+    c.change_merges(vec![Step::Lead(rome)]).wait().unwrap();
+    c.change_merges(vec![Step::Lead(rome)]).wait().unwrap();
+    c.change_merges(vec![Step::Separate(rome)]).wait().unwrap();
     c.rename_value(rome, "Italy", true).wait().unwrap();
     c.unassign(ids.clone(), italy).wait().unwrap();
     c.clear(ids.clone(), 2).wait().unwrap();

@@ -2,7 +2,7 @@
 //! are values of a field, and all fields work the same.
 
 use crate::graph::{self, Thing};
-use crate::unions::{self, Union};
+use crate::unions::{self, Step, Union};
 use crate::writer::{Catalog, Reply, Writer};
 use crate::Error;
 use memories_core::PhotoId;
@@ -104,7 +104,7 @@ impl Fields {
     }
 
     /// The groups around the one that this stands for, from the inside.
-    fn all_around(&self, group: &Thing) -> Vec<u32> {
+    pub(crate) fn all_around(&self, group: &Thing) -> Vec<u32> {
         let mut out = Vec::new();
         let mut inner = group.clone();
         let has = |inner: &Thing, out: &[u32]| {
@@ -286,7 +286,7 @@ impl Catalog {
     /// Changes the name of a value. If the field has one with the new name, the
     /// two become one.
     ///
-    /// Only with `merge`; [`Catalog::separate`] takes them apart again. Otherwise it fails with
+    /// Only with `merge`; [`Step::Separate`] takes them apart again. Otherwise it fails with
     /// [`Error::NameTaken`] and changes nothing.
     pub fn rename_value(&self, value: u32, name: &str, merge: bool) -> Reply<()> {
         let name = cleaned(name);
@@ -295,10 +295,9 @@ impl Catalog {
             let old = w.state.fields.value(value).ok_or(Error::NotFound)?.clone();
             let sql = "SELECT id FROM thing
                        WHERE kind = 1 AND field = ?1 AND name = ?2 AND id != ?3";
-            let other: Option<u32> = w
-                .db
-                .query_row(sql, params![old.field, name, value], |r| r.get(0))
-                .optional()?;
+            let other: Option<u32> =
+                w.db.query_row(sql, params![old.field, name, value], |r| r.get(0))
+                    .optional()?;
             if other.is_some() && !merge {
                 return Err(Error::NameTaken);
             }
@@ -313,55 +312,9 @@ impl Catalog {
                 }
                 return Ok(());
             };
-            w.db.execute(
-                "INSERT OR IGNORE INTO member (value, photo) SELECT ?1, photo FROM member WHERE value = ?2",
-                params![other, value],
-            )?;
-            // Things that are, or are in, the old group, and what has it.
-            // A group is inside of one other at most, and not of itself. The one that is left
-            // stays where it is, or goes one or more steps out if it was inside the old one.
-            let old_one = graph::value(old.field, value);
-            let new_one = graph::value(old.field, other);
-            let around = if old.field == GROUP {
-                w.state.fields.all_around(&new_one)
-            } else {
-                Vec::new()
-            };
-            let was_inside = around.contains(&value);
-            let fields = Arc::make_mut(&mut w.state.fields);
-            for known in fields.values_mut().filter(|v| v.id != value) {
-                if known.id == other {
-                    known.absorb(&old);
-                }
-                let gone = match (known.id == other, was_inside) {
-                    (true, _) => Some(&old_one),
-                    (_, true) => Some(&new_one),
-                    _ => (!around.is_empty()).then_some(&old_one),
-                };
-                if gone.is_some_and(|gone| known.things.contains(gone)) {
-                    Arc::make_mut(&mut known.things).retain(|thing| Some(thing) != gone);
-                }
-                let about = known.things.iter().any(|thing| thing.needs(value));
-                if about || known.id == other {
-                    let mut things: Vec<Thing> = known.things.to_vec();
-                    if known.id == other {
-                        things.extend(old.things.iter().cloned());
-                        add(&mut known.photos, &old.photos);
-                    }
-                    let new = things.iter().map(|thing| thing.pointed(value, other));
-                    let mut new: Vec<Thing> = new.collect();
-                    new.sort_unstable();
-                    new.dedup();
-                    if known.id == other {
-                        new.retain(|thing| *thing != new_one);
-                    }
-                    known.things = Arc::new(new);
-                }
-            }
-            fields.values.retain(|v| v.id != value);
-            w.db.execute("DELETE FROM thing WHERE id = ?1", [value])?;
-            w.store_things()?;
-            unions::store(&w.db, w.state.fields.value(other).into_iter())
+            let mut target = (*w.state.fields).clone();
+            target.apply(&Step::Merge(value, other))?;
+            w.restore_fields(Arc::new(target))
         })
     }
 

@@ -115,13 +115,18 @@ pub(crate) fn value(field: u32, value: u32) -> Thing {
 impl Thing {
     /// The same after one value has become another.
     pub(crate) fn pointed(&self, from: u32, to: u32) -> Self {
+        self.mapped(|id| if id == from { to } else { id })
+    }
+
+    /// The same with other numbers for the values in it.
+    pub(crate) fn mapped(&self, other: impl Fn(u32) -> u32) -> Self {
         let Self::Group(conditions) = self else {
             return self.clone();
         };
         let mut conditions = conditions.clone();
         for condition in &mut conditions {
-            if condition.value() == Some(from) {
-                condition.key = to.into();
+            if let Some(value) = condition.value() {
+                condition.key = other(value).into();
             }
         }
         Self::Group(conditions)
