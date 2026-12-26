@@ -3485,7 +3485,7 @@ fn coming_back_to_a_photo_reads_nothing_again() {
     std::fs::write(test.photos.join("large.jpg"), file).unwrap();
     test.input(Input::Key(Key::Rescan));
     test.until("the large photo", |t| {
-        t.viewer.scene().base.len() == 10 && t.shared.progress().thumbs_left == 0
+        t.viewer.scene().base.len() == 10 && t.shared.progress().is_idle()
     });
     test.quiet();
     test.rest();
@@ -3807,6 +3807,20 @@ fn everything_fits_into_every_window() {
         assert!(test.viewer.map_chosen().is_some() || !usual);
         check(&mut test, "a place on the map", size, false);
         test.input(Input::Key(Key::Map));
+        test.rest();
+        test.input(Input::Key(Key::Sort));
+        check(&mut test, "sorting", size, false);
+        if let Some(at) = test.viewer.target_rect(SORT_NUMBERS) {
+            test.tap(Mouse, at.center());
+            check(&mut test, "sorting into groups", size, false);
+            let at = test.viewer.target_rect(SORT_NUMBERS).unwrap();
+            test.tap(Mouse, at.center());
+        }
+        for _ in 0..10 {
+            test.input(Input::Key(Key::Right));
+        }
+        check(&mut test, "the end of sorting", size, false);
+        test.input(Input::Key(Key::Sort));
         test.rest();
         // An open photo, the menu, and the question for a group.
         test.input(Input::Key(Key::Enter));
@@ -4192,6 +4206,14 @@ fn each_eye_sees_its_own_picture() {
     let [both, _] = test.add_stereo();
     test.open(both);
     test.until("the control", |t| t.viewer.target_rect(EYES).is_some());
+    // The flat picture is as sharp as each eye then.
+    test.until("the photo", |t| {
+        let layers = t.viewer.layers(both);
+        matches!(
+            layers[..],
+            [(Layer::Thumb(512..), _)] | [.., (Layer::Original, 1.0)]
+        )
+    });
     test.rest();
     // The middle, without the control.
     let middle = |t: &mut Test| -> Vec<u32> {
@@ -6053,4 +6075,209 @@ fn the_map_opens_at_a_photo_and_follows_the_search() {
     test.rest();
     test.input(Input::Key(Key::Map));
     test.until("one place", |t| t.counts() == [1]);
+}
+
+/// From sorting.rs, toolbar.rs, menu.rs and panel.rs in `ui`.
+const SORT_CLOSE: u64 = 4500;
+const SORT_BACK: u64 = 4501;
+const SORT_NEXT: u64 = 4502;
+const SORT_PICK: u64 = 4503;
+const SORT_REJECT: u64 = 4504;
+const SORT_NUMBERS: u64 = 4505;
+const SORT_NEW_GROUP: u64 = 4506;
+const SORT_OTHERS: u64 = 4507;
+const SORT_SHOW_PICKED: u64 = 4508;
+const SORT_AGAIN: u64 = 4510;
+const SORT_TARGETS: u64 = 4520;
+const SORT_BUTTON: u64 = 4312;
+const MENU_SORT: u64 = 1732;
+
+impl Test {
+    fn mark(&self, photo: memories_engine::PhotoId) -> memories_engine::Mark {
+        let marks = &self.viewer.scene().marks;
+        marks.get(&photo).copied().unwrap_or_default()
+    }
+
+    /// The photo that is sorted now.
+    fn now(&self) -> memories_engine::PhotoId {
+        self.viewer.sorting().expect("a photo to sort")
+    }
+}
+
+#[test]
+fn photos_are_sorted_quickly_with_keys_fingers_and_mouse() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Sort));
+    test.rest();
+    assert!(!test.there(SETTINGS), "nothing behind it can be reached");
+    // Keys: each decision goes on at once.
+    let first = test.now();
+    test.input(Input::Key(Key::Flag(true)));
+    let second = test.now();
+    assert_ne!(first, second);
+    test.input(Input::Key(Key::Down));
+    let third = test.now();
+    test.input(Input::Key(Key::Digit(4)));
+    test.until("the marks", |t| {
+        let (a, b, c) = (t.mark(first), t.mark(second), t.mark(third));
+        a.picked == Some(true) && b.picked == Some(false) && c.stars == 4
+    });
+    test.rest();
+    // Undo goes back to that photo.
+    let fourth = test.now();
+    test.input(Input::Key(Key::Undo));
+    assert_eq!(test.now(), third);
+    test.until("without stars", |t| t.mark(third).stars == 0);
+    test.input(Input::Key(Key::Right));
+    assert_eq!(test.now(), fourth);
+    test.input(Input::Key(Key::Left));
+    test.input(Input::Key(Key::Right));
+    assert_eq!(test.now(), fourth);
+
+    // Buttons, all large enough.
+    for (kind, target, picked) in [(Touch, SORT_PICK, true), (Mouse, SORT_REJECT, false)] {
+        for id in [
+            SORT_CLOSE,
+            SORT_BACK,
+            SORT_NEXT,
+            SORT_PICK,
+            SORT_REJECT,
+            SORT_NUMBERS,
+        ] {
+            let rect = test.viewer.target_rect(id).unwrap();
+            assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
+        }
+        let photo = test.now();
+        test.tap_control(kind, target);
+        assert_ne!(test.now(), photo);
+        test.until("the mark", |t| t.mark(photo).picked == Some(picked));
+        let photo = test.now();
+        test.tap_control(kind, SORT_NEXT);
+        assert_ne!(test.now(), photo);
+        test.tap_control(kind, SORT_BACK);
+        assert_eq!(test.now(), photo);
+    }
+    // Swipes: up picks, and sideways only goes on.
+    let photo = test.now();
+    let swipe = |test: &mut Test, to: Point| {
+        test.input(Input::Down(Touch, 7, [400.0, 300.0]));
+        test.frame();
+        for i in 1..=4 {
+            let at = [0, 1].map(|n| 400.0 - 100.0 * n as f32 + to[n] * i as f32 / 4.0);
+            test.input(Input::Move(Touch, 7, at));
+            test.frame();
+        }
+        let end = [400.0 + to[0], 300.0 + to[1]];
+        test.input(Input::Up(Touch, 7, end));
+        test.frame();
+        test.now += 0.5;
+        test.rest();
+    };
+    swipe(&mut test, [-200.0, 0.0]);
+    assert_ne!(test.now(), photo);
+    swipe(&mut test, [200.0, 0.0]);
+    assert_eq!(test.now(), photo);
+    swipe(&mut test, [0.0, -150.0]);
+    assert_ne!(test.now(), photo);
+    test.until("the mark", |t| t.mark(photo).picked == Some(true));
+
+    // Closer, where dragging moves the photo and decides nothing.
+    let photo = test.now();
+    test.double_tap(Mouse, [400.0, 300.0]);
+    swipe(&mut test, [0.0, -150.0]);
+    assert_eq!(test.now(), photo);
+    test.input(Input::Key(Key::Escape));
+    assert_eq!(test.now(), photo, "only back to all of it");
+
+    // To the end, where it says what there is, and through the rest.
+    while test.viewer.sorting().is_some() {
+        test.input(Input::Key(Key::Right));
+    }
+    test.rest();
+    test.tap_control(Touch, SORT_SHOW_PICKED);
+    let actions = test.viewer.take_actions();
+    let [Action::OpenTab(_, title)] = &actions[..] else {
+        panic!("expected a tab, not {actions:?}");
+    };
+    assert_eq!(title, "Picked");
+    test.tap_control(Mouse, SORT_OTHERS);
+    let mut open = 0;
+    while let Some(photo) = test.viewer.sorting() {
+        assert_eq!(test.mark(photo).picked, None);
+        test.input(Input::Key(Key::Flag(false)));
+        open += 1;
+    }
+    assert_eq!(open, 9 - 5);
+    test.until("all decided", |t| {
+        let marks = t.viewer.scene().marks.values();
+        marks.filter(|mark| mark.picked.is_some()).count() == 9
+    });
+    test.rest();
+    test.tap_control(Touch, SORT_AGAIN);
+    assert_eq!(test.now(), first);
+    test.tap_control(Touch, SORT_CLOSE);
+    assert!(test.viewer.sorting().is_none() && test.there(SETTINGS));
+}
+
+#[test]
+fn photos_are_sorted_into_groups_by_number() {
+    let Some(mut test) = Test::new() else { return };
+    test.viewer.resize([1000.0, 600.0], 1.0);
+    test.rest();
+    test.tap_control(Mouse, SORT_BUTTON);
+    test.tap_control(Touch, SORT_NUMBERS);
+    // The first group has no number yet, so it is asked for.
+    let first = test.now();
+    test.tap_control(Touch, SORT_NEW_GROUP);
+    assert!(test.viewer.wants_text());
+    test.input(Input::Text("Magfest".into()));
+    test.input(Input::Key(Key::Enter));
+    let second = test.now();
+    assert_ne!(first, second);
+    test.input(Input::Key(Key::AddToGroup));
+    test.input(Input::Text("Anime Boston".into()));
+    test.input(Input::Key(Key::Enter));
+    let third = test.now();
+    test.rest();
+    // From then on, a number is enough.
+    test.input(Input::Key(Key::Digit(2)));
+    let fourth = test.now();
+    test.tap_control(Mouse, SORT_TARGETS);
+    assert_ne!(test.now(), fourth);
+    test.input(Input::Key(Key::Digit(7)));
+    test.until("the groups", |t| {
+        let all = [first, second, third, fourth].map(|photo| t.values(photo).join(" "));
+        all == ["Magfest", "Anime Boston", "Anime Boston", "Magfest"]
+    });
+    let scene = test.viewer.scene();
+    assert!(
+        scene.marks.is_empty(),
+        "no stars, and no number without a group"
+    );
+    test.input(Input::Key(Key::Sort));
+    test.rest();
+
+    // A group has it in its menu, and shows only its own photos.
+    let mut new = test.shared.preferences().clone();
+    new.criteria = vec![Criterion::Field(fields::GROUP)];
+    test.shared.change_preferences(new);
+    let group = |t: &Test| {
+        let mut labels = t.viewer.scene().labels.iter();
+        labels.position(|label| label == "Magfest")
+    };
+    test.until("the group", |t| group(t).is_some());
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let at = test.viewer.group_edge(group(&test).unwrap());
+    test.menu(Touch, at);
+    test.tap_control(Touch, MENU_SORT);
+    let mut seen = Vec::new();
+    while let Some(photo) = test.viewer.sorting() {
+        seen.push(photo);
+        test.input(Input::Key(Key::Right));
+    }
+    seen.sort();
+    let mut expected = [first, fourth];
+    expected.sort();
+    assert_eq!(seen, expected);
 }

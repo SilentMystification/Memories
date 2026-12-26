@@ -32,6 +32,7 @@ mod review;
 mod shape;
 mod shared;
 mod slideshow;
+mod sorting;
 mod start;
 mod stereo;
 mod text;
