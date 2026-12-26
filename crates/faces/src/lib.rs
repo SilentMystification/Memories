@@ -1,0 +1,173 @@
+//! Finds faces in pictures and turns each into numbers, which are alike for the same person.
+//! Everything happens on this computer. Which models do it is hidden behind [`Finder`] and
+//! [`Describer`], so that others can take their place.
+
+mod align;
+mod sface;
+mod yunet;
+
+pub use align::upright;
+pub use sface::Sface;
+pub use yunet::YuNet;
+
+use std::fmt;
+
+/// Side of the upright picture of a face that [`Describer`] gets.
+pub const SIDE: usize = 112;
+
+/// Three bytes for each pixel: red, green and blue.
+#[derive(Clone, Copy)]
+pub struct Picture<'a> {
+    width: usize,
+    height: usize,
+    pixels: &'a [u8],
+}
+
+impl<'a> Picture<'a> {
+    /// `None` if there are not as many bytes as it needs, or none at all.
+    pub fn new(width: usize, height: usize, pixels: &'a [u8]) -> Option<Self> {
+        let size = width.checked_mul(height)?.checked_mul(3)?;
+        (size > 0 && pixels.len() == size).then_some(Self {
+            width,
+            height,
+            pixels,
+        })
+    }
+
+    fn at(&self, x: usize, y: usize) -> [f32; 3] {
+        let start = (y.min(self.height - 1) * self.width + x.min(self.width - 1)) * 3;
+        [0, 1, 2].map(|i| self.pixels[start + i] as f32)
+    }
+
+    /// Between four pixels. Black outside.
+    fn between(&self, x: f32, y: f32) -> [f32; 3] {
+        let outside = x < -1.0 || y < -1.0 || x > self.width as f32 || y > self.height as f32;
+        if outside || !(x.is_finite() && y.is_finite()) {
+            return [0.0; 3];
+        }
+        let (left, top) = (x.floor(), y.floor());
+        let (right, below) = (x - left, y - top);
+        let mut out = [0.0; 3];
+        for (dx, dy, share) in [
+            (0, 0, (1.0 - right) * (1.0 - below)),
+            (1, 0, right * (1.0 - below)),
+            (0, 1, (1.0 - right) * below),
+            (1, 1, right * below),
+        ] {
+            let (x, y) = (left as i64 + dx, top as i64 + dy);
+            if x >= 0 && y >= 0 && x < self.width as i64 && y < self.height as i64 {
+                let pixel = self.at(x as usize, y as usize);
+                (0..3).for_each(|i| out[i] += pixel[i] * share);
+            }
+        }
+        out
+    }
+}
+
+/// A face in a picture, in pixels of it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Face {
+    /// Left, top, width and height. Can reach out of the picture.
+    pub rect: [f32; 4],
+    /// The left and the right eye as one sees them, the tip of the nose, and the left and the
+    /// right end of the mouth.
+    pub points: [[f32; 2]; 5],
+    /// From 0 to 1, how sure the model is.
+    pub sure: f32,
+}
+
+/// What a model is, for those who choose one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct About {
+    /// Stored beside everything that it has found. Never changes.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub license: &'static str,
+    pub source: &'static str,
+}
+
+/// The numbers of one face have length 1, so the likeness of two is their product.
+pub type Numbers = Vec<f32>;
+
+pub trait Finder: Send + Sync {
+    fn about(&self) -> About;
+    /// The most certain ones first.
+    fn find(&self, picture: Picture) -> Result<Vec<Face>, Error>;
+}
+
+pub trait Describer: Send + Sync {
+    fn about(&self) -> About;
+    /// From this likeness on, two faces are of the same person, according to the makers.
+    fn same(&self) -> f32;
+    /// Of an upright face, as [`upright`] makes it.
+    fn describe(&self, face: Picture) -> Result<Numbers, Error>;
+}
+
+/// From -1 to 1. Numbers of two models cannot be compared, and those of another length give 0.
+pub fn likeness(a: &[f32], b: &[f32]) -> f32 {
+    match a.len() == b.len() {
+        true => a.iter().zip(b).map(|(a, b)| a * b).sum(),
+        false => 0.0,
+    }
+}
+
+/// Why a model could not be used.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Error(String);
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Error {}
+
+fn failed(what: &str, why: impl fmt::Display) -> Error {
+    Error(format!("{what}: {why}"))
+}
+
+/// A model with one picture as its input.
+struct Net {
+    model: rten::Model,
+    input: rten::NodeId,
+    /// One thread, because the scheduler of the program decides how much is done at once.
+    pool: std::sync::Arc<rten::ThreadPool>,
+}
+
+impl Net {
+    fn new(load: impl FnOnce() -> Result<rten::Model, rten::LoadError>) -> Result<Self, Error> {
+        let model = load().map_err(|e| failed("the model cannot be read", e))?;
+        let &[input] = model.input_ids() else {
+            return Err(Error("this is not a model for pictures".into()));
+        };
+        let pool = std::sync::Arc::new(rten::ThreadPool::with_num_threads(1));
+        Ok(Self { model, input, pool })
+    }
+
+    fn output(&self, name: &str) -> Result<rten::NodeId, Error> {
+        let id = self.model.find_node(name);
+        id.ok_or_else(|| Error(format!("the model has no output {name}")))
+    }
+
+    /// `values` has three layers of `side` by `side`.
+    fn run(
+        &self,
+        side: usize,
+        values: Vec<f32>,
+        outputs: &[rten::NodeId],
+    ) -> Result<Vec<Vec<f32>>, Error> {
+        use rten_tensor::prelude::*;
+        let input = rten_tensor::NdTensor::from_data([1, 3, side, side], values);
+        let options = rten::RunOptions::default().with_thread_pool(Some(self.pool.clone()));
+        let inputs = vec![(self.input, input.view().into())];
+        let found = self.model.run(inputs, outputs, Some(options));
+        let found = found.map_err(|e| failed("the model stopped", e))?;
+        let numbers = found.into_iter().map(|value| {
+            let value: Result<rten_tensor::Tensor<f32>, _> = value.try_into();
+            let value = value.map_err(|e| failed("unexpected result", e))?;
+            Ok(value.iter().copied().collect())
+        });
+        numbers.collect()
+    }
+}

@@ -19,6 +19,7 @@ memories-engine = { path = "crates/engine" }
 memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
+memories-faces = { path = "crates/faces" }
 memories-lenses = { path = "crates/lenses" }
 memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
@@ -48,6 +49,9 @@ pollster = "1"
 log = { version = "0.4", features = ["std"] }
 kamadak-exif = "0.6"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+# Runs the models for faces. The original of SFace has a step that needs "random".
+rten = { version = "0.28", default-features = false, features = ["onnx_format", "random"] }
+rten-tensor = "0.28"
 rusqlite = { version = "0.44", features = ["bundled", "functions"] }
 swash = "0.2"
 tauri-winrt-notification = "0.8"
