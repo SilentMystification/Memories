@@ -31,6 +31,9 @@ pub const SHORTCUTS: [(&str, Rows); 5] = [
         "Find",
         &[
             (&["~", "/", "Ctrl F"], "Search, filter and group"),
+            (&["T"], "Bar with all months, or none"),
+            (&["←", "→"], "Another month, with Tab on the bar"),
+            (&["+", "-"], "More or fewer months there"),
             (&["D"], "Find duplicates"),
         ],
     ),

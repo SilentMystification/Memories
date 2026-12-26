@@ -69,6 +69,7 @@ fn key(name: &str) -> Option<Key> {
         "search" => Key::Search,
         "help" => Key::Help,
         "select" => Key::Select,
+        "timeline" => Key::Timeline,
         _ => return None,
     })
 }

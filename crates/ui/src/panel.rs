@@ -112,6 +112,8 @@ pub struct Panel {
     pub insets: [f32; 4],
     /// Whether the debug overlay is on. Not a preference: it ends with the app.
     pub overlay: bool,
+    /// Whether the bar with all months is there, by itself or because the user wants it.
+    pub timeline: bool,
     /// The list of fonts is shown.
     fonts: bool,
     /// The background colors that the user mixed last, to go back to them.
@@ -147,6 +149,7 @@ const TABS: Id = 80;
 const EXPORT: Id = 84;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
+const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
@@ -429,6 +432,12 @@ impl Panel {
                         set(&|new| *switch(new) = !on);
                     }
                 }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = "A bar at the bottom to jump to any month or year";
+                if ui.toggle(TIMELINE, toggle, "Timeline", note, self.timeline) {
+                    set(&|new| new.timeline = Some(!self.timeline));
+                }
+                y += toggle.h + gap;
                 heading(ui, &mut y, "Font");
                 let usual = "Usual font of the system";
                 let font = &preferences.font;

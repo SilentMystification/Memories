@@ -1187,6 +1187,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             // for another letter, so there are others.
             "`" | "~" | "/" => Key::Search,
             "l" | "L" => Key::Select,
+            "t" | "T" => Key::Timeline,
             "p" | "P" => Key::Flag(true),
             "x" | "X" => Key::Flag(false),
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {

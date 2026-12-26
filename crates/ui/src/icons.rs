@@ -26,6 +26,10 @@ pub enum Icon {
     /// Opens what is above, and closes it.
     Down,
     Up,
+    Left,
+    Right,
+    /// Bars of different heights.
+    Timeline,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -76,6 +80,14 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
         }
         Icon::Down => path(&[[-0.8, -0.4], [0.0, 0.4], [0.8, -0.4]]),
         Icon::Up => path(&[[-0.8, 0.4], [0.0, -0.4], [0.8, 0.4]]),
+        Icon::Left => path(&[[0.4, -0.8], [-0.4, 0.0], [0.4, 0.8]]),
+        Icon::Right => path(&[[-0.4, -0.8], [0.4, 0.0], [-0.4, 0.8]]),
+        Icon::Timeline => {
+            path(&[[-0.95, 0.8], [0.95, 0.8]]);
+            for (x, y) in [(-0.7, 0.1), (-0.23, -0.4), (0.23, -0.85), (0.7, -0.1)] {
+                path(&[[x, 0.42], [x, y]]);
+            }
+        }
         Icon::ShowAll => {
             for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
                 let (x, y) = (x * 0.85, y * 0.85);

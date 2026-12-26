@@ -20,6 +20,7 @@ mod search;
 mod stats;
 mod stereo;
 mod things;
+mod timeline;
 mod tiny;
 mod trips;
 mod unfinished;
@@ -54,6 +55,7 @@ pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
+pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
 
@@ -120,6 +122,9 @@ pub struct Preferences {
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
+    /// Whether the bar with all months is shown, if the user has chosen that. Otherwise
+    /// windows that are wide enough show it.
+    pub timeline: Option<bool>,
     /// Notices the user does not want to see again. Only the UI interprets them.
     pub silenced: Vec<String>,
     /// Questions that are not asked any more. Only the UI interprets them.
@@ -161,6 +166,7 @@ impl Default for Preferences {
             breathing: true,
             smooth: true,
             system_notices: false,
+            timeline: None,
             silenced: Vec::new(),
             skipped: Vec::new(),
             library: None,

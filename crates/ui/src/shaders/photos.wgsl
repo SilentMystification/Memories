@@ -195,6 +195,14 @@ fn overall(photo: BasePhoto, number: u32, place: u32) -> vec4f {
     return vec4f(mix(mean_color(place, stride, photo.group), next, fading), 1.0);
 }
 
+// How visible a photo is while some months are marked: all others step back. The same as
+// `prominence` in photos.rs.
+fn prominence(tiny_size: u32) -> f32 {
+    let month = f32(extractBits(tiny_size, 22u, 10u));
+    let marked = month >= globals.months.x && month <= globals.months.y;
+    return select(1.0 - globals.months.z, 1.0, marked);
+}
+
 @vertex
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let place = in_buffer(i * globals.stride, v);
@@ -225,7 +233,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.half_size = size * 0.5;
     out.layer = line / lines;
     out.label = extractBits(photo.tiny_size, 16u, 3u);
-    out.alpha = select(1.0, 1.0 - globals.far.x, (i & 1u) == 1u);
+    out.alpha = select(1.0, 1.0 - globals.far.x, (i & 1u) == 1u) * prominence(photo.tiny_size);
     out.overall = overall(photo, i * globals.stride, place);
     out.bounds = vec4f(corner_texel + 0.5, corner_texel + max(tiny - 0.5, vec2f(0.5))) / texels.xyxy;
     return out;
@@ -256,6 +264,7 @@ struct Glow {
     @location(0) from_center: vec2f,
     @location(1) @interpolate(flat) half_size: vec2f,
     @location(2) @interpolate(flat) reach: f32,
+    @location(3) @interpolate(flat) strength: f32,
 }
 
 // Of a photo with five stars, whose diagonal is 1.
@@ -273,6 +282,7 @@ fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.from_center = offset;
     out.half_size = size * 0.5;
     out.reach = reach;
+    out.strength = prominence(photo.tiny_size);
     return out;
 }
 
@@ -280,7 +290,7 @@ fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
 fn glow_fragment(in: Glow) -> @location(0) vec4f {
     let edge = max(rounded_box(in.from_center, in.half_size, 0.0), 0.0);
     let near = clamp(1.0 - edge / in.reach, 0.0, 1.0);
-    return vec4f(to_linear(globals.glow.rgb), 0.75 * globals.marks * near * near);
+    return vec4f(to_linear(globals.glow.rgb), 0.75 * globals.marks * in.strength * near * near);
 }
 
 // Where a place of the upright picture is in the stored one, by the EXIF

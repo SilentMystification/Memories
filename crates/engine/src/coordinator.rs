@@ -679,6 +679,7 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
         out.system_notices = on;
     }
+    out.timeline = get("timeline").and_then(|value| value.parse().ok());
     let list = |name| -> Vec<String> {
         let text = get(name).unwrap_or_default();
         let lines = text.lines().filter(|line| !line.is_empty());
@@ -713,6 +714,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Background"
     } else if old.font != new.font {
         "Font"
+    } else if old.timeline != new.timeline {
+        "Timeline"
     } else if old.log != new.log {
         "Logging"
     } else {
@@ -1558,6 +1561,10 @@ impl Coordinator {
             ("breathing", new.breathing.to_string()),
             ("smooth", new.smooth.to_string()),
             ("system_notices", new.system_notices.to_string()),
+            (
+                "timeline",
+                new.timeline.map_or(String::new(), |on| on.to_string()),
+            ),
             ("silenced", new.silenced.join("\n")),
             ("log_console", new.log.console.to_string()),
             ("log_file", new.log.file.to_string()),

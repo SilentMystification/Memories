@@ -29,6 +29,7 @@ mod shared;
 mod stereo;
 mod text;
 pub mod theme;
+mod timeline;
 mod toolbar;
 mod viewer;
 mod welcome;

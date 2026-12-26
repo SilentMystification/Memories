@@ -4,7 +4,7 @@ use crate::appear::ease;
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{Choosing, Lasso};
-use crate::finder::{Find, Finder};
+use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
@@ -23,6 +23,7 @@ use crate::shared::Shared;
 use crate::stereo::{Eyes, Mode};
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
+use crate::timeline::{self, Act, Bar, Goal};
 use crate::toolbar::{Tool, Toolbar};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
@@ -216,6 +217,7 @@ pub struct Viewer {
     help: Help,
     /// The library in numbers.
     library: Library,
+    timeline: Bar,
     finder: Finder,
     /// Of the open photo, if it is for 3D.
     eyes: Eyes,
@@ -305,6 +307,7 @@ impl Viewer {
             panel: Panel::default(),
             help: Help::default(),
             library: Library::default(),
+            timeline: Bar::default(),
             finder: Finder::default(),
             eyes: Eyes::default(),
             corners: Vec::new(),
@@ -615,6 +618,7 @@ impl Viewer {
                 if !self.gestures.is_active() && self.interaction.covers(at) {
                     self.interaction.pressed = self.interaction.target_at(at);
                     self.interaction.pointer = Some(at);
+                    self.interaction.began = Some(at);
                     self.interaction.sliding = false;
                     self.ui_pointer = Some(UiPointer {
                         id,
@@ -781,6 +785,32 @@ impl Viewer {
     fn toggle_settings(&mut self) {
         self.panel.drawer.open = !self.panel.drawer.open;
         self.help.drawer.open &= !self.panel.drawer.open;
+    }
+
+    /// Whether the user wants the bar with all months in this window.
+    fn has_timeline(&self, shared: &Shared) -> bool {
+        let usual = || timeline::fits(self.size.map(|side| side / self.scale));
+        self.is_main() && shared.preferences.timeline.unwrap_or_else(usual)
+    }
+
+    fn toggle_timeline(&mut self, shared: &mut Shared) {
+        let mut new = shared.preferences.clone();
+        new.timeline = Some(!self.has_timeline(shared));
+        shared.set_preferences(new);
+    }
+
+    /// Goes to the photos of the marked months.
+    fn show_marked(&mut self) {
+        let Some(span) = self.timeline.span() else {
+            return;
+        };
+        let position = |index| self.motion.photo(&self.scene, index);
+        match timeline::goal(&self.scene, self.scene.taken_in(span), position) {
+            None => {}
+            Some(Goal::Group(group)) => self.show_group(group),
+            Some(Goal::Area([x, y], [w, h])) => self.camera.fly_to(x, y, w, h),
+        }
+        (self.focused, self.selected) = (None, None);
     }
 
     fn close_panels(&mut self) {
@@ -1652,6 +1682,12 @@ impl Viewer {
             Key::Right => self.camera.glide(step, 0.0),
             Key::Up => self.camera.glide(0.0, -step),
             Key::Down => self.camera.glide(0.0, step),
+            Key::Plus | Key::Minus if self.interaction.focus == Some(timeline::BAR) => {
+                let by = if key == Key::Plus { 1 } else { -1 };
+                if self.timeline.widen(by, &self.scene.timeline) {
+                    self.show_marked();
+                }
+            }
             Key::Plus => self.camera.zoom_to(center, 1.6),
             Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
             Key::Search if self.is_main() => self.open_search(),
@@ -1712,6 +1748,7 @@ impl Viewer {
             Key::Escape if self.panel.is_open() || self.help.is_open() => self.close_panels(),
 
             Key::Escape if self.choosing.is_on() => self.choosing.stop(),
+            Key::Escape if self.timeline.is_marked() => self.timeline.clear(),
             // Back to everything.
             Key::Escape if !self.scene.search.is_empty() && self.shows_all() => {
                 shared.engine.search("");
@@ -1762,6 +1799,7 @@ impl Viewer {
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             _ if !self.is_main() => {}
             Key::Settings => self.toggle_settings(),
+            Key::Timeline => self.toggle_timeline(shared),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
@@ -1811,6 +1849,18 @@ impl Viewer {
             && !self.scene.base.is_empty()
             && self.camera.sees_all();
         busy |= self.library.update(seconds);
+        // Not in front of a photo that fills the window.
+        self.timeline.open = self.has_timeline(shared)
+            && self.placed
+            && !self.setup
+            && self.focused.is_none()
+            && shared.absence.is_none()
+            && !self.scene.timeline.counts.is_empty();
+        if !self.has_timeline(shared) {
+            // Nothing would tell why the others are faint.
+            self.timeline.clear();
+        }
+        busy |= self.timeline.update(seconds);
         busy |= self.camera.is_pinching();
         busy |= self.panel.drawer.update(seconds);
         busy |= self.help.drawer.update(seconds);
@@ -1919,6 +1969,7 @@ impl Viewer {
         let movement = self.movement(seconds, now);
         busy |= now < self.dragged_until;
         let goal = self.camera.goal();
+        let months = self.timeline.globals(&self.scene.timeline);
         let look = Look {
             camera: &self.camera,
             motion: &self.motion,
@@ -1936,6 +1987,7 @@ impl Viewer {
                 .subject
                 .filter(|_| self.eyes.covers())
                 .map(|(i, _)| i),
+            months,
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
@@ -1984,6 +2036,7 @@ impl Viewer {
             labels: LABELS,
             glow: GLOW,
             far: [plan.fading, 0.0, 0.0, 0.0],
+            months,
         };
         let step = scope("frame: draw").of(plan.quads.len());
         let first = plan.quads.len() as u32;
@@ -2486,6 +2539,7 @@ impl Viewer {
             Tool::LeaveSearch => shared.engine.search(""),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
             Tool::Help => self.toggle_help(),
+            Tool::Timeline => self.toggle_timeline(shared),
             Tool::Settings => self.toggle_settings(),
         }
     }
@@ -2511,6 +2565,7 @@ impl Viewer {
         let setup = !known.is_empty();
         let asked = Prompt::ALL.map(|prompt| shared.asks(prompt));
         let recording = shared.is_recording();
+        let has_timeline = self.has_timeline(shared);
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -2523,7 +2578,8 @@ impl Viewer {
         let mut silence = Vec::new();
         let [left, top, right, below] = self.insets;
         let bar = ease(self.tabs.shown) * TAB_BAR * s;
-        let bottom = below + bar;
+        let strip = self.timeline.height(s);
+        let bottom = below + bar + strip;
         let main = self.id == MAIN_VIEW;
         let single = !main && self.scene.base.len() == 1;
         if let Some(absence) = &shared.absence {
@@ -2547,7 +2603,7 @@ impl Viewer {
             ui.surface(Rect::new(0.0, 0.0, w, h), 0.0);
         }
         if bar > 0.0 {
-            let area = Rect::new(0.0, h - bottom, w, bottom);
+            let area = Rect::new(0.0, h - below - bar, w, below + bar);
             let action = self.tabs.draw(&mut ui, area, [left, right]);
             self.actions.extend(action);
         }
@@ -2599,6 +2655,8 @@ impl Viewer {
             h - top - bottom - margin,
         );
         self.library.draw(&mut ui, area, &self.scene.numbers);
+        let row = Rect::new(area.x, h - bottom, area.w, strip);
+        let act = self.timeline.draw(&mut ui, row, &self.scene);
 
         // One line at the bottom: errors first, then messages, then the photo.
         let message = self.message.as_ref().map(|(text, _)| text.clone());
@@ -2672,6 +2730,7 @@ impl Viewer {
             taken.push(self.library.rect());
             chosen = self.eyes.draw(&mut ui, area, &taken);
         }
+        self.panel.timeline = has_timeline;
         if self.help.drawer.is_visible() {
             self.help.draw(&mut ui, [w, h]);
         }
@@ -2765,6 +2824,17 @@ impl Viewer {
         }
         if let Some(tool) = tool {
             self.use_tool(shared, tool);
+        }
+        match act {
+            None => {}
+            Some(Act::Marked) => self.show_marked(),
+            Some(Act::Only) => {
+                let word = self.timeline.word();
+                let search = &self.scene.search;
+                let text = with_word(search, timeline::is_dates, word.as_deref());
+                self.timeline.clear();
+                shared.engine.search(&text);
+            }
         }
         match arrived {
             None => {}

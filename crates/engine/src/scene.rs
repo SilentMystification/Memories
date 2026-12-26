@@ -1,6 +1,7 @@
 use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
+use crate::timeline::{self, Timeline};
 use crate::trips::Trips;
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
@@ -30,7 +31,8 @@ pub struct BasePhoto {
     /// Position of the 8 px image. See [`crate::TinyLines`].
     pub slot: u32,
     /// Size of the 8 px image: width, then height in the next byte. Above them, in
-    /// three bits each, the color label counted from 1, and the stars.
+    /// three bits each, the color label counted from 1, and the stars. Above those,
+    /// [`Timeline::number`].
     pub tiny_size: u32,
     /// Index of the group that directly holds the photo.
     pub group: u32,
@@ -110,6 +112,8 @@ pub struct Scene {
     pub bursts: HashMap<PhotoId, Vec<PhotoId>>,
     /// Counts all photos of a burst. All zero for a window of its own.
     pub numbers: Numbers,
+    /// Empty for a window of its own.
+    pub timeline: Timeline,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
@@ -229,6 +233,13 @@ impl Scene {
         let copies = self.copies_of(index);
         let first = content(copies[0]);
         copies.iter().all(|photo| content(*photo) == first)
+    }
+
+    /// Indices into `base` of what was taken from one second on and before another, by
+    /// date.
+    pub fn taken_in(&self, span: [i64; 2]) -> &[u32] {
+        let photos = &self.snapshot.photos;
+        self.timeline.taken_in(photos, &self.layout, span)
     }
 
     /// Pixels of the photo at an index into `base`.
@@ -451,6 +462,9 @@ pub(crate) fn build(
     drop(step);
     let searching = !all && !search.trim().is_empty();
     let mut once = once;
+    let step = scope("layout: timeline").of(once.len());
+    let mut timeline = Timeline::count(&photos, &once);
+    drop(step);
     let mut hints = Vec::new();
     if searching {
         let _scope = scope("layout: search");
@@ -510,7 +524,7 @@ pub(crate) fn build(
     let views = views
         .iter()
         .map(|(id, view)| {
-            let mut scene = view_scene(facts, &shown, &best, view, epoch, spacing);
+            let mut scene = view_scene(facts, &shown, &best, view, (epoch, None), spacing);
             finish(&mut scene);
             (*id, Arc::new(scene))
         })
@@ -544,16 +558,30 @@ pub(crate) fn build(
             value: None,
             criteria,
         };
-        view_scene(facts, &shown, &best, &found, epoch, spacing)
+        view_scene(
+            facts,
+            &shown,
+            &best,
+            &found,
+            (epoch, Some(&timeline)),
+            spacing,
+        )
     } else {
-        let base = last
-            .as_ref()
-            .filter(|last| arranged > 0 && last.arranged == arranged);
-        let base = base.map(|last| last.base.clone());
+        let same = |last: &&Arc<Scene>| {
+            arranged > 0 && last.arranged == arranged && last.timeline.first == timeline.first
+        };
+        let base = last.as_ref().filter(same).map(|last| last.base.clone());
         let title = "All photos";
-        assemble(facts, criteria, layout, base, duplicates, title, epoch)
+        let drawing = (epoch, Some(&timeline));
+        assemble(facts, criteria, layout, base, duplicates, title, drawing)
     };
     scene.arranged = arranged;
+    let same = |last: &&Arc<Scene>| arranged > 0 && last.arranged == arranged;
+    timeline.order = match last.as_ref().filter(same) {
+        Some(last) => last.timeline.order.clone(),
+        None => timeline::order(&photos, &scene.layout),
+    };
+    scene.timeline = timeline;
     finish(&mut scene);
     scene.search = if searching { search } else { String::new() };
     scene.hints = hints;
@@ -606,12 +634,12 @@ fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>, last: Option
         return;
     }
     let id = &scene.snapshot.photos.id;
-    let marked = |bits: u32| bits >> 16 != 0;
+    let marked = |bits: u32| bits >> 16 & 63 != 0;
     if !marks.is_empty() || scene.base.iter().any(|photo| marked(photo.tiny_size)) {
         let base = Arc::make_mut(&mut scene.base);
         for (photo, placed) in base.iter_mut().zip(&scene.layout.photos) {
             let mark = marks.get(&id[placed.row as usize]);
-            photo.tiny_size = photo.tiny_size & 0xFFFF | mark.map_or(0, Mark::bits) << 16;
+            photo.tiny_size = photo.tiny_size & !(63 << 16) | mark.map_or(0, Mark::bits) << 16;
         }
         let stars = base.iter().filter(|photo| photo.tiny_size >> 19 & 7 > 0);
         scene.glowing = Arc::new(stars.copied().collect());
@@ -719,7 +747,7 @@ fn view_scene(
     shown: &[u32],
     best: &HashMap<u32, u32>,
     view: &View,
-    epoch: u32,
+    drawing: (u32, Option<&Timeline>),
     spacing: u8,
 ) -> Scene {
     let snapshot = facts.snapshot;
@@ -783,7 +811,7 @@ fn view_scene(
     }
     let criteria = view.criteria.clone();
     let layout = Arc::new(layout);
-    assemble(facts, criteria, layout, None, None, &view.title, epoch)
+    assemble(facts, criteria, layout, None, None, &view.title, drawing)
 }
 
 /// Leaves one photo of each picture that has several files, and gives all rows
@@ -1115,7 +1143,7 @@ fn assemble(
     base: Option<Arc<Vec<BasePhoto>>>,
     duplicates: Option<&[DuplicateSet]>,
     title: &str,
-    epoch: u32,
+    (epoch, timeline): (u32, Option<&Timeline>),
 ) -> Scene {
     let snapshot = facts.snapshot.clone();
     let photos = Arc::clone(&snapshot.photos);
@@ -1146,13 +1174,14 @@ fn assemble(
                 let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
                 let diagonal = (w as f32).hypot(h as f32);
                 let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
+                let month = timeline.map_or(0, |all| all.number(photos.taken[row]));
                 BasePhoto {
                     x: (placed.x as f64 - group.x) as f32,
                     y: (placed.y as f64 - group.y) as f32,
                     width: w as f32 / diagonal,
                     height: h as f32 / diagonal,
                     slot: placed.row,
-                    tiny_size: tiny_w | tiny_h << 8,
+                    tiny_size: tiny_w | tiny_h << 8 | month << 22,
                     group: i as u32,
                     seed: memories_cluster::seed(photos.id[row]),
                 }
@@ -1168,6 +1197,7 @@ fn assemble(
         troubles: troubles.collect(),
         copies: vec![1; layout.photos.len()],
         versions: HashMap::new(),
+        timeline: Timeline::default(),
         marks: Default::default(),
         snapshot,
         criteria,
