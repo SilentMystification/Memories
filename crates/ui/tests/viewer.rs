@@ -188,8 +188,9 @@ impl Test {
             let frame = Instant::now();
             assert!(
                 start.elapsed() < Duration::from_secs(120),
-                "timed out: {what}, with {} photos, {:?}",
+                "timed out: {what}, with {} photos, {:?}, {:?}",
                 self.viewer.scene().base.len(),
+                self.viewer.video(),
                 self.shared.progress()
             );
             self.frame();
@@ -5023,6 +5024,14 @@ impl Test {
         })
     }
 
+    /// A tap after which the film goes on. [`Test::tap`] would wait for its end.
+    fn touch_and_go(&mut self, kind: PointerKind, at: Point) {
+        self.input(Input::Down(kind, 7, at));
+        self.frame();
+        self.input(Input::Up(kind, 7, at));
+        self.frame();
+    }
+
     /// Opens a photo in the whole window. A video changes all the time, so this does not
     /// wait for rest.
     fn watch(&mut self, index: usize) {
@@ -5069,11 +5078,17 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         test.until("the first picture", |t| (middle(t) - start).abs() < 8);
 
         let at = test.center(VIDEO_PLAY);
-        test.tap(kind, at);
-        test.until("it plays", |t| t.viewer.video().position > 300);
+        test.touch_and_go(kind, at);
+        test.until("it plays", |t| {
+            t.viewer.video().playing && t.viewer.video().position > 300
+        });
         // A tap on the picture pauses it, and it stays open.
-        test.tap(kind, [400.0, 250.0]);
+        test.touch_and_go(kind, [400.0, 250.0]);
         test.until("it stands", |t| !t.viewer.video().playing);
+        test.give_it_time();
+        let state = test.viewer.video();
+        assert!(!state.playing && !state.ended, "{state:?}");
+        test.now += 0.5;
         assert_eq!(test.viewer.focused(), Some(film));
         test.rest();
     }
