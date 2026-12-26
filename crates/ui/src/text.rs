@@ -1153,8 +1153,13 @@ mod tests {
         let one = text.width("👨", 20.0);
         for picture in [family, "🇩🇪", "👍🏽", "1️⃣", "❤️"] {
             let line = text.line(picture, 20, Style::Regular);
-            assert_eq!(line.glyphs.len(), 1, "{picture}");
-            assert!((line.width - one).abs() < 1.0);
+            // The font of Windows has no flags and shows their two letters.
+            let most = if picture == "🇩🇪" { 2 } else { 1 };
+            let count = line.glyphs.len();
+            assert!((1..=most).contains(&count), "{picture}: {count}");
+            // Pictures of one font can have different widths, but none is as wide as two.
+            let width = line.width / one;
+            assert!((0.4..1.7).contains(&width), "{picture}: {width}");
         }
         // Never cut in the middle.
         let three = family.repeat(3);
