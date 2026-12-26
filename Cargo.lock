@@ -1096,6 +1096,7 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-duplicates",
+ "memories-faces",
  "memories-gpu",
  "memories-ingest",
  "memories-lenses",
@@ -1173,6 +1174,7 @@ name = "memories-online"
 version = "0.2.0"
 dependencies = [
  "flate2",
+ "memories-faces",
  "memories-log",
  "ring",
  "rustls",
@@ -1227,6 +1229,7 @@ dependencies = [
  "memories-codec",
  "memories-core",
  "memories-engine",
+ "memories-faces",
  "memories-gpu",
  "memories-lightroom",
  "memories-log",

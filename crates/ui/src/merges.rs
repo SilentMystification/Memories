@@ -626,6 +626,7 @@ impl Merges {
                 photo,
                 pixels: row.map_or((0, 0), |row| (photos.width[row], photos.height[row])),
                 rect: card.inset(7.0 * s),
+                part: None,
             });
             if clicked {
                 act = Some(Act::Choose(index));

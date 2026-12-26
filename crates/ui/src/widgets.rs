@@ -667,6 +667,22 @@ impl<'a> Widgets<'a> {
         }
     }
 
+    /// One of several, with a note below it.
+    pub fn checkbox_with_note(
+        &mut self,
+        id: Id,
+        rect: Rect,
+        label: &str,
+        note: &str,
+        on: bool,
+    ) -> bool {
+        let clicked = self.checkbox(id, rect, "", on);
+        let left = rect.x + 40.0 * self.scale;
+        let width = rect.x + rect.w - left - 8.0 * self.scale;
+        self.two_lines(left, rect.center()[1], width, label, note);
+        clicked
+    }
+
     /// Like [`Widgets::choice`], but it cannot be pressed now.
     pub fn blocked_choice(&mut self, rect: Rect, label: &str, note: &str) {
         let s = self.scale;

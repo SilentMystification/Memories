@@ -3,6 +3,7 @@
 
 use crate::appear::Fade;
 use crate::icons::Icon;
+use crate::people::faces_in;
 use crate::shape::Effect;
 use crate::theme::{alpha, Color, GROUP_COLORS, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
@@ -99,6 +100,8 @@ pub enum Choice {
     MergeGroup(u32),
     /// Shows what was merged into it.
     Merges(u32),
+    /// Shows the faces in this photo.
+    Faces(usize),
     /// The camera of this photo had the wrong time.
     Clock(usize),
     Delete(u32),
@@ -131,6 +134,7 @@ const RENAME: Id = 918;
 pub const NEST: Id = 1720;
 pub const MERGE_GROUP: Id = 1729;
 pub const MERGES: Id = 1733;
+pub const FACES: Id = 1734;
 const MORE: Id = 1724;
 pub const BRACKET: Id = 1721;
 pub const MERGE: Id = 1722;
@@ -293,6 +297,10 @@ impl Menu {
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");
             add(TAG_PHOTO, &label, Choice::TagPhoto(index));
+            let shown = scene.photo_at(index).filter(|_| many < 2);
+            if shown.is_some_and(|photo| !faces_in(scene, photo).is_empty()) {
+                add(FACES, "Who is in this photo…", Choice::Faces(index));
+            }
             add(NOTE, &format!("Note about {what}…"), Choice::Note(index));
             add(STATUS, &format!("Status of {what}…"), Choice::Status(index));
             if !video && index < scene.layout.photos.len() {

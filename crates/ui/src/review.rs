@@ -695,6 +695,7 @@ impl Card<'_> {
             photo: v.photo,
             pixels: (v.width, v.height),
             rect: picture,
+            part: None,
         });
 
         let mut y = text.y + 14.0 * s;

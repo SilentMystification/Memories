@@ -803,6 +803,7 @@ impl Notices {
 fn quietly(what: Background) -> &'static str {
     match what {
         Background::Duplicates => "Comparing photos to find duplicates",
+        Background::Faces => "Looking for people",
         Background::RawFiles => "Reading RAW files, to know them again if they are moved",
         Background::Locations => "Reading where photos were taken",
         Background::Damage => "Checking photos for damage",

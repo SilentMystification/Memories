@@ -28,6 +28,7 @@ mod nest;
 mod numbers;
 mod onthisday;
 mod overview;
+mod people;
 mod pins;
 mod possible;
 mod prune;
@@ -61,11 +62,11 @@ pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
 pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
-pub use memories_catalog::LONGEST_NOTE;
 pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Step, Thing,
     Union, Value, NO_DATE,
 };
+pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
     MOST_CRITERIA, ROCKING, TILT,
@@ -74,6 +75,8 @@ pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
     Edit, Flip, FolderId, KnownLens, Lens, Light, PhotoId, PhotoSource, Settings, Shot, ThumbSize,
 };
+pub use memories_faces::who::Guesses;
+pub use memories_faces::{model as face_model, Model as FaceModel, MODELS as FACE_MODELS};
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
@@ -85,6 +88,7 @@ pub use memory::Shortage;
 pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;
 pub use overview::{next_import, overview, Batch as ImportGroup, Telling};
+pub use people::{AboutFaces, FaceModelNews, OpenFaces, PeopleGuess, PEOPLE_FIELD};
 pub use pins::{Part as MapPart, Pin, Pins};
 pub use possible::Compared;
 pub use prune::CAN_REMOVE;
@@ -169,6 +173,10 @@ pub struct Preferences {
     pub font: String,
     /// Shows one photo of each burst.
     pub bursts: bool,
+    /// Looks for faces in all photos, on this computer. Off until the user wants it.
+    pub people: bool,
+    /// The ID of one of [`FACE_MODELS`].
+    pub face_model: String,
     /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
     pub updates: bool,
     /// Remembers what the user searches for, to suggest it. Only in the library.
@@ -266,6 +274,8 @@ impl Default for Preferences {
             bursts: true,
             habits: true,
             updates: false,
+            people: false,
+            face_model: FACE_MODELS[0].id.into(),
             still: false,
             motion: true,
             breathing: true,
@@ -294,6 +304,8 @@ pub enum Background {
     RawFiles,
     /// Reads where photos were taken.
     Locations,
+    /// Looks for faces.
+    Faces,
     /// Looks for damaged files.
     Damage,
 }
@@ -436,6 +448,10 @@ pub enum Event {
     OriginalSearched(OriginalSearch),
     /// News about a new version of the program.
     Update(Update),
+    /// News about the model for faces that is chosen.
+    FaceModel(FaceModelNews),
+    /// Who faces probably are. Comes while photos are looked through, and after answers.
+    People(Arc<PeopleGuess>),
     /// Changes of merged groups were not saved, and why.
     MergesRefused(String),
     /// What can be searched for, see [`Engine::suggest_searches`].
@@ -572,6 +588,21 @@ impl Engine {
             removable: Arc::new(Vec::new),
             watch: false,
             bin,
+            faces: people::real_models(),
+        };
+        Self::with(data_dir, gpus, outside, waker)
+    }
+
+    /// For tests: with other models for faces.
+    #[doc(hidden)]
+    pub fn with_faces(data_dir: PathBuf, gpus: GpuImport, faces: OpenFaces, waker: Waker) -> Self {
+        let outside = coordinator::Outside {
+            album: None,
+            volumes: volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            watch: false,
+            bin: prune::of_this_computer(),
+            faces,
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -589,6 +620,7 @@ impl Engine {
             removable,
             watch,
             bin: prune::of_this_computer(),
+            faces: people::real_models(),
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -678,6 +710,31 @@ impl Engine {
     /// Follows a catalog of [`Event::Linked`] no more. What it has given stays.
     pub fn unlink(&self, catalog: u32) {
         self.send(Command::Unlink(catalog));
+    }
+
+    /// Downloads a model for faces from GitHub, because the user wants it. Answered with
+    /// [`Event::FaceModel`].
+    pub fn fetch_face_model(&self, id: &str) {
+        self.send(Command::FetchFaceModel(id.into()));
+    }
+
+    pub fn stop_face_model(&self) {
+        self.send(Command::StopFaceModel);
+    }
+
+    /// The user says something about faces, by their numbers in `Columns::faces`.
+    pub fn tell_faces(&self, faces: Vec<u32>, about: AboutFaces) {
+        self.send(Command::TellFaces(faces, about));
+    }
+
+    /// Guesses anew who faces are. Answered with [`Event::People`].
+    pub fn guess_people(&self) {
+        self.send(Command::GuessPeople);
+    }
+
+    /// Forgets all faces and what was said about them. The groups of people stay.
+    pub fn forget_faces(&self) {
+        self.send(Command::ForgetFaces);
     }
 
     /// Tells which version runs and where it is. Without that, there are no updates.
@@ -971,7 +1028,7 @@ impl Engine {
     }
 
     pub fn set_preferences(&self, preferences: Preferences) {
-        self.send(Command::SetPreferences(preferences));
+        self.send(Command::SetPreferences(preferences.into()));
     }
 
     /// Sends [`Event::Stats`] once a second while on. Nothing is measured while

@@ -11,7 +11,7 @@ use crate::Rect;
 use memories_engine::{
     complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
     EditChange, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value,
-    LONGEST_NOTE,
+    LONGEST_NOTE, PEOPLE_FIELD,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -54,6 +54,8 @@ pub enum Purpose {
     Nest(u32, bool),
     /// The one that this value becomes part of.
     MergeInto(u32),
+    /// Who these faces are.
+    Faces(Vec<u32>),
     /// Says when they were taken.
     Taken(Vec<PhotoId>, bool),
     /// Says with which lens they were taken, one of these names. `true` if the user has said
@@ -138,6 +140,10 @@ pub enum Answer {
     Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),
+    /// These faces are the person with this name.
+    Faces(Vec<u32>, String),
+    /// Forgets all faces and what was said about them.
+    ForgetFaces,
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
@@ -495,6 +501,35 @@ fn suggest_merging(known: &Fields, value: u32, text: &str) -> Vec<Suggestion> {
     out.collect()
 }
 
+/// People that are known, and a new one.
+fn suggest_people(known: &Fields, faces: &[u32], text: &str) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let field = known.fields.iter().find(|field| field.name == PEOPLE_FIELD);
+    let mut people = field.map_or(Vec::new(), |field| known.values_of(field.id));
+    // Who is in many photos is in more of them.
+    people.sort_by_key(|value| std::cmp::Reverse(value.photos.len()));
+    let mut found: Vec<(u8, &str)> = people
+        .iter()
+        .filter_map(|value| Some((fit(&value.name, &value.name, &small)?, value.name.as_str())))
+        .collect();
+    found.sort_by_key(|(fit, _)| *fit);
+    let answer = |name: &str| Answer::Faces(faces.to_vec(), name.into());
+    let mut out: Vec<Suggestion> = found
+        .into_iter()
+        .map(|(_, name)| Suggestion::of(name.into(), "", answer(name)))
+        .collect();
+    let same = people
+        .iter()
+        .any(|value| value.name.to_lowercase() == small);
+    if !typed.is_empty() && !same {
+        // A name that is typed in full is meant, even if longer ones begin with it.
+        let new = Suggestion::of(typed.into(), "New person", answer(typed));
+        out.push(new);
+    }
+    out
+}
+
 fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
     let mut out = Vec::new();
     // A day is enough for old photos.
@@ -653,6 +688,7 @@ impl Picker {
             }
             Purpose::Nest(value, inside) => suggest_outer(known, *value, *inside, &self.text),
             Purpose::MergeInto(value) => suggest_merging(known, *value, &self.text),
+            Purpose::Faces(faces) => suggest_people(known, faces, &self.text),
             Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
             Purpose::Search => self.suggest_searches(),
             Purpose::Lens(photos, names, told) => suggest_lenses(photos, names, *told, &self.text),
@@ -788,6 +824,7 @@ impl Picker {
             | Purpose::Camera(..)
             | Purpose::Nest(..)
             | Purpose::MergeInto(..)
+            | Purpose::Faces(..)
             | Purpose::Lens(..)
             | Purpose::Status(..)
             | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
@@ -896,7 +933,7 @@ impl Picker {
                 Purpose::Clock(_) => "Date and time",
                 Purpose::Camera(..) => "Name of the camera",
                 Purpose::Nest(..) => "Name of the group around it",
-                Purpose::MergeInto(..) => "Name",
+                Purpose::MergeInto(..) | Purpose::Faces(..) => "Name",
                 Purpose::Taken(..) => "Such as 1998-07-04 14:30",
                 Purpose::Lens(..) => "Name, or for example canon 50mm",
                 Purpose::Note(_) => "Only in the library, never in the file",

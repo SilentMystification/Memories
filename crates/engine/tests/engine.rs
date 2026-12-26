@@ -89,6 +89,8 @@ struct Ui {
     compared: Vec<Arc<memories_engine::Compared>>,
     lenses: Vec<[usize; 3]>,
     searched: Vec<memories_engine::OriginalSearch>,
+    face_model: Vec<memories_engine::FaceModelNews>,
+    people: Option<Arc<memories_engine::PeopleGuess>>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
 }
 
@@ -129,6 +131,8 @@ impl Ui {
             compared: Vec::new(),
             lenses: Vec::new(),
             searched: Vec::new(),
+            face_model: Vec::new(),
+            people: None,
             examples: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
@@ -154,6 +158,8 @@ impl Ui {
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
+                    Event::FaceModel(news) => self.face_model.push(news),
+                    Event::People(people) => self.people = Some(people),
                     Event::LensesCorrected {
                         corrected,
                         unknown,
@@ -4559,4 +4565,180 @@ fn merged_groups_are_changed_after_a_backup() {
     ui.until("two groups", |ui| value(ui, "Italy").is_some());
     assert_eq!(value(&ui, "Italy"), Some((italy, 2)));
     assert_eq!(value(&ui, "Rome"), Some((rome, 2)));
+}
+
+/// A picture of one color for each face, from left to right. Red, green and blue are three
+/// people, and how strong a color is tells their faces apart.
+fn write_people(path: &Path, faces: &[[u8; 3]]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let (width, height) = (200 * faces.len() as u32, 200);
+    let file = fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let row: Vec<u8> = faces.iter().flat_map(|face| face.repeat(200)).collect();
+    writer.write_image_data(&row.repeat(200)).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn people_are_found_named_merged_and_separated() {
+    use memories_engine::{AboutFaces, FaceModelNews, People, Step, PEOPLE_FIELD};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let (red, green, blue) = (
+        |n: u8| [200 + n, 0, 0],
+        |n: u8| [0, 200 + n, 0],
+        |n: u8| [0, 0, 200 + n],
+    );
+    write_people(&photos.join("0.png"), &[red(1), green(1)]);
+    write_people(&photos.join("1.png"), &[red(2)]);
+    write_people(&photos.join("2.png"), &[red(3), blue(3)]);
+    write_people(&photos.join("3.png"), &[green(4)]);
+    write_people(&photos.join("4.png"), &[green(5), blue(5)]);
+    write_people(&photos.join("5.png"), &[red(6), green(6), blue(6)]);
+
+    let data = dir.path().join("data");
+    let there = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let start = || {
+        let there = there.clone();
+        let models: memories_engine::OpenFaces =
+            Arc::new(
+                move |_, _| match there.load(std::sync::atomic::Ordering::Relaxed) {
+                    true => Ok((
+                        Box::new(memories_faces::sample::Colors),
+                        Box::new(memories_faces::sample::Colors),
+                    )),
+                    false => Err("not there".into()),
+                },
+            );
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        let engine = Engine::with_faces(data.clone(), GpuImport::Off, models, waker);
+        Ui::with_engine(engine, woken)
+    };
+    let mut ui = start();
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(6);
+    // Nothing happens unless the user wants it.
+    let mut new = ui.preferences.clone().unwrap();
+    assert!(!new.people);
+    ui.engine.guess_people();
+    std::thread::sleep(Duration::from_millis(200));
+    ui.until("nothing", |_| true);
+    assert!(ui.scene.snapshot.photos.faces.is_empty() && ui.people.is_none());
+    // Without its file, the model has to be fetched first.
+    new.people = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("the model", |ui| !ui.face_model.is_empty());
+    assert_eq!(ui.face_model, [FaceModelNews::Missing]);
+    there.store(true, std::sync::atomic::Ordering::Relaxed);
+    new.people = false;
+    ui.engine.set_preferences(new.clone());
+    new.people = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("everyone", |ui| {
+        ui.people.as_ref().is_some_and(|people| people.looked == 6)
+    });
+    assert_eq!(ui.face_model.last(), Some(&FaceModelNews::Ready));
+
+    // Three people whom nobody has named.
+    let unknown = |ui: &Ui| -> Vec<usize> {
+        let guesses = &ui.people.as_ref().unwrap().guesses;
+        guesses.unknown.iter().map(Vec::len).collect()
+    };
+    assert_eq!(unknown(&ui), [4, 4, 3]);
+    ui.until("the faces", |ui| ui.scene.snapshot.photos.faces.len() == 11);
+    let faces = |ui: &Ui, photo: usize| -> Vec<u32> {
+        let id = ui.scene.photo_id(photo);
+        let all = ui.scene.snapshot.photos.faces.iter();
+        let mut own: Vec<_> = all.filter(|(_, face)| face.photo == id).collect();
+        own.sort_by_key(|(_, face)| face.found.rect[0]);
+        own.into_iter().map(|(id, _)| *id).collect()
+    };
+    let index = |ui: &Ui, name: usize| {
+        // Photos have the numbers of their files, which are read in that order.
+        let mut ids: Vec<PhotoId> = (0..6).map(|i| ui.scene.photo_id(i)).collect();
+        ids.sort_unstable();
+        (0..6).find(|i| ui.scene.photo_id(*i) == ids[name]).unwrap()
+    };
+    let first = index(&ui, 0);
+    let [r0, g0] = faces(&ui, first)[..] else {
+        panic!("two faces")
+    };
+    ui.people = None;
+    ui.engine
+        .tell_faces(vec![r0], AboutFaces::Are("Ruby".into()));
+    ui.until("the guesses", |ui| ui.people.is_some());
+    let person = |ui: &Ui, name: &str| {
+        let value = ui.scene.snapshot.fields.person(name);
+        value.map(|value| (value.id, value.photos.len()))
+    };
+    ui.until("Ruby", |ui| person(ui, "Ruby").is_some());
+    let (ruby, count) = person(&ui, "Ruby").unwrap();
+    assert_eq!(count, 1, "only what the user has said");
+    let maybe = ui.people.as_ref().unwrap().guesses.maybe[&ruby].clone();
+    assert_eq!((maybe.len(), unknown(&ui)), (3, vec![4, 3]));
+
+    // One is said not to be her, the others are, and Gina gets a name.
+    let mine: Vec<u32> = maybe.iter().map(|(face, _)| *face).collect();
+    ui.engine
+        .tell_faces(vec![mine[0]], AboutFaces::AreNot(ruby));
+    ui.engine
+        .tell_faces(mine[1..].to_vec(), AboutFaces::Are("Ruby".into()));
+    ui.engine
+        .tell_faces(vec![g0], AboutFaces::Are("Gina".into()));
+    ui.until("both", |ui| {
+        person(ui, "Ruby").is_some_and(|(_, n)| n == 3) && person(ui, "Gina").is_some()
+    });
+    let (gina, _) = person(&ui, "Gina").unwrap();
+    let field = ui.scene.snapshot.fields.value(gina).unwrap().field;
+    let name = &ui.scene.snapshot.fields.field(field).unwrap().name;
+    assert_eq!(name, PEOPLE_FIELD, "a group like others");
+    ui.people = None;
+    ui.engine.guess_people();
+    ui.until("the guesses", |ui| ui.people.is_some());
+    let guesses = ui.people.as_ref().unwrap().guesses.clone();
+    let again = guesses.maybe.get(&ruby).into_iter().flatten();
+    assert!(again.into_iter().all(|(face, _)| *face != mine[0]));
+
+    // A face was somebody else. The photo leaves the group with it, and undo takes it back.
+    ui.engine.tell_faces(vec![r0], AboutFaces::Unknown);
+    ui.until("one less", |ui| {
+        person(ui, "Ruby").is_some_and(|(_, n)| n == 2)
+    });
+    ui.engine.undo();
+    ui.until("as before", |ui| {
+        person(ui, "Ruby").is_some_and(|(_, n)| n == 3)
+    });
+    let who = |ui: &Ui, face: u32| {
+        let snapshot = &ui.scene.snapshot;
+        People::new(&snapshot.fields).of(&snapshot.photos.faces[&face])
+    };
+    assert_eq!(who(&ui, r0), Some(ruby));
+
+    // Two people become one and are separated again. Their faces go along.
+    ui.engine.change_merges(vec![Step::Merge(gina, ruby)]);
+    ui.until("one person", |ui| person(ui, "Gina").is_none());
+    assert_eq!((who(&ui, r0), who(&ui, g0)), (Some(ruby), Some(ruby)));
+    ui.engine.change_merges(vec![Step::Separate(gina)]);
+    ui.until("two people", |ui| person(ui, "Gina").is_some());
+    assert_eq!((who(&ui, r0), who(&ui, g0)), (Some(ruby), Some(gina)));
+
+    // All of it is there after a start. The numbers can get lost and are made again.
+    drop(ui);
+    fs::remove_file(data.join("faces.db")).unwrap();
+    let mut ui = start();
+    ui.until("everyone", |ui| {
+        ui.people.as_ref().is_some_and(|people| people.looked == 6)
+    });
+    assert_eq!((who(&ui, r0), who(&ui, g0)), (Some(ruby), Some(gina)));
+    let guesses = &ui.people.as_ref().unwrap().guesses;
+    assert!(guesses.maybe.contains_key(&gina));
+
+    ui.engine.forget_faces();
+    ui.until("nothing", |ui| ui.scene.snapshot.photos.faces.is_empty());
+    assert!(person(&ui, "Ruby").is_some(), "the group stays");
 }

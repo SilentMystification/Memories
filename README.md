@@ -1,7 +1,7 @@
 # Memories
 Memories is a high performance photo viewer meant to quickly and easily see your entire collection at a glance and focus in trivially
 
-It draws everything on the GPU, is written in Rust, and runs on Windows, macOS and Linux. Android and iOS builds are experimental. It never changes your photos.
+It draws everything on the GPU, is written in Rust, and runs on Windows, macOS and Linux. Android and iOS builds are experimental. It never changes your photos, and never sends anything about them.
 
 ```
 git clone https://github.com/SilentMystification/Memories.git
@@ -19,4 +19,4 @@ This needs [Rust](https://rustup.rs) and a C compiler. [docs/building.md](docs/b
 | [docs/handoff.md](docs/handoff.md) | What is done, what is not verified, open questions |
 | [CLAUDE.md](CLAUDE.md) | Rules for everyone who changes the code, people and agents |
 
-MIT license. Names of places come from [GeoNames](https://www.geonames.org), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). What is known about lenses (`crates/lenses/data`) comes from [Lensfun](https://lensfun.github.io), licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/).
+MIT license. Names of places come from [GeoNames](https://www.geonames.org), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). What is known about lenses (`crates/lenses/data`) comes from [Lensfun](https://lensfun.github.io), licensed under [CC BY-SA 3.0](https://creativecommons.org/licenses/by-sa/3.0/). The models for faces come from the [OpenCV Zoo](https://github.com/opencv/opencv_zoo): YuNet (MIT) and SFace (Apache 2.0).

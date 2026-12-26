@@ -7,7 +7,7 @@
 use crate::edits::Changes;
 use crate::overview::Told;
 use crate::Preferences;
-use memories_catalog::{Clock, Fields, Union, Value};
+use memories_catalog::{Clock, FaceTold, Fields, Union, Value};
 use memories_core::{FolderId, PhotoId};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 const MOST: usize = 200;
 /// A slider changes the settings at each step. That is one action.
 const SAME: Duration = Duration::from_millis(1200);
+
+/// All groups, and what was said about some faces, before and after.
+pub(crate) type FacesTold = [(Arc<Fields>, Vec<(u32, FaceTold)>); 2];
 
 /// Notes before and after.
 pub(crate) type Noted = [Vec<(PhotoId, Option<Arc<str>>)>; 2];
@@ -29,6 +32,7 @@ pub(crate) enum Change {
     Edits(Arc<Changes>),
     Facts(Arc<Told>),
     Notes(Arc<Noted>),
+    Faces(Arc<FacesTold>),
     /// Whether it is shown.
     Folder(FolderId, [bool; 2]),
 }
@@ -47,6 +51,7 @@ impl Change {
     fn bytes(&self) -> usize {
         let (before, after) = match self {
             Self::Fields(before, after) => (before, after),
+            Self::Faces(told) => (&told[0].0, &told[1].0),
             Self::Facts(told) => return told.iter().map(|side| size_of_val(&side[..])).sum(),
             Self::Notes(noted) => return noted.iter().map(|side| size_of_val(&side[..])).sum(),
             Self::Edits(changes) => return changes.iter().map(|side| size_of_val(&side[..])).sum(),

@@ -51,6 +51,7 @@ pub enum Icon {
     Note,
     Star,
     Tag,
+    Person,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -223,6 +224,12 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 [radius * angle.cos(), radius * angle.sin()]
             });
             path(&points.collect::<Vec<_>>());
+        }
+        Icon::Person => {
+            let head = arc(0.42, 0.0, TAU);
+            path(&head.iter().map(|[x, y]| [*x, y - 0.45]).collect::<Vec<_>>());
+            let body = arc(0.85, -PI, 0.0);
+            path(&body.iter().map(|[x, y]| [*x, y + 0.9]).collect::<Vec<_>>());
         }
         Icon::Tag => {
             path(&[

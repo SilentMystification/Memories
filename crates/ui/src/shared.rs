@@ -12,12 +12,12 @@ use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
-use memories_engine::Update;
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Edit, Engine, Event, ExportFormat, Folder, FolderId,
     Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View,
     ViewId, Want, MAIN_VIEW,
 };
+use memories_engine::{FaceModelNews, PeopleGuess, Update};
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
 use memories_profile::scope;
@@ -95,6 +95,10 @@ pub struct Shared {
     /// Originals in the last list that was sent.
     /// What is known about a new version of the program.
     pub(crate) update: Option<Update>,
+    /// What is known about the model for faces, once the user wants one.
+    pub(crate) face_model: Option<FaceModelNews>,
+    /// Who faces probably are.
+    pub(crate) people: Arc<PeopleGuess>,
     originals_sent: HashSet<(PhotoId, Source)>,
     last_view: ViewId,
     /// Groups of the user, by the windows opened for them.
@@ -180,6 +184,8 @@ impl Shared {
             wants_changed: false,
             wants_sent: f64::MIN,
             update: None,
+            face_model: None,
+            people: Arc::default(),
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
             bound: HashMap::new(),
@@ -822,6 +828,19 @@ impl Shared {
                     }
                 }
                 Event::Update(news) => self.show_update(news),
+                Event::FaceModel(news) => {
+                    if let FaceModelNews::Failed(why) = &news {
+                        let text = format!("The model for faces cannot be used, because {why}");
+                        self.notices.problem(&text);
+                    }
+                    self.face_model = Some(news);
+                }
+                Event::People(people) => {
+                    for window in windows.iter_mut() {
+                        window.people_guessed(&people);
+                    }
+                    self.people = people;
+                }
                 Event::MergesRefused(why) => {
                     let text = format!("Your changes were not saved. {why}");
                     self.notices.problem(&text);
@@ -954,6 +973,19 @@ impl Shared {
             _ => self.engine.look_for_update(),
         }
         false
+    }
+
+    /// What the button about the model for faces does.
+    pub(crate) fn go_on_with_face_model(&mut self) {
+        match &self.face_model {
+            Some(FaceModelNews::Loading(_)) => self.engine.stop_face_model(),
+            Some(FaceModelNews::Ready) => {}
+            _ => {
+                let id = &self.preferences.face_model;
+                self.engine.fetch_face_model(id);
+                self.face_model = Some(FaceModelNews::Loading(0.0));
+            }
+        }
     }
 
     /// Everything is asked for once more in the next frame. The engine answers the same wish

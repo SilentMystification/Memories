@@ -369,6 +369,21 @@ impl FaceNumbers {
         Ok(Self { db: Mutex::new(db) })
     }
 
+    /// Takes all numbers out of the file, also out of its unused parts.
+    pub fn forget(path: &Path) -> Result<(), Error> {
+        if !path.exists() {
+            return Ok(());
+        }
+        let db = Connection::open(path)?;
+        let any = "SELECT count(*) FROM sqlite_schema WHERE name = 'numbers'";
+        if db.query_row(any, [], |r| r.get::<_, u32>(0))? > 0 {
+            db.execute_batch("DELETE FROM numbers;")?;
+        }
+        db.execute_batch("VACUUM;")?;
+        db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+        Ok(())
+    }
+
     pub fn put(&self, numbers: &[(u32, Vec<i8>)]) -> Result<(), Error> {
         let mut db = self.db.lock().unwrap_or_else(PoisonError::into_inner);
         let all = db.transaction()?;

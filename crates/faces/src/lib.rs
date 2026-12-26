@@ -3,6 +3,7 @@
 //! [`Describer`], so that others can take their place.
 
 mod align;
+pub mod sample;
 mod sface;
 pub mod who;
 mod yunet;
@@ -33,6 +34,15 @@ impl<'a> Picture<'a> {
             height,
             pixels,
         })
+    }
+
+    pub fn size(&self) -> (usize, usize) {
+        (self.width, self.height)
+    }
+
+    /// Of the nearest pixel that there is.
+    pub fn pixel(&self, x: usize, y: usize) -> [u8; 3] {
+        self.at(x, y).map(|value| value as u8)
     }
 
     fn at(&self, x: usize, y: usize) -> [f32; 3] {
@@ -85,6 +95,50 @@ pub struct About {
     pub name: &'static str,
     pub license: &'static str,
     pub source: &'static str,
+}
+
+/// A model that tells faces apart and is downloaded if the user wants it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Model {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// For those who choose.
+    pub note: &'static str,
+    pub file: &'static str,
+    pub address: &'static str,
+    /// SHA-256.
+    pub hash: &'static str,
+    pub bytes: u64,
+}
+
+/// The first one is the usual one. All of them are as fast, so it is the smallest download.
+pub const MODELS: [Model; 2] = [
+    Model {
+        id: "sface-2021dec-w8",
+        name: "SFace, small",
+        note: "Recommended. Nearly the same results",
+        file: "sface-small.onnx",
+        address: "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/sface-small.onnx",
+        hash: "be61b4b78fd3afc0c9045d21ae2fb674012e08b096a32f6628256ebd0ac28552",
+        bytes: 9_936_172,
+    },
+    Model {
+        id: "sface-2021dec",
+        name: "SFace",
+        note: "The original, from its makers",
+        file: "sface-full.onnx",
+        address: "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
+        hash: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        bytes: 38_696_353,
+    },
+];
+
+/// The one with this ID, or else the usual one.
+pub fn model(id: &str) -> &'static Model {
+    MODELS
+        .iter()
+        .find(|model| model.id == id)
+        .unwrap_or(&MODELS[0])
 }
 
 /// The numbers of one face have length 1, so the likeness of two is their product.

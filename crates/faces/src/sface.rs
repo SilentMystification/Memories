@@ -19,7 +19,8 @@ impl Sface {
         Self::open(path, "sface-2021dec", "SFace")
     }
 
-    fn open(path: &Path, id: &'static str, name: &'static str) -> Result<Self, Error> {
+    /// Any of [`crate::MODELS`].
+    pub fn open(path: &Path, id: &'static str, name: &'static str) -> Result<Self, Error> {
         let net = Net::new(|| rten::Model::load_file(path))?;
         let output = net.output("fc1")?;
         let about = About {

@@ -17,6 +17,7 @@ use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
 use crate::nest;
 use crate::overview::{self, Telling};
+use crate::people::{self, AboutFaces, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
@@ -37,6 +38,7 @@ use memories_catalog::{
     backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
+use memories_catalog::{Snapshot, PERSON};
 use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
@@ -111,6 +113,8 @@ const GREETED: &str = "on_this_day";
 const UPDATE_FIRST: Duration = Duration::from_secs(20);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
+/// People are guessed after so many batches of photos with new faces.
+const FACES_NEW: usize = 24;
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
 /// Time between two backups.
@@ -166,6 +170,19 @@ pub(crate) enum Command {
     InstallUpdate(memories_online::update::Release),
     StopUpdate,
     UpdateDone,
+    FetchFaceModel(String),
+    StopFaceModel,
+    FaceModelFetched(String, FaceModelNews),
+    /// Whether the models are ready for use, and are others than before.
+    FacesOpened(Result<bool, FaceModelNews>),
+    /// The last photo that was looked at, or `None` if there are no more, and whether there
+    /// was something new.
+    FacesLooked(Option<PhotoId>, bool),
+    TellFaces(Vec<u32>, AboutFaces),
+    GuessPeople,
+    PeopleGuessed(Option<Arc<PeopleGuess>>),
+    ForgetFaces,
+    FacesForgotten(Result<(), memories_catalog::Error>),
     SuggestSearches,
     Searched(String),
     ForgetSearches,
@@ -210,7 +227,7 @@ pub(crate) enum Command {
     /// When it was really taken, and whether that is only for the same day.
     CorrectClock(PhotoId, i64, bool),
     ResetClock(u32),
-    SetPreferences(Preferences),
+    SetPreferences(Box<Preferences>),
     /// `true` to undo, `false` to do it again.
     Step(bool),
     Want(Vec<Want>),
@@ -488,6 +505,17 @@ struct Coordinator {
     greeted: bool,
     /// What the user has searched for.
     habits: Habits,
+    /// The models for faces are ready, and the user wants them to be used.
+    faces_open: bool,
+    /// Photos up to this one were looked at. `None` if there are no more.
+    faces_after: Option<PhotoId>,
+    looking_for_faces: bool,
+    /// Batches with something new since people were guessed.
+    faces_new: usize,
+    people_due: bool,
+    guessing_people: bool,
+    /// Set to stop a download.
+    fetching_model: Option<Arc<AtomicBool>>,
     /// The version that runs, and its file.
     program: Option<(String, PathBuf)>,
     /// When to look for a new one, if the user wants that.
@@ -548,6 +576,7 @@ pub(crate) struct Outside {
     /// Notice changes in the folders at once.
     pub watch: bool,
     pub bin: OpenBin,
+    pub faces: OpenFaces,
 }
 
 pub(crate) fn run(
@@ -659,6 +688,8 @@ pub(crate) fn run(
         volumes: outside.volumes,
         removable: outside.removable,
         bin: outside.bin,
+        open_faces: outside.faces,
+        eyes: Mutex::new(None),
         found: found.clone(),
         file: file.clone(),
     });
@@ -768,6 +799,13 @@ pub(crate) fn run(
         day_at: Instant::now(),
         greeted: false,
         habits,
+        faces_open: false,
+        faces_after: Some(PhotoId(0)),
+        looking_for_faces: false,
+        faces_new: 0,
+        people_due: false,
+        guessing_people: false,
+        fetching_model: None,
         program: None,
         update_at: Instant::now(),
         updating: None,
@@ -892,6 +930,12 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
         out.motion = motion;
     }
+    if let Some(on) = get("recognize_people").and_then(|value| value.parse().ok()) {
+        out.people = on;
+    }
+    if let Some(id) = get("face_model") {
+        out.face_model = memories_faces::model(&id).id.into();
+    }
     if let Some(on) = get("look_for_updates").and_then(|value| value.parse().ok()) {
         out.updates = on;
     }
@@ -971,6 +1015,9 @@ impl Coordinator {
         self.rescan();
         self.sources_changed();
         self.resume();
+        if self.preferences.people {
+            self.open_faces();
+        }
         loop {
             self.schedule();
             let command = match self.next_deadline() {
@@ -1695,6 +1742,69 @@ impl Coordinator {
         self.after(result);
     }
 
+    /// Loads the models if the user wants people to be recognized, or puts them away.
+    fn open_faces(&mut self) {
+        self.faces_open = false;
+        let model = self.preferences.face_model.clone();
+        let wanted = self.preferences.people.then_some(model);
+        let _ = self.submit(Work::OpenFaces(wanted), Priority::Visible, 0);
+    }
+
+    fn tell_faces(&mut self, faces: &[u32], about: &AboutFaces) {
+        let before = self.catalog.snapshot();
+        let result = self.tell_faces_with(&before, faces, about);
+        let after = self.catalog.snapshot();
+        let told: Vec<u32> = faces.to_vec();
+        let of = |snapshot: &Snapshot| {
+            let known = &snapshot.photos.faces;
+            let told = told
+                .iter()
+                .filter_map(|id| Some((*id, known.get(id)?.told.clone())));
+            (snapshot.fields.clone(), told.collect::<Vec<_>>())
+        };
+        let sides = [of(&before), of(&after)];
+        if sides[0] != sides[1] {
+            let count = match faces.len() {
+                1 => "one face".to_owned(),
+                count => format!("{count} faces"),
+            };
+            let name = match about {
+                AboutFaces::Are(name) => format!("{name} for {count}"),
+                AboutFaces::AreNot(person) => {
+                    let known = before.fields.value(*person);
+                    format!("Not {}: {count}", known.map_or("", |value| &value.name))
+                }
+                AboutFaces::Unknown => format!("Unknown: {count}"),
+                AboutFaces::Ignore => format!("Ignored: {count}"),
+            };
+            self.remember(name, Change::Faces(Arc::new(sides)));
+        }
+        self.people_due = true;
+        self.after(result);
+    }
+
+    fn tell_faces_with(
+        &mut self,
+        before: &Snapshot,
+        faces: &[u32],
+        about: &AboutFaces,
+    ) -> Result<(), memories_catalog::Error> {
+        let known = &before.photos.faces;
+        let mut person = None;
+        if let AboutFaces::Are(name) = about {
+            let photos = faces.iter().filter_map(|id| Some(known.get(id)?.photo));
+            let photos = self.all_versions(photos.collect());
+            person = Some(self.catalog.assign(photos, PERSON, name).wait()?);
+        }
+        let fields = self.catalog.snapshot().fields;
+        let plan = people::plan(known, &fields, faces, about, person);
+        for (person, photos) in plan.unassign {
+            let photos = self.all_versions(photos);
+            self.catalog.unassign(photos, person).wait()?;
+        }
+        self.catalog.tell_faces(plan.told).wait()
+    }
+
     /// Another file of a picture is shown than when the user changed it. It gets the same.
     fn hand_on_edits(&mut self) {
         let photos = self.catalog.snapshot().photos;
@@ -1751,6 +1861,12 @@ impl Coordinator {
             }
             Change::Facts(told) => self.catalog.set_facts(told[side].clone()).wait(),
             Change::Notes(noted) => self.catalog.set_notes(noted[side].clone()).wait(),
+            Change::Faces(told) => {
+                let (fields, faces) = &told[side];
+                self.people_due = true;
+                let result = self.catalog.restore_fields(fields.clone()).wait();
+                result.and_then(|()| self.catalog.tell_faces(faces.clone()).wait())
+            }
             Change::Edits(changes) => self.catalog.set_edits(changes[side].clone()).wait(),
             Change::Folder(folder, shown) => {
                 self.catalog.set_folder_enabled(folder, shown[side]).wait()
@@ -1988,6 +2104,72 @@ impl Coordinator {
             Command::Program(version, file) => {
                 self.program = Some((version, file));
                 self.update_at = Instant::now() + UPDATE_FIRST;
+            }
+            Command::FetchFaceModel(id) => {
+                if self.fetching_model.is_none() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let work = Work::FetchFaceModel(id, stop.clone());
+                    if self.submit(work, Priority::Visible, 0).is_some() {
+                        self.fetching_model = Some(stop);
+                    }
+                }
+            }
+            Command::StopFaceModel => {
+                if let Some(stop) = &self.fetching_model {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::FaceModelFetched(id, news) => {
+                self.fetching_model = None;
+                let ready = news == FaceModelNews::Ready;
+                if ready && self.preferences.people && self.preferences.face_model == id {
+                    // Told once it can be used.
+                    self.open_faces();
+                } else {
+                    self.events.send(Event::FaceModel(news));
+                }
+            }
+            Command::FacesOpened(result) => {
+                self.faces_open = result.is_ok() && self.preferences.people;
+                self.faces_after = Some(PhotoId(0));
+                self.people_due = true;
+                self.events.send(Event::FaceModel(match result {
+                    Ok(_) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::FacesLooked(last, new) => {
+                self.looking_for_faces = false;
+                self.faces_after = last;
+                self.faces_new += new as usize;
+                // Now and then while it goes on, and at the end.
+                if self.faces_new >= FACES_NEW || last.is_none() && self.faces_new > 0 {
+                    self.faces_new = 0;
+                    self.people_due = true;
+                    // Windows get the faces with the next scene.
+                    self.layout_needed = true;
+                }
+            }
+            Command::TellFaces(faces, about) => self.tell_faces(&faces, &about),
+            Command::GuessPeople => self.people_due = true,
+            Command::PeopleGuessed(found) => {
+                self.guessing_people = false;
+                if let Some(found) = found {
+                    self.events.send(Event::People(found));
+                }
+            }
+            Command::ForgetFaces => {
+                // Or they would be found again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.people) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(new));
+                }
+                let _ = self.submit(Work::ForgetFaces, Priority::Visible, 0);
+            }
+            Command::FacesForgotten(result) => {
+                self.events.send(Event::People(Arc::default()));
+                self.after(result);
             }
             Command::LookForUpdate => self.look_for_update(true),
             Command::LookedForUpdate(answered) => {
@@ -2246,7 +2428,7 @@ impl Coordinator {
                 self.submit(Work::Stereo(files), Priority::Visible, 0);
             }
             Command::SetPreferences(new) => {
-                let old = self.preferences.clone();
+                let (old, new) = (self.preferences.clone(), *new);
                 if old != new {
                     let name = name_of_change(&old, &new).to_owned();
                     self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
@@ -2339,6 +2521,7 @@ impl Coordinator {
                 self.scanning.remove(&folder);
                 self.raw_after = Some(PhotoId(0));
                 self.locate_after = Some(PhotoId(0));
+                self.faces_after = Some(PhotoId(0));
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
                 }
@@ -2749,6 +2932,10 @@ impl Coordinator {
 
     fn set_preferences(&mut self, new: Preferences) {
         let old = std::mem::replace(&mut self.preferences, new);
+        if (old.people, &old.face_model) != (self.preferences.people, &self.preferences.face_model)
+        {
+            self.open_faces();
+        }
         let new = &self.preferences;
         let text = |path: &Option<PathBuf>| {
             let path = path.as_ref();
@@ -2773,6 +2960,8 @@ impl Coordinator {
             ("group_bursts", new.bursts.to_string()),
             ("remember_searches", new.habits.to_string()),
             ("look_for_updates", new.updates.to_string()),
+            ("recognize_people", new.people.to_string()),
+            ("face_model", new.face_model.clone()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -3019,6 +3208,22 @@ impl Coordinator {
             let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
             self.hashing_raw = submitted.is_some();
         }
+        if self.faces_open {
+            // After the thumbnails, because this takes longer and nobody waits for it.
+            let quiet = idle && self.missing.is_empty();
+            if let Some(after) = self
+                .faces_after
+                .filter(|_| quiet && !self.looking_for_faces)
+            {
+                let work = Work::Faces(after, self.scene.clone());
+                self.looking_for_faces = self.submit(work, Priority::Maintenance, 1).is_some();
+            }
+            if self.people_due && !self.guessing_people {
+                self.people_due = false;
+                let submitted = self.submit(Work::GuessPeople, Priority::Visible, 1);
+                self.guessing_people = submitted.is_some();
+            }
+        }
         if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
             self.locating = submitted.is_some();
@@ -3087,6 +3292,7 @@ impl Coordinator {
                 (self.checking, Background::Damage),
                 (self.locating, Background::Locations),
                 (self.hashing_raw, Background::RawFiles),
+                (self.looking_for_faces, Background::Faces),
             ]
             .into_iter()
             .find_map(|(running, what)| running.then_some(what)),

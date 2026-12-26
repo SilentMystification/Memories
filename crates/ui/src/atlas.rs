@@ -569,6 +569,7 @@ impl Atlas {
                 photo,
                 pixels,
                 rect,
+                part: None,
             });
             self.shown.push(Shown { pin, photo, rect });
         }

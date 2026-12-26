@@ -16,8 +16,11 @@ use std::time::Duration;
 /// Where the program and the models are.
 const HOME: &str = "https://github.com/SilentMystification/Memories";
 /// GitHub keeps files of releases at the last two.
-const HOSTS: [&str; 3] = [
+const HOSTS: [&str; 5] = [
     "github.com",
+    // Files of repositories, the second for large ones.
+    "raw.githubusercontent.com",
+    "media.githubusercontent.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
 ];
@@ -145,9 +148,12 @@ impl Online {
         answer.status().is_redirection().then(|| place.to_owned())
     }
 
-    /// `path` is below the home of the program.
+    /// `path` is below the home of the program, or a whole address.
     fn open(&self, path: &str) -> Result<ureq::http::Response<ureq::Body>, Error> {
-        let mut address = format!("{}/{path}", self.home);
+        let mut address = match path.contains("://") {
+            true => path.to_owned(),
+            false => format!("{}/{path}", self.home),
+        };
         for _ in 0..MOST_FORWARDS {
             let answer = self.ask(&address)?;
             if let Some(next) = Self::forwarded(&answer) {

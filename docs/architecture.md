@@ -22,6 +22,8 @@ Cargo workspace; each crate has one owner at a time, so agents can work in paral
 | `lightroom` | Reading catalogs of Lightroom Classic |
 | `duplicates` | Recognizing copies of the same picture |
 | `lenses` | What lenses do to photos, by their names. A table, no lookups elsewhere |
+| `faces` | Finding faces and telling them apart, and guessing who somebody is |
+| `online` | The only crate that opens a connection: new versions and models, if the user wants them |
 | `engine` | UI-independent API over everything above |
 | `ui` | Renderer, text, vector icons, widgets, photo canvas |
 | `log` | All logging, to the console and a file |
@@ -263,6 +265,21 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 Neighboring hues at similar darkness blend cleanly and keep attention on the photos. Strong color affects how photos look, so the single-photo view fades to neutral.
 
 **Dependencies.** `winit`, `wgpu`, `fontdb`, `swash`, `rusqlite` (bundled), `zune-jpeg`, `png`, an EXIF parser, and `rfd` for the native folder picker. `rfd` goes slightly beyond "foundations", but avoids writing a file browser.
+
+## People
+Off until the user turns it on. Everything happens on this computer, and no photo or number of a face is ever sent.
+
+- **Models** (`crates/faces`): `YuNet` finds faces and is in the program (0.23 MB). `Sface` turns an upright face into 128 numbers and is downloaded when the user presses the button. Both run on the processor with `rten`. The rest of the program knows only the traits `Finder` and `Describer`, so another model needs an entry in `MODELS` and nothing else. `sample::Colors` stands for them in tests.
+- **Looking** (`people.rs` in `engine`): after the thumbnails are made, photos are looked at in 1600 pixels, a batch of 16 at a time with the lowest priority. Of several files of one picture only the one that is shown.
+- **What is stored**: faces, their places and what the user said about them are in the catalog (format 27) and in its backups. The numbers are in `faces.db`, because they can be made again; those of another model are thrown away.
+- **People are groups**: a person is a value of the field `Person`, so search, renaming, merging and separating work as for all others. A face keeps the number of the value that the user named, and `People::now` follows merges, so separating two people separates their faces as well.
+- **Guessing** (`who.rs`): a face is compared with the ones that the user confirmed, never with guesses, or a mistake would feed itself. Each "this is not Anna" makes the limit for Anna stricter. Faces that are like no known person are put together by likeness.
+- **Forgetting** turns it off and deletes all faces and numbers. The groups stay. Backups from before still have them.
+
+## Going online
+Two things, both only if the user wants them: looking for new versions, and downloading a model. All of it goes through `crates/online`, which allows only the hosts of GitHub, limits every size, and checks the SHA-256 of a file before it gets its name. Nothing about the user or the library is in a request.
+
+- **New versions** (`update.rs`): asks GitHub once a day, tells the user, and installs after one click. The program is replaced only by a complete file with the right hash, a backup of the library is made first, and it is used from the next start on. On phones the system does that.
 
 ## Lightroom
 A catalog (`.lrcat`) can be imported once or stay linked. The user chooses. Photos, stars, color labels, flags, keywords and collections are taken over; collections become groups.

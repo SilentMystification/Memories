@@ -371,6 +371,7 @@ impl Resolving {
                         photo: *photo,
                         pixels,
                         rect: picture,
+                        part: None,
                     });
                     lines
                 }

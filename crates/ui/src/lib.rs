@@ -26,6 +26,7 @@ mod notices;
 mod originals;
 mod overlay;
 mod panel;
+mod people;
 mod photos;
 mod picker;
 mod promise;

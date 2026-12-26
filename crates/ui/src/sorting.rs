@@ -324,6 +324,7 @@ impl Sorter {
                 photo,
                 pixels,
                 rect,
+                part: None,
             })
         };
         let mut out = Vec::new();

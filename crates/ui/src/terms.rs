@@ -65,6 +65,7 @@ fn icon(filter: &str) -> Icon {
         "stars" | "star" | "rating" => Icon::Star,
         "is" | "flag" | "status" => Icon::Check,
         "mp" | "megapixels" | "mb" | "size" | "width" | "height" => Icon::ShowAll,
+        "person" | "people" => Icon::Person,
         // Keywords, groups, colors, and what the user has added.
         _ => Icon::Tag,
     }

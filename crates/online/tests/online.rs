@@ -203,6 +203,19 @@ fn github_answers_as_expected() {
     let release = online.newer("0.0.1").unwrap().expect("a release");
     assert!(release.version.split('.').count() == 3, "{release:?}");
     assert_eq!(online.newer("999.0.0"), Ok(None));
+    // The models for faces are where the program looks for them.
+    for model in memories_faces::MODELS {
+        let dir = tempfile::tempdir().unwrap();
+        let wanted = Wanted {
+            hash: model.hash,
+            bytes: model.bytes,
+        };
+        let to = dir.path().join(model.file);
+        online
+            .file(model.address, wanted, &to, &mut |_| true)
+            .unwrap();
+        memories_faces::Sface::open(&to, model.id, model.name).unwrap();
+    }
 }
 
 /// The promise to the user: no other part of the program can go online.

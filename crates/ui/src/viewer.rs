@@ -18,6 +18,7 @@ use crate::merges::{self, Merges};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::notices::Offer;
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
+use crate::people::{self, PeopleView};
 use crate::photos::{
     absent, group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look,
     Place, Plan,
@@ -42,13 +43,13 @@ use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
-use memories_engine::Example;
 use memories_engine::{
     fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup, Compared,
     Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
     OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
     CAN_REMOVE, MAIN_VIEW,
 };
+use memories_engine::{AboutFaces, Example, PeopleGuess};
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
 use memories_profile::scope;
@@ -263,6 +264,8 @@ pub struct Viewer {
     resolving: Option<Resolving>,
     /// What was merged into a group, in front of everything.
     merges: Option<Merges>,
+    /// Who is in the photos.
+    people: Option<PeopleView>,
     /// Photos one after the other, in front of everything.
     show: Option<Show>,
     /// The photos on a map, in front of everything but a slideshow.
@@ -380,6 +383,7 @@ impl Viewer {
             opened: 0.0,
             resolving: None,
             merges: None,
+            people: None,
             examples: Default::default(),
             wants_examples: false,
             terms: Terms::new(&Default::default()),
@@ -672,6 +676,9 @@ impl Viewer {
         self.choosing.renew(&scene);
         self.terms = Terms::new(&scene.snapshot.fields);
         if let Some(own) = &mut self.merges {
+            own.renew(&scene);
+        }
+        if let Some(own) = &mut self.people {
             own.renew(&scene);
         }
         self.described = None;
@@ -1034,6 +1041,72 @@ impl Viewer {
         self.merges = Some(Merges::new(&self.scene, value));
     }
 
+    /// Shows everyone who is known, or the faces of one photo.
+    fn open_people(&mut self, shared: &Shared, photo: Option<PhotoId>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        let guess = shared.people.clone();
+        self.people = Some(PeopleView::new(&self.scene, guess, photo));
+    }
+
+    pub(crate) fn people_guessed(&mut self, guess: &Arc<PeopleGuess>) {
+        if let Some(own) = &mut self.people {
+            own.guessed(guess.clone(), &self.scene);
+        }
+    }
+
+    fn people_act(&mut self, shared: &mut Shared, act: people::Act) {
+        self.interaction.focus = None;
+        let scene = self.scene.clone();
+        let own = self.people.as_mut();
+        let name = |value: u32| {
+            let known = scene.snapshot.fields.value(value);
+            known.map_or(String::new(), |value| value.name.clone())
+        };
+        match own.and_then(|own| own.act(act, &scene)) {
+            None => {}
+            Some(people::Order::Tell(faces, about)) => shared.engine.tell_faces(faces, about),
+            Some(people::Order::AskName(faces)) => {
+                self.pick(Purpose::Faces(faces), "Who is this?".into(), String::new());
+            }
+            Some(people::Order::Search(text)) => shared.engine.search(&text),
+            Some(people::Order::Rename(value)) => self.pick_name(value),
+            Some(people::Order::Same(value)) => {
+                let title = format!("Who is the same person as {}?", name(value));
+                self.pick(Purpose::MergeInto(value), title, String::new());
+            }
+            Some(people::Order::Merges(value)) => self.open_merges(value),
+        }
+    }
+
+    fn people_key(&mut self, shared: &mut Shared, key: Key) {
+        let act = match key {
+            Key::Tab(backwards) => return self.interaction.move_focus(backwards),
+            Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => {
+                self.interaction.focus = None;
+                return;
+            }
+            Key::Escape => people::Act::Back,
+            Key::Enter | Key::Space => {
+                // Only what was chosen with Tab. There is no usual answer.
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+                return;
+            }
+            Key::Left | Key::Right => people::Act::Tab(key == Key::Right),
+            Key::Up | Key::Down => people::Act::Page(key == Key::Down),
+            Key::Undo => return shared.engine.undo(),
+            Key::Redo => return shared.engine.redo(),
+            _ => return,
+        };
+        self.people_act(shared, act);
+    }
+
     /// They were not saved, so they are still a draft.
     pub(crate) fn merges_refused(&mut self) {
         if let Some(own) = &mut self.merges {
@@ -1124,7 +1197,7 @@ impl Viewer {
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
         let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
-        let map = map || self.merges.is_some();
+        let map = map || self.merges.is_some() || self.people.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 
@@ -1508,6 +1581,7 @@ impl Viewer {
             photo,
             pixels: (photos.width[row].max(1), photos.height[row].max(1)),
             rect: Rect::new(0.0, 0.0, w, h),
+            part: None,
         })
     }
 
@@ -2327,6 +2401,13 @@ impl Viewer {
                     shared.engine.change_merges(own.save(&self.scene));
                 }
             }
+            Answer::Faces(faces, name) => {
+                shared.engine.tell_faces(faces, AboutFaces::Are(name));
+                if let Some(own) = &mut self.people {
+                    own.act(people::Act::ChooseNone, &self.scene);
+                }
+            }
+            Answer::ForgetFaces => shared.engine.forget_faces(),
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
@@ -2817,6 +2898,10 @@ impl Viewer {
                 self.pick(Purpose::MergeInto(value), title, String::new());
             }
             Choice::Merges(value) => self.open_merges(value),
+            Choice::Faces(index) => {
+                let photo = self.scene.photo_id(index);
+                self.open_people(shared, Some(photo));
+            }
             Choice::Delete(value) => {
                 let known = self.scene.snapshot.fields.value(value);
                 let name = known.map_or("", |value| value.name.as_str());
@@ -3064,6 +3149,9 @@ impl Viewer {
         }
         if self.merges.as_ref().is_some_and(Merges::is_open) {
             return self.merges_key(shared, key);
+        }
+        if self.people.as_ref().is_some_and(PeopleView::is_open) {
+            return self.people_key(shared, key);
         }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
@@ -3359,6 +3447,10 @@ impl Viewer {
             busy |= own.update(seconds);
         }
         self.merges.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.people {
+            busy |= own.update(seconds);
+        }
+        self.people.take_if(|own| own.is_gone());
         if let Some(editor) = &mut self.editor {
             // The photo behind it looks the same once it has arrived.
             let photo = editor.photo;
@@ -3537,8 +3629,18 @@ impl Viewer {
             let shown = own.pictures();
             plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
         }
+        let there = |own: &&PeopleView| own.covers() && shared.absence.is_none();
+        let people = self.people.as_ref().filter(there);
+        if let Some(own) = people {
+            let max = shared.preferences.settings.max_thumb;
+            let places = own.places.iter().map(|place| (*place, own.pictures()));
+            let places: Vec<_> = places.collect();
+            plan = shared
+                .photos
+                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
+        }
         let negative = resolving.and_then(Resolving::quad);
-        let resolving = resolving.is_some() || merges.is_some();
+        let resolving = resolving.is_some() || merges.is_some() || people.is_some();
         let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
         let editing = edited.and_then(Editor::quad);
         if edited.is_some_and(Editor::covers) {
@@ -4415,6 +4517,38 @@ impl Viewer {
             }
             return;
         }
+        if let Some(own) = &mut self.people {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            ui.shapes.effect(Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.opacity(),
+            });
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, &self.scene, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            self.review_shapes = ui.shapes.list.len() as u32;
+            // The question for a name, and whether two become one, are in front of it.
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut();
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            let dialog = self.dialog.as_mut();
+            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
+            ui.finish();
+            if let Some(answer) = answer.or(other) {
+                self.answer(shared, answer);
+            }
+            if let Some(act) = act {
+                self.people_act(shared, act);
+            }
+            return;
+        }
         if let Some(own) = &mut self.show {
             let window = Rect::new(0.0, 0.0, w, h);
             if own.covers() {
@@ -4686,6 +4820,8 @@ impl Viewer {
                 update: shared.update.as_ref(),
                 searched: self.examples.iter().any(|example| example.times > 0),
                 merged: merges::count(&self.scene),
+                face_model: shared.face_model.as_ref(),
+                faces: !self.scene.snapshot.photos.faces.is_empty(),
                 backups: &shared.backups,
             };
             let snapshot = &self.scene.snapshot;
@@ -4859,6 +4995,15 @@ impl Viewer {
                 if let Some(value) = merges::first(&self.scene) {
                     self.open_merges(value);
                 }
+            }
+            Some(Change::People) => self.open_people(shared, None),
+            Some(Change::FaceModel) => shared.go_on_with_face_model(),
+            Some(Change::ForgetFaces) => {
+                let ask = Ask::new("Forget all faces?", "Keep")
+                    .text("What was found and what you said about faces is deleted")
+                    .text("The groups of people stay. This cannot be undone")
+                    .button("Forget", Answer::ForgetFaces);
+                self.ask(shared, ask);
             }
             Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {

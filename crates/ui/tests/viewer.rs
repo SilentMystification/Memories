@@ -12,6 +12,7 @@ use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, StereoMode,
     Viewer,
 };
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use PointerKind::{Mouse, Touch};
@@ -92,19 +93,42 @@ impl Test {
     }
 
     fn with(pixels: [u32; 2], binned: bool) -> Option<Self> {
+        let write = |photos: &Path| {
+            for seed in 0..9 {
+                let file = jpeg(&JpegSpec {
+                    width: 900,
+                    height: 600,
+                    seed,
+                    ..Default::default()
+                });
+                std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
+            }
+        };
+        Self::with_photos(pixels, 9, write, move |dir| {
+            let data = dir.join("data");
+            if !binned {
+                return Engine::start(data, GpuImport::Off, Arc::new(|| {}));
+            }
+            // Never the one of this computer.
+            let bin = dir.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
+            Engine::with_bin(data, GpuImport::Off, bin, Arc::new(|| {}))
+        })
+    }
+
+    /// `write` makes so many photos in a folder.
+    fn with_photos(
+        pixels: [u32; 2],
+        count: usize,
+        write: impl Fn(&Path),
+        start: impl Fn(&Path) -> Engine,
+    ) -> Option<Self> {
         let gpu = Gpu::for_test()?;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos).unwrap();
-        for seed in 0..9 {
-            let file = jpeg(&JpegSpec {
-                width: 900,
-                height: 600,
-                seed,
-                ..Default::default()
-            });
-            std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
-        }
+        write(&photos);
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -120,16 +144,7 @@ impl Test {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let bin = dir.path().join("bin");
-        let engine = if binned {
-            // Never the one of this computer.
-            std::fs::create_dir(&bin).unwrap();
-            let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
-            let data = dir.path().join("data");
-            Engine::with_bin(data, GpuImport::Off, bin, Arc::new(|| {}))
-        } else {
-            Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}))
-        };
+        let engine = start(dir.path());
         engine.add_folder(photos.clone());
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
@@ -150,11 +165,12 @@ impl Test {
             _dir: dir,
         };
         test.until("import", |t| {
-            t.shared.progress().thumbs_done == 9 && t.viewer.scene().base.len() == 9
+            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == count
         });
         // The notice about the result comes and goes, quickly here.
         test.step = 0.2;
-        test.until("notice", |t| t.titles() == ["9 photos added"]);
+        let title = format!("{count} photos added");
+        test.until("notice", |t| t.titles() == [title.as_str()]);
         test.until("no notice", |t| t.titles().is_empty());
         test.step = 1.0 / 60.0;
         test.rest();
@@ -7395,4 +7411,184 @@ fn a_new_version_is_only_looked_for_if_the_user_wants_it() {
         test.input(Input::Key(Key::Escape));
         test.rest();
     }
+}
+
+/// A picture of one color for each person, from left to right.
+fn write_faces(path: &Path, faces: &[[u8; 3]]) {
+    let (width, height) = (300 * faces.len() as u32, 300);
+    let file = std::fs::File::create(path).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    let row: Vec<u8> = faces.iter().flat_map(|face| face.repeat(300)).collect();
+    writer.write_image_data(&row.repeat(300)).unwrap();
+    writer.finish().unwrap();
+}
+
+#[test]
+fn people_are_named_confirmed_and_denied() {
+    std::thread::scope(|threads| {
+        for kind in [Mouse, Touch] {
+            threads.spawn(move || name_people(kind));
+        }
+    });
+}
+
+fn name_people(kind: PointerKind) {
+    use memories_engine::{face_model, FACE_MODELS};
+    use memories_faces::sample::Colors;
+    const FACES: u64 = 1734;
+    const FACE_MODEL: u64 = 1769;
+    const FORGET_FACES: u64 = 1662;
+    const PEOPLE: u64 = 1768;
+    const CLOSE: u64 = 1900;
+    const BACK: u64 = 1901;
+    const TABS: u64 = 1902;
+    const NAME: u64 = 1906;
+    const YES: u64 = 1907;
+    const NO: u64 = 1908;
+    const IGNORE: u64 = 1909;
+    const LEAVE_OUT: u64 = 1910;
+    const TILES: u64 = 2000;
+    let write = |photos: &Path| {
+        let (red, green) = (|n: u8| [200 + n, 0, 0], |n: u8| [0, 200 + n, 0]);
+        let blue = |n: u8| [0, 0, 200 + n];
+        let all: [&[[u8; 3]]; 6] = [
+            &[red(1), green(1)],
+            &[red(2)],
+            &[red(3), blue(3)],
+            &[green(4)],
+            &[green(5), blue(5)],
+            &[red(6), green(6), blue(6)],
+        ];
+        for (i, faces) in all.iter().enumerate() {
+            write_faces(&photos.join(format!("{i}.png")), faces);
+        }
+    };
+    let start = |dir: &Path| {
+        let models: memories_engine::OpenFaces =
+            Arc::new(|_, _| Ok((Box::new(Colors), Box::new(Colors))));
+        Engine::with_faces(dir.join("data"), GpuImport::Off, models, Arc::new(|| {}))
+    };
+    let Some(mut test) = Test::with_photos(SIZE, 6, write, start) else {
+        return;
+    };
+    assert_eq!(
+        face_model(&test.shared.preferences().face_model),
+        &FACE_MODELS[0]
+    );
+    let photos = |t: &Test, name: &str| {
+        let person = t.viewer.scene().snapshot.fields.person(name);
+        person.map_or(0, |person| person.photos.len())
+    };
+    let color = |test: &mut Test, tile: u64| {
+        test.rest();
+        let [x, y] = test.center(TILES + tile);
+        // Above the name, and beside the middle.
+        let pixels = test.pixels();
+        let at = pixels
+            [(y as usize - 20) * (SIZE[0] * 4).next_multiple_of(256) as usize / 4 + x as usize];
+        let [r, g, b, _] = at.to_le_bytes();
+        (0..3).max_by_key(|i| [r, g, b][*i]).unwrap()
+    };
+
+    // Off until the user wants it.
+    let library = |test: &mut Test, kind| {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.tap_control(kind, SETTINGS);
+        test.rest();
+        // The tab of the library.
+        test.tap_control(kind, 82);
+        test.rest();
+    };
+    library(&mut test, kind);
+    assert!(!test.there(FACE_MODEL) && !test.there(FORGET_FACES));
+    test.tap_control(kind, PEOPLE);
+    test.until("the faces", |t| {
+        t.viewer.scene().snapshot.photos.faces.len() == 11
+    });
+    test.rest();
+    test.tap_control(kind, FACE_MODEL);
+    test.until("the groups", |t| t.there(TILES + 2));
+    // Three people without a name, the most frequent ones first.
+    assert!(!test.there(TILES + 3) && !test.there(NAME));
+    let first = color(&mut test, 0);
+    assert_eq!(color(&mut test, 2), 2);
+    test.tap_control(kind, TILES);
+    assert_eq!(color(&mut test, 3), first, "the same person");
+    // One is left out, and the others get a name.
+    test.tap_control(kind, TILES + 1);
+    test.tap_control(kind, LEAVE_OUT);
+    assert!(!test.there(TILES + 3));
+    test.tap_control(kind, NAME);
+    test.write("Ruby");
+    test.input(Input::Key(Key::Enter));
+    test.until("Ruby", |t| photos(t, "Ruby") == 3);
+    test.rest();
+    // The one that was left out is a guess for her now.
+    test.tap_control(kind, TABS);
+    test.until("the guess", |t| t.there(TILES) && !t.there(TILES + 1));
+    test.tap_control(kind, TILES);
+    test.until("to check", |t| t.there(YES));
+    assert_eq!(color(&mut test, 0), first);
+    test.tap_control(kind, YES);
+    test.until("all of her", |t| photos(t, "Ruby") == 4);
+    test.rest();
+    assert!(
+        !test.there(YES) && test.there(TILES + 3),
+        "nothing to check"
+    );
+    // One was a mistake.
+    test.tap_control(kind, TILES + 2);
+    test.tap_control(kind, NO);
+    test.until("one less", |t| photos(t, "Ruby") == 3);
+    test.input(Input::Key(Key::Undo));
+    test.until("undone", |t| photos(t, "Ruby") == 4);
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(BACK), "everyone");
+
+    // Those whom nobody knows are not shown any more.
+    test.tap_control(kind, TABS + 1);
+    test.until("two", |t| t.there(TILES + 1) && !t.there(TILES + 2));
+    test.tap_control(kind, TILES + 1);
+    test.tap_control(kind, IGNORE);
+    test.until("one", |t| t.there(TILES) && !t.there(TILES + 1));
+    test.tap_control(kind, CLOSE);
+    test.rest();
+    assert!(!test.there(CLOSE));
+
+    // From a photo.
+    let scene = test.viewer.scene();
+    let both =
+        (0..6).find(|i| scene.snapshot.photos.width[scene.layout.photos[*i].row as usize] == 900);
+    let at = test.viewer.photo_position(both.unwrap());
+    test.menu(kind, at);
+    test.tap_control(kind, FACES);
+    test.rest();
+    assert!(
+        test.there(TILES + 1) && !test.there(TILES + 2),
+        "one is ignored"
+    );
+    test.tap_control(kind, TILES + 1);
+    test.tap_control(kind, NAME);
+    test.write("Gina");
+    test.input(Input::Key(Key::Enter));
+    test.until("Gina", |t| photos(t, "Gina") == 1);
+    test.rest();
+    test.tap_control(kind, CLOSE);
+    test.rest();
+
+    // Everything is forgotten, but the groups stay until they are deleted.
+    library(&mut test, kind);
+    test.tap_control(kind, FORGET_FACES);
+    test.rest();
+    assert!(test.viewer.has_question());
+    test.tap_control(kind, ROWS + 1);
+    test.until("nothing", |t| {
+        t.viewer.scene().snapshot.photos.faces.is_empty() && !t.shared.preferences().people
+    });
+    assert_eq!((photos(&test, "Ruby"), photos(&test, "Gina")), (4, 1));
 }

@@ -13,6 +13,7 @@ use crate::gpu_import::{self, Importers, Prepared};
 use crate::habits::Habits;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
+use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
 use crate::review::{self, Records, Removal, Step};
@@ -25,6 +26,7 @@ use crate::trips::Trips;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
+use crate::FaceModel;
 use crate::{Event, Original, Pins, Scene, Update, ViewId, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
@@ -160,6 +162,15 @@ pub(crate) enum Work {
     /// Whether the drives of missing folders are back.
     Drives,
     /// Searches the folder of a photo, and all others that are missing.
+    /// Downloads this model for faces, unless it is stopped.
+    FetchFaceModel(String, Arc<AtomicBool>),
+    /// Loads this model, or puts away the one that is loaded.
+    OpenFaces(Option<String>),
+    /// Of all photos, also what the user said about them.
+    ForgetFaces,
+    /// Looks for faces in the next photos after this one, except in files that are not shown.
+    Faces(PhotoId, Arc<Scene>),
+    GuessPeople,
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
     LookForUpdate(String, bool),
     /// Puts a version in the place of this file, unless it is stopped.
@@ -236,6 +247,11 @@ impl Work {
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Drives => "look for drives",
+            Work::FetchFaceModel(..) => "fetch a model",
+            Work::OpenFaces(_) => "load models",
+            Work::ForgetFaces => "forget faces",
+            Work::Faces(..) => "look for faces",
+            Work::GuessPeople => "guess people",
             Work::LookForUpdate(..) => "look for a new version",
             Work::InstallUpdate(..) => "install a new version",
             Work::Examples(..) => "suggest searches",
@@ -319,6 +335,9 @@ pub(crate) struct Context {
     /// Only those that can be taken away.
     pub removable: ListVolumes,
     pub bin: OpenBin,
+    pub open_faces: OpenFaces,
+    /// The models for faces, while the user wants them to be used.
+    pub eyes: Mutex<Option<Arc<Eyes>>>,
     /// See [`crate::Progress::found`].
     pub found: Arc<AtomicUsize>,
     /// See [`crate::Progress::file`].
@@ -404,6 +423,39 @@ impl Context {
     fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
+            Work::FetchFaceModel(id, stop) => {
+                let news = self.fetch_face_model(memories_faces::model(id), stop);
+                self.done(Command::FaceModelFetched(id.clone(), news));
+            }
+            Work::OpenFaces(model) => {
+                // The old ones go first, so that not both need memory.
+                *self.eyes.lock().unwrap_or_else(PoisonError::into_inner) = None;
+                if let Some(model) = model {
+                    let model = memories_faces::model(model);
+                    self.done(Command::FacesOpened(self.open_eyes(model)));
+                }
+            }
+            Work::ForgetFaces => {
+                let result = self.forget_faces();
+                self.done(Command::FacesForgotten(result));
+            }
+            Work::Faces(after, scene) => {
+                let mut new = false;
+                let last =
+                    self.guarded(|| self.look_for_faces(*after, scene, &mut new, &cancelled));
+                self.done(Command::FacesLooked(last, new));
+            }
+            Work::GuessPeople => {
+                let found = self.guarded(|| {
+                    let eyes = self.eyes()?;
+                    let snapshot = self.catalog.snapshot();
+                    let faces = &snapshot.photos.faces;
+                    let guesses = guess_people(&eyes, faces, &snapshot.fields, &cancelled)?;
+                    let looked = self.catalog.seen_faces().unwrap_or_default();
+                    Some(Arc::new(PeopleGuess { guesses, looked }))
+                });
+                self.done(Command::PeopleGuessed(found));
+            }
             Work::LookForUpdate(this, asked) => {
                 let found = Online::new().newer(this);
                 self.done(Command::LookedForUpdate(found.is_ok()));
@@ -979,6 +1031,124 @@ impl Context {
             stop?;
         }
         Ok(())
+    }
+
+    fn eyes(&self) -> Option<Arc<Eyes>> {
+        let eyes = self.eyes.lock().unwrap_or_else(PoisonError::into_inner);
+        eyes.clone()
+    }
+
+    fn fetch_face_model(&self, model: &FaceModel, stop: &AtomicBool) -> FaceModelNews {
+        let wanted = memories_online::Wanted {
+            hash: model.hash,
+            bytes: model.bytes,
+        };
+        let mut told = -1.0;
+        let mut progress = |bytes: u64| {
+            let share = bytes as f32 / model.bytes as f32;
+            if share - told >= 0.01 {
+                told = share;
+                self.event(Event::FaceModel(FaceModelNews::Loading(share)));
+            }
+            !stop.load(Relaxed)
+        };
+        let to = people::file_of(&self.library, model);
+        match Online::new().file(model.address, wanted, &to, &mut progress) {
+            Ok(()) => FaceModelNews::Ready,
+            Err(memories_online::Error::Stopped) => FaceModelNews::Missing,
+            Err(error) => FaceModelNews::Failed(error.to_string()),
+        }
+    }
+
+    /// Returns whether all photos have to be looked at again.
+    fn open_eyes(&self, model: &FaceModel) -> Result<bool, FaceModelNews> {
+        let there = people::file_of(&self.library, model).exists();
+        let failed = |error| match there {
+            true => FaceModelNews::Failed(error),
+            false => FaceModelNews::Missing,
+        };
+        let opened = Eyes::open(&self.library, model, &self.open_faces);
+        let eyes = opened.map_err(failed)?;
+        let store = |error: Error| FaceModelNews::Failed(error.to_string());
+        let faces = self.catalog.snapshot().photos.faces.clone();
+        eyes.numbers.clear_up(&faces).map_err(store)?;
+        // Numbers of another model were thrown away, or the file was lost.
+        let known = eyes.numbers.all().map_err(store)?;
+        let again = faces.keys().any(|face| !known.contains_key(face));
+        if again {
+            self.catalog.forget_faces(false).wait().map_err(store)?;
+        }
+        *self.eyes.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(eyes));
+        Ok(again)
+    }
+
+    fn forget_faces(&self) -> Result<(), Error> {
+        use memories_catalog::FaceNumbers;
+        let mut eyes = self.eyes.lock().unwrap_or_else(PoisonError::into_inner);
+        *eyes = None;
+        self.catalog.forget_faces(true).wait()?;
+        FaceNumbers::forget(&self.library.join(FaceNumbers::FILE))
+    }
+
+    fn look_for_faces(
+        &self,
+        after: PhotoId,
+        scene: &Scene,
+        new: &mut bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<PhotoId> {
+        const BATCH: u32 = 16;
+        let eyes = self.eyes()?;
+        let photos = self.catalog.unseen_faces(after, BATCH).ok()?;
+        let last = photos.last()?.photo;
+        let hidden = |photo: PhotoId| {
+            let mut sets = scene.versions.values();
+            sets.any(|all| all[1..].contains(&photo))
+        };
+        for photo in photos {
+            if cancelled() {
+                return None;
+            }
+            // The file that is shown stands for the others.
+            if hidden(photo.photo) {
+                continue;
+            }
+            let image = read_once(&photo.path).and_then(|file| decode(&file, people::LONGEST));
+            // One that cannot be read now is tried again after the next scan.
+            let Some(image) = image else { continue };
+            let image = image.image;
+            let longest = image.width.max(image.height);
+            let image = match longest > people::LONGEST {
+                true => {
+                    let small = |side: u32| {
+                        let side = side as u64 * people::LONGEST as u64 / longest as u64;
+                        (side as u32).max(1)
+                    };
+                    image.shrunk(small(image.width), small(image.height))
+                }
+                false => image,
+            };
+            let found = match self.guarded(|| Some(eyes.look(&image))) {
+                Some(Ok(found)) => found,
+                Some(Err(error)) => {
+                    warn!("no faces in photo {}: {error}", photo.photo.0);
+                    Vec::new()
+                }
+                None => Vec::new(),
+            };
+            *new |= !found.is_empty();
+            let (faces, numbers): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+            let looked = vec![(photo.photo, photo.source_key, faces)];
+            // Nothing is stored any more after the user has turned it off or forgets all of it.
+            let now = self.eyes.lock().unwrap_or_else(PoisonError::into_inner);
+            if !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &eyes)) {
+                return None;
+            }
+            let ids = self.catalog.set_faces(looked).wait().ok()?;
+            let numbers = ids.into_iter().flatten().zip(numbers);
+            eyes.numbers.put(&numbers.collect::<Vec<_>>()).ok()?;
+        }
+        Some(last)
     }
 
     fn install_update(&self, release: &Release, program: &Path, stop: &AtomicBool) -> Update {

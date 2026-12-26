@@ -6,7 +6,7 @@ use crate::prompts::Prompt;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::Update;
+use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS};
 use memories_engine::{
     Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
     Spread, ThumbSize,
@@ -59,6 +59,11 @@ pub enum Change {
     Update,
     /// Show what was merged into groups.
     Merges,
+    /// Show who is in the photos.
+    People,
+    /// Download the model for faces, or stop that.
+    FaceModel,
+    ForgetFaces,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -184,7 +189,16 @@ const FORGET: Id = 1764;
 const REMEMBER: Id = 1765;
 const UPDATES: Id = 1766;
 const UPDATE: Id = 1767;
+const PEOPLE: Id = 1768;
+const FACE_MODEL: Id = 1769;
+const FORGET_FACES: Id = 1662;
+const CHOOSE_MODEL: Id = 1663;
 const TIMELINE: Id = 1610;
+
+/// For downloads, rounded up.
+fn megabytes(bytes: u64) -> u64 {
+    bytes.div_ceil(1_000_000)
+}
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
@@ -215,6 +229,9 @@ pub struct Shown<'a> {
     pub searched: bool,
     /// Groups that others were merged into.
     pub merged: usize,
+    pub face_model: Option<&'a FaceModelNews>,
+    /// Some were found.
+    pub faces: bool,
     /// The latest first.
     pub backups: &'a [Backup],
 }
@@ -848,6 +865,67 @@ impl Panel {
                     let forget = Rect::new(left, y, width, target);
                     if ui.button(FORGET, forget, None, "Forget my searches", false) {
                         change = Some(Change::ForgetSearches);
+                    }
+                    y += target + gap;
+                }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let (name, note) = (
+                    "Recognize people",
+                    "On this computer only. No photo is ever sent",
+                );
+                if ui.toggle(PEOPLE, toggle, name, note, preferences.people) {
+                    let mut new = preferences.clone();
+                    new.people = !new.people;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
+                if preferences.people {
+                    let own = face_model(&preferences.face_model);
+                    for (i, model) in FACE_MODELS.iter().enumerate() {
+                        let rect = Rect::new(left, y, width, 56.0 * s);
+                        let label = format!("{}  ·  {} MB", model.name, megabytes(model.bytes));
+                        let id = CHOOSE_MODEL + i as Id;
+                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
+                            && model.id != own.id
+                        {
+                            let mut new = preferences.clone();
+                            new.face_model = model.id.into();
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += rect.h + gap;
+                    }
+                    let rect = Rect::new(left, y, width, target);
+                    let ready = matches!(shared.face_model, Some(FaceModelNews::Ready));
+                    let label = match shared.face_model {
+                        Some(FaceModelNews::Ready) => "People…".into(),
+                        Some(FaceModelNews::Loading(share)) => {
+                            format!("Downloading: {:.0} %. Stop", share * 100.0)
+                        }
+                        Some(FaceModelNews::Failed(_)) => {
+                            "It was not possible. Download again".into()
+                        }
+                        Some(FaceModelNews::Missing) => {
+                            format!("Download {} from GitHub", own.name)
+                        }
+                        None => "Loading the model…".into(),
+                    };
+                    let waits = shared.face_model.is_none();
+                    let main =
+                        !waits && !matches!(shared.face_model, Some(FaceModelNews::Loading(_)));
+                    if waits {
+                        ui.blocked_button(rect, &label);
+                    } else if ui.button(FACE_MODEL, rect, None, &label, main) {
+                        change = Some(match ready {
+                            true => Change::People,
+                            false => Change::FaceModel,
+                        });
+                    }
+                    y += target + gap;
+                }
+                if shared.faces {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(FORGET_FACES, rect, None, "Forget all faces…", false) {
+                        change = Some(Change::ForgetFaces);
                     }
                     y += target + gap;
                 }

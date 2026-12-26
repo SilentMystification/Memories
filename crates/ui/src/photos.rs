@@ -44,6 +44,18 @@ const IN_USE: f64 = 0.25;
 const UPLOAD_BUDGET: usize = 8 << 20;
 /// Limits for decoded originals on the GPU.
 const MAX_ORIGINALS: usize = 32;
+/// The longest side of an original of which only a part is shown.
+const PART_PX: f32 = if cfg!(any(target_os = "android", target_os = "ios")) {
+    800.0
+} else {
+    1600.0
+};
+/// Most such parts at a time that are from originals.
+const MOST_PARTS: usize = if cfg!(any(target_os = "android", target_os = "ios")) {
+    12
+} else {
+    24
+};
 /// Most originals that are loaded for one view.
 const MAX_REQUESTED: usize = 12;
 
@@ -508,6 +520,22 @@ pub struct Place {
     /// Of the file. Unknown if one of them is 0.
     pub pixels: (u32, u32),
     pub rect: Rect,
+    /// Only this part of the file, without the changes of the user: left, top, right and
+    /// bottom in 65535ths. `pixels` is then the size of all of it.
+    pub part: Option<[u16; 4]>,
+}
+
+impl Place {
+    /// The size of what is seen in the window, and how large the longest side of all of the
+    /// photo would be then.
+    fn size(&self) -> ([f32; 2], f32) {
+        let (w, h) = (self.pixels.0 as f32, self.pixels.1 as f32);
+        let [left, top, right, bottom] = self.part.unwrap_or([0, 0, u16::MAX, u16::MAX]);
+        let share = |from: u16, to: u16| to.saturating_sub(from).max(1) as f32 / u16::MAX as f32;
+        let (seen_w, seen_h) = (w * share(left, right), h * share(top, bottom));
+        let scale = (self.rect.w / seen_w).min(self.rect.h / seen_h);
+        ([seen_w * scale, seen_h * scale], w.max(h) * scale)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1383,10 +1411,8 @@ impl Photos {
         };
         let known = |place: &&Place| place.pixels.0 > 0 && place.pixels.1 > 0;
         for (rank, place) in places.iter().filter(known).enumerate() {
-            let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
-            let scale = (place.rect.w / w).min(place.rect.h / h);
-            let size = [w * scale, h * scale];
-            let (best, _) = best_size(max, place.pixels, size[0].max(size[1]));
+            let (size, longest) = place.size();
+            let (best, _) = best_size(max, place.pixels, longest);
             let photo = place.photo;
             let has = |tier: Option<&Tier>| tier.is_some_and(|t| t.slots.contains_key(&photo));
             let versions = &self.versions;
@@ -1418,7 +1444,7 @@ impl Photos {
             plan.busy |= alpha < 1.0;
             let slot = &tier.slots[&photo];
             let (texels, layer) = tier.quad(slot);
-            let (turn, part) = versions.seen(photo, slot.key, 1);
+            let (turn, part) = versions.part(photo, slot.key, 1, place.part);
             let texels = texels.only(part);
             let start = plan.quads.len() as u32;
             plan.quads.push(PhotoQuad {
@@ -1468,11 +1494,23 @@ impl Photos {
     ) -> Plan {
         let mut plan = self.plan_at(gpu, &[], max, now);
         plan.busy |= !self.arriving.is_empty();
+        // Of many faces, those that need it most.
+        let mut parts: Vec<(usize, f32)> = places
+            .iter()
+            .enumerate()
+            .filter(|(_, (place, _))| place.part.is_some())
+            .map(|(i, (place, _))| (i, place.size().1))
+            .collect();
+        parts.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let soft_only: HashSet<usize> = parts.iter().skip(MOST_PARTS).map(|(i, _)| *i).collect();
         for (rank, (place, opacity)) in places.iter().enumerate() {
             let photo = place.photo;
-            let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
-            let scale = (place.rect.w / w).min(place.rect.h / h);
-            let longest = w.max(h) * scale;
+            let (size, longest) = place.size();
+            // Those of a small face would need a lot of memory.
+            let longest = match place.part {
+                Some(_) => longest.min(PART_PX),
+                None => longest,
+            };
             let soft = self.plan_at(gpu, std::slice::from_ref(place), max, now);
             plan.wants.extend(soft.wants.iter().copied());
             let pixels = place.pixels.0.max(place.pixels.1);
@@ -1480,6 +1518,7 @@ impl Photos {
             let px = originals::step(pixels, longest.ceil() as u32);
             // One that came for a smaller place is not sharp enough for a larger one.
             let enough = |(held, full): (u32, bool)| full || held >= px;
+            let more = more && !soft_only.contains(&rank);
             if more && !self.unreadable.contains(&photo) && !self.have(photo).is_some_and(enough) {
                 plan.wants.push(Want {
                     photo,
@@ -1493,7 +1532,7 @@ impl Photos {
                 sharp.last_used = now;
                 sharp.shown.get_or_insert(now);
                 let image = &sharp.image;
-                versions.seen(photo, image.key, image.orientation)
+                versions.part(photo, image.key, image.orientation, place.part)
             });
             let start = plan.quads.len() as u32;
             let (images, quad) = match (sharp, soft.batches.first()) {
@@ -1501,7 +1540,7 @@ impl Photos {
                     let texels = Texels::WHOLE.only(part);
                     let quad = PhotoQuad {
                         center: place.rect.center(),
-                        size: [w * scale, h * scale],
+                        size,
                         uv: texels.uv,
                         bounds: texels.bounds,
                         layer: 0,
@@ -1519,7 +1558,8 @@ impl Photos {
                 (None, None) => continue,
             };
             // No color label either.
-            let turn = quad.turn & 0xFF | BARE;
+            let bare = if place.part.is_some() { 0 } else { BARE };
+            let turn = quad.turn & 0xFF | bare;
             plan.quads.push(PhotoQuad { turn, ..quad });
             plan.batches.push((images, start..start + 1));
         }
