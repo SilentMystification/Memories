@@ -4765,7 +4765,7 @@ fn a_long_menu_has_more_pages_in_a_small_window() {
     let mut seen = std::collections::BTreeSet::<u64>::new();
     let mut pages = 0;
     while pages == 0 || !test.there(MENU_PHOTO) {
-        seen.extend(test.viewer.targets().into_iter().map(|(id, _)| id));
+        seen.extend(test.viewer.targets().iter().map(|(id, _)| id));
         let entry = test.center(MORE);
         test.input(Input::Down(Touch, 7, entry));
         test.input(Input::Up(Touch, 7, entry));
