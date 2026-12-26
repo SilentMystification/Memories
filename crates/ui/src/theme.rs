@@ -237,7 +237,7 @@ impl Own {
 }
 
 /// WCAG contrast ratio.
-fn contrast(a: Color, b: Color) -> f32 {
+pub(crate) fn contrast(a: Color, b: Color) -> f32 {
     let light = |c: Color| {
         let l = |v: f32| {
             if v <= 0.04045 {

@@ -18,6 +18,7 @@ use crate::photos::{
 use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Draw, FrameData, Globals, PhotoQuad};
+use crate::review::{self, Order, Reviewing};
 use crate::shape::Shapes;
 use crate::shared::Shared;
 use crate::stereo::{Eyes, Mode};
@@ -29,8 +30,8 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, PhotoId, Scene,
-    Source, Trouble, View, ViewId, MAIN_VIEW,
+    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, PhotoId, Removed,
+    Review, Scene, Source, Trouble, View, ViewId, MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -218,6 +219,10 @@ pub struct Viewer {
     /// The library in numbers.
     library: Library,
     timeline: Bar,
+    /// Goes through duplicates, in front of everything else.
+    review: Option<Reviewing>,
+    /// How many shapes of the last frame go below its pictures.
+    review_shapes: u32,
     finder: Finder,
     /// Of the open photo, if it is for 3D.
     eyes: Eyes,
@@ -308,6 +313,8 @@ impl Viewer {
             help: Help::default(),
             library: Library::default(),
             timeline: Bar::default(),
+            review: None,
+            review_shapes: 0,
             finder: Finder::default(),
             eyes: Eyes::default(),
             corners: Vec::new(),
@@ -725,11 +732,12 @@ impl Viewer {
                     self.panel.drawer.scroll_by(-dy);
                 } else if self.over_help(self.cursor) {
                     self.help.drawer.scroll_by(-dy);
-                } else {
+                } else if self.review.is_none() {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
                 }
             }
+            Input::Magnify(..) if self.review.is_some() => {}
             Input::Magnify(at, factor) => self.camera.zoom_now(at, factor),
             Input::Secondary(at) => {
                 if !self.interaction.covers(at) {
@@ -756,6 +764,9 @@ impl Viewer {
 
     /// Zooms in on the photo under the mouse, and otherwise around the mouse.
     fn wheel(&mut self, at: Point, factor: f32) {
+        if self.review.is_some() {
+            return;
+        }
         let near = 24.0 * self.scale;
         let same = |from: Point| (from[0] - at[0]).hypot(from[1] - at[1]) < near;
         let known = self.zooming_on.filter(|(_, from)| same(*from));
@@ -811,6 +822,89 @@ impl Viewer {
             Some(Goal::Area([x, y], [w, h])) => self.camera.fly_to(x, y, w, h),
         }
         (self.focused, self.selected) = (None, None);
+    }
+
+    /// Shows the duplicates, or only those of one photo, to remove some of them.
+    fn open_review(&mut self, shared: &Shared, only: Option<PhotoId>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.review = Some(Reviewing::new(only));
+        shared.engine.review_duplicates(only);
+    }
+
+    pub(crate) fn reviewed(&mut self, review: &Arc<Review>) {
+        if let Some(own) = &mut self.review {
+            own.reviewed(review);
+        }
+    }
+
+    pub(crate) fn removed(&mut self, shared: &Shared, result: &Removed) {
+        if let Some(own) = &mut self.review {
+            own.removed(result);
+            shared.engine.review_duplicates(own.only);
+        }
+    }
+
+    fn review_act(&mut self, shared: &mut Shared, act: review::Act) {
+        let Some(own) = &mut self.review else { return };
+        match own.act(act, &shared.progress) {
+            None => {}
+            Some(Order::Close) => {
+                self.review = None;
+                self.interaction.focus = None;
+            }
+            Some(Order::Stop) => shared.engine.stop_removing(),
+            Some(Order::Look) => {
+                self.review = None;
+                shared.engine.find_duplicates();
+            }
+            Some(Order::Ask(files, size, identical)) => {
+                let what = if identical {
+                    "Each of them is the same as one that stays, byte by byte"
+                } else {
+                    "For each of them, another file of the same picture stays"
+                };
+                let question = Question {
+                    prompt: None,
+                    text: format!("Move {} to the {}?", review::amount(size), review::BIN),
+                    note: what,
+                    no: "Cancel",
+                    yes: "Move them",
+                };
+                let then = Answer::RemoveDuplicates(files, identical);
+                self.ask(shared, "Remove duplicates?", question, then);
+            }
+        }
+    }
+
+    /// Keys while duplicates are reviewed. The photos behind cannot be reached.
+    fn review_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(own) = &self.review else { return };
+        let act = match key {
+            Key::Tab(backwards) => return self.interaction.move_focus(backwards),
+            Key::Fullscreen => return self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => {
+                self.interaction.focus = None;
+                return;
+            }
+            Key::Escape => review::Act::Close,
+            Key::Enter => match self.interaction.focus {
+                Some(id) => {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                    return;
+                }
+                None => own.usual(),
+            },
+            Key::Left | Key::Right => review::Act::Turn(key == Key::Right),
+            Key::Up | Key::Down => review::Act::Page(key == Key::Down),
+            Key::Digit(n @ 1..) => review::Act::Toggle(n as usize - 1),
+            Key::Remove => review::Act::Move,
+            _ => return,
+        };
+        self.review_act(shared, act);
     }
 
     fn close_panels(&mut self) {
@@ -1187,6 +1281,13 @@ impl Viewer {
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
             Answer::Restore(backup) => self.actions.push(Action::Restore(backup)),
+            Answer::RemoveDuplicates(files, identical) => {
+                // Only from the review, whose question named their number and size.
+                if let Some(review) = &mut self.review {
+                    review.sent();
+                    shared.engine.remove_duplicates(files, identical);
+                }
+            }
             Answer::ForgetFolder(folder) => shared.engine.remove_folder(folder),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
@@ -1573,6 +1674,11 @@ impl Viewer {
                 };
                 self.open_view(shared, view, window);
             }
+            Choice::Review(index) => {
+                if let Some(photo) = self.scene.photo_at(index) {
+                    self.open_review(shared, Some(photo));
+                }
+            }
             Choice::Group(index) => {
                 self.focused = None;
                 self.show_group(index);
@@ -1693,6 +1799,9 @@ impl Viewer {
             Key::Tab(_) | Key::Enter | Key::Fullscreen => {}
             _ if shared.absence.is_some() => return,
             _ => {}
+        }
+        if self.review.is_some() {
+            return self.review_key(shared, key);
         }
         match key {
             Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
@@ -1844,6 +1953,8 @@ impl Viewer {
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
+            // Only in the review, see `review_key`.
+            Key::Remove => {}
             Key::Search => {}
         }
     }
@@ -2032,7 +2143,20 @@ impl Viewer {
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
-        let mut plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
+        let review = self.review.as_ref().filter(|_| shared.absence.is_none());
+        let mut plan = match review {
+            Some(own) => {
+                let max = shared.preferences.settings.max_thumb;
+                shared.photos.plan_at(&shared.gpu, &own.places, max, now)
+            }
+            None => shared.photos.plan(&shared.gpu, &self.scene, &look),
+        };
+        let reviewing = review.is_some();
+        let shapes_below = if reviewing {
+            self.review_shapes
+        } else {
+            shapes_below
+        };
         busy |= plan.busy;
         busy |= shared.want(self.id, &plan.wants, now);
         let originals = plan.wants.iter().filter_map(|want| match want.source {
@@ -2081,7 +2205,10 @@ impl Viewer {
         };
         let step = scope("frame: draw").of(plan.quads.len());
         let first = plan.quads.len() as u32;
-        let eyes = self.eye_quads(shared, now);
+        let eyes = match reviewing {
+            true => Vec::new(),
+            false => self.eye_quads(shared, now),
+        };
         plan.quads.extend(eyes.iter().map(|(_, quad)| *quad));
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
         let mut draws = shared
@@ -2579,6 +2706,7 @@ impl Viewer {
             }
             Tool::LeaveSearch => shared.engine.search(""),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
+            Tool::Review => self.open_review(shared, None),
             Tool::Help => self.toggle_help(),
             Tool::Timeline => self.toggle_timeline(shared),
             Tool::Settings => self.toggle_settings(),
@@ -2637,6 +2765,27 @@ impl Viewer {
                 Start::New => Some(Action::NewPlace),
                 _ => None,
             }));
+            return;
+        }
+        if let Some(own) = &mut self.review {
+            // What was drawn for the photos behind it would shine through.
+            ui.shapes.clear();
+            let window = Rect::new(0.0, 0.0, w, h);
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, window, inside, &shared.progress);
+            self.review_shapes = ui.shapes.list.len() as u32;
+            // The question is all that can be in front of it.
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut().filter(|picker| !picker.is_search());
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            ui.finish();
+            if let Some(answer) = answer {
+                self.answer(shared, answer);
+            }
+            if let Some(act) = act {
+                self.review_act(shared, act);
+            }
             return;
         }
         if setup {

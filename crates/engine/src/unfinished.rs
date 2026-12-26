@@ -1,7 +1,10 @@
 //! What the user has asked for and is not done yet, in a small file beside the catalog, so
 //! that it goes on after a crash or when the app was closed.
 //!
-//! Only copying, moving and exporting need this. Everything else starts from what is in
+//! The removal of duplicates is noted as well, but does not go on by itself: see
+//! `Coordinator::resume`.
+//!
+//! Only these need this. Everything else starts from what is in
 //! the catalog: folders are looked through again at every start, and files that were not
 //! read and thumbnails that were not made are found by that.
 //!
@@ -11,7 +14,7 @@
 
 use crate::bring::Bring;
 use crate::export::{Export, ExportFormat};
-use memories_core::PhotoId;
+use memories_core::{FolderId, PhotoId};
 use memories_log::warn;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read, Write};
@@ -26,6 +29,18 @@ const LARGEST: u64 = 64 << 20;
 pub(crate) enum Asked {
     Bring(Vec<PathBuf>, Bring, PathBuf),
     Export(Vec<PhotoId>, Export),
+    /// Duplicates on their way to the recycle bin.
+    Remove(Vec<Going>),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Going {
+    pub photo: PhotoId,
+    /// Is shown in its place, if it was shown.
+    pub shown: Option<PhotoId>,
+    pub folder: FolderId,
+    /// Relative to the folder, as the catalog has it.
+    pub path: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,9 +152,21 @@ fn write(entries: &[Entry]) -> String {
         let into = match task {
             Asked::Bring(_, _, into) => into,
             Asked::Export(_, how) => &how.folder,
+            Asked::Remove(_) => Path::new(""),
         };
         let Some(into) = line(into) else { continue };
         match task {
+            Asked::Remove(files) => {
+                out += &format!("remove {process}\n");
+                for file in files {
+                    let Some(path) = line(Path::new(&file.path)) else {
+                        continue;
+                    };
+                    let shown = file.shown.map_or(0, |photo| photo.0);
+                    let (photo, folder) = (file.photo.0, file.folder.0);
+                    out += &format!("file {photo} {shown} {folder} {path}\n");
+                }
+            }
             Asked::Bring(paths, how, _) => {
                 let how = match how {
                     Bring::Reference => "show",
@@ -168,6 +195,18 @@ fn write(entries: &[Entry]) -> String {
     out
 }
 
+fn going(text: &str) -> Option<Going> {
+    let mut parts = text.splitn(4, ' ');
+    let mut number = || parts.next()?.parse::<u64>().ok();
+    let (photo, shown, folder) = (number()?, number()?, number()?);
+    Some(Going {
+        photo: PhotoId(photo),
+        shown: (shown != 0).then_some(PhotoId(shown)),
+        folder: FolderId(folder.try_into().ok()?),
+        path: path(parts.next()?).to_str()?.to_owned(),
+    })
+}
+
 /// Leaves out what is not complete or not understood.
 fn parse(text: &str) -> Vec<Entry> {
     let mut lines = text.lines();
@@ -190,11 +229,12 @@ fn parse(text: &str) -> Vec<Entry> {
                     Asked::Export(photos, how) => {
                         !photos.is_empty() && !how.folder.as_os_str().is_empty()
                     }
+                    Asked::Remove(files) => !files.is_empty(),
                 });
                 out.extend(whole);
                 continue;
             }
-            "into" | "from" | "photo" => {
+            "into" | "from" | "photo" | "file" => {
                 match (word, open.as_mut().map(|entry| &mut entry.task)) {
                     ("into", Some(Asked::Bring(_, _, into))) => *into = path(rest),
                     ("into", Some(Asked::Export(_, how))) => how.folder = path(rest),
@@ -202,10 +242,12 @@ fn parse(text: &str) -> Vec<Entry> {
                     ("photo", Some(Asked::Export(photos, _))) => {
                         photos.extend(rest.parse().ok().map(PhotoId))
                     }
+                    ("file", Some(Asked::Remove(files))) => files.extend(going(rest)),
                     _ => {}
                 }
                 continue;
             }
+            "remove" => number().map(|process| (process, Asked::Remove(Vec::new()))),
             "show" | "copy" | "move" => {
                 let how = match word {
                     "show" => Bring::Reference,
@@ -280,7 +322,7 @@ pub(crate) fn clear(folder: &Path, process: u32) {
 mod tests {
     use super::*;
 
-    fn tasks() -> [Asked; 2] {
+    fn tasks() -> [Asked; 3] {
         let how = Export {
             format: ExportFormat::Png,
             folder: "/out".into(),
@@ -289,9 +331,17 @@ mod tests {
             again: true,
         };
         let paths = vec!["/card/100%0A\nodd".into(), "/b.jpg".into()];
+        let going = |photo, shown: Option<u64>, path: &str| Going {
+            photo: PhotoId(photo),
+            shown: shown.map(PhotoId),
+            folder: FolderId(3),
+            path: path.into(),
+        };
+        let files = vec![going(4, Some(5), "a b/100%\n.jpg"), going(6, None, "c.jpg")];
         [
             Asked::Bring(paths, Bring::Move, "/photos".into()),
             Asked::Export([3, 1, 2].map(PhotoId).to_vec(), how),
+            Asked::Remove(files),
         ]
     }
 
@@ -308,7 +358,7 @@ mod tests {
         first.left(ids[1], vec![PhotoId(2)]);
         first.done(ids[0]);
         let left = Unfinished::open(dir.path());
-        assert_eq!(left.entries().len(), 1);
+        assert_eq!(left.entries().len(), 2);
         assert!(matches!(&left.entries()[0].task, Asked::Export(p, _) if *p == [PhotoId(2)]));
         for id in second.entries().iter().map(|e| e.id).collect::<Vec<_>>() {
             second.done(id);
@@ -324,14 +374,14 @@ mod tests {
             task,
         });
         let text = write(&entries);
-        assert_eq!(parse(&text).len(), 2);
+        assert_eq!(parse(&text).len(), 3);
         for end in (0..text.len()).filter(|&end| text.is_char_boundary(end)) {
-            assert!(parse(&text[..end]).len() <= 2);
+            assert!(parse(&text[..end]).len() <= 3);
         }
         for bad in [
             "",
             "something else",
-            &text.replace("into", "onto"),
+            &text.replace("into", "onto").replace("file", "fail"),
             &text.replace(" 7", " x"),
         ] {
             assert!(parse(bad).is_empty(), "{bad}");

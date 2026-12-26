@@ -88,7 +88,7 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
                 continue;
             };
             // Hidden files include the "._" companions macOS writes.
-            if name.starts_with('.') {
+            if name.starts_with('.') || is_bin(&name) {
                 continue;
             }
             let path = if directory.is_empty() {
@@ -149,8 +149,14 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
     out
 }
 
-/// Nanoseconds since 1970.
-fn modified(info: &std::fs::Metadata) -> i64 {
+/// The recycle bin of a Windows drive, also if the drive is used with another system.
+/// What was thrown away is not part of a library. Other systems hide theirs.
+pub fn is_bin(name: &str) -> bool {
+    name.eq_ignore_ascii_case("$RECYCLE.BIN")
+}
+
+/// When a file was changed, as the catalog knows it: nanoseconds since 1970.
+pub fn modified(info: &std::fs::Metadata) -> i64 {
     info.modified()
         .ok()
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())

@@ -24,6 +24,7 @@ mod photos;
 mod picker;
 mod prompts;
 mod renderer;
+mod review;
 mod shape;
 mod shared;
 mod stereo;

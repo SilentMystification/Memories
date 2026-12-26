@@ -3,11 +3,13 @@
 use crate::icons::Icon;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
+use memories_engine::CAN_REMOVE;
 
 const SETTINGS: Id = 900;
 const ADD_FOLDER: Id = 901;
 const SHOW_ALL: Id = 902;
 const LEAVE_DUPLICATES: Id = 904;
+const REVIEW: Id = 1412;
 const SEARCH: Id = 1100;
 const CHOOSE: Id = 1101;
 const CHOSEN: Id = 1102;
@@ -38,6 +40,8 @@ pub enum Tool {
     Chosen(Point),
     LeaveSearch,
     LeaveDuplicates,
+    /// Go through the duplicates to remove some.
+    Review,
     Help,
     Settings,
 }
@@ -152,12 +156,15 @@ impl Toolbar<'_> {
         let search = self.search;
         let search = search.map(|text| format!("“{text}”  ·  {}  ·  Show all", self.found));
         let duplicates = self.duplicates;
+        let review = duplicates.filter(|sets| *sets > 0 && CAN_REMOVE);
+        let review = review.map(|_| "Remove duplicates…".to_owned());
         let duplicates = duplicates.map(|sets| format!("{sets} duplicated  ·  Show all photos"));
         let below = [line.x, line.y + target];
         for (label, id, main, what) in [
             (choosing, CHOSEN, true, Tool::Chosen(below)),
             (search, LEAVE_SEARCH, false, Tool::LeaveSearch),
             (duplicates, LEAVE_DUPLICATES, false, Tool::LeaveDuplicates),
+            (review, REVIEW, false, Tool::Review),
         ] {
             let Some(label) = label else { continue };
             ui.surface(line, 14.0);

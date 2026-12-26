@@ -6,7 +6,7 @@ use crate::shape::Effect;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, ExportFormat, Scene};
+use memories_engine::{Criterion, ExportFormat, Scene, CAN_REMOVE};
 
 pub struct Menu {
     at: Point,
@@ -42,6 +42,8 @@ pub enum Choice {
     Details(usize),
     /// All files that show the same picture.
     Copies(usize),
+    /// Go through them to remove some.
+    Review(usize),
     Group(u32),
     GroupWindow(u32),
     GroupTab(u32),
@@ -77,6 +79,7 @@ const DETAILS: Id = 912;
 const GROUP: Id = 913;
 const GROUP_WINDOW: Id = 914;
 const COPIES: Id = 915;
+const REVIEW: Id = 1413;
 const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
@@ -178,6 +181,9 @@ impl Menu {
                 };
                 let label = format!("Show {copies} {kind}");
                 add(COPIES, &label, Choice::Copies(index));
+                if CAN_REMOVE {
+                    add(REVIEW, "Remove duplicates…", Choice::Review(index));
+                }
             } else if scene.copies_of(index).len() > 1 {
                 let label = format!("Show {}", scene.kinds(index).join(" and "));
                 add(COPIES, &label, Choice::Copies(index));

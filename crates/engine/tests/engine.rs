@@ -158,6 +158,8 @@ impl Ui {
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
+                    // See `prune.rs`.
+                    Event::Review(_) | Event::Removed(_) => {}
                 }
             }
             if condition(self) {
@@ -2683,7 +2685,13 @@ fn photos_are_exported_outside_the_library_only() {
     let reader = decoder.read_info().unwrap();
     assert_eq!((reader.info().width, reader.info().height), (200, 300));
     let file = fs::read(out.join("0.jpg")).unwrap();
-    assert!(!file.windows(4).any(|part| part == b"Exif"));
+    let known = memories_ingest::read_metadata(&out.join("0.jpg")).unwrap();
+    assert!(
+        known.taken.is_some(),
+        "when it was taken is all that is kept"
+    );
+    assert_eq!((known.device, known.location), (None, None));
+    assert!(!file.windows(4).any(|part| part == b"Test"), "the camera");
 
     // Copies among the photos would be taken for new ones.
     let refused = export(&mut ui, ExportFormat::Png, &photos);

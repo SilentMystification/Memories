@@ -27,6 +27,8 @@ pub enum Key {
     AddFolder,
     Rescan,
     FindDuplicates,
+    /// Goes through duplicates to remove some.
+    Remove,
     Fullscreen,
     /// Shows or hides the debug overlay.
     Debug,

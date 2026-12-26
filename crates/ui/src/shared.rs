@@ -590,6 +590,18 @@ impl Shared {
                     self.progress.exporting = [0; 2];
                     self.activity.exported(format, &result, &mut self.notices);
                 }
+                Event::Review(review) => {
+                    for window in windows.iter_mut() {
+                        window.reviewed(&review);
+                    }
+                }
+                Event::Removed(result) => {
+                    for window in windows.iter_mut() {
+                        window.removed(self, &result);
+                    }
+                    self.progress.removing = [0; 2];
+                    self.activity.removed(&result, &mut self.notices);
+                }
                 Event::DuplicatesFound(count) => {
                     // Reported a moment later as well.
                     self.progress.comparing = 0;

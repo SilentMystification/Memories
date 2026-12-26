@@ -173,7 +173,7 @@ impl Scene {
         self.snapshot.fields.values.iter().filter(has).collect()
     }
 
-    fn facts(&self) -> Facts<'_> {
+    pub(crate) fn facts(&self) -> Facts<'_> {
         Facts {
             snapshot: &self.snapshot,
             places: &self.places,
@@ -852,7 +852,10 @@ fn view_scene(
 ///
 /// A file that was not read yet counts as a copy if it looks like one. Otherwise a folder
 /// and its backup would first be shown twice, and need twice the room.
-fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32, Vec<u32>>) {
+pub(crate) fn without_copies(
+    snapshot: &Snapshot,
+    shown: &[u32],
+) -> (Vec<u32>, HashMap<u32, Vec<u32>>) {
     let photos = &snapshot.photos;
     // Identical files belong together before any search. If one of them is part
     // of a set already, the others are as well.

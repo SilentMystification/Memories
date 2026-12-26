@@ -56,6 +56,24 @@ const SIZE: [u32; 2] = [800, 600];
 /// into few pixels, unless a test looks at them.
 const UNSEEN: [u32; 2] = [8, 6];
 
+/// Takes files in place of the recycle bin, and refuses those with "stuck" in their name.
+struct Folder(std::path::PathBuf);
+
+impl memories_engine::Bin for Folder {
+    fn takes(&mut self, _: &std::path::Path, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn put(&mut self, file: &std::path::Path) -> Result<(), memories_engine::Refusal> {
+        let name = file.file_name().unwrap();
+        if name.to_string_lossy().contains("stuck") {
+            return Err(memories_engine::Refusal::Skip("it is in use".into()));
+        }
+        std::fs::rename(file, self.0.join(name)).unwrap();
+        Ok(())
+    }
+}
+
 impl Test {
     /// For tests that do not look at the pixels.
     fn new() -> Option<Self> {
@@ -68,6 +86,10 @@ impl Test {
     }
 
     fn drawing(pixels: [u32; 2]) -> Option<Self> {
+        Self::with(pixels, false)
+    }
+
+    fn with(pixels: [u32; 2], binned: bool) -> Option<Self> {
         let gpu = Gpu::for_test()?;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
@@ -96,7 +118,16 @@ impl Test {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let engine = Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}));
+        let bin = dir.path().join("bin");
+        let engine = if binned {
+            // Never the one of this computer.
+            std::fs::create_dir(&bin).unwrap();
+            let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
+            let data = dir.path().join("data");
+            Engine::with_bin(data, GpuImport::Off, bin, Arc::new(|| {}))
+        } else {
+            Engine::start(dir.path().join("data"), GpuImport::Off, Arc::new(|| {}))
+        };
         engine.add_folder(photos.clone());
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
@@ -3515,6 +3546,11 @@ fn try_everything(test: &mut Test) {
         Backspace,
         Rescan,
         FindDuplicates,
+        Remove,
+        Digit(1),
+        Right,
+        Down,
+        Escape,
         Debug,
         Settings,
         Tab(false),
@@ -4575,4 +4611,169 @@ fn the_time_of_a_camera_is_corrected_from_the_menu() {
         test.rest();
         test.quiet();
     }
+}
+
+/// From review.rs, toolbar.rs and menu.rs.
+const REVIEW_CLOSE: u64 = 1400;
+const REVIEW_NEXT: u64 = 1402;
+const REVIEW_MARK: u64 = 1404;
+const REVIEW_MOVE: u64 = 1405;
+const REVIEW_IDENTICAL: u64 = 1406;
+const REVIEW_GO_ON: u64 = 1411;
+const REVIEW_TOOL: u64 = 1412;
+const REVIEW_FILES: u64 = 1420;
+
+impl Test {
+    /// Three photos have a copy each, with these names. Those with "stuck" in them cannot
+    /// be moved.
+    fn with_copies(pixels: [u32; 2], names: [&str; 3]) -> Option<Self> {
+        let mut test = Self::with(pixels, true)?;
+        for (from, to) in names.into_iter().enumerate() {
+            let from = test.photos.join(format!("{from}.jpg"));
+            std::fs::copy(from, test.photos.join(format!("{to}.jpg"))).unwrap();
+        }
+        test.input(Input::Key(Key::Rescan));
+        // They can only be compared once they were read.
+        test.until("copies", |t| {
+            let known = t.viewer.scene().snapshot.photos.len() == 12;
+            known && t.shared.progress().thumbs_done == 12 && t.shared.progress().is_idle()
+        });
+        test.input(Input::Key(Key::FindDuplicates));
+        test.until("duplicates", |t| t.viewer.scene().duplicates);
+        test.quiet();
+        Some(test)
+    }
+
+    fn files(&self) -> usize {
+        std::fs::read_dir(&self.photos).unwrap().count()
+    }
+
+    fn in_bin(&self) -> usize {
+        let bin = self.photos.parent().unwrap().join("bin");
+        std::fs::read_dir(bin).unwrap().count()
+    }
+
+    fn there(&self, id: u64) -> bool {
+        self.viewer.target_rect(id).is_some()
+    }
+
+    /// Long enough for the engine to do what it should not.
+    fn give_it_time(&mut self) {
+        for _ in 0..30 {
+            self.frame();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+#[test]
+fn duplicates_go_to_the_bin_only_after_a_question() {
+    let Some(mut test) = Test::with_copies(UNSEEN, ["a", "b", "c"]) else {
+        return;
+    };
+    for (round, kind) in [Touch, Mouse].into_iter().enumerate() {
+        let files = test.files();
+        test.tap_control(kind, REVIEW_TOOL);
+        test.until("the files", |t| t.there(REVIEW_FILES + 1));
+        test.rest();
+        for id in [REVIEW_FILES, REVIEW_FILES + 1, REVIEW_MARK, REVIEW_MOVE] {
+            let rect = test.viewer.target_rect(id).unwrap();
+            assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
+        }
+        // Nothing was chosen yet, so there is nothing to ask.
+        test.tap_control(kind, REVIEW_MOVE);
+        assert!(!test.there(PICKER_ROW));
+        test.tap_control(kind, REVIEW_MARK);
+        test.tap_control(kind, REVIEW_MOVE);
+        assert!(test.there(PICKER_ROW), "the question");
+        test.give_it_time();
+        assert_eq!((test.files(), test.in_bin()), (files, round));
+
+        // "Cancel", and then "Move them".
+        test.tap_control(kind, PICKER_ROW);
+        test.give_it_time();
+        assert_eq!((test.files(), test.in_bin()), (files, round));
+        test.tap_control(kind, REVIEW_MOVE);
+        test.tap_control(kind, PICKER_ROW + 1);
+        test.until("the result", |t| t.there(REVIEW_GO_ON));
+        assert_eq!((test.files(), test.in_bin()), (files - 1, round + 1));
+        test.tap_control(kind, REVIEW_GO_ON);
+        test.rest();
+        test.tap_control(kind, REVIEW_CLOSE);
+        assert!(!test.there(REVIEW_FILES));
+        test.quiet();
+        test.rest();
+    }
+}
+
+#[test]
+fn duplicates_are_reviewed_with_keys_and_a_refused_file_stays() {
+    let Some(mut test) = Test::with_copies(UNSEEN, ["a", "b", "stuck"]) else {
+        return;
+    };
+    let view = test.viewer.view();
+    test.tap_control(Mouse, REVIEW_TOOL);
+    test.until("the files", |t| t.there(REVIEW_FILES + 1));
+    test.rest();
+    assert!(test.there(REVIEW_NEXT));
+    // The photos behind it cannot be reached.
+    test.input(Input::Wheel([400.0, 300.0], 3.0));
+    test.input(Input::Magnify([400.0, 300.0], 2.0));
+    test.input(Input::Scroll(50.0, 50.0));
+    test.input(Input::Secondary([400.0, 300.0]));
+    test.input(Input::Key(Key::Plus));
+    test.input(Input::Key(Key::Remove));
+    test.rest();
+    assert_eq!(test.viewer.view(), view);
+    assert!(!test.there(PICKER_ROW), "nothing is chosen");
+
+    // Two pictures are chosen, and the third is left alone. Enter answers "Cancel".
+    test.input(Input::Key(Key::Enter));
+    test.input(Input::Key(Key::Enter));
+    test.input(Input::Key(Key::Remove));
+    test.input(Input::Key(Key::Enter));
+    test.give_it_time();
+    assert_eq!((test.files(), test.in_bin()), (12, 0));
+
+    // With all identical ones, but one of them is in use.
+    test.tap_control(Mouse, REVIEW_IDENTICAL);
+    test.input(Input::Key(Key::Down));
+    test.input(Input::Key(Key::Enter));
+    test.until("the result", |t| t.there(REVIEW_GO_ON));
+    assert_eq!((test.files(), test.in_bin()), (10, 2));
+    assert!(test.photos.join("stuck.jpg").exists() && test.photos.join("2.jpg").exists());
+    test.input(Input::Key(Key::Enter));
+    test.until("what is left", |t| t.there(REVIEW_FILES + 1));
+    assert!(!test.there(REVIEW_NEXT), "only one picture has copies now");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(REVIEW_CLOSE));
+    assert_eq!(test.viewer.view(), view);
+}
+
+#[test]
+fn the_files_of_a_picture_are_drawn_beside_each_other() {
+    let Some(mut test) = Test::with_copies(SIZE, ["a", "b", "c"]) else {
+        return;
+    };
+    test.tap_control(Mouse, REVIEW_TOOL);
+    test.until("the files", |t| t.there(REVIEW_FILES + 1));
+    test.rest();
+    test.input(Input::Move(Mouse, 7, [5.0, 590.0]));
+    test.rest();
+    let green = test.green();
+    // Both have the same picture, in the upper part of their cards.
+    let [a, b] = [0, 1].map(|i| test.viewer.target_rect(REVIEW_FILES + i).unwrap());
+    let samples = |rect: memories_ui::Rect| -> Vec<i32> {
+        let at = |i: i32| {
+            let x = rect.x + rect.w * (0.2 + 0.03 * i as f32);
+            green(x as i32, (rect.y + 0.25 * rect.h) as i32)
+        };
+        (0..20).map(at).collect()
+    };
+    let (a, b) = (samples(a), samples(b));
+    let range = a.iter().max().unwrap() - a.iter().min().unwrap();
+    assert!(range > 20, "a picture, not a surface: {a:?}");
+    let apart = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).max().unwrap();
+    assert!(apart < 40, "{a:?} and {b:?}");
 }

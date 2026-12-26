@@ -34,6 +34,7 @@ fn finds_photos_and_pairs_raw_files() {
         "notes.txt",
         "._a.jpg",
         ".trash/x.jpg",
+        "$RECYCLE.BIN/S-1-5-21/$R1234.jpg",
         "c/IMG_2.nef",
     ] {
         write(dir.path(), path);

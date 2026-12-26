@@ -134,6 +134,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Tilt a picture in 3D. Beside the picture, this moves the view | drag on it; two fingers move and zoom it | drag on it | Shift+left, Shift+right |
 | Back out, or close an extra window | tap the open photo | click it | Escape, which first lets go of a selected photo |
 | Search, filter by stars, color or flag, and group | the caret at the top | the same | ~, / or Ctrl+F |
+| Remove duplicates | "Remove duplicates…" beside the duplicates that were found, or in the menu of a photo with copies | the same | in the review: left and right for the picture, 1 to 9 for its files, Enter to choose, Delete to move, Esc to close |
 | Correct the clock of a camera | "Correct the time…" in the menu of a photo or of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |
 | Show or hide the timeline | the button with bars; in narrow windows "Timeline" in the settings | the same | T |

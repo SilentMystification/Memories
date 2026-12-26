@@ -65,6 +65,7 @@ fn key(name: &str) -> Option<Key> {
         "menu" => Key::Menu,
         "settings" => Key::Settings,
         "duplicates" => Key::FindDuplicates,
+        "delete" => Key::Remove,
         "debug" => Key::Debug,
         "search" => Key::Search,
         "help" => Key::Help,
