@@ -7137,3 +7137,45 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         test.until("two groups again", |t| now(t) == apart);
     }
 }
+
+#[test]
+fn a_missing_original_is_looked_for_from_the_menu() {
+    const FIND_ORIGINAL: u64 = 1728;
+    let Some(mut test) = Test::new() else { return };
+    let elsewhere = tempfile::tempdir().unwrap();
+    let away = elsewhere.path().join("something else");
+    std::fs::rename(&test.photos, &away).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the drive is gone", |t| t.viewer.scene().is_absent(0));
+    for kind in [Mouse, Touch] {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.photo_position(0);
+        test.menu(kind, at);
+        test.tap_control(kind, FIND_ORIGINAL);
+        test.until("the question", |t| t.viewer.has_question());
+        test.rest();
+        test.viewer.take_actions();
+        test.tap_control(kind, ROWS + 1);
+        test.rest();
+        let folder = test.viewer.scene().snapshot.folders[0].id;
+        let wanted = [Action::PickFolder(Some(folder))];
+        assert_eq!(test.viewer.take_actions(), wanted);
+    }
+    // Now it is not far from where it was.
+    let near = test.photos.with_file_name("Archive").join("photos");
+    std::fs::create_dir_all(near.parent().unwrap()).unwrap();
+    std::fs::rename(&away, &near).unwrap();
+    let at = test.viewer.photo_position(0);
+    test.menu(Mouse, at);
+    test.tap_control(Mouse, FIND_ORIGINAL);
+    test.until("its new place", |t| {
+        let folder = &t.viewer.scene().snapshot.folders[0];
+        !folder.offline && folder.path == near && !t.viewer.scene().is_absent(0)
+    });
+    // It is no longer offered.
+    test.rest();
+    let at = test.viewer.photo_position(0);
+    test.menu(Mouse, at);
+    assert!(!test.there(FIND_ORIGINAL));
+}
