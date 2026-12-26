@@ -679,6 +679,20 @@ impl Catalog {
         })
     }
 
+    /// Gives the position of the first photo of each pair to the second, because that one
+    /// is shown from now on.
+    pub fn hand_over(&self, pairs: Vec<(PhotoId, PhotoId)>) -> Reply<()> {
+        self.command(move |w| {
+            let sql = "UPDATE OR REPLACE slot SET photo = ?2 WHERE photo = ?1
+                       AND EXISTS (SELECT 1 FROM photo WHERE id = ?2)";
+            let mut update = w.db.prepare_cached(sql)?;
+            for (from, to) in pairs {
+                update.execute(params![from.0 as i64, to.0 as i64])?;
+            }
+            Ok(())
+        })
+    }
+
     /// Saves where the groups of a layout are, in a form of the caller's choice.
     pub fn save_places(&self, layout: String, data: Vec<u8>) -> Reply<()> {
         self.command(move |w| {

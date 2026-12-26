@@ -1,8 +1,8 @@
 //! Adds files and folders that the user has dropped onto the app or chosen.
 //!
-//! This is the only part of Memories that writes outside its own data directory,
-//! and the only one that can remove a photo from where it was. It does so only if
-//! the user has just asked for exactly that, and by these rules:
+//! Besides `prune.rs`, which moves duplicates to the recycle bin, this is the only part
+//! of Memories that can take a photo away from where it was. It does so only if the user
+//! has just asked for exactly that, and by these rules:
 //!
 //! - Nothing is ever replaced. A name that is taken gets a number.
 //! - An original is removed only after its copy was read back and is the same, or

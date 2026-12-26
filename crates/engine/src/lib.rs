@@ -15,6 +15,8 @@ mod history;
 mod lightroom;
 mod memory;
 mod numbers;
+mod prune;
+mod review;
 mod scene;
 mod search;
 mod stats;
@@ -47,6 +49,10 @@ pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use memory::Shortage;
 pub use numbers::Numbers;
+pub use prune::CAN_REMOVE;
+#[doc(hidden)]
+pub use prune::{Bin, OpenBin, Refusal};
+pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
@@ -195,6 +201,8 @@ pub struct Progress {
     pub bringing: [usize; 2],
     /// Photos left to export, and all of the running ones.
     pub exporting: [usize; 2],
+    /// Duplicates left to move to the recycle bin, and all of them.
+    pub removing: [usize; 2],
     /// Files whose metadata has not been read yet.
     pub files_left: usize,
     /// The folder of the next of them.
@@ -219,12 +227,29 @@ impl Progress {
         self.folders_scanning
             + self.bringing[0]
             + self.exporting[0]
+            + self.removing[0]
             + self.files_left
             + self.thumbs_left
             + self.comparing
             + self.lightroom as usize
             == 0
     }
+}
+
+/// How the removal of duplicates went.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Removed {
+    /// Files that are in the recycle bin now, with RAW files.
+    pub files: usize,
+    pub bytes: u64,
+    /// Files that stay, and why.
+    pub skipped: Vec<String>,
+    /// Why nothing more was moved.
+    pub error: Option<String>,
+    /// The user has stopped it.
+    pub stopped: bool,
+    /// It ended with the app when that last ran, and does not go on.
+    pub interrupted: bool,
 }
 
 /// Pixels of a photo file, reduced to about the requested size.
@@ -276,6 +301,10 @@ pub enum Event {
     /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
     /// sent if the search was stopped.
     DuplicatesFound(usize),
+    /// Answer to [`Engine::review_duplicates`].
+    Review(Arc<Review>),
+    /// Answer to [`Engine::remove_duplicates`].
+    Removed(Removed),
     /// Names of what [`Engine::undo`] and [`Engine::redo`] would do, if anything, and
     /// what one of them has just done.
     History {
@@ -371,6 +400,18 @@ impl Engine {
         Self::with_outside(data_dir, gpus, album, (volumes, false), waker)
     }
 
+    /// For tests: with another place than the recycle bin of this computer.
+    #[doc(hidden)]
+    pub fn with_bin(data_dir: PathBuf, gpus: GpuImport, bin: OpenBin, waker: Waker) -> Self {
+        let outside = coordinator::Outside {
+            album: None,
+            volumes: volumes::of_this_computer(),
+            watch: false,
+            bin,
+        };
+        Self::with(data_dir, gpus, outside, waker)
+    }
+
     fn with_outside(
         data_dir: PathBuf,
         gpus: GpuImport,
@@ -382,7 +423,17 @@ impl Engine {
             album,
             volumes,
             watch,
+            bin: prune::of_this_computer(),
         };
+        Self::with(data_dir, gpus, outside, waker)
+    }
+
+    fn with(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        outside: coordinator::Outside,
+        waker: Waker,
+    ) -> Self {
         let (commands, inbox) = channel();
         let (sender, events) = channel();
         let own = commands.clone();
@@ -488,6 +539,25 @@ impl Engine {
     /// per picture. Nothing is deleted.
     pub fn find_duplicates(&self) {
         self.send(Command::FindDuplicates);
+    }
+
+    /// Asks which files of the pictures with duplicates should stay, or only for the
+    /// picture of one photo. Changes nothing.
+    pub fn review_duplicates(&self, only: Option<PhotoId>) {
+        self.send(Command::Review(only));
+    }
+
+    /// Moves files to the recycle bin of the system. Ask the user before, with their
+    /// number and size. Each file is compared once more just before, and stays if there is
+    /// any doubt. With `identical`, only files go that are the same as one that stays, byte
+    /// by byte.
+    pub fn remove_duplicates(&self, files: Vec<Removal>, identical: bool) {
+        self.send(Command::RemoveDuplicates(files, identical));
+    }
+
+    /// Stops after the file that is being moved. What is in the recycle bin stays there.
+    pub fn stop_removing(&self) {
+        self.send(Command::StopRemoving);
     }
 
     /// Goes back from duplicates to all photos.

@@ -154,6 +154,8 @@ impl Ui {
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
+                    // See `prune.rs`.
+                    Event::Review(_) | Event::Removed(_) => {}
                 }
             }
             if condition(self) {

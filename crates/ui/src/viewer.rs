@@ -1109,6 +1109,8 @@ impl Viewer {
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
             Answer::Restore(backup) => self.actions.push(Action::Restore(backup)),
+            // Never asked yet, see `review::READY`.
+            Answer::RemoveDuplicates(..) => {}
             Answer::ForgetFolder(folder) => shared.engine.remove_folder(folder),
             Answer::SaveSearch(text, name, false) if self.taken(fields::GROUP, &name).is_some() => {
                 let known = self.taken(fields::GROUP, &name).unwrap_or_default();
@@ -1457,6 +1459,8 @@ impl Viewer {
                 };
                 self.open_view(shared, view, window);
             }
+            // Not offered yet, see `review::READY`.
+            Choice::Review(_) => {}
             Choice::Group(index) => {
                 self.focused = None;
                 self.show_group(index);
@@ -1710,6 +1714,8 @@ impl Viewer {
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
+            // Does nothing until the review is shown, see `review::READY`.
+            Key::Remove => {}
             Key::Search => {}
         }
     }
@@ -2323,6 +2329,8 @@ impl Viewer {
             }
             Tool::LeaveSearch => shared.engine.search(""),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
+            // Not offered yet, see `review::READY`.
+            Tool::Review => {}
             Tool::Help => self.toggle_help(),
             Tool::Settings => self.toggle_settings(),
         }

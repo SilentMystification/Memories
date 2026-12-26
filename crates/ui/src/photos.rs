@@ -6,7 +6,7 @@ use crate::motion::Motion;
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
 use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker};
-use crate::Point;
+use crate::{Point, Rect};
 use memories_codec::bc1;
 use memories_engine::{
     Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT,
@@ -444,6 +444,15 @@ pub struct Plan {
     pub wants: Vec<Want>,
     /// Images are still fading in or waiting to be uploaded.
     pub busy: bool,
+}
+
+/// Where a photo is drawn that does not have to be in the scene.
+#[derive(Clone, Copy, Debug)]
+pub struct Place {
+    pub photo: PhotoId,
+    /// Of the file. Unknown if one of them is 0.
+    pub pixels: (u32, u32),
+    pub rect: Rect,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1218,6 +1227,67 @@ impl Photos {
                 plan.batches
                     .push((group[0].0, start..plan.quads.len() as u32));
             }
+        }
+        plan
+    }
+
+    /// The same for photos that are not on the canvas. Each is as large as its place
+    /// allows, from its thumbnail.
+    #[allow(dead_code)] // Until the review is shown.
+    pub fn plan_at(&mut self, gpu: &Gpu, places: &[Place], max: ThumbSize, now: f64) -> Plan {
+        self.upload_tiny(gpu);
+        self.upload_thumbs(gpu, now);
+        self.upload_originals(gpu, now);
+        let mut plan = Plan {
+            stride: 1,
+            enlarge: 1.0,
+            busy: !self.pending.is_empty(),
+            ..Default::default()
+        };
+        let known = |place: &&Place| place.pixels.0 > 0 && place.pixels.1 > 0;
+        for (rank, place) in places.iter().filter(known).enumerate() {
+            let (w, h) = (place.pixels.0 as f32, place.pixels.1 as f32);
+            let scale = (place.rect.w / w).min(place.rect.h / h);
+            let size = [w * scale, h * scale];
+            let (best, _) = best_size(max, place.pixels, size[0].max(size[1]));
+            let photo = place.photo;
+            let has = |tier: Option<&Tier>| tier.is_some_and(|t| t.slots.contains_key(&photo));
+            if !has(self.tiers.get(&best)) {
+                plan.wants.push(Want {
+                    photo,
+                    source: Source::Thumb(best),
+                    rank: rank as u32,
+                    near: false,
+                });
+            }
+            let sharper = ThumbSize::MAX.ladder().filter(|s| *s >= best);
+            let mut softer: Vec<ThumbSize> = best.ladder().filter(|s| *s < best).collect();
+            softer.reverse();
+            let found = sharper.chain(softer).find(|s| has(self.tiers.get(s)));
+            let Some((tier_size, tier)) = found.and_then(|s| Some((s, self.tiers.get_mut(&s)?)))
+            else {
+                continue;
+            };
+            let Some(slot) = tier.slots.get_mut(&photo) else {
+                continue;
+            };
+            slot.last_used = now;
+            let alpha = fade(slot.loaded, now);
+            plan.busy |= alpha < 1.0;
+            let (texels, layer) = tier.quad(&tier.slots[&photo]);
+            let start = plan.quads.len() as u32;
+            plan.quads.push(PhotoQuad {
+                center: place.rect.center(),
+                size,
+                uv: texels.uv,
+                layer,
+                alpha,
+                turn: 1,
+                angle: 0.0,
+                bounds: texels.bounds,
+            });
+            plan.batches
+                .push((Images::Tier(tier_size), start..start + 1));
         }
         plan
     }

@@ -8,16 +8,23 @@ use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLE
 use crate::history::{Change, History};
 use crate::lightroom::{Found, Lightroom, Outcome};
 use crate::memory::Shortage;
+use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
+use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
 use crate::stats::{self, Memory, Sampler, Stats};
+use crate::things::{self, Facts, Searches};
 use crate::tiny::TinyAtlas;
-use crate::unfinished::{Asked, Entry, Unfinished};
+use crate::trips::Trips;
+use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Watched, Work};
 use crate::{
-    Album, Background, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW,
+    Album, Background, Event, Preferences, Progress, Removed, Source, ViewId, Want, BACKUPS,
+    MAIN_VIEW,
 };
-use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin, Thing};
+use memories_catalog::{
+    backup, fields, Catalog, Condition, Fields, FileRecord, Source as Origin, Thing,
+};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
@@ -89,6 +96,10 @@ pub(crate) enum Command {
     Unlink(u32),
     Rescan,
     FindDuplicates,
+    Review(Option<PhotoId>),
+    /// `true` if only identical files may go.
+    RemoveDuplicates(Vec<Removal>, bool),
+    StopRemoving,
     ShowAllPhotos,
     OpenView(ViewId, View),
     CloseView(ViewId),
@@ -127,6 +138,12 @@ pub(crate) enum Command {
     Brought(Brought),
     /// One photo is written, or why not.
     Exported(PhotoId, Result<(), String>),
+    /// Which duplicates go, and why others stay.
+    RemovalPlanned(Vec<Step>, Vec<String>),
+    /// What was moved to the recycle bin for one of them.
+    Removed(usize, Moved),
+    /// No more follow. With the reason if that was not the last one.
+    RemovalDone(Option<String>),
     Scanned {
         folder: FolderId,
         files: Vec<FoundFile>,
@@ -229,6 +246,18 @@ struct Exporting {
     id: u32,
 }
 
+/// Duplicates that are moved to the recycle bin.
+struct Removing {
+    /// Of the job that runs.
+    ticket: Ticket,
+    /// `None` while it is not decided yet. Then with the number in the list of unfinished
+    /// work.
+    steps: Option<(Arc<Vec<Step>>, u32)>,
+    left: usize,
+    all: usize,
+    result: Removed,
+}
+
 /// What is kept while the debug overlay is shown.
 struct Watch {
     /// Made by the first job, which may take a moment.
@@ -301,6 +330,9 @@ struct Coordinator {
     /// The first one is running.
     exporting: VecDeque<Exporting>,
     planning: Option<Asking>,
+    removing: Option<Removing>,
+    /// Photos have got the positions of others in the catalog.
+    slots_changed: bool,
     unfinished: Unfinished,
     /// When it was last told which photos of an export are left.
     left_told: Instant,
@@ -373,6 +405,7 @@ pub(crate) struct Outside {
     pub volumes: ListVolumes,
     /// Notice changes in the folders at once.
     pub watch: bool,
+    pub bin: OpenBin,
 }
 
 pub(crate) fn run(
@@ -479,6 +512,7 @@ pub(crate) fn run(
         max_original,
         album: outside.album,
         volumes: outside.volumes,
+        bin: outside.bin,
         found: found.clone(),
         file: file.clone(),
     });
@@ -540,6 +574,8 @@ pub(crate) fn run(
         to_bring: VecDeque::new(),
         exporting: VecDeque::new(),
         planning: None,
+        removing: None,
+        slots_changed: false,
         unfinished: Unfinished::open(&data_dir),
         left_told: Instant::now(),
         found,
@@ -762,12 +798,249 @@ impl Coordinator {
                     let _ = self.headers.submit(Task::new(Priority::Import, clear));
                     self.export(photos, how, id);
                 }
+                Asked::Remove(files) => {
+                    let result = self.note_removed(&files);
+                    self.unfinished.done(id);
+                    self.events.send(Event::Removed(result));
+                }
             }
         }
         if added + exported > 0 {
             info!("unfinished: {added} imports, {exported} exports");
             self.events.send(Event::Resumed { added, exported });
         }
+    }
+
+    /// Brings the catalog in line with what an earlier process has moved to the recycle
+    /// bin. Moves nothing: the user is not here to be asked.
+    fn note_removed(&mut self, files: &[Going]) -> Removed {
+        let snapshot = self.catalog.snapshot();
+        let mut result = Removed {
+            interrupted: true,
+            ..Default::default()
+        };
+        for file in files {
+            let Some(folder) = snapshot.folder(file.folder) else {
+                continue;
+            };
+            let path = folder.path.join(&file.path);
+            let known = self.catalog.photo_path(file.photo);
+            if known.ok() != Some(path.clone()) || !was_moved(&path) {
+                continue;
+            }
+            let photos = &snapshot.photos;
+            if let Some(row) = photos.position(file.photo) {
+                result.files += 1;
+                result.bytes += photos.file_size[row];
+            }
+            let record = FileRecord {
+                id: file.photo,
+                path: file.path.clone(),
+                raw: None,
+                file_size: 0,
+                modified: 0,
+                missing: false,
+            };
+            self.is_gone(file.folder, record, file.shown);
+        }
+        // Everything before this is in the catalog then.
+        if let Err(error) = self.catalog.hand_over(Vec::new()).wait() {
+            self.problem(error);
+        }
+        result
+    }
+
+    /// A file is in the recycle bin. Another one is shown in its place.
+    fn is_gone(&mut self, folder: FolderId, record: FileRecord, shown: Option<PhotoId>) {
+        // At once, or a folder of which all files are gone would count as not connected.
+        // Not waited for, because there can be thousands.
+        if let Some(shown) = shown {
+            self.catalog.hand_over(vec![(record.id, shown)]);
+            self.slots_changed = true;
+        }
+        self.catalog.set_missing(folder, vec![record], true);
+    }
+
+    fn remove(&mut self, files: Vec<Removal>, identical: bool) {
+        if !CAN_REMOVE {
+            return self.problem("This system has no recycle bin");
+        }
+        if self.removing.is_some() || files.is_empty() {
+            return;
+        }
+        let all = files.len();
+        let work = Work::PlanRemoval(files, identical);
+        match self.headers.submit(Task::new(Priority::Import, work)) {
+            Ok(ticket) => {
+                self.removing = Some(Removing {
+                    ticket,
+                    steps: None,
+                    left: all,
+                    all,
+                    result: Removed::default(),
+                })
+            }
+            Err(_) => self.events.send(Event::Removed(Removed {
+                error: Some("Too much is waiting".into()),
+                ..Default::default()
+            })),
+        }
+    }
+
+    fn removal_planned(&mut self, steps: Vec<Step>, refused: Vec<String>) {
+        let Some(removing) = &mut self.removing else {
+            return;
+        };
+        (removing.left, removing.all) = (steps.len(), steps.len());
+        removing.result.skipped = refused;
+        if steps.is_empty() || removing.result.stopped {
+            return self.finish_removing(None);
+        }
+        self.keep_values(&steps);
+        let going = steps.iter().map(|step| Going {
+            photo: step.photo,
+            shown: step.shown,
+            folder: step.folder,
+            path: step.record.path.clone(),
+        });
+        let id = self.unfinished.add(Asked::Remove(going.collect()));
+        let steps = Arc::new(steps);
+        let work = Work::Remove(steps.clone());
+        let submitted = self.headers.submit(Task::new(Priority::Import, work));
+        let Some(removing) = &mut self.removing else {
+            return;
+        };
+        removing.steps = Some((steps, id));
+        match submitted {
+            Ok(ticket) => removing.ticket = ticket,
+            Err(_) => self.finish_removing(Some("Too much is waiting".into())),
+        }
+    }
+
+    /// The files that stay get the groups, keywords, stars and so on of those that go. The
+    /// user sees them together as one picture.
+    fn keep_values(&mut self, steps: &[Step]) {
+        let snapshot = self.catalog.snapshot();
+        let photos = &snapshot.photos;
+        // Also what they have through a group, which may be the folder that the file leaves.
+        // Not through a saved search: that finds photos by what they are.
+        let spots = things::spots(&snapshot);
+        let places = things::place_keys(&snapshot, &spots, [].iter());
+        let trips = match things::needs_trips(&spots, [].iter()) {
+            true => Trips::find(photos),
+            false => Trips::default(),
+        };
+        let facts = Facts {
+            snapshot: &snapshot,
+            places: &places,
+            searches: &Searches::new(),
+            trips: &trips,
+            spots: &spots,
+        };
+        // Files that go by row, and those that stay, with the one that stays.
+        let mut heirs: HashMap<u32, PhotoId> = HashMap::new();
+        for step in steps {
+            for photo in [step.photo, step.heir] {
+                heirs.extend(photos.position(photo).map(|row| (row as u32, step.heir)));
+            }
+        }
+        let before = snapshot.fields.clone();
+        let fields: &Fields = &snapshot.fields;
+        for field in &fields.fields {
+            // With its own values, and all of them. The last one is shown of a field that
+            // has only one.
+            let mut last: HashMap<PhotoId, [Option<u32>; 2]> = HashMap::new();
+            for value in fields.values.iter().filter(|v| v.field == field.id) {
+                let mut has: HashMap<PhotoId, bool> = HashMap::new();
+                for row in facts.rows(value) {
+                    if let Some(heir) = heirs.get(&row) {
+                        *has.entry(*heir).or_default() |= photos.id[row as usize] == *heir;
+                    }
+                }
+                if field.exclusive {
+                    for (heir, own) in has {
+                        let entry = last.entry(heir).or_default();
+                        entry[1] = Some(value.id);
+                        if own {
+                            entry[0] = Some(value.id);
+                        }
+                    }
+                } else {
+                    let new = has.into_iter().filter(|(_, own)| !own);
+                    self.give(
+                        new.map(|(heir, _)| heir).collect(),
+                        &field.name,
+                        &value.name,
+                    );
+                }
+            }
+            for (heir, [own, any]) in last {
+                let new = any.filter(|_| own != any).and_then(|id| fields.value(id));
+                if let Some(value) = new {
+                    self.give(vec![heir], &field.name, &value.name);
+                }
+            }
+        }
+        let after = self.catalog.snapshot().fields;
+        if before != after {
+            let name = "Groups and stars of duplicates".into();
+            self.remember(name, Change::Fields(before, after));
+        }
+    }
+
+    fn give(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+        if !photos.is_empty() {
+            if let Err(error) = self.catalog.assign(photos, field, value).wait() {
+                self.problem(error);
+            }
+        }
+    }
+
+    fn removed(&mut self, index: usize, moved: Moved) {
+        let Some(removing) = &mut self.removing else {
+            return;
+        };
+        let Some((steps, _)) = &removing.steps else {
+            return;
+        };
+        let step = steps[index].clone();
+        removing.left = steps.len() - index - 1;
+        removing.result.files += moved.files;
+        removing.result.bytes += moved.bytes;
+        if let Some(Refusal::Skip(why)) = moved.refusal {
+            removing.result.skipped.push(why);
+        }
+        if moved.files > 0 {
+            self.is_gone(step.folder, step.record, step.shown);
+            self.layout_needed = true;
+        }
+    }
+
+    fn finish_removing(&mut self, error: Option<String>) {
+        let Some(removing) = self.removing.take() else {
+            return;
+        };
+        let mut result = removing.result;
+        result.error = error;
+        if let Some((steps, id)) = removing.steps {
+            // Everything before this is in the catalog then.
+            if let Err(error) = self.catalog.hand_over(Vec::new()).wait() {
+                self.problem(error);
+            }
+            self.unfinished.done(id);
+            for step in steps.iter() {
+                self.scan_at.insert(step.folder, Instant::now());
+            }
+            // Those that are left still have duplicates.
+            if let Some(sets) = self.duplicates.take() {
+                let photos = self.catalog.snapshot().photos;
+                let left = sets.iter().cloned().filter_map(|set| set.present(&photos));
+                let left: Vec<DuplicateSet> = left.collect();
+                self.duplicates = (!left.is_empty()).then(|| Arc::new(left));
+            }
+        }
+        self.events.send(Event::Removed(result));
+        self.changed_by_user();
     }
 
     /// The number of photos found changes without news.
@@ -1047,6 +1320,23 @@ impl Coordinator {
                     None => {}
                 }
             }
+            Command::Review(only) => {
+                let work = Work::Review(only);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::RemoveDuplicates(files, identical) => self.remove(files, identical),
+            Command::StopRemoving => {
+                if let Some(removing) = &mut self.removing {
+                    removing.result.stopped = true;
+                    // One that has not begun never will.
+                    if removing.ticket.cancel() {
+                        self.finish_removing(None);
+                    }
+                }
+            }
+            Command::RemovalPlanned(steps, refused) => self.removal_planned(steps, refused),
+            Command::Removed(index, moved) => self.removed(index, moved),
+            Command::RemovalDone(error) => self.finish_removing(error),
             Command::ShowAllPhotos => {
                 self.duplicates = None;
                 self.changed_by_user();
@@ -1801,6 +2091,10 @@ impl Coordinator {
                 let done = next.result.done + next.result.failed;
                 [left + next.all - done, all + next.all]
             }),
+            removing: match &self.removing {
+                None => [0; 2],
+                Some(removing) => [removing.left.max(1), removing.all],
+            },
             files_left: self
                 .files
                 .iter()
@@ -1825,9 +2119,10 @@ impl Coordinator {
             thumbs_left,
             bringing,
             exporting,
+            removing,
             ..
         } = &self.progress;
-        if files_left + thumbs_left + bringing[0] + exporting[0] > 0 {
+        if files_left + thumbs_left + bringing[0] + exporting[0] + removing[0] > 0 {
             let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
             self.progress.file.clone_from(&file);
         }
@@ -2018,6 +2313,10 @@ impl Coordinator {
     }
 
     fn start_layout(&mut self) {
+        if std::mem::take(&mut self.slots_changed) {
+            // They are read again.
+            self.slots.clear();
+        }
         let snapshot = self.catalog.snapshot();
         let (old, new) = (&self.scene.snapshot.photos.id, &snapshot.photos.id);
         // Rows are only ever appended, except when a folder is removed.

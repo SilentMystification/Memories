@@ -3,13 +3,16 @@
 
 use crate::appear::ease;
 use crate::icons::{self, Icon};
+use crate::overlay::bytes;
+use crate::review::BIN;
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::Point;
 use crate::Rect;
 use memories_engine::{
-    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, Progress, Snapshot,
+    Background, Bring, Brought, ExportFormat, Exported, Folder, FolderId, Progress, Removed,
+    Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -85,6 +88,8 @@ enum Topic {
     Bring,
     Export,
     Duplicates,
+    /// Moving duplicates to the recycle bin.
+    Remove,
     Folders,
     Problems,
     /// What the user has just changed.
@@ -655,6 +660,8 @@ pub struct Activity {
     bringing: bool,
     /// Photos are being exported.
     exporting: bool,
+    /// Duplicates are being removed.
+    removing: bool,
 }
 
 struct Import {
@@ -692,6 +699,7 @@ impl Default for Activity {
             comparing: 0,
             bringing: false,
             exporting: false,
+            removing: false,
         }
     }
 }
@@ -776,6 +784,29 @@ impl Activity {
         notices.done(Topic::Export, &title, note, true, None);
     }
 
+    pub fn removed(&mut self, result: &Removed, notices: &mut Notices) {
+        self.removing = false;
+        if let Some(error) = &result.error {
+            notices.problem(&format!("Removing duplicates stopped: {error}"));
+        }
+        let moved = format!("{} moved to the {BIN}", counted(result.files, "file"));
+        let mut notes = Vec::new();
+        if result.files > 0 {
+            notes.push(bytes(result.bytes));
+        }
+        if result.interrupted {
+            notes.push("Removing duplicates was interrupted and does not go on".into());
+        }
+        if let Some(why) = result.skipped.first() {
+            let stay = counted(result.skipped.len(), "file");
+            notes.push(format!("not moved because of doubt: {stay}, first {why}"));
+        }
+        if result.files + result.skipped.len() == 0 && !result.interrupted {
+            return notices.dismiss(Topic::Remove);
+        }
+        notices.done(Topic::Remove, &moved, notes.join(" · "), true, None);
+    }
+
     pub fn duplicates_found(&mut self, count: usize, notices: &mut Notices) {
         self.comparing = 0;
         let title = match count {
@@ -821,6 +852,16 @@ impl Activity {
             notices.working(Topic::Export, "Exporting", note, Some(done), None);
         } else if std::mem::take(&mut self.exporting) {
             notices.dismiss(Topic::Export);
+        }
+        let [left, all] = progress.removing;
+        if left > 0 {
+            self.removing = true;
+            let done = 1.0 - left as f32 / all.max(1) as f32;
+            let note = named(format!("{} left", counted(left, "file")));
+            let title = "Removing duplicates";
+            notices.working(Topic::Remove, title, note, Some(done), None);
+        } else if std::mem::take(&mut self.removing) {
+            notices.dismiss(Topic::Remove);
         }
         if progress.comparing > 0 {
             self.comparing = self.comparing.max(progress.comparing);
@@ -990,6 +1031,7 @@ mod tests {
     const IDLE: Progress = Progress {
         bringing: [0; 2],
         exporting: [0; 2],
+        removing: [0; 2],
         folders_scanning: 0,
         scanning: None,
         found: 0,

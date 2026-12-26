@@ -1026,10 +1026,12 @@ dependencies = [
  "memories-testkit",
  "memories-thumbdb",
  "notify",
+ "objc2-foundation 0.3.2",
  "png",
  "rusqlite",
  "tempfile",
  "windows",
+ "windows-core",
 ]
 
 [[package]]

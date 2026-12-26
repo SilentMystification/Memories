@@ -584,6 +584,12 @@ impl Shared {
                     self.progress.exporting = [0; 2];
                     self.activity.exported(format, &result, &mut self.notices);
                 }
+                // The review is not shown yet, see docs/handoff/remove-duplicates.md.
+                Event::Review(_) => {}
+                Event::Removed(result) => {
+                    self.progress.removing = [0; 2];
+                    self.activity.removed(&result, &mut self.notices);
+                }
                 Event::DuplicatesFound(count) => {
                     // Reported a moment later as well.
                     self.progress.comparing = 0;

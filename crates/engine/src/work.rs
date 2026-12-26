@@ -8,6 +8,8 @@ use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gpu_import::{Importers, Prepared};
 use crate::lightroom::{self, Outcome};
+use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
+use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
 use crate::stats::Sampler;
 use crate::unfinished;
@@ -32,6 +34,7 @@ use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -68,6 +71,7 @@ fn note(event: &Event) {
         Event::Brought(how, result) => info!("import, {how:?}: {result:?}"),
         Event::Exported(format, result) => info!("export, {format:?}: {result:?}"),
         Event::DuplicatesFound(count) => info!("{count} pictures have copies"),
+        Event::Removed(result) => info!("removal of duplicates: {result:?}"),
         Event::Scene(view, scene) => debug!("view {view} has {} photos", scene.base.len()),
         Event::Progress(progress) => trace!("{progress:?}"),
         _ => {}
@@ -134,6 +138,12 @@ pub(crate) enum Work {
         other: Option<(Arc<Places>, u8)>,
     },
     Duplicates(Snapshot),
+    /// Lists the files of pictures with duplicates, or of that of one photo.
+    Review(Option<PhotoId>),
+    /// Decides once more whether these files can go. `true` if only identical ones can.
+    PlanRemoval(Vec<Removal>, bool),
+    /// Moves files to the recycle bin.
+    Remove(Arc<Vec<Step>>),
     /// Looks for damage in these files.
     Check(Vec<PhotoId>),
     /// Looks for news in catalogs of Lightroom, in all or only in those that changed.
@@ -173,6 +183,9 @@ impl Work {
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
+            Work::Review(_) => "review duplicates",
+            Work::PlanRemoval(..) => "plan the removal of duplicates",
+            Work::Remove(_) => "remove duplicates",
             Work::Check(_) => "check for damage",
             Work::Lightroom(..) => "Lightroom",
             Work::HashRaw(_) => "hash RAW files",
@@ -210,10 +223,34 @@ pub(crate) struct Context {
     pub last_original: LastOriginal,
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
+    pub bin: OpenBin,
     /// See [`crate::Progress::found`].
     pub found: Arc<AtomicUsize>,
     /// See [`crate::Progress::file`].
     pub file: Arc<Mutex<String>>,
+}
+
+/// What the review of duplicates needs.
+struct Lookup<'a> {
+    catalog: &'a Catalog,
+    bin: RefCell<Result<Box<dyn Bin>, String>>,
+}
+
+impl Records for Lookup<'_> {
+    fn files(&self, folder: FolderId) -> Vec<FileRecord> {
+        self.catalog.files(folder).unwrap_or_default()
+    }
+
+    fn raw_files(&self, size: u64) -> Vec<Known> {
+        self.catalog.same_raw_size(size).unwrap_or_default()
+    }
+
+    fn refuses(&self, folder: &Folder) -> Option<String> {
+        match &mut *self.bin.borrow_mut() {
+            Ok(bin) => bin.takes(&folder.path, 0).err(),
+            Err(why) => Some(why.clone()),
+        }
+    }
 }
 
 /// Photos of which only the size is known, because their thumbnails are not made
@@ -443,6 +480,19 @@ impl Context {
                 });
                 self.done(Command::DuplicatesFound(found));
             }
+            Work::Review(only) => {
+                let found = self.guarded(|| Some(self.review(*only)));
+                self.event(Event::Review(Arc::new(found.unwrap_or_default())));
+            }
+            Work::PlanRemoval(files, identical) => {
+                let plan = || Some(review::plan(&self.review(None), files, *identical));
+                let (steps, refused) = self.guarded(plan).unwrap_or_default();
+                self.done(Command::RemovalPlanned(steps, refused));
+            }
+            Work::Remove(steps) => {
+                let error = self.remove_all(steps, &cancelled).err();
+                self.done(Command::RemovalDone(error));
+            }
             Work::Check(photos) => {
                 let changed = self.check(photos, &cancelled);
                 self.done(Command::Checked(changed));
@@ -555,6 +605,42 @@ impl Context {
     /// that photo, and is still reported, so nothing waits for it forever.
     fn guarded<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+    }
+
+    fn review(&self, only: Option<PhotoId>) -> review::Review {
+        let lookup = Lookup {
+            catalog: &self.catalog,
+            bin: RefCell::new((self.bin)()),
+        };
+        review::review(&self.catalog.snapshot(), &lookup, only)
+    }
+
+    /// Moves one file after the other, and tells about each at once.
+    fn remove_all(&self, steps: &[Step], cancelled: &dyn Fn() -> bool) -> Result<(), String> {
+        let mut bin = (self.bin)()?;
+        prune::has_room(steps, &mut *bin)?;
+        let is_good = |file: &[u8]| {
+            let health = self.guarded(|| Some(image::check(picture(file)?)));
+            health == Some(Health::Good)
+        };
+        for (i, step) in steps.iter().enumerate() {
+            if cancelled() {
+                break;
+            }
+            self.begins(Path::new(&step.record.path));
+            let moved = self.guarded(|| Some(prune::remove(step, &mut *bin, &is_good)));
+            let moved = moved.unwrap_or_else(|| Moved {
+                refusal: Some(Refusal::Stop("Something unexpected has happened".into())),
+                ..Default::default()
+            });
+            let stop = match &moved.refusal {
+                Some(Refusal::Stop(why)) => Err(why.clone()),
+                _ => Ok(()),
+            };
+            self.done(Command::Removed(i, moved));
+            stop?;
+        }
+        Ok(())
     }
 
     fn back_up(&self, second: Option<&Path>) -> Result<(), String> {

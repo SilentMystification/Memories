@@ -7,7 +7,9 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Thing, Value};
+use memories_engine::{
+    complete_search, fields, Fields, FolderId, PhotoId, Removal, Scene, Thing, Value,
+};
 use std::path::PathBuf;
 
 /// Logical pixels.
@@ -110,6 +112,9 @@ pub enum Answer {
     ForgetFolder(FolderId),
     /// Goes back to this backup.
     Restore(PathBuf),
+    /// Moves files to the recycle bin. `true` if only identical ones may go.
+    #[allow(dead_code)] // Until the review is shown.
+    RemoveDuplicates(Vec<Removal>, bool),
     /// Everything stays as it is.
     Nothing,
 }

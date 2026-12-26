@@ -78,6 +78,22 @@ fn updating_a_file_keeps_its_id() {
 }
 
 #[test]
+fn the_photo_shown_instead_gets_the_position() {
+    let dir = tempfile::tempdir().unwrap();
+    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
+    let ids = ids.wait().unwrap();
+    let (a, b) = (ids[0], ids[1]);
+    let slots = vec![(a, 7, 1), (a, 8, 2), (b, 7, 5)];
+    catalog.save_slots("x".into(), slots).wait().unwrap();
+    // The last one does not exist.
+    let pairs = vec![(a, b), (b, PhotoId(99))];
+    catalog.hand_over(pairs).wait().unwrap();
+    assert_eq!(catalog.slots("x").unwrap(), [(b, 7, 1), (b, 8, 2)]);
+}
+
+#[test]
 fn folders_can_be_disabled_offline_or_removed() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");

@@ -24,6 +24,9 @@ mod photos;
 mod picker;
 mod prompts;
 mod renderer;
+// Not connected to the window yet, see docs/handoff/remove-duplicates.md.
+#[allow(dead_code)]
+mod review;
 mod shape;
 mod shared;
 mod text;
