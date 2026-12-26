@@ -36,3 +36,11 @@ Run on Windows, all passed: engine `--lib` (62) and `--test prune` (10), catalog
 - Any doubt means that the file stays and is reported. Offline, missing, changed or damaged files never take the place of another.
 - `windows-core` is a direct dependency because the `implement` macro of `windows` needs its name. It was a part of `windows` before.
 - Widget ids 1400 to 1499 belong to this.
+
+## Wanted by the user on 2026-12-26, not started: colors of the outlines
+In the view of duplicates, each picture of a set gets an outline:
+- Identical files have the same color, and different versions different ones. The meaning of a color is the same in every set.
+- The best pick has a color of its own, perhaps a muted green. From there, the colors go step by step to those for worse and worse quality.
+- Muted pastel colors, so that nobody takes them for the color labels of photos (`LABELS` in `crates/ui/src/theme.rs`).
+
+Suggested, not decided: the color follows the rank of the version within its set, for example green, teal, blue, violet, rose, and the last one for all that are worse. Identical files share a rank, so both wishes are one rule. The order comes from the rules in `review.rs`, not from new ones. If a set has two files identical to the best one, only the one that stays should be marked as the pick, with a sign beside the color. Never by color alone: many people cannot tell green from red, so add a short word such as "Best" or "Smaller". Check it on light and dark themes.
