@@ -36,6 +36,15 @@ pub struct Scan {
     pub unreadable: Vec<String>,
 }
 
+/// Opens a file of the user for reading. Anything else with the name of a photo is refused: a
+/// pipe would be waited for forever.
+pub fn open(path: &Path) -> std::io::Result<std::fs::File> {
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(std::io::Error::other("this is no file"));
+    }
+    std::fs::File::open(path)
+}
+
 /// Whether the name is that of a video.
 pub fn is_video(name: &str) -> bool {
     let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());

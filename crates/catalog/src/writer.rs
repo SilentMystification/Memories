@@ -877,6 +877,26 @@ impl Catalog {
         })
     }
 
+    /// The photo with this file, its size and when it was changed, if its contents are not
+    /// known yet.
+    pub fn unhashed_at(
+        &self,
+        folder: FolderId,
+        path: &str,
+    ) -> Result<Option<(PhotoId, u64, i64)>, Error> {
+        self.query(|db| {
+            let mut select = db.prepare_cached(
+                "SELECT id, file_size, modified FROM photo
+                 WHERE folder = ?1 AND path = ?2 AND hash IS NULL",
+            )?;
+            let row = select.query_row(params![folder.0, path], |r| {
+                let id = PhotoId(r.get::<_, i64>(0)? as u64);
+                Ok((id, r.get::<_, i64>(1)? as u64, r.get(2)?))
+            });
+            Ok(row.optional()?)
+        })
+    }
+
     /// Photos of any folder whose file has this size and a known hash.
     pub fn same_size(&self, file_size: u64) -> Result<Vec<Known>, Error> {
         self.query(|db| {
@@ -1410,7 +1430,7 @@ impl Writer {
 }
 
 /// FNV-1a. Stored beside thumbnails, so it must never change.
-fn source_key(file_size: u64, modified: i64) -> u64 {
+pub fn source_key(file_size: u64, modified: i64) -> u64 {
     let bytes = [file_size.to_le_bytes(), modified.to_le_bytes()].concat();
     bytes.iter().fold(0xCBF2_9CE4_8422_2325, |hash, &byte| {
         (hash ^ byte as u64).wrapping_mul(0x0100_0000_01B3)

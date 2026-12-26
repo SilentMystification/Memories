@@ -100,6 +100,12 @@ impl Shot {
         files.filter(|file| name(file).is_some_and(is_photo))
     }
 
+    /// The same, with those of the same shot from other folders.
+    pub fn all_photo_files(&self) -> Vec<&Path> {
+        let twins = self.twins.iter().flat_map(Self::all_photo_files);
+        self.photo_files().chain(twins).collect()
+    }
+
     /// What a file is called after the common beginning, such as ".jpg".
     fn end<'a>(&self, file: &'a Path) -> io::Result<&'a str> {
         let end = name(file).and_then(|name| name.get(self.stem.len()..));
@@ -112,7 +118,7 @@ impl Shot {
         const PART: u64 = 1 << 16;
         let mut out = Vec::new();
         for path in &self.files {
-            let mut file = File::open(path)?;
+            let mut file = memories_ingest::open(path)?;
             let length = file.metadata()?.len();
             let mut ends = Vec::new();
             (&mut file).take(PART).read_to_end(&mut ends)?;

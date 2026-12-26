@@ -594,6 +594,9 @@ impl Context {
                             Bring::Gather => Vec::new(),
                             _ => self.in_library(shot, into, &snapshot, &recent),
                         };
+                        if matches!(how, Bring::Move | Bring::Gather) {
+                            self.note_contents(shot, &snapshot);
+                        }
                         let brought = bring::bring(shot, *how, &known);
                         if *how == Bring::Camera && brought.failed == 0 {
                             self.note_copied(shot);
@@ -1607,8 +1610,9 @@ impl Context {
         }
         let failed = files.len() - photos.len() - moved;
         self.broken_since(folder, &unreadable);
-        if let Err(error) = self.catalog.import_photos(folder, photos, batch).wait() {
-            self.event(Event::Problem(error.to_string()));
+        match self.catalog.import_photos(folder, photos, batch).wait() {
+            Ok(ids) => self.done(Command::Renewed(ids)),
+            Err(error) => self.event(Event::Problem(error.to_string())),
         }
         failed
     }
@@ -1766,6 +1770,30 @@ impl Context {
         candidates.into_iter().find(|known| known.hash == hash)
     }
 
+    /// A file that moves is recognized by its contents, so they have to be known before. A
+    /// folder can be moved right after it was added.
+    fn note_contents(&self, shot: &Shot, snapshot: &Snapshot) {
+        for file in shot.all_photo_files() {
+            for folder in snapshot.folders.iter() {
+                let Ok(path) = file.strip_prefix(&folder.path) else {
+                    continue;
+                };
+                let names: Vec<&str> = path.iter().filter_map(|name| name.to_str()).collect();
+                let known = self.catalog.unhashed_at(folder.id, &names.join("/"));
+                let Ok(Some((photo, size, modified))) = known else {
+                    continue;
+                };
+                let same = std::fs::metadata(file).is_ok_and(|info| {
+                    info.len() == size && memories_ingest::modified(&info) == modified
+                });
+                if let Some(hash) = same.then(|| hash_file(file)).flatten() {
+                    let key = memories_catalog::source_key(size, modified);
+                    let _ = self.catalog.set_hashes(vec![(photo, key, hash)]).wait();
+                }
+            }
+        }
+    }
+
     /// Returns the files that did not get the photo they were recognized as.
     fn relink<'a>(
         &self,
@@ -1789,6 +1817,9 @@ impl Context {
                 vec![false; moved.len()]
             }
         };
+        let linked = moved.iter().zip(&done).filter(|(_, done)| **done);
+        let linked = linked.map(|((_, known), _)| known.id).collect();
+        self.done(Command::Renewed(linked));
         let pairs = moved.into_iter().zip(done);
         pairs
             .filter(|(_, done)| !done)

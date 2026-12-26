@@ -53,7 +53,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - [x] B. Badges everywhere, × for one term, "Did you mean camera:?", filters as suggestions, icons in badges, a switch for remembering searches, a backup before merges are saved.
 - [x] C. Updater (off until turned on; tells, then installs after one click, with a backup first) and downloading the models from inside the app.
 - [x] D. Faces: opt-in (settings, Library, "Recognize people"), with a view of all people, guesses to confirm, and "Who is in this photo…" in the menu. `crates/faces` has the models (YuNet inside, SFace as a file), people as groups. AuraFace is left for the laptop of the user, because `huggingface.co` cannot be reached from the cloud.
-- [ ] E. Random tests for other parts with much logic, as in `unions.rs`.
+- [x] E. Random tests: everything in the catalog against its file, undo and redo, search with odd text, and importing, moving, gathering and removing in any order (`MEMORIES_CHAOS=10` tries more). They found: photos that were moved right after their folder was added stayed as broken doubles; thumbnails that failed during a move were not tried again; a lone sign such as `&` made a search find nothing; "Consolidate Library" without anything to move said nothing; anything with the name of a photo that is no file could block a worker.
 - [ ] F. One picture across several screens (plan below). G. Colored edges from Lensfun.
 - Crops from Lightroom wait: the user cannot give a catalog for tests now.
 

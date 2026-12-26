@@ -395,4 +395,46 @@ mod tests {
             assert!(left.trim().is_empty(), "{text}: {left}");
         }
     }
+
+    #[test]
+    fn any_text_is_drawn_and_taken_apart_without_losing_a_letter() {
+        const PIECES: [&str; 26] = [
+            "rome", "ä", "person:", "Person:", "camrea:", ":", "\"", "(", ")", "|", ",", "or",
+            "not", "-", "!", " ", " ", "  ", "\t", "4", "stars", "★", "💚", "\u{200d}", "İ", "ﬁ",
+        ];
+        let terms = terms();
+        let mut rng = memories_testkit::Rng(3);
+        for _ in 0..50_000 {
+            let count = rng.below(10);
+            let text: String = (0..count)
+                .map(|_| PIECES[rng.below(PIECES.len() as u64) as usize])
+                .collect();
+            let whole: String = terms.pieces(&text).iter().map(|piece| piece.1).collect();
+            assert_eq!(whole, text);
+            if let Some((new, name)) = terms.corrected(&text) {
+                assert!(new.contains(&format!("{name}:")), "{text:?} {new:?}");
+            }
+            let parts = split(&text);
+            assert!(parts.is_sorted_by(|a, b| a.end <= b.start), "{text:?}");
+            let left = parts.iter().rev().fold(text.clone(), |mut left, part| {
+                assert!(!part.is_empty() && !text[part.clone()].trim().is_empty());
+                left.replace_range(part.clone(), "");
+                left
+            });
+            assert!(left.trim().is_empty(), "{text:?}: {left:?}");
+            // One term less each time, so that all can be taken away.
+            let mut rest = text.clone();
+            for _ in 0..=count {
+                match split(&rest).first() {
+                    Some(first) => {
+                        let less = without(&rest, first);
+                        assert!(less.len() < rest.len(), "{rest:?}");
+                        rest = less;
+                    }
+                    None => break,
+                }
+            }
+            assert!(split(&rest).is_empty(), "{text:?}: {rest:?}");
+        }
+    }
 }

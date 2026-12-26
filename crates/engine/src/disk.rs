@@ -34,7 +34,7 @@ pub(crate) fn read_once(path: &Path) -> Option<FileBytes> {
 
 /// For photos that may be opened again soon.
 pub(crate) fn read_cached(path: &Path) -> io::Result<FileBytes> {
-    let file = File::open(path)?;
+    let file = memories_ingest::open(path)?;
     let mut memory = Vec::with_capacity(checked_length(&file)?);
     file.take(MAX_FILE).read_to_end(&mut memory)?;
     let file = 0..memory.len();
@@ -56,7 +56,7 @@ pub(crate) fn hash_file(path: &Path) -> Option<[u8; 16]> {
     if !memories_ingest::is_video(path.file_name()?.to_str()?) {
         return Some(content_hash(&read_once(path)?));
     }
-    let mut file = File::open(path).ok()?;
+    let mut file = memories_ingest::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let mut buffer = Vec::new();
     if length <= (PARTS + 1) * PART {
@@ -105,6 +105,10 @@ fn read_direct(path: &Path) -> io::Result<FileBytes> {
     let mut options = OpenOptions::new();
     options.read(true);
     if !bypass_cache(&mut options) {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    // Not a pipe either, see `open`.
+    if !std::fs::metadata(path)?.is_file() {
         return Err(io::ErrorKind::Unsupported.into());
     }
     let mut file = options.open(path)?;

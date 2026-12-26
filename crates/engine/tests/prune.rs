@@ -162,7 +162,8 @@ impl Test {
                 return;
             }
             let waited = start.elapsed() < Duration::from_secs(60);
-            let state = (self.scene.base.len(), &self.scene.snapshot.photos.content);
+            let photos = &self.scene.snapshot.photos;
+            let state = (self.scene.base.len(), &photos.content, &photos.kinds);
             assert!(waited, "timed out: {what}; {state:?} {:?}", self.progress);
             let _ = self.woken.recv_timeout(Duration::from_millis(50));
         }
@@ -817,4 +818,141 @@ fn stopping_the_removal_of_duplicates_moves_nothing() {
     test.settle(5);
     assert_eq!(test.tree("desk").len() + test.tree("card").len(), before);
     assert!(test.brought.is_empty());
+}
+
+/// Files with clashing names in several folders, that are imported, moved, gathered and
+/// cleaned up in any order. After each step, everything that there ever was is still there
+/// outside of the bin, and has the name of no other file.
+fn never_lose(seed: u64, steps: usize) {
+    use memories_testkit::Rng;
+    use std::collections::{BTreeMap, BTreeSet};
+    const FOLDERS: [&str; 4] = ["desk", "desk/sub", "card/DCIM", "library/2024"];
+    let mut rng = Rng(seed);
+    let mut below = move |n: usize| rng.below(n as u64) as usize;
+    let mut pool: Vec<(&str, Vec<u8>)> = (0..6).map(|n| ("jpg", photo(n, n % 2 == 0))).collect();
+    let (large, small) = (photo(1, true), photo(1, false));
+    pool.push(("cr2", raw::file(raw::Layout::Strip, &small, &large, 1)));
+    pool.push(("txt", b"mine".to_vec()));
+    let new = |below: &mut dyn FnMut(usize) -> usize| {
+        let (end, bytes) = pool[below(pool.len())].clone();
+        let folder = FOLDERS[below(FOLDERS.len())];
+        let name = ["1", "2", "IMG", "img"][below(4)];
+        (format!("{folder}/{name}.{end}"), bytes)
+    };
+    let mut files: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for _ in 0..7 {
+        let (path, bytes) = new(&mut below);
+        // Some systems do not tell "IMG" from "img".
+        if !files.keys().any(|known| known.eq_ignore_ascii_case(&path)) {
+            files.insert(path, bytes);
+        }
+    }
+    let list: Vec<(&str, Vec<u8>)> = files.iter().map(|(p, b)| (&**p, b.clone())).collect();
+    let mut test = Test::new(&list);
+    for folder in ["desk", "card", "library"] {
+        fs::create_dir_all(test.path(folder)).unwrap();
+    }
+    test.engine.add_folder(test.path("library"));
+    let mut ever: BTreeSet<Vec<u8>> = files.into_values().collect();
+    let read = |test: &Test, folders: &[&str]| -> BTreeMap<String, Vec<u8>> {
+        let names = folders.iter().flat_map(|folder| test.tree(folder));
+        names
+            .map(|name| (name.clone(), fs::read(test.path(&name)).unwrap()))
+            .collect()
+    };
+    let mut log: Vec<String> = Vec::new();
+    for _ in 0..steps {
+        // Until nothing happens any more, also nothing that begins a little later.
+        for _ in 0..3 {
+            std::thread::sleep(Duration::from_millis(30));
+            let text = format!("quiet, seed {seed}: {log:#?}");
+            test.until(&text, |t| {
+                let photos = &t.scene.snapshot.photos;
+                let known = |i: usize| photos.missing[i] || photos.content[i] != 0;
+                let idle = t.progress.is_idle() && t.progress.background.is_none();
+                idle && (0..photos.len()).all(known)
+            });
+        }
+        let before = read(&test, &["desk", "card", "library"]);
+        match below(9) {
+            0 => {
+                let folder = ["desk", "card", "desk/sub"][below(3)];
+                log.push(format!("add {folder}"));
+                test.engine.add_folder(test.path(folder));
+            }
+            1..=3 => {
+                let from = ["desk", "card", "desk/sub"][below(3)];
+                let how = [Bring::Copy, Bring::Move, Bring::Camera][below(3)];
+                log.push(format!("{how:?} {from}"));
+                let done = test.brought.len();
+                test.engine
+                    .bring(vec![test.path(from)], how, test.path("library"));
+                test.until("the files", |t| t.brought.len() > done);
+                assert_eq!(test.brought.last().unwrap().1.failed, 0, "{log:?}");
+                if how != Bring::Move {
+                    let after = read(&test, &["desk", "card", "library"]);
+                    let same = |(name, bytes)| after.get(name) == Some(bytes);
+                    assert!(before.iter().all(same), "{log:?}");
+                }
+            }
+            4 | 5 => {
+                let review = test.review();
+                let identical = below(2) == 0;
+                let mut files = Vec::new();
+                for picture in &review.pictures {
+                    let all = picture.removals(&picture.proposed());
+                    files.extend(all.into_iter().filter(|_| below(4) > 0));
+                }
+                log.push(format!(
+                    "remove {}, only identical: {identical}",
+                    files.len()
+                ));
+                if !files.is_empty() {
+                    test.engine.remove_duplicates(files, identical);
+                    test.result();
+                }
+            }
+            6 => {
+                let unique = below(2) == 0;
+                log.push(format!("gather, without duplicates: {unique}"));
+                let result = test.consolidate(unique);
+                assert_eq!(result.failed, 0, "{result:?} {log:?}");
+            }
+            7 => {
+                let (path, bytes) = new(&mut below);
+                let known = |name: &String| name.eq_ignore_ascii_case(&path);
+                if !before.keys().any(known) {
+                    log.push(format!("new {path}"));
+                    fs::create_dir_all(test.path(&path).parent().unwrap()).unwrap();
+                    fs::write(test.path(&path), &bytes).unwrap();
+                    ever.insert(bytes);
+                    test.engine.rescan();
+                }
+            }
+            _ => {
+                log.push("restart".into());
+                test.restart();
+            }
+        }
+        let now: BTreeSet<Vec<u8>> = read(&test, &["desk", "card", "library"])
+            .into_values()
+            .collect();
+        let lost = ever.iter().filter(|bytes| !now.contains(*bytes)).count();
+        assert_eq!(lost, 0, "seed {seed}: {log:#?}");
+        let odd = now.iter().filter(|bytes| !ever.contains(*bytes)).count();
+        assert_eq!(odd, 0, "a file with other contents, seed {seed}: {log:#?}");
+    }
+    assert_eq!(test.problems, Vec::<String>::new(), "{log:?}");
+}
+
+/// `MEMORIES_CHAOS=10` tries more.
+#[test]
+fn whatever_the_user_does_nothing_is_lost() {
+    let times = std::env::var("MEMORIES_CHAOS").ok();
+    let times: u64 = times.and_then(|times| times.parse().ok()).unwrap_or(1);
+    std::thread::scope(|scope| {
+        for thread in 0..4 {
+            scope.spawn(move || (0..times).for_each(|n| never_lose(1 + thread + 4 * n, 25)));
+        }
+    });
 }

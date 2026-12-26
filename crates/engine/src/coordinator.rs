@@ -291,6 +291,8 @@ pub(crate) enum Command {
     DuplicatesFound(Option<Vec<DuplicateSet>>),
     ThumbStored(PhotoId),
     ThumbFailed(PhotoId),
+    /// Their files are at other places now, or were changed.
+    Renewed(Vec<PhotoId>),
     /// A GPU could not make these thumbnails. The CPU has to.
     GpuDeclined(PhotoId, Priority),
     /// Photo and size of a read, and whether it was there.
@@ -545,6 +547,8 @@ struct Coordinator {
     pretended: Option<Memory>,
     backing_up: bool,
     failed: HashSet<PhotoId>,
+    /// Photos that got another file while a thumbnail was made from the old one.
+    again: HashSet<PhotoId>,
 
     /// Files that need a look for damage. Done when idle.
     to_check: VecDeque<PhotoId>,
@@ -778,6 +782,7 @@ pub(crate) fn run(
         look_at: Instant::now(),
         told: HashSet::new(),
         failed: HashSet::new(),
+        again: HashSet::new(),
         to_check: VecDeque::new(),
         checking: false,
         checked: HashSet::new(),
@@ -2407,7 +2412,11 @@ impl Coordinator {
                 self.consolidating = None;
                 if !fits {
                     self.problem("There is not enough free space to consolidate the library");
-                } else if !sources.is_empty() {
+                } else if sources.is_empty() {
+                    // Whoever asked for it is told that it is done.
+                    let nothing = Brought::default();
+                    self.events.send(Event::Brought(Bring::Gather, nothing));
+                } else {
                     self.act(Command::Bring(sources, Bring::Gather, into));
                 }
             }
@@ -2557,6 +2566,7 @@ impl Coordinator {
             }
             Command::ThumbStored(photo) => {
                 self.making.remove(&photo);
+                self.again.remove(&photo);
                 self.leave_line(photo);
                 if self.layout_running {
                     self.made.insert(photo);
@@ -2577,8 +2587,25 @@ impl Coordinator {
                     .collect();
                 waiting.into_iter().for_each(|want| self.load(want));
             }
+            Command::Renewed(photos) => {
+                for photo in photos {
+                    self.gone.remove(&photo);
+                    if self.failed.remove(&photo) {
+                        self.progress.failed = self.progress.failed.saturating_sub(1);
+                    }
+                    if self.making.contains_key(&photo) {
+                        self.again.insert(photo);
+                    }
+                }
+                self.layout_needed = true;
+            }
             Command::ThumbFailed(photo) => {
                 self.making.remove(&photo);
+                if self.again.remove(&photo) {
+                    // The next layout finds that it is missing.
+                    self.layout_needed = true;
+                    return;
+                }
                 self.failed.insert(photo);
                 self.progress.failed += 1;
                 // The old ones have to do.

@@ -280,6 +280,11 @@ fn distance(text: &str) -> Option<(f64, &str)> {
     (0.0..=20_000.0).contains(&km).then_some((km, rest))
 }
 
+/// Says nothing about photos on its own. Stars do, and other signs in quotes.
+fn is_sign(word: &str) -> bool {
+    word.chars().all(|c| c.is_ascii_punctuation() && c != '*')
+}
+
 /// Splits `camera:"EOS R5"` into what is before the quotes, inside, and after.
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
@@ -357,7 +362,10 @@ fn tokens(text: &str) -> Vec<Token> {
                     count.into(),
                 )));
             }
+            // "anna & tom", or what is left of something that was changed.
+            (sign, _) if is_sign(sign) => {}
             (word, _) => {
+                let word = word.trim_start_matches(':');
                 last_number = word.parse().ok().filter(|count| (0..=5).contains(count));
                 let at = word.find([':', '<', '>', '=']).filter(|at| *at > 0);
                 let (scope, value) = match at {
@@ -700,8 +708,9 @@ pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
     };
     let query = parse(text);
     let rows = search.run(&query);
-    // Not after a space, because then the word is complete.
-    let typing = !text.ends_with(char::is_whitespace);
+    // Not after a space or a bracket, because then the word is complete.
+    let ends = |c: char| c.is_whitespace() || "-!()|,\"".contains(c);
+    let typing = !text.ends_with(ends);
     // "camera:" without anything behind it: what there is.
     let filter = text.strip_suffix(':').map(|text| {
         let from = text.rfind(|c: char| !c.is_alphanumeric()).map_or(0, |at| {
@@ -1987,6 +1996,109 @@ mod tests {
             }
         }
         assert!(useful > 750, "{useful}");
+    }
+
+    /// Pieces of searches in any order, as somebody has them who edits one.
+    fn odd_text(rng: &mut Rng) -> String {
+        const PIECES: [&str; 46] = [
+            "rome",
+            "berlin",
+            "Anna",
+            "may",
+            "canon",
+            "\"",
+            "\"anna may\"",
+            ":",
+            "::",
+            "(",
+            ")",
+            "|",
+            "or",
+            "OR",
+            "and",
+            "-",
+            "!",
+            "not",
+            " ",
+            " ",
+            " ",
+            "  ",
+            "camera:",
+            "person:",
+            "near:",
+            "is:",
+            "stars:",
+            "date:",
+            "2019",
+            "2019-13-45",
+            "2019..",
+            "..",
+            "..2023",
+            "99999999999999999999",
+            "-0",
+            ">=",
+            "<",
+            "=",
+            "★",
+            "★★★★★★",
+            "É",
+            "ß",
+            "\u{200d}",
+            "💚",
+            "\t\n",
+            "12mp",
+        ];
+        let count = 1 + rng.below(9);
+        let mut out = String::new();
+        for _ in 0..count {
+            out += PIECES[rng.below(PIECES.len() as u64) as usize];
+            out += ["", " "][rng.below(2) as usize];
+        }
+        out
+    }
+
+    #[test]
+    fn any_text_can_be_searched_for_and_completed() {
+        for text in [
+            "berlin & canon",
+            "berlin / canon",
+            "berlin + : canon",
+            "= berlin canon &",
+        ] {
+            assert_eq!(rows(text), [2], "{text}");
+        }
+        let mut rng = Rng(11);
+        let mut completed = 0;
+        for _ in 0..if cfg!(debug_assertions) {
+            3_000
+        } else {
+            200_000
+        } {
+            let text = odd_text(&mut rng);
+            let found = run(&text);
+            assert_eq!(found.rows.len(), 4, "{text:?}");
+            for (name, count) in &found.hints {
+                let whole = complete(&text, name);
+                let rows = run(&whole).rows;
+                assert!(*count > 0, "{text:?} {name}");
+                // Together with others it can be too much.
+                if text.chars().all(|c| c.is_alphanumeric())
+                    || ["is:", "near:", "camera:", "person:"].contains(&&*text)
+                {
+                    assert!(rows.contains(&true), "{text:?} {whole:?}");
+                    completed += 1;
+                }
+            }
+            // What it finds is not what "not" of it finds, if it is one term.
+            if text.chars().all(char::is_alphanumeric)
+                && !["or", "OR", "and", "not"].contains(&&*text)
+            {
+                let other = run(&format!("-{text}")).rows;
+                let both = found.rows.iter().zip(&other).all(|(a, b)| a != b);
+                assert!(both, "{text:?}");
+            }
+        }
+        assert!(completed > 30, "{completed}");
     }
 
     #[test]

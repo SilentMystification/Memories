@@ -928,6 +928,7 @@ impl Activity {
         let mut notes = Vec::new();
         let title = match (result.photos, result.known) {
             (0, 0) if result.failed > 0 => return,
+            (0, 0) if how == Bring::Gather => "All photos are in the library".to_owned(),
             (0, 0) => "There are no photos in what you added".to_owned(),
             (0, _) => "All photos are in the library already".to_owned(),
             (new, known) => {

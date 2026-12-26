@@ -22,7 +22,7 @@ pub enum Opened {
 
 /// Opens a video, which does not begin to play yet. `wake` is called for all that is new.
 pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Opened {
-    let file = match File::open(path) {
+    let file = match memories_ingest::open(path) {
         Ok(file) => file,
         Err(error) => return Opened::Failed(error.to_string()),
     };
@@ -117,7 +117,7 @@ fn read(file: &mut File, (at, length): (u64, u32), longest: u32) -> Option<Pictu
 /// A picture out of a video, upright. Its longest side has about `longest` pixels, or as
 /// many as there are. The error says why there is none.
 pub(crate) fn poster(path: &Path, longest: u32) -> Result<Image, String> {
-    let file = File::open(path).map_err(|error| error.to_string())?;
+    let file = memories_ingest::open(path).map_err(|error| error.to_string())?;
     if let Some(jpeg) = memories_video::jpeg_frame(file, INTO) {
         // Cameras may leave out what all of their pictures have in common.
         let jpeg = with_tables(jpeg);

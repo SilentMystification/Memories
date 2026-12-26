@@ -7,7 +7,6 @@ use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use memories_core::Shot;
 use memories_video::{time, Info, Taken};
-use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -41,7 +40,7 @@ pub struct Metadata {
 /// Reads the start of a photo file, or the headers of a video. Fails if it is neither
 /// that we know.
 pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
-    let mut file = File::open(path)?;
+    let mut file = crate::open(path)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     if is_video(&name) {
         let info = memories_video::read(file);

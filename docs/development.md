@@ -25,6 +25,9 @@ cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys
 ```
 This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
 
+## Random tests
+Some tests do random things and check what must always be true: `chaos.rs` in `catalog` and `engine`, `whatever_the_user_does_nothing_is_lost` in `prune.rs`, and those in `unions.rs`. `MEMORIES_CHAOS=10 cargo test -p memories-engine --test chaos` tries ten times as much. A failure names its seed. After a change to what they cover, run them with more.
+
 ## GPU tests
 `MEMORIES_GPU=intel` leaves only GPUs with that in their name, for the app, tests and measurements.
 
