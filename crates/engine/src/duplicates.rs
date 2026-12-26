@@ -61,9 +61,11 @@ pub(crate) fn fingerprint(sizes: &[(u32, u32)], levels: &[Vec<u8>]) -> u128 {
     Fingerprint::new(&bc1::decode(bc1, w, h)).0
 }
 
+/// `plain` makes the thumbnail of 256 pixels of a photo without what the user changed.
 pub(crate) fn find(
     snapshot: &Snapshot,
     reader: &Reader,
+    plain: &dyn Fn(PhotoId) -> Option<Image>,
     progress: &dyn Fn(usize),
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Found> {
@@ -117,7 +119,7 @@ pub(crate) fn find(
         .map(|(a, b)| (compared[a as usize], compared[b as usize]))
         .filter(|&(a, b)| {
             let (a, b) = (a as usize, b as usize);
-            let size = |i: usize| (photos.width[i], photos.height[i]);
+            let size = |i: usize| photos.whole(i);
             // Copies keep the time or lose it, but do not get another one.
             let (x, y) = (photos.taken[a], photos.taken[b]);
             same_shape(size(a), size(b)) && (x == y || x == NO_DATE || y == NO_DATE)
@@ -137,8 +139,15 @@ pub(crate) fn find(
             .collect();
         let thumbs = reader.read_many(&wanted);
         for (pair, thumbs) in batch.iter().zip(thumbs.chunks(2)) {
-            if let [Ok(Some(a)), Ok(Some(b))] = thumbs {
-                let difference = difference(&unpack(a), &unpack(b));
+            let image = |i: usize| {
+                let photo = photos.id[[pair.0, pair.1][i] as usize];
+                match photos.edited.contains_key(&photo) {
+                    true => plain(photo),
+                    false => thumbs[i].as_ref().ok()?.as_ref().map(unpack),
+                }
+            };
+            if let (Some(a), Some(b)) = (image(0), image(1)) {
+                let difference = difference(&a, &b);
                 let conditions = [pair.0, pair.1].map(|row| photos.condition[row as usize]);
                 let damaged = conditions.iter().any(|condition| condition.is_bad());
                 // Damage in place keeps the size of the file, while the shots of a

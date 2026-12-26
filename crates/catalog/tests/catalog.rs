@@ -1289,3 +1289,48 @@ fn groupings_that_were_not_used_for_long_are_forgotten() {
     save("one more", 1350);
     assert!(has("other") && has("new 0"));
 }
+
+#[test]
+fn changes_to_photos_are_kept_beside_their_files() {
+    use memories_core::{Edit, WHOLE};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let new = vec![photo("a"), photo("b")];
+    let ids = catalog.put_photos(folder, new.clone()).wait().unwrap();
+    let before = catalog.snapshot().photos;
+    let whole = (before.width[0], before.height[0]);
+    let mut edit = Edit::default().turned(true);
+    edit.crop = [0, 0, WHOLE / 2, WHOLE];
+    let edits = vec![(ids[0], edit), (PhotoId(999), edit)];
+    catalog.set_edits(edits).wait().unwrap();
+
+    let check = |photos: &memories_catalog::Columns| {
+        assert_eq!(photos.edit(ids[0]), edit);
+        assert_eq!(photos.whole(0), whole);
+        assert_eq!((photos.width[0], photos.height[0]), edit.size(whole));
+        assert_eq!(photos.whole(1), (photos.width[1], photos.height[1]));
+        assert_ne!(photos.picture_key(0), photos.source_key[0]);
+        assert_eq!(photos.picture_key(1), photos.source_key[1]);
+        assert_eq!(photos.edited.len(), 1);
+    };
+    check(&catalog.snapshot().photos);
+    // The scan reads the file again, which has the same size.
+    let mut again = new[0].clone();
+    again.modified += 1;
+    catalog.put_photos(folder, vec![again]).wait().unwrap();
+    check(&catalog.snapshot().photos);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    check(&catalog.snapshot().photos);
+
+    let none = vec![(ids[0], Edit::default())];
+    catalog.set_edits(none).wait().unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!((photos.width[0], photos.height[0]), whole);
+    assert!(photos.edited.is_empty());
+    catalog.set_edits(vec![(ids[1], edit)]).wait().unwrap();
+    catalog.remove_folder(folder).wait().unwrap();
+    assert!(catalog.snapshot().photos.edited.is_empty());
+}

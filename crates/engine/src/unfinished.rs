@@ -184,8 +184,8 @@ fn write(entries: &[Entry]) -> String {
                     ExportFormat::Jpeg => "jpeg",
                     ExportFormat::Png => "png",
                 };
-                let (quality, longest) = (how.quality, how.longest);
-                out += &format!("{format} {process} {quality} {longest}\ninto {into}\n");
+                let (quality, longest, plain) = (how.quality, how.longest, how.plain as u8);
+                out += &format!("{format} {process} {quality} {longest} {plain}\ninto {into}\n");
                 for photo in photos {
                     out += &format!("photo {}\n", photo.0);
                 }
@@ -268,11 +268,14 @@ fn parse(text: &str) -> Vec<Entry> {
                     open = None;
                     continue;
                 };
+                // Older versions did not write it.
+                let plain = number() == Some(1);
                 let how = Export {
                     format,
                     folder: PathBuf::new(),
                     quality: quality.clamp(1, 100) as u8,
                     longest,
+                    plain,
                     again: true,
                 };
                 Some((process, Asked::Export(Vec::new(), how)))
@@ -330,6 +333,7 @@ mod tests {
             folder: "/out".into(),
             quality: 90,
             longest: 2048,
+            plain: true,
             again: true,
         };
         let paths = vec!["/card/100%0A\nodd".into(), "/b.jpg".into()];

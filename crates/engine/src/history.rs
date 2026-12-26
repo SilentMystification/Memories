@@ -4,6 +4,7 @@
 //! photos that did not change, so keeping the state before and after costs little.
 //! Lasts until the program ends.
 
+use crate::edits::Changes;
 use crate::Preferences;
 use memories_catalog::{Clock, Fields, Value};
 use memories_core::FolderId;
@@ -21,6 +22,7 @@ pub(crate) enum Change {
     Fields(Arc<Fields>, Arc<Fields>),
     Preferences(Box<[Preferences; 2]>),
     Clocks(Arc<Vec<Clock>>, Arc<Vec<Clock>>),
+    Edits(Arc<Changes>),
     /// Whether it is shown.
     Folder(FolderId, [bool; 2]),
 }
@@ -37,8 +39,10 @@ impl Change {
     /// Bytes that are only kept for this: lists of photos that are others before and
     /// after. All others are shared.
     fn bytes(&self) -> usize {
-        let Self::Fields(before, after) = self else {
-            return 0;
+        let (before, after) = match self {
+            Self::Fields(before, after) => (before, after),
+            Self::Edits(changes) => return changes.iter().map(|side| size_of_val(&side[..])).sum(),
+            _ => return 0,
         };
         let only = |some: &Fields, other: &Fields| -> usize {
             let kept = |value: &&Value| {

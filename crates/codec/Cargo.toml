@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-core.workspace = true
 jpeg-encoder.workspace = true
 memories-gpu.workspace = true
 png.workspace = true
@@ -12,7 +13,6 @@ zune-heic.workspace = true
 zune-jpeg.workspace = true
 
 [dev-dependencies]
-memories-core.workspace = true
 memories-testkit.workspace = true
 
 [lints]

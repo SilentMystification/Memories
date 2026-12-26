@@ -3,6 +3,7 @@
 pub mod bc1;
 pub mod color;
 pub mod develop;
+pub mod edit;
 pub mod encode;
 pub mod image;
 pub mod jpeg;

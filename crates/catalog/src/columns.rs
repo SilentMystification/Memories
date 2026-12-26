@@ -1,5 +1,6 @@
 use crate::clocks::Clock;
 use crate::column::Column;
+use crate::edits::AllEdited;
 use crate::fields::Fields;
 use memories_core::{FolderId, PhotoId};
 use std::path::PathBuf;
@@ -146,7 +147,8 @@ pub struct Columns {
     pub device: Column<u32>,
     /// Latitude and longitude in millionths of a degree, or [`NO_LOCATION`].
     pub location: Column<[i32; 2]>,
-    /// Size as displayed, after applying orientation.
+    /// Size as displayed, after applying orientation and what the user changed. That of the
+    /// file is [`Columns::whole`].
     pub width: Column<u32>,
     pub height: Column<u32>,
     /// Changes whenever the photo file changes.
@@ -170,6 +172,8 @@ pub struct Columns {
     pub condition: Column<Condition>,
     /// The file was gone at the last scan.
     pub missing: Column<bool>,
+    /// Photos that the user changed.
+    pub edited: AllEdited,
 }
 
 pub(crate) struct Row {
@@ -227,8 +231,7 @@ impl Columns {
                 self.taken.set(i, row.taken);
                 self.device.set(i, row.device);
                 self.location.set(i, row.location);
-                self.width.set(i, row.width);
-                self.height.set(i, row.height);
+                self.set_whole(i, (row.width, row.height));
                 self.source_key.set(i, row.source_key);
                 self.content.set(i, row.content);
                 self.file_size.set(i, row.file_size);
@@ -273,6 +276,12 @@ impl Columns {
         }
         fn filter<T: Copy>(column: &mut Column<T>, keep: &[bool]) {
             column.retain(|i| keep[i]);
+        }
+        let gone = |photo: &PhotoId| self.position(*photo).is_none_or(|i| !keep[i]);
+        if self.edited.keys().any(gone) {
+            let mut left = (*self.edited).clone();
+            left.retain(|photo, _| !gone(photo));
+            self.edited = Arc::new(left);
         }
         filter(&mut self.id, &keep);
         filter(&mut self.folder, &keep);

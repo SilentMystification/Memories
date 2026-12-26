@@ -43,6 +43,8 @@ pub struct ExportChoices {
     pub quality: u8,
     /// Longest side in pixels. 0 for all there are.
     pub longest: u32,
+    /// The photos as they are in their files, without what the user changed.
+    pub plain: bool,
 }
 
 impl ExportChoices {
@@ -56,6 +58,7 @@ impl Default for ExportChoices {
             folder: None,
             quality: 90,
             longest: 0,
+            plain: false,
         }
     }
 }
@@ -67,6 +70,7 @@ pub(crate) struct Export {
     pub folder: PathBuf,
     pub quality: u8,
     pub longest: u32,
+    pub plain: bool,
     /// It goes on after an interruption, so some of the photos may be there already.
     pub again: bool,
 }
@@ -193,6 +197,7 @@ mod tests {
             folder: folder.into(),
             quality: 90,
             longest,
+            plain: false,
             again: false,
         }
     }

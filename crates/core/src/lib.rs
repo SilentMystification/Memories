@@ -1,9 +1,11 @@
 //! Types shared by every Memories crate. No I/O, threads or GPU code here.
 
+pub mod edit;
 pub mod job;
 pub mod settings;
 pub mod thumb;
 
+pub use edit::{Edit, Flip, Light, WHOLE};
 pub use job::Priority;
 pub use settings::Settings;
 pub use thumb::{PhotoSource, ThumbSize};

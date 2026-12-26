@@ -3,6 +3,7 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TABLE edit;
 DROP TRIGGER photo_slots;
 ALTER TABLE slot RENAME TO new_slot;
 CREATE TABLE slot (

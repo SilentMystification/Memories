@@ -3,6 +3,7 @@
 use crate::bring::{Bring, Brought, Shot};
 use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
+use crate::edits::{self, EditChange};
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
@@ -116,6 +117,8 @@ pub(crate) enum Command {
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
     Assign(Vec<PhotoId>, String, String),
+    Edit(Vec<PhotoId>, EditChange),
+    Plain(PhotoId, u32),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -742,6 +745,7 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(longest) = number("export_longest").filter(|n| ExportChoices::SIZES.contains(n)) {
         out.export.longest = longest;
     }
+    out.export.plain = get("export_plain").as_deref() == Some("true");
     if let Some(names) = get("criteria") {
         let criteria = names.split('/').filter_map(Criterion::from_name);
         out.criteria = criteria.take(MAX_LEVELS).collect();
@@ -1304,6 +1308,55 @@ impl Coordinator {
         self.after(result);
     }
 
+    fn edit(&mut self, photos: Vec<PhotoId>, change: EditChange) {
+        let scene = &self.scene;
+        let files = |photo: PhotoId| scene.versions.get(&photo).cloned().unwrap_or(vec![photo]);
+        let count = photos.len();
+        let chosen: Vec<Vec<PhotoId>> = photos.into_iter().map(files).collect();
+        let changes = edits::plan(&self.catalog.snapshot().photos, &chosen, change);
+        if changes[1].is_empty() {
+            return;
+        }
+        let result = self.catalog.set_edits(changes[1].clone()).wait();
+        if result.is_ok() {
+            let name = match count {
+                1 => format!("{}: one photo", change.name()),
+                _ => format!("{}: {count} photos", change.name()),
+            };
+            info!("the user: {name}");
+            self.remember(name, Change::Edits(Arc::new(changes)));
+        }
+        self.after(result);
+    }
+
+    /// Another file of a picture is shown than when the user changed it. It gets the same.
+    fn hand_on_edits(&mut self) {
+        let photos = self.catalog.snapshot().photos;
+        if photos.edited.is_empty() {
+            return;
+        }
+        let mut new = Vec::new();
+        for files in self.scene.versions.values() {
+            let changed = files.iter().find(|file| photos.edited.contains_key(file));
+            let (Some(changed), Some(first)) = (changed, files.first()) else {
+                continue;
+            };
+            if changed != first {
+                let change = EditChange::Set(photos.edit(*changed));
+                let [_, after] = edits::plan(&photos, &[vec![*first]], change);
+                let whole = |file| photos.position(file).map(|row| photos.whole(row));
+                let same = whole(*changed).zip(whole(*first));
+                if same.is_some_and(|(a, b)| memories_duplicates::same_shape(a, b)) {
+                    new.extend(after);
+                }
+            }
+        }
+        if !new.is_empty() {
+            let result = self.catalog.set_edits(new).wait();
+            self.after(result);
+        }
+    }
+
     fn remember(&mut self, name: String, change: Change) {
         self.history.add(name, change);
         self.send_history(None);
@@ -1330,6 +1383,7 @@ impl Coordinator {
                 let target = if undo { before } else { after };
                 self.catalog.set_clocks(target).wait()
             }
+            Change::Edits(changes) => self.catalog.set_edits(changes[side].clone()).wait(),
             Change::Folder(folder, shown) => {
                 self.catalog.set_folder_enabled(folder, shown[side]).wait()
             }
@@ -1386,13 +1440,17 @@ impl Coordinator {
             }
             Command::Export(photos, format, folder) => {
                 let ExportChoices {
-                    quality, longest, ..
+                    quality,
+                    longest,
+                    plain,
+                    ..
                 } = self.preferences.export;
                 let how = Export {
                     format,
                     folder,
                     quality,
                     longest,
+                    plain,
                     again: false,
                 };
                 let id = self
@@ -1522,6 +1580,11 @@ impl Coordinator {
                 self.changed_by_user();
             }
             Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Plain(photo, px) => {
+                let work = Work::Plain(photo, px);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
             Command::Assign(photos, field, value) => {
                 let photos = self.all_versions(photos);
                 let result = self.catalog.assign(photos, &field, &value).wait();
@@ -1789,6 +1852,10 @@ impl Coordinator {
                 self.making.remove(&photo);
                 self.failed.insert(photo);
                 self.progress.failed += 1;
+                // The old ones have to do.
+                let waiting = self.wanted.values().filter(|want| want.photo == photo);
+                let waiting: Vec<Want> = waiting.copied().collect();
+                waiting.into_iter().for_each(|want| self.load(want));
             }
             Command::GpuDeclined(photo, priority) => {
                 debug!("the processor has to do photo {}", photo.0);
@@ -2120,6 +2187,7 @@ impl Coordinator {
             ("export_folder", text(&new.export.folder)),
             ("export_quality", new.export.quality.to_string()),
             ("export_longest", new.export.longest.to_string()),
+            ("export_plain", new.export.plain.to_string()),
             ("criteria", layout_name(&new.criteria)),
             ("spacing", new.spacing.to_string()),
             ("theme", new.theme.clone()),
@@ -2201,7 +2269,7 @@ impl Coordinator {
             made.contains(photo)
                 && photos.position(*photo).is_some_and(|row| {
                     let info = self.reader.info(*photo);
-                    info.is_some_and(|info| scene::is_current(&info, photos.source_key[row], max))
+                    info.is_some_and(|info| scene::is_current(&info, photos.picture_key(row), max))
                 })
         };
         self.missing = missing
@@ -2213,6 +2281,7 @@ impl Coordinator {
         self.tiny.extend(scene.epoch, scene.snapshot.photos.len());
         self.scene = scene.clone();
         self.events.send(Event::Scene(MAIN_VIEW, scene));
+        self.hand_on_edits();
     }
 
     /// Remembers where the groups are now. Those that are not shown keep the
@@ -2708,6 +2777,7 @@ impl Coordinator {
         let work = Work::Thumbnail {
             photo,
             source_key: photos.source_key[row],
+            edit: photos.edit(photo),
             max,
             cpu_only,
         };
@@ -2786,6 +2856,20 @@ impl Coordinator {
         wants.into_iter().for_each(|want| self.load(want));
     }
 
+    /// Whether the user changed the photo after its thumbnails were made. They are still good
+    /// if there cannot be new ones.
+    fn is_outdated(&self, photo: PhotoId) -> bool {
+        let photos = &self.scene.snapshot.photos;
+        let Some(row) = photos.position(photo) else {
+            return false;
+        };
+        let now = photos.picture_key(row);
+        let info = self.reader.info(photo);
+        let old = info.is_some_and(|info| info.source_key != now);
+        let folder = self.scene.snapshot.folder(photos.folder[row]);
+        old && !self.failed.contains(&photo) && folder.is_some_and(|folder| !folder.offline)
+    }
+
     fn load(&mut self, want: Want) {
         let key = (want.photo, want.source);
         if self.loading.contains_key(&key) || self.answered.contains(&key) {
@@ -2797,6 +2881,10 @@ impl Coordinator {
                 if waiting || self.making.contains_key(&want.photo) {
                     self.bump(want.photo, &want);
                     // Loaded when finished.
+                    return;
+                }
+                if self.is_outdated(want.photo) {
+                    self.bump(want.photo, &want);
                     return;
                 }
                 let task = Task::new(priority(&want), (want.photo, size)).rank(want.rank);

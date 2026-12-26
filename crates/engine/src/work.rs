@@ -26,10 +26,11 @@ use memories_catalog::{
 use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
 use memories_codec::develop::{self, Sensor};
+use memories_codec::edit;
 use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{cpu, entropy, Header};
 use memories_codec::{mpo, raw};
-use memories_core::{FolderId, PhotoId, ThumbSize};
+use memories_core::{Edit, FolderId, PhotoId, ThumbSize};
 use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
@@ -165,6 +166,7 @@ pub(crate) enum Work {
     Thumbnail {
         photo: PhotoId,
         source_key: u64,
+        edit: Edit,
         max: ThumbSize,
         /// A GPU could not do it.
         cpu_only: bool,
@@ -176,6 +178,8 @@ pub(crate) enum Work {
         px: u32,
         cancelled: Arc<AtomicBool>,
     },
+    /// All of a photo without what the user changed, for changing it.
+    Plain(PhotoId, u32),
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
@@ -208,6 +212,7 @@ impl Work {
             Work::Locate(_) => "read locations",
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
+            Work::Plain(..) => "photo to change",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
         }
@@ -216,12 +221,13 @@ impl Work {
 
 /// Finished thumbnails on their way to the disk.
 pub(crate) struct Store {
-    photo: PhotoId,
-    source_key: u64,
+    target: Target,
+    /// Of what is shown.
     size: (u32, u32),
-    max: ThumbSize,
     levels: Vec<Vec<u8>>,
     hash: ContentHash,
+    /// The fingerprint of the photo without changes, if it has any.
+    plain: Option<u128>,
 }
 
 /// What jobs need. Shared by all workers.
@@ -483,7 +489,9 @@ impl Context {
             }
             Work::Duplicates(snapshot) => {
                 let progress = |left| self.done(Command::Comparing(left));
-                let search = || duplicates::find(snapshot, &self.reader, &progress, &cancelled);
+                let plain = |photo| self.guarded(|| self.plain_thumb(photo));
+                let search =
+                    || duplicates::find(snapshot, &self.reader, &plain, &progress, &cancelled);
                 let found = self.guarded(search).map(|found| {
                     let photos = |set: &DuplicateSet| set.photos.clone();
                     let pictures = found.sets.iter().map(photos).collect();
@@ -571,12 +579,14 @@ impl Context {
             Work::Thumbnail {
                 photo,
                 source_key,
+                edit,
                 max,
                 cpu_only,
             } => {
                 let target = Target {
                     photo: *photo,
                     source_key: *source_key,
+                    edit: *edit,
                     max: *max,
                 };
                 let made = self.guarded(|| {
@@ -665,6 +675,11 @@ impl Context {
                     Err(error) => video::Opened::Failed(error.to_string()),
                 };
                 self.event(Event::Video(*video, opened));
+            }
+            Work::Plain(photo, px) => {
+                let edit = Edit::default();
+                let original = self.first_original((*photo, &edit), &[], *px, &cancelled);
+                self.event(Event::Plain(*photo, original.map(Box::new)));
             }
             Work::Stereo(files) => {
                 let most = self.max_original.load(Relaxed);
@@ -936,11 +951,27 @@ impl Context {
         Ok(())
     }
 
+    /// The thumbnail of 256 pixels as it would be if the user had not changed the photo.
+    fn plain_thumb(&self, photo: PhotoId) -> Option<image::Image> {
+        const LONGEST: u32 = 256;
+        let file = read_once(&self.catalog.photo_path(photo).ok()?)?;
+        let decoded = decode(&file, LONGEST)?;
+        let size = ThumbSize::new(LONGEST)?.fit(decoded.size.0, decoded.size.1);
+        let image = &decoded.image;
+        let mut small = image.shrunk(size.0.min(image.width), size.1.min(image.height));
+        if let Some(profile) = decoded.profile {
+            profile.apply(&mut small);
+        }
+        Some(small)
+    }
+
     fn album_thumbnail(&self, target: Target, album: &dyn Album, id: &str) -> Option<Store> {
         let photos = self.catalog.snapshot().photos;
         let row = photos.position(target.photo)?;
-        let image = album.image(id, target.max.px(), false)?;
-        let mut size = (photos.width[row], photos.height[row]);
+        let whole = photos.whole(row);
+        let longest = longest_for(&target.edit, whole, target.max.px());
+        let image = album.image(id, longest, false)?;
+        let mut size = whole;
         let largest = sizes(size, target.max).last().copied()?;
         if image.width < largest.0 || image.height < largest.1 {
             // Only a small version is on the device.
@@ -948,14 +979,14 @@ impl Context {
         }
         // There is no file. This stands for the photo in its present state.
         let name = format!("{id} {}", target.source_key);
-        Some(Store {
-            photo: target.photo,
-            source_key: target.source_key,
+        let hash = content_hash(name.as_bytes());
+        let profile = None;
+        let decoded = Decoded {
+            image,
+            profile,
             size,
-            max: target.max,
-            levels: image::thumbnails(&image, &sizes(size, target.max), None),
-            hash: content_hash(name.as_bytes()),
-        })
+        };
+        Some(store_of(target, decoded, hash))
     }
 
     /// If there is no picture of it, a sign stands for it.
@@ -977,12 +1008,11 @@ impl Context {
             size = (image.width, image.height);
         }
         Some(Store {
-            photo: target.photo,
-            source_key: target.source_key,
+            target,
             size,
-            max: target.max,
             levels: image::thumbnails(&image, &sizes(size, target.max), None),
             hash,
+            plain: None,
         })
     }
 
@@ -992,6 +1022,7 @@ impl Context {
         let image = self.guarded(|| video::poster(path, px.min(most)).ok())?;
         Some(Original {
             photo,
+            key: 0,
             width: image.width,
             height: image.height,
             orientation: 1,
@@ -1003,19 +1034,26 @@ impl Context {
 
     fn album_original(
         &self,
-        photo: PhotoId,
+        (photo, edit): (PhotoId, &Edit),
         (album, id): (&dyn Album, String),
         px: u32,
     ) -> Option<Original> {
         let photos = self.catalog.snapshot().photos;
         let row = photos.position(photo)?;
-        let whole = photos.width[row].max(photos.height[row]);
+        let whole = photos.whole(row);
+        let px = longest_for(edit, whole, px);
+        let whole = whole.0.max(whole.1);
         let most = self.max_original.load(Relaxed);
         let wanted = px.min(whole).min(most);
         let image = self.guarded(|| album.image(&id, wanted, true))?;
         let longest = image.width.max(image.height);
+        let image = match edit.is_none() {
+            true => image,
+            false => edited(&image, edit),
+        };
         Some(Original {
             photo,
+            key: 0,
             width: image.width,
             height: image.height,
             orientation: 1,
@@ -1266,6 +1304,23 @@ impl Context {
         px: u32,
         stop: &dyn Fn() -> bool,
     ) -> Option<Original> {
+        let photos = self.catalog.snapshot().photos;
+        let key = photos
+            .position(photo)
+            .map_or(0, |row| photos.picture_key(row));
+        let edit = photos.edit(photo);
+        drop(photos);
+        let original = self.first_original((photo, &edit), others, px, stop)?;
+        Some(Original { key, ..original })
+    }
+
+    fn first_original(
+        &self,
+        (photo, edit): (PhotoId, &Edit),
+        others: &[PhotoId],
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
         let read = |path: &Path| read_cached(path).ok();
         for &candidate in [photo].iter().chain(others) {
             if stop() {
@@ -1275,7 +1330,7 @@ impl Context {
             let in_album = path.as_deref().and_then(|p| album::find(&self.album, p));
             if let Some(found) = in_album {
                 // It may be a download that failed, which says nothing about it.
-                match self.album_original(candidate, found, px) {
+                match self.album_original((candidate, edit), found, px) {
                     None => continue,
                     Some(original) => {
                         return Some(Original {
@@ -1303,7 +1358,7 @@ impl Context {
             match path.and_then(|path| read(&path)) {
                 None => self.done(Command::FileGone(candidate)),
                 Some(file) => {
-                    let original = self.guarded(|| self.original(photo, &file, px, stop));
+                    let original = self.guarded(|| self.original((photo, edit), &file, px, stop));
                     if let Some(original) = original {
                         let substitute = candidate != photo;
                         return Some(Original {
@@ -1319,7 +1374,8 @@ impl Context {
             }
             let raw = self.catalog.raw_path(candidate).ok().flatten();
             let file = raw.and_then(|path| read(&path));
-            let original = file.and_then(|f| self.guarded(|| self.original(photo, &f, px, stop)));
+            let original =
+                file.and_then(|f| self.guarded(|| self.original((photo, edit), &f, px, stop)));
             if let Some(original) = original {
                 return Some(Original {
                     substitute: true,
@@ -1415,11 +1471,19 @@ impl Context {
             0 => u32::MAX,
             pixels => pixels,
         };
-        let decoded = decode(&file, longest);
+        let edit = match how.plain {
+            true => Edit::default(),
+            false => snapshot.photos.edit(photo),
+        };
+        let whole = row.map_or((0, 0), |row| snapshot.photos.whole(row));
+        let decoded = decode(&file, longest_for(&edit, whole, longest));
         drop(file);
         let mut decoded = decoded.ok_or_else(|| named("it cannot be read".into()))?;
         if let Some(profile) = &decoded.profile {
             profile.apply(&mut decoded.image);
+        }
+        if !edit.is_none() {
+            decoded.image = edited(&decoded.image, &edit);
         }
         export::write(decoded.image, &path, taken.filter(|at| *at != NO_DATE), how).map_err(named)
     }
@@ -1461,12 +1525,13 @@ impl Context {
 
     fn original(
         &self,
-        photo: PhotoId,
+        (photo, changes): (PhotoId, &Edit),
         file: &[u8],
         px: u32,
         stop: &dyn Fn() -> bool,
     ) -> Option<Original> {
         let metadata = Metadata::parse(file)?;
+        let px = longest_for(changes, (metadata.width, metadata.height), px);
         let picture = picture(file)?;
         let whole = metadata.width.max(metadata.height);
         let most = self.max_original.load(Relaxed);
@@ -1515,12 +1580,20 @@ impl Context {
         if let Some(profile) = profile(file, &metadata).filter(|_| !ready) {
             profile.apply_rgba(&mut image);
         }
+        // Drawing turns it, which costs nothing.
+        let mut orientation = metadata.orientation.clamp(1, 8);
+        if !changes.is_none() {
+            // Everything that is shown is in the pixels then.
+            let whole = image.to_rgb().oriented(orientation);
+            image = Rgba::from(&edited(&whole, changes));
+            orientation = 1;
+        }
         Some(Original {
             photo,
+            key: 0,
             width: image.width,
             height: image.height,
-            // Drawing turns it, which costs nothing.
-            orientation: metadata.orientation.clamp(1, 8),
+            orientation,
             rgba: image.pixels,
             substitute: false,
             full: failed || longest / divisor >= whole || longest / divisor * 2 > most,
@@ -1579,6 +1652,8 @@ fn album_scan(photos: &[AlbumPhoto]) -> Scan {
 pub(crate) struct Target {
     photo: PhotoId,
     source_key: u64,
+    /// What the user changed.
+    edit: Edit,
     max: ThumbSize,
 }
 
@@ -1607,6 +1682,9 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 /// `None` if the GPU decoder does not support the file.
 fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> Option<GpuJob> {
     let _scope = scope("prepare for the GPU");
+    if !target.edit.is_none() {
+        return None;
+    }
     let picture = picture(file)?;
     if sensor(file, picture, target.max.px()).is_some() {
         return None;
@@ -1632,22 +1710,73 @@ fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> Option<GpuJ
     })
 }
 
+/// How many pixels the longest side of the whole photo needs, so that what is shown of it has
+/// this many.
+fn longest_for(edit: &Edit, whole: (u32, u32), longest: u32) -> u32 {
+    let shown = edit.size(whole);
+    let (all, shown) = (whole.0.max(whole.1), shown.0.max(shown.1));
+    if all == 0 || edit.keeps_shape() {
+        return longest;
+    }
+    let needed = (longest as u64 * all as u64).div_ceil(shown as u64);
+    // Straightening blurs a little.
+    let needed = if edit.angle == 0 {
+        needed
+    } else {
+        needed * 5 / 4
+    };
+    needed.min(u32::MAX as u64) as u32
+}
+
 /// Makes thumbnails on the CPU.
 fn thumbnail(target: Target, file: &[u8]) -> Option<Store> {
-    let decoded = decode(file, target.max.px())?;
-    let size = decoded.size;
+    let mut longest = target.max.px();
+    if !target.edit.is_none() {
+        let metadata = Metadata::parse(file)?;
+        longest = longest_for(&target.edit, (metadata.width, metadata.height), longest);
+    }
+    let decoded = decode(file, longest)?;
+    Some(store_of(target, decoded, content_hash(file)))
+}
+
+/// Thumbnails of what is shown of a photo.
+fn store_of(target: Target, decoded: Decoded, hash: ContentHash) -> Store {
     let _scope = scope("make all sizes");
-    Some(Store {
-        photo: target.photo,
-        source_key: target.source_key,
+    let Decoded {
+        mut image,
+        mut profile,
+        mut size,
+    } = decoded;
+    let mut plain = None;
+    if !target.edit.is_none() {
+        // Copies are found by the photo without changes.
+        let few = ThumbSize::new(32).expect("a valid size");
+        let few = sizes(size, few);
+        let levels = image::thumbnails(&image, &few, profile.as_ref());
+        plain = Some(duplicates::fingerprint(&few, &levels));
+        if let Some(profile) = profile.take() {
+            profile.apply(&mut image);
+        }
+        size = target.edit.size(size);
+        image = edited(&image, &target.edit);
+    }
+    let levels = image::thumbnails(&image, &sizes(size, target.max), profile.as_ref());
+    Store {
+        target,
         size,
-        max: target.max,
-        levels: image::thumbnails(
-            &decoded.image,
-            &sizes(size, target.max),
-            decoded.profile.as_ref(),
-        ),
-        hash: content_hash(file),
+        levels,
+        hash,
+        plain,
+    }
+}
+
+/// What is shown of a photo, made by all processors if they are free.
+fn edited(image: &image::Image, edit: &Edit) -> image::Image {
+    let _scope = scope("apply changes");
+    let crew = memories_scheduler::Crew::take(2);
+    edit::apply(image, edit, &|count, run| match &crew {
+        Some(crew) => crew.split(count, run),
+        None => (0..count).for_each(run),
     })
 }
 
@@ -1684,12 +1813,11 @@ impl GpuLane {
             match levels {
                 Some(levels) => {
                     let store = Store {
-                        photo: target.photo,
-                        source_key: target.source_key,
+                        target,
                         size,
-                        max: target.max,
                         levels,
                         hash,
+                        plain: None,
                     };
                     let _ = self.store.submit_blocking(Task::new(priority, store));
                 }
@@ -1829,17 +1957,20 @@ pub(crate) fn store(
 ) {
     let _scope = scope("store thumbnails").of(jobs.len());
     let mut db = db.lock().unwrap_or_else(PoisonError::into_inner);
-    let photos: Vec<PhotoId> = jobs.iter().map(|job| job.item.photo).collect();
+    let photos: Vec<PhotoId> = jobs.iter().map(|job| job.item.target.photo).collect();
     // Hashes first: a photo with thumbnails is not read again, so stopping in
     // between must not leave it without a hash.
     let hashes = jobs.iter().map(|job| {
         let item = &job.item;
-        (item.photo, item.source_key, item.hash)
+        (item.target.photo, item.target.source_key, item.hash)
     });
     let prints = jobs.iter().map(|job| {
         let item = &job.item;
-        let sizes = sizes(item.size, item.max);
-        (item.photo, duplicates::fingerprint(&sizes, &item.levels))
+        let made = || {
+            let sizes = sizes(item.size, item.target.max);
+            duplicates::fingerprint(&sizes, &item.levels)
+        };
+        (item.target.photo, item.plain.unwrap_or_else(made))
     });
     let hashed = catalog.set_hashes(hashes.collect());
     let described = catalog.set_fingerprints(prints.collect());
@@ -1851,7 +1982,9 @@ pub(crate) fn store(
     for job in &jobs {
         let item = &job.item;
         let levels: Vec<&[u8]> = item.levels.iter().map(Vec::as_slice).collect();
-        let put = db.put(item.photo, item.source_key, item.size, item.max, &levels);
+        let target = &item.target;
+        let key = target.source_key ^ target.edit.key();
+        let put = db.put(target.photo, key, item.size, target.max, &levels);
         result = result.and(put);
     }
     let result = result.and(db.commit());

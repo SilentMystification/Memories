@@ -13,6 +13,8 @@ const MAX_READ: u64 = 4 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thumb {
+    /// Of the photo that it was made from, as given to `ThumbDb::put`.
+    pub source_key: u64,
     /// Smaller than requested if the photo has no larger size.
     pub size: ThumbSize,
     pub width: u32,
@@ -119,6 +121,7 @@ impl Reader {
         let entry = contents.entries.get(&photo)?;
         let (width, height) = ThumbSize::MIN.fit(entry.meta.width, entry.meta.height);
         Some(Thumb {
+            source_key: entry.meta.source_key,
             size: ThumbSize::MIN,
             width,
             height,
@@ -223,6 +226,7 @@ fn extract(item: &Wanted, buffer: &[u8]) -> Result<Thumb, Error> {
     }
     let (width, height) = item.size.fit(item.meta.width, item.meta.height);
     Ok(Thumb {
+        source_key: item.meta.source_key,
         size: item.size,
         width,
         height,

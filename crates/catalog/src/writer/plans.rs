@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::{By, Clause, Clock, Given, Thing};
+use memories_core::Edit;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::collections::BTreeSet;
 
@@ -87,6 +88,10 @@ fn use_all(c: &Catalog) {
         c.use_layouts(vec![layout.into()], day).wait().unwrap();
     }
     c.save_setting("a".into(), "b".into()).wait().unwrap();
+
+    let edit = Edit::default().turned(true);
+    c.set_edits(vec![(ids[0], edit)]).wait().unwrap();
+    c.set_edits(vec![(ids[0], Edit::default())]).wait().unwrap();
 
     let before = c.snapshot().fields;
     let rome = c.assign(ids.clone(), "Group", "Rome").wait().unwrap();
@@ -176,6 +181,7 @@ fn few_queries_look_at_all_photos() {
         "photo",
         "member",
         "slot",
+        "edit",
         "place",
         "given_photo",
         "thing",

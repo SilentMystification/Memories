@@ -9,6 +9,7 @@ pub mod backup;
 mod clocks;
 mod column;
 mod columns;
+mod edits;
 pub mod fields;
 mod graph;
 mod sources;
@@ -20,6 +21,7 @@ pub use columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Role, Snapshot, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
+pub use edits::{AllEdited, Edited};
 pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};
 pub use sources::{Given, Source};

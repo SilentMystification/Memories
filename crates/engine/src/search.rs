@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
 
-pub const IS: [&str; 14] = [
+pub const IS: [&str; 15] = [
     "picked",
     "rejected",
     "unrated",
@@ -36,6 +36,7 @@ pub const IS: [&str; 14] = [
     "damaged",
     "unlocated",
     "undated",
+    "edited",
     "onthisday",
 ];
 
@@ -784,6 +785,7 @@ impl Search<'_> {
             "photo" => self.rows(|row| !photos.is_video(row)),
             "damaged" => self.rows(|row| photos.condition[row] >= Condition::Damaged),
             "unlocated" => self.rows(|row| photos.location[row] == NO_LOCATION),
+            "edited" => self.rows(|row| photos.edited.contains_key(&photos.id[row])),
             "onthisday" => {
                 let taken = (0..self.count()).map(|row| photos.taken[row]);
                 crate::onthisday::find(taken, self.facts.today)
@@ -1048,6 +1050,7 @@ mod tests {
                 picture: vec![0; 4].into(),
                 condition: vec![Condition::Unknown; 4].into(),
                 missing: vec![false; 4].into(),
+                edited: Default::default(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![
@@ -1549,6 +1552,7 @@ mod tests {
                     "photo" => return ("is:photo".into(), Box::new(|_| true)),
                     "damaged" => return ("is:damaged".into(), Box::new(|p| p.damaged)),
                     "unlocated" => return ("is:unlocated".into(), Box::new(|p| p.place.is_none())),
+                    "edited" => return ("is:edited".into(), Box::new(|_| false)),
                     "undated" => return ("is:undated".into(), Box::new(|p| p.taken.is_none())),
                     _ => Box::new(|_| true),
                 };

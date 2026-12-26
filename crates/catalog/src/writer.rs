@@ -2,7 +2,7 @@ use crate::columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
-use crate::{clocks, fields, graph, sources, Error};
+use crate::{clocks, edits, fields, graph, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 17;
+pub(crate) const FORMAT: i64 = 18;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -267,6 +267,7 @@ impl Catalog {
                 read_again(&db)?;
                 add_durations(&db)?;
                 shrink_slots(&db)?;
+                edits::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -286,6 +287,7 @@ impl Catalog {
                     read_again,
                     add_durations,
                     shrink_slots,
+                    edits::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -999,7 +1001,7 @@ impl Catalog {
             let known = &w.state.photos;
             let changes = |found: &Located, row: usize| {
                 let moved = found.location.is_some_and(|at| at != known.location[row]);
-                let size = (known.width[row], known.height[row]);
+                let size = known.whole(row);
                 moved || found.size.is_some_and(|new| new != size)
             };
             let new: Vec<(usize, Located)> = new
@@ -1013,9 +1015,8 @@ impl Catalog {
                     if let Some(at) = found.location {
                         photos.location.set(row, at);
                     }
-                    if let Some((width, height)) = found.size {
-                        photos.width.set(row, width);
-                        photos.height.set(row, height);
+                    if let Some(size) = found.size {
+                        photos.set_whole(row, size);
                     }
                 }
             }
@@ -1623,6 +1624,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .map_or(NO_LOCATION, |(latitude, longitude)| [latitude, longitude]),
         });
     }
+    edits::load(db, &mut photos)?;
     Ok(Snapshot {
         version: 0,
         folders: Arc::new(folders),

@@ -10,6 +10,7 @@ mod clock;
 mod coordinator;
 mod disk;
 mod duplicates;
+mod edits;
 mod export;
 mod gather;
 mod gpu_import;
@@ -40,6 +41,7 @@ pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
 pub use clock::{parse_time, shift_text, time_text};
 pub use duplicates::DuplicateSet;
+pub use edits::EditChange;
 pub use export::{ExportChoices, ExportFormat, Exported};
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
@@ -52,7 +54,7 @@ pub use memories_cluster::{
     ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
-pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
+pub use memories_core::{Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
@@ -273,6 +275,8 @@ pub struct Removed {
 #[derive(Clone, Debug)]
 pub struct Original {
     pub photo: PhotoId,
+    /// Which version of it: see [`Columns::picture_key`].
+    pub key: u64,
     pub width: u32,
     pub height: u32,
     /// EXIF orientation, 1 to 8, by which the pixels have to be turned to be
@@ -297,6 +301,8 @@ pub enum Event {
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
     Original(Original),
+    /// Answer to [`Engine::plain`]. `None` if the file cannot be read.
+    Plain(PhotoId, Option<Box<Original>>),
     /// Answer to [`Engine::stereo`], with the first of the files that were named. `None` if
     /// none of them can be shown in 3D.
     Stereo(PhotoId, Option<Box<Stereo>>),
@@ -628,6 +634,18 @@ impl Engine {
     /// are created if they are new. All files of the same pictures get it.
     pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
         self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Changes how photos are shown, never their files. All files of the same pictures are
+    /// changed.
+    pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
+        self.send(Command::Edit(photos, change));
+    }
+
+    /// Asks for all of a photo, without what the user changed. Its longest side has about as
+    /// many pixels, if there are that many.
+    pub fn plain(&self, photo: PhotoId, px: u32) {
+        self.send(Command::Plain(photo, px));
     }
 
     /// Shows only the photos that fit some words, or all if there are none. Lasts until

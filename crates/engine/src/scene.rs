@@ -580,7 +580,7 @@ pub(crate) fn build(
             None => true,
             Some(info) => {
                 // Making thumbnails is also what hashes a photo.
-                photos.content[row] == 0 || !is_current(&info, photos.source_key[row], max)
+                photos.content[row] == 0 || !is_current(&info, photos.picture_key(row), max)
             }
         })
         .map(|row| photos.id[row])
@@ -925,7 +925,8 @@ pub(crate) fn without_copies(
         let mut rows: Vec<u32> = same.iter().map(|(_, row)| *row).collect();
         rows.sort_by_key(|&row| {
             let i = row as usize;
-            let pixels = photos.width[i] as u64 * photos.height[i] as u64;
+            let (width, height) = photos.whole(i);
+            let pixels = width as u64 * height as u64;
             // A RAW file has a few more pixels at its edges than the JPEG of the camera,
             // but takes longer to open and has not its colors.
             let raw = photos.kinds[i][0].role() == Role::Raw;
@@ -1022,7 +1023,7 @@ type Looks = (u64, i64, u32, u32, u32);
 /// is small, was not compressed, or has no date.
 fn looks(photos: &Columns, row: usize) -> Option<Looks> {
     const LARGE: u64 = 100_000;
-    let (width, height) = (photos.width[row], photos.height[row]);
+    let (width, height) = photos.whole(row);
     let (size, taken) = (photos.file_size[row], photos.taken[row]);
     let compressed = photos.is_video(row) || size < width as u64 * height as u64;
     let sure = size >= LARGE && compressed && taken != NO_DATE;
@@ -1127,7 +1128,10 @@ impl Scene {
     /// Finds photos that take the place of a better one. `versions` is by row.
     fn add_troubles(&mut self, versions: &HashMap<u32, Vec<u32>>) {
         let photos = &self.snapshot.photos;
-        let pixels = |row: usize| photos.width[row] as u64 * photos.height[row] as u64;
+        let pixels = |row: usize| {
+            let (width, height) = photos.whole(row);
+            width as u64 * height as u64
+        };
         let folders = |wanted: &dyn Fn(&Folder) -> bool| -> HashSet<FolderId> {
             let folders = self.snapshot.folders.iter();
             folders.filter(|f| wanted(f)).map(|f| f.id).collect()
@@ -1372,6 +1376,7 @@ mod tests {
             picture: vec![0; count].into(),
             condition: vec![Condition::Unknown; count].into(),
             missing: vec![false; count].into(),
+            edited: Default::default(),
         };
         Snapshot {
             photos: Arc::new(photos),

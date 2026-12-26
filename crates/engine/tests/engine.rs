@@ -78,6 +78,7 @@ struct Ui {
     backups: Vec<Backup>,
     shortage: Shortage,
     on_this_day: Vec<usize>,
+    plain: Vec<Option<Box<memories_engine::Original>>>,
 }
 
 impl Ui {
@@ -112,6 +113,7 @@ impl Ui {
             duplicates_found: Vec::new(),
             brought: Vec::new(),
             exported: Vec::new(),
+            plain: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
             history: Default::default(),
@@ -135,6 +137,7 @@ impl Ui {
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
+                    Event::Plain(_, original) => self.plain.push(original),
                     Event::Stereo(..) => {}
                     Event::Stats(stats) => self.stats.push(*stats),
                     Event::Unreadable(photo) => self.unreadable.push(photo),
@@ -3273,4 +3276,163 @@ fn thumbnails_come_from_the_small_picture_in_the_file() {
         (ui.originals[0].width, ui.originals[0].height),
         (2700, 1800)
     );
+}
+
+#[test]
+fn photos_are_changed_without_changing_their_files() {
+    use memories_codec::{edit, image};
+    use memories_engine::{Edit, EditChange, ExportFormat, Light};
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    let out = dir.path().join("out");
+    [&photos, &out].map(|folder| fs::create_dir(folder).unwrap());
+    let sized = |seed, width, height, orientation| {
+        jpeg(&JpegSpec {
+            width,
+            height,
+            seed,
+            exif: Some(Exif {
+                make: "Test",
+                model: "One",
+                taken: "2024:06:03 12:00:00",
+                orientation,
+                gps: None,
+            }),
+            ..Default::default()
+        })
+    };
+    // Stored on its side: 800 x 1200 as it is shown.
+    let file = sized(3, 1200, 800, 6);
+    fs::write(photos.join("a.jpg"), &file).unwrap();
+    // The same picture, smaller, which is hidden behind it.
+    let upright = image::decode(&file).unwrap().oriented(6);
+    let small = memories_codec::encode::jpeg(&upright.shrunk(400, 600), 90, None).unwrap();
+    fs::write(photos.join("a small.jpg"), small).unwrap();
+    fs::write(photos.join("b.jpg"), sized(8, 900, 600, 1)).unwrap();
+    let before = listing(&photos);
+
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the import", |ui| ui.progress.thumbs_done == 3);
+    ui.until_imported(2);
+    let index = |ui: &Ui, whole| {
+        let row = |i: &usize| ui.scene.layout.photos[*i].row as usize;
+        let photos = &ui.scene.snapshot.photos;
+        (0..2).find(|i| photos.whole(row(i)) == whole).unwrap()
+    };
+    let a = ui.scene.photo_id(index(&ui, (800, 1200)));
+    let shown = |ui: &Ui| ui.scene.photo_size(index(ui, (800, 1200)));
+    let files = ui.scene.copies_of(index(&ui, (800, 1200)));
+    assert_eq!(files.len(), 2);
+
+    ui.engine.edit(vec![a], EditChange::Turn(true));
+    ui.until("the new shape", |ui| shown(ui) == (1200, 800));
+    let light = Light {
+        gray: true,
+        brightness: 40,
+        ..Default::default()
+    };
+    let changes = Edit {
+        crop: [0, 0, 32_768, 32_768],
+        light,
+        ..Edit::default().turned(true)
+    };
+    ui.engine.edit(vec![a], EditChange::Set(changes));
+    ui.until("the crop", |ui| shown(ui) == (600, 400));
+    // All files of the picture are changed, because each may be shown one day.
+    let edited = &ui.scene.snapshot.photos.edited;
+    assert!(edited.len() == 2 && files.iter().all(|f| edited[f].edit == changes));
+
+    // Thumbnail, photo and export show the same.
+    let alone = |count: usize, run: &(dyn Fn(usize) + Sync)| (0..count).for_each(run);
+    let expected = edit::apply(&upright, &changes, &alone);
+    let close = |image: &image::Image, what: &str| {
+        let (w, h) = (image.width.min(600), image.height.min(400));
+        let (a, b) = (image.shrunk(w, h), expected.shrunk(w, h));
+        let far = memories_duplicates::difference(&a, &b).0;
+        assert!(far < 4.0, "{what}: {far}");
+    };
+    let size = ThumbSize::new(256).unwrap();
+    let key = {
+        let photos = &ui.scene.snapshot.photos;
+        photos.picture_key(photos.position(a).unwrap())
+    };
+    ui.engine.want(vec![want(a, Source::Thumb(size))]);
+    ui.until("the thumbnail", |ui| {
+        ui.thumbs
+            .get(&a)
+            .is_some_and(|thumb| thumb.source_key == key)
+    });
+    let thumb = &ui.thumbs[&a];
+    assert_eq!((thumb.width, thumb.height), (256, 171));
+    let thumb = memories_codec::bc1::decode(&thumb.bc1, thumb.width, thumb.height);
+    close(&thumb, "the thumbnail");
+    ui.engine.want(vec![want(a, Source::Original(600))]);
+    ui.until("the photo", |ui| !ui.originals.is_empty());
+    let made = ui.originals.pop().unwrap();
+    assert_eq!((made.width, made.height, made.orientation), (600, 400, 1));
+    assert_eq!(made.key, key);
+    let rgba = image::Rgba {
+        width: made.width,
+        height: made.height,
+        pixels: made.rgba,
+    };
+    close(&rgba.to_rgb(), "the photo");
+    let mut choices = ui.preferences.clone().unwrap();
+    for plain in [false, true] {
+        choices.export.plain = plain;
+        ui.engine.set_preferences(choices.clone());
+        ui.engine.export(vec![a], ExportFormat::Png, out.clone());
+    }
+    ui.until("the exports", |ui| ui.exported.len() == 2);
+    let read = |name: &str| image::decode(&fs::read(out.join(name)).unwrap()).unwrap();
+    close(&read("a.png"), "the export");
+    assert_eq!(read("a (2).png"), upright);
+
+    // For the editor, all of it.
+    ui.engine.plain(a, 1200);
+    ui.until("the whole photo", |ui| !ui.plain.is_empty());
+    let plain = ui.plain[0].as_ref().unwrap();
+    assert_eq!(
+        (plain.width, plain.height, plain.orientation),
+        (1200, 800, 6)
+    );
+
+    // Copies are still found by the photo itself.
+    ui.until("no work", |ui| ui.progress.is_idle());
+    ui.engine.find_duplicates();
+    ui.until("the duplicates", |ui| ui.duplicates_found == [1]);
+    ui.engine.show_all_photos();
+    ui.engine.search("is:edited");
+    ui.until("what is changed", |ui| {
+        ui.scene.base.len() == 1 && !ui.scene.duplicates
+    });
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 2);
+
+    ui.engine.undo();
+    // The setting of the export.
+    ui.engine.undo();
+    ui.until("undone", |ui| {
+        shown(ui) == (1200, 800) || shown(ui) == (600, 400)
+    });
+    while shown(&ui) != (800, 1200) {
+        let now = shown(&ui);
+        ui.engine.undo();
+        ui.until("one step back", |ui| shown(ui) != now);
+    }
+    ui.engine.redo();
+    ui.until("turned again", |ui| shown(ui) == (1200, 800));
+    ui.until("no work", |ui| ui.progress.is_idle());
+    drop(ui);
+
+    // It is remembered, with its thumbnails.
+    let mut ui = Ui::start(&data);
+    ui.until_imported(2);
+    assert_eq!(shown(&ui), (1200, 800));
+    assert_eq!(ui.progress.thumbs_done, 0);
+    ui.engine.edit(vec![a], EditChange::Reset);
+    ui.until("the original", |ui| shown(ui) == (800, 1200));
+    assert!(ui.scene.snapshot.photos.edited.is_empty());
+    assert_eq!(listing(&photos), before, "the files stay as they were");
 }
