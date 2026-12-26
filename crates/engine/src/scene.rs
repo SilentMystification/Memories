@@ -118,6 +118,8 @@ pub struct Scene {
     pub duplicates: bool,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
     pub epoch: u32,
+    /// In days since 1970, for the searches.
+    pub today: i64,
 }
 
 impl Scene {
@@ -178,6 +180,7 @@ impl Scene {
             searches: &self.searches,
             trips: &self.trips,
             spots: &self.spots,
+            today: self.today,
         }
     }
 
@@ -284,6 +287,8 @@ pub(crate) struct Request {
     pub views: Vec<(ViewId, Arc<View>)>,
     /// Shows only what fits. Empty for everything.
     pub search: String,
+    /// In days since 1970, where the computer is.
+    pub today: i64,
     /// Shows one photo of each burst.
     pub bursts: bool,
     /// The last one with everything in it. What would be the same is used again.
@@ -417,6 +422,7 @@ pub(crate) fn build(
         duplicates,
         views,
         search,
+        today,
         bursts,
         last,
     } = request;
@@ -449,6 +455,7 @@ pub(crate) fn build(
         searches: &Searches::new(),
         trips: &trips,
         spots: &spots,
+        today,
     };
     let searches = Arc::new(run_searches(facts, files));
     facts.searches = &searches;
@@ -490,6 +497,7 @@ pub(crate) fn build(
         scene.searches = searches.clone();
         scene.trips = trips.clone();
         scene.spots = spots.clone();
+        scene.today = today;
         set_marks(scene, marks.clone(), last.as_deref());
     };
     let step = scope("layout: arrange").of(once.len());
@@ -1217,6 +1225,7 @@ fn assemble(
         numbers: Numbers::default(),
         duplicates: duplicates.is_some(),
         epoch,
+        today: 0,
     }
 }
 

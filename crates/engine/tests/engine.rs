@@ -76,6 +76,7 @@ struct Ui {
     linked: Vec<(u32, std::path::PathBuf)>,
     backups: Vec<Backup>,
     shortage: Shortage,
+    on_this_day: Vec<usize>,
 }
 
 impl Ui {
@@ -118,6 +119,7 @@ impl Ui {
             linked: Vec::new(),
             shortage: Shortage::None,
             backups: Vec::new(),
+            on_this_day: Vec::new(),
         }
     }
 
@@ -150,6 +152,7 @@ impl Ui {
                     Event::Importer(text) => self.importer.push(text),
                     Event::Lightroom(news) => self.lightroom.push(news),
                     Event::Linked(all) => self.linked = all,
+                    Event::OnThisDay(count) => self.on_this_day.push(count),
                     Event::Shortage(level) => self.shortage = level,
                     Event::Backups(all, _) => self.backups = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
@@ -2865,4 +2868,47 @@ fn what_the_user_looks_at_is_made_first() {
     ui.until("the rest", |ui| ui.progress.thumbs_done >= COUNT as usize);
     ui.until("the end", |ui| ui.progress.is_idle());
     assert_eq!(ui.progress.thumbs_done, COUNT as usize, "none twice");
+}
+
+#[test]
+fn photos_of_this_day_are_mentioned_once_a_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    fs::create_dir(&photos).unwrap();
+    // Leap days move them by a day or so, which still counts for so few photos.
+    let today = memories_catalog::backup::today().unwrap();
+    for years in 1..=4 {
+        let day = Criterion::Day.date_label(today - years * 365).unwrap();
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed: years as u64,
+            exif: Some(Exif {
+                make: "Test",
+                model: "One",
+                taken: &format!("{} 12:00:00", day.replace('-', ":")),
+                orientation: 1,
+                gps: None,
+            }),
+            ..Default::default()
+        });
+        fs::write(photos.join(format!("{years}.jpg")), file).unwrap();
+    }
+    write_photo(&photos.join("other.jpg"), 9, 1);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until_imported(5);
+    ui.until("the news", |ui| !ui.on_this_day.is_empty());
+    assert!((3..=5).contains(&ui.on_this_day[0]), "{:?}", ui.on_this_day);
+    ui.engine.search("is:onthisday");
+    ui.until("what was found", |ui| {
+        ui.scene.base.len() == ui.on_this_day[0]
+    });
+    drop(ui);
+
+    let mut ui = Ui::start(&data);
+    ui.until_imported(5);
+    ui.engine.search("on this day");
+    ui.until("the same", |ui| (3..=5).contains(&ui.scene.base.len()));
+    assert!(ui.on_this_day.is_empty(), "not again on the same day");
 }

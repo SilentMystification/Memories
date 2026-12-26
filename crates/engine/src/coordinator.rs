@@ -65,6 +65,10 @@ const WATCH_DELAY: Duration = Duration::from_secs(3);
 const COUNT_INTERVAL: Duration = Duration::from_millis(250);
 /// Time between two notes about which photos of an export are left.
 const LEFT_INTERVAL: Duration = Duration::from_secs(5);
+/// Time between two looks whether a new day has begun.
+const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// The setting with the last day whose photos of earlier years the user was told about.
+const GREETED: &str = "on_this_day";
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After one that has failed.
@@ -339,6 +343,11 @@ struct Coordinator {
     /// The user knows that these cannot be read.
     told: HashSet<u32>,
     back_up_at: Instant,
+    /// In days since 1970, where the computer is, and when to look again.
+    today: i64,
+    day_at: Instant,
+    /// The user was told about this day in earlier years.
+    greeted: bool,
     shortage: Shortage,
     /// The last look at the memory.
     memory_at: Option<Instant>,
@@ -575,6 +584,9 @@ pub(crate) fn run(
         memory_at: None,
         pretended: None,
         back_up_at: Instant::now() + BACKUP_INTERVAL.saturating_sub(age),
+        today: backup::today().unwrap_or_default(),
+        day_at: Instant::now(),
+        greeted: false,
         backing_up: false,
         progress: Progress::default(),
         reported: Progress::default(),
@@ -812,6 +824,9 @@ impl Coordinator {
         }
         if !self.backing_up && self.is_settled() && !self.scene.snapshot.photos.id.is_empty() {
             deadlines.push(self.back_up_at);
+        }
+        if self.greeted || self.may_greet() {
+            deadlines.push(self.day_at);
         }
         deadlines.extend(self.memory_at.map(|at| at + MEMORY_REST));
         let watch = self.watch.as_ref().filter(|w| !w.busy);
@@ -1401,6 +1416,50 @@ impl Coordinator {
         self.scanning.is_empty() && self.file_jobs == 0 && self.files.is_empty()
     }
 
+    fn may_greet(&self) -> bool {
+        self.is_settled() && !self.scene.snapshot.photos.id.is_empty()
+    }
+
+    /// A new day changes what some searches find. Once a day, tells the user about photos of
+    /// earlier years.
+    fn look_at_day(&mut self, now: Instant) {
+        if !(self.greeted || self.may_greet()) {
+            return;
+        }
+        // Not the time until midnight: a computer that sleeps does not count it.
+        self.day_at = now + DAY_INTERVAL;
+        match backup::today() {
+            Ok(today) if today != self.today => {
+                (self.today, self.greeted) = (today, false);
+                self.layout_needed = true;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                warn!("the day is not known: {error}");
+                return;
+            }
+        }
+        if self.greeted || !self.may_greet() {
+            return;
+        }
+        self.greeted = true;
+        let last = self.catalog.setting(GREETED).ok().flatten();
+        if last.is_some_and(|day| day == self.today.to_string()) {
+            return;
+        }
+        let snapshot = &self.scene.snapshot;
+        let taken = &snapshot.photos.taken;
+        let shown = snapshot.shown();
+        let shown = shown.iter().map(|row| taken[*row as usize]);
+        let found = crate::onthisday::find(shown, self.today);
+        let count = found.into_iter().filter(|found| *found).count();
+        if count >= crate::onthisday::WORTH {
+            self.events.send(Event::OnThisDay(count));
+            self.catalog
+                .save_setting(GREETED.into(), self.today.to_string());
+        }
+    }
+
     fn sources_changed(&mut self) {
         self.sources = self.catalog.sources().unwrap_or_default();
         self.sources_due &= !self.sources.is_empty();
@@ -1730,6 +1789,10 @@ impl Coordinator {
         let photos = !self.scene.snapshot.photos.id.is_empty();
         if self.back_up_at <= now && !self.backing_up && photos && self.is_settled() {
             self.back_up(false);
+        }
+
+        if self.day_at <= now {
+            self.look_at_day(now);
         }
 
         // Its photos have to be here first.
@@ -2062,6 +2125,7 @@ impl Coordinator {
             duplicates: self.duplicates.clone(),
             views: self.views.clone(),
             search: self.search_text.clone(),
+            today: self.today,
             bursts: self.preferences.bursts,
             last: self.last_arranged.clone(),
         };

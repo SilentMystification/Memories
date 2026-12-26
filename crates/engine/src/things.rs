@@ -74,6 +74,8 @@ pub(crate) struct Facts<'a> {
     pub searches: &'a Searches,
     pub trips: &'a Trips,
     pub spots: &'a Spots,
+    /// In days since 1970, where the computer is.
+    pub today: i64,
 }
 
 impl Facts<'_> {

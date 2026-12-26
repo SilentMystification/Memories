@@ -4488,3 +4488,43 @@ fn the_timeline_fits_into_every_window() {
         test.rest();
     }
 }
+
+/// Identifiers from notices.rs and finder.rs.
+const SHOW: u64 = 1 << 33;
+const ON_THIS_DAY: u64 = 1650;
+
+#[test]
+fn photos_of_this_day_in_earlier_years_are_offered_once() {
+    let Some(mut test) = Test::new() else { return };
+    // Some days around it count as well, so it does not matter if midnight passes.
+    let today = memories_catalog::backup::today().unwrap();
+    let dates: Vec<String> = (1..=4)
+        .map(|years| {
+            let day = Criterion::Day.date_label(today - years * 365).unwrap();
+            format!("{} 10:00:00", day.replace('-', ":"))
+        })
+        .collect();
+    let all: Vec<(&str, &str)> = dates.iter().map(|date| (date.as_str(), "One")).collect();
+    for kind in [Touch, Mouse] {
+        if kind == Touch {
+            test.add_dated(&all);
+            // It is only looked for at times, so open the search by hand here.
+            test.input(Input::Key(Key::Search));
+            test.rest();
+            test.tap_control(kind, ON_THIS_DAY);
+        } else {
+            test.shared.show_on_this_day(4);
+            assert_eq!(test.titles(), ["On this day"]);
+            test.rest();
+            let id = test.card() + SHOW;
+            test.tap_control(kind, id);
+            assert!(test.titles().is_empty(), "it has done its work");
+        }
+        test.until("what was found", |t| t.viewer.scene().base.len() == 4);
+        assert_eq!(test.viewer.scene().search.trim(), "is:onthisday");
+        test.input(Input::Key(Key::Escape));
+        test.input(Input::Key(Key::Escape));
+        test.until("everything", |t| t.viewer.scene().base.len() == 13);
+        test.rest();
+    }
+}

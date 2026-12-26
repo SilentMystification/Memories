@@ -40,6 +40,8 @@ const MAX_PROBLEMS: usize = 100;
 const FIRST: Id = 1 << 40;
 /// Added to that for the button that silences a notice.
 const SILENCE: Id = 1 << 32;
+/// Added to that for the button that shows what a notice is about.
+const SHOW: Id = 1 << 33;
 
 /// Seconds without work after which it has really finished: there are short
 /// breaks between reading files and making thumbnails.
@@ -76,6 +78,7 @@ pub struct SystemNotice {
 /// their text.
 const IMPORTS: &str = "import";
 const FOLDERS: &str = "folders";
+const ON_THIS_DAY: &str = "onthisday";
 
 /// There is one card per topic, whose text changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -87,6 +90,8 @@ enum Topic {
     Duplicates,
     Folders,
     Problems,
+    /// Photos of this day in earlier years.
+    OnThisDay,
     /// What the user has just changed.
     Change,
 }
@@ -98,6 +103,8 @@ struct Card {
     /// What to silence if the user does not want to see this again. Empty if it
     /// only appears when asked for.
     names: Vec<String>,
+    /// The search that shows what this is about.
+    search: Option<&'static str>,
     /// 0 is hidden, 1 completely visible.
     shown: f32,
     closing: bool,
@@ -152,6 +159,8 @@ pub struct Notices {
     pub silenced: Vec<String>,
     /// A window of the app is in front.
     pub active: bool,
+    /// The user wants to see what a notice is about.
+    pub search: Option<&'static str>,
     /// Angle of the icon for work.
     angle: f32,
 }
@@ -183,6 +192,7 @@ impl Default for Notices {
             told: false,
             silenced: Vec::new(),
             active: true,
+            search: None,
             angle: 0.0,
         }
     }
@@ -287,6 +297,7 @@ impl Notices {
             topic,
             notice,
             names,
+            search: None,
             shown: 0.0,
             closing: false,
             left: READING_TIME,
@@ -295,6 +306,20 @@ impl Notices {
             height: [0.0; 2],
             bar: 0.0,
         });
+    }
+
+    /// Photos were taken on this day in earlier years. Comes once a day.
+    pub fn on_this_day(&mut self, count: usize) {
+        if self.is_silenced(ON_THIS_DAY) {
+            return;
+        }
+        let note = format!("{} from earlier years", counted(count, "photo"));
+        let names = [ON_THIS_DAY.to_owned()];
+        self.show(Topic::OnThisDay, Kind::Done, "On this day", note, &names);
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
+            card.search = Some("is:onthisday");
+        }
     }
 
     /// Confirms something that is not visible otherwise.
@@ -370,7 +395,7 @@ impl Notices {
             || self.cards.iter().any(|card| {
                 let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
                 let used = [interaction.pressed, interaction.focus];
-                let own = [Some(card.id), Some(card.id + SILENCE)];
+                let own = [card.id, card.id + SILENCE, card.id + SHOW].map(Some);
                 let used = used.iter().any(|id| own.contains(id));
                 hovered || used
             });
@@ -592,7 +617,18 @@ impl Notices {
             ui.shapes.clip(None);
             if !card.names.is_empty() {
                 let y = rect.y + rect.h - (PADDING + TARGET) * s;
-                let button = Rect::new(text_x, y, text_width, TARGET * s);
+                let mut button = Rect::new(text_x, y, text_width, TARGET * s);
+                if let Some(search) = card.search {
+                    // Both reach to the edge, or there is no room for their text.
+                    let all = rect.x + rect.w - PADDING * s - text_x;
+                    button.w = (all - GAP * s) * 0.36;
+                    if ui.button(card.id + SHOW, button, None, "Show", true) {
+                        self.search = Some(search);
+                        closed = Some(card.id);
+                    }
+                    button.x += button.w + GAP * s;
+                    button.w = (all - GAP * s) * 0.64;
+                }
                 if ui.button(card.id + SILENCE, button, None, "Don’t show again", false) {
                     silence.clone_from(&card.names);
                     closed = Some(card.id);

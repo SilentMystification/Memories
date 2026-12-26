@@ -1057,7 +1057,10 @@ impl Viewer {
     }
 
     fn open_search(&mut self) {
-        let text = self.scene.search.clone();
+        self.open_search_with(self.scene.search.clone());
+    }
+
+    fn open_search_with(&mut self, text: String) {
         self.close_panels();
         self.close_menu();
         self.pick(Purpose::Search, "Search".into(), text);
@@ -2846,6 +2849,11 @@ impl Viewer {
         }
         if !silence.is_empty() {
             shared.silence(silence);
+        }
+        if let Some(text) = shared.notices.search.take() {
+            // With a space, the word is complete.
+            self.open_search_with(format!("{text} "));
+            self.search_as_typed(shared);
         }
         if let Some(choice) = choice {
             self.close_menu();

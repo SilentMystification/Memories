@@ -15,6 +15,7 @@ mod history;
 mod lightroom;
 mod memory;
 mod numbers;
+mod onthisday;
 mod scene;
 mod search;
 mod stats;
@@ -288,6 +289,9 @@ pub enum Event {
     /// Answer to [`Engine::find_duplicates`]: how many pictures have copies. Not
     /// sent if the search was stopped.
     DuplicatesFound(usize),
+    /// So many photos were taken on this day in earlier years. Sent once a day, if there are
+    /// enough. The search `is:onthisday` shows them.
+    OnThisDay(usize),
     /// Names of what [`Engine::undo`] and [`Engine::redo`] would do, if anything, and
     /// what one of them has just done.
     History {

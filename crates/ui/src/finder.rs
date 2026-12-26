@@ -30,6 +30,7 @@ const BURSTS: Id = 43;
 const STARS: Id = 1130;
 const COLORS: Id = 1140;
 const FLAGS: Id = 1150;
+const ON_THIS_DAY: Id = 1650;
 const CLOSE: Id = 1155;
 const CLEAR: Id = 1156;
 
@@ -309,6 +310,19 @@ fn filters(ui: &mut Widgets, column: &mut Column, text: &str, snapshot: &Snapsho
             };
             find = Some(Find::Text(with_word(text, old, (!on).then_some(word))));
         }
+    }
+    column.y += target + gap;
+    let word = "is:onthisday";
+    let on = has(text, word);
+    if ui.button(
+        ON_THIS_DAY,
+        row(column),
+        None,
+        "On this day in earlier years",
+        on,
+    ) {
+        let old = |other: &str| other.eq_ignore_ascii_case(word);
+        find = Some(Find::Text(with_word(text, old, (!on).then_some(word))));
     }
     column.y += target + gap;
     find

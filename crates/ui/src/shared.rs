@@ -595,6 +595,7 @@ impl Shared {
                     self.progress.comparing = 0;
                     self.activity.duplicates_found(count, &mut self.notices);
                 }
+                Event::OnThisDay(count) => self.show_on_this_day(count),
                 Event::Problem(text) => {
                     self.activity.failed();
                     self.notices.problem(&text);
@@ -604,6 +605,11 @@ impl Shared {
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);
+    }
+
+    /// Offers to show the photos of this day in earlier years.
+    pub fn show_on_this_day(&mut self, count: usize) {
+        self.notices.on_this_day(count);
     }
 
     /// Call for tabs that are not in front. They need no images.

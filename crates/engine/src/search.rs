@@ -11,7 +11,7 @@
 //! - Numbers: `stars`, `mp` (megapixels), `mb`, `width` and `height` with `:`, `>`, `<`,
 //!   `>=`, `<=` or a range. `★★★` means exactly so many, and `stars>=3` at least.
 //! - `near:rome` is within 30 km, and `near:rome,100` within 100 km.
-//! - `is:` one of [`IS`].
+//! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
@@ -22,7 +22,7 @@ use std::collections::{HashMap, HashSet};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
 
-pub const IS: [&str; 11] = [
+pub const IS: [&str; 12] = [
     "picked",
     "rejected",
     "unrated",
@@ -34,6 +34,7 @@ pub const IS: [&str; 11] = [
     "damaged",
     "unlocated",
     "undated",
+    "onthisday",
 ];
 
 /// More brackets than this inside each other are ignored.
@@ -492,8 +493,27 @@ impl Parser {
     }
 }
 
+/// The words "on this day", without quotes, become one term.
+fn on_this_day(tokens: &mut Vec<Token>) {
+    let is = |token: &Token, name: &str| match token {
+        Token::Term(Term::Word(word)) => word.text == name && word.scope.is_empty() && !word.phrase,
+        _ => false,
+    };
+    let words = ["on", "this", "day"];
+    let mut at = 0;
+    while at + words.len() <= tokens.len() {
+        let here = &tokens[at..at + words.len()];
+        if here.iter().zip(words).all(|(token, word)| is(token, word)) {
+            let term = Token::Term(Term::Is("onthisday"));
+            tokens.splice(at..at + words.len(), [term]);
+        }
+        at += 1;
+    }
+}
+
 fn parse(text: &str) -> Query {
     let mut tokens = tokens(text);
+    on_this_day(&mut tokens);
     tokens.truncate(4 * MOST_TERMS);
     let mut terms = 0;
     tokens.retain(|token| {
@@ -760,6 +780,10 @@ impl Search<'_> {
             "panorama" => self.rows(|row| !(0.5..=2.0).contains(&shape(row))),
             "damaged" => self.rows(|row| photos.condition[row] >= Condition::Damaged),
             "unlocated" => self.rows(|row| photos.location[row] == NO_LOCATION),
+            "onthisday" => {
+                let taken = (0..self.count()).map(|row| photos.taken[row]);
+                crate::onthisday::find(taken, self.facts.today)
+            }
             _ => self.rows(|row| photos.taken[row] == NO_DATE),
         }
     }
@@ -1040,6 +1064,23 @@ mod tests {
         }
     }
 
+    /// May 17, 2026.
+    const TODAY: i64 = 20_590;
+
+    #[test]
+    fn on_this_day_is_one_term() {
+        assert_eq!(days(2026, 5, 17), TODAY);
+        let term = Query::Term(Term::Is("onthisday"));
+        for text in ["is:onthisday", "on this day", "On This Day "] {
+            assert_eq!(parse(text), term, "{text}");
+        }
+        let both = parse("rome on this day");
+        assert!(matches!(both, Query::All(parts) if parts.len() == 2 && parts[1] == term));
+        for text in ["\"on this day\"", "on this", "on the day"] {
+            assert_ne!(parse(text), term, "{text}");
+        }
+    }
+
     fn run(text: &str) -> Found {
         let snapshot = library();
         let files = || {
@@ -1053,6 +1094,7 @@ mod tests {
             searches: &Searches::new(),
             trips: &Trips::default(),
             spots: &Default::default(),
+            today: TODAY,
         };
         find(facts, &files, text)
     }
@@ -1484,7 +1526,8 @@ mod tests {
                     (0, _) | (_, 0) => 1.0,
                     (width, height) => width as f64 / height as f64,
                 };
-                let fits: Fits = match IS[below(IS.len())] {
+                // Not the last one, "onthisday": it depends on how many others there are.
+                let fits: Fits = match IS[below(IS.len() - 1)] {
                     "picked" => return ("is:picked".into(), Box::new(|p| p.flag == Some(0))),
                     "rejected" => return ("is:rejected".into(), Box::new(|p| p.flag == Some(1))),
                     "unrated" => return ("is:unrated".into(), Box::new(|p| p.stars == 0)),
@@ -1549,6 +1592,7 @@ mod tests {
             searches: &Searches::new(),
             trips: &Trips::default(),
             spots: &Default::default(),
+            today: TODAY,
         };
         let mut useful = 0;
         for depth in [0, 1, 2] {
@@ -1681,6 +1725,7 @@ mod tests {
             searches: &Searches::new(),
             trips: &Trips::default(),
             spots: &Default::default(),
+            today: TODAY,
         };
         for text in [
             "rome",
