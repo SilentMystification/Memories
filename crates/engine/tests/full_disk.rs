@@ -242,8 +242,10 @@ fn moving_onto_a_full_disk_loses_nothing() {
     let into = small.path.join("library");
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.watch_space(into.clone());
-    ui.until("the warning", |ui| !ui.low.is_empty());
-    assert_eq!(ui.low[0].folder, into);
+    // The disk of this computer can be nearly full as well.
+    ui.until("the warning", |ui| {
+        ui.low.iter().any(|low| low.folder == into)
+    });
     ui.engine
         .bring(vec![from.clone()], Bring::Move, into.clone());
     ui.until("the move", |ui| !ui.brought.is_empty());

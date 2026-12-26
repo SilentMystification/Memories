@@ -18,6 +18,7 @@ const HELP: Id = 1110;
 pub const TIMELINE: Id = 1609;
 pub const SLIDES: Id = 4310;
 pub const MAP: Id = 4311;
+pub const SORT: Id = 4312;
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
@@ -45,6 +46,8 @@ pub enum Tool {
     Slides,
     /// Shows where the photos of the window were taken.
     Map,
+    /// Goes through the photos to pick some.
+    Sort,
     /// Asks what to do with the chosen photos, in a menu at this place.
     Chosen(Point),
     LeaveSearch,
@@ -118,6 +121,12 @@ impl Toolbar<'_> {
                 MAP,
                 Icon::Pin,
                 Tool::Map,
+            ),
+            (
+                !self.single && !self.empty && inside.w >= WIDE * s,
+                SORT,
+                Icon::Check,
+                Tool::Sort,
             ),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {

@@ -1442,11 +1442,13 @@ impl Photos {
             plan.wants.extend(soft.wants.iter().copied());
             let pixels = place.pixels.0.max(place.pixels.1);
             let (_, more) = best_size(max, place.pixels, longest);
-            if more && !self.unreadable.contains(&photo) && self.have(photo).is_none() {
-                let px = originals::step(pixels, longest.ceil() as u32);
+            let px = originals::step(pixels, longest.ceil() as u32);
+            // One that came for a smaller place is not sharp enough for a larger one.
+            let enough = |(held, full): (u32, bool)| full || held >= px;
+            if more && !self.unreadable.contains(&photo) && !self.have(photo).is_some_and(enough) {
                 plan.wants.push(Want {
                     photo,
-                    source: Source::Original(asked.get(&photo).copied().unwrap_or(px)),
+                    source: Source::Original(asked.get(&photo).map_or(px, |asked| px.max(*asked))),
                     rank: rank as u32,
                     near: *opacity == 0.0,
                 });

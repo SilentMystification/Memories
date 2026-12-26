@@ -51,6 +51,9 @@ pub enum Choice {
     Slides(u32),
     /// Where the photo was taken.
     OnMap(usize),
+    /// Go through a group, or all chosen photos.
+    Sort(u32),
+    SortChosen(usize),
     SlidesChosen(usize),
     Group(u32),
     GroupWindow(u32),
@@ -120,6 +123,7 @@ const EXPORT: Id = 956;
 const KEYWORDS: Id = 960;
 pub const SLIDES: Id = 1730;
 pub const ON_MAP: Id = 1731;
+pub const SORT: Id = 1732;
 pub const EDIT: Id = 1710;
 pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
@@ -193,6 +197,7 @@ impl Menu {
         if let Some(index) = photo.filter(|_| many > 1) {
             let choice = Choice::SlidesChosen(index);
             add(SLIDES, &format!("Slideshow of {photos}"), choice);
+            add(SORT, &format!("Sort {photos}…"), Choice::SortChosen(index));
             let choice = Choice::PhotoTab(index);
             add(PHOTO_TAB, &format!("{photos} in new tab"), choice);
             if windows {
@@ -303,6 +308,7 @@ impl Menu {
                 format!("Slideshow of {name}"),
                 Choice::Slides(index),
             );
+            add(SORT, format!("Sort {name}…"), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
             add(GROUP_TAB, format!("{name} in new tab"), choice);
             if windows {

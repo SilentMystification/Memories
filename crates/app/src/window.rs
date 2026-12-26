@@ -1515,6 +1515,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "c" | "C" => Key::Edit,
             "a" | "A" => Key::Slides,
             "w" | "W" => Key::Map,
+            "q" | "Q" => Key::Sort,
             "p" | "P" => Key::Flag(true),
             "x" | "X" => Key::Flag(false),
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {

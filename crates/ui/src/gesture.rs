@@ -63,6 +63,8 @@ pub enum Key {
     Slides,
     /// Shows where photos were taken.
     Map,
+    /// Goes through photos quickly to pick, reject and group them.
+    Sort,
     /// Opens the editor.
     Edit,
     /// Copies what was changed about a photo, for others.

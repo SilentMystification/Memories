@@ -32,6 +32,8 @@ pub enum Change {
     Arrivals,
     /// Where photos were taken.
     Map,
+    /// Go through all photos quickly.
+    Sort,
     /// Remember the slideshows that run now, or start those.
     KeepSlides,
     StartSlides,
@@ -160,6 +162,7 @@ const EXPORT_CHANGES: Id = 4100;
 const ARRIVALS: Id = 4101;
 const SLIDES: Id = 4102;
 const MAP: Id = 4104;
+const SORT: Id = 4105;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 const CONSOLIDATE: Id = 1660;
@@ -678,6 +681,11 @@ impl Panel {
                     let import = Rect::new(left, y, width, target);
                     if ui.button(53, import, None, "Import photos into the library", false) {
                         change = Some(Change::Import);
+                    }
+                    y += target + gap;
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(SORT, rect, None, "Sort photos quickly", false) {
+                        change = Some(Change::Sort);
                     }
                     y += target + gap;
                     let rect = Rect::new(left, y, width, target);

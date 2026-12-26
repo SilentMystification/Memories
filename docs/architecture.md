@@ -179,6 +179,8 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 - `Pins` (`pins.rs` in `engine`) has the photos of a window sorted by a number that keeps neighbors together. So the photos in each square of the window are a range that two searches find, and their middle and number come from sums. With a million photos it is made in 0.14 s on a worker, and a frame needs 0.5 ms.
 - Photos closer together than about a thumbnail are one pin. The map has the photos of its window, so also what was searched for.
 
+**Sorting.** `Sorter` (`sorting.rs` in `ui`) shows one photo at a time and goes on with each decision. It asks for the next two photos before their turn. Decisions are the usual ones (flags, stars, groups), so undo, search and grouping know them. The scene hears of a decision a little later, so the sorter remembers its own until then.
+
 **Slideshows.** A slideshow belongs to a window (`slideshow.rs` in `ui`), so windows on several screens show different groups at once, each at its own time.
 - "Slideshow of …" in the menu of a group opens a window for it. The view of a group of the user has its `value`, so photos that are added later are shown too. "Magfest" inside the year 2023 has no value of its own: it shows the photos that are in it now (`whole_value` in `menu.rs`).
 - The next photo is loaded while the current one is shown, and comes only once it is sharp; one that is still not there after 12 seconds comes anyway. A video plays to its end. Rejected photos are left out.

@@ -77,6 +77,37 @@ pub struct Show {
     random: u64,
 }
 
+/// The photos of this scene by date, with or without those that were rejected.
+pub fn photos_of(scene: &Scene, source: &Source, all: bool) -> Vec<PhotoId> {
+    let mut rows: Vec<(i64, PhotoId)> = Vec::new();
+    let photos = &scene.snapshot.photos;
+    let mut add = |index: usize| {
+        let photo = scene.photo_id(index);
+        let rejected = scene.marks.get(&photo).and_then(|mark| mark.picked) == Some(false);
+        let row = scene.layout.photos[index].row as usize;
+        if (all || !rejected) && photos.width[row] > 0 && photos.height[row] > 0 {
+            rows.push((photos.taken[row], photo));
+        }
+    };
+    match source {
+        Source::All => (0..scene.layout.photos.len()).for_each(&mut add),
+        Source::Group(name) => {
+            let group = scene.layout.groups.iter().find(|group| group.name == *name);
+            let range = group.map_or(0..0, |group| group.photos.clone());
+            range.for_each(|index| add(index as usize));
+        }
+        Source::Some(chosen) => {
+            let all = 0..scene.layout.photos.len();
+            all.filter(|index| chosen.contains(&scene.photo_id(*index)))
+                .for_each(&mut add);
+        }
+    }
+    rows.sort_unstable();
+    // One can be in several groups.
+    rows.dedup();
+    rows.into_iter().map(|(_, photo)| photo).collect()
+}
+
 impl Show {
     pub fn new(source: Source, seconds: u16, shuffled: bool, random: u64) -> Self {
         Self {
@@ -106,35 +137,8 @@ impl Show {
         (self.random % below.max(1) as u64) as usize
     }
 
-    /// The photos of this scene by date. Rejected ones are left out.
     fn photos(&self, scene: &Scene) -> Vec<PhotoId> {
-        let mut rows: Vec<(i64, PhotoId)> = Vec::new();
-        let photos = &scene.snapshot.photos;
-        let mut add = |index: usize| {
-            let photo = scene.photo_id(index);
-            let rejected = scene.marks.get(&photo).and_then(|mark| mark.picked) == Some(false);
-            let row = scene.layout.photos[index].row as usize;
-            if !rejected && photos.width[row] > 0 && photos.height[row] > 0 {
-                rows.push((photos.taken[row], photo));
-            }
-        };
-        match &self.source {
-            Source::All => (0..scene.layout.photos.len()).for_each(&mut add),
-            Source::Group(name) => {
-                let group = scene.layout.groups.iter().find(|group| group.name == *name);
-                let range = group.map_or(0..0, |group| group.photos.clone());
-                range.for_each(|index| add(index as usize));
-            }
-            Source::Some(chosen) => {
-                let all = 0..scene.layout.photos.len();
-                all.filter(|index| chosen.contains(&scene.photo_id(*index)))
-                    .for_each(&mut add);
-            }
-        }
-        rows.sort_unstable();
-        // One can be in several groups.
-        rows.dedup();
-        rows.into_iter().map(|(_, photo)| photo).collect()
+        photos_of(scene, &self.source, false)
     }
 
     /// Takes over what has changed. The photo that is shown stays, if it is still there.

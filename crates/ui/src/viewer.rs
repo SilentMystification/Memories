@@ -26,6 +26,7 @@ use crate::review::{self, Order, Reviewing};
 use crate::shape::{Effect, Shapes};
 use crate::shared::Shared;
 use crate::slideshow::{self, Show};
+use crate::sorting::{self, Sorter};
 use crate::stereo::{Eyes, Mode};
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
@@ -245,6 +246,8 @@ pub struct Viewer {
     show: Option<Show>,
     /// The photos on a map, in front of everything but a slideshow.
     atlas: Option<Atlas>,
+    /// Photos one at a time, to decide about each.
+    sorter: Option<Sorter>,
     /// A slideshow begins with the first photos.
     show_begins: bool,
     /// The group of the user that this window was opened for.
@@ -354,6 +357,7 @@ impl Viewer {
             has_copied: false,
             show: None,
             atlas: None,
+            sorter: None,
             show_begins: false,
             bound: shared.bound(id),
             review_shapes: 0,
@@ -645,6 +649,9 @@ impl Viewer {
                 show.close();
             }
         }
+        if let Some(sorter) = &mut self.sorter {
+            sorter.follow(&self.scene);
+        }
         self.motion.place(&self.scene);
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
@@ -805,6 +812,18 @@ impl Viewer {
                 self.interaction.pressed = None;
                 self.interaction.hover = None;
             }
+            Input::Wheel(at, notches) if self.sorter().is_some() => {
+                let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
+                if let Some(sorter) = self.sorter() {
+                    sorter.zoom_by(&scene, inside, s, at, 1.25f32.powf(notches));
+                }
+            }
+            Input::Scroll(dx, dy) if self.sorter().is_some() => {
+                self.sort_gesture(Gesture::Pan(dx, dy));
+            }
+            Input::Magnify(at, factor) if self.sorter().is_some() => {
+                self.sort_gesture(Gesture::Zoom(at, factor));
+            }
             Input::Wheel(at, notches) if self.map().is_some() => {
                 let free = !self.interaction.covers(at);
                 if let Some(atlas) = self.map().filter(|_| free) {
@@ -957,8 +976,165 @@ impl Viewer {
 
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
-        let map = self.atlas.is_some();
+        let map = self.atlas.is_some() || self.sorter.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
+    }
+
+    /// Goes through photos one at a time, beginning with one of them.
+    fn open_sorter(&mut self, source: slideshow::Source, first: Option<PhotoId>) {
+        let sorter = Sorter::new(source, &self.scene, first);
+        if sorter.is_empty() {
+            return self.show_message("There are no photos to sort".into());
+        }
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.sorter = Some(sorter);
+    }
+
+    fn open_usual_sorter(&mut self) {
+        let source = match self.choosing.len() {
+            0 | 1 => slideshow::Source::All,
+            _ => slideshow::Source::Some(self.choosing.photos()),
+        };
+        let first = self.subject().map(|index| self.scene.photo_id(index));
+        self.open_sorter(source, first);
+    }
+
+    /// The photo that a decision is about now.
+    pub fn sorting(&self) -> Option<PhotoId> {
+        self.sorter.as_ref()?.current()
+    }
+
+    fn sorter(&mut self) -> Option<&mut Sorter> {
+        let sorter = self.sorter.as_mut();
+        sorter.filter(|sorter| sorter.is_open())
+    }
+
+    /// Without what a phone covers.
+    fn inside(&self) -> Rect {
+        let [left, top, right, below] = self.insets;
+        let [w, h] = self.size;
+        Rect::new(left, top, w - left - right, h - top - below)
+    }
+
+    fn sort_act(&mut self, shared: &mut Shared, act: sorting::Act) {
+        let scene = self.scene.clone();
+        let Some(sorter) = &mut self.sorter else {
+            return;
+        };
+        match act {
+            sorting::Act::Close => {
+                sorter.close();
+                self.interaction.focus = None;
+            }
+            sorting::Act::Flag(photo, picked) => {
+                let value = if picked {
+                    fields::PICKED
+                } else {
+                    fields::REJECTED
+                };
+                shared.engine.assign(vec![photo], fields::FLAG, value);
+                sorter.decide(&scene, [0.0, if picked { -1.0 } else { 1.0 }]);
+            }
+            sorting::Act::Stars(photo, 0) => {
+                shared.engine.clear(vec![photo], fields::RATING);
+            }
+            sorting::Act::Stars(photo, stars) => {
+                let value = "★".repeat(stars.into());
+                shared.engine.assign(vec![photo], "Rating", &value);
+                sorter.decide(&scene, [0.0, -1.0]);
+            }
+            sorting::Act::Group(photo, name) => {
+                let known = scene.snapshot.fields.field(fields::GROUP);
+                let field = known.map_or("Group", |field| &field.name);
+                shared.engine.assign(vec![photo], field, &name);
+                sorter.grouped(&scene, &name);
+            }
+            sorting::Act::AskGroup(photo) => {
+                let title = "Add photo to a group".into();
+                self.pick(Purpose::Assign(vec![photo]), title, String::new());
+            }
+            sorting::Act::Undo => shared.engine.undo(),
+            sorting::Act::Show(photos, title) => {
+                let view = View {
+                    title,
+                    photos,
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, false);
+            }
+        }
+    }
+
+    fn sort_key(&mut self, shared: &mut Shared, key: Key) {
+        let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
+        let Some(sorter) = &mut self.sorter else {
+            return;
+        };
+        let act = match key {
+            Key::Tab(backwards) => {
+                self.interaction.move_focus(backwards);
+                None
+            }
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+                None
+            }
+            Key::Escape if self.interaction.focus.is_some() => {
+                self.interaction.focus = None;
+                None
+            }
+            Key::Escape => sorter.escape(),
+            Key::Sort => Some(sorting::Act::Close),
+            Key::Flag(picked) => sorter.flag(picked),
+            Key::Up => sorter.flag(true),
+            Key::Down => sorter.flag(false),
+            Key::Digit(number) => sorter.number(number),
+            Key::AddToGroup => sorter.current().map(sorting::Act::AskGroup),
+            Key::Undo => sorter.undo(),
+            Key::Left | Key::Right | Key::Backspace => {
+                sorter.turn(&scene, key == Key::Right);
+                None
+            }
+            Key::Enter | Key::Space => {
+                sorter.toggle_zoom(&scene, inside, s, None);
+                None
+            }
+            Key::Plus | Key::Minus => {
+                let factor = if key == Key::Plus { 1.6 } else { 1.0 / 1.6 };
+                sorter.zoom_by(&scene, inside, s, inside.center(), factor);
+                None
+            }
+            Key::Home => {
+                sorter.show_all();
+                None
+            }
+            Key::Fullscreen => {
+                self.actions.push(Action::ToggleFullscreen);
+                None
+            }
+            _ => None,
+        };
+        if let Some(act) = act {
+            self.sort_act(shared, act);
+        }
+    }
+
+    fn sort_gesture(&mut self, gesture: Gesture) -> Option<sorting::Act> {
+        let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
+        let sorter = self.sorter.as_mut()?;
+        match gesture {
+            Gesture::Pan(dx, dy) => sorter.pan(&scene, inside, s, [dx, dy]),
+            Gesture::Zoom(at, factor) => sorter.zoom_by(&scene, inside, s, at, factor),
+            Gesture::DoubleTap(at) => sorter.toggle_zoom(&scene, inside, s, Some(at)),
+            Gesture::Fling(vx, vy) => return sorter.swipe(&scene, [vx, vy], s),
+            Gesture::Touch | Gesture::Tap(_) | Gesture::LongPress(_) => {}
+        }
+        None
     }
 
     /// Shows where the photos of the window were taken, beginning with one of them.
@@ -1470,7 +1646,16 @@ impl Viewer {
         self.panel.drawer.is_visible() && self.panel.rect(self.size, self.scale).contains(at)
     }
 
-    fn gesture(&mut self, shared: &Shared, gesture: Gesture, now: f64) {
+    fn gesture(&mut self, shared: &mut Shared, gesture: Gesture, now: f64) {
+        if self.sorter().is_some() {
+            let asked = self.wants_text();
+            if asked && matches!(gesture, Gesture::Tap(_)) {
+                self.close_picker();
+            } else if let Some(act) = self.sort_gesture(gesture).filter(|_| !asked) {
+                self.sort_act(shared, act);
+            }
+            return;
+        }
         if let Some(atlas) = self.map() {
             match gesture {
                 Gesture::Touch => atlas.hold(),
@@ -1925,6 +2110,9 @@ impl Viewer {
                 field,
                 value,
             } => {
+                if let Some(sorter) = &mut self.sorter {
+                    sorter.grouped(&self.scene, &value);
+                }
                 self.do_to_all(shared, photos, Deed::Assign(field, value));
             }
             Answer::CorrectClock(photo, taken, only_day) => {
@@ -2218,6 +2406,11 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::SortChosen(_) => self.open_usual_sorter(),
+            Choice::Sort(index) => {
+                let name = self.scene.layout.groups[index as usize].name;
+                self.open_sorter(slideshow::Source::Group(name), None);
+            }
             Choice::OnMap(index) => {
                 let photo = self.scene.photo_id(index);
                 self.open_map(shared, Some(photo));
@@ -2491,6 +2684,9 @@ impl Viewer {
         if self.show.as_ref().is_some_and(Show::is_open) {
             return self.show_key(key);
         }
+        if self.sorter().is_some() {
+            return self.sort_key(shared, key);
+        }
         if self.map().is_some() {
             return self.map_key(shared, key);
         }
@@ -2579,6 +2775,8 @@ impl Viewer {
             Key::Slides => self.start_usual_show(shared),
             Key::Map if !self.is_single() => self.open_map_at_photo(shared),
             Key::Map => {}
+            Key::Sort if !self.is_single() => self.open_usual_sorter(),
+            Key::Sort => {}
             Key::CopyEdit => {
                 if let Some(index) = self.subject() {
                     self.copy_edit(shared, index);
@@ -2831,6 +3029,10 @@ impl Viewer {
         busy |= changing;
         let drifting = drifting || swaying;
         busy |= self.update_show(shared, seconds);
+        if let Some(sorter) = &mut self.sorter {
+            busy |= sorter.update(seconds, shared.preferences.moves());
+        }
+        self.sorter.take_if(|sorter| sorter.is_gone());
         if let Some(atlas) = &mut self.atlas {
             if atlas.wants(&self.scene) {
                 shared.engine.pins(self.id, self.scene.clone());
@@ -2944,7 +3146,18 @@ impl Viewer {
             plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
         }
         let on_map = atlas.is_some();
-        let reviewing = review.is_some() || edited.is_some() || showing || on_map;
+        let covering = |sorter: &&Sorter| sorter.covers() && shared.absence.is_none();
+        let sorter = self.sorter.as_ref().filter(covering);
+        if let Some(sorter) = sorter {
+            let moves = shared.preferences.moves();
+            let places = sorter.places(&self.scene, self.inside(), self.scale, moves);
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared
+                .photos
+                .plan_slides(&shared.gpu, &places, &self.loading, max, now);
+        }
+        let sorting = sorter.is_some();
+        let reviewing = review.is_some() || edited.is_some() || showing || on_map || sorting;
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -3586,6 +3799,7 @@ impl Viewer {
             Tool::AddFolder => self.actions.push(Action::PickFolder(None)),
             Tool::Slides => self.start_usual_show(shared),
             Tool::Map => self.open_map_at_photo(shared),
+            Tool::Sort => self.open_usual_sorter(),
             Tool::ShowAll => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
@@ -3706,6 +3920,31 @@ impl Viewer {
             ui.finish();
             if let Some(wish) = wish {
                 self.show_wish(shared, wish);
+            }
+            return;
+        }
+        if let Some(own) = &mut self.sorter {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            let back = alpha(theme.outside, own.shown());
+            ui.shapes.rounded(window, 0.0, back);
+            self.review_shapes = ui.shapes.list.len() as u32;
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, &self.scene, inside);
+            ui.inert = false;
+            // The question for a group is all that can be in front of it.
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut();
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            ui.finish();
+            if let Some(answer) = answer {
+                self.answer(shared, answer);
+            }
+            if let Some(act) = act {
+                self.sort_act(shared, act);
             }
             return;
         }
@@ -4059,6 +4298,7 @@ impl Viewer {
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
             Some(Change::Map) => self.open_map(shared, None),
+            Some(Change::Sort) => self.open_usual_sorter(),
             Some(Change::KeepSlides) => self.actions.push(Action::KeepSlides),
             Some(Change::StartSlides) => {
                 self.close_panels();
