@@ -1964,7 +1964,7 @@ fn merging_groups_asks_first() {
         test.write(" italy");
         test.input(Input::Key(Key::Enter));
         test.rest();
-        assert!(test.viewer.wants_text(), "there is a question");
+        assert!(test.viewer.has_question(), "there is a question");
         assert_eq!(names(test), pair(1, 1), "nothing has happened yet");
     };
     // Enter keeps both, as do Escape and the first button.
@@ -2108,7 +2108,7 @@ fn changing_very_many_photos_asks_first() {
     let marked = |t: &Test| t.viewer.scene().marks.len();
     // Enter alone changes nothing.
     test.input(Input::Key(Key::Digit(4)));
-    assert!(test.viewer.wants_text());
+    assert!(test.viewer.has_question());
     test.input(Input::Key(Key::Enter));
     (0..20).for_each(|_| {
         test.frame();
@@ -2159,13 +2159,13 @@ fn questions_can_be_switched_off_and_on() {
     for (kind, skip) in [(Touch, SKIP_SESSION), (Mouse, SKIP_EVER)] {
         group(&mut test);
         delete(&mut test);
-        assert!(test.viewer.wants_text(), "a question");
+        assert!(test.viewer.has_question(), "a question");
         // With "Keep", what is ticked does not count.
         test.tap_control(kind, skip);
         test.tap_control(kind, ROWS);
         assert_eq!(count(&test), 1);
         delete(&mut test);
-        assert!(test.viewer.wants_text(), "still a question");
+        assert!(test.viewer.has_question(), "still a question");
         // Only one of the boxes at a time, and the second tap takes it away.
         test.tap_control(kind, SKIP_EVER);
         test.tap_control(kind, SKIP_EVER);
@@ -2177,7 +2177,7 @@ fn questions_can_be_switched_off_and_on() {
 
         group(&mut test);
         delete(&mut test);
-        assert!(!test.viewer.wants_text(), "at once");
+        assert!(!test.viewer.has_question(), "at once");
         test.until("no group", |t| count(t) == 0);
 
         test.tap_control(kind, SETTINGS);
@@ -2186,7 +2186,7 @@ fn questions_can_be_switched_off_and_on() {
         assert!(test.shared.preferences().skipped.is_empty());
         group(&mut test);
         delete(&mut test);
-        assert!(test.viewer.wants_text(), "asked again");
+        assert!(test.viewer.has_question(), "asked again");
         test.tap_control(kind, ROWS + 1);
         test.until("no group", |t| count(t) == 0);
     }
@@ -4776,4 +4776,129 @@ fn the_files_of_a_picture_are_drawn_beside_each_other() {
     assert!(range > 20, "a picture, not a surface: {a:?}");
     let apart = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).max().unwrap();
     assert!(apart < 40, "{a:?} and {b:?}");
+}
+
+/// From panel.rs and dialog.rs.
+const CONSOLIDATE: u64 = 1660;
+const DIALOG_CLOSE: u64 = 3000;
+const DIALOG_NO: u64 = 3010;
+const DIALOG_YES: u64 = 3011;
+const DIALOG_SWITCH: u64 = 3030;
+
+impl Test {
+    /// With the photos outside of the folder of the library, and the settings open.
+    fn scattered() -> Option<Self> {
+        let mut test = Self::with(UNSEEN, true)?;
+        let library = test.photos.parent().unwrap().join("library");
+        test.shared.library_picked(library);
+        test.tap_control(Mouse, SETTINGS);
+        test.until("the button", |t| {
+            // It is only there once it is known what is outside.
+            t.shared.spread().is_some_and(|spread| spread.photos == 9)
+        });
+        test.rest();
+        Some(test)
+    }
+
+    fn moved(&self) -> usize {
+        let library = self.photos.parent().unwrap().join("library/photos");
+        std::fs::read_dir(library).map_or(0, |entries| entries.count())
+    }
+}
+
+#[test]
+fn consolidating_asks_first_and_can_be_left_in_every_way() {
+    let Some(mut test) = Test::scattered() else {
+        return;
+    };
+    for (round, kind) in [Touch, Mouse, Touch, Mouse].into_iter().enumerate() {
+        test.tap_control(kind, CONSOLIDATE);
+        assert!(test.viewer.has_question());
+        assert!(!test.viewer.wants_text(), "no keyboard for a question");
+        for id in [DIALOG_CLOSE, DIALOG_NO, DIALOG_YES, DIALOG_SWITCH] {
+            let rect = test
+                .viewer
+                .target_rect(id)
+                .unwrap_or_else(|| panic!("{id}"));
+            assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
+        }
+        assert!(test.viewer.target_rect(CONSOLIDATE).is_none(), "behind it");
+        match round {
+            0 => test.tap_control(kind, DIALOG_NO),
+            1 => test.tap_control(kind, DIALOG_CLOSE),
+            2 => test.input(Input::Key(Key::Escape)),
+            // The button that changes nothing is chosen at first.
+            _ => test.input(Input::Key(Key::Enter)),
+        }
+        assert!(!test.viewer.has_question());
+        test.rest();
+        assert!(!test.there(DIALOG_YES), "it has faded out");
+        test.give_it_time();
+        assert_eq!((test.files(), test.moved()), (9, 0));
+    }
+    test.tap_control(Touch, CONSOLIDATE);
+    test.tap_control(Touch, DIALOG_YES);
+    test.until("the move", |t| t.moved() == 9 && t.files() == 0);
+    // There is nothing left to do then.
+    test.until("the button", |t| {
+        t.shared.spread().is_some_and(|spread| spread.photos == 0)
+    });
+    test.rest();
+    assert!(!test.there(CONSOLIDATE));
+    assert_eq!(test.viewer.scene().base.len(), 9);
+}
+
+#[test]
+fn consolidating_needs_enough_free_space() {
+    let Some(mut test) = Test::scattered() else {
+        return;
+    };
+    let real = test.shared.spread().unwrap().clone();
+    test.tap_control(Mouse, CONSOLIDATE);
+    assert!(test.there(DIALOG_YES));
+    test.input(Input::Key(Key::Down));
+    // The disk gets full while the question is there.
+    test.shared.pretend_spread(memories_engine::Spread {
+        needed: 5 << 30,
+        free: Some(1 << 30),
+        ..real.clone()
+    });
+    test.viewer.renew_question(&test.shared);
+    test.rest();
+    assert!(!test.there(DIALOG_YES), "it cannot be pressed");
+    assert!(test.there(DIALOG_NO) && test.there(DIALOG_CLOSE));
+    test.input(Input::Key(Key::Down));
+    test.input(Input::Key(Key::Enter));
+    test.give_it_time();
+    assert!(!test.viewer.has_question(), "that was Cancel");
+    assert_eq!((test.files(), test.moved()), (9, 0));
+}
+
+#[test]
+fn a_question_fades_in_and_out() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    // Otherwise the photos move as well.
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, MOTION);
+    test.tap_control(Mouse, CLOSE);
+    let corner = |t: &Test| t.green()(3, 300);
+    let plain = corner(&test);
+    test.viewer.ask_to_restore("backup.db".into(), None);
+    let mut seen = vec![plain];
+    for _ in 0..30 {
+        test.frame();
+        seen.push(corner(&test));
+    }
+    assert!(seen[30] < plain, "darker behind it");
+    test.input(Input::Key(Key::Escape));
+    for _ in 0..30 {
+        test.frame();
+        seen.push(corner(&test));
+    }
+    assert_eq!(seen[60], plain);
+    let steps = seen.windows(2).map(|pair| (pair[0] - pair[1]).abs());
+    let whole = (plain - seen[30]).max(1);
+    assert!(steps.max().unwrap() * 2 <= whole + 2, "{seen:?}");
 }

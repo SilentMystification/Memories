@@ -938,6 +938,15 @@ mod system {
     }
 }
 
+/// Tells files on the disks of this computer apart: the number of the disk, and that of the
+/// file on it.
+pub(crate) fn identity(file: &File) -> io::Result<(u64, u64)> {
+    #[cfg(windows)]
+    return system::identity(file);
+    #[cfg(unix)]
+    unix_identity(file)
+}
+
 #[cfg(unix)]
 fn unix_identity(file: &File) -> io::Result<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;

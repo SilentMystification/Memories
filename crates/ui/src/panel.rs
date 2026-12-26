@@ -8,7 +8,7 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
     Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
-    ThumbSize,
+    Spread, ThumbSize,
 };
 use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
@@ -50,6 +50,8 @@ pub enum Change {
     Ask(Prompt, bool),
     /// Choose where imported photos go.
     PickImports,
+    /// Move everything into the folder of the library, after a question.
+    Consolidate,
     /// Choose where exported photos go.
     ExportFolder,
     /// Choose where the library is.
@@ -149,11 +151,14 @@ const TABS: Id = 80;
 const EXPORT: Id = 84;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
+const CONSOLIDATE: Id = 1660;
 const TIMELINE: Id = 1610;
 
 /// What the settings show besides the preferences.
 pub struct Shown<'a> {
     pub progress: &'a Progress,
+    /// What is in other folders than that of the library, once that is known.
+    pub spread: Option<&'a Spread>,
     /// What can be undone, and done again.
     pub history: &'a [Option<String>; 2],
     pub gpu: &'a str,
@@ -693,6 +698,15 @@ impl Panel {
                         change = Some(Change::PickImports);
                     }
                     y += target + gap;
+                    let rect = Rect::new(left, y, width, target);
+                    let label = "Consolidate Library";
+                    let (note, possible) = outside_text(shared);
+                    if !possible {
+                        ui.blocked_choice(rect, label, &note);
+                    } else if ui.choice(CONSOLIDATE, rect, label, &note) {
+                        change = Some(Change::Consolidate);
+                    }
+                    y += target + gap;
                 }
                 heading(ui, &mut y, "Backup");
                 let last = shared.backups.iter().find(|b| b.reason == Reason::Usual);
@@ -878,6 +892,30 @@ fn labeled_slider(
 }
 
 /// Two lines of text, and a button beside them.
+/// What could be consolidated, and whether that is possible now.
+fn outside_text(shared: &Shown) -> (String, bool) {
+    let Some(spread) = shared.spread else {
+        return ("Looking through the folders…".into(), false);
+    };
+    if shared.progress.bringing[0] > 0 || shared.progress.removing[0] > 0 {
+        return ("Photos are being moved".into(), false);
+    }
+    match (spread.photos, spread.offline) {
+        (0, 0) => ("All photos are in the folder of the library".into(), false),
+        (0, _) => ("The other folders are not connected".into(), false),
+        _ => (format!("{} are in other folders", amount_of(spread)), true),
+    }
+}
+
+/// Such as "1204 photos, 5.2 GB".
+pub fn amount_of(spread: &Spread) -> String {
+    let photos = match spread.photos {
+        1 => "1 photo".to_owned(),
+        count => format!("{count} photos"),
+    };
+    format!("{photos}, {}", crate::overlay::bytes(spread.bytes))
+}
+
 fn row_button(
     ui: &mut Widgets,
     id: Id,

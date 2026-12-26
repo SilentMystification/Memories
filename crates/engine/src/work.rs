@@ -6,6 +6,7 @@ use crate::coordinator::Command;
 use crate::disk::{read_cached, read_once, real_path};
 use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
+use crate::gather;
 use crate::gpu_import::{self, Importers, Prepared};
 use crate::lightroom::{self, Outcome};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
@@ -127,7 +128,7 @@ pub(crate) enum Work {
     /// Removes what a process has left incomplete in this folder.
     ClearUp(PathBuf, u32),
     /// Copies these photos, or moves them.
-    Bring(Vec<Shot>, bool, PathBuf),
+    Bring(Vec<Shot>, Bring, PathBuf),
     /// Writes a copy of a photo.
     Export(PhotoId, Arc<Export>),
     Layout {
@@ -141,6 +142,10 @@ pub(crate) enum Work {
     Duplicates(Snapshot),
     /// Lists the files of pictures with duplicates, or of that of one photo.
     Review(Option<PhotoId>),
+    /// The files that can go because a better one of the same picture stays.
+    ChooseRemovals,
+    /// What is outside of this folder. To tell the user, or to move it there.
+    Spread(PathBuf, bool),
     /// Decides once more whether these files can go. `true` if only identical ones can.
     PlanRemoval(Vec<Removal>, bool),
     /// Moves files to the recycle bin.
@@ -187,6 +192,8 @@ impl Work {
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
             Work::Review(_) => "review duplicates",
+            Work::ChooseRemovals => "choose duplicates",
+            Work::Spread(..) => "look for photos in other folders",
             Work::PlanRemoval(..) => "plan the removal of duplicates",
             Work::Remove(_) => "remove duplicates",
             Work::Check(_) => "check for damage",
@@ -344,7 +351,7 @@ impl Context {
             Work::Plan(paths, how, into, before) => {
                 let mut paths = paths.clone();
                 if before.is_some() {
-                    if *how == Bring::Move {
+                    if how.removes() {
                         paths.retain(|path| !unfinished::was_moved(path));
                     }
                     if *how != Bring::Reference && !into.is_dir() {
@@ -400,7 +407,7 @@ impl Context {
                 };
                 self.done(Command::Exported(*photo, result));
             }
-            Work::Bring(shots, remove, into) => {
+            Work::Bring(shots, how, into) => {
                 let mut result = Brought::default();
                 let snapshot = self.catalog.snapshot();
                 let recent = unhashed_sizes(&snapshot);
@@ -410,8 +417,12 @@ impl Context {
                         if let Some(file) = shot.photo_files().next() {
                             self.begins(file);
                         }
-                        let known = self.in_library(shot, into, &snapshot, &recent);
-                        result.add(bring::bring(shot, *remove, &known));
+                        let known = match how {
+                            // Whatever is there already, this moves as well.
+                            Bring::Gather => Vec::new(),
+                            _ => self.in_library(shot, into, &snapshot, &recent),
+                        };
+                        result.add(bring::bring(shot, *how, &known));
                     }
                 }
                 self.done(Command::Brought(result));
@@ -487,6 +498,32 @@ impl Context {
             Work::Review(only) => {
                 let found = self.guarded(|| Some(self.review(*only)));
                 self.event(Event::Review(Arc::new(found.unwrap_or_default())));
+            }
+            Work::ChooseRemovals => {
+                let all = |review: review::Review| {
+                    let pictures = review.pictures.iter();
+                    let gone = pictures.map(|picture| picture.removals(&picture.proposed()));
+                    gone.flatten().collect()
+                };
+                let found = self.guarded(|| Some(all(self.review(None))));
+                self.done(Command::RemovalsChosen(found.unwrap_or_default()));
+            }
+            Work::Spread(into, moving) => {
+                let snapshot = self.catalog.snapshot();
+                let look = || {
+                    let paths = self.catalog.paths().unwrap_or_default();
+                    Some(gather::look(&snapshot, &paths, into))
+                };
+                let spread = self.guarded(look).unwrap_or_default();
+                if *moving {
+                    let sources = match spread.fits() {
+                        true => gather::sources(&snapshot, into),
+                        false => Vec::new(),
+                    };
+                    self.done(Command::GatherPlanned(sources, into.clone(), spread.fits()));
+                } else {
+                    self.event(Event::Spread(spread));
+                }
             }
             Work::PlanRemoval(files, identical) => {
                 let plan = || Some(review::plan(&self.review(None), files, *identical));

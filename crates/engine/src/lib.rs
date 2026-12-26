@@ -11,6 +11,7 @@ mod coordinator;
 mod disk;
 mod duplicates;
 mod export;
+mod gather;
 mod gpu_import;
 mod history;
 mod lightroom;
@@ -39,6 +40,7 @@ pub use bring::{Bring, Brought};
 pub use clock::{parse_time, shift_text, time_text};
 pub use duplicates::DuplicateSet;
 pub use export::{ExportChoices, ExportFormat, Exported};
+pub use gather::Spread;
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
@@ -319,6 +321,8 @@ pub enum Event {
     /// So many photos were taken on this day in earlier years. Sent once a day, if there are
     /// enough. The search `is:onthisday` shows them.
     OnThisDay(usize),
+    /// Answer to [`Engine::look_outside`].
+    Spread(Spread),
     /// Answer to [`Engine::review_duplicates`].
     Review(Arc<Review>),
     /// Answer to [`Engine::remove_duplicates`].
@@ -576,6 +580,19 @@ impl Engine {
     /// Stops after the file that is being moved. What is in the recycle bin stays there.
     pub fn stop_removing(&self) {
         self.send(Command::StopRemoving);
+    }
+
+    /// Finds out how much is in other folders than this one, and whether there is room for
+    /// it. Changes nothing.
+    pub fn look_outside(&self, library: PathBuf) {
+        self.send(Command::LookOutside(library));
+    }
+
+    /// Moves everything that is shown into this folder. Ask the user before. Each original
+    /// is removed only after its copy was compared. With `unique`, duplicates go to the
+    /// recycle bin first, and the best file of each picture stays. Goes on after a restart.
+    pub fn consolidate(&self, library: PathBuf, unique: bool) {
+        self.send(Command::Consolidate(library, unique));
     }
 
     /// Goes back from duplicates to all photos.

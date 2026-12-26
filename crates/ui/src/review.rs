@@ -1,6 +1,7 @@
 //! Goes through pictures with duplicates, one at a time with its files side by side, and
 //! asks before any of them goes to the recycle bin. What may go is decided by the engine.
 
+use crate::appear::Fade;
 use crate::overlay::bytes;
 use crate::photos::Place;
 use crate::theme::{alpha, contrast, mix, rgb, Color, Theme};
@@ -9,6 +10,10 @@ use crate::{icons::Icon, Rect};
 use memories_engine::{Criterion, PhotoId, Picture, Progress, Removal, Removed, Review, Version};
 use std::collections::HashMap;
 use std::sync::Arc;
+
+/// Seconds to appear, and then for the pictures.
+const OPENING: f64 = 0.2;
+const PICTURES: f64 = 0.15;
 
 const CLOSE: Id = 1400;
 const BACK: Id = 1401;
@@ -139,6 +144,9 @@ pub struct Reviewing {
     done: Option<Removed>,
     /// Where pictures belong, as of the last frame.
     pub places: Vec<Place>,
+    fade: Fade,
+    /// How visible the pictures are, which come when everything else is there.
+    pictures: f32,
 }
 
 impl Reviewing {
@@ -154,7 +162,46 @@ impl Reviewing {
             sent: false,
             done: None,
             places: Vec::new(),
+            fade: Fade::new(OPENING),
+            pictures: 0.0,
         }
+    }
+
+    pub fn close(&mut self) {
+        self.fade.close();
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.fade.is_open()
+    }
+
+    pub fn is_gone(&self) -> bool {
+        self.fade.is_gone()
+    }
+
+    /// Returns whether it is still moving.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        let moving = self.fade.update(seconds);
+        let goal = self.covers() as u32 as f32;
+        let step = (seconds / PICTURES) as f32;
+        self.pictures = match goal > 0.0 {
+            true => (self.pictures + step).min(goal),
+            false => 0.0,
+        };
+        moving || self.pictures != goal
+    }
+
+    /// Nothing behind it can be seen.
+    pub fn covers(&self) -> bool {
+        self.fade.is_open() && self.fade.shown() == 1.0
+    }
+
+    pub fn shown(&self) -> f32 {
+        self.fade.shown()
+    }
+
+    pub fn pictures(&self) -> f32 {
+        self.pictures
     }
 
     /// The files are known. What was decided stays for pictures that are the same.

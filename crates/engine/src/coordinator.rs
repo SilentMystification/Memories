@@ -122,6 +122,12 @@ pub(crate) enum Command {
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
     RemoveValue(u32),
+    LookOutside(PathBuf),
+    /// Whether duplicates go before.
+    Consolidate(PathBuf, bool),
+    RemovalsChosen(Vec<Removal>),
+    /// What moves where, and whether there is room for it.
+    GatherPlanned(Vec<PathBuf>, PathBuf, bool),
     /// When it was really taken, and whether that is only for the same day.
     CorrectClock(PhotoId, i64, bool),
     ResetClock(u32),
@@ -303,6 +309,10 @@ struct Coordinator {
     searching: bool,
     /// The user asked for the result, so show it.
     show_found: bool,
+    /// Everything is to move into this folder.
+    consolidating: Option<(PathBuf, Stage)>,
+    /// Folders that may have nothing left after that.
+    emptied: Vec<FolderId>,
     /// Photos have changed since the last search for copies.
     search_due: bool,
     last_search: Option<Instant>,
@@ -564,6 +574,8 @@ pub(crate) fn run(
         views: Vec::new(),
         searching: false,
         show_found: false,
+        consolidating: None,
+        emptied: Vec::new(),
         search_due: false,
         last_search: None,
         layout_running: false,
@@ -773,6 +785,15 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
     } else {
         "Settings"
     }
+}
+
+/// What goes on while the library is consolidated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    /// For duplicates.
+    Search,
+    Remove,
+    Move,
 }
 
 impl Coordinator {
@@ -1060,8 +1081,16 @@ impl Coordinator {
                 self.duplicates = (!left.is_empty()).then(|| Arc::new(left));
             }
         }
+        let stopped = result.stopped;
         self.events.send(Event::Removed(result));
         self.changed_by_user();
+        if let Some((_, Stage::Remove)) = self.consolidating {
+            // Whoever stops the first part does not want the second one either.
+            match stopped {
+                true => self.consolidating = None,
+                false => self.gather(),
+            }
+        }
     }
 
     /// The number of photos found changes without news.
@@ -1165,6 +1194,41 @@ impl Coordinator {
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             _ => return None,
         })
+    }
+
+    /// Duplicates are gone, or stay. Now everything moves into the folder of the library.
+    fn gather(&mut self) {
+        let Some((into, step)) = &mut self.consolidating else {
+            return;
+        };
+        *step = Stage::Move;
+        let work = Work::Spread(into.clone(), true);
+        if self
+            .headers
+            .submit(Task::new(Priority::Import, work))
+            .is_err()
+        {
+            self.consolidating = None;
+        }
+    }
+
+    /// Folders that everything was moved out of are not needed any more. One with photos
+    /// that were not found again stays, or what is known about them would be lost.
+    fn forget_emptied(&mut self) {
+        if self.emptied.is_empty() || self.bringing.is_some() || self.planning.is_some() {
+            return;
+        }
+        if !self.to_bring.is_empty() || !self.is_settled() || !self.scan_at.is_empty() {
+            return;
+        }
+        let snapshot = self.catalog.snapshot();
+        for folder in std::mem::take(&mut self.emptied) {
+            let known = snapshot.folder(folder);
+            let empty = !snapshot.photos.folder.iter().any(|other| *other == folder);
+            if known.is_some() && empty {
+                self.act(Command::RemoveFolder(folder));
+            }
+        }
     }
 
     fn correct_clock(&mut self, photo: PhotoId, taken: i64, only_day: bool) {
@@ -1369,11 +1433,22 @@ impl Coordinator {
             }
             Command::DuplicatesFound(found) => {
                 self.searching = false;
-                if self.show_found && self.search_due {
+                let consolidating = matches!(self.consolidating, Some((_, Stage::Search)));
+                if (self.show_found || consolidating) && self.search_due {
                     return self.search(Priority::Import);
                 }
                 self.progress.comparing = 0;
                 self.layout_needed = true;
+                if consolidating {
+                    let work = Work::ChooseRemovals;
+                    if self
+                        .headers
+                        .submit(Task::new(Priority::Import, work))
+                        .is_err()
+                    {
+                        self.consolidating = None;
+                    }
+                }
                 if !std::mem::take(&mut self.show_found) {
                     return;
                 }
@@ -1456,6 +1531,49 @@ impl Coordinator {
             Command::RemoveValue(value) => {
                 let result = self.catalog.remove_value(value).wait();
                 self.after(result);
+            }
+            Command::LookOutside(into) => {
+                let work = Work::Spread(into, false);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::Consolidate(into, unique) => {
+                if self.consolidating.is_some() {
+                    return;
+                }
+                self.consolidating = Some((into, Stage::Search));
+                if unique && CAN_REMOVE {
+                    // The latest photos may not have been compared yet.
+                    self.search_due |= self.searching;
+                    if !self.searching {
+                        self.search(Priority::Import);
+                    }
+                    self.progress.comparing = 1;
+                } else {
+                    self.gather();
+                }
+            }
+            Command::RemovalsChosen(files) => {
+                if !matches!(self.consolidating, Some((_, Stage::Search))) {
+                    return;
+                }
+                if files.is_empty() || self.removing.is_some() {
+                    return self.gather();
+                }
+                if let Some((_, step)) = &mut self.consolidating {
+                    *step = Stage::Remove;
+                }
+                self.remove(files, false);
+                if self.removing.is_none() {
+                    self.gather();
+                }
+            }
+            Command::GatherPlanned(sources, into, fits) => {
+                self.consolidating = None;
+                if !fits {
+                    self.problem("There is not enough free space to consolidate the library");
+                } else if !sources.is_empty() {
+                    self.act(Command::Bring(sources, Bring::Gather, into));
+                }
             }
             Command::CorrectClock(photo, taken, only_day) => {
                 self.correct_clock(photo, taken, only_day);
@@ -2139,6 +2257,8 @@ impl Coordinator {
             self.look_at_day(now);
         }
 
+        self.forget_emptied();
+
         // Its photos have to be here first.
         let due = self.sources_due || self.look_at <= now;
         if due && !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
@@ -2362,8 +2482,7 @@ impl Coordinator {
         while bringing.jobs < PARALLEL_COPIES && !bringing.waiting.is_empty() {
             let count = bringing.waiting.len().min(SHOTS_IN_JOB);
             let shots = bringing.waiting.drain(..count).collect();
-            let remove = bringing.how == Bring::Move;
-            let work = Work::Bring(shots, remove, bringing.into.clone());
+            let work = Work::Bring(shots, bringing.how, bringing.into.clone());
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_err() {
                 return;
@@ -2385,7 +2504,11 @@ impl Coordinator {
         {
             self.handle(Command::AddFolder(done.into));
             // The places they came from have changed as well.
-            if done.how == Bring::Move {
+            if done.how == Bring::Gather {
+                let folders = &self.catalog.snapshot().folders;
+                self.emptied = folders.iter().map(|folder| folder.id).collect();
+            }
+            if done.how.removes() {
                 for folder in self.catalog.snapshot().folders.iter() {
                     self.scan_at.insert(folder.id, Instant::now());
                 }

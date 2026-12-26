@@ -42,6 +42,10 @@ windows = { workspace = true, features = [
 # Part of `windows`. Its macro for the recycle bin needs the name.
 windows-core.workspace = true
 
+# Tells how much space is free on a disk. Already part of the build through many others.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 # Already part of the build through `wgpu`.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation.workspace = true

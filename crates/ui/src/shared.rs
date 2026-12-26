@@ -12,7 +12,7 @@ use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
     fields, Backup, Bring, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
-    Preferences, Progress, Scene, Shortage, Source, ViewId, Want, MAIN_VIEW,
+    Preferences, Progress, Scene, Shortage, Source, Spread, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{error, Levels};
@@ -65,6 +65,10 @@ pub struct Shared {
     /// See [`Shared::set_hidden`].
     hidden: bool,
     activity: Activity,
+    /// What is in other folders than that of the library, and the state of the catalog and
+    /// the folder for which that was asked.
+    pub(crate) spread: Option<Spread>,
+    spread_asked: Option<(u64, PathBuf)>,
     /// What the main window shows.
     library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
@@ -139,6 +143,8 @@ impl Shared {
             overlay: Overlay::default(),
             saving_recording: false,
             log_is_given: false,
+            spread: None,
+            spread_asked: None,
             backups: Vec::new(),
             linked: Vec::new(),
             hidden: false,
@@ -208,6 +214,46 @@ impl Shared {
     pub(crate) fn library_folder(&self) -> &Path {
         let chosen = self.preferences.library.as_ref();
         chosen.unwrap_or(&self.usual_library)
+    }
+
+    /// Asks for [`Shared::spread`] if something has changed. Not in the middle of an import,
+    /// when it does all the time.
+    pub(crate) fn look_outside(&mut self) {
+        let library = self.library_folder().to_owned();
+        let now = (self.library.snapshot.version, library.clone());
+        let same_folder = self.spread_asked.as_ref().map(|(_, folder)| folder) == Some(&library);
+        if self.spread_asked.as_ref() == Some(&now) || same_folder && !self.progress.is_idle() {
+            return;
+        }
+        if !same_folder {
+            self.spread = None;
+        }
+        self.spread_asked = Some(now);
+        self.engine.look_outside(library);
+    }
+
+    /// Looks again even if nothing in the catalog has changed.
+    pub(crate) fn spread_asked_again(&mut self) {
+        if let Some((version, _)) = &mut self.spread_asked {
+            *version = u64::MAX;
+        }
+        self.look_outside();
+    }
+
+    /// What is in other folders than that of the library, if that is known.
+    pub fn spread(&self) -> Option<&Spread> {
+        self.spread.as_ref()
+    }
+
+    /// For tests: as if this was in other folders.
+    #[doc(hidden)]
+    pub fn pretend_spread(&mut self, spread: Spread) {
+        self.spread = Some(spread);
+    }
+
+    pub(crate) fn consolidate(&mut self, unique: bool) {
+        let library = self.library_folder().to_owned();
+        self.engine.consolidate(library, unique);
     }
 
     pub(crate) fn bring(&mut self, paths: Vec<PathBuf>, how: Bring) {
@@ -584,11 +630,18 @@ impl Shared {
                 }
                 Event::Brought(how, result) => {
                     self.progress.bringing = [0; 2];
+                    self.spread_asked = None;
                     self.activity.brought(how, &result, &mut self.notices);
                 }
                 Event::Exported(format, result) => {
                     self.progress.exporting = [0; 2];
                     self.activity.exported(format, &result, &mut self.notices);
+                }
+                Event::Spread(spread) => {
+                    self.spread = Some(spread);
+                    for window in windows.iter_mut().filter(|w| w.is_main()) {
+                        window.renew_dialog(self);
+                    }
                 }
                 Event::Review(review) => {
                     for window in windows.iter_mut() {

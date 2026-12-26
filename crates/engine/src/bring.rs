@@ -12,6 +12,7 @@
 //! - Files that are not photos stay where they are, except the settings that other
 //!   programs keep beside a photo under the same name.
 
+use crate::gather::is_one_file;
 use memories_ingest::is_photo;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -29,6 +30,16 @@ pub enum Bring {
     Copy,
     /// The same, and remove the originals.
     Move,
+    /// Everything that is shown moves, also files that are the same as another one: only
+    /// the user decides that a copy can go.
+    Gather,
+}
+
+impl Bring {
+    /// The originals go once their copies were compared.
+    pub(crate) fn removes(self) -> bool {
+        matches!(self, Self::Move | Self::Gather)
+    }
 }
 
 /// How copying or moving went.
@@ -319,26 +330,29 @@ pub(crate) fn plan(
 
 /// Copies or moves the files of one shot. `known` are photos of the library folder
 /// that may be the same as one of them.
-pub(crate) fn bring(shot: &Shot, remove: bool, known: &[PathBuf]) -> Brought {
+pub(crate) fn bring(shot: &Shot, how: Bring, known: &[PathBuf]) -> Brought {
     let mut out = Brought::default();
+    let remove = how.removes();
+    let every = how == Bring::Gather;
     let alone = Shot {
         twins: Vec::new(),
         ..shot.clone()
     };
-    let there = known.iter().find_map(|known| known_shot(shot, known));
+    let there = known.iter().filter(|_| !every);
+    let there = there.into_iter().find_map(|known| known_shot(shot, known));
     let brought = match there {
         Some(targets) => finish(shot, &targets, remove).map(|()| (false, targets)),
-        None => bring_files(shot, remove),
+        None => bring_files(shot, remove, every),
     };
     match brought {
         Ok((new, targets)) => {
             *(if new { &mut out.photos } else { &mut out.known }) = alone.photos();
             for twin in &shot.twins {
                 // Now they are compared completely.
-                if is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
+                if !every && is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
                     out.known += twin.photos();
                 } else {
-                    out.add(bring(twin, remove, known));
+                    out.add(bring(twin, how, known));
                 }
             }
         }
@@ -396,9 +410,11 @@ fn finish(shot: &Shot, targets: &[PathBuf], remove: bool) -> io::Result<()> {
     Ok(())
 }
 
-/// Returns whether anything is new, and where the files are now.
-fn bring_files(shot: &Shot, remove: bool) -> io::Result<(bool, Vec<PathBuf>)> {
+/// Returns whether anything is new, and where the files are now. With `every`, a file that is
+/// there and looks the same is another one, unless both names lead to one file on the disk.
+fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<PathBuf>)> {
     fs::create_dir_all(&shot.directory)?;
+    let mut made: HashSet<PathBuf> = HashSet::new();
     let (mut number, mut new) = (1, false);
     let targets = 'free: loop {
         let mut targets = Vec::new();
@@ -410,7 +426,13 @@ fn bring_files(shot: &Shot, remove: bool) -> io::Result<(bool, Vec<PathBuf>)> {
             };
             let target = shot.directory.join(name);
             let there = match target.symlink_metadata() {
-                Ok(info) if info.is_file() && same(file, &target)? => true,
+                Ok(info)
+                    if info.is_file()
+                        && (!every || made.contains(&target) || is_one_file(file, &target))
+                        && same(file, &target)? =>
+                {
+                    true
+                }
                 Err(error) if error.kind() == ErrorKind::NotFound => false,
                 Err(error) => return Err(error),
                 // Something else has this name. Try the next number for all.
@@ -426,7 +448,10 @@ fn bring_files(shot: &Shot, remove: bool) -> io::Result<(bool, Vec<PathBuf>)> {
         let mut lost = false;
         for (file, target, _) in targets.iter().filter(|(_, _, there)| !there) {
             match place(file, target, remove) {
-                Ok(()) => new = true,
+                Ok(()) => {
+                    new = true;
+                    made.insert(target.clone());
+                }
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => lost = true,
                 Err(error) => return Err(error),
             }
@@ -561,10 +586,11 @@ mod tests {
     }
 
     fn run(paths: &[PathBuf], into: &Path, remove: bool) -> Brought {
+        let how = if remove { Bring::Move } else { Bring::Copy };
         let (shots, mut result) = plan(paths, into, &|| false, &|_| {});
         shots
             .iter()
-            .for_each(|shot| result.add(bring(shot, remove, &[])));
+            .for_each(|shot| result.add(bring(shot, how, &[])));
         result
     }
 
@@ -612,7 +638,7 @@ mod tests {
         let (shots, _) = plan(std::slice::from_ref(&card), &into, &|| false, &|_| {});
         let mut result = Brought::default();
         for shot in &shots {
-            result.add(bring(shot, true, std::slice::from_ref(&old)));
+            result.add(bring(shot, Bring::Move, std::slice::from_ref(&old)));
         }
         // The second has a RAW file that is not in the library.
         assert_eq!((result.known, result.photos, result.failed), (2, 2, 0));
@@ -761,6 +787,46 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::AlreadyExists);
         write(&part, &"phote".repeat(200_000));
         assert!(!same(&from, &part).unwrap());
+    }
+
+    #[test]
+    fn gathering_keeps_every_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let (desk, into) = (dir.path().join("desk"), dir.path().join("Library"));
+        for (path, text) in [
+            ("a.jpg", "same"),
+            ("a.arw", "raw"),
+            ("again/a.jpg", "same"),
+            ("again/b.jpg", "same"),
+        ] {
+            write(&desk.join(path), text);
+        }
+        // The same picture is there already, under the same name.
+        write(&into.join("desk/a.jpg"), "same");
+        let gather = |paths: &[PathBuf], known: &[PathBuf]| {
+            let (shots, mut result) = plan(paths, &into, &|| false, &|_| {});
+            let all = shots.iter();
+            all.for_each(|shot| result.add(bring(shot, Bring::Gather, known)));
+            result
+        };
+        let known = [into.join("desk/a.jpg")];
+        let result = gather(std::slice::from_ref(&desk), &known);
+        assert_eq!((result.photos, result.known, result.failed), (4, 0, 0));
+        assert!(tree(&desk).is_empty());
+        let expected = [
+            ("desk/a (2).arw", "raw"),
+            ("desk/a (2).jpg", "same"),
+            ("desk/a.jpg", "same"),
+            ("desk/again/a.jpg", "same"),
+            ("desk/again/b.jpg", "same"),
+        ];
+        assert_eq!(tree(&into), files(&expected));
+        // Interrupted between the new name and the end of the old one.
+        std::fs::create_dir_all(&desk).unwrap();
+        std::fs::hard_link(into.join("desk/a (2).arw"), desk.join("a (2).arw")).unwrap();
+        gather(std::slice::from_ref(&desk), &[]);
+        assert_eq!(tree(&into), files(&expected), "no second copy");
+        assert!(tree(&desk).is_empty());
     }
 
     #[test]

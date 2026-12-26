@@ -771,7 +771,7 @@ impl Activity {
 
     pub fn brought(&mut self, how: Bring, result: &Brought, notices: &mut Notices) {
         self.bringing = false;
-        let done = if how == Bring::Move {
+        let done = if matches!(how, Bring::Move | Bring::Gather) {
             "moved"
         } else {
             "copied"

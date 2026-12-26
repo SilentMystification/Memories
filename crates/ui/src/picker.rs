@@ -2,7 +2,6 @@
 
 use crate::appear::Fade;
 use crate::icons::Icon;
-use crate::prompts::{Prompt, Skip};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -25,8 +24,6 @@ const OPENING: f64 = 0.2;
 const CLOSE: Id = 3000;
 const FIELD: Id = 3001;
 const ROWS: Id = 3010;
-/// Two boxes below a question.
-const SKIP: Id = 3005;
 const KEYS: Id = 3100;
 /// Longest text that can be typed, in characters.
 const LONGEST: usize = 80;
@@ -44,8 +41,6 @@ pub enum Purpose {
     Search,
     /// Names a group for what these words find.
     SaveSearch(String),
-    /// Something large is about to happen.
-    Sure(Question, Box<Answer>),
 }
 
 /// A photo of a camera whose clock was wrong.
@@ -58,17 +53,6 @@ pub struct WrongClock {
     /// How many photos the camera has taken, and how many of them on the same day.
     pub photos: [usize; 2],
     pub is_corrected: bool,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Question {
-    /// If the user can switch it off.
-    pub prompt: Option<Prompt>,
-    pub text: String,
-    pub note: &'static str,
-    /// The two buttons. The first one changes nothing.
-    pub no: &'static str,
-    pub yes: &'static str,
 }
 
 /// What is done to many photos at once.
@@ -132,6 +116,8 @@ pub enum Answer {
     Restore(PathBuf),
     /// Moves files to the recycle bin. `true` if only identical ones may go.
     RemoveDuplicates(Vec<Removal>, bool),
+    /// Moves everything into the folder of the library, `true` without duplicates.
+    Consolidate(bool),
     /// Everything stays as it is.
     Nothing,
 }
@@ -207,8 +193,6 @@ pub struct Picker {
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
     results: Results,
-    /// Ticked below a question.
-    skip: Option<Skip>,
     fade: Fade,
     /// Seconds since the last letter, for the blinking cursor.
     idle: f64,
@@ -379,20 +363,11 @@ impl Picker {
             selected: 0,
             keyboard: touch,
             results: Results::default(),
-            skip: None,
             fade: Fade::new(OPENING),
             idle: 0.0,
         };
         picker.renew(known);
         picker
-    }
-
-    /// What was ticked below a question.
-    pub fn take_skip(&mut self) -> Option<(Prompt, Skip)> {
-        let Purpose::Sure(question, _) = &self.purpose else {
-            return None;
-        };
-        question.prompt.zip(self.skip.take())
     }
 
     pub fn is_search(&self) -> bool {
@@ -452,11 +427,6 @@ impl Picker {
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
             Purpose::Search => self.suggest_searches(),
-            // The safe one is chosen at first, so Enter alone does no harm.
-            Purpose::Sure(question, answer) => vec![
-                Suggestion::of(question.no.into(), "", Answer::Nothing),
-                Suggestion::of(question.yes.into(), "", Answer::clone(answer)),
-            ],
             Purpose::Rename(_) | Purpose::SaveSearch(_) => Vec::new(),
         };
         self.selected = self.selected.min(self.suggestions.len().saturating_sub(1));
@@ -554,9 +524,7 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search | Purpose::Sure(..) | Purpose::Clock(_) => {
-                self.suggestions.get(row)?.answer.clone()
-            }
+            Purpose::Search | Purpose::Clock(_) => self.suggestions.get(row)?.answer.clone(),
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -645,7 +613,6 @@ impl Picker {
             let hint = match self.purpose {
                 Purpose::Rename(_) => "New name",
                 Purpose::SaveSearch(_) => "Name of the group",
-                Purpose::Sure(..) => "",
                 Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::Keywords(_) => "Keyword",
                 Purpose::Clock(_) => "Date and time",
@@ -759,12 +726,6 @@ impl Picker {
         let (gap, row, padding) = (GAP * s, TARGET * s, PADDING * s);
         let width = (WIDTH * s).min(w - 2.0 * padding);
         let inner = width - 2.0 * padding;
-        // A question needs no letters.
-        let question = match &self.purpose {
-            Purpose::Sure(question, _) => Some(question.clone()),
-            _ => None,
-        };
-        self.keyboard &= question.is_none();
         let (_, key_rows) = self.key_grid(inner, s);
         let keys = key_rows as f32 * (row + 4.0 * s);
         let top = padding + 2.0 * (row + gap);
@@ -777,13 +738,7 @@ impl Picker {
         } else {
             self.suggestions.len().min(room).min(MOST_ROWS)
         };
-        let prompt = question.as_ref().and_then(|question| question.prompt);
-        let boxes = if prompt.is_some() {
-            2.0 * row + gap
-        } else {
-            0.0
-        };
-        let height = top + visible as f32 * (row + gap) + boxes + keys + padding - gap;
+        let height = top + visible as f32 * (row + gap) + keys + padding - gap;
         let area = Rect::new(
             inside.x + (w - width) / 2.0,
             inside.y + ((h - height) * 0.3).max(0.0),
@@ -808,28 +763,11 @@ impl Picker {
         y += row + gap;
 
         let field = Rect::new(left, y, inner, row);
-        match &question {
-            Some(question) => {
-                let middle = field.center()[1];
-                ui.two_lines(left, middle, inner, &question.text, question.note);
-            }
-            None => self.draw_field(ui, field),
-        }
+        self.draw_field(ui, field);
         y += row + gap;
         let answer = self.draw_rows(ui, left, y, inner, visible);
         y += visible as f32 * (row + gap);
 
-        if prompt.is_some() {
-            let texts = ["Don't show again this session", "Don't ever show again"];
-            for (i, skip) in [Skip::Session, Skip::Ever].into_iter().enumerate() {
-                let rect = Rect::new(left, y, inner, row);
-                let on = self.skip == Some(skip);
-                if ui.checkbox(SKIP + i as Id, rect, texts[i], on) {
-                    self.skip = (!on).then_some(skip);
-                }
-                y += row;
-            }
-        }
         self.draw_keys(ui, left, y, inner, known);
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;

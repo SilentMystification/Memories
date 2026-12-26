@@ -152,6 +152,7 @@ impl Ui {
                     Event::Importer(text) => self.importer.push(text),
                     Event::Lightroom(news) => self.lightroom.push(news),
                     Event::Linked(all) => self.linked = all,
+                    Event::Spread(_) => {}
                     Event::OnThisDay(count) => self.on_this_day.push(count),
                     Event::Shortage(level) => self.shortage = level,
                     Event::Backups(all, _) => self.backups = all,

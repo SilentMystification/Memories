@@ -2,8 +2,8 @@
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
 use memories_engine::{
-    Bin, Engine, Event, GpuImport, OpenBin, PhotoId, Preferences, Progress, Refusal, Removed,
-    Review, Scene, MAIN_VIEW,
+    Bin, Bring, Brought, Engine, Event, GpuImport, OpenBin, PhotoId, Preferences, Progress,
+    Refusal, Removed, Review, Scene, Spread, MAIN_VIEW,
 };
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -68,6 +68,8 @@ struct Test {
     progress: Progress,
     reviews: Vec<Arc<Review>>,
     removed: Vec<Removed>,
+    spreads: Vec<Spread>,
+    brought: Vec<(Bring, Brought)>,
     problems: Vec<String>,
     preferences: Option<Preferences>,
     begun: Vec<Progress>,
@@ -93,6 +95,8 @@ impl Test {
             progress: Default::default(),
             reviews: Vec::new(),
             removed: Vec::new(),
+            spreads: Vec::new(),
+            brought: Vec::new(),
             problems: Vec::new(),
             preferences: None,
             begun: Vec::new(),
@@ -146,6 +150,8 @@ impl Test {
                     }
                     Event::Review(review) => self.reviews.push(review),
                     Event::Removed(removed) => self.removed.push(removed),
+                    Event::Spread(spread) => self.spreads.push(spread),
+                    Event::Brought(how, result) => self.brought.push((how, result)),
                     Event::Preferences(preferences) => self.preferences = Some(preferences),
                     Event::Problem(text) | Event::Fatal(text) => self.problems.push(text),
                     _ => {}
@@ -477,17 +483,18 @@ fn a_drive_that_is_not_connected_or_has_no_bin_loses_nothing() {
     test.settle(1);
     let review = test.review();
     let picture = &review.pictures[0];
+    // Which folder was read first is not certain.
     let stick = picture
         .files
         .iter()
-        .find(|v| v.path.starts_with(test.path("stick")));
-    assert!(stick
-        .unwrap()
+        .position(|v| v.path.starts_with(test.path("stick")))
+        .unwrap();
+    assert!(picture.files[stick]
         .fixed
         .as_ref()
         .unwrap()
         .contains("recycle bin"));
-    assert!(picture.toggle(1, &mut [true, true]).is_err());
+    assert!(picture.toggle(stick, &mut [true, true]).is_err());
 
     // Not connected: neither goes, whatever the user interface says.
     fs::rename(test.path("stick"), test.path("away")).unwrap();
@@ -620,4 +627,189 @@ fn after_a_crash_nothing_is_moved_without_asking() {
         .folders
         .iter()
         .all(|folder| !folder.offline));
+}
+
+impl Test {
+    fn spread(&mut self) -> Spread {
+        let before = self.spreads.len();
+        self.engine.look_outside(self.path("library"));
+        self.until("what is outside", |t| t.spreads.len() > before);
+        self.spreads.last().unwrap().clone()
+    }
+
+    fn consolidate(&mut self, unique: bool) -> Brought {
+        let before = self.brought.len();
+        self.engine.consolidate(self.path("library"), unique);
+        self.until("the move", |t| t.brought.len() > before);
+        let (how, result) = self.brought.last().unwrap().clone();
+        assert_eq!(how, Bring::Gather);
+        result
+    }
+
+    /// Names of all files below a folder, sorted.
+    fn tree(&self, folder: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut pending = vec![self.path(folder)];
+        while let Some(at) = pending.pop() {
+            for entry in fs::read_dir(at).into_iter().flatten().flatten() {
+                match entry.path().is_dir() {
+                    true => pending.push(entry.path()),
+                    false => {
+                        let path = entry.path();
+                        let name = path.strip_prefix(self.dir.path()).unwrap();
+                        out.push(name.to_str().unwrap().replace('\\', "/"));
+                    }
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+}
+
+/// Two folders with one picture in both, a pair of RAW and JPEG, one of MPO and JPEG, and
+/// what is in the library already.
+fn scattered() -> Vec<(&'static str, Vec<u8>)> {
+    let (large, small) = (photo(3, true), photo(3, false));
+    let raw = raw::file(raw::Layout::Strip, &small, &large, 1);
+    vec![
+        ("desk/1.jpg", photo(1, true)),
+        ("desk/sub/3.jpg", large.clone()),
+        ("desk/sub/3.cr2", raw),
+        ("desk/notes.txt", b"mine".to_vec()),
+        ("card/copy.jpg", photo(1, true)),
+        ("card/5.jpg", photo(5, true)),
+        ("card/5.mpo", photo(5, true)),
+        ("library/2.jpg", photo(2, true)),
+        ("hidden/9.jpg", photo(9, true)),
+    ]
+}
+
+#[test]
+fn everything_moves_into_the_library_and_nothing_is_lost() {
+    let files = scattered();
+    let mut test = Test::new(&files);
+    test.import(&["desk", "card", "library", "hidden"], 5);
+    let folder = |t: &Test, name: &str| {
+        let folders = t.scene.snapshot.folders.iter();
+        let mut found = folders.filter(|folder| folder.path.ends_with(name));
+        found.next().map(|folder| folder.id)
+    };
+    let hidden = folder(&test, "hidden").unwrap();
+    test.engine.set_folder_enabled(hidden, false);
+    test.settle(4);
+    test.engine.assign(test.all_ids(), "Group", "All of them");
+    let marked = |t: &Test| {
+        let mut values = t.scene.snapshot.fields.values.iter();
+        let group = values.find(|value| value.name == "All of them");
+        group.map_or(0, |group| group.photos.len())
+    };
+    test.until("the group", |t| marked(t) == 7);
+    let before = test.all_ids();
+
+    let size = |names: &[&str]| -> u64 {
+        let known = files.iter().filter(|(name, _)| names.contains(name));
+        known.map(|(_, bytes)| bytes.len() as u64).sum()
+    };
+    let spread = test.spread();
+    assert_eq!((spread.folders, spread.offline), (2, 0));
+    // On the same disk, only the names change.
+    assert_eq!(spread.needed, 0);
+    assert!(spread.fits() && spread.free.is_some_and(|free| free > 0));
+    let outside = [
+        "desk/1.jpg",
+        "desk/sub/3.jpg",
+        "desk/sub/3.cr2",
+        "card/copy.jpg",
+        "card/5.jpg",
+        "card/5.mpo",
+    ];
+    assert_eq!(spread.bytes, size(&outside));
+
+    let result = test.consolidate(false);
+    assert_eq!((result.photos, result.failed), (6, 0), "{result:?}");
+    assert_eq!(result.error, None);
+    let expected = [
+        "library/2.jpg",
+        "library/card/5.jpg",
+        "library/card/5.mpo",
+        "library/card/copy.jpg",
+        "library/desk/1.jpg",
+        "library/desk/sub/3.cr2",
+        "library/desk/sub/3.jpg",
+    ];
+    assert_eq!(test.tree("library"), expected);
+    // What is no photo, and what the user has hidden, stays.
+    assert_eq!(test.tree("desk"), ["desk/notes.txt"]);
+    assert_eq!(test.tree("hidden"), ["hidden/9.jpg"]);
+    assert_eq!(test.in_bin(), 0);
+
+    // They are the same photos as before, with their groups, and the empty folders go.
+    test.until("the folders", |t| {
+        folder(t, "desk").is_none() && folder(t, "card").is_none()
+    });
+    test.settle(4);
+    assert_eq!(test.all_ids(), before);
+    let photos = &test.scene.snapshot.photos;
+    assert!((0..photos.len()).all(|i| !photos.missing[i]));
+    assert_eq!((marked(&test), before.len()), (7, 7));
+    assert_eq!(test.problems, Vec::<String>::new());
+    assert_eq!(test.spread().photos, 0, "nothing is left to do");
+
+    test.restart();
+    test.settle(4);
+    assert_eq!(test.all_ids(), before);
+}
+
+#[test]
+fn duplicates_go_first_if_the_user_wants_that() {
+    let mut test = Test::new(&scattered());
+    test.import(&["desk", "card", "library", "hidden"], 5);
+    let result = test.consolidate(true);
+    assert_eq!(result.failed, 0, "{result:?}");
+    let removed = test.removed.last().expect("duplicates were removed");
+    assert_eq!((removed.files, removed.skipped.len()), (1, 0));
+    assert_eq!(test.in_bin(), 1);
+    // One of the two is left, and no pair was taken apart.
+    let left = test.tree("library");
+    let copies = ["library/desk/1.jpg", "library/card/copy.jpg"];
+    let kept = copies
+        .iter()
+        .filter(|name| left.contains(&name.to_string()));
+    assert_eq!(kept.count(), 1, "{left:?}");
+    for name in [
+        "card/5.jpg",
+        "card/5.mpo",
+        "desk/sub/3.cr2",
+        "desk/sub/3.jpg",
+    ] {
+        assert!(
+            left.contains(&format!("library/{name}")),
+            "{name}: {left:?}"
+        );
+    }
+    assert_eq!(left.len(), 7);
+    test.settle(5);
+}
+
+#[test]
+fn stopping_the_removal_of_duplicates_moves_nothing() {
+    let mut test = Test::new(&scattered());
+    test.import(&["desk", "card", "library", "hidden"], 5);
+    let before = test.tree("desk").len() + test.tree("card").len();
+    // It is stopped while the first file is on its way, which then stays.
+    let (sender, told) = channel();
+    test.hook(move |_| {
+        let _ = sender.send(());
+        std::thread::sleep(Duration::from_millis(300));
+        Err(Refusal::Skip("not now".into()))
+    });
+    test.engine.consolidate(test.path("library"), true);
+    told.recv_timeout(Duration::from_secs(60)).unwrap();
+    test.engine.stop_removing();
+    assert!(test.result().stopped);
+    std::thread::sleep(Duration::from_millis(500));
+    test.settle(5);
+    assert_eq!(test.tree("desk").len() + test.tree("card").len(), before);
+    assert!(test.brought.is_empty());
 }

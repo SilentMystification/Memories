@@ -172,6 +172,7 @@ fn write(entries: &[Entry]) -> String {
                     Bring::Reference => "show",
                     Bring::Copy => "copy",
                     Bring::Move => "move",
+                    Bring::Gather => "gather",
                 };
                 out += &format!("{how} {process}\ninto {into}\n");
                 for path in paths.iter().filter_map(|path| line(path)) {
@@ -248,10 +249,11 @@ fn parse(text: &str) -> Vec<Entry> {
                 continue;
             }
             "remove" => number().map(|process| (process, Asked::Remove(Vec::new()))),
-            "show" | "copy" | "move" => {
+            "show" | "copy" | "move" | "gather" => {
                 let how = match word {
                     "show" => Bring::Reference,
                     "copy" => Bring::Copy,
+                    "gather" => Bring::Gather,
                     _ => Bring::Move,
                 };
                 number().map(|process| (process, Asked::Bring(Vec::new(), how, PathBuf::new())))

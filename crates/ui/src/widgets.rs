@@ -229,6 +229,26 @@ impl<'a> Widgets<'a> {
         self.interaction.nudge = 0;
     }
 
+    /// Nothing of the canvas below it can be reached, and none of the controls so far.
+    pub fn block(&mut self, rect: Rect) {
+        if !self.inert {
+            self.targets.clear();
+            self.interaction.blockers.push(rect);
+        }
+    }
+
+    /// A button that cannot be pressed now.
+    pub fn blocked_button(&mut self, rect: Rect, label: &str) {
+        let ink = self.theme.ink;
+        self.shapes
+            .rounded(rect, 12.0 * self.scale, alpha(ink, 0.04));
+        let size = 15.0 * self.scale;
+        let label = self.text.fitted(label, size, rect.w - 16.0 * self.scale);
+        let width = self.text.width(&label, size);
+        let [x, y] = rect.center();
+        self.write(&label, [x - width / 2.0, y], size, alpha(ink, 0.35));
+    }
+
     pub fn clip(&mut self, rect: Option<Rect>) {
         self.clip = rect;
         self.shapes.clip(rect);
@@ -557,6 +577,17 @@ impl<'a> Widgets<'a> {
             nudge: if focused { self.interaction.nudge } else { 0 },
             reaction: reaction.clamp(0.0, 2.0),
         }
+    }
+
+    /// Like [`Widgets::choice`], but it cannot be pressed now.
+    pub fn blocked_choice(&mut self, rect: Rect, label: &str, note: &str) {
+        let s = self.scale;
+        self.shapes
+            .rounded(rect, 12.0 * s, alpha(self.theme.ink, 0.04));
+        let [left, middle] = [rect.x + 14.0 * s, rect.center()[1]];
+        let width = rect.w - 28.0 * s;
+        self.label(label, left, middle - 8.0 * s, width, 15.0, 0.35);
+        self.label(note, left, middle + 10.0 * s, width, 12.0, 0.6);
     }
 
     /// A wide button with a label and a smaller note.

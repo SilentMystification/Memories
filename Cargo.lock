@@ -1011,6 +1011,7 @@ name = "memories-engine"
 version = "0.2.0"
 dependencies = [
  "blake3",
+ "libc",
  "memories-catalog",
  "memories-cluster",
  "memories-codec",

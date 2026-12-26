@@ -9,6 +9,7 @@ mod appear;
 mod bring;
 pub mod camera;
 mod choosing;
+mod dialog;
 mod finder;
 pub mod gesture;
 mod help;
