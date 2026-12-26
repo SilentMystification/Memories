@@ -69,6 +69,7 @@ unsafe impl Plain for Globals {}
 unsafe impl Plain for PhotoQuad {}
 unsafe impl Plain for Shape {}
 unsafe impl Plain for [f32; 4] {}
+unsafe impl Plain for crate::stereo::PairUniform {}
 unsafe impl Plain for memories_engine::BasePhoto {}
 
 pub fn bytes_of<T: Plain>(items: &[T]) -> &[u8] {
@@ -126,6 +127,7 @@ struct Pipelines {
     base: wgpu::RenderPipeline,
     glow: wgpu::RenderPipeline,
     photo: wgpu::RenderPipeline,
+    stereo: wgpu::RenderPipeline,
     ui: wgpu::RenderPipeline,
 }
 
@@ -135,6 +137,7 @@ pub struct Shaders {
     pub common: String,
     pub background: String,
     pub photos: String,
+    pub stereo: String,
     pub ui: String,
 }
 
@@ -144,6 +147,7 @@ impl Default for Shaders {
             common: include_str!("shaders/common.wgsl").into(),
             background: include_str!("shaders/background.wgsl").into(),
             photos: include_str!("shaders/photos.wgsl").into(),
+            stereo: include_str!("shaders/stereo.wgsl").into(),
             ui: include_str!("shaders/ui.wgsl").into(),
         }
     }
@@ -158,6 +162,7 @@ impl Shaders {
             common: read("common")?,
             background: read("background")?,
             photos: read("photos")?,
+            stereo: read("stereo")?,
             ui: read("ui")?,
         })
     }
@@ -171,6 +176,8 @@ pub struct Renderer {
     images_layout: wgpu::BindGroupLayout,
     ui_layout: wgpu::BindGroupLayout,
     centers_layout: wgpu::BindGroupLayout,
+    /// What a picture for 3D needs besides its images.
+    pair_layout: wgpu::BindGroupLayout,
     centers: Growing,
     centers_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
@@ -307,6 +314,8 @@ fn in_piece(number: u32, size: u32, stride: u32) -> Range<u32> {
 /// Quads that use the same images.
 pub struct Draw<'a> {
     pub images: &'a wgpu::BindGroup,
+    /// From [`Renderer::pair_group`], for a picture that is drawn in 3D.
+    pub pair: Option<&'a wgpu::BindGroup>,
     pub quads: Range<u32>,
 }
 
@@ -379,6 +388,13 @@ impl Renderer {
             ],
         );
         let centers_layout = layout("centers", &[buffer(0, storage)]);
+        let pair_layout = layout(
+            "pair",
+            &[
+                buffer(0, wgpu::BufferBindingType::Uniform),
+                texture(1, wgpu::TextureViewDimension::D2Array),
+            ],
+        );
         let centers = Growing::new(gpu, "centers");
         let centers_group = centers_group(gpu, &centers_layout, &centers.buffer);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -424,7 +440,13 @@ impl Renderer {
             gpu,
             format,
             &Shaders::default(),
-            [&globals_layout, &images_layout, &ui_layout, &centers_layout],
+            [
+                &globals_layout,
+                &images_layout,
+                &ui_layout,
+                &centers_layout,
+                &pair_layout,
+            ],
         );
         Self {
             format,
@@ -433,6 +455,7 @@ impl Renderer {
             images_layout,
             ui_layout,
             centers_layout,
+            pair_layout,
             centers,
             centers_group,
             globals,
@@ -455,6 +478,7 @@ impl Renderer {
             &self.images_layout,
             &self.ui_layout,
             &self.centers_layout,
+            &self.pair_layout,
         ];
         let pipelines = pipelines(gpu, self.format, shaders, layouts);
         match memories_gpu::block_on(scope.pop()) {
@@ -492,6 +516,29 @@ impl Renderer {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::Sampler(&self.sampler),
+                },
+            ],
+        })
+    }
+
+    /// For [`Draw::pair`].
+    pub fn pair_group(
+        &self,
+        gpu: &Gpu,
+        uniform: &wgpu::Buffer,
+        depths: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("pair"),
+            layout: &self.pair_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(depths),
                 },
             ],
         })
@@ -565,8 +612,14 @@ impl Renderer {
                 pass.set_bind_group(2, &self.centers_group, &[]);
                 pieces.draw(&mut pass, ranges, frame.globals.stride);
             }
-            pass.set_pipeline(&self.pipelines.photo);
             for draw in frame.draws {
+                match draw.pair {
+                    None => pass.set_pipeline(&self.pipelines.photo),
+                    Some(pair) => {
+                        pass.set_pipeline(&self.pipelines.stereo);
+                        pass.set_bind_group(2, pair, &[]);
+                    }
+                }
                 pass.set_bind_group(1, draw.images, &[]);
                 pass.draw(0..4, draw.quads.clone());
             }
@@ -619,7 +672,7 @@ fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     shaders: &Shaders,
-    [globals, images, ui, centers]: [&wgpu::BindGroupLayout; 4],
+    [globals, images, ui, centers, pair]: [&wgpu::BindGroupLayout; 5],
 ) -> Pipelines {
     let module = |label, source: &str| {
         gpu.device
@@ -676,6 +729,7 @@ fn pipelines(
     let list = wgpu::PrimitiveTopology::TriangleList;
     let background = module("background", &shaders.background);
     let photos = module("photos", &shaders.photos);
+    let stereo = module("stereo", &format!("{}\n{}", shaders.photos, shaders.stereo));
     let shapes = module("ui", &shaders.ui);
     Pipelines {
         background: pipeline(&background, ["vertex", "fragment"], &[], list),
@@ -697,20 +751,27 @@ fn pipelines(
             &[images],
             strip,
         ),
+        stereo: pipeline(
+            &stereo,
+            ["photo_vertex", "stereo_fragment"],
+            &[images, pair],
+            strip,
+        ),
         ui: pipeline(&shapes, ["vertex", "fragment"], &[ui], strip),
     }
 }
 
 const ORIGINAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
-/// An empty texture for a decoded photo, with room for smaller versions of it.
-pub fn original_texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
+/// An empty texture for a decoded photo, with room for smaller versions of it. `layers` is how
+/// many pictures it has.
+pub fn original_texture(gpu: &Gpu, width: u32, height: u32, layers: u32) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("original"),
         size: wgpu::Extent3d {
             width,
             height,
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
         mip_level_count: width.max(height).ilog2() + 1,
         sample_count: 1,
@@ -735,17 +796,22 @@ impl Shrinker {
     }
 
     pub fn run(&self, gpu: &Gpu, texture: &wgpu::Texture) {
-        let level = |n| {
+        let level = |n, layer| {
             texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
                 base_mip_level: n,
                 mip_level_count: Some(1),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
                 ..Default::default()
             })
         };
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for n in 1..texture.mip_level_count() {
-            self.0
-                .copy(&gpu.device, &mut encoder, &level(n - 1), &level(n));
+        for layer in 0..texture.depth_or_array_layers() {
+            for n in 1..texture.mip_level_count() {
+                let (from, to) = (level(n - 1, layer), level(n, layer));
+                self.0.copy(&gpu.device, &mut encoder, &from, &to);
+            }
         }
         gpu.queue.submit([encoder.finish()]);
     }

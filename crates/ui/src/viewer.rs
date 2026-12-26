@@ -17,9 +17,10 @@ use crate::photos::{
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target};
 use crate::prompts::{Prompt, Skip};
-use crate::renderer::{FrameData, Globals};
+use crate::renderer::{Draw, FrameData, Globals, PhotoQuad};
 use crate::shape::Shapes;
 use crate::shared::Shared;
+use crate::stereo::{Eyes, Mode};
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::toolbar::{Tool, Toolbar};
@@ -216,6 +217,10 @@ pub struct Viewer {
     /// The library in numbers.
     library: Library,
     finder: Finder,
+    /// Of the open photo, if it is for 3D.
+    eyes: Eyes,
+    /// Labels in the corners of that photo.
+    corners: Vec<Rect>,
     cursor: Point,
 
     scene: Arc<Scene>,
@@ -301,6 +306,8 @@ impl Viewer {
             help: Help::default(),
             library: Library::default(),
             finder: Finder::default(),
+            eyes: Eyes::default(),
+            corners: Vec::new(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
             placed: false,
@@ -678,6 +685,9 @@ impl Viewer {
                 } else if let Some(gesture) = self.gestures.up(id, at, time) {
                     self.gesture(shared, gesture, time);
                 }
+                if !self.gestures.is_active() {
+                    self.eyes.release();
+                }
                 if let Some(line) = self.choosing.line.take().filter(|line| line.len() > 2) {
                     self.choose_inside(&line);
                 }
@@ -687,6 +697,7 @@ impl Viewer {
             }
             Input::Cancel => {
                 self.choosing.line = None;
+                self.eyes.release();
                 self.gestures.cancel();
                 self.ui_pointer = None;
                 self.interaction.pressed = None;
@@ -817,8 +828,26 @@ impl Viewer {
         }
         self.zooming_on = None;
         match gesture {
-            Gesture::Touch => self.camera.settle(),
+            Gesture::Touch => {
+                self.camera.settle();
+                // One finger tilts a picture in 3D, and two move it like any other.
+                let on_it = self.gestures.count() == 1
+                    && self.eyes.is_deep()
+                    && self.photo_under(self.cursor) == self.eyes.subject.map(|(i, _)| i);
+                if on_it {
+                    self.eyes.hold();
+                } else {
+                    self.eyes.release();
+                }
+            }
             Gesture::Pan(..) | Gesture::Zoom(..) if self.close_menu() => {}
+            Gesture::Pan(dx, _) if self.eyes.is_held() => {
+                let index = self.eyes.subject.map_or(0, |(index, _)| index);
+                let width = self.scene.base[index].width * self.camera.view.zoom as f32;
+                // Of the part that can be seen.
+                self.eyes.drag(dx / width.min(self.size[0]).max(1.0));
+            }
+            Gesture::Fling(..) if self.eyes.is_held() => {}
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
@@ -1593,6 +1622,16 @@ impl Viewer {
                     self.open_photo(next);
                 }
             }
+            Key::Tilt(right) if self.eyes.is_deep() => self.eyes.nudge(right),
+            // As without shift.
+            Key::Tilt(right) => self.key(shared, if right { Key::Right } else { Key::Left }),
+            Key::Eyes => {
+                let ready = |(_, file)| shared.pairs.is_ready(file);
+                if self.eyes.subject.is_some_and(ready) {
+                    let mode = self.eyes.mode.unwrap_or(Mode::Left);
+                    self.eyes.choose(mode.next());
+                }
+            }
             Key::Left => self.camera.glide(-step, 0.0),
             Key::Right => self.camera.glide(step, 0.0),
             Key::Up => self.camera.glide(0.0, -step),
@@ -1823,6 +1862,9 @@ impl Viewer {
         }
         busy |= self.interaction.animate(seconds);
         let drifting = drifting || self.interaction.is_shaking();
+        let (changing, swaying) = self.update_eyes(shared, seconds, now);
+        busy |= changing;
+        let drifting = drifting || swaying;
         if self.is_main() {
             let turning = shared.preferences.moves();
             shared.notices.update(seconds, &self.interaction, turning);
@@ -1832,6 +1874,7 @@ impl Viewer {
         let step = scope("frame: labels");
         shared.text.begin_frame();
         self.shapes.clear();
+        self.corners.clear();
         self.draw_groups(shared);
         let shapes_below = self.shapes.list.len() as u32;
         self.draw_troubles(shared);
@@ -1871,10 +1914,15 @@ impl Viewer {
             movement,
             asked: &self.loading,
             focused: self.focused,
+            hidden: self
+                .eyes
+                .subject
+                .filter(|_| self.eyes.covers())
+                .map(|(i, _)| i),
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
-        let plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
+        let mut plan = shared.photos.plan(&shared.gpu, &self.scene, &look);
         busy |= plan.busy;
         busy |= shared.want(self.id, &plan.wants, now);
         let originals = plan.wants.iter().filter_map(|want| match want.source {
@@ -1921,10 +1969,24 @@ impl Viewer {
             far: [plan.fading, 0.0, 0.0, 0.0],
         };
         let step = scope("frame: draw").of(plan.quads.len());
+        let first = plan.quads.len() as u32;
+        let eyes = self.eye_quads(shared, now);
+        plan.quads.extend(eyes.iter().map(|(_, quad)| *quad));
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
-        let draws = shared
+        let mut draws = shared
             .photos
             .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
+        if let Some((_, file)) = self.eyes.subject.filter(|_| !eyes.is_empty()) {
+            shared.pairs.bind(&shared.gpu, &shared.renderer, file);
+            if let Some((images, pair)) = shared.pairs.groups(file) {
+                let each = (first..).zip(&eyes);
+                draws.photos.extend(each.map(|(i, (deep, _))| Draw {
+                    images,
+                    pair: deep.then_some(pair),
+                    quads: i..i + 1,
+                }));
+            }
+        }
         let groups = 0..self.scene.layout.groups.len();
         let centers = groups
             .map(|i| (self.motion.group(i), self.motion.scale(i)))
@@ -1956,6 +2018,74 @@ impl Viewer {
         } else {
             Next::OnChange
         }
+    }
+
+    /// The photo that is open or fills most of the window, and its file for 3D.
+    fn find_eyes(&self) -> Option<(usize, PhotoId)> {
+        let middle = [self.size[0] / 2.0, self.size[1] / 2.0];
+        let single = || self.is_single().then_some(0);
+        let index = self.focused.or_else(single);
+        let index = index.or_else(|| self.photo_under(middle))?;
+        let photo = self.scene.base.get(index)?;
+        // Large enough to look at, and for the control below it.
+        let longest = photo.width.max(photo.height) * self.camera.view.zoom as f32;
+        let shortest = self.size[0].min(self.size[1]);
+        if longest < (0.6 * shortest).min(400.0 * self.scale) {
+            return None;
+        }
+        let [x, y] = self.photo_position(index);
+        let half = longest / 2.0;
+        let beside = |at: f32, side: f32| at < -half || at > side + half;
+        if beside(x, self.size[0]) || beside(y, self.size[1]) {
+            return None;
+        }
+        Some((index, *self.scene.stereo_files(index).first()?))
+    }
+
+    /// Returns whether something changes, and whether the picture only sways.
+    fn update_eyes(&mut self, shared: &mut Shared, seconds: f64, now: f64) -> (bool, bool) {
+        let subject = self.find_eyes();
+        self.eyes.look_at(subject, now);
+        let photos = &shared.photos;
+        let mut busy = shared
+            .pairs
+            .upload(&shared.gpu, &shared.renderer, &photos.shrinker, now);
+        let Some((index, file)) = subject else {
+            self.eyes.update(seconds, false, false);
+            return (busy, false);
+        };
+        if shared.pairs.is_new(file) {
+            // Not for all that the user passes.
+            if now - self.eyes.since < 0.15 {
+                busy = true;
+            } else if shared.pairs.wants(file) {
+                shared.engine.stereo(self.scene.stereo_files(index));
+            }
+        }
+        let ready = shared.pairs.is_ready(file);
+        let (changes, swaying) = self.eyes.update(seconds, ready, shared.preferences.moves());
+        (busy | changes, swaying)
+    }
+
+    /// What is drawn above the open photo. `true` for 3D.
+    fn eye_quads(&self, shared: &mut Shared, now: f64) -> Vec<(bool, PhotoQuad)> {
+        let pair = self.eyes.subject;
+        let pair = pair.and_then(|(i, file)| Some((i, shared.pairs.get(file, now)?)));
+        let Some((index, pair)) = pair else {
+            return Vec::new();
+        };
+        let base = &self.scene.base[index];
+        let side = self.camera.view.zoom as f32 * self.motion.swell(&self.scene, index) as f32;
+        let photo = PhotoQuad {
+            center: self.photo_position(index),
+            size: [base.width * side, base.height * side],
+            alpha: 1.0,
+            // The color label.
+            turn: (base.tiny_size >> 16 & 7) << 8,
+            angle: self.motion.angle(&self.scene, index) as f32,
+            ..Default::default()
+        };
+        self.eyes.quads(pair, &photo)
     }
 
     /// The camera's movement, or that the canvas is dragged across many photos,
@@ -2145,6 +2275,7 @@ impl Viewer {
             let pill = Rect::new(right - width, top, width, 22.0 * s);
             let color = alpha(theme.surface, 0.8);
             self.shapes.rounded(pill, 11.0 * s, color);
+            self.note_corner(index, pill);
             let at = pill.x + 7.0 * s;
             let middle = pill.center()[1];
             shared
@@ -2196,6 +2327,7 @@ impl Viewer {
             }
             self.shapes
                 .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+            self.note_corner(index, pill);
             let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
             if let Some(color) = color {
                 let at = [left + dot / 2.0, middle];
@@ -2206,6 +2338,17 @@ impl Viewer {
             shared
                 .text
                 .draw(shapes, &text, left, middle, size, theme.ink);
+        }
+    }
+
+    /// The control for 3D keeps clear of the labels of its photo.
+    fn note_corner(&mut self, index: usize, pill: Rect) {
+        if self
+            .eyes
+            .subject
+            .is_some_and(|(subject, _)| subject == index)
+        {
+            self.corners.push(pill);
         }
     }
 
@@ -2247,6 +2390,7 @@ impl Viewer {
                 shared
                     .text
                     .draw(shapes, kind, left, middle, size, theme.ink);
+                self.note_corner(index, pill);
             }
         }
     }
@@ -2445,6 +2589,7 @@ impl Viewer {
             .clone()
             .or(message)
             .or(photo_text.filter(|_| !setup));
+        let mut line_at = Vec::new();
         let crowded = line.is_some() && w < 1000.0 * s;
         if let Some(text) = line {
             let padding = 16.0 * s;
@@ -2461,6 +2606,7 @@ impl Viewer {
                 40.0 * s,
             );
             ui.surface(rect, 20.0);
+            line_at.push(rect);
             ui.label(
                 &text,
                 rect.x + padding,
@@ -2471,6 +2617,7 @@ impl Viewer {
             );
         }
 
+        let mut lines = line_at;
         if main {
             // Below the gear, and beside the settings while there is room.
             let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
@@ -2482,7 +2629,7 @@ impl Viewer {
             let up = if crowded { 48.0 * s } else { 0.0 }
                 + self.library.lift([start, start + line], 8.0 * s);
             let corner = [left + margin, h - bottom - margin - up];
-            shared.notices.draw_line(&mut ui, corner, end - start);
+            lines.extend(shared.notices.draw_line(&mut ui, corner, end - start));
             silence = shared.notices.draw(&mut ui, area);
         }
         let on = shared.overlay.is_on();
@@ -2492,11 +2639,21 @@ impl Viewer {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let start = left + margin;
             let area = Rect::new(start, first, w - right - margin - start, last - first);
-            shared
-                .overlay
-                .draw(&mut ui, area, shared.photos.originals())
+            let mut originals = shared.photos.originals();
+            originals.held += shared.pairs.bytes();
+            shared.overlay.draw(&mut ui, area, originals)
         });
         self.panel.overlay = on;
+        let mut chosen = None;
+        if !setup {
+            let last = h - bottom - 2.0 * margin - 40.0 * s;
+            let area = Rect::new(left, top, w - left - right, last - top);
+            let mut taken = self.corners.clone();
+            taken.extend(self.overlay);
+            taken.extend(lines);
+            taken.push(self.library.rect());
+            chosen = self.eyes.draw(&mut ui, area, &taken);
+        }
         if self.help.drawer.is_visible() {
             self.help.draw(&mut ui, [w, h]);
         }
@@ -2584,6 +2741,9 @@ impl Viewer {
         } else {
             // Something was typed with the keys on the screen.
             self.search_as_typed(shared);
+        }
+        if let Some(mode) = chosen {
+            self.eyes.choose(mode);
         }
         if let Some(tool) = tool {
             self.use_tool(shared, tool);
@@ -2684,6 +2844,31 @@ impl Viewer {
     pub fn photo_position(&self, index: usize) -> Point {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.to_window(x, y)
+    }
+
+    /// For tests: where the control for pictures for 3D is.
+    #[doc(hidden)]
+    pub fn eyes_rect(&self) -> Option<Rect> {
+        self.eyes.rect
+    }
+
+    /// For tests: labels in the corners of the open picture for 3D.
+    #[doc(hidden)]
+    pub fn corner_labels(&self) -> &[Rect] {
+        &self.corners
+    }
+
+    /// For tests: what was chosen for pictures for 3D, and from where they are seen, from -1
+    /// for the left eye to 1 for the right one.
+    #[doc(hidden)]
+    pub fn eyes(&self) -> (Option<Mode>, f32) {
+        (self.eyes.mode, self.eyes.tilt())
+    }
+
+    /// For tests and pictures: looks at the open picture from there.
+    #[doc(hidden)]
+    pub fn look_from(&mut self, tilt: f32) {
+        self.eyes.look_from(tilt);
     }
 
     /// For tests: where the debug overlay is.

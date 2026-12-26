@@ -18,6 +18,7 @@ mod numbers;
 mod scene;
 mod search;
 mod stats;
+mod stereo;
 mod things;
 mod tiny;
 mod trips;
@@ -41,6 +42,7 @@ pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
     ROCKING, TILT,
 };
+pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{FolderId, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_places::CREDIT as PLACES_CREDIT;
@@ -50,6 +52,7 @@ pub use numbers::Numbers;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::{complete as complete_search, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
+pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use trips::Trips;
@@ -255,6 +258,9 @@ pub enum Event {
     Tiny(TinyLines),
     Thumbs(Vec<(PhotoId, Thumb)>),
     Original(Original),
+    /// Answer to [`Engine::stereo`], with the first of the files that were named. `None` if
+    /// none of them can be shown in 3D.
+    Stereo(PhotoId, Option<Box<Stereo>>),
     /// See [`Engine::watch_stats`].
     Stats(Box<Stats>),
     /// The wanted original cannot be read, and neither can any other file of the
@@ -564,6 +570,12 @@ impl Engine {
     /// Forgets a value. The photos stay.
     pub fn remove_value(&self, value: u32) {
         self.send(Command::RemoveValue(value));
+    }
+
+    /// Asks for the pictures for both eyes from the first of these files that has them. See
+    /// [`Scene::stereo_files`].
+    pub fn stereo(&self, files: Vec<PhotoId>) {
+        self.send(Command::Stereo(files));
     }
 
     /// Asks where the file of a photo is.

@@ -458,10 +458,10 @@ impl Notices {
     }
 
     /// Draws what is going on and how far it is, above and to the right of `corner`.
-    pub fn draw_line(&self, ui: &mut Widgets, corner: Point, width: f32) {
+    pub fn draw_line(&self, ui: &mut Widgets, corner: Point, width: f32) -> Option<Rect> {
         let opacity = self.line.shown[0];
         if opacity == 0.0 {
-            return;
+            return None;
         }
         let s = ui.scale;
         let (padding, height) = (12.0 * s, 32.0 * s);
@@ -510,6 +510,7 @@ impl Notices {
         }
         ui.inert = inert;
         ui.shapes.effect(Effect::NONE);
+        Some(rect)
     }
 
     /// Draws the cards from the top right of `area` downwards. Returns the names

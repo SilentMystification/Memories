@@ -26,6 +26,7 @@ mod prompts;
 mod renderer;
 mod shape;
 mod shared;
+mod stereo;
 mod text;
 pub mod theme;
 mod toolbar;
@@ -38,6 +39,8 @@ pub use notices::{Kind, Notice, SystemNotice};
 #[doc(hidden)]
 pub use photos::Layer;
 pub use shared::{Absence, Shared};
+#[doc(hidden)]
+pub use stereo::Mode as StereoMode;
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};
 

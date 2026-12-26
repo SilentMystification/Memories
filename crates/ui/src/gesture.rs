@@ -38,6 +38,10 @@ pub enum Key {
     AddToGroup,
     /// Shows the keywords of the open photo.
     Keywords,
+    /// The other eye of a picture for 3D, then both.
+    Eyes,
+    /// Looks at it from further left, or right with `true`.
+    Tilt(bool),
     Search,
     Undo,
     Redo,
@@ -138,6 +142,11 @@ impl Recognizer {
 
     pub fn is_active(&self) -> bool {
         !self.pointers.is_empty()
+    }
+
+    /// Fingers, or buttons of the mouse.
+    pub fn count(&self) -> usize {
+        self.pointers.len()
     }
 
     /// Center of all pointers and their mean distance from it.

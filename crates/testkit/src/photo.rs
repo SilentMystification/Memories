@@ -83,3 +83,64 @@ pub fn jpeg(spec: &JpegSpec) -> Vec<u8> {
     result.expect("encoding to memory succeeds");
     out
 }
+
+/// How the pictures in a file for 3D are found.
+#[derive(Clone, Copy, Debug)]
+pub enum Views {
+    /// A list, and each picture says which one it is, counted from the left.
+    Numbered([u32; 2]),
+    Listed,
+    /// One simply follows the other.
+    Unlisted,
+}
+
+/// A file for 3D (`.mpo`) from the JPEG for each eye.
+pub fn mpo(pictures: &[Vec<u8>; 2], views: Views) -> Vec<u8> {
+    let numbers = match views {
+        Views::Unlisted => return pictures.concat(),
+        Views::Numbered(numbers) => Some(numbers),
+        Views::Listed => None,
+    };
+    let own = |number: u32| {
+        let mut out = 1u16.to_be_bytes().to_vec();
+        out.extend([0xB1, 0x01, 0, 4, 0, 0, 0, 1]);
+        out.extend(number.to_be_bytes());
+        out.extend([0; 4]);
+        out
+    };
+    let segment = |tiff: &[u8]| {
+        let length = (2 + 4 + tiff.len()) as u16;
+        let head = [&[0xFF, 0xE2][..], &length.to_be_bytes(), b"MPF\0"].concat();
+        [&head, tiff].concat()
+    };
+    // Directly after the start of the JPEG.
+    let with = |picture: &[u8], segment: &[u8]| [&picture[..2], segment, &picture[2..]].concat();
+    let start = b"MM\0*\0\0\0\x08";
+    let second = match numbers {
+        Some([_, number]) => with(&pictures[1], &segment(&[start, &own(number)[..]].concat())),
+        None => pictures[1].clone(),
+    };
+    // The list has one entry, and its value comes after it.
+    let list = start.len() as u32;
+    let entries = list + 2 + 12 + 4;
+    let next = numbers.map_or(0, |_| entries + 32);
+    let tiff = |first: u32, offset: u32| {
+        let mut out = start.to_vec();
+        out.extend(1u16.to_be_bytes());
+        out.extend([0xB0, 0x02, 0, 7, 0, 0, 0, 32]);
+        out.extend(entries.to_be_bytes());
+        out.extend(next.to_be_bytes());
+        for (size, offset) in [(first, 0), (second.len() as u32, offset)] {
+            out.extend(0x02_0002u32.to_be_bytes());
+            out.extend(size.to_be_bytes());
+            out.extend(offset.to_be_bytes());
+            out.extend([0; 4]);
+        }
+        out.extend(numbers.map_or(Vec::new(), |[number, _]| own(number)));
+        out
+    };
+    let first = (pictures[0].len() + segment(&tiff(0, 0)).len()) as u32;
+    // The header of the list is ten bytes into the file.
+    let first = with(&pictures[0], &segment(&tiff(first, first - 10)));
+    [first, second].concat()
+}

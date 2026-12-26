@@ -132,6 +132,7 @@ impl Ui {
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
                     Event::Thumbs(thumbs) => self.thumbs.extend(thumbs),
                     Event::Original(original) => self.originals.push(original),
+                    Event::Stereo(..) => {}
                     Event::Stats(stats) => self.stats.push(*stats),
                     Event::Unreadable(photo) => self.unreadable.push(photo),
                     Event::Located(photo, path, has_raw) => {

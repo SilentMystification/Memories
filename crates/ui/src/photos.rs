@@ -59,7 +59,7 @@ fn original_limit(kind: wgpu::DeviceType) -> u64 {
     }
 }
 /// Bytes of originals copied to the GPU per frame.
-const ORIGINAL_BUDGET: usize = 24 << 20;
+pub(crate) const ORIGINAL_BUDGET: usize = 24 << 20;
 const LAYERS: u32 = 3;
 
 /// Whether the GPU can draw BC1 directly. If not, it is unpacked first.
@@ -395,7 +395,7 @@ pub struct Photos {
     fitting: u64,
     shortage: Shortage,
     arriving: VecDeque<Arriving>,
-    shrinker: Shrinker,
+    pub(crate) shrinker: Shrinker,
     unreadable: HashSet<PhotoId>,
     pending: VecDeque<(PhotoId, Thumb)>,
     tiny: wgpu::Texture,
@@ -426,6 +426,8 @@ pub struct Look<'a> {
     pub asked: &'a HashMap<PhotoId, u32>,
     /// The photo that was opened, as an index into the scene.
     pub focused: Option<usize>,
+    /// Something else is drawn in its place.
+    pub hidden: Option<usize>,
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
@@ -623,7 +625,7 @@ impl Photos {
         self.arriving
             .retain(|a| a.original.photo != original.photo || a.rows > 0);
         self.arriving.push_back(Arriving {
-            texture: original_texture(gpu, original.width, original.height),
+            texture: original_texture(gpu, original.width, original.height, 1),
             original,
             rows: 0,
         });
@@ -1141,6 +1143,12 @@ impl Photos {
                 continue;
             }
 
+            if look.hidden == Some(index) {
+                if let Some(sharp) = self.originals.get_mut(&photo) {
+                    sharp.last_used = now;
+                }
+                continue;
+            }
             let quad = |texels: Texels, layer, alpha, turn| PhotoQuad {
                 center,
                 size: quad_size,
@@ -1282,6 +1290,7 @@ impl Photos {
         let draws = plan.batches.iter().filter_map(|(images, quads)| {
             Some(Draw {
                 images: group(images)?,
+                pair: None,
                 quads: quads.clone(),
             })
         });

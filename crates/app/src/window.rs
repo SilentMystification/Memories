@@ -1156,6 +1156,8 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
 fn key(key: &WinitKey, shift: bool) -> Option<Key> {
     Some(match key {
         WinitKey::Named(named) => match named {
+            NamedKey::ArrowLeft if shift => Key::Tilt(false),
+            NamedKey::ArrowRight if shift => Key::Tilt(true),
             NamedKey::ArrowLeft => Key::Left,
             NamedKey::ArrowRight => Key::Right,
             NamedKey::ArrowUp => Key::Up,
@@ -1179,6 +1181,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "+" | "=" => Key::Plus,
             "-" => Key::Minus,
             "g" | "G" => Key::AddToGroup,
+            "e" | "E" => Key::Eyes,
             "k" | "K" => Key::Keywords,
             // The key with the tilde, with or without shift. On some keyboards it waits
             // for another letter, so there are others.
