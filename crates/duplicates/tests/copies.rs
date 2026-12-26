@@ -300,3 +300,43 @@ fn measure_a_million_fingerprints() {
     println!("{found} candidate pairs in {:?}", start.elapsed());
     assert!(found >= 100_000);
 }
+
+/// Run with: cargo test --release -p memories-duplicates -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_looking_for_changed_copies() {
+    let mut rng = Rng(5);
+    // Like photos, which have more in common than random numbers: halves of real ones.
+    let real: Vec<u128> = (0..400)
+        .map(|seed| Fingerprint::new(&thumb(&scene(seed, 96, 64), 32)).0)
+        .collect();
+    let mut some = || real[rng.below(400) as usize];
+    let prints: Vec<Fingerprint> = (0..1_000_000)
+        .map(|_| Fingerprint(some() & (u128::MAX >> 64) | some() & !(u128::MAX >> 64)))
+        .collect();
+    let mut noise = Rng(9);
+    let prints: Vec<Fingerprint> = prints
+        .iter()
+        .map(|print| Fingerprint(print.0 ^ 1 << noise.below(128) ^ 1 << noise.below(128)))
+        .collect();
+    let start = std::time::Instant::now();
+    let index = Index::new(&prints);
+    println!("index of a million: {:?}", start.elapsed());
+    let photos: Vec<Image> = (0..200)
+        .map(|seed| thumb(&scene(seed, 192, 128), 64))
+        .collect();
+    let start = std::time::Instant::now();
+    let changed: Vec<Vec<Fingerprint>> = photos.iter().map(changed_prints).collect();
+    println!("fingerprints: {:?} for each photo", start.elapsed() / 200);
+    let start = std::time::Instant::now();
+    let mut found = Vec::new();
+    for print in changed.iter().flatten() {
+        index.near(*print, &mut found);
+    }
+    println!("looking them up: {:?} for each", start.elapsed() / 200);
+    let start = std::time::Instant::now();
+    for pair in photos.chunks(2).take(50) {
+        compare(&pair[0], &pair[1]);
+    }
+    println!("comparing two: {:?}", start.elapsed() / 50);
+}

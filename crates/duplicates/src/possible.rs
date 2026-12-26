@@ -98,24 +98,115 @@ fn cells(image: &Image, part: Part, columns: usize, rows: usize) -> Vec<[f32; 3]
     out.iter().map(|cell| cell.map(|sum| sum * scale)).collect()
 }
 
+/// The brightness of a picture, added up from the top left corner, so that the sum over any
+/// part of it takes four look-ups.
+struct Sums {
+    width: usize,
+    height: usize,
+    sums: Vec<f32>,
+}
+
+impl Sums {
+    fn new(image: &Image) -> Self {
+        let (width, height) = (image.width as usize, image.height as usize);
+        let row = width + 1;
+        let mut sums = vec![0.0; row * (height + 1)];
+        for (y, line) in image.rgb.chunks_exact(width * 3).enumerate() {
+            let mut sum = 0.0;
+            for (x, pixel) in line.as_chunks::<3>().0.iter().enumerate() {
+                sum += luminance(&pixel.map(f32::from));
+                sums[(y + 1) * row + x + 1] = sums[y * row + x + 1] + sum;
+            }
+        }
+        Self {
+            width,
+            height,
+            sums,
+        }
+    }
+
+    /// All above and to the left of a place, given in shares.
+    fn until(&self, x: f32, y: f32) -> f32 {
+        let x = (x * self.width as f32).clamp(0.0, self.width as f32);
+        let y = (y * self.height as f32).clamp(0.0, self.height as f32);
+        let (left, top) = (
+            (x as usize).min(self.width - 1),
+            (y as usize).min(self.height - 1),
+        );
+        let (u, v) = (x - left as f32, y - top as f32);
+        let row = self.width + 1;
+        let at = top * row + left;
+        let above = self.sums[at] * (1.0 - u) + self.sums[at + 1] * u;
+        let below = self.sums[at + row] * (1.0 - u) + self.sums[at + row + 1] * u;
+        above * (1.0 - v) + below * v
+    }
+}
+
+/// The place in a picture for a place in the picture as it is turned, as in EXIF, all in
+/// shares.
+fn unturned(orientation: u16, [x, y]: [f32; 2]) -> [f32; 2] {
+    match orientation {
+        2 => [1.0 - x, y],
+        3 => [1.0 - x, 1.0 - y],
+        4 => [x, 1.0 - y],
+        5 => [y, x],
+        6 => [y, 1.0 - x],
+        7 => [1.0 - y, 1.0 - x],
+        8 => [1.0 - y, x],
+        _ => [x, y],
+    }
+}
+
+/// The fingerprint that the turned part of a picture would have, as [`Fingerprint::new`] makes
+/// it from a thumbnail of 32 pixels. `shape` is that of the result.
+fn print_of(sums: &Sums, orientation: u16, part: Part, shape: f32) -> Fingerprint {
+    let (width, height) = grid_for(shape, 32);
+    // The same whole pixels as there: where each cell begins and ends.
+    let ends = |count: usize, pixels: usize| -> Vec<f32> {
+        let both = (0..count).flat_map(|i| {
+            let from = i * pixels / count;
+            let to = ((i + 1) * pixels).div_ceil(count).max(from + 1);
+            [from, to]
+        });
+        both.map(|at| at as f32 / pixels as f32).collect()
+    };
+    let grid = |columns: usize, rows: usize| -> Vec<f32> {
+        let (across, down) = (ends(columns, width), ends(rows, height));
+        // Each corner is looked up once.
+        let mut corners = Vec::with_capacity(across.len() * down.len());
+        for y in &down {
+            corners.extend(across.iter().map(|x| {
+                let [x, y] = unturned(orientation, [*x, *y]);
+                sums.until(part.x + part.w * x, part.y + part.h * y)
+            }));
+        }
+        let mut out = Vec::with_capacity(columns * rows);
+        for row in 0..rows {
+            for column in 0..columns {
+                let at =
+                    |x: usize, y: usize| corners[(2 * row + y) * across.len() + 2 * column + x];
+                // Turned, a corner can be another one, which only changes the sign.
+                let sum = at(1, 1) - at(0, 1) - at(1, 0) + at(0, 0);
+                let area = (across[2 * column + 1] - across[2 * column])
+                    * (down[2 * row + 1] - down[2 * row]);
+                out.push(sum.abs() / area);
+            }
+        }
+        out
+    };
+    Fingerprint::from_grids(&grid(9, 8), &grid(8, 9))
+}
+
 /// The fingerprints that changed copies of a photo would have, from its thumbnail of 64 pixels.
 pub fn changed_prints(image: &Image) -> Vec<Fingerprint> {
-    let tiny = small(image, 32);
-    let turned = |orientation| Fingerprint::new(&tiny.clone().oriented(orientation));
-    let mut out: Vec<Fingerprint> = (2..=8).map(turned).collect();
+    let sums = Sums::new(image);
     let whole = shape(image);
-    let mut add = |part: Part| {
-        // As the thumbnail of such a copy would be, because its few pixels matter.
-        let shape = whole * part.w / part.h;
-        let (width, height) = grid_for(shape, 32);
-        let mut copy = Image::new(width as u32, height as u32);
-        let cells = cells(image, part, width, height);
-        let pixels = copy.rgb.as_chunks_mut::<3>().0.iter_mut();
-        for (pixel, cell) in pixels.zip(cells) {
-            *pixel = cell.map(|v| (v + 0.5) as u8);
-        }
-        out.push(Fingerprint::new(&copy));
+    let turned = |orientation: u16| {
+        let shape = if orientation >= 5 { 1.0 / whole } else { whole };
+        print_of(&sums, orientation, WHOLE, shape)
     };
+    let mut out: Vec<Fingerprint> = (2..=8).map(turned).collect();
+    let mut add = |part: Part| out.push(print_of(&sums, 1, part, whole * part.w / part.h));
     parts(whole, whole).into_iter().skip(1).for_each(&mut add);
     // The shape of a small thumbnail is not exact.
     let other = SHAPES.iter().filter(|s| (*s / whole).ln().abs() > 0.06);
@@ -127,30 +218,68 @@ pub fn changed_prints(image: &Image) -> Vec<Fingerprint> {
 pub struct Index<'a> {
     prints: &'a [Fingerprint],
     /// For each band, all of them ordered by it.
-    orders: Vec<Vec<u32>>,
+    bands: Vec<Band>,
+}
+
+struct Band {
+    order: Vec<u32>,
+    /// Half of each fingerprint, in the same order. Beside each other in memory they are
+    /// compared many times faster, and nearly all others differ enough in one half.
+    halves: Vec<u64>,
+    /// Where each value of the band begins.
+    starts: Vec<u32>,
 }
 
 impl<'a> Index<'a> {
     pub fn new(prints: &'a [Fingerprint]) -> Self {
-        let order = |band: usize| {
+        let bands = (0..BANDS).map(|band| {
+            let of = |i: &u32| prints[*i as usize].band(band);
             let mut order: Vec<u32> = (0..prints.len() as u32).collect();
-            order.sort_unstable_by_key(|&i| (prints[i as usize].band(band), i));
-            order
-        };
-        let orders = (0..BANDS).map(order).collect();
-        Self { prints, orders }
+            order.sort_unstable_by_key(|i| (of(i), *i));
+            let mut starts = vec![0u32; (1 << 16) + 1];
+            order.iter().for_each(|i| starts[of(i) as usize + 1] += 1);
+            for i in 1..starts.len() {
+                starts[i] += starts[i - 1];
+            }
+            Band {
+                halves: order
+                    .iter()
+                    .map(|i| half(band, prints[*i as usize]))
+                    .collect(),
+                order,
+                starts,
+            }
+        });
+        Self {
+            prints,
+            bands: bands.collect(),
+        }
     }
 
     /// Adds the places of those that are close, some of them more than once.
     pub fn near(&self, print: Fingerprint, found: &mut Vec<u32>) {
-        for (band, order) in self.orders.iter().enumerate() {
-            let own = print.band(band);
-            let of = |i: &u32| self.prints[*i as usize];
-            let start = order.partition_point(|i| of(i).band(band) < own);
-            let same = order[start..].iter().take(MAX_NEIGHBORS);
-            let same = same.take_while(|i| of(i).band(band) == own);
-            found.extend(same.filter(|i| (of(i).0 ^ print.0).count_ones() <= MOST_BITS));
+        for (number, band) in self.bands.iter().enumerate() {
+            let own = print.band(number) as usize;
+            let (from, to) = (band.starts[own] as usize, band.starts[own + 1] as usize);
+            let to = to.min(from + MAX_NEIGHBORS);
+            let own = half(number, print);
+            for (half, i) in band.halves[from..to].iter().zip(&band.order[from..to]) {
+                if (half ^ own).count_ones() <= MOST_BITS {
+                    let far = self.prints[*i as usize].0 ^ print.0;
+                    if far.count_ones() <= MOST_BITS {
+                        found.push(*i);
+                    }
+                }
+            }
         }
+    }
+}
+
+/// The half that a band is not in, because the band is the same anyway.
+fn half(band: usize, print: Fingerprint) -> u64 {
+    match band < BANDS / 2 {
+        true => (print.0 >> 64) as u64,
+        false => print.0 as u64,
     }
 }
 
@@ -202,43 +331,147 @@ fn grid_for(shape: f32, longest: usize) -> (usize, usize) {
 /// How much smaller a copy may show the picture: less than half of it is another picture.
 const LEAST: f32 = 0.5;
 
-fn small(image: &Image, longest: u32) -> Image {
-    let most = image.width.max(image.height);
-    if most <= longest {
-        return image.clone();
-    }
-    let side = |side: u32| (side * longest).div_ceil(most).max(1);
-    image.shrunk(side(image.width), side(image.height))
+/// The brightness of a picture.
+struct Gray {
+    width: usize,
+    height: usize,
+    values: Vec<f32>,
 }
 
-/// Where `other` is in `whole`, and how much it is like that part.
-fn place(whole: &Image, other: &Image) -> (Part, f32) {
-    let (of, wanted) = (shape(whole), shape(other));
-    let coarse = (small(whole, 48), small(other, 48));
-    let compare = |pictures: &(Image, Image), longest: usize| {
-        let (columns, rows) = grid_for(wanted, longest);
-        let light = move |image: &Image, part| -> Vec<f32> {
-            let cells = cells(image, part, columns, rows);
-            cells.iter().map(luminance).collect()
+impl Gray {
+    /// With at most about this many pixels on the longer side, averaged from the picture.
+    fn new(image: &Image, longest: u32) -> Self {
+        let most = image.width.max(image.height);
+        let step = most.div_ceil(longest).max(1) as usize;
+        let (w, h) = (image.width as usize, image.height as usize);
+        let (width, height) = ((w / step).max(1), (h / step).max(1));
+        let (across, down) = (step.min(w), step.min(h));
+        let mut values = vec![0.0; width * height];
+        for (y, row) in values.chunks_mut(width).enumerate() {
+            for line in 0..down {
+                let start = (y * step + line) * w * 3;
+                let line = &image.rgb[start..start + width * across * 3];
+                for (value, pixels) in row.iter_mut().zip(line.chunks_exact(across * 3)) {
+                    let pixels = pixels.as_chunks::<3>().0.iter();
+                    *value += pixels.map(|p| luminance(&p.map(f32::from))).sum::<f32>();
+                }
+            }
+            row.iter_mut().for_each(|v| *v /= (across * down) as f32);
+        }
+        Self {
+            width,
+            height,
+            values,
+        }
+    }
+
+    fn turned(&self, orientation: u16) -> Self {
+        let (width, height) = match orientation >= 5 {
+            true => (self.height, self.width),
+            false => (self.width, self.height),
         };
-        let goal = light(&pictures.1, WHOLE);
-        let whole = pictures.0.clone();
-        move |part: Part| likeness(&light(&whole, part), &goal)
-    };
-    let rate = compare(&coarse, 12);
-    let starts = parts(of, wanted).into_iter().map(|part| (part, rate(part)));
-    // An untouched copy keeps its place if nothing is clearly better.
-    let best = starts.reduce(|a, b| if b.1 > a.1 + 0.002 { b } else { a });
-    let (mut part, _) = best.expect("there are parts");
-    let fine = (small(whole, 128), small(other, 128));
+        let mut values = Vec::with_capacity(self.values.len());
+        for y in 0..height {
+            for x in 0..width {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let at = [x / width as f32, y / height as f32];
+                let [x, y] = unturned(orientation, at);
+                let x = ((x * self.width as f32) as usize).min(self.width - 1);
+                let y = ((y * self.height as f32) as usize).min(self.height - 1);
+                values.push(self.values[y * self.width + x]);
+            }
+        }
+        Self {
+            width,
+            height,
+            values,
+        }
+    }
+
+    /// The brightness at points in the middle of the cells of a grid over a part.
+    fn points(&self, part: Part, columns: usize, rows: usize, out: &mut Vec<f32>) {
+        let place = |start: f32, length: f32, i: usize, count: usize, pixels: usize| {
+            let at = start + length * (i as f32 + 0.5) / count as f32;
+            let at = (at * pixels as f32 - 0.5).clamp(0.0, (pixels - 1) as f32);
+            let first = at as usize;
+            (first, (first + 1).min(pixels - 1), at - first as f32)
+        };
+        out.clear();
+        for row in 0..rows {
+            let (top, bottom, v) = place(part.y, part.h, row, rows, self.height);
+            let above = &self.values[top * self.width..][..self.width];
+            let below = &self.values[bottom * self.width..][..self.width];
+            out.extend((0..columns).map(|column| {
+                let (left, right, u) = place(part.x, part.w, column, columns, self.width);
+                let a = above[left] + (above[right] - above[left]) * u;
+                let b = below[left] + (below[right] - below[left]) * u;
+                a + (b - a) * v
+            }));
+        }
+    }
+}
+
+/// How much a part of one picture is like all of another one.
+struct Rating<'a> {
+    whole: &'a Gray,
+    goal: Vec<f32>,
+    columns: usize,
+    rows: usize,
+    now: Vec<f32>,
+}
+
+impl<'a> Rating<'a> {
+    fn new(whole: &'a Gray, other: &Gray, shape: f32, longest: usize) -> Self {
+        let (columns, rows) = grid_for(shape, longest);
+        let mut goal = Vec::with_capacity(columns * rows);
+        other.points(WHOLE, columns, rows, &mut goal);
+        Self {
+            whole,
+            goal,
+            columns,
+            rows,
+            now: Vec::with_capacity(columns * rows),
+        }
+    }
+
+    fn of(&mut self, part: Part) -> f32 {
+        let mut now = std::mem::take(&mut self.now);
+        self.whole.points(part, self.columns, self.rows, &mut now);
+        let like = likeness(&now, &self.goal);
+        self.now = now;
+        like
+    }
+}
+
+/// Brightness at two sizes, for finding the place.
+struct Sizes([Gray; 2]);
+
+impl Sizes {
+    fn new(image: &Image) -> Self {
+        Self([32, 128].map(|longest| Gray::new(image, longest)))
+    }
+}
+
+/// Where `other` is in `whole`, and how much it is like that part. `of` and `wanted` are their
+/// shapes.
+fn place(whole: &Sizes, other: &Sizes, of: f32, wanted: f32) -> (Part, f32) {
+    let mut rating = Rating::new(&whole.0[0], &other.0[0], wanted, 16);
+    let mut best: Option<(Part, f32)> = None;
+    for part in parts(of, wanted) {
+        let like = rating.of(part);
+        // An untouched copy keeps its place if nothing is clearly better.
+        if best.is_none_or(|best| like > best.1 + 0.002) {
+            best = Some((part, like));
+        }
+    }
+    let (mut part, mut like) = best.expect("there are parts");
     let largest = middle(of, wanted, 1.0);
-    let mut like = 0.0;
-    for (pictures, longest, steps) in [
-        (&coarse, 16, &[0.05, 0.025, 0.0125][..]),
-        (&fine, 40, &[0.0125, 0.006, 0.003, 0.0015][..]),
+    for (size, longest, steps) in [
+        (0, 16, &[0.05, 0.025, 0.0125][..]),
+        (1, 64, &[0.0125, 0.006, 0.003, 0.0015, 0.0008][..]),
     ] {
-        let rate = compare(pictures, longest);
-        like = rate(part);
+        let mut rating = Rating::new(&whole.0[size], &other.0[size], wanted, longest);
+        like = rating.of(part);
         for step in steps {
             // Each round can only get better, and there are not many.
             for _ in 0..12 {
@@ -260,7 +493,8 @@ fn place(whole: &Image, other: &Image) -> (Part, f32) {
                     moved(0.0, 0.0, *step),
                     moved(0.0, 0.0, -step),
                 ];
-                let next = next.into_iter().map(|part| (part, rate(part)));
+                let next = next.into_iter().filter(|next| *next != part);
+                let next = next.map(|part| (part, rating.of(part)));
                 let Some(best) = next.max_by(|a, b| a.1.total_cmp(&b.1)) else {
                     break;
                 };
@@ -319,44 +553,57 @@ fn fitted(a: &[[f32; 3]], b: &[[f32; 3]], color: usize) -> (f32, f32) {
 
 /// Lays two thumbnails of up to 256 pixels or so on each other.
 pub fn compare(a: &Image, b: &Image) -> Comparison {
-    let tiny = [small(a, 32), small(b, 32)];
+    let sizes = [Sizes::new(a), Sizes::new(b)];
+    let shapes = [shape(a), shape(b)];
     // Which of them shows more is only clear once each was laid on the other.
-    let placed = [false, true].map(|swapped| {
+    let mut placed: Option<(f32, bool, u16, Part)> = None;
+    for swapped in [false, true] {
+        let (whole, other) = (swapped as usize, !swapped as usize);
+        let wanted = shapes[other];
         let mut best: Option<(f32, u16)> = None;
-        let (whole, other) = if swapped {
-            (&tiny[1], &tiny[0])
-        } else {
-            (&tiny[0], &tiny[1])
-        };
-        let wanted = shape(other);
-        let (columns, rows) = grid_for(wanted, 12);
-        let light = |image: &Image, part: Part| -> Vec<f32> {
-            let cells = cells(image, part, columns, rows);
-            cells.iter().map(luminance).collect()
-        };
-        let goal = light(other, WHOLE);
         for orientation in 1..=8 {
-            let whole = whole.clone().oriented(orientation);
-            for part in parts(shape(&whole), wanted) {
+            let turned = sizes[whole].0[0].turned(orientation);
+            let own = match orientation >= 5 {
+                true => 1.0 / shapes[whole],
+                false => shapes[whole],
+            };
+            let mut rating = Rating::new(&turned, &sizes[other].0[0], wanted, 12);
+            for part in parts(own, wanted) {
                 if part.w * part.h < LEAST * 0.8 {
                     continue;
                 }
-                let like = likeness(&light(&whole, part), &goal);
+                let like = rating.of(part);
                 // The simplest explanation wins if others are hardly better.
                 if best.is_none_or(|(least, _)| like > least + 0.002) {
                     best = Some((like, orientation));
                 }
             }
         }
-        let (_, orientation) = best.unwrap_or((0.0, 1));
-        let (whole, other) = if swapped { (b, a) } else { (a, b) };
-        let whole = whole.clone().oriented(orientation);
-        let (part, like) = place(&whole, other);
-        (swapped, orientation, whole, other, part, like)
-    });
-    let [first, second] = placed;
-    let better = second.5 > first.5 + 0.0005;
-    let (swapped, orientation, whole, other, part, _) = if better { second } else { first };
+        let Some((like, orientation)) = best else {
+            continue;
+        };
+        // Nothing will make these the same, and most pairs are like that.
+        if like < 0.5 {
+            continue;
+        }
+        let own = match orientation >= 5 {
+            true => 1.0 / shapes[whole],
+            false => shapes[whole],
+        };
+        let turned = Sizes([0, 1].map(|i| sizes[whole].0[i].turned(orientation)));
+        let (part, like) = place(&turned, &sizes[other], own, wanted);
+        if placed.is_none_or(|(least, ..)| like > least + 0.0005) {
+            placed = Some((like, swapped, orientation, part));
+        }
+        // All of it fits as it is, so there is nothing more in the other one.
+        if like > 0.995 && part.w * part.h > 0.98 {
+            break;
+        }
+    }
+    let largest = middle(shapes[0], shapes[1], 1.0);
+    let (_, swapped, orientation, part) = placed.unwrap_or((0.0, false, 1, largest));
+    let (whole, other) = if swapped { (b, a) } else { (a, b) };
+    let whole = whole.clone().oriented(orientation);
     // As fine as `difference`, but not finer than what there is to compare.
     let longest = other.width.max(other.height).div_ceil(4).max(8) as usize;
     let (columns, rows) = grid_for(shape(other), longest);
