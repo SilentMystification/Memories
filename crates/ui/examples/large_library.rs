@@ -146,7 +146,9 @@ fn main() {
     say("a GPU, nothing else", Instant::now());
     for start in ["first start", "second start"] {
         let mut app = App::open(&gpu, &data);
-        app.until(start, 8.0, |app| app.viewer.scene().base.len() == count);
+        app.until(start, 8.0, |app| {
+            app.viewer.scene().snapshot.photos.len() == count
+        });
         app.until("settled", 20.0, |app| {
             app.now > 5.0 && app.shared.progress().is_idle()
         });

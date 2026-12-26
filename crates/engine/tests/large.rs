@@ -35,7 +35,7 @@ impl Ui {
                     _ => {}
                 }
             }
-            assert!(start.elapsed().as_secs() < 100, "{what} does not end");
+            assert!(start.elapsed().as_secs() < 30, "{what} does not end");
         }
         let took = start.elapsed().as_secs_f64();
         println!("{what}: {took:.2} s, at most {limit} s");
@@ -65,7 +65,11 @@ fn a_large_library_stays_fast() {
         scene: Default::default(),
         preferences: Default::default(),
     };
-    ui.within(10.0, "the start", |scene| scene.base.len() == PHOTOS);
+    // A few of them were taken by chance in the same second with the same camera: bursts.
+    ui.within(10.0, "the start", |scene| {
+        scene.snapshot.photos.len() == PHOTOS && scene.base.len() > PHOTOS - PHOTOS / 1000
+    });
+    let all = ui.scene.base.len();
 
     // Nothing moves, so nothing may be arranged again.
     let some = |nth: usize| -> Vec<PhotoId> {
@@ -97,7 +101,7 @@ fn a_large_library_stays_fast() {
     ui.within(3.0, "a search", |s| !s.search.is_empty());
     assert!(!ui.scene.base.is_empty() && ui.scene.base.len() < PHOTOS);
     ui.engine.search("");
-    ui.within(3.0, "everything again", |s| s.base.len() == PHOTOS);
+    ui.within(3.0, "everything again", |s| s.base.len() == all);
     let mut preferences = ui.preferences.clone();
     preferences.criteria = vec![Criterion::Device, Criterion::Month];
     ui.engine.set_preferences(preferences);
