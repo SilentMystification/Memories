@@ -5,6 +5,7 @@ use crate::disk::real_path;
 use crate::duplicates::DuplicateSet;
 use crate::edits::{self, EditChange};
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
+use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::history::{Change, History};
@@ -516,6 +517,7 @@ pub(crate) fn run(
         warn!("thumbnails were repaired: {recovery:?}");
     }
     events.send(Event::Preferences(preferences.clone()));
+    FirstLook::keep(&data_dir, &preferences);
 
     let mut scheduler = Scheduler::new();
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
@@ -2366,6 +2368,7 @@ impl Coordinator {
             // Not waited for. A lost preference is not worth a message.
             self.catalog.save_setting(name.into(), value);
         }
+        FirstLook::keep(&self.data, new);
         if old.criteria != new.criteria
             || old.spacing != new.spacing
             || old.bursts != new.bursts

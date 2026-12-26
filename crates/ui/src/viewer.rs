@@ -976,6 +976,11 @@ impl Viewer {
         (whole && (self.bound.is_some() || self.is_main())).then_some(self.bound)
     }
 
+    /// What was sent to it can be seen. Very many photos take several frames.
+    pub fn has_arrived(&self) -> bool {
+        self.arriving.is_none()
+    }
+
     /// The photo that a slideshow is at.
     pub fn slide(&self) -> Option<PhotoId> {
         self.show.as_ref()?.current()

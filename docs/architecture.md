@@ -172,6 +172,8 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 - Undo keeps the edits before and after. Changes can be copied to other photos; a crop is made smaller if it does not fit there. `is:edited` finds changed photos, and they have the label "Edited".
 - Pictures for 3D are shown flat once they are changed. Videos cannot be changed.
 
+**The start.** The first window stays hidden until it has a picture: the background in the colors of the user, and then "Memories", drawn with lines because no font is there yet (`start.rs` in `ui`, with a small pipeline of its own). The colors are in `look.txt` beside the catalog (`first_look.rs` in `engine`), because the catalog takes longer to open. Meanwhile a thread opens the library and makes all other pipelines (`App::open`, `App::finish` in `window.rs`). The start screen makes way with the first scene, and after 15 seconds in any case. Input counts once something can be seen.
+
 **Slideshows.** A slideshow belongs to a window (`slideshow.rs` in `ui`), so windows on several screens show different groups at once, each at its own time.
 - "Slideshow of …" in the menu of a group opens a window for it. The view of a group of the user has its `value`, so photos that are added later are shown too. "Magfest" inside the year 2023 has no value of its own: it shows the photos that are in it now (`whole_value` in `menu.rs`).
 - The next photo is loaded while the current one is shown, and comes only once it is sharp; one that is still not there after 12 seconds comes anyway. A video plays to its end. Rejected photos are left out.

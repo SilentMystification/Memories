@@ -3,13 +3,16 @@
 use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{
-    restore_backup, Engine, ExportFormat, FolderId, GpuImport, PhotoId, SlidesPlace, ViewId,
-    MAIN_VIEW,
+    restore_backup, Album, Engine, ExportFormat, FirstLook, FolderId, GpuImport, PhotoId,
+    SlidesPlace, ViewId, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
 use memories_profile::scope;
-use memories_ui::{Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, Viewer};
+use memories_ui::{
+    Absence, Action, Fonts, Input, Key, Next, Point, PointerKind, Shared, StartScreen, Viewer,
+};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
@@ -32,6 +35,8 @@ const WIND_DOWN: Duration = Duration::from_secs(1);
 const SHADER_CHECK: Duration = Duration::from_millis(500);
 
 enum UserEvent {
+    /// Everything for the first window has been made, unless that has failed.
+    Ready(Option<Box<Shared>>),
     /// The engine has news.
     Wake,
     Fonts(Fonts),
@@ -59,6 +64,7 @@ enum UserEvent {
 }
 
 /// Where the library is.
+#[derive(Clone)]
 pub struct Library {
     pub folder: PathBuf,
     /// It is not there.
@@ -130,6 +136,98 @@ impl OpenWindow {
     }
 }
 
+/// The first window before the library can be shown in it.
+struct Opening {
+    window: Arc<Window>,
+    /// See [`OpenWindow::surface`].
+    surface: Option<wgpu::Surface<'static>>,
+    config: wgpu::SurfaceConfiguration,
+    instance: wgpu::Instance,
+    gpu: Gpu,
+    format: wgpu::TextureFormat,
+    library: Library,
+    start_screen: StartScreen,
+    /// What happens meanwhile, for afterwards.
+    fonts: Option<Fonts>,
+    dropped: Vec<PathBuf>,
+    asleep: bool,
+    in_front: bool,
+    occluded: bool,
+}
+
+impl Opening {
+    fn configure(&mut self) {
+        let size = platform::drawable_size(&self.window);
+        if size.width > 0 && size.height > 0 {
+            (self.config.width, self.config.height) = (size.width, size.height);
+            if let Some(surface) = &self.surface {
+                surface.configure(&self.gpu.device, &self.config);
+            }
+        }
+        self.window.request_redraw();
+    }
+
+    fn draw(&mut self, now: f64) {
+        use wgpu::CurrentSurfaceTexture as Current;
+        self.start_screen.update(now, false);
+        let Some(surface) = self.surface.as_ref().filter(|_| !self.asleep) else {
+            return;
+        };
+        let texture = match surface.get_current_texture() {
+            Current::Success(texture) | Current::Suboptimal(texture) => texture,
+            Current::Outdated | Current::Lost => return self.configure(),
+            // Not visible yet, or not any more.
+            _ => return,
+        };
+        let view = texture.texture.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(self.format),
+            ..Default::default()
+        });
+        let size = [self.config.width as f32, self.config.height as f32];
+        let scale = self.window.scale_factor() as f32;
+        self.start_screen.draw(&self.gpu, &view, size, scale);
+        self.window.pre_present_notify();
+        self.gpu.queue.present(texture);
+        if self.start_screen.moves() {
+            self.window.request_redraw();
+        }
+    }
+
+    fn event(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent, now: f64) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.configure(),
+            WindowEvent::RedrawRequested => self.draw(now),
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.window.request_redraw();
+            }
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            // As in `Running::set_in_front`.
+            WindowEvent::Focused(on) if !cfg!(any(target_os = "android", target_os = "ios")) => {
+                self.in_front = on;
+            }
+            _ => {}
+        }
+    }
+
+    /// The app is in front again.
+    fn restore(&mut self) -> Result<(), String> {
+        self.asleep = false;
+        if self.surface.is_none() {
+            let surface = self.instance.create_surface(self.window.clone());
+            let surface = surface.map_err(text)?;
+            let (config, format) = configure(&self.gpu, &surface, &self.window)?;
+            if format != self.format {
+                return Err("the window came back with another color format".into());
+            }
+            (self.surface, self.config) = (Some(surface), config);
+        }
+        self.window.request_redraw();
+        Ok(())
+    }
+}
+
 /// What exists once the first window is open.
 struct Running {
     proxy: EventLoopProxy<UserEvent>,
@@ -154,6 +252,8 @@ struct Running {
     windows: Vec<OpenWindow>,
     /// The system was told not to switch the screen off.
     awake: bool,
+    /// Still in front of the first window.
+    start_screen: Option<StartScreen>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -172,6 +272,7 @@ struct App {
     dropped: Vec<PathBuf>,
     one_window: bool,
     start: Instant,
+    opening: Option<Opening>,
     running: Option<Running>,
     shaders: Option<SystemTime>,
     error: Option<String>,
@@ -198,6 +299,7 @@ pub fn run(
         dropped,
         one_window: one_window || platform::ONE_WINDOW,
         start: Instant::now(),
+        opening: None,
         running: None,
         shaders: shaders_modified(),
         error: None,
@@ -228,11 +330,17 @@ fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
-fn create_window(event_loop: &ActiveEventLoop, title: &str) -> Result<Arc<Window>, String> {
+fn create_window(
+    event_loop: &ActiveEventLoop,
+    title: &str,
+    visible: bool,
+) -> Result<Arc<Window>, String> {
     let screens = event_loop.primary_monitor();
     let screen = screens.or_else(|| event_loop.available_monitors().next());
     let screen = screen.map(|screen| screen.size().to_logical(screen.scale_factor()));
-    let attributes = platform::window_attributes(screen).with_title(title);
+    let attributes = platform::window_attributes(screen)
+        .with_title(title)
+        .with_visible(visible);
     Ok(Arc::new(
         event_loop.create_window(attributes).map_err(text)?,
     ))
@@ -271,8 +379,12 @@ impl App {
         event_loop.exit();
     }
 
-    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<Running, String> {
-        let window = create_window(event_loop, "Memories")?;
+    /// Shows the first window with the start screen, and makes everything else ready on
+    /// another thread. See [`App::finish`].
+    fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
+        // Windows are white until something is drawn. Phones have their own picture for that.
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let window = create_window(event_loop, "Memories", phone)?;
         platform::prepare_gpu();
         let instance = Gpu::instance();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
@@ -289,39 +401,92 @@ impl App {
             gpu.info.name,
             gpu.info.backend
         ));
-
         let library = self.library.take().ok_or("the window was opened twice")?;
-        let engine = if library.missing {
-            Engine::idle()
-        } else {
-            start_engine(&library.folder, &self.proxy)
+        let look = FirstLook::read(&library.folder);
+        let start_screen = StartScreen::new(&gpu, format, &look.theme, look.still);
+        let mut opening = Opening {
+            window,
+            surface: Some(surface),
+            config,
+            instance,
+            gpu,
+            format,
+            library,
+            start_screen,
+            fonts: None,
+            dropped: std::mem::take(&mut self.dropped),
+            asleep: false,
+            in_front: true,
+            occluded: false,
         };
-        self.folders.drain(..).for_each(|f| engine.add_folder(f));
-        let shared = share(&gpu, engine, format, &library);
+        opening.draw(self.start.elapsed().as_secs_f64());
+        opening.window.set_visible(true);
+        opening.window.request_redraw();
+        info!("the window shows after {:?}", self.start.elapsed());
+
+        let (gpu, library) = (opening.gpu.clone(), opening.library.clone());
+        let folders = std::mem::take(&mut self.folders);
+        let (album, proxy) = (platform::album(), self.proxy.clone());
+        let make = move || {
+            let engine = if library.missing {
+                Engine::idle()
+            } else {
+                start_engine(&library.folder, album, &proxy)
+            };
+            folders.into_iter().for_each(|f| engine.add_folder(f));
+            share(&gpu, engine, format, &library)
+        };
+        let proxy = self.proxy.clone();
+        let thread = std::thread::Builder::new().name("start".into());
+        let started = thread.spawn(move || {
+            // Without a word from here, the window would wait forever.
+            let made = catch_unwind(AssertUnwindSafe(make)).ok();
+            let _ = proxy.send_event(UserEvent::Ready(made.map(Box::new)));
+        });
+        started.map_err(text)?;
+        self.opening = Some(opening);
+        Ok(())
+    }
+
+    /// Goes on with the first window once everything is there.
+    fn finish(&mut self, shared: Shared) {
+        let Some(opening) = self.opening.take() else {
+            return;
+        };
+        let now = self.start.elapsed().as_secs_f64();
+        info!("everything is ready after {now:.2} s");
         let proxy = self.proxy.clone();
         let system = SystemNotices::start(move |text| {
             let _ = proxy.send_event(UserEvent::Problem(text));
         });
         let mut running = Running {
             proxy: self.proxy.clone(),
-            asleep: false,
-            in_front: true,
+            asleep: opening.asleep,
+            in_front: opening.in_front,
             measured: None,
             system,
             one_window: self.one_window,
             phone: Phone::New,
-            instance,
-            gpu,
-            format,
+            instance: opening.instance,
+            gpu: opening.gpu,
+            format: opening.format,
             shared,
-            library,
+            library: opening.library,
             windows: Vec::new(),
             awake: false,
+            start_screen: Some(opening.start_screen),
         };
+        if let Some(fonts) = opening.fonts {
+            running.shared.set_fonts(fonts);
+        }
         running.remember_place();
-        running.add(window, surface, config, MAIN_VIEW, "Library");
-        running.windows[0].dropped = std::mem::take(&mut self.dropped);
-        Ok(running)
+        let (surface, config) = (opening.surface, opening.config);
+        running.add(opening.window, surface, config, MAIN_VIEW, "Library");
+        running.windows[0].dropped = opening.dropped;
+        running.windows[0].occluded = opening.occluded;
+        // Also if the window cannot be drawn now.
+        running.poll(now);
+        self.running = Some(running);
     }
 
     fn reload_shaders(&mut self) {
@@ -447,12 +612,15 @@ impl App {
     }
 }
 
-fn start_engine(folder: &Path, proxy: &EventLoopProxy<UserEvent>) -> Engine {
+fn start_engine(
+    folder: &Path,
+    album: Option<Arc<dyn Album>>,
+    proxy: &EventLoopProxy<UserEvent>,
+) -> Engine {
     let proxy = proxy.clone();
     let waker = Arc::new(move || {
         let _ = proxy.send_event(UserEvent::Wake);
     });
-    let album = platform::album();
     Engine::with_album(folder.to_owned(), GpuImport::Real, album, waker)
 }
 
@@ -511,7 +679,8 @@ impl Running {
 
     fn open_library(&mut self, folder: PathBuf) {
         (self.library.folder, self.library.missing) = (folder, false);
-        let engine = start_engine(&self.library.folder, &self.proxy);
+        let album = platform::album();
+        let engine = start_engine(&self.library.folder, album, &self.proxy);
         let old = self.exchange(engine);
         std::thread::spawn(move || drop(old));
         self.remember_place();
@@ -638,7 +807,7 @@ impl Running {
     fn add(
         &mut self,
         window: Arc<Window>,
-        surface: wgpu::Surface<'static>,
+        surface: Option<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
         view: ViewId,
         title: &str,
@@ -653,7 +822,7 @@ impl Running {
             tabs: vec![Tab { title, viewer }],
             active: 0,
             window,
-            surface: Some(surface),
+            surface,
             config,
             cursor: [0.0; 2],
             shift: false,
@@ -674,13 +843,13 @@ impl Running {
         view: ViewId,
         title: &str,
     ) -> Result<(), String> {
-        let window = create_window(event_loop, title)?;
+        let window = create_window(event_loop, title, true)?;
         let surface = self.instance.create_surface(window.clone()).map_err(text)?;
         let (config, format) = configure(&self.gpu, &surface, &window)?;
         if format != self.format {
             return Err("the new window needs another color format".into());
         }
-        self.add(window, surface, config, view, title);
+        self.add(window, Some(surface), config, view, title);
         Ok(())
     }
 
@@ -850,6 +1019,11 @@ impl Running {
     }
 
     fn input(&mut self, id: WindowId, input: Input, now: f64) {
+        // Nothing can be meant that cannot be seen.
+        let covered = self.start_screen.as_ref().is_some_and(StartScreen::covers);
+        if covered && !matches!(input, Input::Move(..) | Input::Cancel) {
+            return;
+        }
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
             open.viewer().set_input_time(now);
             open.viewer().input(&mut self.shared, input);
@@ -955,6 +1129,22 @@ impl Running {
             ..Default::default()
         });
         let next = viewer.frame(&mut self.shared, &view, now);
+        let is_main = viewer.id() == MAIN_VIEW;
+        let mut starting = false;
+        if let Some(start) = self.start_screen.as_mut().filter(|_| is_main) {
+            let shared = &self.shared;
+            let settled = shared.absence().is_some() || shared.has_failed();
+            start.update(now, settled || shared.is_ready() && viewer.has_arrived());
+            if start.is_over() {
+                info!("the library shows after {now:.2} s");
+                self.start_screen = None;
+            } else {
+                let size = [open.config.width as f32, open.config.height as f32];
+                let scale = open.window.scale_factor() as f32;
+                start.draw(&self.gpu, &view, size, scale);
+                starting = true;
+            }
+        }
         // Lets the system compose letters, and show its keyboard if it has one.
         let typing = viewer.wants_text() && !platform::ONE_WINDOW;
         if typing != open.typing {
@@ -971,6 +1161,11 @@ impl Running {
         self.gpu.queue.present(texture);
         drop(present);
         open.next = match next {
+            // It makes way behind another program too, and would stay half there.
+            _ if starting && !open.is_hidden() => {
+                open.window.request_redraw();
+                None
+            }
             _ if !open.is_drawn(self.in_front) => None,
             Next::Now | Next::Smooth => {
                 open.window.request_redraw();
@@ -1008,16 +1203,23 @@ impl ApplicationHandler<UserEvent> for App {
             }
             return;
         }
-        match self.open(event_loop) {
-            Ok(running) => self.running = Some(running),
-            Err(error) => {
-                self.fail(event_loop, error);
-            }
+        let opened = match &mut self.opening {
+            Some(opening) => opening.restore(),
+            None => self.open(event_loop),
+        };
+        if let Err(error) = opened {
+            self.fail(event_loop, error);
         }
     }
 
     fn suspended(&mut self, _: &ActiveEventLoop) {
         info!("suspended");
+        if let Some(opening) = &mut self.opening {
+            opening.asleep = true;
+            if cfg!(target_os = "android") {
+                opening.surface = None;
+            }
+        }
         let Some(running) = &mut self.running else {
             return;
         };
@@ -1031,8 +1233,19 @@ impl ApplicationHandler<UserEvent> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, event: UserEvent) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let now = self.start.elapsed().as_secs_f64();
+        let event = match (event, &mut self.opening) {
+            (UserEvent::Ready(Some(shared)), _) => return self.finish(*shared),
+            (UserEvent::Ready(None), _) => {
+                return self.fail(event_loop, "the window cannot be made ready".into());
+            }
+            (UserEvent::Fonts(fonts), Some(opening)) => {
+                opening.fonts = Some(fonts);
+                return;
+            }
+            (event, _) => event,
+        };
         let Some(running) = &mut self.running else {
             return;
         };
@@ -1071,7 +1284,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Answered if running.phone == Phone::Asked => {
                 running.find_phone_photos(false);
             }
-            UserEvent::Answered => {}
+            UserEvent::Answered | UserEvent::Ready(_) => {}
         }
         // News can concern any window. Drawing one that has none is cheap.
         running.redraw_all();
@@ -1079,6 +1292,9 @@ impl ApplicationHandler<UserEvent> for App {
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
         let now = self.start.elapsed().as_secs_f64();
+        if let Some(opening) = &mut self.opening {
+            return opening.event(event_loop, event, now);
+        }
         let Some(running) = &mut self.running else {
             return;
         };

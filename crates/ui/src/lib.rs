@@ -31,6 +31,7 @@ mod review;
 mod shape;
 mod shared;
 mod slideshow;
+mod start;
 mod stereo;
 mod text;
 pub mod theme;
@@ -48,6 +49,7 @@ pub use notices::{Kind, Notice, SystemNotice};
 pub use photos::Layer;
 pub use shared::{Absence, Shared};
 #[doc(hidden)]
+pub use start::StartScreen;
 pub use stereo::Mode as StereoMode;
 pub use text::Fonts;
 pub use viewer::{Action, Next, Viewer};

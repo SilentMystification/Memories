@@ -329,6 +329,11 @@ impl Shared {
         self.library.epoch > 0
     }
 
+    /// It can never be known, and the window says why.
+    pub fn has_failed(&self) -> bool {
+        self.fatal.is_some()
+    }
+
     pub fn folders(&self) -> &[Folder] {
         &self.library.snapshot.folders
     }

@@ -7,7 +7,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, a smaller catalog (format 17), changes to photos (format 18), and imports with numbers, an overview, and cameras and dates that the user adds (formats 19 and 20), groups inside groups, and the slideshow. No branch with features is left. Their notes are in `docs/handoff/`.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, "Consolidate Library", `raw-reader` (Sony RAW, format 15), `videos` with playing them (format 16), a faster change from the thumbnail to the photo, a smaller catalog (format 17), changes to photos (format 18), and imports with numbers, an overview, and cameras and dates that the user adds (formats 19 and 20), groups inside groups, the slideshow, and the start screen. No branch with features is left. Their notes are in `docs/handoff/`.
 
 **To try on the laptop, because the cloud cannot:**
 - 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
@@ -27,6 +27,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - **The overview of an import** (it opens at the left after the user has added something, in windows of 1000 logical pixels or more; else "What came with each import" in the settings): whether it is welcome after each import, and what is missing in it. Photos from before have no import, because nothing noted when they came: `import:none` finds them.
 - **Changing photos** on a real GPU: whether the colors in the editor are the same as in the photo afterwards (a test compares them in software, to a few steps of 255), how the sliders feel, dragging the crop with a finger, and how long it takes until a large photo has changed. Whether the names and strengths of the sliders are what the user expects.
 - **Slideshows on several screens**, which the cloud does not have: one window with its own group on each, all going on smoothly with large photos, also while another program is in front. "Remember slideshows" and starting them again: whether each comes back on its screen in full screen (the screens are known by the name that the system gives and their place, so moving a screen in the settings of the system makes it unknown). Whether the screen stays on for longer than its usual time on Windows, macOS (`caffeinate`) and Linux (`systemd-inhibit`), and goes dark again afterwards. Whether the mouse pointer goes away and comes back.
+- **The start screen** on Windows and macOS, which the cloud does not have: whether the window appears without any white, also if it is slow to find the GPU, and how long it takes with the real library. `--log info` says "the window shows after", "everything is ready after" and "the library shows after". On Linux with a software GPU it was 0.07 s, 0.2 s and 0.55 s with an empty library. On phones, whether going away during the start does harm.
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
 **Next, in this order:**
@@ -39,12 +40,6 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
    - The screens are chosen in the settings and remembered; one that is not connected is left out. F11 and Escape work for all together.
    - An opened photo fills the screen that it was opened on, and can be zoomed across all. Menus, questions and notices stay within one screen.
    - Different refresh rates: no screen may wait for another one. Not testable in the cloud beyond the arithmetic of the parts.
-
-2. **The start of the app**, wanted by the user on 2026-12-26, not started. The window stays white until everything is ready. Wanted: at once the background in the theme that the user chose, with "Memories" as drawn text that fades in, and fades out when loading is done.
-   - Cause, from reading the code: `App::open` in `crates/app/src/window.rs` shows the window first and then, on the same thread, finds the GPU, starts the engine and makes `Shared` with all pipelines before the first frame. How long each takes was not measured.
-   - Idea: keep the window hidden until a first frame exists, or fill it with the color of the theme by the system. Draw that frame with one small pipeline before `Shared` is made, and make the rest while it shows. The theme comes with `Event::Preferences`, which is late: keep the last one in a small file of our own that is read at the start.
-   - The name can only be drawn once a font is there (`UserEvent::Fonts`), and no font may be bundled, so draw the letters as shapes or wait for the font.
-   - Fade out with the first scene, or with the welcome if the library is empty. Without movement ("Disable All Movement") it only appears. Do not make a quick start slower for it.
 
 **The processor and the GPU make thumbnails together** (`gpu_import.rs`, `Verdict::Helps`): tested, but the gain in the app was not measured. `gpu_speed` promised 66 photos/s instead of 54.
 
