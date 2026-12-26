@@ -15,6 +15,13 @@ Everything is on `cloud/location-grouping`; `main` has none of it yet. The goal 
 5. `a_large_library_stays_fast`: "a keyword for a tenth of the photos" took 3.8 to 4.8 s, against 2.5 s at commit 48e9a23 and a limit of 2.5 s, on a busy laptop. Measure it on an idle computer first.
 6. Not started, wanted by the user: an offline map, sorting quickly with keys, similar photos (the best of many). After those, a trial with faces, only on the computer itself.
 
+7. **Simple changes to photos**, wanted by the user on 2026-12-26, not started:
+   - Turn the selected photo clockwise or counterclockwise.
+   - Flip it over the X or the Y axis.
+   - Crop it, and take the crop back at any time.
+
+   The file of the user is never changed, and nothing is written beside it: only what was done is stored, in the catalog, and applied when the photo is drawn. Things to think of: thumbnails and originals must show the same; "Export" must apply it, or offer the original; undo must cover it; it must work for all chosen photos at once, by touch as well as with keys; duplicates are found by the photo without changes; a crop needs a new format of the catalog. Straightening, light and color, and copying changes to other photos were suggested to the user, who has not decided on them.
+
 **The processor and the GPU make thumbnails together** (`gpu_import.rs`, `Verdict::Helps`): tested, but the gain in the app was not measured. `gpu_speed` promised 66 photos/s instead of 54.
 
 **Tried: hardware for JPEGs.** With ffmpeg on the busy laptop, the block of the Intel GPU (Quick Sync) decoded 13 photos of 24 MP per second and the RTX 3050 through CUVID 4.7, against 54 of 21 MP for the processor. Not worth it for thumbnails. For playing videos the user wants the hardware of every platform.
