@@ -145,6 +145,9 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
 | Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |
 | Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
+| Turn or flip photos | menu | menu | R, Shift+R |
+| Crop, straighten, light and colors of a photo | "Crop, turn and colors…" in the menu | the same | C; then Tab, left and right; R turns, Space compares, Enter is done, Escape cancels |
+| Copy the changes to other photos; back to the original | menu | menu | Ctrl+C, Ctrl+V |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
 | All shortcuts | | button with ? | F1 |
 | Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
