@@ -31,8 +31,13 @@ find /tmp/library -type f -name '*.jpg' -print0 | xargs -0 xcrun simctl addmedia
 cargo run --quiet -p memories-testkit --example make_library -- "$folder/Camera" 60
 # What a new user sees.
 xcrun simctl launch "$phone" app.memories
-sleep 8
-xcrun simctl io "$phone" screenshot "$pictures/0-question.png"
+# The first start on a slow computer can take long. One that hangs never gets there.
+shows() { cargo run --quiet -p memories-testkit --example check_picture -- "$1"; }
+for _ in $(seq 12); do
+  sleep 5
+  xcrun simctl io "$phone" screenshot "$pictures/0-question.png"
+  if shows "$pictures/0-question.png"; then break; fi
+done
 xcrun simctl terminate "$phone" app.memories
 # Nobody can tap here, so the answer is written down. The tool gives it in an old
 # form, after which iOS asks for full access all the same.

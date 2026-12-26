@@ -77,6 +77,11 @@ fn seen(folder: &Path, file: &Path) -> io::Result<Seen> {
         .unwrap_or(file)
         .to_string_lossy()
         .replace(['\n', '\r'], " ");
+    // Windows takes both, so the same file can come with either of them.
+    let place = match cfg!(windows) {
+        true => place.replace('\\', "/"),
+        false => place,
+    };
     Ok((place, info.len(), modified(&info)))
 }
 
@@ -234,7 +239,10 @@ mod tests {
         };
         let count = || count_new(&data, &camera, &|| false);
         assert_eq!(count(), 3);
-        let files = [folder.join("a.jpg"), folder.join("c d.jpg")];
+        let files = [
+            folder.join("a.jpg"),
+            card.join("DCIM").join("100MSDCF").join("c d.jpg"),
+        ];
         note(&data, &camera, files.iter().map(PathBuf::as_path)).unwrap();
         assert_eq!(count(), 1);
         // The camera has begun to count anew, or another card was put in.

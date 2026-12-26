@@ -1163,7 +1163,8 @@ mod tests {
         }
         // Never cut in the middle.
         let three = family.repeat(3);
-        let cut = text.fitted(&three, 20.0, 2.6 * one);
+        let text_width = text.width(family, 20.0);
+        let cut = text.fitted(&three, 20.0, 2.6 * text_width);
         assert!(cut == "…" || cut == format!("{family}…") || cut == format!("{family}{family}…"));
         let mut typed = format!("a{family}");
         erase_last(&mut typed);
