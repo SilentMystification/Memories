@@ -96,6 +96,12 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 
 ## Standing wishes of the user
 - 2026-12-26: all work in the list "Start here" of `docs/handoff.md` is to be completed and merged into `main`, each item once it is complete and tested. Ask before pushing anything else to `main`.
+- 2026-12-26, agreed by the user:
+  - Each finished item is merged into `main` on its own, which publishes a release.
+  - Exported copies get the corrected date if the clock of a camera was wrong. The photos themselves never change.
+  - The offline map shows coasts, borders and names of cities, and is a part of the program. No streets, no downloads.
+  - Videos play on Windows first. On other systems, a button opens the player of the system until playing is built there.
+  - Faces come last. Ask the user before adding a trained model, because it needs a larger program or a download.
 - 2026-12-26: attribution to an assistant in commits and pull requests is fine. Before, it was not wanted.
 - 2026-12-26: borders of small circles must not disappear when zooming out ("a jarring visual effect"). They get fainter with their size now: `far_ring` in `ui/src/viewer.rs`.
 - Simplified Technical English, without praise. Ask if something is not clear.
