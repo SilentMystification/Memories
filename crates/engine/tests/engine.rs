@@ -3008,3 +3008,77 @@ fn a_wrong_clock_is_corrected_undone_and_exported() {
     ui.until("as the camera had it", |ui| times(ui) == as_shot);
     assert_eq!(listing(&photos), before, "the files stay as they were");
 }
+
+/// An ARW file whose preview is much smaller than the photo.
+fn sony_photo(path: &Path, stored: raw::Stored, orientation: u16) -> Vec<u8> {
+    let light = |x: u32, y: u32| match (x / 60 + y / 60) % 2 {
+        0 => [0.4; 3],
+        _ => [0.1; 3],
+    };
+    let mut small = Image::new(300, 200);
+    for (i, pixel) in small.rgb.chunks_exact_mut(3).enumerate() {
+        let (x, y) = (i as u32 % 300, i as u32 / 300);
+        let bright = light(x * 4 + 2, y * 4 + 2)[0] > 0.2;
+        pixel.fill(if bright { 170 } else { 89 });
+    }
+    let preview = memories_codec::encode::jpeg(&small, 95, None).unwrap();
+    let file = raw::sony((1200, 800), stored, &preview, orientation, light);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, &file).unwrap();
+    file
+}
+
+#[test]
+fn raw_files_of_sony_are_developed() {
+    use memories_engine::ExportFormat;
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    let out = dir.path().join("out");
+    fs::create_dir(&out).unwrap();
+    sony_photo(&photos.join("a.arw"), raw::Stored::Blocks, 1);
+    let upright = sony_photo(&photos.join("b.arw"), raw::Stored::Plain, 8);
+    // The sensor data ends too early.
+    fs::write(photos.join("c.arw"), &upright[..upright.len() / 2]).unwrap();
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 3);
+    ui.until_imported(3);
+    let known = ui.scene.snapshot.photos.clone();
+    let find = |width: u32| (0..3).find(|&row| known.width[row] == width);
+    let (a, b) = (find(1200).expect("a"), find(800).expect("b"));
+    assert_eq!((known.height[a], known.height[b]), (800, 1200));
+    let c = 3 - a - b;
+    assert_eq!(known.width[c].max(known.height[c]), 300, "its preview");
+
+    let original = |ui: &mut Ui, row: usize, px: u32| {
+        let before = ui.originals.len();
+        ui.engine
+            .want(vec![want(known.id[row], Source::Original(px))]);
+        ui.until("the photo", |ui| ui.originals.len() > before);
+        let last = ui.originals.pop().unwrap();
+        assert_eq!(last.photo, known.id[row]);
+        last
+    };
+    // The preview is enough as long as it is small on the screen.
+    let small = original(&mut ui, a, 300);
+    assert_eq!((small.width, small.height, small.full), (300, 200, false));
+    let large = original(&mut ui, a, 1200);
+    assert_eq!((large.width, large.height, large.full), (1200, 800, true));
+    let green = |x: usize, y: usize| large.rgba[(y * 1200 + x) * 4 + 1] as i32;
+    let (bright, dark) = (green(30, 30), green(90, 30));
+    assert!(
+        (bright - 170).abs() < 14 && (dark - 89).abs() < 14,
+        "{bright} {dark}"
+    );
+    // Sharp, which the preview is not.
+    assert!((green(56, 30) - green(63, 30)).abs() > 60);
+    let turned = original(&mut ui, b, 1200);
+    assert_eq!((turned.width, turned.height), (1200, 800));
+    assert_eq!(turned.orientation, 8);
+
+    ui.engine
+        .export(vec![known.id[b]], ExportFormat::Png, out.clone());
+    ui.until("the export", |ui| !ui.exported.is_empty());
+    let size = memories_ingest::read_metadata(&out.join("b.png")).unwrap();
+    assert_eq!((size.width, size.height), (800, 1200));
+}

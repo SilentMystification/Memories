@@ -24,7 +24,8 @@ pub use fields::{Field, Fields, Value};
 pub use graph::{By, Clause, Thing};
 pub use sources::{Given, Source};
 pub use writer::{
-    Catalog, ContentHash, FileRecord, Found, Known, NewPhoto, RawFile, Relink, Reply, Unlocated,
+    Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, RawFile, Relink, Reply,
+    Unlocated,
 };
 
 #[derive(Clone, Debug)]

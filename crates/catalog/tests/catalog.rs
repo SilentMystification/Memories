@@ -598,7 +598,7 @@ fn upgrades_a_library_without_locations_and_keywords() {
             // This one has changed meanwhile.
             (ids[2], 5, at),
         ];
-        catalog.set_locations(found).wait().unwrap();
+        catalog.set_located(located(found)).wait().unwrap();
         for _ in 0..2 {
             let now = catalog.snapshot().photos.location.clone();
             assert_eq!(now, [[1, 2], NO_LOCATION, NO_LOCATION]);
@@ -1154,4 +1154,50 @@ fn a_wrong_clock_is_corrected_and_the_original_time_is_kept() {
 
     catalog.set_clocks(Default::default()).wait().unwrap();
     assert_eq!(taken(&catalog), [1_700_000_000, NO_DATE, 1_700_000_000]);
+}
+
+fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::Located> {
+    let one = |(photo, source_key, location)| memories_catalog::Located {
+        photo,
+        source_key,
+        location,
+        size: None,
+    };
+    all.into_iter().map(one).collect()
+}
+
+#[test]
+fn raw_files_of_sony_are_looked_at_again_after_an_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let new = vec![photo("a.ARW"), photo("b.jpg"), photo("c.arw.jpg")];
+    let ids = catalog.put_photos(folder, new).wait().unwrap();
+    let before = catalog.snapshot();
+    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
+    drop(catalog);
+    let db = rusqlite::Connection::open(&path).unwrap();
+    db.pragma_update(None, "user_version", 14).unwrap();
+    drop(db);
+
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos, before.photos);
+    let waiting = catalog.unlocated(PhotoId(0), 9).unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].photo, ids[0]);
+    let found = memories_catalog::Located {
+        photo: ids[0],
+        source_key: waiting[0].source_key,
+        location: None,
+        size: Some((9504, 6336)),
+    };
+    catalog.set_located(vec![found]).wait().unwrap();
+    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
+    drop(catalog);
+    let photos = Catalog::open(&path).unwrap().snapshot().photos;
+    assert_eq!((photos.width[0], photos.height[0]), (9504, 6336));
+    // What was known of the location stays.
+    assert_eq!(photos.location, before.photos.location);
+    assert_eq!(photos.width[1], before.photos.width[1]);
 }

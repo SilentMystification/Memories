@@ -1,5 +1,5 @@
-//! Finds the preview pictures that cameras store inside RAW files. The sensor
-//! data itself is not developed.
+//! Finds the preview pictures that cameras store inside RAW files. For files whose
+//! preview is small, `develop` makes a picture of the sensor data.
 
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, SeekFrom};

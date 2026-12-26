@@ -62,7 +62,13 @@ fn use_all(c: &Catalog) {
         .unwrap();
     c.set_fingerprints(vec![(ids[0], 5)]).wait().unwrap();
     c.set_pictures(vec![ids.clone()]).wait().unwrap();
-    c.set_locations(vec![(ids[0], key, None)]).wait().unwrap();
+    let located = Located {
+        photo: ids[0],
+        source_key: key,
+        location: None,
+        size: Some((3, 2)),
+    };
+    c.set_located(vec![located]).wait().unwrap();
     c.set_conditions(vec![Found {
         photo: ids[0],
         source_key: key,

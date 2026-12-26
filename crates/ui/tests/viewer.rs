@@ -2992,6 +2992,8 @@ fn a_lightroom_catalog_is_imported_once_or_linked() {
     test.tap_control(Mouse, SETTINGS);
     // The stars are from the first import, so the second one may still be running.
     test.until("the link", |t| t.viewer.target_rect(LINKED).is_some());
+    // The settings are still sliding in.
+    test.rest();
     test.tap_control(Mouse, LINKED);
     test.until("no link", |t| t.viewer.target_rect(LINKED).is_none());
     assert!(has(&test, "★★★★★"));

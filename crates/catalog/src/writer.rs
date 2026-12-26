@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 14;
+pub(crate) const FORMAT: i64 = 15;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -127,6 +127,17 @@ pub struct Unlocated {
     pub source_key: u64,
 }
 
+/// What was found in a file that was known already.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Located {
+    pub photo: PhotoId,
+    /// Of the file that was looked at.
+    pub source_key: u64,
+    pub location: Option<[i32; 2]>,
+    /// As displayed, if that is to be stored again.
+    pub size: Option<(u32, u32)>,
+}
+
 /// Hash of a whole photo file.
 pub type ContentHash = [u8; 16];
 
@@ -224,6 +235,7 @@ impl Catalog {
                 ))?;
                 graph::upgrade(&db)?;
                 clocks::upgrade(&db)?;
+                read_again(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -240,6 +252,7 @@ impl Catalog {
                     add_sources,
                     graph::upgrade,
                     clocks::upgrade,
+                    read_again,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -889,27 +902,54 @@ impl Catalog {
         })
     }
 
-    /// Stores where photos were taken, or that it is not known, for files that have
-    /// not changed since `source_key` was theirs.
-    pub fn set_locations(&self, found: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Reply<()> {
+    /// Stores what another look at files has found, unless they have changed since
+    /// `source_key` was theirs.
+    pub fn set_located(&self, found: Vec<Located>) -> Reply<()> {
         self.command(move |w| {
             let mut update = w.db.prepare_cached(
-                "UPDATE photo SET latitude = ?1, longitude = ?2, located = 1
+                "UPDATE photo SET located = 1,
+                    latitude = COALESCE(?1, latitude), longitude = COALESCE(?2, longitude),
+                    width = COALESCE(?5, width), height = COALESCE(?6, height)
                  WHERE id = ?3 AND source_key = ?4",
             )?;
             let mut new = Vec::new();
-            for (photo, source_key, at) in found {
-                let [latitude, longitude] = [0, 1].map(|i| at.map(|at| at[i]));
-                let key = source_key as i64;
-                let changed = update.execute(params![latitude, longitude, photo.0 as i64, key])?;
-                new.extend(at.filter(|_| changed > 0).map(|at| (photo, at)));
+            for found in found {
+                let [latitude, longitude] = [0, 1].map(|i| found.location.map(|at| at[i]));
+                let [width, height] =
+                    [found.size.map(|size| size.0), found.size.map(|size| size.1)];
+                let changed = update.execute(params![
+                    latitude,
+                    longitude,
+                    found.photo.0 as i64,
+                    found.source_key as i64,
+                    width,
+                    height
+                ])?;
+                if changed > 0 {
+                    new.push(found);
+                }
             }
             drop(update);
+            let known = &w.state.photos;
+            let changes = |found: &Located, row: usize| {
+                let moved = found.location.is_some_and(|at| at != known.location[row]);
+                let size = (known.width[row], known.height[row]);
+                moved || found.size.is_some_and(|new| new != size)
+            };
+            let new: Vec<(usize, Located)> = new
+                .into_iter()
+                .filter_map(|found| Some((known.position(found.photo)?, found)))
+                .filter(|(row, found)| changes(found, *row))
+                .collect();
             if !new.is_empty() {
                 let photos = Arc::make_mut(&mut w.state.photos);
-                for (photo, at) in new {
-                    if let Some(row) = photos.position(photo) {
+                for (row, found) in new {
+                    if let Some(at) = found.location {
                         photos.location.set(row, at);
+                    }
+                    if let Some((width, height)) = found.size {
+                        photos.width.set(row, width);
+                        photos.height.set(row, height);
                     }
                 }
             }
@@ -1315,6 +1355,18 @@ fn add_sources(db: &Connection) -> Result<(), Error> {
         "BEGIN; {} PRAGMA user_version = 12; COMMIT;",
         sources::SCHEMA
     ))?;
+    Ok(())
+}
+
+/// Upgrades format 14, which had the size of the small preview for RAW files of Sony cameras.
+/// They are looked at again, together with those whose location is not known yet.
+fn read_again(db: &Connection) -> Result<(), Error> {
+    db.execute_batch(
+        "BEGIN;
+         UPDATE photo SET located = 0 WHERE path LIKE '%.arw';
+         PRAGMA user_version = 15;
+         COMMIT;",
+    )?;
     Ok(())
 }
 

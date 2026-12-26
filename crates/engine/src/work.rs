@@ -19,11 +19,12 @@ use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
-    Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
-    RawFile, Relink, Snapshot,
+    Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, Located,
+    NewPhoto, RawFile, Relink, Snapshot,
 };
 use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
+use memories_codec::develop::{self, Sensor};
 use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{entropy, Header};
 use memories_codec::raw;
@@ -1106,20 +1107,25 @@ impl Context {
             if cancelled() {
                 break;
             }
-            let location = if album::find(&self.album, &photo.path).is_some() {
-                None
+            let (location, size) = if album::find(&self.album, &photo.path).is_some() {
+                (None, None)
             } else {
                 // One that cannot be read now is tried again after the next scan.
                 let read = || memories_ingest::read_metadata(&photo.path).ok();
                 let Some(metadata) = self.guarded(read) else {
                     continue;
                 };
-                metadata.location
+                (metadata.location, Some((metadata.width, metadata.height)))
             };
-            *found |= location.is_some();
-            known.push((photo.photo, photo.source_key, location));
+            *found = true;
+            known.push(Located {
+                photo: photo.photo,
+                source_key: photo.source_key,
+                location,
+                size,
+            });
         }
-        self.catalog.set_locations(known).wait().ok()?;
+        self.catalog.set_located(known).wait().ok()?;
         (!cancelled()).then_some(last)
     }
 
@@ -1373,7 +1379,25 @@ impl Context {
         while fitting > most {
             fitting = fitting.div_ceil(2);
         }
-        let mut image = image::decode_rgba(picture, px.min(fitting)).ok()?;
+        let sensor = sensor(file, picture, px.min(fitting));
+        let developed = sensor.map(|sensor| {
+            let _scope = scope("develop");
+            let profile = profile(file, &metadata);
+            let preview = Some((picture, profile.as_ref()));
+            develop::develop_rgba(&sensor, file, preview, px.min(fitting), stop)
+        });
+        // If that is not possible, there is nothing better than the preview.
+        let failed = matches!(developed, Some(Err(_)));
+        let developed = developed.and_then(Result::ok);
+        if stop() {
+            return None;
+        }
+        // It has the right colors already.
+        let ready = developed.is_some();
+        let mut image = match developed {
+            Some(image) => image,
+            None => image::decode_rgba(picture, px.min(fitting)).ok()?,
+        };
         if stop() {
             return None;
         }
@@ -1390,7 +1414,7 @@ impl Context {
             );
             image = Rgba::from(&reduced);
         }
-        if let Some(profile) = profile(file, &metadata) {
+        if let Some(profile) = profile(file, &metadata).filter(|_| !ready) {
             profile.apply_rgba(&mut image);
         }
         Some(Original {
@@ -1401,7 +1425,7 @@ impl Context {
             orientation: metadata.orientation.clamp(1, 8),
             rgba: image.pixels,
             substitute: false,
-            full: longest / divisor >= whole || longest / divisor * 2 > most,
+            full: failed || longest / divisor >= whole || longest / divisor * 2 > most,
         })
     }
 }
@@ -1486,6 +1510,9 @@ fn sizes(size: (u32, u32), max: ThumbSize) -> Vec<(u32, u32)> {
 fn prepare(target: Target, file: &[u8], place: gpu_import::Place) -> Option<GpuJob> {
     let _scope = scope("prepare for the GPU");
     let picture = picture(file)?;
+    if sensor(file, picture, target.max.px()).is_some() {
+        return None;
+    }
     let header = Header::parse(picture).ok()?;
     let scan = entropy::Scan::new(&header, picture).ok()?;
     let metadata = Metadata::parse(file)?;
@@ -1587,6 +1614,17 @@ fn picture(file: &[u8]) -> Option<&[u8]> {
     }
 }
 
+/// The sensor data of a RAW file, if it has to be developed to get this many pixels.
+/// `preview` is the largest picture in the file.
+fn sensor(file: &[u8], preview: &[u8], longest: u32) -> Option<Sensor> {
+    if !raw::is_raw(file) {
+        return None;
+    }
+    let (width, height) = image::dimensions(preview)?;
+    let sensor = develop::worthy(&mut std::io::Cursor::new(file), (width, height))?;
+    (longest > width.max(height)).then_some(sensor)
+}
+
 /// The color space of a photo, unless it is sRGB.
 fn profile(file: &[u8], metadata: &Metadata) -> Option<Profile> {
     let marked = || metadata.adobe_rgb.then(Profile::adobe_rgb).flatten();
@@ -1606,7 +1644,21 @@ struct Decoded {
 fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let _scope = scope("decode");
     let metadata = Metadata::parse(file)?;
-    let image = image::decode_reduced(picture(file)?, longest).ok()?;
+    let picture = picture(file)?;
+    if let Some(sensor) = sensor(file, picture, longest) {
+        let _scope = scope("develop");
+        let profile = profile(file, &metadata);
+        let preview = Some((picture, profile.as_ref()));
+        if let Ok(image) = develop::develop(&sensor, file, preview, longest, &|| false) {
+            return Some(Decoded {
+                image: image.oriented(metadata.orientation),
+                // It is sRGB.
+                profile: None,
+                size: (metadata.width, metadata.height),
+            });
+        }
+    }
+    let image = image::decode_reduced(picture, longest).ok()?;
     Some(Decoded {
         image: image.oriented(metadata.orientation),
         profile: profile(file, &metadata),

@@ -326,7 +326,7 @@ fn photos_whose_location_was_never_looked_for() {
         (ids[2], l.key(ids[2]) ^ 1, Some(at)),
         (PhotoId(99), 0, Some(at)),
     ];
-    l.catalog.set_locations(found).wait().unwrap();
+    l.catalog.set_located(located(found)).wait().unwrap();
     assert_eq!(waiting(0, 9), [ids[2], ids[3], far]);
     let none = memories_catalog::NO_LOCATION;
     let known = l.catalog.snapshot().photos.location.to_vec();
@@ -635,4 +635,14 @@ fn two_values_can_change_their_names_back() {
         assert_eq!(c.snapshot().fields, *state);
         l.check_stored();
     }
+}
+
+fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::Located> {
+    let one = |(photo, source_key, location)| memories_catalog::Located {
+        photo,
+        source_key,
+        location,
+        size: None,
+    };
+    all.into_iter().map(one).collect()
 }

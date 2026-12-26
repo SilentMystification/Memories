@@ -145,3 +145,156 @@ pub fn file(layout: Layout, small: &[u8], large: &[u8], orientation: u16) -> Vec
     place(&mut out);
     out
 }
+
+/// How [`sony`] stores the sensor data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stored {
+    /// Blocks of 16 pixels, which lose a little.
+    Blocks,
+    Plain,
+}
+
+/// Where a file of [`sony`] has 16 numbers with a sign that say how much the lens bends
+/// lines, from the middle to the corners, in 1/16384. They are 0.
+pub const SONY_LENS: usize = 802;
+
+/// A RAW file like those of Sony cameras, with sensor data for a photo of this size.
+/// `color` is the light at each pixel, from 0 to 1, and `preview` a JPEG.
+pub fn sony(
+    (width, height): (u32, u32),
+    stored: Stored,
+    preview: &[u8],
+    orientation: u16,
+    color: impl Fn(u32, u32) -> [f32; 3],
+) -> Vec<u8> {
+    const TEXT: u32 = 600;
+    const PREVIEW: u32 = 1024;
+    const BLACK: f32 = 512.0;
+    const WHITE: f32 = 16_383.0;
+    const GAINS: [u32; 4] = [2560, 1024, 1024, 1792];
+    const PLACES: [u32; 4] = [8000, 10_400, 12_900, 14_100];
+    // A few pixels around the photo.
+    let (left, top) = (12, 8);
+    let whole = [(width + 24).next_multiple_of(32), (height + 16) & !1];
+    let start = (PREVIEW + preview.len() as u32).next_multiple_of(16);
+    let pixels = whole[0] * whole[1];
+    let (form, size) = match stored {
+        Stored::Blocks => (32_767, pixels),
+        Stored::Plain => (1, pixels * 2),
+    };
+    let (byte, short, long) = (1, 3, 4);
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    out.extend(directory(
+        &[
+            (0x0110, 2, 8, TEXT),
+            (0x0112, short, 1, orientation.into()),
+            (0x0132, 2, 20, TEXT + 8),
+            (0x014A, long, 1, 200),
+            (0x0201, long, 1, PREVIEW),
+            (0x0202, long, 1, preview.len() as u32),
+        ],
+        0,
+    ));
+    out.resize(200, 0);
+    // What takes more than four bytes is further back.
+    let own = [
+        (0x0100, long, 1, whole[0]),
+        (0x0101, long, 1, whole[1]),
+        (0x0103, short, 1, form),
+        (0x0106, short, 1, 32_803),
+        (0x0111, long, 1, start),
+        (0x0117, long, 1, size),
+        (0x7010, short, 4, 700),
+        (0x7034, short, 1, 1),
+        (0x7035, 8, 17, 760),
+        (0x7036, short, 1, 1),
+        (0x7037, 8, 17, SONY_LENS as u32 - 2),
+        (0x7310, short, 4, 708),
+        (0x7313, 8, 4, 716),
+        (0x828E, byte, 4, u32::from_le_bytes([0, 1, 1, 2])),
+        (0xC61D, short, 1, WHITE as u32),
+        (0xC61F, long, 2, 724),
+        (0xC620, long, 2, 732),
+    ];
+    out.extend(directory(&own, 0));
+    out.resize(TEXT as usize, 0);
+    out.extend(b"Raw One\x002024:06:03 12:30:05\0");
+    out.resize(700, 0);
+    let mut shorts = |values: [u32; 4]| {
+        let values = values.into_iter();
+        out.extend(values.flat_map(|v| (v as u16).to_le_bytes()));
+    };
+    shorts(PLACES);
+    shorts([BLACK as u32; 4]);
+    shorts(GAINS);
+    for value in [left, top, width, height] {
+        out.extend(u32::to_le_bytes(value));
+    }
+    // The lens is perfect, but there are lists that say so.
+    for (at, count) in [(760, 16u16), (SONY_LENS - 2, 16)] {
+        out.resize(at, 0);
+        out.extend(count.to_le_bytes());
+    }
+    out.resize(PREVIEW as usize, 0);
+    out.extend(preview);
+    out.resize(start as usize, 0);
+
+    let value = |x: u32, y: u32| {
+        let kind = (x % 2 + y % 2) as usize;
+        let at = |v: u32, before: u32, size: u32| v.saturating_sub(before).min(size - 1);
+        let light = color(at(x, left, width), at(y, top, height))[kind];
+        let gain = [GAINS[0], GAINS[1], GAINS[3]][kind] as f32 / GAINS[1] as f32;
+        (BLACK + light.clamp(0.0, 1.0) * (WHITE - BLACK) / gain) as u16
+    };
+    // What each number in a block stands for.
+    let mut meaning = vec![0u16];
+    for i in 1..4096 {
+        let step = PLACES.iter().filter(|place| i > **place >> 2).count();
+        let last = meaning[meaning.len() - 1];
+        meaning.push(last.saturating_add(1 << step));
+    }
+    let meaning: Vec<u16> = meaning.into_iter().step_by(2).collect();
+    for y in 0..whole[1] {
+        let row: Vec<u16> = (0..whole[0]).map(|x| value(x, y)).collect();
+        match stored {
+            Stored::Plain => out.extend(row.iter().flat_map(|v| v.to_le_bytes())),
+            Stored::Blocks => {
+                for part in row.chunks(32) {
+                    for first in [0, 1] {
+                        let block = std::array::from_fn(|i| {
+                            let value = part[i * 2 + first];
+                            meaning.partition_point(|m| *m < value).min(2047) as u16
+                        });
+                        out.extend(block_of(block));
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The largest and the smallest value, where they are, and how far the others are above
+/// the smallest.
+fn block_of(values: [u16; 16]) -> [u8; 16] {
+    let find = |best: u16| values.iter().position(|v| *v == best).unwrap_or(0);
+    let (max, min) = (
+        values.iter().copied().fold(0, u16::max),
+        values.iter().copied().fold(u16::MAX, u16::min),
+    );
+    let at_max = find(max);
+    let at_min = if max == min {
+        (at_max + 1) % 16
+    } else {
+        find(min)
+    };
+    let step = (0..4).take_while(|step| 0x80 << step <= max - min).count();
+    let mut bits = max as u128 | (min as u128) << 11;
+    bits |= (at_max as u128) << 22 | (at_min as u128) << 26;
+    let others = (0..16).filter(|i| *i != at_max && *i != at_min);
+    for (n, i) in others.enumerate() {
+        let above = ((values[i] - min) >> step).min(0x7F);
+        bits |= (above as u128) << (30 + 7 * n);
+    }
+    bits.to_le_bytes()
+}

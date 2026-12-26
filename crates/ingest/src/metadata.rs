@@ -1,4 +1,5 @@
 use exif::{Context, In, Tag, Value};
+use memories_codec::develop;
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
 use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
@@ -65,7 +66,7 @@ impl Metadata {
         Some(out)
     }
 
-    /// The size is that of the preview, which is what can be shown.
+    /// The size is that of what can be shown: the preview, or the sensor data if we develop it.
     fn of_raw<T: Read + Seek>(head: &[u8], file: &mut T) -> Option<Self> {
         let preview = raw::find_preview(file)?;
         file.seek(SeekFrom::Start(preview.start)).ok()?;
@@ -98,7 +99,10 @@ impl Metadata {
         let Some(exif) = exif else {
             return Self::parse(&picture);
         };
-        let mut out = Self::new(dimensions(&picture)?, Some(exif))?;
+        let preview = dimensions(&picture)?;
+        let sensor = develop::worthy(file, preview);
+        let size = sensor.map_or(preview, |sensor| sensor.size());
+        let mut out = Self::new(size, Some(exif))?;
         if out.location.is_none() && raw::is_cr3(head) {
             out.location = cr3_location(head);
         }

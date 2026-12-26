@@ -21,6 +21,7 @@ use lens::Field;
 use lines::{Lines, Mosaic, Plane, PAD, PART};
 use look::Look;
 use std::array::from_fn;
+use std::io::{Read, Seek};
 
 /// More than any real lens needs. For damaged files.
 const MAX_KEPT: usize = 256 << 20;
@@ -31,6 +32,12 @@ const ROWS_AT_ONCE: usize = 32;
 pub fn is_worth(sensor: (u32, u32), preview: (u32, u32)) -> bool {
     let [sensor, preview] = [sensor, preview].map(|(w, h)| w.max(h) as u64);
     sensor * 4 > preview * 5
+}
+
+/// The sensor data of a RAW file, if it can be developed and that is worth it. `preview` is
+/// the size of the largest picture in the file. Reads only small parts of it.
+pub fn worthy<T: Read + Seek>(file: &mut T, preview: (u32, u32)) -> Option<Sensor> {
+    Sensor::read(file).filter(|sensor| is_worth(sensor.size(), preview))
 }
 
 /// Develops a photo. The longest side has at least `longest` pixels, or all there are.
