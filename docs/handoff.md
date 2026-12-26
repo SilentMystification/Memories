@@ -7,7 +7,16 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md`: `raw-reader` (Sony RAW), `stereo-photos` (both eyes of MPO files, tilting), `remove-duplicates`, `videos`, `timeline` (also "On this day" and camera clocks). `raw-reader` started at 264d488 and `stereo-photos` at f7d3a4e, the others at 8277d70. `raw-reader` was meant to raise the format of the catalog to 14: if another branch raises it too, give each its own step. **`videos` raises it to 14 already.** On that branch `a_large_library_stays_fast` took 8.1 s once, with a limit of 2.5 s, on a busy laptop: compare before merging. Files of videos over 8.5 MB are hashed only in parts, so nothing may be removed because of that hash alone; `prune.rs` compares all bytes, keep it so. Playing videos is not started. The review of duplicates is not connected to the window, and `prune.rs` was never compiled for Linux or macOS. Expect conflicts in `viewer.rs`, `coordinator.rs` and `scene.rs`. Merge one at a time and test after each.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures) and `timeline` (with "On this day" and wrong camera clocks, format 14). Their notes are in `docs/handoff/`.
+
+**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md` on that branch: `remove-duplicates`, `raw-reader` (Sony RAW) and `videos`. The two last ones both call their format of the catalog 14, which is taken now: give each its own step. Files of videos over 8.5 MB are hashed only in parts, so nothing may be removed because of that hash alone; `prune.rs` compares all bytes, keep it so.
+
+**To try on the laptop, because the cloud cannot:**
+- 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
+- The timeline with a finger and with 1M photos, and how it looks in narrow windows.
+- "On this day" over midnight and after the computer slept.
+- Correcting the clock with a real camera, and whether other programs read the date in exported JPEGs.
+- The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
 
 **Next, in this order:**
 1. **A faster change from the thumbnail to the photo.** The user sees it and wants to never see it, for photos of any camera. `crates/codec/src/jpeg/cpu.rs` decodes one JPEG on all cores and is right, but **not used by the app yet**. On the busy laptop a 24 MP photo at half size took 394 ms with the decoder of today, 834 ms with this one on one thread and 222 ms on 16 (example `one_photo`). To do: measure on an idle computer, make one thread as fast as zune-jpeg (codes and values in one lookup, integers and fewer steps in `Decoder::block`), remove the byte stuffing in parallel, then use it for `Work::Original` with threads that belong to `crates/scheduler`, because of the rule about thread pools. Everything that it does not support goes to zune-jpeg.

@@ -58,6 +58,8 @@ pub enum Choice {
     /// Everything that has this keyword.
     Keyword(u32),
     Rename(u32),
+    /// The camera of this photo had the wrong time.
+    Clock(usize),
     Delete(u32),
     /// Picked, rejected, or neither of them.
     Flag(usize, Option<bool>),
@@ -94,6 +96,8 @@ const BURST: Id = 954;
 const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = 960;
+const CLOCK: Id = 1700;
+const GROUP_CLOCK: Id = 1701;
 const GROUP_KEYWORDS: Id = 970;
 /// More of them are only in the details, or the menu would fill the window.
 const MOST_KEYWORDS: usize = 4;
@@ -194,6 +198,9 @@ impl Menu {
                     add(id, &label, Choice::ExportPhoto(index, format));
                 }
             }
+            if many < 2 && scene.has_clock(index) {
+                add(CLOCK, "Correct the time…", Choice::Clock(index));
+            }
             // Only the groups it is in here, which the user sees.
             let around = values_around(scene, index).into_iter();
             for (level, value) in around.filter(|_| many < 2).enumerate() {
@@ -243,6 +250,10 @@ impl Menu {
                 for (id, value) in (GROUP_KEYWORDS..).zip(keywords) {
                     add(id, format!("# {}", value.name), Choice::Keyword(value.id));
                 }
+            }
+            if let Some(photo) = scene.of_device(index).filter(|_| photo.is_none()) {
+                let label = format!("Correct the time of {name}…");
+                add(GROUP_CLOCK, label, Choice::Clock(photo));
             }
             if let Some(value) = own_value(scene, index) {
                 add(RENAME, format!("Rename {name}…"), Choice::Rename(value));

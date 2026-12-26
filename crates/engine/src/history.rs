@@ -5,7 +5,7 @@
 //! Lasts until the program ends.
 
 use crate::Preferences;
-use memories_catalog::{Fields, Value};
+use memories_catalog::{Clock, Fields, Value};
 use memories_core::FolderId;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,6 +20,7 @@ const SAME: Duration = Duration::from_millis(1200);
 pub(crate) enum Change {
     Fields(Arc<Fields>, Arc<Fields>),
     Preferences(Box<[Preferences; 2]>),
+    Clocks(Arc<Vec<Clock>>, Arc<Vec<Clock>>),
     /// Whether it is shown.
     Folder(FolderId, [bool; 2]),
 }

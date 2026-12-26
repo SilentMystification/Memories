@@ -184,6 +184,26 @@ impl Scene {
         }
     }
 
+    /// Whether the clock of the camera of this photo can be corrected.
+    pub fn has_clock(&self, index: usize) -> bool {
+        let Some(placed) = self.layout.photos.get(index) else {
+            return false;
+        };
+        let (photos, row) = (&self.snapshot.photos, placed.row as usize);
+        photos.device[row] != NO_DEVICE && photos.taken[row] != NO_DATE
+    }
+
+    /// If a group is everything of one device: a photo of it whose clock can be corrected.
+    pub fn of_device(&self, group: u32) -> Option<usize> {
+        let group = self.layout.groups.get(group as usize)?;
+        let level = (group.depth as usize).checked_sub(1)?;
+        if self.criteria.get(level) != Some(&Criterion::Device) {
+            return None;
+        }
+        let mut photos = group.photos.start as usize..group.photos.end as usize;
+        photos.find(|index| self.has_clock(*index))
+    }
+
     /// What a group stands for, to give it a keyword. `None` for everything together
     /// and for groups that are only there at the moment.
     pub fn thing(&self, group: u32) -> Option<Thing> {

@@ -123,11 +123,21 @@ fn fitted(image: Image, longest: u32) -> Image {
     image.shrunk(side(image.width), side(image.height))
 }
 
-/// Writes one picture. `photo` is the file it comes from, for its name.
-pub(crate) fn write(image: Image, photo: &Path, how: &Export) -> Result<(), String> {
+/// Writes one picture. `photo` is the file it comes from, for its name, and `taken` when
+/// that was, as the library knows it.
+pub(crate) fn write(
+    image: Image,
+    photo: &Path,
+    taken: Option<i64>,
+    how: &Export,
+) -> Result<(), String> {
     let image = fitted(image, how.longest);
+    let taken = taken.map(|taken| {
+        let text = crate::clock::time_text(taken).replace('-', ":");
+        format!("{text}:{:02}", taken.rem_euclid(60))
+    });
     let data = match how.format {
-        ExportFormat::Jpeg => encode::jpeg(&image, how.quality)?,
+        ExportFormat::Jpeg => encode::jpeg(&image, how.quality, taken.as_deref())?,
         ExportFormat::Png => encode::png(&image)?,
     };
     save(&data, photo, how).map_err(|error| error.to_string())
@@ -193,7 +203,7 @@ mod tests {
         fs::write(dir.path().join("a.jpg"), "mine").unwrap();
         for _ in 0..2 {
             let how = how(dir.path(), ExportFormat::Jpeg, 0);
-            write(Image::new(30, 20), Path::new("x/a.arw"), &how).unwrap();
+            write(Image::new(30, 20), Path::new("x/a.arw"), None, &how).unwrap();
         }
         let entries = fs::read_dir(dir.path()).unwrap().flatten();
         let mut names: Vec<_> = entries
@@ -206,7 +216,7 @@ mod tests {
         // After an interruption, it is not written once more.
         let mut how = how(dir.path(), ExportFormat::Jpeg, 0);
         how.again = true;
-        write(Image::new(30, 20), Path::new("x/a.arw"), &how).unwrap();
+        write(Image::new(30, 20), Path::new("x/a.arw"), None, &how).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 3);
     }
 

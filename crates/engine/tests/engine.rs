@@ -2912,3 +2912,90 @@ fn photos_of_this_day_are_mentioned_once_a_day() {
     ui.until("the same", |ui| (3..=5).contains(&ui.scene.base.len()));
     assert!(ui.on_this_day.is_empty(), "not again on the same day");
 }
+
+#[test]
+fn a_wrong_clock_is_corrected_undone_and_exported() {
+    use memories_engine::{parse_time, time_text, ExportFormat};
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, out) = (dir.path().join("photos"), dir.path().join("out"));
+    fs::create_dir(&out).unwrap();
+    // Two of the camera "Two" on one day and one on the next, and one of "One".
+    for (seed, day) in [(1, 3), (3, 3), (5, 4), (2, 3)] {
+        write_photo(&photos.join(format!("{seed}.jpg")), seed, day);
+    }
+    let before = listing(&photos);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(4);
+    let times = |ui: &Ui| -> Vec<String> {
+        let photos = &ui.scene.snapshot.photos;
+        let mut all: Vec<String> = photos.taken.iter().map(|t| time_text(*t)).collect();
+        all.sort();
+        all
+    };
+    let as_shot = [
+        "2024-06-03 12:00",
+        "2024-06-03 12:00",
+        "2024-06-03 12:00",
+        "2024-06-04 12:00",
+    ];
+    assert_eq!(times(&ui), as_shot);
+    let index = |ui: &Ui, seconds: i64| {
+        let taken = &ui.scene.snapshot.photos.taken;
+        taken
+            .iter()
+            .position(|t| t.rem_euclid(60) == seconds)
+            .unwrap()
+    };
+    let row = index(&ui, 1);
+    let (photo, now) = {
+        let photos = &ui.scene.snapshot.photos;
+        (photos.id[row], photos.taken[row])
+    };
+
+    // All of the camera, which was a day and two hours behind.
+    let right = parse_time("2024-06-04 14:00", now).unwrap();
+    ui.engine.correct_clock(photo, right, false);
+    let all = [
+        "2024-06-03 12:00",
+        "2024-06-04 14:00",
+        "2024-06-04 14:00",
+        "2024-06-05 14:00",
+    ];
+    ui.until("the right time", |ui| times(ui) == all);
+    // Only that day. What was corrected before does not count twice.
+    let right = parse_time("2024-06-03 13:00", now).unwrap();
+    ui.engine.correct_clock(photo, right, true);
+    let day = [
+        "2024-06-03 12:00",
+        "2024-06-03 13:00",
+        "2024-06-03 13:00",
+        "2024-06-05 14:00",
+    ];
+    ui.until("only one day", |ui| times(ui) == day);
+
+    ui.engine
+        .export(vec![photo], ExportFormat::Jpeg, out.clone());
+    ui.until("the export", |ui| !ui.exported.is_empty());
+    let copy = memories_ingest::read_metadata(&out.join("1.jpg")).unwrap();
+    let taken = copy
+        .taken
+        .expect("an exported photo knows when it was taken");
+    assert_eq!(taken, right);
+    assert_eq!(
+        (copy.device, copy.location),
+        (None, None),
+        "and nothing else"
+    );
+
+    ui.engine.undo();
+    ui.until("undone", |ui| times(ui) == all);
+    ui.engine.undo();
+    ui.until("undone", |ui| times(ui) == as_shot);
+    ui.engine.redo();
+    ui.until("done again", |ui| times(ui) == all);
+    let device = ui.scene.snapshot.photos.device[row];
+    ui.engine.reset_clock(device);
+    ui.until("as the camera had it", |ui| times(ui) == as_shot);
+    assert_eq!(listing(&photos), before, "the files stay as they were");
+}

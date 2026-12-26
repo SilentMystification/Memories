@@ -17,7 +17,9 @@ use crate::work::{self, Context, Events, GpuLane, Kept, LastOriginal, Slots, Wat
 use crate::{
     Album, Background, Event, Preferences, Progress, Source, ViewId, Want, BACKUPS, MAIN_VIEW,
 };
-use memories_catalog::{backup, fields, Catalog, Condition, Source as Origin, Thing};
+use memories_catalog::{
+    backup, fields, with_clock, Catalog, Clock, Condition, Source as Origin, Thing, NO_DEVICE,
+};
 use memories_cluster::{layout_name, Criterion, Places, MAX_LEVELS};
 use memories_core::{FolderId, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
@@ -110,6 +112,9 @@ pub(crate) enum Command {
     /// `true` if it may become one with another that has the name.
     RenameValue(u32, String, bool),
     RemoveValue(u32),
+    /// When it was really taken, and whether that is only for the same day.
+    CorrectClock(PhotoId, i64, bool),
+    ResetClock(u32),
     SetPreferences(Preferences),
     /// `true` to undo, `false` to do it again.
     Step(bool),
@@ -889,6 +894,47 @@ impl Coordinator {
         })
     }
 
+    fn correct_clock(&mut self, photo: PhotoId, taken: i64, only_day: bool) {
+        let photos = self.catalog.snapshot().photos;
+        let Some(row) = photos.position(photo) else {
+            return;
+        };
+        let device = photos.device[row];
+        // The time in the file, however it was corrected before.
+        let original = match self.catalog.original_taken(photo) {
+            Ok(Some(original)) if device != NO_DEVICE => original,
+            Ok(_) => return,
+            Err(error) => return self.problem(error),
+        };
+        let shift = taken.saturating_sub(original);
+        let first = original - original.rem_euclid(24 * 60 * 60);
+        self.set_clock(match only_day {
+            true => Clock {
+                device,
+                first,
+                last: first + 24 * 60 * 60,
+                shift,
+            },
+            false => Clock::always(device, shift),
+        });
+    }
+
+    fn set_clock(&mut self, clock: Clock) {
+        let snapshot = self.catalog.snapshot();
+        let before = snapshot.clocks;
+        let after = Arc::new(with_clock(&before, clock));
+        if before == after {
+            return;
+        }
+        let result = self.catalog.set_clocks(after.clone()).wait();
+        if result.is_ok() {
+            let device = snapshot.devices.iter().find(|d| d.id == clock.device);
+            let name = device.map_or("a camera", |device| &device.name);
+            self.remember(format!("Clock of {name}"), Change::Clocks(before, after));
+        }
+        self.after(result);
+    }
+
     fn remember(&mut self, name: String, change: Change) {
         self.history.add(name, change);
         self.send_history(None);
@@ -910,6 +956,10 @@ impl Coordinator {
             Change::Fields(before, after) => {
                 let target = if undo { before } else { after };
                 self.catalog.restore_fields(target).wait()
+            }
+            Change::Clocks(before, after) => {
+                let target = if undo { before } else { after };
+                self.catalog.set_clocks(target).wait()
             }
             Change::Folder(folder, shown) => {
                 self.catalog.set_folder_enabled(folder, shown[side]).wait()
@@ -1117,6 +1167,10 @@ impl Coordinator {
                 let result = self.catalog.remove_value(value).wait();
                 self.after(result);
             }
+            Command::CorrectClock(photo, taken, only_day) => {
+                self.correct_clock(photo, taken, only_day);
+            }
+            Command::ResetClock(device) => self.set_clock(Clock::always(device, 0)),
             Command::Locate(photo) => {
                 if let Ok(path) = self.catalog.photo_path(photo) {
                     let has_raw = self.catalog.has_raw(photo).unwrap_or(false);

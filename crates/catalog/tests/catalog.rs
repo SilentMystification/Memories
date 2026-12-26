@@ -1,9 +1,10 @@
 use memories_catalog::{
-    fields, By, Catalog, Clause, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume, RawFile,
-    Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
+    fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume,
+    RawFile, Relink, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
+use std::sync::Arc;
 use std::time::Instant;
 
 fn photo(path: &str) -> NewPhoto {
@@ -1105,4 +1106,36 @@ fn measure_a_million_photos() {
         .wait()
         .unwrap();
     println!("one more star: {:?}", start.elapsed());
+}
+
+#[test]
+fn a_wrong_clock_is_corrected_and_the_original_time_is_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let mut plain = photo("b");
+    (plain.taken, plain.device) = (None, None);
+    let new = catalog.put_photos(folder, vec![photo("a"), plain]);
+    let ids = new.wait().unwrap();
+    let taken = |catalog: &Catalog| catalog.snapshot().photos.taken.to_vec();
+    let device = catalog.snapshot().photos.device[0];
+    let clocks = Arc::new(vec![Clock::always(device, 3600)]);
+    catalog.set_clocks(clocks.clone()).wait().unwrap();
+    assert_eq!(taken(&catalog), [1_700_003_600, NO_DATE]);
+    assert_eq!(catalog.original_taken(ids[0]).unwrap(), Some(1_700_000_000));
+    assert_eq!(catalog.original_taken(ids[1]).unwrap(), None);
+
+    // Also for photos that come or change later, and after a restart.
+    let more = vec![photo("a"), photo("c")];
+    catalog.put_photos(folder, more).wait().unwrap();
+    let expected = [1_700_003_600, NO_DATE, 1_700_003_600];
+    assert_eq!(taken(&catalog), expected);
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(taken(&catalog), expected);
+    assert_eq!(catalog.snapshot().clocks, clocks);
+
+    catalog.set_clocks(Default::default()).wait().unwrap();
+    assert_eq!(taken(&catalog), [1_700_000_000, NO_DATE, 1_700_000_000]);
 }

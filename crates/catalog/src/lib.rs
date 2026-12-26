@@ -6,6 +6,7 @@
 //! published; readers keep using the one they have.
 
 pub mod backup;
+mod clocks;
 mod column;
 mod columns;
 pub mod fields;
@@ -13,6 +14,7 @@ mod graph;
 mod sources;
 mod writer;
 
+pub use clocks::{with as with_clock, Clock};
 pub use column::Column;
 pub use columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Role, Snapshot, NO_DATE,

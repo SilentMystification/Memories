@@ -15,7 +15,7 @@ use crate::panel::{criterion_name, Change, Panel, Shown};
 use crate::photos::{
     group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look, Plan,
 };
-use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target};
+use crate::picker::{Answer, Deed, Picker, Purpose, Question, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Draw, FrameData, Globals, PhotoQuad};
 use crate::shape::Shapes;
@@ -1225,6 +1225,10 @@ impl Viewer {
             } => {
                 self.do_to_all(shared, photos, Deed::Assign(field, value));
             }
+            Answer::CorrectClock(photo, taken, only_day) => {
+                shared.engine.correct_clock(photo, taken, only_day);
+            }
+            Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
                 let known = self.scene.snapshot.fields.value(value);
                 let (old, field) = known.map_or(("", 0), |v| (v.name.as_str(), v.field));
@@ -1370,6 +1374,39 @@ impl Viewer {
         self.pick(Purpose::Rename(value), format!("Rename {name}"), name);
     }
 
+    /// Asks when a photo was really taken.
+    fn pick_time(&mut self, index: usize) {
+        if !self.scene.has_clock(index) {
+            return;
+        }
+        let (snapshot, photo) = (&self.scene.snapshot, self.scene.photo_id(index));
+        let (photos, row) = (
+            &snapshot.photos,
+            self.scene.layout.photos[index].row as usize,
+        );
+        let (device, taken) = (photos.device[row], photos.taken[row]);
+        let day = |taken: i64| taken.div_euclid(24 * 60 * 60);
+        let mut counts = [0; 2];
+        for (other, at) in photos.device.iter().zip(photos.taken.iter()) {
+            if *other == device && *at != memories_engine::NO_DATE {
+                counts[0] += 1;
+                counts[1] += (day(*at) == day(taken)) as usize;
+            }
+        }
+        let known = snapshot.devices.iter().find(|other| other.id == device);
+        let name = known.map_or(String::new(), |device| device.name.clone());
+        let wrong = WrongClock {
+            photo,
+            device,
+            taken,
+            photos: counts,
+            is_corrected: snapshot.clocks.iter().any(|clock| clock.device == device),
+        };
+        let title = format!("When was this photo of {name} taken?");
+        let text = memories_engine::time_text(taken);
+        self.pick(Purpose::Clock(Box::new(wrong)), title, text);
+    }
+
     fn pick_keywords(&mut self, index: usize) {
         let (files, title) = match self.acted_on(index) {
             photos if photos.len() > 1 => {
@@ -1473,6 +1510,7 @@ impl Viewer {
                 };
                 self.open_view(shared, view, window);
             }
+            Choice::Clock(index) => self.pick_time(index),
             Choice::Rename(value) => {
                 self.pick_name(value);
             }

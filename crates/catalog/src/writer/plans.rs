@@ -2,7 +2,7 @@
 //! at all of them is only fine if it is rare.
 
 use super::*;
-use crate::{By, Clause, Given, Thing};
+use crate::{By, Clause, Clock, Given, Thing};
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
 use std::collections::BTreeSet;
 
@@ -110,6 +110,9 @@ fn use_all(c: &Catalog) {
         let done = c.apply_source(source, ids.clone(), given, "x".into());
         done.wait().unwrap();
     }
+    let clocks = vec![Clock::always(1, 60)];
+    c.set_clocks(clocks.into()).wait().unwrap();
+    c.original_taken(ids[0]).unwrap();
     c.sources().unwrap();
     c.remove_source(source).wait().unwrap();
 
@@ -185,9 +188,10 @@ fn few_queries_look_at_all_photos() {
             }
         }
     }
-    // Once for a folder, or when the user searches for the name of a file.
+    // Once for a folder, when a clock was wrong, or when the user searches for the name of a file.
     let rare = [
         "DELETE FROM folder WHERE id = ?1",
+        "SELECT id, device, taken FROM photo WHERE taken IS NOT NULL",
         "SELECT id, path FROM photo",
         "SELECT id, raw_path, raw_size, raw_modified FROM photo \
          WHERE raw_folder = ?1 AND raw_path IS NOT NULL AND NOT missing",

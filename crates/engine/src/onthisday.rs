@@ -25,7 +25,7 @@ fn in_year(year: i64, month: i64, day: i64) -> i64 {
 }
 
 /// Year, month and day of a day since 1970.
-fn civil(day: i64) -> (i64, i64, i64) {
+pub(crate) fn civil(day: i64) -> (i64, i64, i64) {
     // Never too late by more than a year.
     let mut year = 1970 + day.div_euclid(366);
     while days(year + 1, 1, 1) <= day {

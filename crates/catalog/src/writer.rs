@@ -2,7 +2,7 @@ use crate::columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
-use crate::{fields, graph, sources, Error};
+use crate::{clocks, fields, graph, sources, Error};
 use memories_core::{FolderId, PhotoId};
 use memories_log::{error, info};
 use memories_profile::scope;
@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 13;
+pub(crate) const FORMAT: i64 = 14;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -223,6 +223,7 @@ impl Catalog {
                     sources::SCHEMA
                 ))?;
                 graph::upgrade(&db)?;
+                clocks::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -238,6 +239,7 @@ impl Catalog {
                     add_flags,
                     add_sources,
                     graph::upgrade,
+                    clocks::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1126,7 +1128,11 @@ impl Writer {
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
-                taken: photo.taken.unwrap_or(NO_DATE),
+                taken: clocks::corrected(
+                    &self.state.clocks,
+                    device.unwrap_or(NO_DEVICE),
+                    photo.taken.unwrap_or(NO_DATE),
+                ),
                 device: device.unwrap_or(NO_DEVICE),
                 location: photo.location.unwrap_or(NO_LOCATION),
                 width: photo.width,
@@ -1394,6 +1400,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             })
         })?
         .collect::<Result<_, _>>()?;
+    let clocks = clocks::load(db)?;
     let mut photos = Columns::default();
     let mut select = db.prepare(
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
@@ -1403,11 +1410,13 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
     )?;
     let mut rows = select.query([])?;
     while let Some(r) = rows.next()? {
+        let device = r.get::<_, Option<u32>>(3)?.unwrap_or(NO_DEVICE);
+        let taken = r.get::<_, Option<i64>>(2)?.unwrap_or(NO_DATE);
         photos.put(Row {
             id: PhotoId(r.get::<_, i64>(0)? as u64),
             folder: FolderId(r.get(1)?),
-            taken: r.get::<_, Option<i64>>(2)?.unwrap_or(NO_DATE),
-            device: r.get::<_, Option<u32>>(3)?.unwrap_or(NO_DEVICE),
+            taken: clocks::corrected(&clocks, device, taken),
+            device,
             width: r.get(4)?,
             height: r.get(5)?,
             source_key: r.get::<_, i64>(6)? as u64,
@@ -1440,6 +1449,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         devices: Arc::new(devices),
         photos: Arc::new(photos),
         fields: Arc::new(fields::load(db)?),
+        clocks: Arc::new(clocks),
     })
 }
 

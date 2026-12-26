@@ -6,6 +6,7 @@
 
 mod album;
 mod bring;
+mod clock;
 mod coordinator;
 mod disk;
 mod duplicates;
@@ -33,12 +34,13 @@ pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
 
 pub use album::{Album, AlbumPhoto};
 pub use bring::{Bring, Brought};
+pub use clock::{parse_time, shift_text, time_text};
 pub use duplicates::DuplicateSet;
 pub use export::{ExportChoices, ExportFormat, Exported};
 pub use gpu_import::GpuImport;
 pub use lightroom::Lightroom;
 pub use memories_catalog::{
-    fields, Column, Columns, Field, Fields, Folder, Snapshot, Thing, Value,
+    fields, Clock, Column, Columns, Field, Fields, Folder, Snapshot, Thing, Value, NO_DATE,
 };
 pub use memories_cluster::{
     liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
@@ -575,6 +577,17 @@ impl Engine {
     /// and nothing but an [`Event::Problem`] happens without it. Ask the user before.
     pub fn rename_value(&self, value: u32, name: &str, merge: bool) {
         self.send(Command::RenameValue(value, name.into(), merge));
+    }
+
+    /// The clock of the camera of this photo was wrong, and the photo was really taken at
+    /// that time. All its photos move by as much, or only those of the same day.
+    pub fn correct_clock(&self, photo: PhotoId, taken: i64, only_day: bool) {
+        self.send(Command::CorrectClock(photo, taken, only_day));
+    }
+
+    /// The clock of this device was right after all.
+    pub fn reset_clock(&self, device: u32) {
+        self.send(Command::ResetClock(device));
     }
 
     /// Forgets a value. The photos stay.

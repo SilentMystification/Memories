@@ -14,7 +14,7 @@ use crate::stereo;
 use crate::unfinished;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::{Event, Original, Waker, BACKUPS, PROFILES};
-use memories_catalog::{backup, Source as Origin};
+use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
     Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known, NewPhoto,
     RawFile, Relink, Snapshot,
@@ -1185,8 +1185,10 @@ impl Context {
     fn export(&self, photo: PhotoId, how: &Export) -> Result<(), String> {
         let path = self.catalog.photo_path(photo);
         let path = path.map_err(|error| error.to_string())?;
-        let folders = self.catalog.snapshot().folders;
-        let folders = folders.iter().map(|folder| folder.path.as_path());
+        let snapshot = self.catalog.snapshot();
+        let row = snapshot.photos.position(photo);
+        let taken = row.map(|row| snapshot.photos.taken[row]);
+        let folders = snapshot.folders.iter().map(|folder| folder.path.as_path());
         let named = |error: String| {
             let name = path.file_name().unwrap_or_default().to_string_lossy();
             format!("{name}: {error}")
@@ -1205,7 +1207,7 @@ impl Context {
         if let Some(profile) = &decoded.profile {
             profile.apply(&mut decoded.image);
         }
-        export::write(decoded.image, &path, how).map_err(named)
+        export::write(decoded.image, &path, taken.filter(|at| *at != NO_DATE), how).map_err(named)
     }
 
     fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {

@@ -4513,6 +4513,8 @@ fn photos_of_this_day_in_earlier_years_are_offered_once() {
             test.rest();
             test.tap_control(kind, ON_THIS_DAY);
         } else {
+            // The engine may have said it as well.
+            test.quiet();
             test.shared.show_on_this_day(4);
             assert_eq!(test.titles(), ["On this day"]);
             test.rest();
@@ -4526,5 +4528,51 @@ fn photos_of_this_day_in_earlier_years_are_offered_once() {
         test.input(Input::Key(Key::Escape));
         test.until("everything", |t| t.viewer.scene().base.len() == 13);
         test.rest();
+    }
+}
+
+/// From menu.rs and picker.rs.
+const CLOCK: u64 = 1700;
+const PICKER_ROW: u64 = 3010;
+
+#[test]
+fn the_time_of_a_camera_is_corrected_from_the_menu() {
+    let Some(mut test) = Test::with_months() else {
+        return;
+    };
+    let times = |t: &Test| -> Vec<String> {
+        let taken = &t.viewer.scene().snapshot.photos.taken;
+        let known = taken.iter().filter(|t| **t != memories_engine::NO_DATE);
+        let mut all: Vec<String> = known.map(|t| memories_engine::time_text(*t)).collect();
+        all.sort();
+        all
+    };
+    let before = times(&test);
+    for kind in [Touch, Mouse] {
+        let index = taken_in(&test, ["2021-01", "2021-01"])[0];
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.photo_position(index);
+        test.menu(kind, at);
+        test.tap_control(kind, CLOCK);
+        // Two hours before what it says now.
+        for _ in 0..5 {
+            test.input(Input::Key(Key::Backspace));
+        }
+        test.write("22:1");
+        test.tap_control(kind, PICKER_ROW);
+        assert_eq!(times(&test), before, "nothing happens with half a time");
+        test.write("0");
+        test.tap_control(kind, PICKER_ROW);
+        test.until("the right time", |t| times(t) != before);
+        let after = times(&test);
+        // Two more of the same camera, in May and August of 2019.
+        assert!(after.contains(&"2021-01-01 22:10".to_owned()), "{after:?}");
+        let changed = after.iter().filter(|time| !before.contains(time));
+        assert_eq!(changed.count(), 3, "{after:?}");
+        test.input(Input::Key(Key::Undo));
+        test.until("undone", |t| times(t) == before);
+        test.rest();
+        test.quiet();
     }
 }

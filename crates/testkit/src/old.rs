@@ -1,8 +1,9 @@
 //! Libraries as older versions of the program left them, for tests of the upgrade.
 
-/// SQL that turns a catalog of format 13 into one of format 12, without the things that had
+/// SQL that turns a catalog of the format of today into one of format 12, without the things that had
 /// keywords. Foreign keys have to be off.
 pub const TO_FORMAT_12: &str = "
+DROP TABLE clock;
 CREATE TABLE value (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     field INTEGER NOT NULL REFERENCES field(id) ON DELETE CASCADE,

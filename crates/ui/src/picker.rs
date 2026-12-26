@@ -7,7 +7,10 @@ use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{complete_search, fields, Fields, FolderId, PhotoId, Scene, Thing, Value};
+use memories_engine::{
+    complete_search, fields, parse_time, shift_text, time_text, Fields, FolderId, PhotoId, Scene,
+    Thing, Value,
+};
 use std::path::PathBuf;
 
 /// Logical pixels.
@@ -35,12 +38,26 @@ pub enum Purpose {
     /// Choosing one that is there already takes it away.
     Keywords(Target),
     Rename(u32),
+    /// The right time of a photo, whose camera had another one.
+    Clock(Box<WrongClock>),
     /// Shows what fits while it is typed.
     Search,
     /// Names a group for what these words find.
     SaveSearch(String),
     /// Something large is about to happen.
     Sure(Question, Box<Answer>),
+}
+
+/// A photo of a camera whose clock was wrong.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WrongClock {
+    pub photo: PhotoId,
+    pub device: u32,
+    /// As it is known now.
+    pub taken: i64,
+    /// How many photos the camera has taken, and how many of them on the same day.
+    pub photos: [usize; 2],
+    pub is_corrected: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -105,6 +122,9 @@ pub enum Answer {
     Rename(u32, String, bool),
     /// To all of these photos, after the user has confirmed it.
     Do(Vec<PhotoId>, Deed),
+    /// When a photo was really taken, and whether only that day was wrong.
+    CorrectClock(PhotoId, i64, bool),
+    ResetClock(u32),
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),
@@ -308,6 +328,45 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
     out
 }
 
+/// What can be done with the time that was typed.
+fn suggest_times(wrong: &WrongClock, text: &str) -> Vec<Suggestion> {
+    let mut out = Vec::new();
+    match parse_time(text, wrong.taken) {
+        Some(right) if right != wrong.taken => {
+            let shift = shift_text(right - wrong.taken);
+            let [all, of_day] = wrong.photos.map(|count| match count {
+                1 => "1 photo".to_owned(),
+                count => format!("{count} photos"),
+            });
+            let day = &time_text(wrong.taken)[..10];
+            for (label, only_day) in [
+                (format!("All {all} {shift}"), false),
+                (format!("Only {of_day} of {day}"), true),
+            ] {
+                let answer = Answer::CorrectClock(wrong.photo, right, only_day);
+                out.push(Suggestion::of(label, "", answer));
+            }
+        }
+        Some(_) => {}
+        None => {
+            let label = "Please write it like 2024-06-03 14:30".into();
+            out.push(Suggestion::of(label, "", Answer::Search(text.into())));
+        }
+    }
+    if wrong.is_corrected {
+        let label = "As the camera had it".into();
+        out.push(Suggestion::of(label, "", Answer::ResetClock(wrong.device)));
+    }
+    if out.is_empty() {
+        out.push(Suggestion::of(
+            "Leave it as it is".into(),
+            "",
+            Answer::Nothing,
+        ));
+    }
+    out
+}
+
 impl Picker {
     pub fn new(purpose: Purpose, title: String, text: String, known: &Fields, touch: bool) -> Self {
         let mut picker = Self {
@@ -389,6 +448,7 @@ impl Picker {
         self.suggestions = match &self.purpose {
             Purpose::Assign(_) => suggest(known, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
+            Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
             Purpose::Search => self.suggest_searches(),
             // The safe one is chosen at first, so Enter alone does no harm.
             Purpose::Sure(question, answer) => vec![
@@ -492,7 +552,9 @@ impl Picker {
                     None => Answer::AddKeyword(target, chosen.value.clone()),
                 })
             }
-            Purpose::Search | Purpose::Sure(..) => self.suggestions.get(row)?.answer.clone(),
+            Purpose::Search | Purpose::Sure(..) | Purpose::Clock(_) => {
+                self.suggestions.get(row)?.answer.clone()
+            }
             Purpose::SaveSearch(text) => {
                 let name = self.text.trim();
                 (!name.is_empty()).then(|| Answer::SaveSearch(text.clone(), name.to_owned(), false))
@@ -506,7 +568,9 @@ impl Picker {
 
     /// Letters, digits and signs on the screen, for those who have no other keyboard.
     fn letters(&self) -> &'static str {
-        if self.is_search() {
+        if let Purpose::Clock(_) = self.purpose {
+            "0123456789-:"
+        } else if self.is_search() {
             "abcdefghijklmnopqrstuvwxyz0123456789:-.,<>()★"
         } else {
             "abcdefghijklmnopqrstuvwxyz0123456789:"
@@ -582,6 +646,7 @@ impl Picker {
                 Purpose::Sure(..) => "",
                 Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::Keywords(_) => "Keyword",
+                Purpose::Clock(_) => "Date and time",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);

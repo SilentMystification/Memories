@@ -1,3 +1,4 @@
+use crate::clocks::Clock;
 use crate::column::Column;
 use crate::fields::Fields;
 use memories_core::{FolderId, PhotoId};
@@ -279,6 +280,8 @@ pub struct Snapshot {
     pub devices: Arc<Vec<Device>>,
     pub photos: Arc<Columns>,
     pub fields: Arc<Fields>,
+    /// The times in `photos` are corrected by these already.
+    pub clocks: Arc<Vec<Clock>>,
 }
 
 impl Snapshot {
