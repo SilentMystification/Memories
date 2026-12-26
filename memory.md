@@ -102,6 +102,8 @@ Short notes to find older decisions again. Newest first. Details are in the docu
   - The offline map shows coasts, borders and names of cities, and is a part of the program. No streets, no downloads.
   - Videos play on Windows first. On other systems, a button opens the player of the system until playing is built there.
   - Faces come last. Ask the user before adding a trained model, because it needs a larger program or a download.
+- 2026-12-26: "Consolidate Library" in the settings moves all photos from other folders into that of the library. Only clickable if there are any, and only possible with enough free space. Removing duplicates is a switch in its question, off at first. RAW + JPEG and JPEG + MPO are no duplicates.
+- 2026-12-26: texts and questions are one standard component with configurable buttons and texts, which fades in and out smoothly and can always be left without accepting. Use `dialog.rs` in `ui`.
 - 2026-12-26: attribution to an assistant in commits and pull requests is fine. Before, it was not wanted.
 - 2026-12-26: borders of small circles must not disappear when zooming out ("a jarring visual effect"). They get fainter with their size now: `far_ring` in `ui/src/viewer.rs`.
 - Simplified Technical English, without praise. Ask if something is not clear.

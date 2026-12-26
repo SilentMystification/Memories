@@ -4902,3 +4902,27 @@ fn a_question_fades_in_and_out() {
     let whole = (plain - seen[30]).max(1);
     assert!(steps.max().unwrap() * 2 <= whole + 2, "{seen:?}");
 }
+
+#[test]
+fn controls_behind_a_question_stay_as_they_are() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    test.tap_control(Mouse, SETTINGS);
+    test.tap_control(Mouse, MOTION);
+    test.tap_control(Mouse, CLOSE);
+    test.input(Input::Move(Mouse, 7, [400.0, 590.0]));
+    test.rest();
+    // Around the first button at the top left.
+    let shape = |t: &Test| -> Vec<bool> {
+        let green = t.green();
+        let ground = green(90, 100);
+        (0..80).map(|x| (green(x, 36) - ground).abs() > 6).collect()
+    };
+    let before = shape(&test);
+    test.viewer.ask_to_restore("backup.db".into(), None);
+    test.rest();
+    let during = shape(&test);
+    let changed = before.iter().zip(&during).filter(|(a, b)| a != b).count();
+    assert!(changed <= 4, "{changed}: {before:?} and {during:?}");
+}

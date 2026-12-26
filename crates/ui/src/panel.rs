@@ -907,13 +907,13 @@ fn outside_text(shared: &Shown) -> (String, bool) {
     }
 }
 
-/// Such as "1204 photos, 5.2 GB".
+/// Such as "1204 photos (5.2 GB)".
 pub fn amount_of(spread: &Spread) -> String {
     let photos = match spread.photos {
         1 => "1 photo".to_owned(),
         count => format!("{count} photos"),
     };
-    format!("{photos}, {}", crate::overlay::bytes(spread.bytes))
+    format!("{photos} ({})", crate::overlay::bytes(spread.bytes))
 }
 
 fn row_button(

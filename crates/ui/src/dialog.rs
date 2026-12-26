@@ -230,6 +230,9 @@ impl Dialog {
             scale: 0.9 + 0.1 * shown,
             opacity: shown,
         });
+        // Nothing shines through, or it could not be read well.
+        let color = ui.theme.surface;
+        ui.shapes.rounded(area, 16.0 * s, color);
         ui.surface(area, 16.0);
         let (left, inner) = (area.x + padding, width - 2.0 * padding);
         let mut y = area.y + padding / 2.0;

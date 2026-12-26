@@ -3443,10 +3443,11 @@ fn consolidate(shared: &Shared) -> Ask {
     }
     if CAN_REMOVE {
         ask = ask
-            .text(
-                "Without duplicates, the best version of each picture stays, and the others go \
-                 to the recycle bin. RAW + JPEG and JPEG + MPO always stay together.",
-            )
+            .text(format!(
+                "If you remove duplicates, the best version of each picture stays, and the \
+                 others go to the {}. RAW + JPEG and JPEG + MPO always stay together.",
+                review::BIN
+            ))
             .switch("Remove duplicates", "The best version stays", false);
     }
     let why = if spread.photos == 0 {

@@ -7,18 +7,18 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
 **How to work:** the items of this list may be merged into `main` once each is complete and tested; ask the user before any other push to `main`. Not testable in the cloud, so say so and leave it for the laptop: a real GPU and its speed, windows of Windows and macOS, Media Foundation, the recycle bin of Windows, and the photos of the user (Sony RAW, MPO).
 
-**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures) and `timeline` (with "On this day" and wrong camera clocks, format 14). Their notes are in `docs/handoff/`.
+**Finished on 2026-12-26 and merged:** `stereo-photos` (3D pictures), `timeline` (with "On this day" and wrong camera clocks, format 14), `remove-duplicates`, and "Consolidate Library". Their notes are in `docs/handoff/`.
 
-**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md` on that branch: `remove-duplicates`, `raw-reader` (Sony RAW) and `videos`. The two last ones both call their format of the catalog 14, which is taken now: give each its own step. Files of videos over 8.5 MB are hashed only in parts, so nothing may be removed because of that hash alone; `prune.rs` compares all bytes, keep it so.
+**Branches with features in work**, each with its own note in `docs/handoff/<branch>.md` on that branch: `raw-reader` (Sony RAW) and `videos`. The two last ones both call their format of the catalog 14, which is taken now: give each its own step. Files of videos over 8.5 MB are hashed only in parts, so nothing may be removed because of that hash alone; `prune.rs` compares all bytes, keep it so.
 
 **To try on the laptop, because the cloud cannot:**
 - 3D pictures by touch and on a real GPU, with files of cameras other than the Nintendo 3DS, and pairs with an EXIF orientation. Thin things in front, such as a wire net, still tear. Finding the distances took 165 to 380 ms, the goal was 100 ms.
 - The timeline with a finger and with 1M photos, and how it looks in narrow windows.
 - "On this day" over midnight and after the computer slept.
 - Correcting the clock with a real camera, and whether other programs read the date in exported JPEGs.
+- The review of duplicates with real copies and the real recycle bin of Windows, and the colors of its outlines on a real screen. The dates in the trash of Linux are in UTC.
+- Consolidate Library with real folders on two drives, above all from a USB drive or a memory card: moving between drives was only tested by its parts, because the cloud has one disk. **Have a backup of the photos before the first try.**
 - The rings of small groups while zooming out: they get fainter with their size now, and never vanish at once.
-
-**Consolidate Library**, wanted by the user on 2026-12-26, comes right after `remove-duplicates`: a button in the settings that moves all photos from other folders into the folder of the library. Only clickable if there are any. It opens a question that explains what happens and that it takes long, with a switch "Remove duplicates", off at first, that keeps the best version by the ranking of the colors in the review. RAW + JPEG and JPEG + MPO are never taken for duplicates. If the disk has too little free space, the button that starts it is greyed out and a text says why.
 
 **Next, in this order:**
 1. **A faster change from the thumbnail to the photo.** The user sees it and wants to never see it, for photos of any camera. `crates/codec/src/jpeg/cpu.rs` decodes one JPEG on all cores and is right, but **not used by the app yet**. On the busy laptop a 24 MP photo at half size took 394 ms with the decoder of today, 834 ms with this one on one thread and 222 ms on 16 (example `one_photo`). To do: measure on an idle computer, make one thread as fast as zune-jpeg (codes and values in one lookup, integers and fewer steps in `Decoder::block`), remove the byte stuffing in parallel, then use it for `Work::Original` with threads that belong to `crates/scheduler`, because of the rule about thread pools. Everything that it does not support goes to zune-jpeg.

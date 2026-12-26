@@ -43,6 +43,8 @@ pub struct Interaction {
     blockers: Vec<Rect>,
     /// The control under the mouse or a finger, and for how many seconds.
     touched: Option<(Id, f64)>,
+    /// Controls of the last frame that something was in front of.
+    behind: Vec<Id>,
 }
 
 /// How far a control shakes in logical pixels when the mouse reaches it, and how
@@ -97,7 +99,19 @@ impl Interaction {
             }
             busy |= *now != goal;
         }
-        reactions.retain(|id, _| self.targets.iter().any(|(other, _)| other == id));
+        // They stay as they are, or they would grow again once nothing is in front of them.
+        for id in &self.behind {
+            if let Some(now) = reactions.get_mut(id) {
+                *now -= *now * step;
+                if now.abs() < 0.01 {
+                    *now = 0.0;
+                }
+                busy |= *now != 0.0;
+            }
+        }
+        reactions.retain(|id, _| {
+            self.behind.contains(id) || self.targets.iter().any(|(other, _)| other == id)
+        });
         busy
     }
 
@@ -178,6 +192,8 @@ pub struct Widgets<'a> {
     /// Where a control that shakes is drawn. Text on it can be between two pixels.
     shaking: Option<Rect>,
     targets: Vec<(Id, Rect)>,
+    /// Controls that something is in front of now.
+    behind: Vec<Id>,
 }
 
 impl<'a> Widgets<'a> {
@@ -201,6 +217,7 @@ impl<'a> Widgets<'a> {
             steady: false,
             shaking: None,
             targets: Vec::new(),
+            behind: Vec::new(),
         }
     }
 
@@ -225,6 +242,7 @@ impl<'a> Widgets<'a> {
             self.interaction.focus = None;
         }
         self.interaction.targets = self.targets;
+        self.interaction.behind = self.behind;
         self.interaction.clicked = None;
         self.interaction.nudge = 0;
     }
@@ -232,7 +250,8 @@ impl<'a> Widgets<'a> {
     /// Nothing of the canvas below it can be reached, and none of the controls so far.
     pub fn block(&mut self, rect: Rect) {
         if !self.inert {
-            self.targets.clear();
+            let behind = std::mem::take(&mut self.targets);
+            self.behind.extend(behind.into_iter().map(|(id, _)| id));
             self.interaction.blockers.push(rect);
         }
     }
