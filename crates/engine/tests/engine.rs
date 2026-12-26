@@ -913,6 +913,24 @@ fn finds_photos_again_after_everything_moved() {
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 
+/// What was looked at, left and looked at again at once was sometimes never shown.
+#[test]
+fn an_original_comes_each_time_it_is_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos);
+    ui.until_imported(1);
+    let photo = ui.scene.snapshot.photos.id[0];
+    for _ in 0..1000 {
+        ui.engine.want(vec![want(photo, Source::Original(300))]);
+        ui.until("original", |ui| !ui.originals.is_empty());
+        ui.originals.clear();
+        ui.engine.want(Vec::new());
+    }
+}
+
 #[test]
 fn finds_identical_and_converted_copies() {
     let dir = tempfile::tempdir().unwrap();

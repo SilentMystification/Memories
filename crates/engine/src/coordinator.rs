@@ -248,7 +248,8 @@ pub(crate) enum Command {
     /// Photo and size of a read, and whether it was there.
     ThumbRead(PhotoId, ThumbSize, bool),
     /// Photo and requested size.
-    OriginalDone(PhotoId, u32),
+    /// With what would have cancelled it, by which it is known.
+    OriginalDone(PhotoId, u32, Arc<AtomicBool>),
     /// Files changed below these paths.
     DiskChanged(Vec<PathBuf>),
 }
@@ -2194,8 +2195,14 @@ impl Coordinator {
                     self.bump(photo, &want);
                 }
             }
-            Command::OriginalDone(photo, px) => {
+            Command::OriginalDone(photo, px, of) => {
                 let key = (photo, Source::Original(px));
+                let own = self.loading.get(&key).and_then(|own| own.stop.as_ref());
+                if !own.is_some_and(|own| Arc::ptr_eq(own, &of)) {
+                    // It was cancelled too late. If it was asked for again since, the new one is
+                    // still on its way, and if it will be, it has to come again.
+                    return;
+                }
                 self.loading.remove(&key);
                 self.wanted.remove(&key);
                 self.answered.insert(key);
