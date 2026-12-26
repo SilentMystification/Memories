@@ -702,7 +702,21 @@ pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
     let rows = search.run(&query);
     // Not after a space, because then the word is complete.
     let typing = !text.ends_with(char::is_whitespace);
-    let hints = match last(&query).filter(|_| typing) {
+    // "camera:" without anything behind it: what there is.
+    let filter = text.strip_suffix(':').map(|text| {
+        let from = text.rfind(|c: char| !c.is_alphanumeric()).map_or(0, |at| {
+            let after = text[at..].chars().next();
+            at + after.map_or(0, char::len_utf8)
+        });
+        Word {
+            text: String::new(),
+            phrase: false,
+            scope: plain(&text[from..]),
+            taken: None,
+            month: None,
+        }
+    });
+    let hints = match filter.as_ref().or_else(|| last(&query)).filter(|_| typing) {
         Some(word) => search.hints(word),
         None => Vec::new(),
     };
@@ -766,8 +780,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits) -> Vec<Examp
     let name = |name: &str| complete("", name).trim().to_owned();
     let year = |row: u32| {
         let taken = photos.taken[row as usize];
-        let text = crate::clock::time_text(taken);
-        (taken != NO_DATE).then(|| text.get(..4)?.parse().ok())?
+        (taken != NO_DATE).then(|| crate::onthisday::civil(taken.div_euclid(DAY)).0)
     };
     let mut ideas: Vec<(String, String)> = Vec::new();
     let mut idea = |text: String, note: &str| ideas.push((text, note.to_owned()));
@@ -1156,24 +1169,27 @@ impl Search<'_> {
 
     /// Complete names for a word that is being typed, the most frequent first.
     fn hints(&mut self, word: &Word) -> Vec<(String, u32)> {
-        if word.text.chars().count() < 2 {
+        let everything = word.text.is_empty() && !word.scope.is_empty();
+        if word.text.chars().count() < 2 && word.scope.is_empty() {
             return Vec::new();
         }
+        let fits = |name: &str| everything || word.fits(name, false);
         let snapshot = self.facts.snapshot;
         let mut names: HashMap<String, u32> = HashMap::new();
         let any = word.scope.is_empty();
-        if any
-            || snapshot
-                .fields
-                .fields
-                .iter()
-                .any(|f| plain(&f.name) == word.scope)
-        {
+        let own = |name: &str| {
+            let name = plain(name);
+            name == word.scope || format!("{name}s") == word.scope
+        };
+        let scoped = snapshot.fields.fields.iter().filter(|f| own(&f.name));
+        let scoped: Vec<u32> = scoped.map(|field| field.id).collect();
+        if any || !scoped.is_empty() {
             for value in snapshot
                 .fields
                 .values
                 .iter()
-                .filter(|v| word.fits(&v.name, false))
+                .filter(|v| fits(&v.name))
+                .filter(|v| any || scoped.contains(&v.field))
             {
                 let mut rows: Vec<u32> = self.facts.rows(value).collect();
                 rows.sort_unstable();
@@ -1185,22 +1201,34 @@ impl Search<'_> {
             let mut counts: HashMap<u32, u32> = HashMap::new();
             let devices = snapshot.photos.device.iter();
             devices.for_each(|device| *counts.entry(*device).or_default() += 1);
-            for device in snapshot
-                .devices
-                .iter()
-                .filter(|d| word.fits(&d.name, false))
-            {
+            for device in snapshot.devices.iter().filter(|d| fits(&d.name)) {
                 let count = counts.get(&device.id).copied().unwrap_or(0);
                 *names.entry(device.name.clone()).or_default() += count;
             }
         }
-        if any || word.scope == "place" {
-            for keys in self.place_keys() {
+        if word.scope == "is" {
+            for kind in IS.into_iter().filter(|kind| fits(kind)) {
+                let count = self.is(kind).iter().filter(|found| **found).count();
+                names.insert(kind.to_owned(), count as u32);
+            }
+        }
+        // Around cities, and a place at any level.
+        let levels = match word.scope.as_str() {
+            "" | "place" | "location" => 0..6,
+            "town" => 0..2,
+            "city" | "near" => 2..3,
+            "state" => 3..4,
+            "country" => 4..5,
+            "continent" => 5..6,
+            _ => 0..0,
+        };
+        if !levels.is_empty() {
+            for keys in &self.place_keys()[levels] {
                 let mut counts: HashMap<i64, u32> = HashMap::new();
                 let keys = keys.iter().flatten();
                 keys.for_each(|key| *counts.entry(*key).or_default() += 1);
                 for (key, count) in counts {
-                    if let Some(name) = memories_places::name(key).filter(|n| word.fits(n, false)) {
+                    if let Some(name) = memories_places::name(key).filter(|n| fits(n)) {
                         // The same city has photos at several levels.
                         let known = names.entry(name.to_owned()).or_default();
                         *known = count.max(*known);
@@ -1994,6 +2022,17 @@ mod tests {
         assert_eq!(run("hol").hints, [("Holiday".to_owned(), 1)]);
         assert_eq!(run("ca").hints[0], ("Canon EOS R5".to_owned(), 2));
         assert!(run("germany ").hints.is_empty(), "it is complete");
+        // What there is for a filter, before anything is typed.
+        let names = |text: &str| -> Vec<String> {
+            run(text).hints.into_iter().map(|(name, _)| name).collect()
+        };
+        assert_eq!(names("rome camera:")[0], "Canon EOS R5");
+        assert_eq!(names("person:"), ["Anna May"]);
+        assert_eq!(names("country:")[0], "Germany");
+        assert_eq!(names("is:pic"), ["picked"]);
+        assert_eq!(names("is:por"), ["portrait"]);
+        assert!(names("camera:a").iter().all(|name| name != "Anna May"));
+        assert!(names("nothing:").is_empty() && names(":").is_empty());
         assert_eq!(complete("canon ger", "Germany"), "canon Germany ");
         assert_eq!(
             complete("-camera:ca", "Canon EOS R5"),

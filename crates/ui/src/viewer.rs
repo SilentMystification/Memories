@@ -15,7 +15,6 @@ use crate::icons::Icon;
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
-use crate::promise;
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::photos::{
@@ -23,6 +22,7 @@ use crate::photos::{
     Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
+use crate::promise;
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
 use crate::resolve::{self, Resolving};
@@ -32,6 +32,7 @@ use crate::shared::Shared;
 use crate::slideshow::{self, Show};
 use crate::sorting::{self, Sorter};
 use crate::stereo::{Eyes, Mode};
+use crate::terms::Terms;
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
@@ -253,6 +254,8 @@ pub struct Viewer {
     /// What can be searched for in this library, as of the last time, and whether to ask.
     examples: Arc<Vec<Example>>,
     wants_examples: bool,
+    /// How searches are drawn, for the fields of the library as of the last scene.
+    terms: Terms,
     /// The user decides about photos that may be the same picture.
     resolving: Option<Resolving>,
     /// What was merged into a group, in front of everything.
@@ -376,6 +379,7 @@ impl Viewer {
             merges: None,
             examples: Default::default(),
             wants_examples: false,
+            terms: Terms::new(&Default::default()),
             editor: None,
             has_copied: false,
             show: None,
@@ -663,6 +667,7 @@ impl Viewer {
             }
         }
         self.choosing.renew(&scene);
+        self.terms = Terms::new(&scene.snapshot.fields);
         if let Some(own) = &mut self.merges {
             own.renew(&scene);
         }
@@ -4248,6 +4253,7 @@ impl Viewer {
                 }
             }
             Tool::LeaveSearch => shared.engine.search(""),
+            Tool::SearchFor(text) => shared.engine.search(&text),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
             Tool::Review => self.open_review(shared, None),
             Tool::Resolve => self.open_resolving(),
@@ -4508,6 +4514,7 @@ impl Viewer {
             choosing: self.choosing.is_on().then(|| self.choosing.len()),
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),
             found: self.scene.layout.groups.first().map_or(0, |all| all.count),
+            terms: &self.terms,
             possible: match self.scene.duplicates {
                 true => resolve::open_questions(&self.scene),
                 false => 0,

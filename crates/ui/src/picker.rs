@@ -3,24 +3,22 @@
 use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
+use crate::terms::{Terms, MEANINGS};
 use crate::text::erase_last;
-use crate::theme::{alpha, readable_on, Color};
+use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    complete_search, fields, group_path, groups_around, parse_time, search_filters, shift_text,
-    time_text, EditChange, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing,
-    Value, LONGEST_NOTE,
+    complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
+    EditChange, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value,
+    LONGEST_NOTE,
 };
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Logical pixels.
 const WIDTH: f32 = 440.0;
 const PADDING: f32 = 12.0;
-/// Beside the letters of a badge.
-const BADGE: f32 = 6.0;
 const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
 /// Of all that fit. More can be reached with the arrow keys, or by typing more.
@@ -188,61 +186,6 @@ impl Suggestion {
     }
 }
 
-/// What a part of a search is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Piece {
-    /// Such as `near:` or `camera:`, which tells where to look for the value behind it.
-    Filter,
-    /// "or", "not" and "-", between terms.
-    Link,
-    Value,
-}
-
-/// The parts of a search. Together they are the whole text.
-fn pieces<'a>(text: &'a str, filters: &[String]) -> Vec<(Piece, &'a str)> {
-    let mut out: Vec<(Piece, &str)> = Vec::new();
-    let mut from = 0;
-    let mut cut = |piece, start: usize, end: usize| {
-        if from < start {
-            out.push((Piece::Value, &text[from..start]));
-        }
-        if start < end {
-            out.push((piece, &text[start..end]));
-        }
-        from = end;
-    };
-    let (mut word, mut quoted) = (0, false);
-    for (at, c) in text.char_indices().chain([(text.len(), ' ')]) {
-        let end = (at + c.len_utf8()).min(text.len());
-        let own = || text[word..at].to_lowercase();
-        match c {
-            '"' => (quoted, word) = (!quoted, end),
-            _ if quoted => {}
-            ':' => {
-                if filters.contains(&own()) {
-                    cut(Piece::Filter, word, end);
-                }
-                word = end;
-            }
-            '-' | '!' if at == word => {
-                cut(Piece::Link, at, end);
-                word = end;
-            }
-            c if !c.is_alphanumeric() => {
-                let before = text[..word].chars().next_back();
-                let alone = before.is_none_or(|c| c.is_whitespace() || c == '(');
-                if alone && ["or", "not"].contains(&own().as_str()) && c.is_whitespace() {
-                    cut(Piece::Link, word, at);
-                }
-                word = end;
-            }
-            _ => {}
-        }
-    }
-    cut(Piece::Value, text.len(), text.len());
-    out
-}
-
 /// What the engine found for a text.
 #[derive(Default)]
 struct Results {
@@ -261,9 +204,7 @@ pub struct Picker {
     keyboard: bool,
     results: Results,
     examples: Arc<Vec<Example>>,
-    /// See [`search_filters`], and the colors of their badges.
-    filters: Vec<String>,
-    colors: HashMap<String, Color>,
+    terms: Terms,
     fade: Fade,
     /// Seconds since the last letter, for the blinking cursor.
     idle: f64,
@@ -590,8 +531,7 @@ impl Picker {
             keyboard: touch,
             results: Results::default(),
             examples: Default::default(),
-            filters: search_filters(known),
-            colors: crate::badges::colors(known),
+            terms: Terms::new(known),
             fade: Fade::new(OPENING),
             idle: 0.0,
         };
@@ -646,6 +586,11 @@ impl Picker {
             count => format!("Show {count} photos"),
         };
         let mut out = vec![Suggestion::of(show, "", Answer::Found)];
+        if let Some((text, name)) = self.terms.corrected(&self.text) {
+            let label = format!("Did you mean {name}:?");
+            let note = "This filter does not exist";
+            out.push(Suggestion::of(label, note, Answer::Search(text)));
+        }
         // What the user has searched for before and begins like this.
         let small = self.text.trim_start().to_lowercase().replace('"', "");
         let habits = self.examples.iter().filter(|example| {
@@ -665,6 +610,22 @@ impl Picker {
         };
         let mut names: Vec<&(String, u32)> = self.results.names.iter().collect();
         names.sort_by_key(|(name, _)| std::cmp::Reverse(used(name)));
+        // A filter that begins like the last word.
+        let start = self.text.rfind(|c: char| !c.is_alphanumeric());
+        let start = start.map_or(0, |at| {
+            at + self.text[at..].chars().next().map_or(0, char::len_utf8)
+        });
+        let word = self.text[start..].to_lowercase();
+        let quoted = self.text.matches('"').count() % 2 == 1;
+        let filter = MEANINGS.iter().filter(|(name, _)| name.starts_with(&word));
+        for (name, note) in filter
+            .filter(|_| word.chars().count() > 1 && !quoted)
+            .take(2)
+        {
+            let text = format!("{}{name}:", &self.text[..start]);
+            let label = format!("{name}:");
+            out.push(Suggestion::of(label, note, Answer::Search(text)));
+        }
         let room = (MOST_ROWS - 1).saturating_sub(out.len());
         for (name, count) in names.into_iter().filter(|_| known).take(room) {
             let text = complete_search(&self.text, name);
@@ -915,14 +876,14 @@ impl Picker {
         );
         let (size, middle) = (16.0 * s, field.center()[1]);
         let search = self.is_search();
-        let badges = pieces(&self.text, &self.filters)
-            .iter()
-            .filter(|(piece, _)| *piece == Piece::Filter)
-            .count();
-        let badges = if search { badges } else { 0 };
         let room = inner - 28.0 * s;
         // The end stays visible, because that is where letters are added.
-        let most = (room - badges as f32 * 2.0 * BADGE * s).max(room / 2.0);
+        let plain = ui.text.width(&self.text, size);
+        let more = match search {
+            true => self.terms.width(ui.text, &self.text, size, s) - plain,
+            false => 0.0,
+        };
+        let most = (room - more).max(room / 2.0);
         let shown_text = ui.text.last_part(&self.text, size, most);
         let mut end = ui.text.width(shown_text, size);
         let text_x = left + 12.0 * s;
@@ -944,27 +905,8 @@ impl Picker {
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
         } else if search {
-            // "near:" tells how to look for what follows, so it is a badge of its own.
-            let mut x = text_x;
-            for (piece, part) in pieces(shown_text, &self.filters) {
-                let mut wide = ui.text.width(part, size);
-                let mut start = x;
-                let mut ink = match piece {
-                    Piece::Link => alpha(theme.ink, 0.6),
-                    _ => theme.ink,
-                };
-                if piece == Piece::Filter {
-                    wide += 2.0 * BADGE * s;
-                    start += BADGE * s;
-                    let name = part.trim_end_matches(':').to_lowercase();
-                    let color = self.colors.get(&name).copied().unwrap_or(theme.accent);
-                    ink = readable_on(color);
-                    let back = Rect::new(x, middle - 13.0 * s, wide - 1.0 * s, 26.0 * s);
-                    ui.shapes.rounded(back, 7.0 * s, color);
-                }
-                ui.text.draw(ui.shapes, part, start, middle, size, ink);
-                x += wide;
-            }
+            let at = [text_x, middle];
+            let x = self.terms.draw(ui, shown_text, at, 16.0, room + 8.0 * s);
             end = x - text_x;
             // What the Tab key would add.
             if let Some(rest) = self.rest() {
@@ -1016,6 +958,36 @@ impl Picker {
                     s => format!("Create “{}” in “{}”", s.value, s.field),
                 };
                 let icon = suggestion.new.then_some(Icon::Plus);
+                let search = matches!(suggestion.answer, Some(Answer::Search(_)));
+                if search && self.is_search() {
+                    // As it looks where it is typed.
+                    let (clicked, reaction) = ui.target(id, rect);
+                    let (rect, highlight) = ui.alive(rect, reaction);
+                    let fill = alpha(ui.theme.ink, 0.08 + highlight);
+                    let line = if first + i == self.selected {
+                        1.5 * s
+                    } else {
+                        0.0
+                    };
+                    ui.shapes
+                        .bordered(rect, 12.0 * s, fill, line, ui.theme.accent);
+                    let (x, room) = (rect.x + 14.0 * s, rect.w - 28.0 * s);
+                    let center = rect.center()[1];
+                    let up = if suggestion.note.is_empty() {
+                        0.0
+                    } else {
+                        9.0 * s
+                    };
+                    self.terms.draw(ui, &label, [x, center - up], 14.0, room);
+                    if !suggestion.note.is_empty() {
+                        ui.label(&suggestion.note, x, center + 13.0 * s, room, 11.0, 0.7);
+                    }
+                    if clicked {
+                        answer = self.answer_with(first + i);
+                    }
+                    y += row + gap;
+                    continue;
+                }
                 if suggestion.note.is_empty() {
                     ui.button(id, rect, icon, &label, first + i == self.selected)
                 } else {
@@ -1247,32 +1219,6 @@ mod tests {
         picker.clear(&known);
         picker.typed("BEACH", &known);
         assert_eq!(labels(&picker), ["Beach"], "not a second one");
-    }
-
-    #[test]
-    fn words_that_tell_how_to_look_are_badges() {
-        let filters = search_filters(&known());
-        let all = |text, wanted| -> Vec<&str> {
-            let all = pieces(text, &filters);
-            assert_eq!(all.iter().map(|p| p.1).collect::<String>(), text);
-            let fits = all.into_iter().filter(|(piece, _)| *piece == wanted);
-            fits.map(|(_, own)| own).collect()
-        };
-        let badges = |text| all(text, Piece::Filter);
-        assert_eq!(badges("near:paris,50km 2019"), ["near:"]);
-        assert_eq!(
-            badges("rome (Camera:sony or -lens:50mm)"),
-            ["Camera:", "lens:"]
-        );
-        assert_eq!(badges("place:\"New: York\" is:"), ["place:", "is:"]);
-        // A field of the user, and a mistake.
-        assert_eq!(badges("person:anna camrea:sony"), ["person:"]);
-        for text in ["12", ": \"a:b\" \"near:x\"", "", "ä:ö \"", "::", "near"] {
-            assert!(badges(text).is_empty(), "{text}");
-        }
-        let links = |text| all(text, Piece::Link);
-        assert_eq!(links("rome or -winter not cats"), ["or", "-", "not"]);
-        assert!(links("orange knot x-ray \"a or b\" is:or").is_empty());
     }
 
     #[test]

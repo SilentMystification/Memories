@@ -190,10 +190,13 @@ impl Test {
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
+        // Shorter while one works on a test.
+        let most = std::env::var("MEMORIES_WAIT").ok();
+        let most = most.and_then(|most| most.parse().ok()).unwrap_or(120);
         while !done(self) {
             let frame = Instant::now();
             assert!(
-                start.elapsed() < Duration::from_secs(120),
+                start.elapsed() < Duration::from_secs(most),
                 "timed out: {what}, with {} photos, {:?}, {:?}, {:?}",
                 self.viewer.scene().base.len(),
                 self.shared.notices().collect::<Vec<_>>(),
@@ -2407,14 +2410,48 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.rest();
     test.until("the whole word", |t| t.viewer.scene().search == "Winter ");
     assert_eq!(test.shown(), 1);
-    std::fs::write("/tmp/x.rgba", test.bytes()).unwrap();
+
+    // One term is taken away, and what is left stays.
+    const TERMS: u64 = 1900;
     test.input(Input::Key(Key::Search));
     test.write("keyword:hol");
-    test.until("two", |t| t.shown() == 2);
+    test.until("both words", |t| t.shown() == 0);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    for (kind, text, count) in [(Touch, "keyword:hol", 2), (Mouse, "", 9)] {
+        assert_eq!(test.there(TERMS + 1), count == 2);
+        test.tap_control(kind, TERMS);
+        test.until("without it", |t| {
+            t.viewer.scene().search == text && t.shown() == count
+        });
+        test.rest();
+    }
+    assert!(!test.there(LEAVE_SEARCH) && !test.there(TERMS));
+
+    // A mistake in a filter, and what there is for one.
+    test.input(Input::Key(Key::Search));
+    test.write("keywrd:");
+    test.until("the news", |t| t.viewer.scene().search == "keywrd:");
     for _ in 0..20 {
         test.frame();
     }
-    std::fs::write("/tmp/y.rgba", test.bytes()).unwrap();
+    test.input(Input::Key(Key::Tab(false)));
+    test.until("the right one", |t| t.viewer.scene().search == "keyword:");
+    for _ in 0..20 {
+        test.frame();
+    }
+    test.input(Input::Key(Key::Tab(false)));
+    // The one that was searched for before, although others have more photos.
+    test.until("a keyword", |t| {
+        t.viewer.scene().search == "keyword:Winter "
+    });
+    test.until("one", |t| t.shown() == 1);
+    test.write("not camera:x near:rome");
+    for _ in 0..40 {
+        test.frame();
+    }
+    test.input(Input::Key(Key::Escape));
+    test.rest();
 }
 
 #[test]
@@ -2902,7 +2939,9 @@ const PLACE: u64 = 3204;
 
 #[test]
 fn a_new_user_is_welcomed_until_there_is_a_folder() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
     let gone = |t: &Test, id| t.viewer.target_rect(id).is_none();
     assert!(gone(&test, WELCOME_FOLDER) && gone(&test, WELCOME_IMPORT));
     let folder = test.shared.folders()[0].id;
@@ -2919,7 +2958,6 @@ fn a_new_user_is_welcomed_until_there_is_a_folder() {
     assert_eq!(test.viewer.scene().snapshot.folder(folder), None);
     // Before anything else, what the author promises. Nothing of it is cut off anywhere.
     assert!(gone(&test, WELCOME_FOLDER) && gone(&test, WELCOME_IMPORT));
-    std::fs::write("/tmp/p.rgba", test.bytes()).unwrap();
     test.read_promise(Touch);
     for kind in [Touch, Mouse] {
         test.tap_control(kind, WELCOME_FOLDER);

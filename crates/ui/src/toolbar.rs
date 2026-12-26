@@ -1,7 +1,9 @@
 //! The buttons that float above the photos, and lines that say what is shown.
 
+use crate::icons;
 use crate::icons::Icon;
-use crate::theme::FILTER;
+use crate::terms::{split, without, Terms};
+use crate::theme::{alpha, mix, readable_on, FILTER};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::CAN_REMOVE;
@@ -12,6 +14,9 @@ const SHOW_ALL: Id = 902;
 const LEAVE_DUPLICATES: Id = 904;
 const REVIEW: Id = 1412;
 const RESOLVE: Id = 1445;
+/// One for each term of the search.
+pub const TERMS: Id = 1900;
+const MOST_TERMS: usize = 20;
 const SEARCH: Id = 1100;
 const CHOOSE: Id = 1101;
 const CHOSEN: Id = 1102;
@@ -27,6 +32,8 @@ const MARGIN: f32 = 12.0;
 const GAP: f32 = 8.0;
 /// Of a line with text, at most, and at least if it is beside the buttons.
 const LINE: [f32; 2] = [320.0, 200.0];
+/// The most for what is searched for.
+const SEARCHED: f32 = 620.0;
 /// Least width with room for all buttons. In narrower windows, the bar with all months is
 /// shown and hidden in the settings.
 const ROOMY: f32 = 420.0;
@@ -35,7 +42,7 @@ const ROOMY: f32 = 420.0;
 const WIDE: f32 = 900.0;
 
 /// What was pressed.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Tool {
     AddFolder,
     ShowAll,
@@ -53,6 +60,8 @@ pub enum Tool {
     /// Asks what to do with the chosen photos, in a menu at this place.
     Chosen(Point),
     LeaveSearch,
+    /// These words instead.
+    SearchFor(String),
     LeaveDuplicates,
     /// Go through the duplicates to remove some.
     Review,
@@ -76,6 +85,8 @@ pub struct Toolbar<'a> {
     /// Only what these words find is shown.
     pub search: Option<&'a str>,
     pub found: u32,
+    /// How it is drawn.
+    pub terms: &'a Terms,
     /// Only pictures with copies are shown, and how many.
     pub duplicates: Option<usize>,
     /// Pairs that may be the same picture.
@@ -207,16 +218,104 @@ impl Toolbar<'_> {
             (possible, RESOLVE, false, Tool::Resolve),
         ] {
             let Some(label) = label else { continue };
+            if let Some(text) = self.search.filter(|_| id == LEAVE_SEARCH) {
+                // Not all photos are there, which must not be overlooked.
+                // Wider than the others, and below the buttons if there is more room.
+                let room = inside.w - 2.0 * margin;
+                let most = (SEARCHED * s).min(room);
+                let own = match beside >= most {
+                    true => Rect { w: most, ..line },
+                    false => Rect {
+                        x: inside.x + margin,
+                        y: line.y.max(top + target + margin),
+                        w: most,
+                        h: line.h,
+                    },
+                };
+                line.y = own.y;
+                tool = self.filter_box(ui, own, text).or(tool);
+                line.y += target + margin;
+                continue;
+            }
             ui.surface(line, 14.0);
-            // Not all photos are there, which must not be overlooked.
-            let clicked = match id == LEAVE_SEARCH {
-                true => ui.strong_button(id, line, &label, FILTER),
-                false => ui.button(id, line, None, &label, main),
-            };
-            if clicked {
+            if ui.button(id, line, None, &label, main) {
                 tool = Some(what);
             }
             line.y += target + margin;
+        }
+        tool
+    }
+
+    /// What is searched for, each term with a cross that takes it away, and a button that
+    /// takes away all.
+    fn filter_box(&self, ui: &mut Widgets, line: Rect, text: &str) -> Option<Tool> {
+        let s = ui.scale;
+        let gap = 6.0 * s;
+        ui.surface(line, 14.0);
+        ui.shapes.rounded(line, 14.0 * s, FILTER);
+        let mut tool = None;
+        let white = readable_on(FILTER);
+        // From the right: how many there are, and all of them again.
+        let all = format!("{}  ·  Show all", self.found);
+        let wide = ui.text.width(&all, 13.0 * s) + 24.0 * s;
+        let end = Rect::new(line.x + line.w - wide, line.y, wide, line.h);
+        let (clicked, reaction) = ui.target(LEAVE_SEARCH, end);
+        let back = end.inset(4.0 * s);
+        let light = alpha(white, 0.14 + 0.12 * reaction.max(0.0));
+        ui.shapes.rounded(back, 10.0 * s, light);
+        let y = line.center()[1];
+        let ink = end.x + 12.0 * s;
+        ui.text.draw(ui.shapes, &all, ink, y, 13.0 * s, white);
+        if clicked {
+            tool = Some(Tool::LeaveSearch);
+        }
+        let mut x = line.x + 12.0 * s;
+        let title = "Filtered by:";
+        ui.text.draw(ui.shapes, title, x, y, 13.0 * s, white);
+        x += ui.text.width(title, 13.0 * s) + 10.0 * s;
+
+        let terms = split(text);
+        let room = end.x - gap - x;
+        let widths: Vec<f32> = terms
+            .iter()
+            .map(|term| {
+                let own = self.terms.width(ui.text, &text[term.clone()], 14.0 * s, s);
+                (own + 36.0 * s).max(TARGET * s)
+            })
+            .collect();
+        let whole = widths.iter().map(|wide| wide + gap).sum::<f32>();
+        // The first ones that fit. A single one is shortened.
+        let mut left = room;
+        let more = 34.0 * s;
+        for (i, (term, wide)) in terms.iter().zip(&widths).enumerate().take(MOST_TERMS) {
+            let last = i + 1 == terms.len();
+            let most = if last || whole <= room {
+                left
+            } else {
+                left - more
+            };
+            if *wide > most && i > 0 || most < TARGET * s {
+                let rest = format!("+{}", terms.len() - i);
+                ui.text
+                    .draw(ui.shapes, &rest, x + 4.0 * s, y, 13.0 * s, white);
+                break;
+            }
+            let wide = wide.min(most);
+            let rect = Rect::new(x, line.y, wide, line.h);
+            let (clicked, reaction) = ui.target(TERMS + i as Id, rect);
+            let chip = Rect::new(x, line.y + 6.0 * s, wide, line.h - 12.0 * s);
+            let fill = mix(ui.theme.surface, ui.theme.ink, 0.10 * reaction.max(0.0));
+            ui.shapes.rounded(chip, 9.0 * s, fill);
+            let own = &text[term.clone()];
+            self.terms
+                .draw(ui, own, [x + 9.0 * s, y], 14.0, wide - 36.0 * s);
+            let cross = [x + wide - 14.0 * s, y];
+            icons::draw(ui.shapes, Icon::Close, cross, 5.0 * s, 0.0, ui.theme.ink);
+            if clicked {
+                tool = Some(Tool::SearchFor(without(text, term)));
+            }
+            x += wide + gap;
+            left -= wide + gap;
         }
         tool
     }

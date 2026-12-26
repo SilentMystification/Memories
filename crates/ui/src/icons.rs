@@ -43,6 +43,14 @@ pub enum Icon {
     Shuffle,
     /// A place on a map.
     Pin,
+    /// For filters of the search.
+    Clock,
+    Camera,
+    Lens,
+    Folder,
+    Note,
+    Star,
+    Tag,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -165,6 +173,67 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             points.push([0.0, 0.95]);
             path(&points);
             path(&[[0.0, -0.34], [0.0, -0.32]]);
+        }
+        Icon::Clock => {
+            path(&arc(0.85, 0.0, TAU));
+            path(&[[0.0, -0.5], [0.0, 0.05], [0.4, 0.25]]);
+        }
+        Icon::Camera => {
+            path(&[
+                [-0.95, -0.4],
+                [-0.45, -0.4],
+                [-0.25, -0.7],
+                [0.25, -0.7],
+                [0.45, -0.4],
+                [0.95, -0.4],
+                [0.95, 0.7],
+                [-0.95, 0.7],
+                [-0.95, -0.4],
+            ]);
+            let circle = arc(0.33, 0.0, TAU);
+            path(
+                &circle
+                    .iter()
+                    .map(|[x, y]| [*x, y + 0.13])
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Icon::Lens => {
+            path(&arc(0.88, 0.0, TAU));
+            path(&arc(0.42, 0.0, TAU));
+        }
+        Icon::Folder => path(&[
+            [-0.9, 0.7],
+            [-0.9, -0.65],
+            [-0.3, -0.65],
+            [-0.05, -0.38],
+            [0.9, -0.38],
+            [0.9, 0.7],
+            [-0.9, 0.7],
+        ]),
+        Icon::Note => {
+            for (y, end) in [(-0.55, 0.85), (0.0, 0.85), (0.55, 0.25)] {
+                path(&[[-0.85, y], [end, y]]);
+            }
+        }
+        Icon::Star => {
+            let points = (0..=10).map(|i| {
+                let radius = if i % 2 == 0 { 0.98 } else { 0.42 };
+                let angle = (i as f32 * 36.0 - 90.0).to_radians();
+                [radius * angle.cos(), radius * angle.sin()]
+            });
+            path(&points.collect::<Vec<_>>());
+        }
+        Icon::Tag => {
+            path(&[
+                [-0.85, -0.85],
+                [0.05, -0.85],
+                [0.9, 0.0],
+                [0.0, 0.9],
+                [-0.85, 0.05],
+                [-0.85, -0.85],
+            ]);
+            path(&[[-0.4, -0.42], [-0.39, -0.42]]);
         }
         Icon::Shuffle => {
             for side in [-1.0, 1.0] {

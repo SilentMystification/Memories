@@ -26,19 +26,16 @@ fn in_year(year: i64, month: i64, day: i64) -> i64 {
 
 /// Year, month and day of a day since 1970.
 pub(crate) fn civil(day: i64) -> (i64, i64, i64) {
-    // Never too late by more than a year.
-    let mut year = 1970 + day.div_euclid(366);
-    while days(year + 1, 1, 1) <= day {
-        year += 1;
-    }
-    while days(year, 1, 1) > day {
-        year -= 1;
-    }
-    let month = (1..=12)
-        .rev()
-        .find(|month| days(year, *month, 1) <= day)
-        .unwrap_or(1);
-    (year, month, day - days(year, month, 1) + 1)
+    // The calendar repeats every 400 years. Counted from March on, so that a February 29 is
+    // the last day of a year. No loop, because damaged files can have any date.
+    let day = day.saturating_add(719_468);
+    let (era, day) = (day.div_euclid(146_097), day.rem_euclid(146_097));
+    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
+    let day = day - (365 * year + year / 4 - year / 100);
+    let month = (5 * day + 2) / 153;
+    let of_month = day - (153 * month + 2) / 5 + 1;
+    let month = if month < 10 { month + 3 } else { month - 9 };
+    (year + era * 400 + (month <= 2) as i64, month, of_month)
 }
 
 /// For each photo, whether it was taken on this day in an earlier year. `today` is in days
@@ -91,6 +88,20 @@ mod tests {
             .collect();
         let rows = find(taken.iter().copied(), days(today.0, today.1, today.2));
         (0..all.len()).filter(|i| rows[*i]).collect()
+    }
+
+    #[test]
+    fn any_day_is_taken_apart_at_once() {
+        // Every day of a thousand years, forth and back.
+        for day in days(1500, 1, 1)..days(2500, 1, 1) {
+            let (year, month, of_month) = civil(day);
+            assert!((1..=12).contains(&month) && (1..=31).contains(&of_month));
+            assert_eq!(days(year, month, of_month), day);
+        }
+        // Such as that of photos without a date.
+        for day in [i64::MIN / 86_400, i64::MIN, i64::MAX] {
+            assert!((1..=12).contains(&civil(day).1));
+        }
     }
 
     #[test]
