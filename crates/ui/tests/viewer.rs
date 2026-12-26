@@ -4741,6 +4741,46 @@ impl Test {
 }
 
 #[test]
+fn a_long_menu_has_more_pages_in_a_small_window() {
+    /// From menu.rs.
+    const MORE: u64 = 1724;
+    let Some(mut test) = Test::new() else { return };
+    test.viewer.resize([320.0, 320.0], 1.0);
+    // Most of the window is beyond the edge of the screen.
+    test.viewer.set_off_screen([0.0, 0.0, 120.0, 150.0]);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.input(Input::Secondary(test.viewer.photo_position(0)));
+    test.rest();
+    assert!(
+        test.viewer.has_popup(),
+        "{:?}",
+        test.viewer.photo_position(0)
+    );
+    assert!(
+        test.there(MORE) && test.there(MENU_PHOTO),
+        "{:?}",
+        test.viewer.targets()
+    );
+    let mut seen = std::collections::BTreeSet::<u64>::new();
+    let mut pages = 0;
+    while pages == 0 || !test.there(MENU_PHOTO) {
+        seen.extend(test.viewer.targets().into_iter().map(|(id, _)| id));
+        let entry = test.center(MORE);
+        test.input(Input::Down(Touch, 7, entry));
+        test.input(Input::Up(Touch, 7, entry));
+        test.rest();
+        assert!(test.viewer.has_popup(), "it stays open");
+        pages += 1;
+        assert!(pages < 9);
+    }
+    assert!(pages > 1);
+    for id in [MENU_PHOTO, MENU_DETAILS, MENU_EDIT, MENU_GROUP_WINDOW] {
+        assert!(seen.contains(&id), "{id} is on no page");
+    }
+}
+
+#[test]
 fn a_series_of_exposures_opens_from_the_menu() {
     /// From menu.rs.
     const BRACKET: u64 = 1721;
@@ -5661,8 +5701,23 @@ fn a_known_lens_is_corrected_in_the_editor() {
     // The same for many from the menu, and undone.
     test.input(Input::Key(Key::Undo));
     test.until("the original", |t| t.edit_of(known).is_none());
-    test.open(known);
-    test.input(Input::Secondary([400.0, 300.0]));
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.input(Input::Wheel([400.0, 330.0], -3.0));
+    test.rest();
+    test.input(Input::Key(Key::Select));
+    let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
+    test.input(Input::Down(Mouse, 7, corners[0]));
+    for corner in corners {
+        test.input(Input::Move(Mouse, 7, corner));
+    }
+    test.input(Input::Up(Mouse, 7, corners[3]));
+    test.rest();
+    // One of the others can be behind the buttons.
+    let photo = test.viewer.scene().photo_id(known);
+    let chosen = test.viewer.chosen();
+    assert!(chosen.len() > 1 && chosen.contains(&photo), "{chosen:?}");
+    test.input(Input::Secondary(test.viewer.photo_position(known)));
     test.rest();
     let entry = test.center(CORRECT_LENS);
     test.input(Input::Down(Mouse, 7, entry));

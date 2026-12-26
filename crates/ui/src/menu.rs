@@ -19,6 +19,8 @@ pub struct Menu {
     /// How many photos are chosen, if this is about all of them.
     many: usize,
     entries: Vec<Entry>,
+    /// Of the entries, if the window is too small for all of them.
+    page: usize,
     /// Offers new windows besides new tabs, and what was copied from another photo.
     offers: [bool; 2],
     fade: Fade,
@@ -94,6 +96,8 @@ pub enum Choice {
     Flag(usize, Option<bool>),
     /// All exposures of the same picture.
     Bracket(usize),
+    /// The rest of the menu. Never leaves it.
+    More,
     /// Shows one picture that is made of all exposures, or not.
     Merge(usize, bool),
     /// All photos of the same burst.
@@ -115,6 +119,7 @@ const ASSIGN_PHOTO: Id = 916;
 const ASSIGN_GROUP: Id = 917;
 const RENAME: Id = 918;
 pub const NEST: Id = 1720;
+const MORE: Id = 1724;
 pub const BRACKET: Id = 1721;
 pub const MERGE: Id = 1722;
 const DELETE: Id = 919;
@@ -156,6 +161,8 @@ const CAN_EXPORT: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
+/// Least width of a column in a small window.
+const NARROWEST: f32 = 66.0;
 /// Seconds to open completely.
 const OPENING: f64 = 0.22;
 /// Size when it starts to appear.
@@ -179,6 +186,7 @@ impl Menu {
             group,
             many,
             entries,
+            page: 0,
             offers,
             fade: Fade::new(OPENING),
         })
@@ -282,8 +290,11 @@ impl Menu {
                     let label = format!("Paste changes to {what}");
                     add(PASTE_EDIT, &label, Choice::PasteEdit(index));
                 }
-                let label = format!("Correct the lens of {what}");
-                add(CORRECT_LENS, &label, Choice::CorrectLens(index));
+                // For a single one it is in the editor.
+                if many > 1 {
+                    let label = format!("Correct the lens of {what}");
+                    add(CORRECT_LENS, &label, Choice::CorrectLens(index));
+                }
                 if chosen() {
                     let choice = Choice::ResetEdit(index);
                     add(RESET_EDIT, "Back to the original", choice);
@@ -415,6 +426,17 @@ impl Menu {
         let count = self.entries.len();
         // Beside each other if they do not fit below each other.
         let fitting = ((h - gap) / (row + gap)).floor().max(1.0) as usize;
+        // Never narrower than a finger. What does not fit then is on another page.
+        let most = ((w - gap) / (NARROWEST * s + gap)).floor().max(1.0) as usize;
+        let pages = match count <= fitting * most {
+            true => 1,
+            false => count.div_ceil((fitting * most - 1).max(1)),
+        };
+        let each = count.div_ceil(pages);
+        self.page %= pages;
+        let first = self.page * each;
+        let more = (pages > 1) as usize;
+        let count = each.min(count - first) + more;
         let columns = count.div_ceil(fitting).max(1);
         let lines = count.div_ceil(columns);
         let width = (WIDTH * s * columns as f32).min(w);
@@ -438,7 +460,11 @@ impl Menu {
         ui.shapes.effect(effect);
         ui.surface(area, 16.0);
         let mut chosen = None;
-        for (i, entry) in self.entries.iter().enumerate() {
+        let mut turn = false;
+        let shown = self.entries.iter().skip(first).take(count - more);
+        let last = Entry::Button(MORE, "More…".into(), Choice::More);
+        let shown = shown.chain((more > 0).then_some(&last));
+        for (i, entry) in shown.enumerate() {
             // One entry after the other, all within the opening time.
             let own = self.fade.shown_after(0.4 * i as f32 / count as f32);
             ui.shapes.effect(Effect {
@@ -451,7 +477,10 @@ impl Menu {
             match entry {
                 Entry::Button(id, label, choice) => {
                     if ui.button(*id, rect, None, label, false) {
-                        chosen = Some(*choice);
+                        match choice {
+                            Choice::More => turn = true,
+                            choice => chosen = Some(*choice),
+                        }
                     }
                 }
                 Entry::Stars(photo, stars) => {
@@ -540,6 +569,7 @@ impl Menu {
                 }
             }
         }
+        self.page += turn as usize;
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
         chosen

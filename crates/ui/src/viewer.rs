@@ -2616,6 +2616,7 @@ impl Viewer {
                 photos.retain(|photo| self.scene.snapshot.photos.edit(*photo).merged);
                 shared.engine.edit(photos, EditChange::Merged(false));
             }
+            Choice::More => {}
             Choice::Bracket(index) => {
                 let shots = self.scene.brackets.get(&self.scene.photo_id(index));
                 let view = View {
