@@ -827,9 +827,10 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
         }
     };
     let offline: Vec<_> = snapshot.folders.iter().filter(|f| f.offline).collect();
+    let shots = Shots::find(photos, shown, &key);
     let mut known: Vec<(u128, u32)> = shown
         .iter()
-        .map(|&row| (key(row), row))
+        .map(|&row| (shots.key(row, key(row)), row))
         .filter(|(key, _)| *key != 0)
         .collect();
     known.sort_unstable();
@@ -861,6 +862,70 @@ fn without_copies(snapshot: &Snapshot, shown: &[u32]) -> (Vec<u32>, HashMap<u32,
     }
     let once = shown.iter().filter(|row| !hidden.contains(row));
     (once.copied().collect(), versions)
+}
+
+/// Joins the RAW file of a shot, and the one for 3D, with its picture. They do not have to
+/// look alike: the picture is often an edited one in another folder.
+#[derive(Default)]
+struct Shots {
+    /// Keys that count as another one.
+    same: HashMap<u128, u128>,
+    /// Rows without a key that got one.
+    new: HashMap<u32, u128>,
+}
+
+impl Shots {
+    fn find(photos: &Columns, shown: &[u32], key: &dyn Fn(u32) -> u128) -> Self {
+        let role = |row: u32| photos.kinds[row as usize][0].role();
+        let shot = |row: u32| {
+            let i = row as usize;
+            let known = photos.taken[i] != NO_DATE && photos.device[i] != NO_DEVICE;
+            known.then_some((photos.name[i], photos.taken[i], photos.device[i]))
+        };
+        let others = || shown.iter().filter(|&&row| role(row) != Role::Picture);
+        // What the others of a shot belong to: its first picture, or else the one for 3D.
+        let mut main: HashMap<_, Option<(bool, u32)>> = HashMap::new();
+        main.extend(others().filter_map(|&row| Some((shot(row)?, None))));
+        let mut out = Self::default();
+        if main.is_empty() {
+            return out;
+        }
+        for &row in shown.iter().filter(|&&row| role(row) != Role::Raw) {
+            if let Some(main) = shot(row).and_then(|shot| main.get_mut(&shot)) {
+                let this = (role(row) != Role::Picture, row);
+                *main = Some(main.map_or(this, |main| main.min(this)));
+            }
+        }
+        for &row in others() {
+            let main = shot(row).and_then(|shot| main[&shot]);
+            let Some((_, main)) = main.filter(|(_, main)| *main != row) else {
+                continue;
+            };
+            let [a, b] = [row, main].map(|row| {
+                let key = match key(row) {
+                    // Far above the numbers of photos, and no hash is that small.
+                    0 => *out.new.entry(row).or_insert(1 << 100 | row as u128),
+                    key => key,
+                };
+                out.root(key)
+            });
+            if a != b {
+                out.same.insert(a, b);
+            }
+        }
+        out
+    }
+
+    fn root(&self, mut key: u128) -> u128 {
+        while let Some(next) = self.same.get(&key) {
+            key = *next;
+        }
+        key
+    }
+
+    fn key(&self, row: u32, key: u128) -> u128 {
+        self.root(self.new.get(&row).copied().unwrap_or(key))
+    }
 }
 
 /// Size of a file, when and with what it was taken, and its pixels.
@@ -1191,7 +1256,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_catalog::Kind;
+    use memories_catalog::{shot_name, Kind};
     use memories_testkit::Rng;
 
     fn library(count: usize) -> Snapshot {
@@ -1211,6 +1276,7 @@ mod tests {
             file_size: vec![1000; count].into(),
             raw_size: vec![0; count].into(),
             kinds: vec![Default::default(); count].into(),
+            name: vec![0; count].into(),
             fingerprint: vec![0; count].into(),
             picture: vec![0; count].into(),
             condition: vec![Condition::Unknown; count].into(),
@@ -1325,6 +1391,38 @@ mod tests {
         let count = |once: &[u32]| Numbers::count(&snapshot.photos, once, &versions, &marks);
         assert_eq!(count(&once), expected);
         assert_eq!(count(&[]), Numbers::default());
+    }
+
+    #[test]
+    fn files_of_a_shot_are_one_photo_wherever_they_are() {
+        let mut snapshot = library(7);
+        let photos = Arc::make_mut(&mut snapshot.photos);
+        let paths = [
+            "raw/DSC_1.NEF",
+            "edited/dsc_1.jpg",
+            "backup/DSC_1.NEF",
+            // Another shot with the same name, and one with another name.
+            "old/DSC_1.jpg",
+            "raw/DSC_2.NEF",
+            "3d/HNI_3.MPO",
+            "3d/HNI_3.JPG",
+        ];
+        photos.name = paths.map(shot_name).to_vec().into();
+        photos.kinds = paths
+            .map(|path| [Kind::of(path), Kind::default()])
+            .to_vec()
+            .into();
+        photos.taken[3] = 99;
+        // The backup is identical, and the picture was not read yet.
+        photos.content[2] = photos.content[0];
+        photos.content[1] = 0;
+        let all: Vec<u32> = (0..7).collect();
+        let (once, versions) = without_copies(&snapshot, &all);
+        assert_eq!(once, [1, 3, 4, 5]);
+        assert_eq!(versions[&1], [1, 0, 2]);
+        assert_eq!(versions[&5], [5, 6]);
+        let numbers = Numbers::count(&snapshot.photos, &once, &versions, &HashMap::new());
+        assert_eq!((numbers.photos, numbers.copies), (4, 1));
     }
 
     #[test]

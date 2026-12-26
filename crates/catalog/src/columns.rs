@@ -71,6 +71,16 @@ const KINDS: [&str; 18] = [
     "PEF", "RAF", "RAW", "RW2", "SRW",
 ];
 
+/// A number for the name of a file, without its folder, its type and the case of letters.
+/// Files of one shot have the same, and very few others do. Never stored.
+pub fn shot_name(path: &str) -> u32 {
+    let name = path.rsplit_once('/').map_or(path, |(_, name)| name);
+    let name = name.rsplit_once('.').map_or(name, |(name, _)| name);
+    name.bytes().fold(0x811C_9DC5, |hash: u32, byte| {
+        (hash ^ byte.to_ascii_lowercase() as u32).wrapping_mul(0x0100_0193)
+    })
+}
+
 /// What a file is for. Two files of one shot are duplicates only if they have the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -135,6 +145,8 @@ pub struct Columns {
     pub raw_size: Column<u64>,
     /// Type of the file, and of the RAW file that belongs to it.
     pub kinds: Column<[Kind; 2]>,
+    /// See [`shot_name`].
+    pub name: Column<u32>,
     /// Describes the picture for finding converted copies, or 0 if unknown.
     pub fingerprint: Column<u128>,
     /// The first photo of the set of copies this one belongs to, or 0.
@@ -157,6 +169,7 @@ pub(crate) struct Row {
     pub file_size: u64,
     pub raw_size: u64,
     pub kinds: [Kind; 2],
+    pub name: u32,
     pub fingerprint: u128,
     pub picture: u64,
     pub condition: Condition,
@@ -199,6 +212,7 @@ impl Columns {
                 self.file_size.set(i, row.file_size);
                 self.raw_size.set(i, row.raw_size);
                 self.kinds.set(i, row.kinds);
+                self.name.set(i, row.name);
                 self.fingerprint.set(i, row.fingerprint);
                 self.picture.set(i, row.picture);
                 self.condition.set(i, row.condition);
@@ -218,6 +232,7 @@ impl Columns {
                 self.file_size.push(row.file_size);
                 self.raw_size.push(row.raw_size);
                 self.kinds.push(row.kinds);
+                self.name.push(row.name);
                 self.fingerprint.push(row.fingerprint);
                 self.picture.push(row.picture);
                 self.condition.push(row.condition);
@@ -247,6 +262,7 @@ impl Columns {
         filter(&mut self.file_size, &keep);
         filter(&mut self.raw_size, &keep);
         filter(&mut self.kinds, &keep);
+        filter(&mut self.name, &keep);
         filter(&mut self.fingerprint, &keep);
         filter(&mut self.picture, &keep);
         filter(&mut self.condition, &keep);

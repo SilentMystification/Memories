@@ -1,6 +1,6 @@
 use crate::columns::{
-    Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE, NO_DEVICE,
-    NO_LOCATION,
+    shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE,
+    NO_DEVICE, NO_LOCATION,
 };
 use crate::{fields, graph, sources, Error};
 use memories_core::{FolderId, PhotoId};
@@ -504,6 +504,7 @@ impl Catalog {
                         None => columns.kinds[i][1],
                     };
                     columns.kinds.set(i, [Kind::of(&link.path), raw]);
+                    columns.name.set(i, shot_name(&link.path));
                 }
             }
             Ok(done)
@@ -1138,6 +1139,7 @@ impl Writer {
                     Some(raw) => raw.file_size,
                     None => row.map_or(0, |i| old.raw_size[i]),
                 },
+                name: shot_name(&photo.path),
                 kinds: [
                     Kind::of(&photo.path),
                     match &photo.raw {
@@ -1415,6 +1417,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
             missing: r.get(8)?,
             file_size: r.get::<_, i64>(9)? as u64,
             raw_size: r.get::<_, Option<i64>>(15)?.unwrap_or(0) as u64,
+            name: r.get_ref(16)?.as_str().map_or(0, shot_name),
             // Without making a text of each path.
             kinds: [16, 17].map(|column| {
                 let path = r.get_ref(column).ok().and_then(|path| path.as_str().ok());

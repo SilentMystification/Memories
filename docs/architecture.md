@@ -140,6 +140,8 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 
 **Marks.** A color label is an outline of that color, and stars are a golden glow that reaches further with each star. Both are drawn by the shader, from three bits each beside the size of the 8 px image. They fade while zooming in and are gone when the original takes the place of the largest thumbnail. Up close, small labels in the corners of a photo tell how many files show the same picture, the stars and the color, and the types of all of its files, such as JPG and ARW.
 
+**Files of one shot.** A RAW file, a file for 3D and a picture belong together if they have the same name, second and camera, wherever they are (`Shots` in `scene.rs`), and are one photo. Duplicates are only files with the same role: two pictures, two RAW files or two for 3D. Whatever removes duplicates one day has to keep the best file of each role.
+
 **Debug overlay.** The engine measures the computer once a second, as a job of the scheduler, and sends the numbers as an event. While the overlay is off there is no sampler, no open counter and no clock. The UI adds what only it knows: frames and originals on the GPU. The overlay asks for no frames; the event of the measurement causes one.
 
 **Frame rates.** All movement is computed from the time that has passed, never per frame, so it has the same speed at 30, 144 or 360 frames per second. Tests compare rates from 10 to 360.
