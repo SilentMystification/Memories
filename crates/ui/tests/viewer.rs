@@ -1209,12 +1209,15 @@ fn right_click_and_long_press_open_the_same_menu() {
             test.input(Input::Secondary(at));
         }
         test.frame();
-        let entry = |id| test.viewer.target_rect(id).expect("a menu entry");
+        let entry = |id| {
+            let rect = test.viewer.target_rect(id);
+            rect.unwrap_or_else(|| panic!("{id} is not in the menu, {touch}"))
+        };
         menus.push([MENU_PHOTO, MENU_DETAILS, MENU_GROUP_WINDOW].map(entry));
         assert_eq!(test.viewer.focused(), None);
         assert_eq!(test.viewer.view(), view);
         // A tap beside the menu closes it and does nothing else.
-        test.tap(Touch, [60.0, 590.0]);
+        test.tap(Touch, [60.0, 100.0]);
         assert!(test.viewer.target_rect(MENU_PHOTO).is_none());
         assert_eq!(test.viewer.view(), view);
     }
@@ -5869,7 +5872,10 @@ fn a_known_lens_is_corrected_in_the_editor() {
     test.input(Input::Down(Mouse, 7, entry));
     test.input(Input::Up(Mouse, 7, entry));
     test.until("it is corrected", |t| t.edit_of(known).lens == lens);
-    test.until("the news", |t| t.titles() == ["Lens corrected in 1 photo"]);
+    // An older one can stay while the mouse is on it.
+    test.until("the news", |t| {
+        t.titles().contains(&"Lens corrected in 1 photo")
+    });
 }
 
 #[test]
@@ -7051,14 +7057,15 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         place(t, "Rome").is_some() && place(t, "Italy").is_some()
     });
     // The photos of each group, and of those that were merged into it.
-    let now = |t: &Test| -> Vec<(String, usize, Vec<(String, usize)>)> {
+    type Known = (String, usize, Vec<(String, usize)>);
+    let now = |t: &Test| -> Vec<Known> {
         let known = &t.viewer.scene().snapshot.fields;
         let values = known.values_of(fields::GROUP).into_iter();
         let unions = |v: &memories_engine::Value| {
             let unions = v.unions.iter();
             unions.map(|u| (u.name.clone(), u.photos.len())).collect()
         };
-        let mut all: Vec<_> = values
+        let mut all: Vec<Known> = values
             .map(|v| (v.name.clone(), v.photos.len(), unions(v)))
             .collect();
         all.sort();
