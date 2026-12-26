@@ -45,6 +45,17 @@ def bend(entry):
     return None
 
 
+def edges(entry):
+    """Red, then blue: what is added to 1, and what follows for the distance and its square."""
+    get = lambda key, usual=0: float(entry.get(key) or usual)
+    if entry.get("model") == "linear":
+        return [get("kr", 1) - 1, 0, 0, get("kb", 1) - 1, 0, 0]
+    if entry.get("model") == "poly3":
+        red = [get("vr", 1) - 1, get("cr"), get("br")]
+        return red + [get("vb", 1) - 1, get("cb"), get("bb")]
+    return None
+
+
 def main(folder, out):
     cameras, lenses = {}, {}
     for path in sorted(glob.glob(folder + "/*.xml")):
@@ -56,7 +67,7 @@ def main(folder, out):
             calibration = lens.find("calibration")
             if calibration is None:
                 continue
-            bends, darks = {}, {}
+            bends, darks, colors = {}, {}, {}
             for entry in calibration.findall("distortion"):
                 three = bend(entry)
                 # Of round pictures that do not reach the corners, nothing sensible is left.
@@ -72,7 +83,14 @@ def main(folder, out):
                 # Few files say how far the subject was, so the farthest one counts.
                 if key not in darks or darks[key][0] <= far:
                     darks[key] = (far, three)
-            if not bends and not darks:
+            for entry in calibration.findall("tca"):
+                six = edges(entry)
+                # Colors that are apart by more than a hundredth were not measured well.
+                far = lambda r, i: abs(six[i] + six[i + 1] * r + six[i + 2] * r**2)
+                apart = max(far(r / 10, i) for r in range(19) for i in (0, 3)) if six else 0
+                if 0 < apart < 0.01 and max(map(abs, six)) * 2**20 < 32767:
+                    colors[round(float(entry.get("focal")) * 10)] = six
+            if not bends and not darks and not colors:
                 continue
             aspect = lens.findtext("aspect-ratio") or "1.5"
             aspect = float(aspect.split(":")[0]) / float(aspect.split(":")[1]) if ":" in aspect else float(aspect)
@@ -81,17 +99,19 @@ def main(folder, out):
             # The Lensfun files repeat the maker in some names.
             if model.lower().startswith(maker.lower() + " "):
                 model = model[len(maker) + 1:]
-            lenses.setdefault((maker, model, round(crop * 1000)), (max(aspect, 1 / aspect), bends, darks))
-    data = b"LENS1" + struct.pack("<H", len(cameras))
+            lenses.setdefault((maker, model, round(crop * 1000)), (max(aspect, 1 / aspect), bends, darks, colors))
+    data = b"LENS2" + struct.pack("<H", len(cameras))
     for (maker, model), crop in sorted(cameras.items()):
         data += text(maker) + text(model) + struct.pack("<H", round(crop * 1000))
     data += struct.pack("<H", len(lenses))
-    for (maker, model, crop), (aspect, bends, darks) in sorted(lenses.items()):
-        data += text(maker) + text(model) + struct.pack("<HHHH", crop, round(aspect * 1000), len(bends), len(darks))
+    for (maker, model, crop), (aspect, bends, darks, colors) in sorted(lenses.items()):
+        data += text(maker) + text(model) + struct.pack("<HHHHH", crop, round(aspect * 1000), len(bends), len(darks), len(colors))
         for focal, three in sorted(bends.items()):
             data += struct.pack("<H3h", focal, *[small(v, 16384) for v in three])
         for (focal, aperture), (_, three) in sorted(darks.items()):
             data += struct.pack("<HH3h", focal, aperture, *[small(v, 4096) for v in three])
+        for focal, six in sorted(colors.items()):
+            data += struct.pack("<H6h", focal, *[small(v, 2**20) for v in six])
     open(out, "wb").write(data)
     print(len(cameras), "cameras,", len(lenses), "lenses,", len(data), "bytes")
 

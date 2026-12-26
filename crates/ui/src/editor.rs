@@ -561,12 +561,18 @@ impl Editor {
         };
         let [a, b, c] = edit.lens.known.bend();
         let [d, e, f] = edit.lens.known.corners();
+        let [red, red_1, red_2, blue, blue_1, blue_2] = edit.lens.known.edges();
         let zoom = edit
             .lens
             .zoom(self.whole.0 as f32 / self.whole.1.max(1) as f32);
         PhotoQuad {
             uv: [a, b, c, zoom],
             bounds: [d, e, f, 0.0],
+            // The other places are free as well.
+            center: [red, red_1],
+            size: [red_2, blue],
+            alpha: blue_1,
+            angle: blue_2,
             ..Default::default()
         }
     }

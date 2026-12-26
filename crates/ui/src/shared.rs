@@ -492,6 +492,12 @@ impl Shared {
 
     /// For tests.
     #[doc(hidden)]
+    pub fn edit(&self, photos: Vec<PhotoId>, edit: Edit) {
+        self.engine
+            .edit(photos, memories_engine::EditChange::Edited(edit));
+    }
+
+    #[doc(hidden)]
     pub fn change_preferences(&mut self, new: Preferences) {
         self.set_preferences(new);
     }

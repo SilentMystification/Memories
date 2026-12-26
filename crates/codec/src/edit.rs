@@ -52,8 +52,11 @@ enum Places {
 struct Glass {
     middle: [f32; 2],
     corner: f32,
-    /// How much further the place in the file is, and how much brighter it gets.
-    steps: Vec<[f32; 2]>,
+    /// How much further the place in the file is, how much brighter it gets, and how much
+    /// further red and blue are.
+    steps: Vec<[f32; 4]>,
+    /// The colors are not at the same place.
+    apart: bool,
 }
 
 impl Glass {
@@ -68,27 +71,28 @@ impl Glass {
         let step = |i: usize| {
             let distance = i as f32 / Self::STEPS as f32;
             let scale = edit.lens.scale(zoom, distance);
-            [scale, edit.lens.gain(distance * scale)]
+            let [red, _, blue] = edit.lens.apart(distance * scale);
+            [scale, edit.lens.gain(distance * scale), red, blue]
         };
         Some(Self {
             middle: [w / 2.0 - 0.5, h / 2.0 - 0.5],
             corner: w.hypot(h) / 2.0,
             steps: (0..=Self::STEPS + 1).map(step).collect(),
+            apart: edit.lens.known.edges != [0; 6],
         })
     }
 
-    /// The place in the file for one in the corrected photo, and how much brighter it gets.
-    fn place(&self, x: f32, y: f32) -> (f32, f32, f32) {
+    /// The place in the file for one in the corrected photo, how much brighter it gets, and
+    /// the steps from there to red and to blue.
+    fn place(&self, x: f32, y: f32) -> (f32, f32, f32, [[f32; 2]; 2]) {
         let (dx, dy) = (x - self.middle[0], y - self.middle[1]);
         let at = (dx.hypot(dy) / self.corner).min(1.0) * Self::STEPS as f32;
         let (low, part) = (at as usize, at.fract());
         let (a, b) = (self.steps[low], self.steps[low + 1]);
-        let [scale, gain] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
-        (
-            self.middle[0] + dx * scale,
-            self.middle[1] + dy * scale,
-            gain,
-        )
+        let [scale, gain, red, blue] = std::array::from_fn(|i| a[i] + (b[i] - a[i]) * part);
+        let (dx, dy) = (dx * scale, dy * scale);
+        let away = [red, blue].map(|color| [dx * (color - 1.0), dy * (color - 1.0)]);
+        (self.middle[0] + dx, self.middle[1] + dy, gain, away)
     }
 }
 
@@ -163,29 +167,38 @@ impl Places {
                 let (from_x, from_y) = (b * y as f32 + c, e * y as f32 + f);
                 for (x, out) in out.iter_mut().enumerate() {
                     let (sx, sy) = (a * x as f32 + from_x, d * x as f32 + from_y);
-                    let (sx, sy, gain) = match glass {
-                        Some(glass) => glass.place(sx, sy),
-                        None => (sx, sy, 1.0),
+                    let Some(glass) = glass else {
+                        *out = mixed(pixels, (w, h), sx, sy).map(|value| (value + 0.5) as u8);
+                        continue;
                     };
-                    let sx = sx.clamp(0.0, (w - 1) as f32);
-                    let sy = sy.clamp(0.0, (h - 1) as f32);
-                    let (left, top) = (sx as usize, sy as usize);
-                    let (right, low) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
-                    let (u, v) = (sx - left as f32, sy - top as f32);
-                    let four = [
-                        (pixels[top * w + left], (1.0 - u) * (1.0 - v)),
-                        (pixels[top * w + right], u * (1.0 - v)),
-                        (pixels[low * w + left], (1.0 - u) * v),
-                        (pixels[low * w + right], u * v),
-                    ];
-                    *out = std::array::from_fn(|c| {
-                        let sum: f32 = four.iter().map(|(p, part)| p[c] as f32 * part).sum();
-                        (sum * gain + 0.5) as u8
-                    });
+                    let (sx, sy, gain, away) = glass.place(sx, sy);
+                    let mut color = mixed(pixels, (w, h), sx, sy);
+                    if glass.apart {
+                        for (c, [dx, dy]) in [0, 2].into_iter().zip(away) {
+                            color[c] = mixed(pixels, (w, h), sx + dx, sy + dy)[c];
+                        }
+                    }
+                    *out = color.map(|value| (value * gain + 0.5) as u8);
                 }
             }
         }
     }
+}
+
+/// Between the four pixels around a place, or at the nearest edge.
+#[inline]
+fn mixed(pixels: &[[u8; 3]], (w, h): (usize, usize), x: f32, y: f32) -> [f32; 3] {
+    let (x, y) = (x.clamp(0.0, (w - 1) as f32), y.clamp(0.0, (h - 1) as f32));
+    let (left, top) = (x as usize, y as usize);
+    let (right, low) = ((left + 1).min(w - 1), (top + 1).min(h - 1));
+    let (u, v) = (x - left as f32, y - top as f32);
+    let four = [
+        (pixels[top * w + left], (1.0 - u) * (1.0 - v)),
+        (pixels[top * w + right], u * (1.0 - v)),
+        (pixels[low * w + left], (1.0 - u) * v),
+        (pixels[low * w + right], u * v),
+    ];
+    std::array::from_fn(|c| four.iter().map(|(p, part)| p[c] as f32 * part).sum())
 }
 
 /// Everything about the light in tables.
@@ -443,5 +456,43 @@ mod tests {
             };
             assert_eq!(apply(&ends, &edit, &alone), ends);
         }
+    }
+
+    /// A lens that shows red a little larger than green, and blue a little smaller.
+    #[test]
+    fn colored_edges_go() {
+        let (width, height) = (600u32, 400u32);
+        let known = memories_core::KnownLens::new(
+            [0.0; 3],
+            [0.0; 3],
+            [0.004, 0.0, 0.002, -0.003, 0.0, 0.0],
+        );
+        let lens = memories_core::Lens {
+            known,
+            ..Default::default()
+        };
+        let corner = (width as f32).hypot(height as f32) / 2.0;
+        // Rings around the middle, which are sharp enough to show a difference.
+        let light = |d: f32| 127.5 + 100.0 * (d / 7.0).sin();
+        let mut image = Image::new(width, height);
+        for (i, pixel) in image.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+            let x = (i as u32 % width) as f32 - width as f32 / 2.0 + 0.5;
+            let y = (i as u32 / width) as f32 - height as f32 / 2.0 + 0.5;
+            let far = x.hypot(y);
+            // The place in the file is given, so what was there is nearer by the factor.
+            let apart = lens.apart(far / corner);
+            *pixel = std::array::from_fn(|c| light(far / apart[c]) as u8);
+        }
+        let colored = |image: &Image| {
+            let pixels = image.rgb.as_chunks::<3>().0.iter();
+            let apart = pixels.map(|p| p[0].abs_diff(p[1]).max(p[2].abs_diff(p[1])) as u64);
+            apart.sum::<u64>() as f32 / (width * height) as f32
+        };
+        let edit = Edit {
+            lens,
+            ..Default::default()
+        };
+        let (before, after) = (colored(&image), colored(&apply(&image, &edit, &alone)));
+        assert!(before > 8.0 && after < 1.5, "{before} {after}");
     }
 }

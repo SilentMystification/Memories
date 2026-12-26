@@ -61,7 +61,7 @@ impl Context {
         let seen = lens.correction(camera, focal, aperture);
         (
             Some(lens.name.clone()),
-            Ok(KnownLens::new(seen.bend, seen.dark)),
+            Ok(KnownLens::new(seen.bend, seen.dark, seen.edge)),
         )
     }
 }

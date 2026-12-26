@@ -95,6 +95,13 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Format 28. Edits can have the numbers for colored edges, which older programs would take
+/// for damage.
+pub(crate) fn colored_edges(db: &Connection) -> Result<(), Error> {
+    db.pragma_update(None, "user_version", 28)?;
+    Ok(())
+}
+
 impl Catalog {
     /// Changes photos, or takes all changes back with an edit that is none. Photos that are
     /// gone are skipped.

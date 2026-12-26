@@ -352,6 +352,8 @@ struct Edited {
     // What is known about the lens: `KnownLens`, and `Lens::zoom` at the end of the first.
     @location(4) @interpolate(flat) bend: vec4f,
     @location(5) @interpolate(flat) corners: vec4f,
+    @location(6) @interpolate(flat) red: vec3f,
+    @location(7) @interpolate(flat) blue: vec3f,
 }
 
 @vertex
@@ -365,8 +367,11 @@ fn edited_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32)
     out.second = photo.bounds;
     out.alpha = photo.alpha;
     // The one after it is not drawn and only holds numbers.
-    out.bend = photos[i + 1u].uv;
-    out.corners = photos[i + 1u].bounds;
+    let more = photos[i + 1u];
+    out.bend = more.uv;
+    out.corners = more.bounds;
+    out.red = vec3f(more.center, more.size.x);
+    out.blue = vec3f(more.size.y, more.alpha, more.angle);
     return out;
 }
 
@@ -402,7 +407,16 @@ fn edited_fragment(in: Edited) -> @location(0) vec4f {
     let distance = max(length(way) / (0.5 * length(sides)), 1e-4);
     let far = bent(in.second.z, in.bend.xyz, distance / in.bend.w);
     let scale = clamp(far / distance, 0.3, 3.0);
-    let color = textureSample(images, smooth_sampler, 0.5 + way * scale / sides, 0u).rgb;
+    let at = way * scale / sides;
+    // Red and blue are a little further or nearer. The same as `Lens::apart`.
+    let d = distance * scale;
+    let red = at * (1.0 + in.red.x + d * (in.red.y + d * in.red.z));
+    let blue = at * (1.0 + in.blue.x + d * (in.blue.y + d * in.blue.z));
+    let color = vec3f(
+        textureSample(images, smooth_sampler, 0.5 + red, 0u).r,
+        textureSample(images, smooth_sampler, 0.5 + at, 0u).g,
+        textureSample(images, smooth_sampler, 0.5 + blue, 0u).b,
+    );
     let square = pow(distance * scale, 2.0);
     let strength = select(0.8, 2.0, in.second.w > 0.0);
     let left = 1.0 + square * (in.corners.x + square * (in.corners.y + square * in.corners.z));

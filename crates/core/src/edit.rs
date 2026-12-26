@@ -16,6 +16,9 @@ const BYTES: usize = 20;
 /// The same, and then the numbers of [`KnownLens`].
 const WITH_LENS: u8 = 2;
 const MORE_BYTES: usize = BYTES + 12;
+/// The same, and then those for colored edges.
+const WITH_EDGES: u8 = 3;
+const MOST_BYTES: usize = MORE_BYTES + 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Edit {
@@ -68,17 +71,23 @@ pub struct KnownLens {
     /// So much light arrives: `1 + corners[0] * d² + corners[1] * d⁴ + corners[2] * d⁶`, times
     /// [`KnownLens::CORNERS`].
     pub corners: [i16; 3],
+    /// In the file, red is further from the middle than green by the factor
+    /// `1 + edges[0] + edges[1] * d + edges[2] * d²`, times [`KnownLens::EDGES`]. Then the same
+    /// for blue.
+    pub edges: [i16; 6],
 }
 
 impl KnownLens {
     pub const BEND: f32 = 16_384.0;
     pub const CORNERS: f32 = 4096.0;
+    pub const EDGES: f32 = 524_288.0;
 
-    pub fn new(bend: [f32; 3], corners: [f32; 3]) -> Self {
+    pub fn new(bend: [f32; 3], corners: [f32; 3], edges: [f32; 6]) -> Self {
         // Casting keeps it within what fits.
         Self {
             bend: bend.map(|v| (v * Self::BEND).round() as i16),
             corners: corners.map(|v| (v * Self::CORNERS).round() as i16),
+            edges: edges.map(|v| (v * Self::EDGES).round() as i16),
         }
     }
 
@@ -92,6 +101,10 @@ impl KnownLens {
 
     pub fn corners(&self) -> [f32; 3] {
         self.corners.map(|v| v as f32 / Self::CORNERS)
+    }
+
+    pub fn edges(&self) -> [f32; 6] {
+        self.edges.map(|v| v as f32 / Self::EDGES)
     }
 }
 
@@ -343,6 +356,10 @@ impl Edit {
             out[0] = WITH_LENS;
             let numbers = known.bend.into_iter().chain(known.corners);
             out.extend(numbers.flat_map(i16::to_le_bytes));
+            if known.edges != [0; 6] {
+                out[0] = WITH_EDGES;
+                out.extend(known.edges.into_iter().flat_map(i16::to_le_bytes));
+            }
         }
         out
     }
@@ -352,6 +369,7 @@ impl Edit {
         let length = match *bytes.first()? {
             VERSION => BYTES,
             WITH_LENS => MORE_BYTES,
+            WITH_EDGES => MOST_BYTES,
             _ => return None,
         };
         if bytes.len() != length {
@@ -382,9 +400,13 @@ impl Edit {
                 bend: number(6),
                 corners: number(7),
                 known: match bytes[0] {
-                    WITH_LENS => KnownLens {
+                    WITH_LENS | WITH_EDGES => KnownLens {
                         bend: [20, 22, 24].map(|at| two(at) as i16),
                         corners: [26, 28, 30].map(|at| two(at) as i16),
+                        edges: match bytes[0] {
+                            WITH_EDGES => std::array::from_fn(|i| two(32 + 2 * i) as i16),
+                            _ => [0; 6],
+                        },
                     },
                     _ => KnownLens::default(),
                 },
@@ -429,6 +451,17 @@ impl Lens {
     pub fn scale(&self, zoom: f32, distance: f32) -> f32 {
         let distance = distance.max(1e-4);
         (self.bent(distance / zoom) / distance).clamp(0.3, 3.0)
+    }
+
+    /// How much further from the middle red, green and blue are than they should be, at a
+    /// distance from the middle in the file. The shader of the editor has the same.
+    pub fn apart(&self, distance: f32) -> [f32; 3] {
+        let [a, b, c, d, e, f] = self.known.edges();
+        [
+            1.0 + a + distance * (b + distance * c),
+            1.0,
+            1.0 + d + distance * (e + distance * f),
+        ]
     }
 
     /// How much brighter a pixel gets at a distance from the middle in the file, as a factor
@@ -508,6 +541,7 @@ mod tests {
                     known: KnownLens {
                         bend: [i as i16 % 3 * 500, -300, 40],
                         corners: [-(i as i16) % 2 * 900, 0, 0],
+                        edges: [i as i16 / 32 * 70, 0, 3, 0, -9 * (i as i16 / 32), 0],
                     },
                 },
                 merged: i % 5 == 0,
@@ -530,6 +564,7 @@ mod tests {
                 let known = KnownLens {
                     bend: known,
                     corners: [0; 3],
+                    edges: [0; 6],
                 };
                 let lens = Lens {
                     bend,
@@ -564,7 +599,7 @@ mod tests {
             ..Default::default()
         };
         // Half of the light is missing in the corners.
-        let known = KnownLens::new([0.0; 3], [-0.5, 0.0, 0.0]);
+        let known = KnownLens::new([0.0; 3], [-0.5, 0.0, 0.0], [0.0; 6]);
         let dark = Lens {
             known,
             ..Default::default()

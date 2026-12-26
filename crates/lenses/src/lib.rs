@@ -1,14 +1,15 @@
-//! What lenses do to photos: lines that bend, and corners that are dark. From the database of
+//! What lenses do to photos: lines that bend, corners that are dark, and colored edges. From the database of
 //! Lensfun, looked up by the names that cameras write into photos. Nothing is looked up
 //! elsewhere.
 //!
-//! `data/lenses.bin` is made by `tools/make_lenses.py`. After `LENS1`: the number of cameras,
+//! `data/lenses.bin` is made by `tools/make_lenses.py`. After `LENS2`: the number of cameras,
 //! and for each its maker, its model and by how much its sensor is smaller than one of
 //! 36 x 24 mm, times 1000. Then the number of lenses, and for each its maker, its name, the
 //! same number for the camera it was measured with, width by height of that sensor times 1000,
-//! and how many measurements there are of lines and of corners. Those of lines have the focal
+//! and how many measurements there are of lines, of corners and of colored edges. Those of lines have the focal
 //! length in tenths of a millimeter and three factors times 16384, those of corners also the
-//! aperture times 100, and three factors times 4096. Numbers have two bytes, the lower one
+//! aperture times 100, and three factors times 4096. Those of edges have the focal length, and
+//! three factors for red and three for blue, times 2^20. Numbers have two bytes, the lower one
 //! first. Names begin with their length in one byte.
 
 use std::sync::LazyLock;
@@ -38,6 +39,8 @@ pub struct Lens {
     bends: Vec<(f32, [f32; 3])>,
     /// By focal length and aperture.
     darks: Vec<(f32, f32, [f32; 3])>,
+    /// By focal length: for red, and then for blue.
+    edges: Vec<(f32, [f32; 6])>,
 }
 
 /// What a lens does to the photos of a camera. Distances are from the middle of the photo, and
@@ -49,7 +52,13 @@ pub struct Correction {
     pub bend: [f32; 3],
     /// The light that arrives: `1 + dark[0] * d² + dark[1] * d⁴ + dark[2] * d⁶`.
     pub dark: [f32; 3],
+    /// Red is further from the middle than green by `1 + edge[0] + edge[1] * d + edge[2] * d²`,
+    /// where `d` is the distance in the photo. Then the same for blue.
+    pub edge: [f32; 6],
 }
+
+/// The factors for edges are small.
+const EDGE: f32 = 1_048_576.0;
 
 struct Bytes<'a>(&'a [u8]);
 
@@ -84,7 +93,7 @@ impl<'a> Bytes<'a> {
 }
 
 fn read(data: &[u8]) -> Option<Table> {
-    let mut bytes = Bytes(data.strip_prefix(b"LENS1")?);
+    let mut bytes = Bytes(data.strip_prefix(b"LENS2")?);
     let mut out = Table::default();
     for _ in 0..bytes.number()? {
         let (maker, model) = (bytes.text()?, bytes.text()?);
@@ -95,6 +104,7 @@ fn read(data: &[u8]) -> Option<Table> {
         let (maker, model) = (bytes.text()?, bytes.text()?);
         let (crop, aspect) = (bytes.number()?, bytes.number()?);
         let (bends, darks) = (bytes.number()?, bytes.number()?);
+        let edges = bytes.number()?;
         let tenth = |value: u16| value as f32 / 10.0;
         let mut lens = Lens {
             name: format!("{maker} {model}"),
@@ -103,6 +113,7 @@ fn read(data: &[u8]) -> Option<Table> {
             aspect: aspect as f32 / 1000.0,
             bends: Vec::with_capacity(bends.into()),
             darks: Vec::with_capacity(darks.into()),
+            edges: Vec::with_capacity(edges.into()),
         };
         for _ in 0..bends {
             lens.bends
@@ -112,6 +123,12 @@ fn read(data: &[u8]) -> Option<Table> {
             let (focal, aperture) = (tenth(bytes.number()?), bytes.number()?);
             lens.darks
                 .push((focal, aperture as f32 / 100.0, bytes.three(4096.0)?));
+        }
+        for _ in 0..edges {
+            let focal = tenth(bytes.number()?);
+            let (red, blue) = (bytes.three(EDGE)?, bytes.three(EDGE)?);
+            let six = std::array::from_fn(|i| if i < 3 { red[i] } else { blue[i - 3] });
+            lens.edges.push((focal, six));
         }
         out.lenses.push(lens);
     }
@@ -295,7 +312,9 @@ impl Lens {
             dark[1] * sensor.powi(4),
             dark[2] * sensor.powi(6),
         ];
-        Correction { bend, dark }
+        let edge = between(&self.edges, focal).unwrap_or_default();
+        let edge = std::array::from_fn(|i| edge[i] * to.powi(i as i32 % 3));
+        Correction { bend, dark, edge }
     }
 
     fn dark(&self, focal: f32, aperture: f32) -> Option<[f32; 3]> {
@@ -317,6 +336,12 @@ impl Correction {
     pub fn scale(&self, distance: f32) -> f32 {
         let [a, b, c] = self.bend;
         1.0 + distance * (a + distance * (b + distance * c))
+    }
+
+    /// How much further from the middle red (0) or blue (1) is than green.
+    pub fn apart(&self, blue: usize, distance: f32) -> f32 {
+        let [a, b, c] = [0, 1, 2].map(|i| self.edge[3 * blue + i]);
+        1.0 + a + distance * (b + distance * c)
     }
 
     pub fn light(&self, distance: f32) -> f32 {
@@ -422,6 +447,23 @@ mod tests {
         // A smaller sensor sees less of it.
         let part = lens.correction("SONY ILCE-6400", 24.0, Some(4.0));
         assert!(part.light(1.0) > wide.light(1.0) + 0.1);
+        // Red and blue are close to green, and many lenses have numbers for them.
+        let mut colored = 0;
+        for lens in all() {
+            for (focal, _) in &lens.edges {
+                let seen = lens.correction("", *focal, None);
+                for (blue, i) in [(0, 0), (0, 5), (0, 10), (1, 0), (1, 5), (1, 10)] {
+                    let apart = (seen.apart(blue, i as f32 / 10.0) - 1.0).abs();
+                    assert!(apart < 0.011, "{} at {focal}: {apart}", lens.name);
+                }
+            }
+            colored += !lens.edges.is_empty() as usize;
+        }
+        assert!(colored > 700, "{colored}");
+        // By hand from the file: red at 24 mm is 1.0002746 - 0.0000108 * r².
+        let r = (1.5f32 * 1.5 + 1.0).sqrt();
+        assert!((wide.apart(0, 1.0) - (1.0002746 - 0.0000108 * r * r)).abs() < 2e-6);
+        assert!((wide.apart(1, 1.0) - 1.0001331).abs() < 2e-6);
         // All of them stay close to the photo.
         for lens in all() {
             for (focal, _) in &lens.bends {

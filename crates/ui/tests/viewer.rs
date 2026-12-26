@@ -5971,6 +5971,91 @@ fn a_known_lens_is_corrected_in_the_editor() {
     });
 }
 
+/// The shader of the editor puts the colors together as everything else does.
+#[test]
+fn colored_edges_are_the_same_in_the_editor() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let (width, height) = (900u32, 600u32);
+    // Rings, which are wide enough for places that are not exactly the same.
+    let light = |i: u32| {
+        let (x, y) = ((i % width) as f32 - 450.0, (i / width) as f32 - 300.0);
+        (127.0 + 90.0 * (x.hypot(y) / 22.0).sin()) as u8
+    };
+    let rings: Vec<u8> = (0..width * height).flat_map(|i| [light(i); 3]).collect();
+    let file = std::fs::File::create(test.photos.join("rings.png")).unwrap();
+    let mut encoder = png::Encoder::new(file, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    let mut writer = encoder.write_header().unwrap();
+    writer.write_image_data(&rings).unwrap();
+    writer.finish().unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("one more", |t| {
+        t.viewer.scene().base.len() == 10 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    let scene = test.viewer.scene();
+    let newest = scene.snapshot.photos.id.iter().max().copied().unwrap();
+    // Much more than any lens does.
+    let known =
+        memories_engine::KnownLens::new([0.0; 3], [0.0; 3], [0.03, 0.0, 0.01, 0.0, -0.04, 0.0]);
+    let edit = memories_engine::Edit {
+        lens: memories_engine::Lens {
+            known,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    test.shared.edit(vec![newest], edit);
+    let place = |t: &Test| {
+        let scene = t.viewer.scene();
+        (0..10).find(|i| scene.photo_id(*i) == newest).unwrap()
+    };
+    test.until("the change", |t| !t.edit_of(place(t)).is_none());
+    let index = place(&test);
+    test.open(index);
+    test.input(Input::Key(Key::Enter));
+    test.until_shown(index);
+    test.rest();
+    let colors = |bytes: &[u8], rect: Rect| -> Vec<[f32; 3]> {
+        let at = |i: usize, sides: usize| 0.1 + 0.8 * i as f32 / (sides - 1) as f32;
+        let places = (0..77).map(|i| (at(i % 11, 11), at(i / 11, 7)));
+        let row = SIZE[0] as usize * 4;
+        places
+            .map(|(u, v)| {
+                let (x, y) = (rect.x + u * rect.w, rect.y + v * rect.h);
+                let pixel = y as usize * row + x as usize * 4;
+                std::array::from_fn(|c| bytes[pixel + c] as f32)
+            })
+            .collect()
+    };
+    let photo = test.viewer.scene().base[index];
+    let zoom = (test.viewer.view().zoom * test.viewer.photo_swell(index)) as f32;
+    let (w, h) = (photo.width * zoom, photo.height * zoom);
+    let [x, y] = test.viewer.photo_position(index);
+    let outside = colors(&test.bytes(), Rect::new(x - w / 2.0, y - h / 2.0, w, h));
+    test.input(Input::Key(Key::Edit));
+    test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
+    test.rest();
+    let rect = test.viewer.editor().unwrap().crop_rect();
+    let inside = colors(&test.bytes(), rect);
+    for color in 0..3 {
+        let apart = |a: &[[f32; 3]], b: &[[f32; 3]], other: usize| -> f32 {
+            let mut all: Vec<f32> = (a.iter().zip(b))
+                .map(|(a, b)| (a[color] - b[other]).abs())
+                .collect();
+            all.sort_by(f32::total_cmp);
+            all[all.len() / 2]
+        };
+        let same = apart(&inside, &outside, color);
+        assert!(same < 9.0, "{color}: {same}");
+        // Without it, all three would be gray.
+        let gray = apart(&outside, &outside, 1);
+        assert!(color == 1 || gray > 12.0, "{color}: {gray}");
+    }
+}
+
 #[test]
 fn the_editor_asks_before_changes_are_lost() {
     let Some(mut test) = Test::new() else { return };
