@@ -45,6 +45,22 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 
    The file of the user is never changed, and nothing is written beside it: only what was done is stored, in the catalog, and applied when the photo is drawn. Things to think of: thumbnails and originals must show the same; undo must cover it; it must work for all chosen photos at once, by touch as well as with keys; duplicates are found by the photo without changes; a crop needs a new format of the catalog.
 
+   **Imports have an id**, wanted by the user on 2026-12-26, not started. To do directly after the changes to photos, as a release of its own: "Each import should have an id so we can use each import batch as a searchable data point." Plan, not confirmed by the user:
+   - A table `import` (id, when, how: shown, copied, moved, found by a scan, and from where) and a column in `photo`. This needs a new format of the catalog.
+   - One request of the user is one import, also if it goes on after a restart. New files that a scan finds later in a known folder are an import of their own.
+   - `import:12`, `import:last` and dates in the search, the import in the details of a photo, and perhaps as a criterion for groups.
+   - Photos from before belong to one import without a date, because it was never stored when they came.
+   - A moved or changed file keeps its import.
+   - **An overview of what is imported**, wanted as well: groups of the files by what they say themselves: camera, dates, type, location or none. Files without a camera are a group of their own.
+   - **What is missing can be set there**, for a whole group at once: "like matching it to a device if none is detected". A camera of the library or a new name, and also the date. Plan: only in the catalog, never in the files; apart from what the files say (as with clocks), so that a new scan does not overwrite it; with undo; later also from the menu of photos. Copying and moving must not lose it.
+
+   **Groups inside groups**, wanted by the user on 2026-12-26, after the imports, not started: "Conventions" with "Magfest" and "Anime Boston" inside. Plan, told to the user:
+   - A link of a new kind between two values (`graph.rs` has links between things already), without circles. A group has one group around it at most.
+   - They are circles inside circles, to any depth. `MAX_LEVELS` of the clusters and the saved places have to allow for that.
+   - From the menu of a group, or with a name such as `Conventions/Magfest`. A search for the outer group finds the inner ones.
+   - Deleting the outer group moves the inner ones up. Undo covers it.
+   - "Group" then "Year" gives a circle 2023 inside Magfest already. Its label should say "Magfest 2023".
+
 2. **The start of the app**, wanted by the user on 2026-12-26, not started. The window stays white until everything is ready. Wanted: at once the background in the theme that the user chose, with "Memories" as drawn text that fades in, and fades out when loading is done.
    - Cause, from reading the code: `App::open` in `crates/app/src/window.rs` shows the window first and then, on the same thread, finds the GPU, starts the engine and makes `Shared` with all pipelines before the first frame. How long each takes was not measured.
    - Idea: keep the window hidden until a first frame exists, or fill it with the color of the theme by the system. Draw that frame with one small pipeline before `Shared` is made, and make the rest while it shows. The theme comes with `Event::Preferences`, which is late: keep the last one in a small file of our own that is read at the start.

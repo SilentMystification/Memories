@@ -7,6 +7,7 @@ use memories_gpu::{wgpu, Gpu};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
+use memories_ui::Rect;
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, Next, Point, PointerKind, Shared, StereoMode, Viewer,
 };
@@ -3054,6 +3055,7 @@ impl Test {
         let photo = self.viewer.scene().photo_id(index);
         let height = width * 2 / 3;
         self.shared.give_original(Original {
+            key: 0,
             photo,
             width,
             height,
@@ -3328,6 +3330,7 @@ fn an_original_lines_up_with_its_thumbnail() {
     let photo = test.viewer.scene().photo_id(index);
     let rgb = image.rgb.as_chunks::<3>().0.iter();
     test.shared.give_original(Original {
+        key: 0,
         photo,
         width: 900,
         height: 600,
@@ -3398,6 +3401,7 @@ fn originals_are_turned_as_their_orientation_says() {
     };
     for orientation in 1..=8 {
         test.shared.give_original(Original {
+            key: 0,
             photo,
             // Each replaces the last one, which only a sharper one does.
             width: WIDTH,
@@ -5115,4 +5119,303 @@ fn a_nearly_full_disk_is_told_once_and_can_be_silenced() {
     test.rest();
     test.shared.show_low_space(&disk);
     assert!(test.titles().is_empty(), "never again");
+}
+
+const EDIT_TABS: u64 = 4000;
+const EDIT_TURNS: u64 = 4010;
+const EDIT_ANGLE: u64 = 4020;
+const EDIT_SHAPES: u64 = 4030;
+const EDIT_COLORS: u64 = 4040;
+const EDIT_GRAY: u64 = 4050;
+const EDIT_MORE: u64 = 4051;
+const EDIT_COMPARE: u64 = 4061;
+const EDIT_CANCEL: u64 = 4062;
+const EDIT_DONE: u64 = 4063;
+const EDIT_CORNER: u64 = 4070;
+const MENU_EDIT: u64 = 1710;
+const MENU_COPY_EDIT: u64 = 1711;
+const MENU_PASTE_EDIT: u64 = 1712;
+const MENU_RESET_EDIT: u64 = 1713;
+const MENU_TURNS: u64 = 1714;
+
+impl Test {
+    fn edit_of(&self, index: usize) -> memories_engine::Edit {
+        let scene = self.viewer.scene();
+        scene.snapshot.photos.edit(scene.photo_id(index))
+    }
+
+    /// Four for each pixel.
+    fn bytes(&mut self) -> Vec<u8> {
+        let pixels = self.pixels();
+        let row = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+        let rows = pixels.chunks(row).flat_map(|row| &row[..SIZE[0] as usize]);
+        rows.flat_map(|pixel| pixel.to_le_bytes()).collect()
+    }
+
+    /// Everything that is loaded shows the photo as it is now.
+    fn until_shown(&mut self, index: usize) {
+        self.until("the changed photo", |t| {
+            let scene = t.viewer.scene();
+            let photo = scene.photo_id(index);
+            t.shared.progress().is_idle() && t.shared.original_opacity(photo, t.now) == Some(1.0)
+        });
+        self.rest();
+    }
+}
+
+#[test]
+fn a_photo_is_changed_in_the_editor() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let before = std::fs::read(test.photos.join("4.jpg")).unwrap();
+    for kind in [Touch, Mouse] {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.photo_position(4);
+        test.tap(kind, at);
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        test.input(Input::Secondary([400.0, 300.0]));
+        test.rest();
+        test.tap_control(kind, MENU_EDIT);
+        test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
+        test.rest();
+        // Everything can be reached with a finger.
+        for (id, rect) in test.viewer.targets() {
+            assert!(rect.w >= 47.4 && rect.h >= 47.4, "{id}: {rect:?}");
+        }
+        let at = test.center(EDIT_TURNS + 1);
+        test.tap(kind, at);
+        let edit = |t: &Test| t.viewer.editor().unwrap().edit;
+        assert_eq!(edit(&test).turns, 1);
+        // Upright now, so the corner is dragged inwards from there.
+        let corner = test.center(EDIT_CORNER);
+        let to = [corner[0] + 30.0, corner[1] + 70.0];
+        test.drag(kind, corner, to);
+        let [l, t, r, b] = edit(&test).crop;
+        assert!(l > 3000 && t > 3000 && r == u16::MAX && b == u16::MAX);
+        // Straight down as well.
+        let corner = test.center(EDIT_CORNER);
+        test.drag(kind, corner, [corner[0], corner[1] + 40.0]);
+        assert!(edit(&test).crop[1] > t + 1000);
+        let line = test.viewer.target_rect(EDIT_ANGLE).unwrap();
+        let y = line.center()[1];
+        test.drag(kind, line.center(), [line.center()[0] + 40.0, y]);
+        assert!(edit(&test).angle > 100, "{:?}", edit(&test));
+        let at = test.center(EDIT_SHAPES + 1);
+        test.tap(kind, at);
+        let (w, h) = edit(&test).size((900, 600));
+        assert!(w.abs_diff(h) <= 1, "a square: {w} x {h}");
+
+        let at = test.center(EDIT_TABS + 1);
+        test.tap(kind, at);
+        let line = test.viewer.target_rect(EDIT_COLORS).unwrap();
+        test.tap(kind, [line.x + 0.8 * line.w, line.center()[1]]);
+        assert!(edit(&test).light.brightness > 30);
+        let at = test.center(EDIT_GRAY);
+        test.tap(kind, at);
+        assert!(edit(&test).light.gray);
+        // Without the buttons, which answer to the pointer.
+        let photo = |t: &mut Test| {
+            let mut bytes = t.bytes();
+            bytes
+                .chunks_mut(SIZE[0] as usize * 4)
+                .for_each(|row| row[450 * 4..].fill(0));
+            bytes
+        };
+        let shown = photo(&mut test);
+        let at = test.center(EDIT_COMPARE);
+        test.tap(kind, at);
+        assert!(photo(&mut test) != shown, "the photo as it was");
+        test.tap(kind, at);
+        assert!(photo(&mut test) == shown);
+        // With gray, all three colors are the same in the middle of the photo.
+        let rect = test.viewer.editor().unwrap().crop_rect();
+        let place = |[x, y]: Point| (y as usize * SIZE[0] as usize + x as usize) * 4;
+        let look = |pixels: &[u8], rect: Rect| -> Vec<f32> {
+            let mut out = Vec::new();
+            for i in 1..8 {
+                for j in 1..8 {
+                    let x = rect.x + rect.w * i as f32 / 8.0;
+                    let y = rect.y + rect.h * j as f32 / 8.0;
+                    // A few pixels together, because the size is another one.
+                    let near = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b)));
+                    let sum: f32 = near
+                        .map(|(a, b)| pixels[place([x + a as f32, y + b as f32])] as f32)
+                        .sum();
+                    out.push(sum / 25.0);
+                }
+            }
+            out
+        };
+        let at = place(rect.center());
+        assert!(shown[at].abs_diff(shown[at + 1]) < 2 && shown[at].abs_diff(shown[at + 2]) < 2);
+
+        // Nothing changes until the user is done.
+        assert!(test.edit_of(4).is_none());
+        let chosen = edit(&test);
+        let in_editor = look(&shown, rect);
+        let at = test.center(EDIT_DONE);
+        test.tap(kind, at);
+        test.until("the end", |t| t.viewer.editor().is_none());
+        assert_eq!(test.edit_of(4), chosen);
+        test.input(Input::Key(Key::Enter));
+        test.until_shown(4);
+        // The photo looks as it did in the editor.
+        let photo = test.viewer.scene().base[4];
+        let zoom = test.viewer.view().zoom as f32;
+        let (w, h) = (photo.width * zoom, photo.height * zoom);
+        let [x, y] = test.viewer.photo_position(4);
+        let rect = Rect::new(x - w / 2.0, y - h / 2.0, w, h);
+        let outside = look(&test.bytes(), rect);
+        let pairs = in_editor.iter().zip(&outside);
+        let far = pairs.map(|(a, b)| (a - b).abs()).sum::<f32>() / outside.len() as f32;
+        assert!(far < 6.0, "{far}");
+
+        test.input(Input::Key(Key::Undo));
+        test.until("the original", |t| t.edit_of(4).is_none());
+    }
+    assert_eq!(std::fs::read(test.photos.join("4.jpg")).unwrap(), before);
+}
+
+#[test]
+fn the_editor_asks_before_changes_are_lost() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(4);
+    test.tap(Mouse, at);
+    // Without changes, it only closes.
+    for key in [Key::Escape, Key::Enter] {
+        test.input(Input::Key(Key::Edit));
+        test.rest();
+        assert!(test.viewer.editor().is_some());
+        test.input(Input::Key(key));
+        test.rest();
+        assert!(test.viewer.editor().is_none() && !test.viewer.has_question());
+    }
+    test.input(Input::Key(Key::Edit));
+    test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
+    test.input(Input::Key(Key::Turn(true)));
+    // Nothing behind it is reached.
+    test.input(Input::Key(Key::Digit(5)));
+    test.input(Input::Wheel([300.0, 200.0], 5.0));
+    let view = test.viewer.view();
+    let at = test.center(EDIT_CANCEL);
+    test.tap(Touch, at);
+    assert!(test.viewer.has_question());
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.viewer.editor().is_some(), "still there");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.viewer.has_question());
+    let discard = test.viewer.targets().iter().map(|(id, _)| *id);
+    let discard = discard
+        .filter(|id| (3010..3020).contains(id))
+        .max()
+        .unwrap();
+    test.tap_control(Touch, discard);
+    assert!(test.viewer.editor().is_none());
+    assert_eq!(test.viewer.view(), view);
+    assert!(test.edit_of(4).is_none() && test.viewer.scene().marks.is_empty());
+}
+
+#[test]
+fn photos_are_turned_at_once_and_changes_are_copied() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let at = test.viewer.photo_position(4);
+    test.tap(Mouse, at);
+    test.input(Input::Key(Key::Enter));
+    test.until_shown(4);
+    // Right of the middle before, and below it after a turn to the right.
+    let wide = test.longest(4) as f32;
+    let before = test.green()(500, 300);
+    test.input(Input::Key(Key::Turn(true)));
+    test.until("the turn", |t| t.edit_of(4).turns == 1);
+    // In the very next picture, although nothing of it was loaded yet.
+    let [x, y] = test.viewer.photo_position(4);
+    let at = y + 100.0 / wide * test.longest(4) as f32;
+    let near = test.green()(x as i32, at as i32);
+    assert!((near - before).abs() < 40, "{near} and {before}");
+    test.input(Input::Key(Key::Enter));
+    test.until_shown(4);
+
+    // To two others, by the menu.
+    test.input(Input::Secondary([400.0, 300.0]));
+    test.rest();
+    assert!(!test.there(MENU_PASTE_EDIT));
+    test.tap_control(Touch, MENU_COPY_EDIT);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    for index in [1, 7] {
+        let at = test.viewer.photo_position(index);
+        test.input(Input::Secondary(at));
+        test.rest();
+        assert!(!test.there(MENU_RESET_EDIT));
+        test.tap_control(Mouse, MENU_PASTE_EDIT);
+        test.until("the same", |t| t.edit_of(index) == t.edit_of(4));
+    }
+    let at = test.viewer.photo_position(7);
+    test.input(Input::Secondary(at));
+    test.rest();
+    test.tap_control(Touch, MENU_TURNS);
+    test.until("turned back", |t| t.edit_of(7).is_none());
+    let at = test.viewer.photo_position(1);
+    test.input(Input::Secondary(at));
+    test.rest();
+    test.tap_control(Touch, MENU_RESET_EDIT);
+    test.until("the original", |t| t.edit_of(1).is_none());
+}
+
+#[test]
+fn the_editor_fits_into_small_windows() {
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(4);
+    test.tap(Mouse, at);
+    test.input(Input::Key(Key::Edit));
+    test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
+    for size in [
+        [360.0, 740.0],
+        [740.0, 360.0],
+        [320.0, 480.0],
+        [320.0, 320.0],
+    ] {
+        test.viewer.resize(size, 1.0);
+        test.rest();
+        for tab in 0..2 {
+            let at = test.center(EDIT_TABS + tab);
+            test.tap(Touch, at);
+            // Page by page, if not everything fits.
+            let mut found = std::collections::HashSet::new();
+            for _ in 0..8 {
+                for (id, rect) in test.viewer.targets() {
+                    found.insert(*id);
+                    assert!(rect.w >= 47.4 && rect.h >= 47.4, "{size:?} {id}: {rect:?}");
+                    let handle = (EDIT_CORNER..EDIT_CORNER + 9).contains(id);
+                    let inside = rect.x >= -3.0 && rect.x + rect.w <= size[0] + 3.0;
+                    let inside = inside && rect.y >= -3.0 && rect.y + rect.h <= size[1] + 3.0;
+                    assert!(inside || handle, "{size:?} {id}: {rect:?}");
+                }
+                if test.there(EDIT_MORE) {
+                    let at = test.center(EDIT_MORE);
+                    test.tap(Touch, at);
+                }
+            }
+            let expected = match tab {
+                0 => (EDIT_TURNS..EDIT_TURNS + 4).chain([EDIT_ANGLE]).collect(),
+                _ => (EDIT_COLORS..EDIT_COLORS + 6)
+                    .chain([EDIT_GRAY])
+                    .collect::<Vec<_>>(),
+            };
+            assert!(
+                expected.iter().all(|id| found.contains(id)),
+                "{size:?} {tab}"
+            );
+            assert!(found.contains(&EDIT_DONE) && found.contains(&EDIT_CANCEL));
+            let photo = test.viewer.editor().unwrap().crop_rect();
+            assert!(photo.w > 40.0 && photo.h > 40.0, "{size:?}: {photo:?}");
+        }
+    }
 }

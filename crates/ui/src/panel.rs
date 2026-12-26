@@ -806,6 +806,13 @@ impl Panel {
                     set(&|new| new.export.quality = steps[chosen]);
                 }
                 y += target + gap;
+                let plain = preferences.export.plain;
+                let rect = Rect::new(left, y, width, target);
+                let note = "Crops, turns and colors of your own are in the copies";
+                if ui.toggle(EXPORT + 4, rect, "With your changes", note, !plain) {
+                    set(&|new| new.export.plain = !plain);
+                }
+                y += target + gap;
                 for line in [
                     "PNG keeps every pixel, and makes much larger files.",
                     "Exports have no camera data, date or location in them.",

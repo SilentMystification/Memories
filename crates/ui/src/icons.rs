@@ -34,6 +34,11 @@ pub enum Icon {
     Pause,
     Sound,
     Muted,
+    /// By a quarter.
+    TurnLeft,
+    TurnRight,
+    FlipSideways,
+    FlipOver,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -110,6 +115,40 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             } else {
                 path(&[[0.3, -0.35], [0.95, 0.35]]);
                 path(&[[0.95, -0.35], [0.3, 0.35]]);
+            }
+        }
+        Icon::TurnLeft | Icon::TurnRight => {
+            let side = if icon == Icon::TurnRight { 1.0 } else { -1.0 };
+            let mirror = |points: Vec<[f32; 2]>| -> Vec<[f32; 2]> {
+                points.iter().map(|[x, y]| [x * side, *y]).collect()
+            };
+            path(&mirror(arc(0.75, -1.1 * PI, -0.12 * PI)));
+            path(&mirror(vec![[0.34, -0.42], [0.72, -0.12], [0.98, -0.6]]));
+            path(&mirror(vec![
+                [-0.45, 0.2],
+                [0.45, 0.2],
+                [0.45, 0.85],
+                [-0.45, 0.85],
+                [-0.45, 0.2],
+            ]));
+        }
+        Icon::FlipSideways | Icon::FlipOver => {
+            let turned = |points: [[f32; 2]; 4]| {
+                points.map(|[x, y]| match icon {
+                    Icon::FlipOver => [y, x],
+                    _ => [x, y],
+                })
+            };
+            for side in [-1.0, 1.0] {
+                path(&turned([
+                    [0.28 * side, -0.7],
+                    [0.28 * side, 0.7],
+                    [0.95 * side, 0.7],
+                    [0.28 * side, -0.7],
+                ]));
+            }
+            for y in [-0.8, -0.2, 0.4] {
+                path(&turned([[0.0, y], [0.0, y + 0.35], [0.0, y], [0.0, y]])[..2]);
             }
         }
         Icon::Timeline => {

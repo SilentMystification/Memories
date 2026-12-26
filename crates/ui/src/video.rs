@@ -386,7 +386,7 @@ fn slide(ui: &mut Widgets, id: Id, rect: Rect, at: f32, step: f32) -> (Option<f3
     (to, held.dragged)
 }
 
-fn write(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
+pub(crate) fn write(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
     gpu.queue.write_texture(
         texture.as_image_copy(),
         rgba,

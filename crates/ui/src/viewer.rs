@@ -5,6 +5,7 @@ use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{Choosing, Lasso};
 use crate::dialog::{Ask, Dialog};
+use crate::editor::{self, Editor, Verdict};
 use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
@@ -18,7 +19,7 @@ use crate::photos::{
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
 use crate::prompts::{Prompt, Skip};
-use crate::renderer::{Draw, FrameData, Globals, PhotoQuad};
+use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker};
 use crate::review::{self, Order, Reviewing};
 use crate::shape::{Effect, Shapes};
 use crate::shared::Shared;
@@ -32,8 +33,9 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, is_lightroom_catalog, Backup, Criterion, ExportFormat, FolderId, Opened, PhotoId,
-    Removed, Review, Scene, Source, Trouble, View, ViewId, CAN_REMOVE, MAIN_VIEW,
+    fields, is_lightroom_catalog, Backup, Criterion, EditChange, ExportFormat, FolderId, Opened,
+    Original, PhotoId, Removed, Review, Scene, Source, Trouble, View, ViewId, CAN_REMOVE,
+    MAIN_VIEW,
 };
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
@@ -133,6 +135,7 @@ const CAN_UNDO: &str = "You can undo it with Ctrl+Z or in the settings";
 
 fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
     match deed {
+        Deed::Edit(change) => shared.engine.edit(photos, change),
         Deed::Assign(field, value) => {
             // Stars and the like are seen at once.
             if ["Rating", "Color", fields::FLAG]
@@ -228,6 +231,10 @@ pub struct Viewer {
     dialog: Option<Dialog>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
+    /// The changes of a photo were copied, see [`Shared::copied`].
+    has_copied: bool,
+    /// Changes a photo, in front of everything but a question.
+    editor: Option<Editor>,
     /// How many shapes of the last frame go below its pictures.
     review_shapes: u32,
     finder: Finder,
@@ -324,6 +331,8 @@ impl Viewer {
             timeline: Bar::default(),
             dialog: None,
             review: None,
+            editor: None,
+            has_copied: false,
             review_shapes: 0,
             finder: Finder::default(),
             eyes: Eyes::default(),
@@ -682,7 +691,7 @@ impl Viewer {
                         (at[0] - pointer.start[0]).abs() > (at[1] - pointer.start[1]).abs();
                     if far
                         && !pointer.dragging
-                        && sideways
+                        && (sideways || self.interaction.pressed.is_some_and(editor::is_free))
                         && self.interaction.is_slider(self.interaction.pressed)
                     {
                         self.interaction.sliding = true;
@@ -765,12 +774,12 @@ impl Viewer {
                     self.panel.drawer.scroll_by(-dy);
                 } else if self.over_help(self.cursor) {
                     self.help.drawer.scroll_by(-dy);
-                } else if self.review.is_none() {
+                } else if !self.is_covered() {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
                 }
             }
-            Input::Magnify(..) if self.review.is_some() => {}
+            Input::Magnify(..) if self.is_covered() => {}
             Input::Magnify(at, factor) => self.camera.zoom_now(at, factor),
             Input::Secondary(at) => {
                 if !self.interaction.covers(at) {
@@ -800,7 +809,7 @@ impl Viewer {
 
     /// Zooms in on the photo under the mouse, and otherwise around the mouse.
     fn wheel(&mut self, at: Point, factor: f32) {
-        if self.review.is_some() {
+        if self.is_covered() {
             return;
         }
         let near = 24.0 * self.scale;
@@ -868,6 +877,120 @@ impl Viewer {
         self.interaction.focus = None;
         self.review = Some(Reviewing::new(only));
         shared.engine.review_duplicates(only);
+    }
+
+    /// Something is in front of the whole canvas.
+    fn is_covered(&self) -> bool {
+        self.review.is_some() || self.editor.is_some()
+    }
+
+    fn open_editor(&mut self, shared: &Shared, index: usize) {
+        let photo = self.scene.photo_id(index);
+        let photos = &self.scene.snapshot.photos;
+        let row = self.scene.layout.photos[index].row as usize;
+        let (whole, edit) = (photos.whole(row), photos.edit(photo));
+        if self.scene.is_video(index) || whole.0 == 0 || whole.1 == 0 {
+            return self.show_message("Only photos can be changed here".into());
+        }
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.editor = Some(Editor::new(photo, whole, edit));
+        // Sharp enough for the window, and a little closer.
+        let px = self.size[0].max(self.size[1]) as u32 * 5 / 4;
+        shared.engine.plain(photo, px.max(1024));
+    }
+
+    pub(crate) fn plain_arrived(
+        &mut self,
+        gpu: &memories_gpu::Gpu,
+        shrinker: &Shrinker,
+        photo: PhotoId,
+        original: Option<&Original>,
+    ) {
+        if let Some(editor) = self.editor.as_mut().filter(|own| own.photo == photo) {
+            editor.arrived(gpu, shrinker, original);
+        }
+    }
+
+    fn end_editing(&mut self, shared: &mut Shared, verdict: Verdict) {
+        let Some(editor) = self.editor.as_mut().filter(|own| own.is_open()) else {
+            return;
+        };
+        match verdict {
+            Verdict::Cancel if editor.is_changed() => {
+                let ask = Ask::new("Discard your changes?", "Keep editing")
+                    .text("The photo stays as it was before")
+                    .button("Discard", Answer::Discard);
+                self.ask(shared, ask);
+            }
+            Verdict::Done(edit) if editor.is_changed() => {
+                editor.leave();
+                let photos = vec![editor.photo];
+                shared.engine.edit(photos, EditChange::Set(edit));
+            }
+            _ => editor.close(),
+        }
+        self.interaction.focus = None;
+    }
+
+    /// Keys while a photo is changed.
+    fn editor_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let focus = self.interaction.focus;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Left | Key::Right if self.interaction.is_slider(focus) => {
+                self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
+            }
+            Key::Enter | Key::Space if focus.is_some() => {
+                self.interaction.clicked = focus;
+                self.interaction.pointer = None;
+            }
+            Key::Escape if focus.is_some() => self.interaction.focus = None,
+            Key::Escape => self.end_editing(shared, Verdict::Cancel),
+            Key::Enter => {
+                let verdict = Verdict::Done(editor.edit);
+                self.end_editing(shared, verdict);
+            }
+            Key::Space => editor.compare(!editor.is_comparing()),
+            Key::Turn(clockwise) => editor.turn(clockwise),
+            _ => {}
+        }
+    }
+
+    /// For tests.
+    #[doc(hidden)]
+    pub fn editor(&self) -> Option<&Editor> {
+        self.editor.as_ref()
+    }
+
+    fn copy_edit(&mut self, shared: &mut Shared, index: usize) {
+        let edit = self.scene.snapshot.photos.edit(self.scene.photo_id(index));
+        let text = match edit.is_none() {
+            true => "Nothing was changed about this photo",
+            false => "Copied. Choose other photos, and paste the changes",
+        };
+        self.show_message(text.into());
+        if !edit.is_none() {
+            shared.copied = Some(edit);
+        }
+    }
+
+    fn paste_edit(&mut self, shared: &mut Shared, index: usize) {
+        match shared.copied {
+            None => self.show_message("Copy the changes of a photo first".into()),
+            Some(edit) => self.change_photos(shared, index, EditChange::Set(edit)),
+        }
+    }
+
+    fn change_photos(&mut self, shared: &mut Shared, index: usize, change: EditChange) {
+        let photos = self.acted_on(index);
+        self.do_to_all(shared, photos, Deed::Edit(change));
     }
 
     pub(crate) fn reviewed(&mut self, review: &Arc<Review>) {
@@ -1124,6 +1247,10 @@ impl Viewer {
     }
 
     /// For the photo and the innermost group at a place in the window.
+    fn offers(&self) -> [bool; 2] {
+        [self.windows, self.has_copied]
+    }
+
     fn open_menu(&mut self, at: Point) {
         self.camera.settle();
         let canvas = self.camera.to_canvas(at);
@@ -1135,13 +1262,13 @@ impl Viewer {
         }
         // A group of everything would only repeat this window.
         let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
-        self.menu = Menu::new(at, &self.scene, photo, group, 0, self.windows);
+        self.menu = Menu::new(at, &self.scene, photo, group, 0, self.offers());
         self.interaction.focus = None;
     }
 
     fn open_menu_for_chosen(&mut self, at: Point, index: usize) {
         let many = self.choosing.len();
-        self.menu = Menu::new(at, &self.scene, Some(index), None, many, self.windows);
+        self.menu = Menu::new(at, &self.scene, Some(index), None, many, self.offers());
         self.interaction.focus = None;
     }
 
@@ -1339,6 +1466,11 @@ impl Viewer {
                 self.pick(Purpose::SaveSearch(text), title, String::new());
             }
             Answer::Nothing => {}
+            Answer::Discard => {
+                if let Some(editor) = &mut self.editor {
+                    editor.close();
+                }
+            }
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
@@ -1494,6 +1626,10 @@ impl Viewer {
         }
         let known = &self.scene.snapshot.fields;
         let text = match &deed {
+            Deed::Edit(EditChange::Turn(_)) => format!("Turn {count} photos"),
+            Deed::Edit(EditChange::Flip(_)) => format!("Flip {count} photos"),
+            Deed::Edit(EditChange::Reset) => format!("Take back the changes of {count} photos"),
+            Deed::Edit(_) => format!("Paste the changes to {count} photos"),
             Deed::Assign(_, value) => format!("{value} for {count} photos"),
             Deed::Unassign(value) => {
                 let name = known.value(*value).map_or("", |value| value.name.as_str());
@@ -1671,6 +1807,16 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::Turn(index, clockwise) => {
+                self.change_photos(shared, index, EditChange::Turn(clockwise));
+            }
+            Choice::Flip(index, flip) => {
+                self.change_photos(shared, index, EditChange::Flip(flip));
+            }
+            Choice::Edit(index) => self.open_editor(shared, index),
+            Choice::CopyEdit(index) => self.copy_edit(shared, index),
+            Choice::PasteEdit(index) => self.paste_edit(shared, index),
+            Choice::ResetEdit(index) => self.change_photos(shared, index, EditChange::Reset),
             Choice::ExportPhoto(index, format) => {
                 let photos = self.acted_on(index);
                 self.export(shared, photos, format);
@@ -1884,6 +2030,9 @@ impl Viewer {
         if self.review.as_ref().is_some_and(Reviewing::is_open) {
             return self.review_key(shared, key);
         }
+        if self.editor.as_ref().is_some_and(Editor::is_open) {
+            return self.editor_key(shared, key);
+        }
         match key {
             Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
                 self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
@@ -1954,6 +2103,26 @@ impl Viewer {
                         let same = mark.is_some_and(|mark| mark.color == Some(color));
                         self.set_color(shared, index, (!same).then_some(color));
                     }
+                }
+            }
+            Key::Turn(clockwise) => {
+                if let Some(index) = self.acted() {
+                    self.change_photos(shared, index, EditChange::Turn(clockwise));
+                }
+            }
+            Key::Edit => {
+                if let Some(index) = self.subject() {
+                    self.open_editor(shared, index);
+                }
+            }
+            Key::CopyEdit => {
+                if let Some(index) = self.subject() {
+                    self.copy_edit(shared, index);
+                }
+            }
+            Key::PasteEdit => {
+                if let Some(index) = self.acted() {
+                    self.paste_edit(shared, index);
                 }
             }
             Key::Keywords => {
@@ -2063,6 +2232,7 @@ impl Viewer {
         };
         let seconds = (now - self.now).clamp(0.0, longest);
         self.now = now;
+        self.has_copied = shared.copied.is_some();
         if let Some(gesture) = self.gestures.tick(now) {
             self.gesture(shared, gesture, now);
         }
@@ -2121,6 +2291,15 @@ impl Viewer {
             busy |= review.update(seconds);
         }
         self.review.take_if(|review| review.is_gone());
+        if let Some(editor) = &mut self.editor {
+            // The photo behind it looks the same once it has arrived.
+            let photo = editor.photo;
+            let same = self.scene.snapshot.photos.edit(photo) == editor.edit;
+            let ready =
+                same && (shared.photos.is_here(photo) || !self.loading.contains_key(&photo));
+            busy |= editor.update(seconds, ready);
+        }
+        self.editor.take_if(|editor| editor.is_gone());
         let finding = self.picker.as_ref().filter(|picker| picker.is_search());
         self.finder.drawer.open = finding.is_some_and(Picker::is_open);
         busy |= self.finder.drawer.update(seconds);
@@ -2256,7 +2435,13 @@ impl Viewer {
             }
             None => shared.photos.plan(&shared.gpu, &self.scene, &look),
         };
-        let reviewing = review.is_some();
+        let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
+        let editing = edited.and_then(Editor::quad);
+        if edited.is_some_and(Editor::covers) {
+            // What the canvas needs is loaded, but nothing of it is seen.
+            plan.draw_nothing();
+        }
+        let reviewing = review.is_some() || edited.is_some();
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -2319,7 +2504,12 @@ impl Viewer {
         let film = film.and_then(|index| self.screen.quad(&self.whole_photo(index)));
         let film_at = plan.quads.len() as u32;
         plan.quads.extend(film);
+        let edited_at = plan.quads.len() as u32;
+        plan.quads.extend(editing);
         shared.renderer.upload_quads(&shared.gpu, &plan.quads);
+        if let Some(editor) = &mut self.editor {
+            editor.bind(&shared.gpu, &shared.renderer);
+        }
         if film.is_some() {
             self.screen.bind(&shared.gpu, &shared.renderer);
         }
@@ -2333,6 +2523,7 @@ impl Viewer {
                 draws.photos.extend(each.map(|(i, (deep, _))| Draw {
                     images,
                     pair: deep.then_some(pair),
+                    edited: false,
                     quads: i..i + 1,
                 }));
             }
@@ -2341,7 +2532,17 @@ impl Viewer {
             draws.photos.push(Draw {
                 images,
                 pair: None,
+                edited: false,
                 quads: film_at..film_at + 1,
+            });
+        }
+        let images = self.editor.as_ref().and_then(Editor::images);
+        if let Some(images) = images.filter(|_| editing.is_some()) {
+            draws.photos.push(Draw {
+                images,
+                pair: None,
+                edited: true,
+                quads: edited_at..edited_at + 1,
             });
         }
         let groups = 0..self.scene.layout.groups.len();
@@ -2384,6 +2585,11 @@ impl Viewer {
         let index = self.focused.or_else(single);
         let index = index.or_else(|| self.photo_under(middle))?;
         let photo = self.scene.base.get(index)?;
+        // Both eyes would be shown as they are in the file.
+        let edited = &self.scene.snapshot.photos.edited;
+        if edited.contains_key(&self.scene.photo_id(index)) {
+            return None;
+        }
         // Large enough to look at, and for the control below it.
         let longest = photo.width.max(photo.height) * self.camera.view.zoom as f32;
         let shortest = self.size[0].min(self.size[1]);
@@ -2429,7 +2635,7 @@ impl Viewer {
         let single = || self.is_single().then_some(0);
         let index = self.focused.or_else(single);
         let index = index.filter(|index| {
-            *index < self.scene.base.len() && self.scene.is_video(*index) && self.review.is_none()
+            *index < self.scene.base.len() && self.scene.is_video(*index) && !self.is_covered()
         });
         let subject = index.map(|index| (index, self.scene.photo_id(index)));
         if let Some(video) = self.screen.look_at(subject, now) {
@@ -2765,6 +2971,11 @@ impl Viewer {
             let length = self.scene.duration(index);
             let length = (length > 0).then(|| video::length(length).into());
             let names = self.scene.kinds(index).into_iter().map(Cow::Borrowed);
+            let photos = &self.scene.snapshot.photos;
+            let changed = photos.edited.contains_key(&self.scene.photo_id(index));
+            let length = length
+                .into_iter()
+                .chain(changed.then_some(Cow::Borrowed("Edited")));
             for kind in names.chain(length) {
                 let width = shared.text.width(&kind, size) + 10.0 * s;
                 if width > room {
@@ -2947,6 +3158,36 @@ impl Viewer {
             }
             if let Some(act) = act {
                 self.review_act(shared, act);
+            }
+            return;
+        }
+        if let Some(own) = &mut self.editor {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            let effect = Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.shown(),
+            };
+            ui.shapes.effect(effect);
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            // The photo comes here, and everything else above it.
+            self.review_shapes = ui.shapes.list.len() as u32;
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let verdict = own.draw(&mut ui, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            let dialog = self.dialog.as_mut();
+            let answer = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
+            ui.finish();
+            if let Some(answer) = answer {
+                self.answer(shared, answer);
+            }
+            if let Some(verdict) = verdict {
+                self.end_editing(shared, verdict);
             }
             return;
         }

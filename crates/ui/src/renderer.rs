@@ -131,6 +131,7 @@ struct Pipelines {
     glow: wgpu::RenderPipeline,
     photo: wgpu::RenderPipeline,
     stereo: wgpu::RenderPipeline,
+    edited: wgpu::RenderPipeline,
     ui: wgpu::RenderPipeline,
 }
 
@@ -319,6 +320,9 @@ pub struct Draw<'a> {
     pub images: &'a wgpu::BindGroup,
     /// From [`Renderer::pair_group`], for a picture that is drawn in 3D.
     pub pair: Option<&'a wgpu::BindGroup>,
+    /// With other colors. The quads have numbers for these in place of parts of the
+    /// texture: see `edited_vertex` in photos.wgsl.
+    pub edited: bool,
     pub quads: Range<u32>,
 }
 
@@ -617,6 +621,7 @@ impl Renderer {
             }
             for draw in frame.draws {
                 match draw.pair {
+                    None if draw.edited => pass.set_pipeline(&self.pipelines.edited),
                     None => pass.set_pipeline(&self.pipelines.photo),
                     Some(pair) => {
                         pass.set_pipeline(&self.pipelines.stereo);
@@ -751,6 +756,12 @@ fn pipelines(
         photo: pipeline(
             &photos,
             ["photo_vertex", "photo_fragment"],
+            &[images],
+            strip,
+        ),
+        edited: pipeline(
+            &photos,
+            ["edited_vertex", "edited_fragment"],
             &[images],
             strip,
         ),

@@ -57,6 +57,13 @@ pub enum Key {
     Select,
     /// Shows or hides the bar with all months.
     Timeline,
+    /// Turns a photo by a quarter, clockwise with `true`.
+    Turn(bool),
+    /// Opens the editor.
+    Edit,
+    /// Copies what was changed about a photo, for others.
+    CopyEdit,
+    PasteEdit,
     /// Picks a photo, or rejects it.
     Flag(bool),
     /// `true` goes backwards.

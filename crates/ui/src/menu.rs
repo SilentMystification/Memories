@@ -2,11 +2,12 @@
 //! or the menu key.
 
 use crate::appear::Fade;
+use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
-use memories_engine::{Criterion, ExportFormat, Scene, CAN_REMOVE};
+use memories_engine::{Criterion, ExportFormat, Flip, Scene, CAN_REMOVE};
 
 pub struct Menu {
     at: Point,
@@ -18,8 +19,8 @@ pub struct Menu {
     /// How many photos are chosen, if this is about all of them.
     many: usize,
     entries: Vec<Entry>,
-    /// Offers new windows besides new tabs.
-    windows: bool,
+    /// Offers new windows besides new tabs, and what was copied from another photo.
+    offers: [bool; 2],
     fade: Fade,
 }
 
@@ -29,6 +30,8 @@ enum Entry {
     /// Of a photo, and how many it has.
     Stars(usize, u8),
     Colors(usize, Option<u8>),
+    /// Turning and flipping.
+    Turns(usize),
     /// Picked or rejected.
     Flags(usize, Option<bool>),
 }
@@ -52,6 +55,14 @@ pub enum Choice {
     AssignGroup(u32),
     /// Take a value from a photo.
     Unassign(usize, u32),
+    /// Clockwise or back.
+    Turn(usize, bool),
+    Flip(usize, Flip),
+    /// Opens the editor.
+    Edit(usize),
+    CopyEdit(usize),
+    PasteEdit(usize),
+    ResetEdit(usize),
     ExportPhoto(usize, ExportFormat),
     ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
@@ -99,6 +110,12 @@ const BURST: Id = 954;
 const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = 960;
+pub const EDIT: Id = 1710;
+pub const COPY_EDIT: Id = 1711;
+pub const PASTE_EDIT: Id = 1712;
+pub const RESET_EDIT: Id = 1713;
+/// Turn left and right, flip sideways and over.
+pub const TURNS: Id = 1714;
 const CLOCK: Id = 1700;
 const GROUP_CLOCK: Id = 1701;
 const GROUP_KEYWORDS: Id = 970;
@@ -123,9 +140,9 @@ impl Menu {
         photo: Option<usize>,
         group: Option<u32>,
         many: usize,
-        windows: bool,
+        offers: [bool; 2],
     ) -> Option<Self> {
-        let entries = Self::entries(scene, photo, group, many, windows);
+        let entries = Self::entries(scene, photo, group, many, offers);
         (!entries.is_empty()).then_some(Self {
             at,
             area: Rect::default(),
@@ -133,14 +150,14 @@ impl Menu {
             group,
             many,
             entries,
-            windows,
+            offers,
             fade: Fade::new(OPENING),
         })
     }
 
     /// The library has changed, and the photo and group have new indices.
     pub fn renew(&mut self, scene: &Scene, photo: Option<usize>, group: Option<u32>) {
-        self.entries = Self::entries(scene, photo, group, self.many, self.windows);
+        self.entries = Self::entries(scene, photo, group, self.many, self.offers);
         (self.photo, self.group) = (photo, group);
     }
 
@@ -149,7 +166,7 @@ impl Menu {
         photo: Option<usize>,
         group: Option<u32>,
         many: usize,
-        windows: bool,
+        [windows, copied]: [bool; 2],
     ) -> Vec<Entry> {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
@@ -205,6 +222,28 @@ impl Menu {
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");
             add(TAG_PHOTO, &label, Choice::TagPhoto(index));
+            if !video && index < scene.layout.photos.len() {
+                let chosen = || {
+                    let photos = &scene.snapshot.photos;
+                    let own = photos.edited.contains_key(&scene.photo_id(index));
+                    // Of many, some may be changed.
+                    own || many > 1 && !photos.edited.is_empty()
+                };
+                if many < 2 {
+                    add(EDIT, "Crop, turn and colors…", Choice::Edit(index));
+                    if chosen() {
+                        add(COPY_EDIT, "Copy its changes", Choice::CopyEdit(index));
+                    }
+                }
+                if copied {
+                    let label = format!("Paste changes to {what}");
+                    add(PASTE_EDIT, &label, Choice::PasteEdit(index));
+                }
+                if chosen() {
+                    let choice = Choice::ResetEdit(index);
+                    add(RESET_EDIT, "Back to the original", choice);
+                }
+            }
             if CAN_EXPORT && !video {
                 for (id, format) in (EXPORT..).zip(FORMATS) {
                     let label = format!("Export {what} as {}", format.name());
@@ -227,6 +266,9 @@ impl Menu {
                 for (id, value) in (KEYWORDS..).zip(keywords.take(MOST_KEYWORDS)) {
                     let label = format!("# {}", value.name);
                     entries.push(Entry::Button(id, label, Choice::Keyword(value.id)));
+                }
+                if !video {
+                    entries.push(Entry::Turns(index));
                 }
                 let mark = scene.marks.get(&scene.photo_id(index));
                 let mark = mark.copied().unwrap_or_default();
@@ -363,6 +405,25 @@ impl Menu {
                     let count = chosen_star.map(|n| n as u8 + 1);
                     let count = count.map(|n| if n == *stars { 0 } else { n });
                     chosen = chosen.or(count.map(|n| Choice::Stars(*photo, n)));
+                }
+                Entry::Turns(photo) => {
+                    let all = [
+                        (Icon::TurnLeft, Choice::Turn(*photo, false)),
+                        (Icon::TurnRight, Choice::Turn(*photo, true)),
+                        (Icon::FlipSideways, Choice::Flip(*photo, Flip::Sideways)),
+                        (Icon::FlipOver, Choice::Flip(*photo, Flip::Over)),
+                    ];
+                    let step = (rect.w + gap) / all.len() as f32;
+                    // As with stars, in a narrow column.
+                    let wide = (step - gap).max(row);
+                    let last = area.x + area.w - wide;
+                    for (n, (icon, choice)) in all.into_iter().enumerate() {
+                        let x = (rect.x + n as f32 * step).min(last);
+                        let part = Rect::new(x, rect.y, wide, rect.h);
+                        if ui.icon_field(TURNS + n as Id, part, icon) {
+                            chosen = Some(choice);
+                        }
+                    }
                 }
                 Entry::Flags(photo, flag) => {
                     let half = (rect.w - gap) / 2.0;

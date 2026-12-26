@@ -11,7 +11,7 @@ use crate::text::{Fonts, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    fields, Backup, Bring, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
+    fields, Backup, Bring, Edit, Engine, Event, ExportFormat, Folder, FolderId, Lightroom, PhotoId,
     Preferences, Progress, Scene, Shortage, Source, Spread, ViewId, Want, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
@@ -44,6 +44,8 @@ pub struct Shared {
     pub(crate) pairs: Pairs,
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
+    /// What was changed about a photo, for others.
+    pub(crate) copied: Option<Edit>,
     /// Questions that are not asked until the program ends.
     skipped: HashSet<Prompt>,
     /// Where the library is, if the user can change that.
@@ -139,6 +141,7 @@ impl Shared {
             engine,
             text: Text::default(),
             preferences: Preferences::default(),
+            copied: None,
             skipped: HashSet::new(),
             place: None,
             absence: None,
@@ -574,6 +577,7 @@ impl Shared {
                 Event::Scene(id, scene) => {
                     self.photos.set_epoch(scene.epoch);
                     if id == MAIN_VIEW {
+                        self.photos.versions.note(&scene.snapshot.photos);
                         let old = std::mem::replace(&mut self.library, scene.clone());
                         // The real files may be back.
                         if old.snapshot.folders != scene.snapshot.folders
@@ -591,6 +595,12 @@ impl Shared {
                 Event::Tiny(lines) => self.photos.add_tiny(lines),
                 Event::Thumbs(thumbs) => self.photos.add_thumbs(thumbs),
                 Event::Original(original) => self.photos.add_original(&self.gpu, original),
+                Event::Plain(photo, original) => {
+                    for window in windows.iter_mut() {
+                        let shrinker = &self.photos.shrinker;
+                        window.plain_arrived(&self.gpu, shrinker, photo, original.as_deref());
+                    }
+                }
                 Event::Stereo(file, stereo) => self.pairs.add(&self.gpu, file, stereo),
                 Event::Video(photo, opened) => {
                     let mut windows = windows.iter_mut();

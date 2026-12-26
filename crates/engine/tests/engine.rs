@@ -3285,7 +3285,8 @@ fn photos_are_changed_without_changing_their_files() {
     let dir = tempfile::tempdir().unwrap();
     let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
     let out = dir.path().join("out");
-    [&photos, &out].map(|folder| fs::create_dir(folder).unwrap());
+    fs::create_dir(&photos).unwrap();
+    fs::create_dir(&out).unwrap();
     let sized = |seed, width, height, orientation| {
         jpeg(&JpegSpec {
             width,

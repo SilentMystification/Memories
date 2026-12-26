@@ -112,3 +112,7 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 
 ## Before that
 See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was never verified.
+- **Imports** (2026-12-26): "Each import should have an id so we can use each import batch as a searchable data point."
+  - "Also when we import we should see groups of files with their associated metadata that's intrinsic to the files like camera shot on."
+  - "We should be able to set some of that metadata as well, like matching it to a device if none is detected."
+- **Groups inside groups** (2026-12-26): "I'd also like to be able to nest categories. Like we should be able to make a 'Conventions' group and inside nest individual conventions like 'Magfest' or 'Anime Boston'." With years by the grouping that exists, "to get something like Magfest 2023".

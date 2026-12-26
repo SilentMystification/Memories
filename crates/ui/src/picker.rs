@@ -7,8 +7,8 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    complete_search, fields, parse_time, shift_text, time_text, Fields, FolderId, PhotoId, Removal,
-    Scene, Thing, Value,
+    complete_search, fields, parse_time, shift_text, time_text, EditChange, Fields, FolderId,
+    PhotoId, Removal, Scene, Thing, Value,
 };
 use std::path::PathBuf;
 
@@ -58,6 +58,7 @@ pub struct WrongClock {
 /// What is done to many photos at once.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Deed {
+    Edit(EditChange),
     /// A field and a value of it.
     Assign(String, String),
     Unassign(u32),
@@ -118,6 +119,8 @@ pub enum Answer {
     RemoveDuplicates(Vec<Removal>, bool),
     /// Moves everything into the folder of the library, `true` without duplicates.
     Consolidate(bool),
+    /// Closes the editor without what was changed in it.
+    Discard,
     /// Everything stays as it is.
     Nothing,
 }

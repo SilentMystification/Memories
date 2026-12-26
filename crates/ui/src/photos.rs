@@ -6,6 +6,7 @@ use crate::motion::Motion;
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
 use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker};
+use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
 use memories_engine::{
@@ -14,6 +15,7 @@ use memories_engine::{
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_profile::scope;
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
@@ -148,6 +150,8 @@ struct Slot {
     index: u32,
     width: u32,
     height: u32,
+    /// Which version of the photo it shows.
+    key: u64,
     last_used: f64,
     loaded: f64,
 }
@@ -237,10 +241,22 @@ impl Texels {
             bounds: [x + 0.5, y + 0.5, x + w - 0.5, y + h - 0.5].map(|v| v / side),
         }
     }
+
+    /// Only a part of it, as shares of its sides.
+    fn only(self, [left, top, right, bottom]: [f32; 4]) -> Self {
+        let [x0, y0, x1, y1] = self.uv;
+        let (x, y) = (|at: f32| x0 + at * (x1 - x0), |at: f32| y0 + at * (y1 - y0));
+        Self {
+            uv: [x(left), y(top), x(right), y(bottom)],
+            ..self
+        }
+    }
 }
 
 struct Texture {
     texture: wgpu::Texture,
+    /// See [`Original::key`].
+    key: u64,
     group: Option<(u32, wgpu::BindGroup)>,
     /// EXIF orientation of the stored pixels.
     orientation: u32,
@@ -396,6 +412,7 @@ pub struct Photos {
     shortage: Shortage,
     arriving: VecDeque<Arriving>,
     pub(crate) shrinker: Shrinker,
+    pub(crate) versions: Versions,
     unreadable: HashSet<PhotoId>,
     pending: VecDeque<(PhotoId, Thumb)>,
     tiny: wgpu::Texture,
@@ -450,6 +467,15 @@ pub struct Plan {
     pub wants: Vec<Want>,
     /// Images are still fading in or waiting to be uploaded.
     pub busy: bool,
+}
+
+impl Plan {
+    /// Only what has to be loaded stays.
+    pub fn draw_nothing(&mut self) {
+        self.quads.clear();
+        self.batches.clear();
+        self.base.clear();
+    }
 }
 
 /// Where a photo is drawn that does not have to be in the scene.
@@ -519,6 +545,7 @@ impl Photos {
             shortage: Shortage::None,
             arriving: VecDeque::new(),
             shrinker: Shrinker::new(gpu),
+            versions: Versions::default(),
             unreadable: HashSet::new(),
             pending: VecDeque::new(),
             tiny: atlas(gpu, "tiny", format, [TINY_LINE * 8; 2], 1),
@@ -624,13 +651,17 @@ impl Photos {
     }
 
     pub fn add_original(&mut self, gpu: &Gpu, original: Original) {
+        if !self.versions.is_current(original.photo, original.key) {
+            return;
+        }
         let longest = original.width.max(original.height);
         // A second answer to a request that was sent twice brings nothing.
         let held = self.have(original.photo);
         let substitute = self
             .originals
             .get(&original.photo)
-            .is_some_and(|sharp| sharp.substitute);
+            .is_some_and(|sharp| sharp.substitute)
+            || held.is_none();
         if !substitute && held.is_some_and(|(held, _)| held >= longest) {
             return;
         }
@@ -649,10 +680,16 @@ impl Photos {
     fn have(&self, photo: PhotoId) -> Option<(u32, bool)> {
         let arriving = self.arriving.iter().map(|a| &a.original);
         let arriving = arriving
-            .filter(|o| o.photo == photo)
+            .filter(|o| o.photo == photo && self.versions.is_current(photo, o.key))
             .map(|o| (o.width.max(o.height), o.full));
         let held = self.originals.get(&photo);
+        let held = held.filter(|sharp| self.versions.is_current(photo, sharp.image.key));
         arriving.chain(held.map(|s| (s.longest, s.full))).max()
+    }
+
+    /// The photo is on the GPU as it is now.
+    pub fn is_here(&self, photo: PhotoId) -> bool {
+        self.have(photo).is_some() && self.arriving.iter().all(|a| a.original.photo != photo)
     }
 
     /// Copies a part of the next original. All at once would hold up the window,
@@ -733,6 +770,7 @@ impl Photos {
         let mut sharp = Sharp {
             image: Texture {
                 texture,
+                key: original.key,
                 group: None,
                 orientation: original.orientation.into(),
             },
@@ -1072,10 +1110,14 @@ impl Photos {
                 .tiers
                 .entry(thumb.size)
                 .or_insert_with(|| Tier::new(gpu, thumb.size, format));
-            let index = match tier.slots.get(&photo) {
-                Some(slot) => slot.index,
+            let current = self.versions.is_current(photo, thumb.source_key);
+            let (index, loaded) = match tier.slots.get(&photo) {
+                Some(_) if !current => continue,
+                // It takes the place of what is shown already.
+                Some(slot) if slot.key != thumb.source_key => (slot.index, slot.loaded),
+                Some(slot) => (slot.index, now),
                 None => match tier.allocate(now) {
-                    Some(index) => index,
+                    Some(index) => (index, now),
                     // Everything is on screen. The softer image has to do.
                     None => continue,
                 },
@@ -1089,8 +1131,9 @@ impl Photos {
                     index,
                     width: thumb.width,
                     height: thumb.height,
+                    key: thumb.source_key,
                     last_used: now,
-                    loaded: now,
+                    loaded,
                 },
             );
         }
@@ -1166,19 +1209,20 @@ impl Photos {
             let pixels = scene.photo_size(index);
             let longest = quad_size[0].max(quad_size[1]);
             let rank = look.rank(scene, index, center, longest);
-            let (best, _) = best_size(max, pixels, longest);
+            let (best, sharper) = best_size(max, pixels, longest);
             let want = |source| Want {
                 photo,
                 source,
                 rank,
                 near,
             };
-            if best > ThumbSize::MIN
-                && !self
-                    .tiers
-                    .get(&best)
-                    .is_some_and(|tier| tier.slots.contains_key(&photo))
-            {
+            let versions = &self.versions;
+            let has = |tier: &Tier| {
+                let slot = tier.slots.get(&photo);
+                slot.is_some_and(|slot| versions.is_current(photo, slot.key))
+            };
+            let has_best = self.tiers.get(&best).is_some_and(has);
+            if best > ThumbSize::MIN && !has_best {
                 plan.wants.push(want(Source::Thumb(best)));
             }
             if near {
@@ -1192,7 +1236,7 @@ impl Photos {
                 continue;
             }
             let prominence = prominence(base.tiny_size, look.months);
-            let quad = |texels: Texels, layer, alpha: f32, turn| PhotoQuad {
+            let quad = |texels: Texels, layer, alpha: f32, turn: u32| PhotoQuad {
                 center,
                 size: quad_size,
                 uv: texels.uv,
@@ -1203,6 +1247,15 @@ impl Photos {
                 bounds: texels.bounds,
             };
             let mut covered = false;
+            // One from before the photo was changed, while its thumbnail is enough.
+            let outdated = |sharp: &mut Sharp| {
+                has_best && !sharper && !versions.is_current(photo, sharp.image.key)
+            };
+            if let Entry::Occupied(mut held) = self.originals.entry(photo) {
+                if outdated(held.get_mut()) {
+                    held.remove();
+                }
+            }
             if let Some(sharp) = self.originals.get_mut(&photo) {
                 sharp.last_used = now;
                 let alpha = fade(*sharp.shown.get_or_insert(now), now);
@@ -1212,13 +1265,16 @@ impl Photos {
                     sharp.old = None;
                 }
                 if let Some(old) = &sharp.old {
-                    let under = quad(Texels::WHOLE, 0, 1.0, old.orientation);
+                    let (turn, part) = versions.seen(photo, old.key, old.orientation);
+                    let under = quad(Texels::WHOLE.only(part), 0, 1.0, turn);
                     above.push((Images::Previous(photo), under));
                     // Nothing else is needed below it.
                     covered = true;
                 }
-                let turn = sharp.image.orientation;
-                above.push((Images::Original(photo), quad(Texels::WHOLE, 0, alpha, turn)));
+                let image = &sharp.image;
+                let (turn, part) = versions.seen(photo, image.key, image.orientation);
+                let texels = Texels::WHOLE.only(part);
+                above.push((Images::Original(photo), quad(texels, 0, alpha, turn)));
             }
             // The best size, then sharper ones, then ever softer ones.
             let sharper = ThumbSize::MAX.ladder().filter(|s| *s >= best);
@@ -1236,8 +1292,13 @@ impl Photos {
                 };
                 slot.last_used = now;
                 let alpha = fade(slot.loaded, now);
-                let (texels, layer) = tier.quad(&tier.slots[&photo]);
-                let item = (Images::Tier(tier_size), quad(texels, layer, alpha, 1));
+                let slot = &tier.slots[&photo];
+                let (texels, layer) = tier.quad(slot);
+                let (turn, part) = versions.seen(photo, slot.key, 1);
+                let item = (
+                    Images::Tier(tier_size),
+                    quad(texels.only(part), layer, alpha, turn),
+                );
                 if alpha == 1.0 {
                     below.push(item);
                     covered = true;
@@ -1293,7 +1354,12 @@ impl Photos {
             let (best, _) = best_size(max, place.pixels, size[0].max(size[1]));
             let photo = place.photo;
             let has = |tier: Option<&Tier>| tier.is_some_and(|t| t.slots.contains_key(&photo));
-            if !has(self.tiers.get(&best)) {
+            let versions = &self.versions;
+            let slot = self
+                .tiers
+                .get(&best)
+                .and_then(|tier| tier.slots.get(&photo));
+            if !slot.is_some_and(|slot| versions.is_current(photo, slot.key)) {
                 plan.wants.push(Want {
                     photo,
                     source: Source::Thumb(best),
@@ -1315,7 +1381,10 @@ impl Photos {
             slot.last_used = now;
             let alpha = fade(slot.loaded, now);
             plan.busy |= alpha < 1.0;
-            let (texels, layer) = tier.quad(&tier.slots[&photo]);
+            let slot = &tier.slots[&photo];
+            let (texels, layer) = tier.quad(slot);
+            let (turn, part) = versions.seen(photo, slot.key, 1);
+            let texels = texels.only(part);
             let start = plan.quads.len() as u32;
             plan.quads.push(PhotoQuad {
                 center: place.rect.center(),
@@ -1323,7 +1392,7 @@ impl Photos {
                 uv: texels.uv,
                 layer,
                 alpha,
-                turn: 1,
+                turn,
                 angle: 0.0,
                 bounds: texels.bounds,
             });
@@ -1394,6 +1463,7 @@ impl Photos {
             Some(Draw {
                 images: group(images)?,
                 pair: None,
+                edited: false,
                 quads: quads.clone(),
             })
         });

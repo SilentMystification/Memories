@@ -334,3 +334,50 @@ fn photo_fragment(in: Varying) -> @location(0) vec4f {
     let shown = outlined(color, -edge, in.half_size, in.label);
     return vec4f(shown, in.alpha * clamp(0.5 - edge, 0.0, 1.0));
 }
+
+// A photo while the user changes it. All of the texture is shown.
+struct Edited {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) @interpolate(flat) first: vec4f,   // Warmth, brightness, contrast, color.
+    @location(2) @interpolate(flat) second: vec4f,  // Shadows and highlights.
+    @location(3) alpha: f32,
+}
+
+@vertex
+fn edited_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Edited {
+    let photo = photos[i];
+    let at = corner(v);
+    var out: Edited;
+    out.position = to_clip(photo.center + turned((at - 0.5) * photo.size, photo.angle));
+    out.uv = stored(at, photo.turn);
+    out.first = photo.uv;
+    out.second = photo.bounds;
+    out.alpha = photo.alpha;
+    return out;
+}
+
+fn from_linear(c: vec3f) -> vec3f {
+    let high = 1.055 * pow(max(c, vec3f(1e-6)), vec3f(1.0 / 2.4)) - 0.055;
+    return select(high, c * 12.92, c <= vec3f(0.0031308));
+}
+
+// The same as `Light` in the crate `core`.
+fn relit(color: vec3f, first: vec4f, second: vec4f) -> vec3f {
+    let warmth = first.x * 0.18;
+    var c = clamp(color * vec3f(1.0 + warmth, 1.0, 1.0 - warmth), vec3f(), vec3f(1.0));
+    c = pow(c, vec3f(exp2(-first.y)));
+    let more = c + first.z * (c * c * (3.0 - 2.0 * c) - c);
+    let less = 0.5 + (c - 0.5) * (1.0 + 0.6 * first.z);
+    c = select(less, more, first.z > 0.0);
+    let bright = dot(c, vec3f(0.299, 0.587, 0.114));
+    let strength = select(0.9, 1.5, second.x > 0.0);
+    let gain = 1.0 + second.x * strength * pow(1.0 - bright, 4.0) + second.y * 0.2 * pow(bright, 4.0);
+    return clamp((bright + (c - bright) * first.w) * gain, vec3f(), vec3f(1.0));
+}
+
+@fragment
+fn edited_fragment(in: Edited) -> @location(0) vec4f {
+    let color = textureSample(images, smooth_sampler, in.uv, 0u).rgb;
+    return vec4f(to_linear(relit(from_linear(color), in.first, in.second)), in.alpha);
+}

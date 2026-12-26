@@ -354,6 +354,18 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
+    /// An icon on a button like those with a text, for use on a surface.
+    pub fn icon_field(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
+        let s = self.scale;
+        let (clicked, reaction) = self.target(id, rect);
+        let (rect, highlight) = self.alive(rect, reaction);
+        let ink = self.theme.ink;
+        let back = alpha(ink, 0.08 + highlight);
+        self.shapes.rounded(rect, 12.0 * s, back);
+        icons::draw(self.shapes, icon, rect.center(), 11.0 * s, 0.0, ink);
+        clicked
+    }
+
     /// An icon button whose icon is turned by an angle.
     pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
         let (clicked, reaction) = self.target(id, rect);

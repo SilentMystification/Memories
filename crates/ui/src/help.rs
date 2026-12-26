@@ -16,7 +16,7 @@ const CLOSE: Id = 1111;
 type Rows = &'static [(&'static [&'static str], &'static str)];
 
 /// What `key` and `tab_key` in the app's `window.rs` know, and what the mouse does.
-pub const SHORTCUTS: [(&str, Rows); 6] = [
+pub const SHORTCUTS: [(&str, Rows); 7] = [
     (
         "Look around",
         &[
@@ -65,6 +65,16 @@ pub const SHORTCUTS: [(&str, Rows); 6] = [
         &[
             (&["L"], "Draw around photos, or click them"),
             (&["Esc"], "Choose none"),
+        ],
+    ),
+    (
+        "Change photos",
+        &[
+            (&["R", "Shift R"], "Turn right, or left"),
+            (&["C"], "Crop, straighten, colors"),
+            (&["Space"], "Before and after, while you change one"),
+            (&["Enter", "Esc"], "Done, or cancel"),
+            (&["Ctrl C", "Ctrl V"], "Copy the changes to other photos"),
         ],
     ),
     (

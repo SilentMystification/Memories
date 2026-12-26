@@ -1150,6 +1150,8 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
             Some(if shift { Key::Redo } else { Key::Undo })
         }
         WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => Some(Key::CopyEdit),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
         _ => None,
     }
 }
@@ -1192,6 +1194,9 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "`" | "~" | "/" => Key::Search,
             "l" | "L" => Key::Select,
             "t" | "T" => Key::Timeline,
+            "r" => Key::Turn(true),
+            "R" => Key::Turn(false),
+            "c" | "C" => Key::Edit,
             "p" | "P" => Key::Flag(true),
             "x" | "X" => Key::Flag(false),
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
