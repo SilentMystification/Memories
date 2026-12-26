@@ -1,6 +1,7 @@
 //! What all windows have in common: the engine, images on the GPU, fonts and
 //! settings.
 
+use crate::atlas::World;
 use crate::notices::{Activity, Notice, Notices, SystemNotice};
 use crate::overlay::Overlay;
 use crate::photos::Photos;
@@ -44,6 +45,9 @@ pub struct Shared {
     pub(crate) photos: Photos,
     /// Pictures for 3D.
     pub(crate) pairs: Pairs,
+    /// The map, once somebody wanted to see it.
+    pub(crate) world: Option<World>,
+    world_asked: bool,
     pub(crate) text: Text,
     pub(crate) preferences: Preferences,
     /// What was changed about a photo, for others.
@@ -141,6 +145,8 @@ impl Shared {
             renderer: Renderer::new(&gpu, format),
             photos: Photos::new(&gpu),
             pairs: Pairs::default(),
+            world: None,
+            world_asked: false,
             gpu,
             engine,
             text: Text::default(),
@@ -332,6 +338,13 @@ impl Shared {
     /// It can never be known, and the window says why.
     pub fn has_failed(&self) -> bool {
         self.fatal.is_some()
+    }
+
+    /// Makes the map ready.
+    pub(crate) fn want_world(&mut self) {
+        if !std::mem::replace(&mut self.world_asked, true) {
+            self.engine.world();
+        }
     }
 
     pub fn folders(&self) -> &[Folder] {
@@ -659,6 +672,16 @@ impl Shared {
                     for window in windows.iter_mut() {
                         let shrinker = &self.photos.shrinker;
                         window.plain_arrived(&self.gpu, shrinker, photo, original.as_deref());
+                    }
+                }
+                Event::World(map) => {
+                    let world = World::new(&self.gpu, &self.renderer, map);
+                    memories_log::info!("the map takes {} KB on the GPU", world.size() / 1024);
+                    self.world = Some(world);
+                }
+                Event::Pins(id, pins) => {
+                    if let Some(window) = windows.iter_mut().find(|w| w.id() == id) {
+                        window.pins_found(pins);
                     }
                 }
                 Event::Stereo(file, stereo) => self.pairs.add(&self.gpu, file, stereo),

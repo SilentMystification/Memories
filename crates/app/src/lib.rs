@@ -31,7 +31,7 @@ Folders given here are added to the library.
   --keys LIST         Keys to press before the screenshot, separated by commas:
                       enter, escape, home, plus, minus, left, right, up, down,
                       tab, menu, settings, duplicates, debug, search, help,
-                      select, eyes, tilt-left, tilt-right
+                      select, eyes, tilt-left, tilt-right, map
 ";
 
 #[derive(Debug, Default)]
@@ -71,6 +71,7 @@ fn key(name: &str) -> Option<Key> {
         "help" => Key::Help,
         "select" => Key::Select,
         "timeline" => Key::Timeline,
+        "map" => Key::Map,
         _ => return None,
     })
 }

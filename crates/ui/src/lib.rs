@@ -7,6 +7,7 @@
 
 mod appear;
 mod arrivals;
+mod atlas;
 mod bring;
 pub mod camera;
 mod choosing;

@@ -22,6 +22,7 @@ mod nest;
 mod numbers;
 mod onthisday;
 mod overview;
+mod pins;
 mod prune;
 mod review;
 mod scene;
@@ -61,6 +62,7 @@ pub use memories_cluster::{
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{Edit, Flip, FolderId, Light, PhotoId, PhotoSource, Settings, ThumbSize};
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
+pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
@@ -68,6 +70,7 @@ pub use memory::Shortage;
 pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;
 pub use overview::{next_import, overview, Batch as ImportGroup, Telling};
+pub use pins::{Part as MapPart, Pin, Pins};
 pub use prune::CAN_REMOVE;
 #[doc(hidden)]
 pub use prune::{Bin, OpenBin, Refusal};
@@ -384,6 +387,10 @@ pub enum Event {
     Spread(Spread),
     /// Answer to [`Engine::review_duplicates`].
     Review(Arc<Review>),
+    /// Answer to [`Engine::world`].
+    World(Arc<world::Map>),
+    /// Answer to [`Engine::pins`].
+    Pins(ViewId, Arc<Pins>),
     /// Answer to [`Engine::remove_duplicates`].
     Removed(Removed),
     /// Names of what [`Engine::undo`] and [`Engine::redo`] would do, if anything, and
@@ -626,6 +633,16 @@ impl Engine {
     /// picture of one photo. Changes nothing.
     pub fn review_duplicates(&self, only: Option<PhotoId>) {
         self.send(Command::Review(only));
+    }
+
+    /// Coasts, borders and cities. They stay on the computer, like all places.
+    pub fn world(&self) {
+        self.send(Command::World);
+    }
+
+    /// Where the photos of a window are.
+    pub fn pins(&self, view: ViewId, scene: Arc<Scene>) {
+        self.send(Command::Pins(view, scene));
     }
 
     /// Moves files to the recycle bin of the system. Ask the user before, with their

@@ -49,6 +49,8 @@ pub enum Choice {
     Review(usize),
     /// Of a group, or of all chosen photos.
     Slides(u32),
+    /// Where the photo was taken.
+    OnMap(usize),
     SlidesChosen(usize),
     Group(u32),
     GroupWindow(u32),
@@ -117,6 +119,7 @@ const EXPORT: Id = 956;
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = 960;
 pub const SLIDES: Id = 1730;
+pub const ON_MAP: Id = 1731;
 pub const EDIT: Id = 1710;
 pub const COPY_EDIT: Id = 1711;
 pub const PASTE_EDIT: Id = 1712;
@@ -258,6 +261,9 @@ impl Menu {
                     let label = format!("Export {what} as {}", format.name());
                     add(id, &label, Choice::ExportPhoto(index, format));
                 }
+            }
+            if many < 2 && scene.has_location(index) {
+                add(ON_MAP, "Show on the map", Choice::OnMap(index));
             }
             if many < 2 && scene.has_clock(index) {
                 add(CLOCK, "Correct the time…", Choice::Clock(index));

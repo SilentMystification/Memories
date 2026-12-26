@@ -133,6 +133,17 @@ cargo run --release -p memories-places --example make_table -- FOLDER crates/pla
 
 The present table was made where that server could not be reached. `crates/places/tools/from_packages.py` made the three files from packages that carry data of GeoNames: `geonamescache` 3.0.2 (PyPI), `cities.json` 1.1.67 and `all-the-cities` 3.1.0 (npm).
 
+## The map
+`crates/places/data/map.bin` is part of the repository too. To make it anew, with Node.js:
+
+```
+npm install world-atlas@2.0.2 earcut@3.3.0 all-the-cities@3.1.0
+node crates/places/tools/cities.cjs node_modules/all-the-cities > cities.jsonl
+node crates/places/tools/make_map.mjs node_modules/world-atlas node_modules/earcut cities.jsonl crates/places/data/map.bin
+```
+
+Coasts and borders are from Natural Earth 4.1 (public domain), cities from GeoNames (CC BY 4.0). The map names both.
+
 ## If something goes wrong
 - **The app does not start:** on Windows it shows the reason. On every computer, `log.txt` in the folder of the library has the reason for a crash. Start with `--log-file debug` for more; see "The log" in `docs/development.md`. The one before is kept as `log-before.txt`.
 - **Wrong picture or crash in the graphics driver:** update the driver, then try the other interface: `WGPU_BACKEND=vulkan` or `WGPU_BACKEND=dx12`. In PowerShell: `$env:WGPU_BACKEND = "vulkan"`.

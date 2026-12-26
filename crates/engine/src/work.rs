@@ -17,7 +17,7 @@ use crate::stereo;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
-use crate::{Event, Original, Waker, BACKUPS, PROFILES};
+use crate::{Event, Original, Pins, Scene, ViewId, Waker, BACKUPS, PROFILES};
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
     Batch, Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known,
@@ -145,6 +145,8 @@ pub(crate) enum Work {
     Duplicates(Snapshot),
     /// Lists the files of pictures with duplicates, or of that of one photo.
     Review(Option<PhotoId>),
+    World,
+    Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
     ChooseRemovals,
     /// What is outside of this folder. To tell the user, or to move it there.
@@ -201,6 +203,8 @@ impl Work {
             Work::Layout { .. } => "layout",
             Work::Duplicates(_) => "find duplicates",
             Work::Review(_) => "review duplicates",
+            Work::World => "read the map",
+            Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
             Work::Spread(..) => "look for photos in other folders",
             Work::Space(_) => "look at the free space",
@@ -513,6 +517,14 @@ impl Context {
             Work::Review(only) => {
                 let found = self.guarded(|| Some(self.review(*only)));
                 self.event(Event::Review(Arc::new(found.unwrap_or_default())));
+            }
+            Work::World => {
+                let map = self.guarded(|| Some(memories_places::map::Map::load()));
+                self.event(Event::World(Arc::new(map.unwrap_or_default())));
+            }
+            Work::Pins(view, scene) => {
+                let pins = self.guarded(|| Some(Pins::new(scene)));
+                self.event(Event::Pins(*view, Arc::new(pins.unwrap_or_default())));
             }
             Work::ChooseRemovals => {
                 let found = self.guarded(|| Some(self.review(None).all_removals()));

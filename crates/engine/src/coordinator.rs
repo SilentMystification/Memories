@@ -121,6 +121,8 @@ pub(crate) enum Command {
     Rescan,
     FindDuplicates,
     Review(Option<PhotoId>),
+    World,
+    Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.
     RemoveDuplicates(Vec<Removal>, bool),
     StopRemoving,
@@ -1674,6 +1676,15 @@ impl Coordinator {
             }
             Command::Review(only) => {
                 let work = Work::Review(only);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::World => {
+                let _ = self
+                    .headers
+                    .submit(Task::new(Priority::Visible, Work::World));
+            }
+            Command::Pins(view, scene) => {
+                let work = Work::Pins(view, scene);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::RemoveDuplicates(files, identical) => self.remove(files, identical),

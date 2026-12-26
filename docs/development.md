@@ -148,6 +148,9 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Turn or flip photos | menu | menu | R, Shift+R |
 | Crop, straighten, light and colors of a photo | "Crop, turn and colors…" in the menu | the same | C; then Tab, left and right; R turns, Space compares, Enter is done, Escape cancels |
 | Copy the changes to other photos; back to the original | menu | menu | Ctrl+C, Ctrl+V |
+| Photos on a map | the button with a pin in wide windows, "Photos on the map" in the settings, or "Show on the map" in the menu of a photo | the same | W |
+| On the map: choose a place, zoom, all places | tap; two fingers or double tap; button | click; wheel or double click; button | left and right; + and -; Home |
+| On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |
 | Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | A |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |

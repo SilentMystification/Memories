@@ -174,6 +174,11 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 
 **The start.** The first window stays hidden until it has a picture: the background in the colors of the user, and then "Memories", drawn with lines because no font is there yet (`start.rs` in `ui`, with a small pipeline of its own). The colors are in `look.txt` beside the catalog (`first_look.rs` in `engine`), because the catalog takes longer to open. Meanwhile a thread opens the library and makes all other pipelines (`App::open`, `App::finish` in `window.rs`). The start screen makes way with the first scene, and after 15 seconds in any case. Input counts once something can be seen.
 
+**The map.** Coasts, borders, countries and cities are a table of 3 MB in the program (`crates/places/src/map.rs`), made from Natural Earth and GeoNames. Nothing is downloaded, and no coordinate leaves the computer or gets into the log.
+- The table has a coarse and a fine level, with the land cut into triangles already. `World` (`atlas.rs` in `ui`) puts it on the GPU once, when somebody opens the map, for all windows. Positions are whole numbers, and the shader subtracts the middle of the window from them first, so nothing trembles up close.
+- `Pins` (`pins.rs` in `engine`) has the photos of a window sorted by a number that keeps neighbors together. So the photos in each square of the window are a range that two searches find, and their middle and number come from sums. With a million photos it is made in 0.14 s on a worker, and a frame needs 0.5 ms.
+- Photos closer together than about a thumbnail are one pin. The map has the photos of its window, so also what was searched for.
+
 **Slideshows.** A slideshow belongs to a window (`slideshow.rs` in `ui`), so windows on several screens show different groups at once, each at its own time.
 - "Slideshow of …" in the menu of a group opens a window for it. The view of a group of the user has its `value`, so photos that are added later are shown too. "Magfest" inside the year 2023 has no value of its own: it shows the photos that are in it now (`whole_value` in `menu.rs`).
 - The next photo is loaded while the current one is shown, and comes only once it is sharp; one that is still not there after 12 seconds comes anyway. A video plays to its end. Rejected photos are left out.

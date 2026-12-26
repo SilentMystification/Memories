@@ -124,6 +124,12 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// Whether it is known where the photo was taken.
+    pub fn has_location(&self, index: usize) -> bool {
+        let photo = self.layout.photos.get(index);
+        photo.is_some_and(|photo| self.snapshot.photos.location[photo.row as usize] != NO_LOCATION)
+    }
+
     pub fn photo_id(&self, index: usize) -> PhotoId {
         self.snapshot.photos.id[self.layout.photos[index].row as usize]
     }

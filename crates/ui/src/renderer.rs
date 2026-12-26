@@ -136,6 +136,8 @@ struct Pipelines {
     stereo: wgpu::RenderPipeline,
     edited: wgpu::RenderPipeline,
     ui: wgpu::RenderPipeline,
+    land: wgpu::RenderPipeline,
+    coasts: wgpu::RenderPipeline,
 }
 
 /// Shader sources, which development builds can replace while running.
@@ -146,6 +148,7 @@ pub struct Shaders {
     pub photos: String,
     pub stereo: String,
     pub ui: String,
+    pub map: String,
 }
 
 impl Default for Shaders {
@@ -156,6 +159,7 @@ impl Default for Shaders {
             photos: include_str!("shaders/photos.wgsl").into(),
             stereo: include_str!("shaders/stereo.wgsl").into(),
             ui: include_str!("shaders/ui.wgsl").into(),
+            map: include_str!("shaders/map.wgsl").into(),
         }
     }
 }
@@ -171,6 +175,7 @@ impl Shaders {
             photos: read("photos")?,
             stereo: read("stereo")?,
             ui: read("ui")?,
+            map: read("map")?,
         })
     }
 }
@@ -185,6 +190,7 @@ pub struct Renderer {
     centers_layout: wgpu::BindGroupLayout,
     /// What a picture for 3D needs besides its images.
     pair_layout: wgpu::BindGroupLayout,
+    map_layout: wgpu::BindGroupLayout,
     centers: Growing,
     centers_group: wgpu::BindGroup,
     globals: wgpu::Buffer,
@@ -329,6 +335,16 @@ pub struct Draw<'a> {
     pub quads: Range<u32>,
 }
 
+/// Land, coasts and borders.
+pub struct MapDraw<'a> {
+    pub group: &'a wgpu::BindGroup,
+    pub corners: &'a wgpu::Buffer,
+    /// Of the corners.
+    pub land: Vec<Range<u32>>,
+    /// Of the points where a piece of a line begins.
+    pub lines: Vec<Range<u32>>,
+}
+
 pub struct FrameData<'a> {
     pub globals: Globals,
     pub shapes: &'a [Shape],
@@ -343,6 +359,8 @@ pub struct FrameData<'a> {
     /// Photos with stars, whose glow is below all photos.
     pub glow: Option<&'a Pieces>,
     pub draws: &'a [Draw<'a>],
+    /// Below everything else.
+    pub map: Option<&'a MapDraw<'a>>,
 }
 
 impl Renderer {
@@ -405,6 +423,13 @@ impl Renderer {
                 texture(1, wgpu::TextureViewDimension::D2Array),
             ],
         );
+        let map_layout = layout(
+            "map",
+            &[
+                buffer(0, wgpu::BufferBindingType::Uniform),
+                buffer(1, storage),
+            ],
+        );
         let centers = Growing::new(gpu, "centers");
         let centers_group = centers_group(gpu, &centers_layout, &centers.buffer);
         let globals = device.create_buffer(&wgpu::BufferDescriptor {
@@ -456,6 +481,7 @@ impl Renderer {
                 &ui_layout,
                 &centers_layout,
                 &pair_layout,
+                &map_layout,
             ],
         );
         Self {
@@ -466,6 +492,7 @@ impl Renderer {
             ui_layout,
             centers_layout,
             pair_layout,
+            map_layout,
             centers,
             centers_group,
             globals,
@@ -489,6 +516,7 @@ impl Renderer {
             &self.ui_layout,
             &self.centers_layout,
             &self.pair_layout,
+            &self.map_layout,
         ];
         let pipelines = pipelines(gpu, self.format, shaders, layouts);
         match memories_gpu::block_on(scope.pop()) {
@@ -554,6 +582,29 @@ impl Renderer {
         })
     }
 
+    /// For [`MapDraw::group`].
+    pub fn map_group(
+        &self,
+        gpu: &Gpu,
+        uniform: &wgpu::Buffer,
+        points: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("map"),
+            layout: &self.map_layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: points.as_entire_binding(),
+                },
+            ],
+        })
+    }
+
     pub fn upload_glyphs(&self, gpu: &Gpu, pixels: &[u8]) {
         gpu.queue.write_texture(
             self.glyphs.as_image_copy(),
@@ -609,6 +660,18 @@ impl Renderer {
                     pass.draw(0..4, range);
                 }
             };
+            if let Some(map) = frame.map {
+                pass.set_bind_group(1, map.group, &[]);
+                pass.set_pipeline(&self.pipelines.land);
+                pass.set_index_buffer(map.corners.slice(..), wgpu::IndexFormat::Uint32);
+                for range in &map.land {
+                    pass.draw_indexed(range.clone(), 0, 0..1);
+                }
+                pass.set_pipeline(&self.pipelines.coasts);
+                for range in &map.lines {
+                    pass.draw(0..4, range.clone());
+                }
+            }
             shape_range(&mut pass, 0..frame.shapes_below);
             if let Some(pieces) = frame.glow {
                 pass.set_pipeline(&self.pipelines.glow);
@@ -683,7 +746,7 @@ fn pipelines(
     gpu: &Gpu,
     format: wgpu::TextureFormat,
     shaders: &Shaders,
-    [globals, images, ui, centers, pair]: [&wgpu::BindGroupLayout; 5],
+    [globals, images, ui, centers, pair, map]: [&wgpu::BindGroupLayout; 6],
 ) -> Pipelines {
     let module = |label, source: &str| {
         gpu.device
@@ -742,6 +805,7 @@ fn pipelines(
     let photos = module("photos", &shaders.photos);
     let stereo = module("stereo", &format!("{}\n{}", shaders.photos, shaders.stereo));
     let shapes = module("ui", &shaders.ui);
+    let world = module("map", &shaders.map);
     Pipelines {
         background: pipeline(&background, ["vertex", "fragment"], &[], list),
         base: pipeline(
@@ -775,6 +839,8 @@ fn pipelines(
             strip,
         ),
         ui: pipeline(&shapes, ["vertex", "fragment"], &[ui], strip),
+        land: pipeline(&world, ["land_vertex", "land_fragment"], &[map], list),
+        coasts: pipeline(&world, ["line_vertex", "line_fragment"], &[map], strip),
     }
 }
 

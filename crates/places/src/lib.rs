@@ -4,6 +4,8 @@
 //! The data comes from GeoNames (<https://www.geonames.org>), licensed under CC BY
 //! 4.0. `examples/make_table.rs` makes the table in `data`.
 
+pub mod map;
+
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock, PoisonError};
 

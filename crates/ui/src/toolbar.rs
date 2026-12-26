@@ -17,6 +17,7 @@ const LEAVE_SEARCH: Id = 1103;
 const HELP: Id = 1110;
 pub const TIMELINE: Id = 1609;
 pub const SLIDES: Id = 4310;
+pub const MAP: Id = 4311;
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
@@ -27,7 +28,7 @@ const LINE: [f32; 2] = [320.0, 200.0];
 /// shown and hidden in the settings.
 const ROOMY: f32 = 420.0;
 
-/// The same for the slideshow, which is in the menu as well.
+/// The same for the slideshow and the map, which are in menus and in the settings as well.
 const WIDE: f32 = 900.0;
 
 /// What was pressed.
@@ -42,6 +43,8 @@ pub enum Tool {
     Timeline,
     /// Shows the photos of the window one after the other.
     Slides,
+    /// Shows where the photos of the window were taken.
+    Map,
     /// Asks what to do with the chosen photos, in a menu at this place.
     Chosen(Point),
     LeaveSearch,
@@ -109,6 +112,12 @@ impl Toolbar<'_> {
                 SLIDES,
                 Icon::Play,
                 Tool::Slides,
+            ),
+            (
+                !self.single && !self.empty && inside.w >= WIDE * s,
+                MAP,
+                Icon::Pin,
+                Tool::Map,
             ),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {

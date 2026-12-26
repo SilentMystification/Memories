@@ -131,6 +131,7 @@ impl Ui {
         loop {
             while let Some(event) = self.engine.poll() {
                 match event {
+                    Event::World(_) | Event::Pins(..) => {}
                     Event::Preferences(p) => self.preferences = Some(p),
                     Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                     Event::Scene(id, scene) => drop(self.views.insert(id, scene)),

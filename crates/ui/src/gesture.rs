@@ -61,6 +61,8 @@ pub enum Key {
     Turn(bool),
     /// Begins or ends a slideshow.
     Slides,
+    /// Shows where photos were taken.
+    Map,
     /// Opens the editor.
     Edit,
     /// Copies what was changed about a photo, for others.

@@ -2,6 +2,7 @@
 
 use crate::appear::ease;
 use crate::arrivals::{self, Arrivals};
+use crate::atlas::{self, Atlas};
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{Choosing, Lasso};
@@ -242,6 +243,8 @@ pub struct Viewer {
     review: Option<Reviewing>,
     /// Photos one after the other, in front of everything.
     show: Option<Show>,
+    /// The photos on a map, in front of everything but a slideshow.
+    atlas: Option<Atlas>,
     /// A slideshow begins with the first photos.
     show_begins: bool,
     /// The group of the user that this window was opened for.
@@ -350,6 +353,7 @@ impl Viewer {
             editor: None,
             has_copied: false,
             show: None,
+            atlas: None,
             show_begins: false,
             bound: shared.bound(id),
             review_shapes: 0,
@@ -393,6 +397,9 @@ impl Viewer {
         self.scale = scale;
         self.gestures.scale = scale;
         self.camera.resize(size);
+        if let Some(atlas) = &mut self.atlas {
+            atlas.resize(size, scale);
+        }
     }
 
     /// Keeps controls away from the edges, where a phone has its camera and the
@@ -798,6 +805,12 @@ impl Viewer {
                 self.interaction.pressed = None;
                 self.interaction.hover = None;
             }
+            Input::Wheel(at, notches) if self.map().is_some() => {
+                let free = !self.interaction.covers(at);
+                if let Some(atlas) = self.map().filter(|_| free) {
+                    atlas.zoom_to(at, 1.25f32.powf(notches));
+                }
+            }
             Input::Wheel(at, notches) => {
                 if self.finder.contains(at) {
                     self.finder.drawer.scroll_by(-notches * 60.0 * self.scale);
@@ -809,6 +822,11 @@ impl Viewer {
                     self.arrivals.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else {
                     self.wheel(at, 1.25f32.powf(notches));
+                }
+            }
+            Input::Scroll(dx, dy) if self.map().is_some() => {
+                if let Some(atlas) = self.map() {
+                    atlas.pan(dx, dy);
                 }
             }
             Input::Scroll(dx, dy) => {
@@ -823,6 +841,11 @@ impl Viewer {
                 } else if !self.is_covered() {
                     self.zooming_on = None;
                     self.camera.pan(dx, dy);
+                }
+            }
+            Input::Magnify(at, factor) if self.map().is_some() => {
+                if let Some(atlas) = self.map() {
+                    atlas.zoom_now(at, factor);
                 }
             }
             Input::Magnify(..) if self.is_covered() => {}
@@ -934,7 +957,114 @@ impl Viewer {
 
     /// Something is in front of the whole canvas.
     fn is_covered(&self) -> bool {
-        self.review.is_some() || self.editor.is_some() || self.show.is_some()
+        let map = self.atlas.is_some();
+        self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
+    }
+
+    /// Shows where the photos of the window were taken, beginning with one of them.
+    fn open_map(&mut self, shared: &mut Shared, first: Option<PhotoId>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.atlas = Some(Atlas::new(first, self.size, self.scale));
+        shared.want_world();
+    }
+
+    fn open_map_at_photo(&mut self, shared: &mut Shared) {
+        let photo = self.subject().map(|index| self.scene.photo_id(index));
+        self.open_map(shared, photo);
+    }
+
+    pub(crate) fn pins_found(&mut self, pins: Arc<memories_engine::Pins>) {
+        if let Some(atlas) = &mut self.atlas {
+            atlas.located(pins);
+        }
+    }
+
+    /// The map, if it is open and nothing is in front of it.
+    fn map(&mut self) -> Option<&mut Atlas> {
+        let atlas = self.atlas.as_mut().filter(|atlas| atlas.is_open())?;
+        self.show.is_none().then_some(atlas)
+    }
+
+    /// For tests: each place on the map with the number of its photos.
+    pub fn map_pins(&self) -> Option<Vec<(Rect, usize)>> {
+        self.atlas.as_ref().map(Atlas::pins)
+    }
+
+    /// For tests: the photos of the chosen place, and how much of the world is in the window.
+    pub fn map_chosen(&self) -> Option<&[PhotoId]> {
+        self.atlas.as_ref()?.chosen()
+    }
+
+    pub fn map_width(&self) -> f64 {
+        self.atlas.as_ref().map_or(0.0, Atlas::width)
+    }
+
+    fn map_act(&mut self, shared: &mut Shared, act: atlas::Act) {
+        match act {
+            atlas::Act::Close => {
+                if let Some(atlas) = &mut self.atlas {
+                    atlas.close();
+                }
+                self.interaction.focus = None;
+            }
+            atlas::Act::Show(photos, title) => {
+                let view = View {
+                    title,
+                    photos,
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, false);
+            }
+            atlas::Act::Slides(photos) => {
+                self.start_show(shared, slideshow::Source::Some(photos), None);
+            }
+        }
+    }
+
+    fn map_key(&mut self, shared: &mut Shared, key: Key) {
+        let step = 0.25 * self.size[0].min(self.size[1]);
+        let Some(atlas) = &mut self.atlas else { return };
+        let act = match key {
+            Key::Tab(backwards) => {
+                self.interaction.move_focus(backwards);
+                None
+            }
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+                None
+            }
+            Key::Enter => atlas.enter(),
+            Key::Escape => atlas.escape(),
+            Key::Map => Some(atlas::Act::Close),
+            Key::Fullscreen => {
+                self.actions.push(Action::ToggleFullscreen);
+                None
+            }
+            Key::Slides => match atlas.enter() {
+                Some(atlas::Act::Show(photos, _)) => Some(atlas::Act::Slides(photos)),
+                _ => None,
+            },
+            _ => {
+                match key {
+                    Key::Left | Key::Right => atlas.turn(key == Key::Right),
+                    Key::Up => atlas.glide(0.0, -step),
+                    Key::Down => atlas.glide(0.0, step),
+                    Key::Plus => atlas.zoom_by_key(1.8),
+                    Key::Minus => atlas.zoom_by_key(1.0 / 1.8),
+                    Key::Home => atlas.show_all(),
+                    _ => {}
+                }
+                None
+            }
+        };
+        if let Some(act) = act {
+            self.map_act(shared, act);
+        }
     }
 
     /// Shows photos one after the other, beginning with one of them.
@@ -1341,6 +1471,17 @@ impl Viewer {
     }
 
     fn gesture(&mut self, shared: &Shared, gesture: Gesture, now: f64) {
+        if let Some(atlas) = self.map() {
+            match gesture {
+                Gesture::Touch => atlas.hold(),
+                Gesture::Pan(dx, dy) => atlas.pan(dx, dy),
+                Gesture::Fling(vx, vy) => atlas.fling(vx, vy),
+                Gesture::Zoom(at, factor) => atlas.zoom_now(at, factor),
+                Gesture::Tap(at) | Gesture::LongPress(at) => atlas.tap(at),
+                Gesture::DoubleTap(at) => atlas.double_tap(at),
+            }
+            return;
+        }
         if self.choosing.active {
             match gesture {
                 Gesture::Touch => self.choosing.line = Some(vec![self.cursor]),
@@ -2077,6 +2218,10 @@ impl Viewer {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
+            Choice::OnMap(index) => {
+                let photo = self.scene.photo_id(index);
+                self.open_map(shared, Some(photo));
+            }
             Choice::SlidesChosen(_) => self.start_usual_show(shared),
             Choice::Slides(index) => {
                 let group = &self.scene.layout.groups[index as usize];
@@ -2346,6 +2491,9 @@ impl Viewer {
         if self.show.as_ref().is_some_and(Show::is_open) {
             return self.show_key(key);
         }
+        if self.map().is_some() {
+            return self.map_key(shared, key);
+        }
         match key {
             Key::Left | Key::Right if self.interaction.is_slider(self.interaction.focus) => {
                 self.interaction.nudge += if key == Key::Left { -1 } else { 1 };
@@ -2429,6 +2577,8 @@ impl Viewer {
                 }
             }
             Key::Slides => self.start_usual_show(shared),
+            Key::Map if !self.is_single() => self.open_map_at_photo(shared),
+            Key::Map => {}
             Key::CopyEdit => {
                 if let Some(index) = self.subject() {
                     self.copy_edit(shared, index);
@@ -2681,6 +2831,14 @@ impl Viewer {
         busy |= changing;
         let drifting = drifting || swaying;
         busy |= self.update_show(shared, seconds);
+        if let Some(atlas) = &mut self.atlas {
+            if atlas.wants(&self.scene) {
+                shared.engine.pins(self.id, self.scene.clone());
+            }
+            busy |= atlas.update(seconds, shared.preferences.moves());
+            atlas.arrange();
+        }
+        self.atlas.take_if(|atlas| atlas.is_gone());
         busy |= self.update_screen(shared, seconds, now, moving);
         if self.is_main() {
             let turning = shared.preferences.moves();
@@ -2777,7 +2935,16 @@ impl Viewer {
                 .plan_slides(&shared.gpu, &places, &self.loading, max, now);
         }
         let showing = slides.is_some();
-        let reviewing = review.is_some() || edited.is_some() || showing;
+        let covering = |atlas: &&Atlas| atlas.covers() && shared.absence.is_none();
+        let atlas = self.atlas.as_ref().filter(covering).filter(|_| !showing);
+        if let Some(atlas) = atlas {
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared.photos.plan_at(&shared.gpu, &atlas.places, max, now);
+            let shown = atlas.arrived();
+            plan.quads.iter_mut().for_each(|quad| quad.alpha *= shown);
+        }
+        let on_map = atlas.is_some();
+        let reviewing = review.is_some() || edited.is_some() || showing || on_map;
         let shapes_below = if reviewing {
             self.review_shapes
         } else {
@@ -2896,6 +3063,9 @@ impl Viewer {
                 quads: edited_at..edited_at + 1,
             });
         }
+        let atlas = self.atlas.as_ref().filter(|_| on_map);
+        let map = atlas.zip(shared.world.as_ref());
+        let map = map.map(|(atlas, world)| atlas.draw_world(&shared.gpu, world, &theme));
         let groups = 0..self.scene.layout.groups.len();
         let centers = groups
             .map(|i| (self.motion.group(i), self.motion.scale(i)))
@@ -2909,6 +3079,7 @@ impl Viewer {
             base: (draws.base, &plan.base[..]),
             glow: draws.glow.filter(|_| marks > 0.0),
             draws: &draws.photos,
+            map: map.as_ref(),
         };
         shared.renderer.render(&shared.gpu, target, &frame);
         drop(step);
@@ -3414,6 +3585,7 @@ impl Viewer {
         match tool {
             Tool::AddFolder => self.actions.push(Action::PickFolder(None)),
             Tool::Slides => self.start_usual_show(shared),
+            Tool::Map => self.open_map_at_photo(shared),
             Tool::ShowAll => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
@@ -3534,6 +3706,31 @@ impl Viewer {
             ui.finish();
             if let Some(wish) = wish {
                 self.show_wish(shared, wish);
+            }
+            return;
+        }
+        if let Some(own) = &mut self.atlas {
+            let window = Rect::new(0.0, 0.0, w, h);
+            let world = shared.world.as_ref();
+            ui.inert = !own.is_open();
+            let mut cover = own.shown();
+            if own.covers() {
+                ui.shapes.clear();
+                // What is below everything else, the map, comes out from under it.
+                cover = 1.0 - own.arrived();
+            }
+            let back = alpha(theme.outside, cover);
+            ui.shapes.rounded(window, 0.0, back);
+            if let Some(world) = world.filter(|_| own.covers()) {
+                own.draw_names(&mut ui, world);
+            }
+            self.review_shapes = ui.shapes.list.len() as u32;
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, world, inside);
+            ui.inert = false;
+            ui.finish();
+            if let Some(act) = act {
+                self.map_act(shared, act);
             }
             return;
         }
@@ -3861,6 +4058,7 @@ impl Viewer {
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::Map) => self.open_map(shared, None),
             Some(Change::KeepSlides) => self.actions.push(Action::KeepSlides),
             Some(Change::StartSlides) => {
                 self.close_panels();

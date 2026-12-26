@@ -41,6 +41,8 @@ pub enum Icon {
     FlipOver,
     /// In random order.
     Shuffle,
+    /// A place on a map.
+    Pin,
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
@@ -152,6 +154,17 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             for y in [-0.8, -0.2, 0.4] {
                 path(&turned([[0.0, y], [0.0, y + 0.35], [0.0, y], [0.0, y]])[..2]);
             }
+        }
+        Icon::Pin => {
+            // A circle that ends in a point.
+            let mut points: Vec<[f32; 2]> = (0..=10)
+                .map(|i| (150.0 + 24.0 * i as f32).to_radians())
+                .map(|angle| [0.62 * angle.cos(), 0.62 * angle.sin() - 0.33])
+                .collect();
+            points.insert(0, [0.0, 0.95]);
+            points.push([0.0, 0.95]);
+            path(&points);
+            path(&[[0.0, -0.34], [0.0, -0.32]]);
         }
         Icon::Shuffle => {
             for side in [-1.0, 1.0] {
