@@ -91,6 +91,7 @@ struct Ui {
     searched: Vec<memories_engine::OriginalSearch>,
     face_model: Vec<memories_engine::FaceModelNews>,
     people: Option<Arc<memories_engine::PeopleGuess>>,
+    text_model: Vec<memories_engine::FaceModelNews>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
 }
 
@@ -133,6 +134,7 @@ impl Ui {
             searched: Vec::new(),
             face_model: Vec::new(),
             people: None,
+            text_model: Vec::new(),
             examples: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
@@ -159,6 +161,7 @@ impl Ui {
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
                     Event::FaceModel(news) => self.face_model.push(news),
+                    Event::TextModel(news) => self.text_model.push(news),
                     Event::People(people) => self.people = Some(people),
                     Event::LensesCorrected {
                         corrected,
@@ -4741,4 +4744,108 @@ fn people_are_found_named_merged_and_separated() {
     ui.engine.forget_faces();
     ui.until("nothing", |ui| ui.scene.snapshot.photos.faces.is_empty());
     assert!(person(&ui, "Ruby").is_some(), "the group stays");
+}
+
+#[test]
+fn text_in_photos_is_read_and_found() {
+    use memories_reading::sample::{Colors, WORDS};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let (red, green, blue, gray) = ([220, 0, 0], [0, 220, 0], [0, 0, 220], [90, 90, 90]);
+    write_people(&photos.join("0.png"), &[red, green]);
+    write_people(&photos.join("1.png"), &[gray]);
+    write_people(&photos.join("2.png"), &[gray, blue]);
+    write_people(&photos.join("3.png"), &[gray, gray, red]);
+    let data = dir.path().join("data");
+    let there = Arc::new(AtomicBool::new(false));
+    let start = || {
+        let there = there.clone();
+        let reader: memories_engine::OpenReader = Arc::new(move |_| match there.load(Relaxed) {
+            true => Ok(Box::new(Colors)),
+            false => Err("not there".into()),
+        });
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        Ui::with_engine(Engine::with_reader(data.clone(), reader, waker), woken)
+    };
+    let mut ui = start();
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(4);
+    let mut new = ui.preferences.clone().unwrap();
+    assert!(!new.texts, "only if the user wants it");
+    std::thread::sleep(Duration::from_millis(200));
+    ui.until("nothing", |_| true);
+    assert_eq!(ui.scene.words.read, 0);
+    assert!(!data.join("texts.db").exists());
+
+    new.texts = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("the model", |ui| {
+        ui.text_model.last() == Some(&memories_engine::FaceModelNews::Missing)
+    });
+    there.store(true, Relaxed);
+    new.texts = false;
+    ui.engine.set_preferences(new.clone());
+    new.texts = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("everything", |ui| ui.scene.words.read == 4);
+    assert_eq!(ui.scene.words.pages.len(), 3);
+
+    let find = |ui: &mut Ui, text: &str, count: usize| {
+        ui.engine.search(text);
+        let text = text.to_owned();
+        ui.until(&text.clone(), move |ui| {
+            ui.scene.search == text && ui.scene.base.len() == count
+        });
+    };
+    for (text, count) in [
+        ("hotel", 2),
+        ("text:hotel", 2),
+        ("text:ラーメン", 1),
+        ("says:\"grand hotel\" text:本日", 1),
+        ("is:written", 3),
+        ("-is:written", 1),
+        ("note:hotel", 0),
+        // A small mistake.
+        ("text:invoise", 1),
+        ("text:nothing", 0),
+    ] {
+        find(&mut ui, text, count);
+    }
+    find(&mut ui, "text:hotel", 2);
+    let wide = (0..2).find(|i| ui.scene.photo_size(*i).0 == 600).unwrap();
+    let at = ui.scene.written_at(ui.scene.photo_id(wide));
+    assert_eq!(at.len(), 1, "only the line with the word");
+    // The third of three squares.
+    let [[left, top], [right, _], ..] = at[0];
+    for (is, wanted) in [(left, 0.7), (right, 0.967), (top, 0.4)] {
+        assert!((is - wanted).abs() < 0.01, "{at:?}");
+    }
+    let page = ui.scene.words.pages[&ui.scene.photo_id(wide)].clone();
+    assert_eq!(page.text(), WORDS[0]);
+    find(&mut ui, "", 4);
+
+    // A file that changes is read again, and a new one as well.
+    std::thread::sleep(Duration::from_millis(20));
+    write_people(&photos.join("1.png"), &[blue]);
+    write_people(&photos.join("4.png"), &[blue, gray]);
+    ui.engine.rescan();
+    ui.until("both", |ui| {
+        ui.scene.words.read == 5 && ui.scene.words.pages.len() == 5
+    });
+
+    // It is there after a start, also if no more is read.
+    new.texts = false;
+    ui.engine.set_preferences(new);
+    ui.until("off", |ui| ui.preferences.is_some());
+    drop(ui);
+    let mut ui = start();
+    ui.until("what was read", |ui| ui.scene.words.read == 5);
+    find(&mut ui, "text:invoice", 3);
+    ui.engine.forget_texts();
+    ui.until("nothing", |ui| ui.scene.words.read == 0);
+    find(&mut ui, "text:invoice", 0);
+    assert_eq!(ui.problems, Vec::<String>::new());
 }

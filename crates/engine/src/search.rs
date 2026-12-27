@@ -16,6 +16,7 @@
 //! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
 use crate::habits::Habits;
+use crate::reading::{self, folded};
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
@@ -25,7 +26,8 @@ use std::collections::{HashMap, HashSet};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
 
-pub const IS: [&str; 17] = [
+pub const IS: [&str; 18] = [
+    "written",
     "noted",
     "captioned",
     "picked",
@@ -44,6 +46,9 @@ pub const IS: [&str; 17] = [
     "edited",
     "onthisday",
 ];
+
+/// Filters for what is written in photos.
+const TEXT: [&str; 2] = ["text", "says"];
 
 /// More brackets than this inside each other are ignored.
 const DEEPEST: usize = 20;
@@ -112,7 +117,7 @@ struct Word {
 }
 
 /// Letters as people type them who do not have the accents.
-fn plain(text: &str) -> String {
+pub(crate) fn plain(text: &str) -> String {
     let lower = text.to_lowercase();
     let mut out = String::with_capacity(lower.len());
     for letter in lower.chars() {
@@ -479,7 +484,9 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 42] = [
+const FILTERS: [&str; 44] = [
+    "text",
+    "says",
     "stars",
     "star",
     "rating",
@@ -1034,6 +1041,7 @@ impl Search<'_> {
                 let fixed = [snapshot.fields.flags(), snapshot.fields.status()];
                 without(&|field| field > fields::COLOR && !fixed.contains(&Some(field)))
             }
+            "written" => self.rows(|row| self.facts.words.pages.contains_key(&photos.id[row])),
             "noted" => self.rows(|row| photos.notes.contains_key(&photos.id[row])),
             "captioned" => self.rows(|row| photos.captions.contains_key(&photos.id[row])),
             "portrait" => self.rows(|row| shape(row) < 0.98),
@@ -1108,6 +1116,16 @@ impl Search<'_> {
                 let rows = found.filter_map(|(photo, _)| photos.position(*photo));
                 rows.for_each(|row| out[row] = true);
             }
+        }
+        if any || TEXT.contains(&scope) {
+            let wanted = folded(&word.text);
+            let pages = self.facts.words.pages.iter();
+            let found = pages.filter(|(_, page)| match nearly {
+                true => word.fits(page.plain(), true),
+                false => reading::has(page.plain(), &wanted, word.phrase),
+            });
+            let rows = found.filter_map(|(photo, _)| photos.position(*photo));
+            rows.for_each(|row| out[row] = true);
         }
         if any || scope == "folder" {
             let folders = snapshot.folders.iter();
@@ -1250,6 +1268,25 @@ impl Search<'_> {
         names.truncate(MOST_HINTS);
         names
     }
+}
+
+/// Words that a photo has to say, for showing where they are in it. Those behind a "not" and
+/// those for something else are left out.
+pub(crate) fn written(text: &str) -> Vec<(String, bool)> {
+    fn collect(query: &Query, out: &mut Vec<(String, bool)>) {
+        match query {
+            Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|p| collect(p, out)),
+            Query::Term(Term::Word(word))
+                if word.scope.is_empty() || TEXT.contains(&&*word.scope) =>
+            {
+                out.push((folded(&word.text), word.phrase));
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    collect(&parse(text), &mut out);
+    out
 }
 
 /// Replaces the word that is being typed by a complete name.
@@ -1399,6 +1436,7 @@ mod tests {
         };
         let facts = Facts {
             snapshot: &snapshot,
+            words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),
@@ -1444,6 +1482,7 @@ mod tests {
         let snapshot = library();
         let facts = Facts {
             snapshot: &snapshot,
+            words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),
@@ -1973,6 +2012,7 @@ mod tests {
         let snapshot = as_library(&photos);
         let facts = Facts {
             snapshot: &snapshot,
+            words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),
@@ -2220,6 +2260,7 @@ mod tests {
         grow(&mut photos.condition);
         let facts = Facts {
             snapshot: &snapshot,
+            words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
             trips: &Trips::default(),

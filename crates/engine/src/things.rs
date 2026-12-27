@@ -70,6 +70,7 @@ pub(crate) fn spots(snapshot: &Snapshot) -> Spots {
 #[derive(Clone, Copy)]
 pub(crate) struct Facts<'a> {
     pub snapshot: &'a Snapshot,
+    pub words: &'a crate::reading::Words,
     pub places: &'a PlaceKeys,
     pub searches: &'a Searches,
     pub trips: &'a Trips,

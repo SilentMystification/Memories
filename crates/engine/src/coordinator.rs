@@ -19,6 +19,7 @@ use crate::nest;
 use crate::overview::{self, Telling};
 use crate::people::{self, AboutFaces, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
+use crate::reading::{Desk, OpenReader};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
 use crate::stats::{self, Memory, Sampler, Stats};
@@ -34,6 +35,7 @@ use crate::{
     Album, Background, Event, Preferences, Progress, Removed, SlidesPlace, Source, ViewId, Want,
     BACKUPS, MAIN_VIEW,
 };
+use memories_catalog::Unseen;
 use memories_catalog::{
     backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
@@ -115,6 +117,8 @@ const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// People are guessed after so many batches of photos with new faces.
 const FACES_NEW: usize = 24;
+/// The search knows new texts after so many photos.
+const TEXTS_NEW: usize = 200;
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
 /// Time between two backups.
@@ -181,6 +185,16 @@ pub(crate) enum Command {
     TellFaces(Vec<u32>, AboutFaces),
     GuessPeople,
     PeopleGuessed(Option<Arc<PeopleGuess>>),
+    FetchTextModel,
+    StopTextModel,
+    TextModelFetched(FaceModelNews),
+    /// What was read before is loaded, and the model, if the user wants more to be read.
+    TextsOpened(Result<(), FaceModelNews>),
+    /// Photos to read, and where to go on. `None` if there are no more.
+    UnreadFound(Vec<Unseen>, Option<PhotoId>),
+    TextRead,
+    ForgetTexts,
+    TextsForgotten(Result<(), memories_catalog::Error>),
     ForgetFaces,
     FacesForgotten(Result<(), memories_catalog::Error>),
     SuggestSearches,
@@ -516,6 +530,19 @@ struct Coordinator {
     faces_new: usize,
     people_due: bool,
     guessing_people: bool,
+    desk: Arc<Desk>,
+    /// The model that reads is ready, and the user wants it to be used.
+    texts_open: bool,
+    /// Photos up to this one are in `to_read`, or were read. `None` if there are no more.
+    texts_after: Option<PhotoId>,
+    finding_unread: bool,
+    to_read: VecDeque<Unseen>,
+    /// How many are read now, and how many at most.
+    reading: usize,
+    most_reading: usize,
+    /// Since the last scene.
+    texts_new: usize,
+    fetching_text_model: Option<Arc<AtomicBool>>,
     /// Set to stop a download.
     fetching_model: Option<Arc<AtomicBool>>,
     /// The version that runs, and its file.
@@ -581,6 +608,7 @@ pub(crate) struct Outside {
     pub watch: bool,
     pub bin: OpenBin,
     pub faces: OpenFaces,
+    pub reader: OpenReader,
 }
 
 pub(crate) fn run(
@@ -676,7 +704,10 @@ pub(crate) fn run(
     let last_original = LastOriginal::default();
     let found = Arc::new(AtomicUsize::new(0));
     let file = Arc::new(Mutex::new(String::new()));
+    let desk = Arc::new(Desk::default());
     let context = Arc::new(Context {
+        desk: desk.clone(),
+        open_reader: outside.reader,
         library: data_dir.clone(),
         last_original: last_original.clone(),
         importers: importers.clone(),
@@ -810,6 +841,15 @@ pub(crate) fn run(
         faces_new: 0,
         people_due: false,
         guessing_people: false,
+        desk,
+        texts_open: false,
+        texts_after: Some(PhotoId(0)),
+        finding_unread: false,
+        to_read: VecDeque::new(),
+        reading: 0,
+        most_reading: (cores * 3 / 4).max(1),
+        texts_new: 0,
+        fetching_text_model: None,
         fetching_model: None,
         program: None,
         update_at: Instant::now(),
@@ -938,6 +978,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(on) = get("recognize_people").and_then(|value| value.parse().ok()) {
         out.people = on;
     }
+    if let Some(on) = get("read_text").and_then(|value| value.parse().ok()) {
+        out.texts = on;
+    }
     if let Some(id) = get("face_model") {
         out.face_model = memories_faces::model(&id).id.into();
     }
@@ -1024,6 +1067,8 @@ impl Coordinator {
         if self.preferences.people {
             self.open_faces();
         }
+        // What was read before can be searched, also if no more is read.
+        self.open_texts();
         loop {
             self.schedule();
             let command = match self.next_deadline() {
@@ -1194,8 +1239,10 @@ impl Coordinator {
             true => Trips::find(photos),
             false => Trips::default(),
         };
+        let words = self.desk.words();
         let facts = Facts {
             snapshot: &snapshot,
+            words: &words,
             places: &places,
             searches: &Searches::new(),
             trips: &trips,
@@ -1756,6 +1803,16 @@ impl Coordinator {
         let _ = self.submit(Work::OpenFaces(wanted), Priority::Visible, 0);
     }
 
+    fn open_texts(&mut self) {
+        self.texts_open = false;
+        self.to_read.clear();
+        let _ = self.submit(
+            Work::OpenTexts(self.preferences.texts),
+            Priority::Visible,
+            0,
+        );
+    }
+
     fn tell_faces(&mut self, faces: &[u32], about: &AboutFaces) {
         let before = self.catalog.snapshot();
         let result = self.tell_faces_with(&before, faces, about);
@@ -2164,6 +2221,64 @@ impl Coordinator {
                     self.events.send(Event::People(found));
                 }
             }
+            Command::FetchTextModel => {
+                if self.fetching_text_model.is_none() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let work = Work::FetchTextModel(stop.clone());
+                    if self.submit(work, Priority::Visible, 0).is_some() {
+                        self.fetching_text_model = Some(stop);
+                    }
+                }
+            }
+            Command::StopTextModel => {
+                if let Some(stop) = &self.fetching_text_model {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::TextModelFetched(news) => {
+                self.fetching_text_model = None;
+                match news == FaceModelNews::Ready && self.preferences.texts {
+                    // Told once it can be used.
+                    true => self.open_texts(),
+                    false => self.events.send(Event::TextModel(news)),
+                }
+            }
+            Command::TextsOpened(result) => {
+                self.texts_open = result.is_ok() && self.preferences.texts;
+                self.texts_after = Some(PhotoId(0));
+                self.layout_needed = true;
+                self.events.send(Event::TextModel(match result {
+                    Ok(()) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::UnreadFound(photos, after) => {
+                self.finding_unread = false;
+                if self.texts_open {
+                    self.to_read.extend(photos);
+                    self.texts_after = after;
+                }
+            }
+            Command::TextRead => {
+                self.reading -= 1;
+                self.texts_new += 1;
+                let done = self.reading == 0 && self.to_read.is_empty();
+                // Now and then while it goes on, and at the end.
+                if self.texts_new >= TEXTS_NEW || done && self.texts_after.is_none() {
+                    self.texts_new = 0;
+                    self.layout_needed = true;
+                }
+            }
+            Command::ForgetTexts => {
+                // Or they would be read again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.texts) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(new));
+                }
+                let _ = self.submit(Work::ForgetTexts, Priority::Visible, 0);
+            }
+            Command::TextsForgotten(result) => self.after(result),
             Command::ForgetFaces => {
                 // Or they would be found again at once.
                 let mut new = self.preferences.clone();
@@ -2532,6 +2647,7 @@ impl Coordinator {
                 self.raw_after = Some(PhotoId(0));
                 self.locate_after = Some(PhotoId(0));
                 self.faces_after = Some(PhotoId(0));
+                self.texts_after = Some(PhotoId(0));
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
                 }
@@ -2964,6 +3080,9 @@ impl Coordinator {
         {
             self.open_faces();
         }
+        if old.texts != self.preferences.texts {
+            self.open_texts();
+        }
         let new = &self.preferences;
         let text = |path: &Option<PathBuf>| {
             let path = path.as_ref();
@@ -2990,6 +3109,7 @@ impl Coordinator {
             ("look_for_updates", new.updates.to_string()),
             ("recognize_people", new.people.to_string()),
             ("face_model", new.face_model.clone()),
+            ("read_text", new.texts.to_string()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -3253,6 +3373,22 @@ impl Coordinator {
                 self.guessing_people = submitted.is_some();
             }
         }
+        if self.texts_open && idle && self.missing.is_empty() {
+            if let Some(after) = self
+                .texts_after
+                .filter(|_| self.to_read.len() < self.most_reading && !self.finding_unread)
+            {
+                let work = Work::FindUnread(after, self.scene.clone());
+                self.finding_unread = self.submit(work, Priority::Maintenance, 2).is_some();
+            }
+            while self.reading < self.most_reading {
+                let Some(photo) = self.to_read.pop_front() else {
+                    break;
+                };
+                let submitted = self.submit(Work::ReadText(photo), Priority::Maintenance, 2);
+                self.reading += submitted.is_some() as usize;
+            }
+        }
         if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
             self.locating = submitted.is_some();
@@ -3322,6 +3458,7 @@ impl Coordinator {
                 (self.locating, Background::Locations),
                 (self.hashing_raw, Background::RawFiles),
                 (self.looking_for_faces, Background::Faces),
+                (self.reading > 0, Background::Texts),
             ]
             .into_iter()
             .find_map(|(running, what)| running.then_some(what)),
@@ -3613,6 +3750,7 @@ impl Coordinator {
             today: self.today,
             bursts: self.preferences.bursts,
             last: self.last_arranged.clone(),
+            words: self.desk.words(),
         };
         let work = Work::Layout {
             request,

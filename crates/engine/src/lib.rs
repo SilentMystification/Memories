@@ -32,6 +32,7 @@ mod people;
 mod pins;
 mod possible;
 mod prune;
+mod reading;
 mod review;
 mod scene;
 mod search;
@@ -62,6 +63,7 @@ pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
 pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
+pub use memories_catalog::TextLine;
 pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Step, Thing,
     Union, Value, NO_DATE,
@@ -82,6 +84,7 @@ pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
+pub use memories_reading::MODEL as TEXT_MODEL;
 pub use memories_thumbdb::Thumb;
 pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
 pub use memory::Shortage;
@@ -94,6 +97,7 @@ pub use possible::Compared;
 pub use prune::CAN_REMOVE;
 #[doc(hidden)]
 pub use prune::{Bin, OpenBin, Refusal};
+pub use reading::{OpenReader, Page, TextModelNews, Words};
 pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
@@ -175,6 +179,8 @@ pub struct Preferences {
     pub bursts: bool,
     /// Looks for faces in all photos, on this computer. Off until the user wants it.
     pub people: bool,
+    /// Reads the text in all photos, on this computer. Off until the user wants it.
+    pub texts: bool,
     /// The ID of one of [`FACE_MODELS`].
     pub face_model: String,
     /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
@@ -278,6 +284,7 @@ impl Default for Preferences {
             habits: true,
             updates: false,
             people: false,
+            texts: false,
             face_model: FACE_MODELS[0].id.into(),
             still: false,
             motion: true,
@@ -310,6 +317,8 @@ pub enum Background {
     Locations,
     /// Looks for faces.
     Faces,
+    /// Reads text in photos.
+    Texts,
     /// Looks for damaged files.
     Damage,
 }
@@ -454,6 +463,8 @@ pub enum Event {
     Update(Update),
     /// News about the model for faces that is chosen.
     FaceModel(FaceModelNews),
+    /// News about the model that reads text.
+    TextModel(TextModelNews),
     /// Who faces probably are. Comes while photos are looked through, and after answers.
     People(Arc<PeopleGuess>),
     /// Changes of merged groups were not saved, and why.
@@ -593,6 +604,7 @@ impl Engine {
             watch: false,
             bin,
             faces: people::real_models(),
+            reader: reading::real_reader(),
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -607,8 +619,24 @@ impl Engine {
             watch: false,
             bin: prune::of_this_computer(),
             faces,
+            reader: reading::real_reader(),
         };
         Self::with(data_dir, gpus, outside, waker)
+    }
+
+    /// For tests: with another model that reads text.
+    #[doc(hidden)]
+    pub fn with_reader(data_dir: PathBuf, reader: OpenReader, waker: Waker) -> Self {
+        let outside = coordinator::Outside {
+            album: None,
+            volumes: volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            watch: false,
+            bin: prune::of_this_computer(),
+            faces: people::real_models(),
+            reader,
+        };
+        Self::with(data_dir, GpuImport::Off, outside, waker)
     }
 
     fn with_outside(
@@ -625,6 +653,7 @@ impl Engine {
             watch,
             bin: prune::of_this_computer(),
             faces: people::real_models(),
+            reader: reading::real_reader(),
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -734,6 +763,21 @@ impl Engine {
     /// Guesses anew who faces are. Answered with [`Event::People`].
     pub fn guess_people(&self) {
         self.send(Command::GuessPeople);
+    }
+
+    /// Downloads the model that reads text from GitHub, because the user wants it. Answered
+    /// with [`Event::TextModel`].
+    pub fn fetch_text_model(&self) {
+        self.send(Command::FetchTextModel);
+    }
+
+    pub fn stop_text_model(&self) {
+        self.send(Command::StopTextModel);
+    }
+
+    /// Deletes everything that was read in photos, and reads no more.
+    pub fn forget_texts(&self) {
+        self.send(Command::ForgetTexts);
     }
 
     /// Forgets all faces and what was said about them. The groups of people stay.

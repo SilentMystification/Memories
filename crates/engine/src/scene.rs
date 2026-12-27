@@ -1,5 +1,6 @@
 use crate::brackets::{without_brackets, Brackets};
 use crate::nest;
+use crate::reading::{self, Words};
 use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
@@ -7,6 +8,7 @@ use crate::timeline::{self, Timeline};
 use crate::trips::Trips;
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
+use memories_catalog::TextLine;
 use memories_catalog::{
     fields, Column, Columns, Condition, Folder, Role, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
     NO_LOCATION,
@@ -100,6 +102,8 @@ pub struct Scene {
     pub troubles: HashMap<PhotoId, Trouble>,
     /// Photos with stars or a color.
     pub marks: Arc<HashMap<PhotoId, Mark>>,
+    /// What is written in photos.
+    pub words: Arc<Words>,
     /// Where photos were taken, as far as groups and keywords need it.
     pub places: Arc<PlaceKeys>,
     pub searches: Arc<Searches>,
@@ -220,9 +224,35 @@ impl Scene {
         self.snapshot.fields.values.iter().filter(has).collect()
     }
 
+    /// Where the words that were searched for are in a photo as it is shown: four corners of
+    /// each line, as parts of its sides.
+    pub fn written_at(&self, photo: PhotoId) -> Vec<[[f32; 2]; 4]> {
+        let photos = &self.snapshot.photos;
+        let (Some(page), Some(row)) = (self.words.pages.get(&photo), photos.position(photo)) else {
+            return Vec::new();
+        };
+        let wanted = search::written(&self.search);
+        let (edit, whole) = (photos.edit(photo), photos.whole(row));
+        let has = |line: &&TextLine| {
+            let plain = reading::folded(&line.text);
+            wanted.iter().any(|(word, phrase)| {
+                // A phrase can go on in the next line.
+                let parts = || {
+                    word.split(' ')
+                        .all(|part| reading::has(&plain, part, false))
+                };
+                reading::has(&plain, word, *phrase) || *phrase && parts()
+            })
+        };
+        let found = page.lines.iter().filter(has);
+        let found = found.map(|line| line.corners.map(|at| reading::shown_at(&edit, whole, at)));
+        found.collect()
+    }
+
     pub(crate) fn facts(&self) -> Facts<'_> {
         Facts {
             snapshot: &self.snapshot,
+            words: &self.words,
             places: &self.places,
             searches: &self.searches,
             trips: &self.trips,
@@ -369,6 +399,8 @@ pub(crate) struct Request {
     pub bursts: bool,
     /// The last one with everything in it. What would be the same is used again.
     pub last: Option<Arc<Scene>>,
+    /// What was read in photos.
+    pub words: Arc<Words>,
 }
 
 /// Sums up what decides where photos go. Not safe against somebody who looks for two
@@ -510,6 +542,7 @@ pub(crate) fn build(
         today,
         bursts,
         last,
+        words,
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let step = scope("layout: versions").of(snapshot.photos.len());
@@ -536,6 +569,7 @@ pub(crate) fn build(
     let step = scope("layout: saved searches");
     let mut facts = Facts {
         snapshot: &snapshot,
+        words: &words,
         places: &located,
         searches: &Searches::new(),
         trips: &trips,
@@ -586,6 +620,7 @@ pub(crate) fn build(
     let finish = |scene: &mut Scene| {
         scene.spacing = spacing;
         scene.places = located.clone();
+        scene.words = words.clone();
         scene.searches = searches.clone();
         scene.trips = trips.clone();
         scene.spots = spots.clone();
@@ -1341,6 +1376,7 @@ fn assemble(
         base,
         glowing: Default::default(),
         places: Default::default(),
+        words: Default::default(),
         searches: Default::default(),
         trips: Default::default(),
         spots: Default::default(),

@@ -16,6 +16,7 @@ use crate::lightroom::{self, Outcome};
 use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
+use crate::reading::{self, Desk, OpenReader};
 use crate::review::{self, Records, Removal, Step};
 use crate::scene::{self, Built, Request};
 use crate::search;
@@ -28,6 +29,7 @@ use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
 use crate::FaceModel;
 use crate::{Event, Original, Pins, Scene, Update, ViewId, Waker, BACKUPS, PROFILES};
+use memories_catalog::Unseen;
 use memories_catalog::{backup, Source as Origin, NO_DATE};
 use memories_catalog::{
     Batch, Catalog, Columns, Condition, ContentHash, Error, FileRecord, Folder, Found, Known,
@@ -168,6 +170,14 @@ pub(crate) enum Work {
     OpenFaces(Option<String>),
     /// Of all photos, also what the user said about them.
     ForgetFaces,
+    /// Downloads the model that reads, unless it is stopped.
+    FetchTextModel(Arc<AtomicBool>),
+    /// Loads what was read, and the model if more is to be read.
+    OpenTexts(bool),
+    /// Looks for photos after this one that nobody has read.
+    FindUnread(PhotoId, Arc<Scene>),
+    ReadText(Unseen),
+    ForgetTexts,
     /// Looks for faces in the next photos after this one, except in files that are not shown.
     Faces(PhotoId, Arc<Scene>),
     GuessPeople,
@@ -250,6 +260,11 @@ impl Work {
             Work::FetchFaceModel(..) => "fetch a model",
             Work::OpenFaces(_) => "load models",
             Work::ForgetFaces => "forget faces",
+            Work::FetchTextModel(_) => "fetch a model",
+            Work::OpenTexts(_) => "load texts",
+            Work::FindUnread(..) => "look for photos to read",
+            Work::ReadText(_) => "read text",
+            Work::ForgetTexts => "forget texts",
             Work::Faces(..) => "look for faces",
             Work::GuessPeople => "guess people",
             Work::LookForUpdate(..) => "look for a new version",
@@ -335,6 +350,8 @@ pub(crate) struct Context {
     /// Only those that can be taken away.
     pub removable: ListVolumes,
     pub bin: OpenBin,
+    pub desk: Arc<Desk>,
+    pub open_reader: OpenReader,
     pub open_faces: OpenFaces,
     /// The models for faces, while the user wants them to be used.
     pub eyes: Mutex<Option<Arc<Eyes>>>,
@@ -434,6 +451,26 @@ impl Context {
                     let model = memories_faces::model(model);
                     self.done(Command::FacesOpened(self.open_eyes(model)));
                 }
+            }
+            Work::FetchTextModel(stop) => {
+                let model = memories_reading::MODEL;
+                let to = reading::file_in(&self.library);
+                let from = (model.address, model.hash, model.bytes);
+                let news = self.fetch(from, &to, stop, &Event::TextModel);
+                self.done(Command::TextModelFetched(news));
+            }
+            Work::OpenTexts(more) => self.done(Command::TextsOpened(self.open_texts(*more))),
+            Work::FindUnread(after, scene) => {
+                let (found, after) = self.find_unread(*after, scene, &cancelled);
+                self.done(Command::UnreadFound(found, after));
+            }
+            Work::ReadText(photo) => {
+                self.guarded(|| self.read_text(photo));
+                self.done(Command::TextRead);
+            }
+            Work::ForgetTexts => {
+                let result = self.desk.forget(&self.library);
+                self.done(Command::TextsForgotten(result));
             }
             Work::ForgetFaces => {
                 let result = self.forget_faces();
@@ -691,8 +728,10 @@ impl Context {
             Work::Examples(snapshot, today, habits) => {
                 let files = || self.catalog.paths().unwrap_or_default();
                 let spots = spots(snapshot);
+                let words = self.desk.words();
                 let facts = Facts {
                     snapshot,
+                    words: &words,
                     places: &place_keys(snapshot, &spots, std::iter::empty()),
                     searches: &Searches::new(),
                     trips: &Trips::find(&snapshot.photos),
@@ -1042,25 +1081,102 @@ impl Context {
     }
 
     fn fetch_face_model(&self, model: &FaceModel, stop: &AtomicBool) -> FaceModelNews {
-        let wanted = memories_online::Wanted {
-            hash: model.hash,
-            bytes: model.bytes,
-        };
+        let from = (model.address, model.hash, model.bytes);
+        let to = people::file_of(&self.library, model);
+        self.fetch(from, &to, stop, &Event::FaceModel)
+    }
+
+    /// Downloads a model: from where, its hash and its size.
+    fn fetch(
+        &self,
+        (address, hash, bytes): (&str, &'static str, u64),
+        to: &Path,
+        stop: &AtomicBool,
+        event: &dyn Fn(FaceModelNews) -> Event,
+    ) -> FaceModelNews {
         let mut told = -1.0;
-        let mut progress = |bytes: u64| {
-            let share = bytes as f32 / model.bytes as f32;
+        let mut progress = |now: u64| {
+            let share = now as f32 / bytes as f32;
             if share - told >= 0.01 {
                 told = share;
-                self.event(Event::FaceModel(FaceModelNews::Loading(share)));
+                self.event(event(FaceModelNews::Loading(share)));
             }
             !stop.load(Relaxed)
         };
-        let to = people::file_of(&self.library, model);
-        match Online::new().file(model.address, wanted, &to, &mut progress) {
+        let wanted = memories_online::Wanted { hash, bytes };
+        match Online::new().file(address, wanted, to, &mut progress) {
             Ok(()) => FaceModelNews::Ready,
             Err(memories_online::Error::Stopped) => FaceModelNews::Missing,
             Err(error) => FaceModelNews::Failed(error.to_string()),
         }
+    }
+
+    /// Loads what was read, and with `more` the model as well.
+    fn open_texts(&self, more: bool) -> Result<(), FaceModelNews> {
+        let file = reading::file_in(&self.library);
+        let reader = more.then(|| (self.open_reader)(&file));
+        let (reader, missing) = match reader {
+            Some(Ok(reader)) => (Some(reader), None),
+            Some(Err(error)) => (
+                None,
+                Some(match file.exists() {
+                    true => FaceModelNews::Failed(error),
+                    false => FaceModelNews::Missing,
+                }),
+            ),
+            None => (None, None),
+        };
+        let photos = self.catalog.snapshot().photos;
+        let is_there = |photo| photos.position(photo).is_some();
+        let opened = self.desk.open(&self.library, reader, &is_there);
+        opened.map_err(FaceModelNews::Failed)?;
+        missing.map_or(Ok(()), Err)
+    }
+
+    fn find_unread(
+        &self,
+        mut after: PhotoId,
+        scene: &Scene,
+        cancelled: &dyn Fn() -> bool,
+    ) -> (Vec<Unseen>, Option<PhotoId>) {
+        // Most of them were read when a folder is looked at again.
+        const BATCH: u32 = 512;
+        const ENOUGH: usize = 256;
+        let copies: HashSet<PhotoId> = scene
+            .versions
+            .values()
+            .flat_map(|all| all.iter().skip(1).copied())
+            .collect();
+        let mut out = Vec::new();
+        while out.len() < ENOUGH && !cancelled() {
+            let photos = self.catalog.readable(after, BATCH).unwrap_or_default();
+            let Some(last) = photos.last() else {
+                return (out, None);
+            };
+            after = last.photo;
+            // The file that is shown stands for the others.
+            let unread = photos.into_iter().filter(|photo| {
+                !copies.contains(&photo.photo) && !self.desk.has_read(photo.photo, photo.source_key)
+            });
+            out.extend(unread);
+        }
+        (out, Some(after))
+    }
+
+    fn read_text(&self, photo: &Unseen) -> Option<()> {
+        let reader = self.desk.reader()?;
+        // One that cannot be read now is tried again after the next scan.
+        let image = decode(&read_once(&photo.path)?, reading::LONGEST)?.image;
+        let image = smaller(image, reading::LONGEST);
+        let lines = reading::read(&*reader, &image).unwrap_or_else(|error| {
+            warn!("no text in photo {}: {error}", photo.photo.0);
+            Vec::new()
+        });
+        let kept = self.desk.put(&reader, photo.photo, photo.source_key, lines);
+        if let Err(error) = kept {
+            self.event(Event::Problem(error.to_string()));
+        }
+        Some(())
     }
 
     /// Returns whether all photos have to be looked at again.
@@ -1120,17 +1236,7 @@ impl Context {
             // One that cannot be read now is tried again after the next scan.
             let Some(image) = image else { continue };
             let image = image.image;
-            let longest = image.width.max(image.height);
-            let image = match longest > people::LONGEST {
-                true => {
-                    let small = |side: u32| {
-                        let side = side as u64 * people::LONGEST as u64 / longest as u64;
-                        (side as u32).max(1)
-                    };
-                    image.shrunk(small(image.width), small(image.height))
-                }
-                false => image,
-            };
+            let image = smaller(image, people::LONGEST);
             let found = match self.guarded(|| Some(eyes.look(&image))) {
                 Some(Ok(found)) => found,
                 Some(Err(error)) => {
@@ -2460,6 +2566,16 @@ pub(crate) struct Decoded {
     pub profile: Option<Profile>,
     /// Size of the whole photo.
     pub size: (u32, u32),
+}
+
+/// Not larger than this along the longest side.
+fn smaller(image: image::Image, most: u32) -> image::Image {
+    let longest = image.width.max(image.height);
+    if longest <= most {
+        return image;
+    }
+    let small = |side: u32| ((side as u64 * most as u64 / longest as u64) as u32).max(1);
+    image.shrunk(small(image.width), small(image.height))
 }
 
 /// `longest` is how many pixels the longest side has to have.
