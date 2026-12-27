@@ -7,7 +7,9 @@ use crate::photos::Place;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{AboutFaces, Face, People, PeopleGuess, PhotoId, Scene, PEOPLE_FIELD};
+use memories_engine::{
+    AboutFaces, Face, FaceModelNews, People, PeopleGuess, PhotoId, Scene, PEOPLE_FIELD,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -32,6 +34,7 @@ pub const PHOTOS: Id = 1912;
 pub const RENAME: Id = 1913;
 pub const SAME: Id = 1914;
 pub const MERGES: Id = 1915;
+pub const FETCH: Id = 1916;
 /// One for each picture that is visible.
 pub const TILES: Id = 2000;
 const MOST_TILES: usize = 60;
@@ -82,6 +85,8 @@ pub enum Act {
     /// Two people are one.
     Same,
     Merges,
+    /// Downloads the model, or stops that.
+    Fetch,
 }
 
 /// What the window does then.
@@ -89,6 +94,7 @@ pub enum Act {
 pub enum Order {
     Tell(Vec<u32>, AboutFaces),
     AskName(Vec<u32>),
+    Fetch,
     Search(String),
     Rename(u32),
     Same(u32),
@@ -125,6 +131,9 @@ pub struct PeopleView {
     pub places: Vec<Place>,
     fade: Fade,
     pictures: f32,
+    /// Whether the model that finds them is there, and its size in bytes.
+    pub model: Option<FaceModelNews>,
+    pub model_size: u64,
 }
 
 fn faces_text(count: usize) -> String {
@@ -201,6 +210,8 @@ impl PeopleView {
             places: Vec::new(),
             fade: Fade::new(OPENING),
             pictures: 0.0,
+            model: None,
+            model_size: 0,
         };
         out.renew(scene);
         out.second = photo.is_none() && out.named.is_empty();
@@ -390,6 +401,7 @@ impl PeopleView {
         let name = |id: u32| self.names.get(&id).cloned();
         match act {
             Act::Close => self.close(),
+            Act::Fetch => return Some(Order::Fetch),
             Act::Back if self.who.is_none() || self.only => self.close(),
             Act::Back => {
                 let unknown = self.who == Some(Who::Unknown);
@@ -682,10 +694,58 @@ impl PeopleView {
             }
         }
         let area = Rect::new(left, y, right - left, start - y - gap);
-        act = self.draw_tiles(ui, scene, area).or(act);
+        act = match self.who.is_none() && self.named.is_empty() && self.unnamed.is_empty() {
+            true => self.draw_beginning(ui, area),
+            false => self.draw_tiles(ui, scene, area),
+        }
+        .or(act);
         ui.steady = false;
         ui.scale = window_scale;
         act
+    }
+
+    /// Before any face was found: what is missing for that, or what goes on.
+    fn draw_beginning(&self, ui: &mut Widgets, area: Rect) -> Option<Act> {
+        let s = ui.scale;
+        let size = self.model_size.div_ceil(1_000_000);
+        let (text, button) = match &self.model {
+            None => ("The model is being loaded", None),
+            Some(FaceModelNews::Ready) => (
+                "Memories looks through your photos for faces while nothing else is to do. \
+                 They appear here, and you can say who they are",
+                None,
+            ),
+            Some(FaceModelNews::Loading(share)) => (
+                "The model is being downloaded. Then Memories looks through your photos",
+                Some(format!("{:.0} %. Stop", share * 100.0)),
+            ),
+            Some(FaceModelNews::Missing) => (
+                "To find faces, Memories needs a model. It runs on this computer only and \
+                 NEVER sends anything to the internet",
+                Some(format!("Download it ({size} MB) and look for faces")),
+            ),
+            Some(FaceModelNews::Failed(_)) => (
+                "The model could not be downloaded",
+                Some("Try again".to_owned()),
+            ),
+        };
+        let width = (WIDEST * 1.6 * s).min(area.w);
+        let lines = ui.text.wrapped(text, 16.0 * s, width, 5);
+        let step = 23.0 * s;
+        let height = lines.len() as f32 * step + (GAP + TARGET) * s;
+        let mut y = area.y + ((area.h - height) * 0.4).max(0.0) + step / 2.0;
+        for line in lines {
+            let x = area.center()[0] - ui.text.width(&line, 16.0 * s) / 2.0;
+            ui.label(&line, x, y, width + 1.0, 16.0, 0.85);
+            y += step;
+        }
+        let label = button?;
+        let wide = width.min(WIDEST * 1.2 * s);
+        let x = area.center()[0] - wide / 2.0;
+        let rect = Rect::new(x, y - step / 2.0 + GAP * s, wide, TARGET * s);
+        let main = !matches!(self.model, Some(FaceModelNews::Loading(_)));
+        ui.button(FETCH, rect, None, &label, main)
+            .then_some(Act::Fetch)
     }
 
     fn draw_tiles(&mut self, ui: &mut Widgets, scene: &Scene, area: Rect) -> Option<Act> {

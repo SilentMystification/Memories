@@ -11,6 +11,9 @@ use std::collections::HashMap;
 /// touchscreen, as platform guidelines recommend.
 pub const TARGET: f32 = 48.0;
 
+/// Height of a switch whose note has two lines.
+pub const LONG_NOTE: f32 = 72.0;
+
 /// Identifies a control between frames.
 pub type Id = u64;
 
@@ -595,7 +598,17 @@ impl<'a> Widgets<'a> {
         self.shapes
             .circle(at, 9.5 * s, self.theme.surface, 0.0, self.theme.surface);
         let width = switch.x - rect.x - 24.0 * s;
-        self.two_lines(rect.x + 12.0 * s, rect.center()[1], width, label, note);
+        let (left, middle) = (rect.x + 12.0 * s, rect.center()[1]);
+        // A high one has room for a longer note.
+        if rect.h >= LONG_NOTE * s {
+            let lines = self.text.wrapped(note, 12.0 * s, width, 2);
+            if let [first, second] = &lines[..] {
+                self.two_lines(left, middle - 8.0 * s, width, label, first);
+                self.label(second, left, middle + 18.0 * s, width, 12.0, 0.7);
+                return clicked;
+            }
+        }
+        self.two_lines(left, middle, width, label, note);
         clicked
     }
 

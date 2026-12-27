@@ -5,7 +5,7 @@ use crate::icons::Icon;
 use crate::prompts::Prompt;
 use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
-use crate::widgets::{Id, Widgets, TARGET};
+use crate::widgets::{Id, Widgets, LONG_NOTE, TARGET};
 use crate::Rect;
 use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS, TEXT_MODEL};
 use memories_engine::{
@@ -695,7 +695,7 @@ impl Panel {
                 // Phones install programs by themselves.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     heading(ui, &mut y, "New Versions");
-                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let toggle = Rect::new(left, y, width, LONG_NOTE * s);
                     let (name, note) = (
                         "Automatic Updater",
                         "Checks for updates daily, nothing about you is sent",
@@ -996,10 +996,10 @@ impl Panel {
                     }
                     y += target + gap;
                 }
-                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
                 let (name, note) = (
-                    "Recognize people",
-                    "On this computer only. No photo is ever sent",
+                    "Facial Recognition",
+                    "Using a local model that NEVER sends anything to the internet",
                 );
                 if ui.toggle(PEOPLE, toggle, name, note, preferences.people) {
                     let mut new = preferences.clone();
@@ -1008,6 +1008,8 @@ impl Panel {
                 }
                 y += toggle.h + gap;
                 if preferences.people {
+                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
+                    y += 20.0 * s;
                     let own = face_model(&preferences.face_model);
                     for (i, model) in FACE_MODELS.iter().enumerate() {
                         let rect = Rect::new(left, y, width, 56.0 * s);

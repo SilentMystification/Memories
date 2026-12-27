@@ -44,8 +44,8 @@ use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
-    fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup, Compared,
-    Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
+    face_model, fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup,
+    Compared, Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
     OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
     CAN_REMOVE, MAIN_VIEW,
 };
@@ -1108,6 +1108,7 @@ impl Viewer {
             Some(people::Order::AskName(faces)) => {
                 self.pick(Purpose::Faces(faces), "Who is this?".into(), String::new());
             }
+            Some(people::Order::Fetch) => shared.go_on_with_face_model(),
             Some(people::Order::Search(text)) => shared.engine.search(&text),
             Some(people::Order::Rename(value)) => self.pick_name(value),
             Some(people::Order::Same(value)) => {
@@ -4685,6 +4686,7 @@ impl Viewer {
             Tool::Choose => self.choosing.active = true,
             Tool::Way(way) => self.choosing.way = way,
             Tool::Minus => self.choosing.minus = !self.choosing.minus,
+            Tool::People => self.open_people(shared, None),
             Tool::ChooseAll => self.choose_all(),
             Tool::Invert => self.choosing.invert(&self.scene),
             Tool::Chosen(at) => {
@@ -4844,6 +4846,8 @@ impl Viewer {
             return;
         }
         if let Some(own) = &mut self.people {
+            own.model.clone_from(&shared.face_model);
+            own.model_size = face_model(&shared.preferences.face_model).bytes;
             let window = Rect::new(0.0, 0.0, w, h);
             if own.covers() {
                 ui.shapes.clear();
@@ -4993,6 +4997,7 @@ impl Viewer {
             way: self.choosing.active.then_some(self.choosing.way),
             minus: self.choosing.minus,
             grown: ease(self.ways_shown),
+            people: shared.preferences.people,
             timeline: has_timeline && strip > 0.0,
             help: self.help.is_open(),
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),

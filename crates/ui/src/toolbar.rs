@@ -33,6 +33,7 @@ const WAYS: Id = 4320;
 const MINUS: Id = 4324;
 const ALL: Id = 4325;
 const INVERT: Id = 4326;
+const PEOPLE: Id = 4327;
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
@@ -64,6 +65,8 @@ pub enum Tool {
     Minus,
     ChooseAll,
     Invert,
+    /// Shows whose faces were found.
+    People,
     /// Shows or hides the bar with all months.
     Timeline,
     /// Shows the photos of the window one after the other.
@@ -105,6 +108,8 @@ pub struct Toolbar<'a> {
     /// The bar with all months is there.
     pub timeline: bool,
     pub help: bool,
+    /// The user wants faces to be recognized.
+    pub people: bool,
     /// Only what these words find is shown.
     pub search: Option<&'a str>,
     pub found: u32,
@@ -150,6 +155,12 @@ impl Toolbar<'_> {
                 TIMELINE,
                 Icon::Timeline,
                 Tool::Timeline,
+            ),
+            (
+                self.main && !self.empty && self.people,
+                PEOPLE,
+                Icon::Person,
+                Tool::People,
             ),
             (
                 !self.single && !self.empty && inside.w >= WIDE * s,

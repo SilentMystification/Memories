@@ -7631,15 +7631,25 @@ fn name_people(kind: PointerKind) {
         test.tap_control(kind, 82);
         test.rest();
     };
+    const PERSON: u64 = 4327;
+    assert!(!test.there(PERSON));
     library(&mut test, kind);
     assert!(!test.there(FACE_MODEL) && !test.there(FORGET_FACES));
     test.tap_control(kind, PEOPLE);
+    test.picture("people");
     test.until("the faces", |t| {
         t.viewer.scene().snapshot.photos.faces.len() == 11
     });
     test.rest();
     test.tap_control(kind, FACE_MODEL);
     test.until("the groups", |t| t.there(TILES + 2));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    // The same from the button above the photos, which is there from now on.
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.tap_control(kind, PERSON);
+    test.until("the groups again", |t| t.there(TILES + 2));
     // Three people without a name, the most frequent ones first.
     assert!(!test.there(TILES + 3) && !test.there(NAME));
     let first = color(&mut test, 0);
@@ -8194,4 +8204,29 @@ fn photos_are_chosen_in_several_ways() {
     assert_eq!(count(&test), 9);
     test.input(Input::Key(Key::Invert));
     assert_eq!(count(&test), 0);
+}
+
+/// Turned on for the first time, the button for people says what is missing. Nothing is
+/// downloaded before the user presses the button for that.
+#[test]
+fn the_button_for_people_offers_the_model() {
+    const PERSON: u64 = 4327;
+    const FETCH: u64 = 1916;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    assert!(!test.there(PERSON));
+    let mut new = test.shared.preferences().clone();
+    new.people = true;
+    test.shared.change_preferences(new);
+    for kind in [Mouse, Touch] {
+        test.rest();
+        test.tap_control(kind, PERSON);
+        test.until("the offer", |t| t.there(FETCH));
+        test.rest();
+        test.picture("beginning");
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        assert!(!test.there(FETCH));
+    }
 }
