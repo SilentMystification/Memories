@@ -3,12 +3,14 @@
 
 use crate::appear::Fade;
 use crate::icons::Icon;
+use crate::overlay::bytes;
 use crate::people::faces_in;
 use crate::shape::Effect;
 use crate::theme::{alpha, Color, GROUP_COLORS, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{fields, Criterion, ExportFormat, Flip, Scene, CAN_REMOVE};
+use std::path::{Path, PathBuf};
 
 pub struct Menu {
     at: Point,
@@ -24,6 +26,8 @@ pub struct Menu {
     page: usize,
     /// Offers new windows besides new tabs, and what was copied from another photo.
     offers: [bool; 3],
+    /// It does not depend on the photos.
+    fixed: bool,
     fade: Fade,
 }
 
@@ -100,6 +104,11 @@ pub enum Choice {
     MergeGroup(u32),
     /// Shows what was merged into it.
     Merges(u32),
+    /// Puts the files of this photo, or of all chosen ones, where other programs can paste
+    /// them. If there are several, a second menu asks which.
+    CopyFiles(usize),
+    /// One of those in the second menu, or all of them.
+    CopyFile(Option<usize>),
     /// Copies what is written in this photo.
     CopyText(usize),
     /// Shows the faces in this photo.
@@ -140,6 +149,11 @@ pub const MERGE_GROUP: Id = 1729;
 pub const MERGES: Id = 1733;
 pub const FACES: Id = 1734;
 pub const COPY_TEXT: Id = 1736;
+pub const COPY_FILES: Id = 1737;
+/// One for each file, after that for all.
+pub const FILES: Id = 1760;
+/// More of them do not fit.
+const MOST_FILES: usize = 12;
 const MORE: Id = 1724;
 pub const BRACKET: Id = 1721;
 pub const MERGE: Id = 1722;
@@ -182,6 +196,8 @@ const GROUP_KEYWORDS: Id = 970;
 /// More of them are only in the details, or the menu would fill the window.
 const MOST_KEYWORDS: usize = 4;
 const FORMATS: [ExportFormat; 2] = [ExportFormat::Jpeg, ExportFormat::Png];
+/// Photos of phones are no files that other apps could paste.
+const HAS_FILES: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Phones have no folders to choose from.
 const CAN_EXPORT: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Logical pixels.
@@ -193,6 +209,16 @@ const NARROWEST: f32 = 66.0;
 const OPENING: f64 = 0.22;
 /// Size when it starts to appear.
 const SMALLEST: f32 = 0.8;
+
+/// How many files show this picture, with RAW files.
+fn files_of(scene: &Scene, index: usize) -> usize {
+    let photos = &scene.snapshot.photos;
+    let files = scene.copies_of(index).into_iter().map(|photo| {
+        let raw = photos.position(photo).map(|row| photos.raw_size[row] > 0);
+        1 + raw.unwrap_or(false) as usize
+    });
+    files.sum()
+}
 
 impl Menu {
     /// For the photo and the group at a place. `None` if there is neither.
@@ -214,12 +240,50 @@ impl Menu {
             entries,
             page: 0,
             offers,
+            fixed: false,
             fade: Fade::new(OPENING),
         })
     }
 
+    /// Asks which of these files to copy.
+    pub fn of_files(at: Point, files: &[(PathBuf, u64)]) -> Self {
+        let mut entries = Vec::new();
+        let all = format!("All {} files", files.len());
+        entries.push(Entry::Button(FILES, all, Choice::CopyFile(None)));
+        let name = |path: &Path| path.file_name().map(|n| n.to_string_lossy().into_owned());
+        for (i, (path, size)) in files.iter().enumerate().take(MOST_FILES) {
+            let own = name(path).unwrap_or_default();
+            let same = files
+                .iter()
+                .filter(|(other, _)| name(other).as_ref() == Some(&own));
+            // Copies often have the same name, and then their folders tell them apart.
+            let folder = path.parent().and_then(name).filter(|_| same.count() > 1);
+            let label = match folder {
+                Some(folder) => format!("{folder} / {own}, {}", bytes(*size)),
+                None => format!("{own}, {}", bytes(*size)),
+            };
+            let id = FILES + 1 + i as Id;
+            entries.push(Entry::Button(id, label, Choice::CopyFile(Some(i))));
+        }
+        Self {
+            at,
+            area: Rect::default(),
+            photo: None,
+            group: None,
+            many: 0,
+            entries,
+            page: 0,
+            offers: [false; 3],
+            fixed: true,
+            fade: Fade::new(OPENING),
+        }
+    }
+
     /// The library has changed, and the photo and group have new indices.
     pub fn renew(&mut self, scene: &Scene, photo: Option<usize>, group: Option<u32>) {
+        if self.fixed {
+            return;
+        }
         self.entries = Self::entries(scene, photo, group, self.many, self.offers);
         (self.photo, self.group) = (photo, group);
     }
@@ -305,6 +369,16 @@ impl Menu {
             if let Some(burst) = scene.photo_at(index).and_then(|id| scene.bursts.get(&id)) {
                 let label = format!("Show {} shots", burst.len());
                 add(BURST, &label, Choice::Burst(index));
+            }
+        }
+        if let Some(index) = photo.filter(|_| HAS_FILES) {
+            let label = match many {
+                0 | 1 if files_of(scene, index) > 1 => "Copy to clipboard…".to_owned(),
+                0 | 1 => "Copy to clipboard".to_owned(),
+                many => format!("Copy {many} photos to clipboard"),
+            };
+            if many > 1 || !scene.is_absent(index) {
+                add(COPY_FILES, &label, Choice::CopyFiles(index));
             }
         }
         if let Some(index) = photo {

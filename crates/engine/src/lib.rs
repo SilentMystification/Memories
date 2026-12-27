@@ -455,6 +455,8 @@ pub enum Event {
     Progress(Progress),
     /// Answer to [`Engine::locate`], and whether there is a RAW file as well.
     Located(PhotoId, PathBuf, bool),
+    /// Answer to [`Engine::files`]: those that are there, with their sizes.
+    Files(ViewId, Vec<(PathBuf, u64)>),
     /// This was not finished when the app last ran, and goes on now: how often photos
     /// were to be added, and exported.
     Resumed {
@@ -1094,7 +1096,12 @@ impl Engine {
         self.send(Command::Stereo(files));
     }
 
-    /// Asks where the file of a photo is.
+    /// Asks for all files of these photos, with their RAW files.
+    pub fn files(&self, view: ViewId, photos: Vec<PhotoId>) {
+        self.send(Command::Files(view, photos));
+    }
+
+    /// Asks for a player of a video.
     pub fn open_video(&self, video: PhotoId) {
         self.send(Command::OpenVideo(video));
     }

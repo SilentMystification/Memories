@@ -163,6 +163,7 @@ pub(crate) enum Command {
     Locate(PhotoId),
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
+    Files(ViewId, Vec<PhotoId>),
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
@@ -2628,6 +2629,10 @@ impl Coordinator {
                     let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
                     self.events.send(Event::Located(photo, path, has_raw));
                 }
+            }
+            Command::Files(view, photos) => {
+                let work = Work::Files(view, photos);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::OpenVideo(video) => {
                 self.submit(Work::OpenVideo(video), Priority::Visible, 0);

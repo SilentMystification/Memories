@@ -150,6 +150,17 @@ pub fn album() -> Option<Arc<dyn Album>> {
 
 /// Puts a text where other programs can paste it.
 pub fn copy(text: String) -> Result<(), String> {
+    with_clipboard(|clipboard| clipboard.set_text(text))
+}
+
+/// The same with files. Only their names are there: whoever pastes them copies them then.
+pub fn copy_files(files: &[PathBuf]) -> Result<(), String> {
+    with_clipboard(|clipboard| clipboard.set().file_list(files))
+}
+
+fn with_clipboard(
+    put: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+) -> Result<(), String> {
     use std::cell::RefCell;
     thread_local! {
         // On Linux, the text is there only for as long as this is.
@@ -162,7 +173,7 @@ pub fn copy(text: String) -> Result<(), String> {
         let Some(clipboard) = kept else {
             return Err("there is none".into());
         };
-        clipboard.set_text(text).map_err(|error| error.to_string())
+        put(clipboard).map_err(|error| error.to_string())
     })
 }
 

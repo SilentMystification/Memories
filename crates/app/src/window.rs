@@ -626,6 +626,17 @@ impl App {
                         running.shared.report_problem(&text);
                     }
                 }
+                Action::CopyFiles(files, said) => match platform::copy_files(&files) {
+                    Ok(()) => {
+                        if let Some(open) = running.window(id) {
+                            open.viewer().show_message(said);
+                        }
+                    }
+                    Err(error) => {
+                        let text = format!("The files cannot be copied: {error}");
+                        running.shared.report_problem(&text);
+                    }
+                },
                 Action::PickFolder(target) => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {

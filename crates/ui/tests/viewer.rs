@@ -3267,6 +3267,67 @@ impl Test {
     }
 }
 
+/// From menu.rs in `ui`.
+const COPY_FILES: u64 = 1737;
+const FILES: u64 = 1760;
+
+#[test]
+fn files_are_copied_to_the_clipboard() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let copied = |t: &mut Test| -> Vec<std::path::PathBuf> {
+        let start = Instant::now();
+        loop {
+            match t.viewer.take_actions().pop() {
+                Some(Action::CopyFiles(files, _)) => return files,
+                Some(other) => panic!("{other:?}"),
+                None => t.frame(),
+            };
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    // One file: at once.
+    let at = test.viewer.photo_position(4);
+    test.input(Input::Secondary(at));
+    test.rest();
+    test.tap_control(Mouse, COPY_FILES);
+    let one = copied(&mut test);
+    assert!(one.len() == 1 && one[0].is_file(), "{one:?}");
+
+    // A copy of it in another folder, so another menu asks which.
+    std::fs::create_dir(test.photos.join("Backup")).unwrap();
+    let copy = test.photos.join("Backup").join(one[0].file_name().unwrap());
+    std::fs::copy(&one[0], &copy).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    let both = |t: &Test| {
+        let scene = t.viewer.scene();
+        (0..scene.base.len()).find(|i| scene.copies_of(*i).len() == 2)
+    };
+    test.until("the copy", |t| {
+        both(t).is_some() && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    test.rest();
+    let mut each = Vec::new();
+    for (kind, entry) in [(Touch, 1), (Mouse, 2), (Mouse, 0)] {
+        let at = test.viewer.photo_position(both(&test).unwrap());
+        test.input(Input::Secondary(at));
+        test.rest();
+        test.tap_control(kind, COPY_FILES);
+        test.until("the second menu", |t| t.there(FILES + 2));
+        assert!(!test.there(COPY_FILES) && !test.there(FILES + 3));
+        test.rest();
+        test.picture("files");
+        test.tap_control(kind, FILES + entry);
+        each.push(copied(&mut test));
+    }
+    let all = each.pop().unwrap();
+    assert_eq!(all, each.concat(), "one, the other, and both");
+    assert!(all.len() == 2 && all.contains(&one[0]) && all.contains(&copy));
+}
+
 /// Nobody wants to see what is between photos.
 #[test]
 fn the_wheel_leads_to_the_closest_photo() {

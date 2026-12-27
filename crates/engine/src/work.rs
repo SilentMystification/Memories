@@ -244,6 +244,8 @@ pub(crate) enum Work {
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
+    /// Where the files of these photos are.
+    Files(ViewId, Vec<PhotoId>),
 }
 
 impl Work {
@@ -298,6 +300,7 @@ impl Work {
             Work::Plain(..) => "photo to change",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
+            Work::Files(..) => "look for the files of photos",
         }
     }
 }
@@ -1000,6 +1003,23 @@ impl Context {
                 if !cancelled.load(Relaxed) {
                     self.done(Command::OriginalDone(*photo, *px, cancelled.clone()));
                 }
+            }
+            Work::Files(view, photos) => {
+                let of_photo = |photo: &PhotoId| {
+                    let raw = self.catalog.raw_path(*photo).ok().flatten();
+                    let own = self.catalog.photo_path(*photo).ok();
+                    own.into_iter().chain(raw)
+                };
+                let mut files: Vec<(PathBuf, u64)> = Vec::new();
+                for path in photos.iter().flat_map(of_photo) {
+                    let size = std::fs::metadata(&path).ok().filter(|info| info.is_file());
+                    let known = files.iter().any(|(other, _)| *other == path);
+                    files.extend(size.filter(|_| !known).map(|info| (path, info.len())));
+                    if cancelled() {
+                        break;
+                    }
+                }
+                self.event(Event::Files(*view, files));
             }
             Work::OpenVideo(video) => {
                 let events = self.events.lock();

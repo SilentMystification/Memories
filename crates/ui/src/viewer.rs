@@ -110,6 +110,8 @@ fn fitting_scale([w, h]: [f32; 2], system: f32) -> f32 {
 pub enum Action {
     /// Put this text where other programs can paste it.
     Copy(String),
+    /// The same with files, and what to say then.
+    CopyFiles(Vec<PathBuf>, String),
     /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
     /// is the new location of that folder.
     PickFolder(Option<FolderId>),
@@ -331,6 +333,11 @@ pub struct Viewer {
     promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
+    /// Files were asked for to copy them: where the menu was, and whether they are of several
+    /// photos, which are copied without asking which.
+    copying: Option<(Point, bool)>,
+    /// Those that a menu asks about.
+    to_copy: Vec<(PathBuf, u64)>,
     pointing: Pointing,
     message: Option<(String, f64)>,
     /// Photo whose details are shown and whose path is on its way.
@@ -438,6 +445,8 @@ impl Viewer {
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
+            copying: None,
+            to_copy: Vec::new(),
             pointing: Pointing::default(),
             setup: false,
             promised: false,
@@ -594,6 +603,36 @@ impl Viewer {
     pub fn leave(&mut self) {
         self.others.clear();
         self.screen.pause();
+    }
+
+    /// The files of the photos that the user wants to copy.
+    pub(crate) fn files_found(&mut self, files: Vec<(PathBuf, u64)>) {
+        let Some((at, many)) = self.copying.take() else {
+            return;
+        };
+        if files.is_empty() {
+            return self.show_message("There is no file that can be copied now".into());
+        }
+        if many || files.len() == 1 {
+            return self.copy_files(files.into_iter().map(|(path, _)| path).collect());
+        }
+        self.menu = Some(Menu::of_files(at, &files));
+        self.interaction.focus = None;
+        self.to_copy = files;
+    }
+
+    fn copy_files(&mut self, files: Vec<PathBuf>) {
+        let said = match &*files {
+            [file] => {
+                let name = file.file_name().unwrap_or_default().to_string_lossy();
+                format!("{name} is copied. Paste it wherever you like")
+            }
+            files => format!(
+                "{} files are copied. Paste them wherever you like",
+                files.len()
+            ),
+        };
+        self.actions.push(Action::CopyFiles(files, said));
     }
 
     /// The path of a photo has arrived.
@@ -3203,6 +3242,21 @@ impl Viewer {
                 self.pick(Purpose::MergeInto(value), title, String::new());
             }
             Choice::Merges(value) => self.open_merges(value),
+            Choice::CopyFiles(index) => {
+                let many = self.choosing.len() > 1;
+                let photos = match many {
+                    true => self.choosing.photos(),
+                    false => self.scene.copies_of(index),
+                };
+                self.copying = Some((self.cursor, many));
+                shared.engine.files(self.id, photos);
+            }
+            Choice::CopyFile(which) => {
+                let files = std::mem::take(&mut self.to_copy).into_iter();
+                let files = files.map(|(path, _)| path).enumerate();
+                let chosen = files.filter(|(i, _)| which.is_none_or(|which| which == *i));
+                self.copy_files(chosen.map(|(_, path)| path).collect());
+            }
             Choice::CopyText(index) => {
                 let page = self.scene.words.pages.get(&self.scene.photo_id(index));
                 if let Some(page) = page {

@@ -155,7 +155,7 @@ impl Ui {
                 match event {
                     Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
-                    Event::Lens(..) => {}
+                    Event::Lens(..) | Event::Files(..) => {}
                     Event::OriginalSearched(found) => self.searched.push(found),
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),

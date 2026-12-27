@@ -51,6 +51,10 @@ pub fn copy(_: String) -> Result<(), String> {
     Err("not on this device".into())
 }
 
+pub fn copy_files(_: &[std::path::PathBuf]) -> Result<(), String> {
+    Err("not on this device".into())
+}
+
 /// Nothing is copied on phones.
 pub fn usual_library() -> PathBuf {
     PathBuf::new()

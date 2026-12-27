@@ -819,6 +819,12 @@ impl Shared {
                 }
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),
                 Event::Progress(progress) => self.progress = progress,
+                Event::Files(view, files) => {
+                    let mut windows = windows.iter_mut();
+                    if let Some(window) = windows.find(|window| window.id() == view) {
+                        window.files_found(files);
+                    }
+                }
                 Event::Located(photo, path, has_raw) => {
                     for window in windows.iter_mut() {
                         window.located(photo, &path, has_raw);
