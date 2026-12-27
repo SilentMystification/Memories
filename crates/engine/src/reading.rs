@@ -94,8 +94,15 @@ pub(crate) fn has(plain: &str, wanted: &str, phrase: bool) -> bool {
         return plain.contains(wanted);
     }
     plain.match_indices(wanted).any(|(at, _)| {
-        let before = plain[..at].chars().next_back();
-        before.is_none_or(|c| !c.is_alphanumeric())
+        let mut before = plain[..at].chars().rev();
+        match before.next() {
+            None => true,
+            // The end of 1,249 is no number of its own.
+            Some('.' | ',') if wanted.starts_with(|c: char| c.is_ascii_digit()) => {
+                !before.next().is_some_and(|c| c.is_ascii_digit())
+            }
+            Some(c) => !c.is_alphanumeric(),
+        }
     })
 }
 

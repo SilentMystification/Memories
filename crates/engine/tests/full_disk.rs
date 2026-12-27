@@ -29,6 +29,15 @@ impl Small {
     fn new() -> Option<Self> {
         static ALONE: Mutex<()> = Mutex::new(());
         let path = PathBuf::from(std::env::var_os("MEMORIES_SMALL_DISK")?);
+        // Everything in it is deleted, and it is filled up. Never do that to a usual disk.
+        let size = std::process::Command::new("df")
+            .arg("-Pk")
+            .arg(&path)
+            .output();
+        let size = String::from_utf8(size.unwrap().stdout).unwrap();
+        let size = size.lines().last().unwrap().split_whitespace().nth(1);
+        let size: u64 = size.unwrap().parse().unwrap();
+        assert!(size < 100_000, "{} is no small disk", path.display());
         let alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
         let small = Self {
             path,

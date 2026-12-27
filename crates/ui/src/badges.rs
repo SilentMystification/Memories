@@ -10,7 +10,7 @@ use memories_engine::{fields, Fields};
 use std::collections::HashMap;
 
 /// Names of the same filter share a line. Their order is that of the colors.
-const USUAL: [&[&str]; 30] = [
+const USUAL: [&[&str]; 31] = [
     &["is"],
     &["flag"],
     &["stars", "star", "rating"],
@@ -40,6 +40,7 @@ const USUAL: [&[&str]; 30] = [
     &["file", "path"],
     &["note"],
     &["caption", "title"],
+    &["text", "says"],
     &["group"],
 ];
 /// Where the circle begins, in degrees: with a red.
