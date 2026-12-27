@@ -405,6 +405,11 @@ impl<'a> Widgets<'a> {
                 )
             }
         };
+        // A click on one would press the other as well.
+        debug_assert!(
+            self.targets.iter().all(|(other, _)| *other != id),
+            "two controls have the number {id}"
+        );
         self.targets.push((id, visible));
         let reaction = self.interaction.reactions.get(&id).copied();
         (

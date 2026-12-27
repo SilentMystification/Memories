@@ -202,7 +202,8 @@ const UPDATE: Id = 1767;
 const PEOPLE: Id = 1768;
 const FACE_MODEL: Id = 1769;
 const FORGET_FACES: Id = 1662;
-const CHOOSE_MODEL: Id = 1663;
+/// One for each of [`FACE_MODELS`].
+const CHOOSE_MODEL: Id = 4330;
 const TIMELINE: Id = 1610;
 /// One for each screen.
 const SCREENS: Id = 1670;

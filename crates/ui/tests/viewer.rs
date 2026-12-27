@@ -254,7 +254,13 @@ impl Test {
             }
             std::thread::sleep(Duration::from_millis(1));
         }
-        panic!("never came to rest");
+        self.picture("restless");
+        panic!(
+            "never came to rest: {:?}, {:?}, {:?}",
+            self.titles(),
+            self.shared.progress(),
+            self.viewer.shown_name(),
+        );
     }
 
     fn tap(&mut self, kind: PointerKind, at: Point) {
