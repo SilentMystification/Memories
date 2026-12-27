@@ -1,12 +1,14 @@
 //! Plays a video with the media engine of Media Foundation, which also plays the sound and
 //! keeps both together. Pictures are decoded by the GPU where it can.
 
+use super::joined::{joined, NAME as JOINED};
 use super::stream::stream;
 use super::{open, start, text, Texture};
 use crate::card::{that_draws, Card, OnCard, Shared};
 use crate::jumps::{Jumps, Now, Step};
 use crate::mts::{Hidden, Without};
 use crate::player::{Ask, Frame, Next, Stage};
+use crate::sound::Wav;
 use crate::source::Source;
 use crate::{Picture, WITHOUT_DOLBY};
 use memories_log::warn;
@@ -16,7 +18,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::{implement, Interface, Result, BSTR, PCWSTR};
+use windows::core::{implement, Interface, Result, BSTR, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
@@ -40,7 +42,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateAttributes, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_CALLBACK,
     MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
     MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDDATA,
-    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED,
+    MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED, MF_MEDIA_ENGINE_EXTENSION,
     MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
@@ -327,19 +329,31 @@ impl Drop for Engine {
 }
 
 impl Engine {
-    /// `hidden` is left out of the file.
     fn new(
         device: &Device,
         path: &Path,
-        hidden: Option<&Hidden>,
+        way: Sound,
     ) -> std::result::Result<(Self, Receiver<u32>), String> {
         let (news, events) = channel();
-        let file = match hidden {
-            None => open(path)?,
-            Some(hidden) => {
-                let file = File::open(path).map_err(|error| error.to_string())?;
-                let length = file.metadata().map_err(|error| error.to_string())?.len();
-                stream(Without::new(file, hidden.clone()), length)?
+        let read = || File::open(path).map_err(|error| error.to_string());
+        let without = |hidden: &Hidden| {
+            let file = read()?;
+            let length = file.metadata().map_err(|error| error.to_string())?.len();
+            stream(Box::new(Without::new(file, hidden.clone())), length)
+        };
+        // The name only tells what kind of file it is.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let (file, extension) = match way {
+            Sound::AsItIs => (Some(open(path)?), None),
+            Sound::Left(hidden) => (Some(without(hidden)?), None),
+            Sound::Own(hidden) => {
+                let wav = Wav::new(read()?).ok_or("its sound cannot be decoded")?;
+                let length = wav.length();
+                let parts = vec![
+                    (without(hidden)?, HSTRING::from(&*name)),
+                    (stream(Box::new(wav), length)?, HSTRING::from("sound.wav")),
+                ];
+                (None, Some(joined(parts)))
             }
         };
         // SAFETY: all calls get valid values, which the engine keeps by itself.
@@ -347,19 +361,24 @@ impl Engine {
             let factory: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let mut attributes = None;
-            MFCreateAttributes(&mut attributes, 3)?;
+            MFCreateAttributes(&mut attributes, 4)?;
             let attributes: IMFAttributes = attributes.ok_or_else(windows::core::Error::empty)?;
             let notify: IMFMediaEngineNotify = News(news).into();
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
             attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &device.manager)?;
             let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
             attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
+            if let Some(extension) = &extension {
+                attributes.SetUnknown(&MF_MEDIA_ENGINE_EXTENSION, extension)?;
+            }
             let engine = Self(factory.CreateInstance(0, &attributes)?);
-            // The name only tells what kind of file it is.
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let name = BSTR::from(&*name);
-            let more: IMFMediaEngineEx = engine.0.cast()?;
-            more.SetSourceFromByteStream(&file, &name)?;
+            match &file {
+                Some(file) => {
+                    let more: IMFMediaEngineEx = engine.0.cast()?;
+                    more.SetSourceFromByteStream(file, &BSTR::from(&*name))?;
+                }
+                None => engine.0.SetSource(&BSTR::from(JOINED))?,
+            }
             Result::Ok(engine)
         };
         Ok((made().map_err(text)?, events))
@@ -408,6 +427,16 @@ struct Wishes {
     at: u32,
     /// Pictures stay on the card.
     on_card: bool,
+}
+
+/// How a file is played.
+#[derive(Clone, Copy)]
+enum Sound<'a> {
+    AsItIs,
+    /// With its Dolby Digital decoded by us.
+    Own(&'a Hidden),
+    /// Without the sound that nothing can decode.
+    Left(&'a Hidden),
 }
 
 enum Outcome {
@@ -465,15 +494,18 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
         stage.tell(|state| state.decoder = name);
         // One track that Windows cannot decode makes it refuse the whole video. Then it is
         // better to see it without sound.
-        let mut ways = vec![None];
-        ways.extend(sound.as_ref().map(Some));
-        if sound.is_some() && WITHOUT_DOLBY.load(Relaxed) {
-            ways.remove(0);
+        let mut ways = vec![Sound::AsItIs];
+        if let Some(hidden) = &sound {
+            // Without a decoder of Windows, with ours, and then without sound.
+            ways.extend([Sound::Own(hidden), Sound::Left(hidden)]);
+            if WITHOUT_DOLBY.load(Relaxed) {
+                ways.remove(0);
+            }
         }
-        for hidden in ways {
-            let unheard = hidden.map(|_| Hidden::NAME);
+        for way in ways {
+            let unheard = matches!(way, Sound::Left(_)).then_some(Hidden::NAME);
             stage.tell(|state| state.unheard = unheard);
-            match play_on(&device, path, hidden, stage, &mut wishes) {
+            match play_on(&device, path, way, stage, &mut wishes) {
                 Outcome::End => return Ok(()),
                 Outcome::Refused(error) => failed(name, error),
                 // Whatever the GPU cannot do, the processor may.
@@ -491,11 +523,11 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
 fn play_on(
     device: &Device,
     path: &Path,
-    hidden: Option<&Hidden>,
+    way: Sound,
     stage: &mut Stage,
     wishes: &mut Wishes,
 ) -> Outcome {
-    let (engine, events) = match Engine::new(device, path, hidden) {
+    let (engine, events) = match Engine::new(device, path, way) {
         Ok(made) => made,
         Err(error) => return Outcome::Refused(error),
     };

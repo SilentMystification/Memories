@@ -31,11 +31,11 @@ fn watch(name: &str) -> (usize, State) {
 
 /// As on computers with Windows 11 that came without a decoder for Dolby Digital.
 #[test]
-fn a_video_plays_without_a_sound_that_cannot_be_decoded() {
+fn a_sound_that_windows_cannot_decode_is_decoded_by_us() {
     WITHOUT_DOLBY.store(true, Relaxed);
     let (pictures, state) = watch("camera.mts");
     assert_eq!(state.error, None);
-    assert_eq!(state.unheard, Some("Dolby Digital"));
-    assert!(!state.has_sound && state.duration > 1000, "{state:?}");
+    assert_eq!(state.unheard, None);
+    assert!(state.has_sound && state.duration > 1000, "{state:?}");
     assert!(pictures > 5, "{pictures}: {state:?}");
 }
