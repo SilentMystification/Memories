@@ -615,3 +615,27 @@ fn measure_a_million_photos_close_together() {
         }
     }
 }
+
+/// Several processors at once, in whatever order, make the same picture.
+#[test]
+fn the_order_of_the_work_changes_nothing() {
+    let library = Library::new(3000);
+    let criteria = [Criterion::Year, Criterion::Day];
+    let photos = || library.photos(3000);
+    let shown: Vec<u32> = (0..3000).collect();
+    let places = Default::default();
+    let backwards: memories_cluster::Run = &|count, run| {
+        std::thread::scope(|threads| {
+            for part in 0..3 {
+                threads.spawn(move || {
+                    let own = (0..count).rev().filter(|i| i % 3 == part);
+                    own.for_each(run);
+                });
+            }
+        });
+    };
+    let one = memories_cluster::layout(photos(), &shown, &criteria, &[], &places, 1.0);
+    let other =
+        memories_cluster::layout_with(photos(), &shown, &criteria, &[], &places, 1.0, backwards);
+    assert!(one.groups.len() > 10 && one == other);
+}

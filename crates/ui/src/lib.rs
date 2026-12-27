@@ -61,6 +61,8 @@ pub use shared::{Absence, Shared};
 pub use start::{Stage, StartScreen};
 pub use stereo::Mode as StereoMode;
 pub use text::{Fonts, Missing, More};
+#[doc(hidden)]
+pub use toolbar::SHORTCUTS as TOOLBAR;
 pub use viewer::{Action, Next, Viewer};
 
 /// Such as 0.2.3 for a release. GitHub makes the last number.

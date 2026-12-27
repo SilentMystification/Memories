@@ -26,6 +26,7 @@ pub use motion::{liveliness, most_tilt, seed, tilt, DRIFT, GROUP_DRIFT, ROCKING,
 use memories_core::{FolderId, PhotoId};
 use pack::Circle;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 /// Deepest nesting supported, with groups inside groups of the user.
 pub const MAX_LEVELS: usize = 8;
@@ -223,6 +224,24 @@ pub fn layout(
     places: &Places,
     spacing: f64,
 ) -> Layout {
+    let alone: Run = &|count, run| (0..count).for_each(run);
+    layout_with(photos, shown, criteria, saved, places, spacing, alone)
+}
+
+/// Runs a function for each number below the first argument, in any order and also at the same
+/// time.
+pub type Run<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) + Sync));
+
+/// The same with several processors, which `run` divides the groups among.
+pub fn layout_with(
+    photos: Photos,
+    shown: &[u32],
+    criteria: &[Criterion],
+    saved: &[Slot],
+    places: &Places,
+    spacing: f64,
+    run: Run,
+) -> Layout {
     assert!(criteria.len() <= MAX_LEVELS);
     let count = photos.id.len();
     assert!(
@@ -339,7 +358,19 @@ pub fn layout(
                 .map(|criterion| matches!(criterion, Criterion::Inner(..)))
                 .collect(),
         };
-        build(&mut out, &sorted, &known, 0, 0, NO_PARENT, &mut seen);
+        // The photos of each innermost group depend on nothing else.
+        let mut leaves = Vec::new();
+        find_leaves(&sorted, &known, 0, (0, FIRST_NAME), &mut leaves);
+        let filled: Vec<OnceLock<Filled>> = leaves.iter().map(|_| OnceLock::new()).collect();
+        run(leaves.len(), &|i| {
+            let (members, name) = leaves[i];
+            let _ = filled[i].set(scatter::fill(members, name, members[0].place, &known));
+        });
+        let mut filled = filled
+            .into_iter()
+            .map(|one| one.into_inner().unwrap_or_default());
+        let place = (0, 0, NO_PARENT);
+        build(&mut out, &sorted, &known, place, &mut filled, &mut seen);
     }
     if out.groups.is_empty() {
         return out;
@@ -375,33 +406,70 @@ struct Known<'a> {
     inner: Vec<bool>,
 }
 
-/// Adds the group holding `members` and everything nested in it. Returns its
-/// index, or `None` if nothing in it is shown.
-fn build(
-    out: &mut Layout,
-    members: &[Sorted],
-    known: &Known,
-    depth: usize,
-    key: i64,
-    parent: u32,
-    seen: &mut [u32],
-) -> Option<u32> {
-    let levels = known.keys.len();
+/// The photos of one group.
+#[derive(Default)]
+struct Filled {
+    /// Only those that are shown.
+    photos: Vec<Placed>,
+    new_slots: Vec<Slot>,
+    radius: f64,
+}
+
+/// Around the first group.
+const FIRST_NAME: u64 = 17;
+
+/// The key and the name of a group at this depth. `around` is the name of the one around it.
+fn named(known: &Known, depth: usize, key: i64, around: u64) -> (i64, u64) {
     // Values of fields are numbered in the order they are placed in.
     let values = depth.checked_sub(1).and_then(|level| known.keys[level]);
     let key = match values {
         Some(values) if key != NO_KEY => values[key as usize],
         _ => key,
     };
-    let around = out.groups.get(parent as usize).map_or(17, |g| g.name);
     let name = (around ^ key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    (key, name ^ name >> 29)
+}
+
+/// The innermost groups with their names, in the order in which [`build`] comes to them.
+fn find_leaves<'a>(
+    members: &'a [Sorted],
+    known: &Known,
+    depth: usize,
+    (key, around): (i64, u64),
+    out: &mut Vec<(&'a [Sorted], u64)>,
+) {
+    let (_, name) = named(known, depth, key, around);
+    if depth == known.keys.len() {
+        return out.push((members, name));
+    }
+    for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
+        find_leaves(group, known, depth + 1, (group[0].keys[depth], name), out);
+    }
+}
+
+/// Adds the group holding `members` and everything nested in it. Returns its
+/// index, or `None` if nothing in it is shown.
+fn build(
+    out: &mut Layout,
+    members: &[Sorted],
+    known: &Known,
+    (depth, key, parent): (usize, i64, u32),
+    filled: &mut dyn Iterator<Item = Filled>,
+    seen: &mut [u32],
+) -> Option<u32> {
+    let levels = known.keys.len();
+    let around = out
+        .groups
+        .get(parent as usize)
+        .map_or(FIRST_NAME, |g| g.name);
+    let (key, name) = named(known, depth, key, around);
     let index = out.groups.len() as u32;
     let first_photo = out.photos.len() as u32;
     out.groups.push(Group {
         parent,
         depth: depth as u8,
         key,
-        name: name ^ name >> 29,
+        name,
         x: 0.0,
         y: 0.0,
         radius: 0.0,
@@ -411,19 +479,16 @@ fn build(
         end: 0,
     });
     let radius = if depth == levels {
-        scatter::fill(
-            members,
-            name ^ name >> 29,
-            members[0].place,
-            known,
-            &mut out.photos,
-            &mut out.new_slots,
-        )
+        let own = filled.next().unwrap_or_default();
+        out.photos.extend(own.photos);
+        out.new_slots.extend(own.new_slots);
+        own.radius
     } else {
         let mut children = Vec::new();
         for group in members.chunk_by(|a, b| a.keys[depth] == b.keys[depth]) {
             let key = group[0].keys[depth];
-            children.extend(build(out, group, known, depth + 1, key, index, seen));
+            let place = (depth + 1, key, index);
+            children.extend(build(out, group, known, place, filled, seen));
         }
         let mut circles: Vec<Circle> = children
             .iter()

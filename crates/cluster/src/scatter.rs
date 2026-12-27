@@ -3,7 +3,7 @@
 use crate::motion::{liveliness, most_tilt, seed, DRIFT, TILT};
 use crate::pack::{self, Circle};
 use crate::pattern::{self, Clumps};
-use crate::{round_up, tight, Known, Placed, Slot, Sorted};
+use crate::{round_up, tight, Filled, Known, Placed, Slot, Sorted};
 use memories_core::PhotoId;
 use memories_profile::scope;
 
@@ -16,18 +16,12 @@ const GAP: f64 = 0.02;
 /// One free slot for so many photos is no reason to move any.
 const SPARE: usize = 12;
 
-/// Places a group's shown photos around the origin and returns its radius. `name`
+/// Places a group's shown photos around the origin and returns them with its radius. `name`
 /// turns the pattern, so that no two groups look the same.
 /// Photos without a saved slot, in order of time, take the lowest free slots, which
 /// usually are outside all others.
-pub(crate) fn fill(
-    members: &[Sorted],
-    name: u64,
-    place: u64,
-    known: &Known,
-    out: &mut Vec<Placed>,
-    new_slots: &mut Vec<Slot>,
-) -> f64 {
+pub(crate) fn fill(members: &[Sorted], name: u64, place: u64, known: &Known) -> Filled {
+    let mut new_slots = Vec::new();
     let _scope = scope("arrange: photos").of(members.len());
     let (saved, spacing) = (known.saved, known.spacing);
     let mut slots: Vec<Option<u32>> = members
@@ -112,13 +106,14 @@ pub(crate) fn fill(
         }
     };
     let mut radius = 0f64;
+    let mut photos = Vec::with_capacity(members.len());
     for ((photo, (_, at)), size) in members.iter().zip(at).zip(sizes) {
         if photo.shown {
             let [x, y] = [at[0] - middle[0], at[1] - middle[1]];
             // Its farthest corner.
             let corner = (x.abs() + size[0] / 2.0).hypot(y.abs() + size[1] / 2.0);
             radius = radius.max(corner);
-            out.push(Placed {
+            photos.push(Placed {
                 row: photo.row,
                 x: x as f32,
                 y: y as f32,
@@ -126,5 +121,9 @@ pub(crate) fn fill(
         }
     }
     // In steps, so that adding a photo rarely pushes other groups around.
-    round_up(radius + DRIFT * lively + MARGIN)
+    Filled {
+        photos,
+        new_slots,
+        radius: round_up(radius + DRIFT * lively + MARGIN),
+    }
 }

@@ -3651,6 +3651,9 @@ impl Viewer {
             Key::Settings => self.toggle_settings(),
             Key::Timeline => self.toggle_timeline(shared),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
+            Key::Import => self.actions.push(Action::PickImport),
+            Key::People if shared.preferences.people => self.open_people(shared, None),
+            Key::People => {}
             Key::Rescan => shared.rescan(),
             Key::FindDuplicates => shared.engine.find_duplicates(),
             // Only in the review, see `review_key`.
@@ -4732,7 +4735,11 @@ impl Viewer {
 
     fn use_tool(&mut self, shared: &mut Shared, tool: Tool) {
         match tool {
-            Tool::AddFolder => self.actions.push(Action::PickFolder(None)),
+            // Phones keep all photos in one place already.
+            Tool::AddFolder if cfg!(any(target_os = "android", target_os = "ios")) => {
+                self.actions.push(Action::PickFolder(None));
+            }
+            Tool::AddFolder => self.actions.push(Action::PickImport),
             Tool::Slides => self.start_usual_show(shared),
             Tool::Map => self.open_map_at_photo(shared),
             Tool::Sort => self.open_usual_sorter(),

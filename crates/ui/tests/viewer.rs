@@ -8124,20 +8124,45 @@ fn a_button_tells_its_name() {
     test.frame();
     assert_eq!(test.viewer.shown_name(), None, "not while the mouse passes");
     test.rest();
-    assert_eq!(test.viewer.shown_name(), Some("Search and group"));
+    assert_eq!(
+        test.viewer.shown_name(),
+        Some("Search and group (Ctrl + F)")
+    );
     test.picture("name");
     let settings = test.center(SETTINGS);
     test.input(Input::Move(Mouse, 0, settings));
     test.rest();
-    assert_eq!(test.viewer.shown_name(), Some("Settings"));
+    assert_eq!(test.viewer.shown_name(), Some("Settings (,)"));
     test.input(Input::Move(Mouse, 0, [400.0, 590.0]));
     test.rest();
     assert_eq!(test.viewer.shown_name(), None);
+    // Each button above the photos has a key, which does the same.
+    for (id, name, _, key) in memories_ui::TOOLBAR {
+        let Some(rect) = test.viewer.target_rect(id) else {
+            continue;
+        };
+        test.input(Input::Move(Mouse, 0, rect.center()));
+        test.rest();
+        let shown = test.viewer.shown_name().unwrap();
+        assert!(shown.starts_with(name) && shown.ends_with(')'), "{shown}");
+        if key == Key::Import {
+            test.viewer.take_actions();
+            test.tap(Mouse, rect.center());
+            test.input(Input::Key(key));
+            let both = [Action::PickImport, Action::PickImport];
+            assert_eq!(test.viewer.take_actions(), both);
+        }
+    }
+    test.input(Input::Move(Mouse, 0, [400.0, 590.0]));
+    test.rest();
     test.input(Input::Down(Touch, 7, search));
     for _ in 0..60 {
         test.frame();
     }
-    assert_eq!(test.viewer.shown_name(), Some("Search and group"));
+    assert_eq!(
+        test.viewer.shown_name(),
+        Some("Search and group (Ctrl + F)")
+    );
     test.input(Input::Cancel);
     test.rest();
     assert_eq!(test.viewer.shown_name(), None);

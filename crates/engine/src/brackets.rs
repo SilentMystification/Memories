@@ -31,11 +31,71 @@ pub(crate) fn exposed_differently(photos: &Columns, a: usize, b: usize) -> bool 
     light.is_some_and(|(x, y)| (x - y).abs() > SAME)
 }
 
+/// Photos that can be in a series or a burst, because the same camera took enough of them one
+/// after the other. All others need no closer look, which is most of the work for a large
+/// library. `gap` is the most seconds between two photos of a burst.
+pub(crate) fn close_ones(photos: &Columns, shown: &[u32], gap: i64) -> Vec<u32> {
+    let camera = |i: usize| {
+        let (w, h) = photos.whole(i);
+        // Two cameras with the same number only mean that more photos are looked at.
+        let parts = [photos.device[i], photos.folder[i].0, w, h];
+        parts.into_iter().fold(17u64, |all, part| {
+            (all ^ part as u64)
+                .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                .rotate_left(29)
+        })
+    };
+    let known = |i: &usize| photos.taken[*i] != NO_DATE && photos.device[*i] != NO_DEVICE;
+    let rows = shown.iter().map(|&row| row as usize).filter(known);
+    // Together with the row, or each comparison would have to look it up.
+    let mut all: Vec<(u64, i64, u32)> = rows
+        .map(|i| (camera(i), photos.taken[i], i as u32))
+        .collect();
+    all.sort_unstable();
+    let mut out = Vec::new();
+    let mut start = 0;
+    // Until when the next one belongs to those before. After a long exposure, that is later.
+    let mut until = i64::MIN;
+    for (at, &(camera, taken, row)) in all.iter().enumerate() {
+        if at > start && (camera != all[at - 1].0 || taken > until) {
+            keep(&all[start..at], &mut out);
+            (start, until) = (at, i64::MIN);
+        }
+        let open = photos.shot[row as usize].time.div_ceil(1_000_000) as i64;
+        until = until.max(taken.saturating_add(gap.max(GAP + 2 * open)));
+    }
+    keep(&all[start..], &mut out);
+    // As they were in `shown`, whatever that means to others.
+    out.sort_unstable();
+    out
+}
+
+fn keep(group: &[(u64, i64, u32)], out: &mut Vec<u32>) {
+    if group.len() >= FEWEST {
+        out.extend(group.iter().map(|(.., row)| row));
+    }
+}
+
+/// Takes rows out that are hidden.
+pub(crate) fn hide(shown: &mut Vec<u32>, hidden: &HashSet<u32>) {
+    if hidden.is_empty() {
+        return;
+    }
+    let mut is_hidden = vec![false; shown.iter().max().map_or(0, |last| *last as usize + 1)];
+    for &row in hidden {
+        if let Some(own) = is_hidden.get_mut(row as usize) {
+            *own = true;
+        }
+    }
+    shown.retain(|row| !is_hidden[*row as usize]);
+}
+
 /// Leaves one photo of each series: a picked one, then the one with the most stars, and else
-/// the one in the middle. Returns the series, and the rows of all others.
+/// the one in the middle. `close` are from [`close_ones`]. Returns the series, and the rows of all others.
 pub(crate) fn without_brackets(
     photos: &Columns,
     shown: &mut Vec<u32>,
+    close: &[u32],
     marks: &HashMap<PhotoId, Mark>,
 ) -> (Brackets, HashSet<u32>) {
     let light = |row: u32| photos.shot[row as usize].light();
@@ -56,7 +116,7 @@ pub(crate) fn without_brackets(
         let i = *row as usize;
         photos.taken[i] != NO_DATE && photos.device[i] != NO_DEVICE && light(*row).is_some()
     };
-    let mut rows: Vec<u32> = shown.iter().copied().filter(known).collect();
+    let mut rows: Vec<u32> = close.iter().copied().filter(known).collect();
     // Files that came together have numbers in the order of their names, which tells apart
     // what was taken in the same second.
     rows.sort_unstable_by_key(|&row| (camera(row), taken(row), row));
@@ -87,9 +147,7 @@ pub(crate) fn without_brackets(
             out.insert(id(best), series.iter().map(|&row| id(row)).collect());
         }
     }
-    if !hidden.is_empty() {
-        shown.retain(|row| !hidden.contains(row));
-    }
+    hide(shown, &hidden);
     (out, hidden)
 }
 
@@ -163,7 +221,8 @@ mod tests {
     fn found(shots: &[(i64, u32, i16, bool)]) -> Vec<(u64, Vec<u64>)> {
         let photos = library(shots);
         let mut shown: Vec<u32> = (0..shots.len() as u32).collect();
-        let (series, hidden) = without_brackets(&photos, &mut shown, &HashMap::new());
+        let close = close_ones(&photos, &shown, 1);
+        let (series, hidden) = without_brackets(&photos, &mut shown, &close, &HashMap::new());
         assert_eq!(shown.len() + hidden.len(), shots.len());
         let numbers = |all: Vec<PhotoId>| all.iter().map(|id| id.0).collect();
         let mut out: Vec<_> = series
@@ -248,7 +307,8 @@ mod tests {
         };
         marks.insert(PhotoId(3), picked);
         let mut shown = vec![0, 1, 2];
-        without_brackets(&photos, &mut shown, &marks);
+        let close = close_ones(&photos, &shown, 1);
+        without_brackets(&photos, &mut shown, &close, &marks);
         assert_eq!(shown, [2]);
         assert!(exposed_differently(&photos, 0, 1) && !exposed_differently(&photos, 1, 1));
     }

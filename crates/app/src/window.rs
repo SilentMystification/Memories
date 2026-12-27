@@ -1813,7 +1813,10 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
             Some(if shift { Key::Redo } else { Key::Undo })
         }
         WinitKey::Character(text) if text.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("i") => Some(Key::Invert),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("i") => {
+            Some(if shift { Key::Invert } else { Key::Import })
+        }
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("r") => Some(Key::Rescan),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => Some(Key::CopyEdit),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
@@ -1844,7 +1847,10 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             NamedKey::F2 => Key::Rename,
             NamedKey::F3 => Key::Debug,
             NamedKey::F4 => Key::Profile,
-            NamedKey::F5 => Key::Rescan,
+            NamedKey::F5 => Key::Slides,
+            NamedKey::F6 => Key::Map,
+            NamedKey::F7 => Key::People,
+            NamedKey::F8 => Key::Sort,
             NamedKey::F11 => Key::Fullscreen,
             _ => return None,
         },
@@ -1896,5 +1902,31 @@ mod tests {
         assert!(!is_drawn(false, false, later, now + WIND_DOWN));
         // Minimized or covered.
         assert!(!is_drawn(true, true, later, now));
+    }
+
+    /// What the buttons say about their keys is true, and no key does two things.
+    #[test]
+    fn the_keys_of_the_buttons_do_what_they_say() {
+        let letter = |text: &str| WinitKey::Character(text.to_lowercase().into());
+        let mut seen = std::collections::HashSet::new();
+        for (_, name, text, wanted) in memories_ui::TOOLBAR {
+            let found = match text.strip_prefix("Ctrl + ") {
+                Some(text) => tab_key(&letter(text), false),
+                None => key(
+                    &match text {
+                        "Home" => WinitKey::Named(NamedKey::Home),
+                        "F1" => WinitKey::Named(NamedKey::F1),
+                        "F5" => WinitKey::Named(NamedKey::F5),
+                        "F6" => WinitKey::Named(NamedKey::F6),
+                        "F7" => WinitKey::Named(NamedKey::F7),
+                        "F8" => WinitKey::Named(NamedKey::F8),
+                        other => letter(other),
+                    },
+                    false,
+                ),
+            };
+            assert_eq!(found, Some(wanted), "{name}: {text}");
+            assert!(seen.insert(text), "{text} is used twice");
+        }
     }
 }

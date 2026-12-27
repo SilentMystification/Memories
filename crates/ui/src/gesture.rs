@@ -27,6 +27,10 @@ pub enum Key {
     Menu,
     Settings,
     AddFolder,
+    /// Asks for a folder, and whether its photos are shown, copied or moved.
+    Import,
+    /// Shows whose faces were found, if the user wants faces to be recognized.
+    People,
     Rescan,
     FindDuplicates,
     /// Goes through duplicates to remove some.

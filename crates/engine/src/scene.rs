@@ -1,4 +1,4 @@
-use crate::brackets::{without_brackets, Brackets};
+use crate::brackets::{self, without_brackets, Brackets};
 use crate::nest;
 use crate::reading::{self, Words};
 use crate::things::{
@@ -13,7 +13,9 @@ use memories_catalog::{
     fields, Column, Columns, Condition, Folder, Role, Snapshot, Thing, Value, NO_DATE, NO_DEVICE,
     NO_LOCATION,
 };
-use memories_cluster::{layout, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY};
+use memories_cluster::{
+    layout, layout_with, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY,
+};
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
 use memories_thumbdb::{Info, Reader};
@@ -605,18 +607,25 @@ pub(crate) fn build(
     let step = scope("layout: numbers").of(once.len());
     let numbers = Numbers::count(&photos, &once, &versions, &marks);
     drop(step);
+    let step = scope("layout: series").of(once.len());
     // Always, because each photo of a series is only a part of the picture.
+    let mut close = match all {
+        true => Vec::new(),
+        false => brackets::close_ones(&photos, &once, BURST_GAP),
+    };
     let (brackets, mut others) = match all {
         true => Default::default(),
-        false => without_brackets(&photos, &mut once, &marks),
+        false => without_brackets(&photos, &mut once, &close, &marks),
     };
     let bursts = if bursts && !all {
-        let (bursts, more) = without_bursts(&photos, &mut once, &marks, &brackets);
+        brackets::hide(&mut close, &others);
+        let (bursts, more) = without_bursts(&photos, &mut once, &close, (&marks, &brackets));
         others.extend(more);
         bursts
     } else {
         Default::default()
     };
+    drop(step);
     let finish = |scene: &mut Scene| {
         scene.spacing = spacing;
         scene.places = located.clone();
@@ -644,7 +653,14 @@ pub(crate) fn build(
                     let mut copies: Vec<u32> = copies.chain(&others).copied().collect();
                     copies.sort_unstable();
                     input.copies = &copies;
-                    Arc::new(layout(input, &once, &criteria, slots, places, share))
+                    // The user waits for it.
+                    let crew = memories_scheduler::Crew::take(2);
+                    let run: memories_cluster::Run = &|count, run| match &crew {
+                        Some(crew) => crew.split(count, run),
+                        None => (0..count).for_each(run),
+                    };
+                    let all = layout_with(input, &once, &criteria, slots, places, share, run);
+                    Arc::new(all)
                 }
             }
         }
@@ -1154,8 +1170,8 @@ const BURST_PHOTOS: usize = 3;
 fn without_bursts(
     photos: &Columns,
     shown: &mut Vec<u32>,
-    marks: &HashMap<PhotoId, Mark>,
-    brackets: &Brackets,
+    close: &[u32],
+    (marks, brackets): (&HashMap<PhotoId, Mark>, &Brackets),
 ) -> (HashMap<PhotoId, Vec<PhotoId>>, HashSet<u32>) {
     let camera = |row: u32| {
         let i = row as usize;
@@ -1163,7 +1179,7 @@ fn without_bursts(
         (photos.device[i], photos.folder[i], photos.whole(i))
     };
     let taken = |row: u32| photos.taken[row as usize];
-    let mut rows: Vec<u32> = shown
+    let mut rows: Vec<u32> = close
         .iter()
         .copied()
         .filter(|&row| taken(row) != NO_DATE && photos.device[row as usize] != NO_DEVICE)
@@ -1190,7 +1206,7 @@ fn without_bursts(
         hidden.extend(burst.iter().copied().filter(|&row| row != best));
         out.insert(id(best), burst.iter().map(|&row| id(row)).collect());
     }
-    shown.retain(|row| !hidden.contains(row));
+    brackets::hide(shown, &hidden);
     (out, hidden)
 }
 
@@ -1504,6 +1520,60 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick look at first must not lose any series or burst.
+    #[test]
+    fn close_photos_are_all_that_can_be_together() {
+        let mut random = memories_testkit::Rng(7);
+        for round in 0..60 {
+            let count = 40 + random.below(200) as usize;
+            // Few seconds for many photos, or many.
+            let span = [30, 300, 3000][round % 3];
+            let mut pick = |n: u64| random.below(n);
+            let kind = [Kind::of("a.jpg"), Default::default()];
+            let photos = Columns {
+                id: (1..=count as u64).map(PhotoId).collect(),
+                folder: (0..count).map(|_| FolderId(1 + pick(2) as u32)).collect(),
+                taken: (0..count)
+                    .map(|_| match pick(20) {
+                        0 => NO_DATE,
+                        _ => 1_700_000_000 + pick(span) as i64,
+                    })
+                    .collect(),
+                device: (0..count)
+                    .map(|_| [NO_DEVICE, 1, 2, 2][pick(4) as usize])
+                    .collect(),
+                width: vec![600; count].into(),
+                height: (0..count)
+                    .map(|_| [400, 400, 300][pick(3) as usize])
+                    .collect(),
+                kinds: vec![kind; count].into(),
+                name: (0..count).map(|_| pick(50) as _).collect(),
+                shot: (0..count)
+                    .map(|_| memories_core::Shot {
+                        time: [1000, 4000, 16_000, 5_000_000, 30_000_000][pick(5) as usize],
+                        bias: [-200, 0, 200][pick(3) as usize],
+                        bracket: pick(2) == 0,
+                        aperture: 800,
+                        iso: 100,
+                        focal: 240,
+                    })
+                    .collect(),
+                ..Default::default()
+            };
+            let all: Vec<u32> = (0..count as u32).filter(|_| pick(9) > 0).collect();
+            let find = |mut close: Vec<u32>| {
+                let (mut shown, marks) = (all.clone(), HashMap::new());
+                let (series, hidden) = without_brackets(&photos, &mut shown, &close, &marks);
+                brackets::hide(&mut close, &hidden);
+                let bursts = without_bursts(&photos, &mut shown, &close, (&marks, &series));
+                (series, hidden, bursts, shown)
+            };
+            let close = brackets::close_ones(&photos, &all, BURST_GAP);
+            assert!(span < 3000 || close.len() < all.len());
+            assert!(find(all.clone()) == find(close), "round {round}");
+        }
+    }
     use memories_catalog::{shot_name, Kind};
     use memories_testkit::Rng;
 

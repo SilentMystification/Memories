@@ -7,7 +7,7 @@ use crate::shape::Effect;
 use crate::terms::{split, without, Terms};
 use crate::theme::{alpha, mix, readable_on, FILTER};
 use crate::widgets::{Id, Widgets, TARGET};
-use crate::{Point, Rect};
+use crate::{Key, Point, Rect};
 use memories_engine::CAN_REMOVE;
 
 const SETTINGS: Id = 900;
@@ -34,6 +34,35 @@ const MINUS: Id = 4324;
 const ALL: Id = 4325;
 const INVERT: Id = 4326;
 const PEOPLE: Id = 4327;
+
+/// What each button is called, and the key that does the same. The app knows the keys, and a
+/// test there compares them with this.
+pub const SHORTCUTS: [(Id, &str, &str, Key); 11] = [
+    (ADD_FOLDER, "Import", "Ctrl + I", Key::Import),
+    (SHOW_ALL, "Show all photos", "Home", Key::Home),
+    (CHOOSE, "Choose photos", "S", Key::Select),
+    (TIMELINE, "Timeline", "T", Key::Timeline),
+    (PEOPLE, "People", "F7", Key::People),
+    (SLIDES, "Slideshow", "F5", Key::Slides),
+    (MAP, "Photos on the map", "F6", Key::Map),
+    (SORT, "Sort photos quickly", "F8", Key::Sort),
+    (SEARCH, "Search and group", "Ctrl + F", Key::Search),
+    (HELP, "Help", "F1", Key::Help),
+    (SETTINGS, "Settings", ",", Key::Settings),
+];
+
+/// Such as "Timeline (T)".
+fn named(id: Id) -> String {
+    let known = SHORTCUTS.iter().find(|(own, ..)| *own == id);
+    let Some((_, name, key, _)) = known else {
+        return String::new();
+    };
+    match cfg!(any(target_os = "android", target_os = "ios")) {
+        true => (*name).to_owned(),
+        false if cfg!(target_os = "macos") => format!("{name} ({})", key.replace("Ctrl", "Cmd")),
+        false => format!("{name} ({key})"),
+    }
+}
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
@@ -182,18 +211,11 @@ impl Toolbar<'_> {
             ),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {
-            let name = match id {
-                SHOW_ALL => "Show all photos",
-                CHOOSE => "Choose photos",
-                SLIDES => "Slideshow",
-                SORT => "Sort photos quickly",
-                _ => icon.name(),
-            };
             let rect = Rect::new(x, top, target, target);
             if id == CHOOSE {
                 chooser = Some(rect);
             }
-            if ui.called(name).icon_button(id, rect, icon) {
+            if ui.called(&named(id)).icon_button(id, rect, icon) {
                 tool = Some(what);
             }
             let on = match id {
@@ -219,7 +241,7 @@ impl Toolbar<'_> {
             } else {
                 x += step;
             }
-            if ui.called("Search and group").icon_button(
+            if ui.called(&named(SEARCH)).icon_button(
                 SEARCH,
                 Rect::new(at, top, target, target),
                 Icon::Down,
@@ -232,12 +254,22 @@ impl Toolbar<'_> {
         let gear = Rect::new(inside.x + inside.w - margin - target, top, target, target);
         let question = Rect::new(gear.x - step, top, target, target);
         if self.main && !self.panel_open {
-            if ui.turning_button(SETTINGS, gear, Icon::Settings, self.angle) {
+            if ui.called(&named(SETTINGS)).turning_button(
+                SETTINGS,
+                gear,
+                Icon::Settings,
+                self.angle,
+            ) {
                 tool = Some(Tool::Settings);
             }
             // Not on phones, which have no keys, nor where there is no room for it.
             let phone = cfg!(any(target_os = "android", target_os = "ios"));
-            if !phone && question.x >= x && ui.icon_button(HELP, question, Icon::Help) {
+            if !phone
+                && question.x >= x
+                && ui
+                    .called(&named(HELP))
+                    .icon_button(HELP, question, Icon::Help)
+            {
                 tool = Some(Tool::Help);
             }
             if !phone && question.x >= x && self.help {

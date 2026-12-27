@@ -68,7 +68,8 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Shift click"], "Choose all from the last one to this one"),
             (&["Shift drag"], "Add photos"),
             (&["Ctrl drag"], "Take photos away"),
-            (&["Ctrl A", "Ctrl I"], "Choose all, or the others instead"),
+            (&["Ctrl A"], "Choose all"),
+            (&["Ctrl Shift I"], "Choose the others instead"),
             (&["Esc"], "Choose none"),
         ],
     ),
@@ -85,7 +86,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
     (
         "Sort photos",
         &[
-            (&["Q"], "Go through the photos, or all chosen ones"),
+            (&["F8", "Q"], "Go through the photos, or all chosen ones"),
             (&["P", "↑"], "Pick, and on to the next"),
             (&["X", "↓"], "Reject, and on to the next"),
             (
@@ -102,7 +103,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
     (
         "Map",
         &[
-            (&["W"], "Show where the photos were taken"),
+            (&["F6", "W"], "Show where the photos were taken"),
             (&["←", "→"], "Another place"),
             (&["Enter"], "Show its photos"),
             (&["+", "-"], "Closer, or further away"),
@@ -113,7 +114,10 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
     (
         "Slideshow",
         &[
-            (&["A"], "Begin, with the chosen photo or all chosen ones"),
+            (
+                &["F5", "A"],
+                "Begin, with the chosen photo or all chosen ones",
+            ),
             (&["Space"], "Pause, and go on"),
             (&["←", "→"], "Another photo"),
             (&["F11"], "Full screen"),
@@ -147,8 +151,10 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl Z"], "Undo"),
             (&["Ctrl Y"], "Redo"),
             (&[","], "Settings"),
-            (&["O"], "Add a folder"),
-            (&["F5"], "Look for new and changed files"),
+            (&["Ctrl I"], "Import a folder"),
+            (&["O"], "Show a folder where it is"),
+            (&["F7"], "People, with Facial Recognition"),
+            (&["Ctrl R"], "Look for new and changed files"),
             (&["Ctrl Tab"], "Next tab"),
             (&["Ctrl W"], "Close the tab"),
             (&["F3"], "Debug overlay"),

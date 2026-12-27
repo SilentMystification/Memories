@@ -149,22 +149,22 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
 | Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it and a finger; they add | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
 | Choose single photos, or a range | tap them while the button is on | Ctrl+click; Shift+click from the last one | |
-| Take photos away; choose all; the others instead | buttons below the one for choosing | the same | Ctrl+A, Ctrl+I |
+| Take photos away; choose all; the others instead | buttons below the one for choosing | the same | Ctrl+A, Ctrl+Shift+I |
 | What a button does | hold a finger on it | rest on it | |
 | Copy the text in a photo | "Copy the text in it" in its menu | the same | |
 | Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
 | Turn or flip photos | menu | menu | R, Shift+R |
 | Crop, straighten, light and colors of a photo | "Crop, turn and colors…" in the menu | the same | C; then Tab, left and right; R turns, Space compares, Enter is done, Escape cancels |
 | Copy the changes to other photos; back to the original | menu | menu | Ctrl+C, Ctrl+V |
-| Go through photos quickly | the button with a check mark in wide windows, "Sort photos quickly" in the settings, or "Sort …" in the menu of a group or of chosen photos | the same | Q |
+| Go through photos quickly | the button with a check mark in wide windows, "Sort photos quickly" in the settings, or "Sort …" in the menu of a group or of chosen photos | the same | F8, Q |
 | While sorting: pick, reject | buttons, or swipe up and down | buttons | P or up; X or down |
 | While sorting: stars, or into a group | buttons | buttons | 1 to 5; 1 to 9 after "Groups"; G for another group |
 | While sorting: another photo; real pixels | swipe sideways; double tap or two fingers | buttons; double click or wheel | left and right; Enter |
 | Import from a camera or memory card | a card asks when it is connected: once, always, or ignore. Devices can be forgotten in the settings | the same | Tab to the card |
-| Photos on a map | the button with a pin in wide windows, "Photos on the map" in the settings, or "Show on the map" in the menu of a photo | the same | W |
+| Photos on a map | the button with a pin in wide windows, "Photos on the map" in the settings, or "Show on the map" in the menu of a photo | the same | F6, W |
 | On the map: choose a place, zoom, all places | tap; two fingers or double tap; button | click; wheel or double click; button | left and right; + and -; Home |
 | On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |
-| Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | A |
+| Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | F5, A |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
 | Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | the comma key, then Tab |
@@ -184,7 +184,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | the comma key, then Tab |
 | Show everything | button | button | Home |
 | Export as JPEG or PNG | long press | right click | M |
-| Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O, F5, D |
+| Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O (import: Ctrl+I), Ctrl+R, D |
 | Full screen | | | F11 or F |
 | Debug overlay | "System" in the settings | the same | F3 |
 | Record the speed; the same again saves it | "System" in the settings | the same | F4 |
