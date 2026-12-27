@@ -2525,6 +2525,14 @@ impl Viewer {
         self.wants_examples = true;
     }
 
+    /// What of the interface is at this place, to say why a test failed.
+    pub fn in_the_way(&self, at: Point) -> String {
+        let target = self.interaction.target_at(at);
+        let covered = self.interaction.covers(at);
+        let question = self.has_question();
+        format!("covered: {covered}, control: {target:?}, question: {question}")
+    }
+
     /// Returns whether a menu was open.
     fn close_menu(&mut self) -> bool {
         let open = self.menu.as_mut().filter(|menu| menu.is_open());

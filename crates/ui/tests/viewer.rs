@@ -4468,7 +4468,14 @@ fn menus_are_always_completely_on_the_screen() {
                 test.input(Input::Scroll(at[0] - from[0], at[1] - from[1]));
                 test.frame();
                 test.input(Input::Secondary(at));
-                assert!(test.viewer.has_popup(), "no menu at {at:?} of {size:?}");
+                assert!(
+                    test.viewer.has_popup(),
+                    "no menu at {at:?} of {size:?}: {}, {:?}, photo at {:?}, zoom {}",
+                    test.viewer.in_the_way(at),
+                    test.titles(),
+                    test.viewer.photo_position(0),
+                    test.viewer.view().zoom,
+                );
                 for _ in 0..3 {
                     test.frame();
                 }

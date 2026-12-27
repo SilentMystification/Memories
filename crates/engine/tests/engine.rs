@@ -2881,7 +2881,8 @@ fn a_thumbnail_that_failed_while_its_drive_was_away_is_made_when_it_returns() {
     let photo = ui.scene.photo_id(0);
     // Pulled out, and the program has not seen it yet when the photo is turned.
     disks.plug("card", "E", "drawer");
-    ui.engine.edit(vec![photo], memories_engine::EditChange::Turn(true));
+    ui.engine
+        .edit(vec![photo], memories_engine::EditChange::Turn(true));
     ui.until("it cannot be made", |ui| ui.progress.failed == 1);
     // Looking at it finds that the file is gone. A rescan would give all another chance.
     ui.engine.want(vec![want(photo, Source::Original(100))]);
