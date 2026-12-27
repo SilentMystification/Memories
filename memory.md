@@ -2,6 +2,12 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-27: JPEGs, copy keys and the progress indicator
+
+- A JPEG is never compressed again if nothing was changed about it, except when export asks for lower quality than it has. A file given back as it is keeps location and camera data; the user was told.
+- Ctrl+C copies the original file, Ctrl+Shift+C a JPEG.
+- The indicator lists every job over a group of things, and backups. Nothing tiny appears and disappears.
+
 ## 2026-12-27: search menu, path buttons
 - Before anything is typed: the last search, one random idea in words and one with filters, the three most frequent searches, one random past one, earlier ones, and clearing. Each keeps its second line. Ideas come from "the entire pool of search terms including user generated groups", with new combinations, random at every opening.
 - Clearing: since the program started, hour, day, month, year or everything, with an "are you sure". It must work with no searches.

@@ -1279,7 +1279,7 @@ impl Panel {
                 y += target + gap;
                 for line in [
                     "PNG keeps every pixel, and makes much larger files.",
-                    "Exports have no camera data, date or location in them.",
+                    "An unchanged JPEG of this quality stays as is, location too.",
                     "Of a RAW file without a JPEG, its preview is exported.",
                 ] {
                     ui.label(line, left, y + 10.0 * s, width, 12.0, 0.7);

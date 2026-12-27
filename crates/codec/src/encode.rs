@@ -50,6 +50,62 @@ pub fn jpeg(image: &Image, quality: u8, taken: Option<&str>) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+/// The table for brightness that the JPEG standard suggests, which the quality scales.
+const BRIGHTNESS: [u32; 64] = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+    14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113,
+    92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+
+/// With how much quality a JPEG was compressed, from 1 to 100, going by how coarse its
+/// brightness is stored. Cameras have their own tables, so it is about that.
+pub fn quality_of_jpeg(file: &[u8]) -> Option<u8> {
+    let mut rest = file.strip_prefix(&[0xFF, 0xD8])?;
+    let stored = 'found: loop {
+        rest = rest.strip_prefix(&[0xFF])?;
+        let (&marker, after) = rest.split_first()?;
+        if marker == 0xFF {
+            continue;
+        }
+        // Tables come before the picture.
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        let length = u16::from_be_bytes([*after.first()?, *after.get(1)?]) as usize;
+        let mut body = after.get(2..length)?;
+        rest = &after[length..];
+        while marker == 0xDB && !body.is_empty() {
+            let wide = body[0] >> 4 != 0;
+            let (table, more) = body[1..].split_at_checked(if wide { 128 } else { 64 })?;
+            if body[0] & 15 == 0 {
+                let sum: u32 = match wide {
+                    true => table
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|&v| u16::from_be_bytes(v) as u32)
+                        .sum(),
+                    false => table.iter().map(|&v| v as u32).sum(),
+                };
+                break 'found sum;
+            }
+            body = more;
+        }
+    };
+    (1..=100u32)
+        .min_by_key(|&quality| {
+            let scale = if quality < 50 {
+                5000 / quality
+            } else {
+                200 - 2 * quality
+            };
+            let scaled = BRIGHTNESS.iter();
+            let scaled = scaled.map(|&v| ((v * scale + 50) / 100).clamp(1, 255));
+            scaled.sum::<u32>().abs_diff(stored)
+        })
+        .map(|quality| quality as u8)
+}
+
 pub fn png(image: &Image) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     let mut encoder = png::Encoder::new(&mut out, image.width, image.height);
@@ -92,6 +148,19 @@ mod tests {
         assert_eq!((back.width, back.height), (40, 30));
         let pairs = back.rgb.iter().zip(&image.rgb);
         assert!(pairs.into_iter().all(|(a, b)| a.abs_diff(*b) < 12));
+    }
+
+    #[test]
+    fn the_quality_of_a_jpeg_is_told_from_its_tables() {
+        for quality in [70, 80, 85, 90, 95, 100] {
+            let file = jpeg(&picture(), quality, None).unwrap();
+            assert_eq!(quality_of_jpeg(&file), Some(quality));
+            // Cut off anywhere it is unknown or the same, and nothing panics.
+            for length in 0..200 {
+                assert!(quality_of_jpeg(&file[..length]).is_none_or(|q| q == quality));
+            }
+        }
+        assert_eq!(quality_of_jpeg(&png(&picture()).unwrap()), None);
     }
 
     #[test]

@@ -276,6 +276,8 @@ pub(crate) enum Command {
     Brought(Brought),
     /// One photo is written, or why not.
     Exported(PhotoId, Result<(), String>),
+    /// Photos left to make JPEG files of, and all of them.
+    Converting([usize; 2]),
     /// Which duplicates go, and why others stay.
     RemovalPlanned(Vec<Step>, Vec<String>),
     /// What was moved to the recycle bin for one of them.
@@ -481,6 +483,7 @@ struct Coordinator {
     to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf, Asking)>,
     /// The first one is running.
     exporting: VecDeque<Exporting>,
+    converting: [usize; 2],
     planning: Option<Asking>,
     removing: Option<Removing>,
     /// Photos have got the positions of others in the catalog.
@@ -845,6 +848,7 @@ pub(crate) fn run(
         bringing: None,
         to_bring: VecDeque::new(),
         exporting: VecDeque::new(),
+        converting: [0; 2],
         planning: None,
         removing: None,
         slots_changed: false,
@@ -2092,6 +2096,7 @@ impl Coordinator {
                     .add(Asked::Export(photos.clone(), how.clone()));
                 self.export(photos, how, id);
             }
+            Command::Converting(left) => self.converting = left,
             Command::Exported(photo, result) => {
                 if let Some(running) = self.exporting.front_mut() {
                     if let Some(at) = running.running.iter().position(|p| *p == photo) {
@@ -3542,6 +3547,15 @@ impl Coordinator {
             scanning: self.scanning.iter().min_by_key(|folder| folder.0).copied(),
             found: self.found.load(Relaxed),
             planning: self.planning.is_some(),
+            consolidating: self.consolidating.is_some()
+                || self
+                    .bringing
+                    .as_ref()
+                    .is_some_and(|b| b.how == Bring::Gather)
+                || self
+                    .to_bring
+                    .iter()
+                    .any(|(_, how, ..)| *how == Bring::Gather),
             reading: self.files.front().map(|(folder, _)| *folder),
             bringing: match &self.bringing {
                 None => [self.planning.is_some() as usize + self.to_bring.len(); 2],
@@ -3550,6 +3564,8 @@ impl Coordinator {
                     [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
                 }
             },
+            converting: self.converting,
+            backing_up: self.backing_up,
             exporting: self.exporting.iter().fold([0; 2], |[left, all], next| {
                 let done = next.result.done + next.result.failed;
                 [left + next.all - done, all + next.all]

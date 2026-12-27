@@ -2057,6 +2057,28 @@ impl Viewer {
         }
     }
 
+    /// Asks for the files of the chosen photos, or of this one, to put them on the clipboard.
+    fn copy_original(&mut self, shared: &mut Shared, index: usize) {
+        let many = self.choosing.len() > 1;
+        let photos = match many {
+            true => self.choosing.photos(),
+            false => self.scene.copies_of(index),
+        };
+        self.copying = Some((self.cursor, many));
+        shared.engine.files(self.id, photos);
+    }
+
+    /// The same with JPEG files, which are made of what is not one.
+    fn copy_as_jpeg(&mut self, shared: &mut Shared, index: usize) {
+        let photos = match self.choosing.len() > 1 {
+            true => self.choosing.photos(),
+            false => vec![self.scene.photo_id(index)],
+        };
+        self.copying = Some((self.cursor, true));
+        self.show_message("Converting to JPEG…".into());
+        shared.engine.as_jpeg(self.id, photos);
+    }
+
     fn copy_edit(&mut self, shared: &mut Shared, index: usize) {
         let edit = self.scene.snapshot.photos.edit(self.scene.photo_id(index));
         let text = match edit.is_none() {
@@ -3434,27 +3456,11 @@ impl Viewer {
                 self.pick(Purpose::MergeInto(value), title, String::new());
             }
             Choice::Merges(value) => self.open_merges(value),
-            Choice::CopyFiles(index) => {
-                let many = self.choosing.len() > 1;
-                let photos = match many {
-                    true => self.choosing.photos(),
-                    false => self.scene.copies_of(index),
-                };
-                self.copying = Some((self.cursor, many));
-                shared.engine.files(self.id, photos);
-            }
+            Choice::CopyFiles(index) => self.copy_original(shared, index),
             Choice::GoToFile(index) => self.ask_for_file(shared, index, Wanted::Shown),
             Choice::CopyPath(index) => self.ask_for_file(shared, index, Wanted::Path),
             Choice::CopyFolder(index) => self.ask_for_file(shared, index, Wanted::Folder),
-            Choice::CopyJpeg(index) => {
-                let photos = match self.choosing.len() > 1 {
-                    true => self.choosing.photos(),
-                    false => vec![self.scene.photo_id(index)],
-                };
-                self.copying = Some((self.cursor, true));
-                self.show_message("Converting to JPEG…".into());
-                shared.engine.as_jpeg(self.id, photos);
-            }
+            Choice::CopyJpeg(index) => self.copy_as_jpeg(shared, index),
             Choice::CopyFile(which) => {
                 let files = std::mem::take(&mut self.to_copy).into_iter();
                 let files = files.map(|(path, _)| path).enumerate();
@@ -3857,9 +3863,14 @@ impl Viewer {
             Key::Map => {}
             Key::Sort if !self.is_single() => self.open_usual_sorter(),
             Key::Sort => {}
-            Key::CopyEdit => {
-                if let Some(index) = self.subject() {
-                    self.copy_edit(shared, index);
+            Key::CopyFile => {
+                if let Some(index) = self.acted() {
+                    self.copy_original(shared, index);
+                }
+            }
+            Key::CopyJpeg => {
+                if let Some(index) = self.acted() {
+                    self.copy_as_jpeg(shared, index);
                 }
             }
             Key::PasteEdit => {

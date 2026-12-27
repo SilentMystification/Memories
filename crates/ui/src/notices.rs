@@ -144,6 +144,9 @@ enum Topic {
     /// Copying or moving photos into the library.
     Bring,
     Export,
+    /// Making JPEG files to copy.
+    Convert,
+    Backup,
     Duplicates,
     Lenses,
     /// Folders whose drive is back.
@@ -945,6 +948,8 @@ pub struct Activity {
     bringing: bool,
     /// Photos are being exported.
     exporting: bool,
+    /// JPEG files are being made.
+    converting: bool,
     /// Duplicates are being removed.
     removing: bool,
 }
@@ -984,6 +989,7 @@ impl Default for Activity {
             comparing: 0,
             bringing: false,
             exporting: false,
+            converting: false,
             removing: false,
         }
     }
@@ -1159,8 +1165,15 @@ impl Activity {
         notices.quiet.clone_from(&progress.background);
         self.update_import(now, progress, notices);
         let named = |rest: String| named(progress, rest);
+        // Its parts are told as one job, also those between them.
+        let consolidating = "Consolidating the library";
         let [left, all] = progress.bringing;
-        if left > 0 {
+        let waits = left == 0 && progress.removing[0] == 0;
+        if progress.consolidating && waits {
+            self.bringing = true;
+            let note = "looking for what to move".into();
+            notices.working(Topic::Bring, consolidating, note, None);
+        } else if left > 0 {
             self.bringing = true;
             let done = 1.0 - left as f32 / all.max(1) as f32;
             let note = if progress.planning {
@@ -1172,9 +1185,23 @@ impl Activity {
                 named(format!("{} left", counted(left, "photo")))
             };
             let done = (!progress.planning).then_some(done);
-            notices.working(Topic::Bring, "Adding to the library", note, done);
+            let title = match progress.consolidating {
+                true => consolidating,
+                false => "Adding to the library",
+            };
+            notices.working(Topic::Bring, title, note, done);
         } else if std::mem::take(&mut self.bringing) {
             notices.dismiss(Topic::Bring);
+        }
+        // One photo is made before there is anything to watch.
+        let [left, all] = progress.converting;
+        if left > 0 && all > 1 {
+            self.converting = true;
+            let done = (all - left) as f32 / all as f32;
+            let note = format!("{} of {}", all - left, counted(all, "photo"));
+            notices.working(Topic::Convert, "Making JPEG files", note, Some(done));
+        } else if std::mem::take(&mut self.converting) {
+            notices.dismiss(Topic::Convert);
         }
         let [left, all] = progress.exporting;
         if left > 0 {
@@ -1190,7 +1217,10 @@ impl Activity {
             self.removing = true;
             let done = 1.0 - left as f32 / all.max(1) as f32;
             let note = named(format!("{} left", counted(left, "file")));
-            let title = "Removing duplicates";
+            let title = match progress.consolidating {
+                true => "Consolidating: removing duplicates",
+                false => "Removing duplicates",
+            };
             notices.working(Topic::Remove, title, note, Some(done));
         } else if std::mem::take(&mut self.removing) {
             notices.dismiss(Topic::Remove);
@@ -1207,6 +1237,10 @@ impl Activity {
             notices.working(Topic::Duplicates, title, note, done);
         } else if std::mem::take(&mut self.comparing) > 0 {
             notices.dismiss(Topic::Duplicates);
+        }
+        match progress.backing_up {
+            true => notices.working(Topic::Backup, "Making a backup", String::new(), None),
+            false => notices.dismiss(Topic::Backup),
         }
         match progress.lightroom {
             true => {
@@ -1391,11 +1425,14 @@ mod tests {
         bringing: [0; 2],
         merging: 0,
         exporting: [0; 2],
+        converting: [0; 2],
+        backing_up: false,
         removing: [0; 2],
         folders_scanning: 0,
         scanning: None,
         found: 0,
         planning: false,
+        consolidating: false,
         reading: None,
         files_left: 0,
         thumbs_left: 0,
@@ -1426,6 +1463,60 @@ mod tests {
         assert!(titles(&notices).is_empty(), "starting is not news");
         assert!(activity.checked && activity.due().is_none());
         (activity, notices)
+    }
+
+    #[test]
+    fn consolidating_is_one_job_from_the_first_look_to_the_last_move() {
+        let mut notices = Notices::default();
+        let mut watch = Activity::default();
+        let mut see = |progress: Progress, notices: &mut Notices| {
+            watch.update(1.0, &progress, notices);
+        };
+        let looking = Progress {
+            consolidating: true,
+            ..Default::default()
+        };
+        see(looking.clone(), &mut notices);
+        let title = "Consolidating the library";
+        assert_eq!(notices.ongoing[&Topic::Bring].title, title);
+        let moving = Progress {
+            bringing: [3, 4],
+            ..looking.clone()
+        };
+        see(moving, &mut notices);
+        assert_eq!(notices.ongoing[&Topic::Bring].title, title);
+        see(Progress::default(), &mut notices);
+        assert!(!notices.ongoing.contains_key(&Topic::Bring));
+    }
+
+    #[test]
+    fn making_jpegs_of_several_photos_shows_how_far_it_is() {
+        let mut notices = Notices::default();
+        let mut watch = Activity::default();
+        let making = |converting| Progress {
+            converting,
+            ..Default::default()
+        };
+        watch.update(1.0, &making([1, 1]), &mut notices);
+        assert!(!notices.ongoing.contains_key(&Topic::Convert), "one photo");
+        watch.update(2.0, &making([2, 3]), &mut notices);
+        assert_eq!(notices.ongoing[&Topic::Convert].title, "Making JPEG files");
+        watch.update(3.0, &making([0, 0]), &mut notices);
+        assert!(!notices.ongoing.contains_key(&Topic::Convert));
+    }
+
+    #[test]
+    fn a_backup_is_listed_while_it_is_made() {
+        let mut notices = Notices::default();
+        let mut watch = Activity::default();
+        let making = |backing_up| Progress {
+            backing_up,
+            ..Default::default()
+        };
+        watch.update(1.0, &making(true), &mut notices);
+        assert_eq!(notices.ongoing[&Topic::Backup].title, "Making a backup");
+        watch.update(2.0, &making(false), &mut notices);
+        assert!(!notices.ongoing.contains_key(&Topic::Backup));
     }
 
     #[test]

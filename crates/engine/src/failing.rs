@@ -195,9 +195,11 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
             let none = |file: &PhotoId| Show(Event::Stereo(*file, None));
             first.map(none).into_iter().collect()
         }
-        Work::Files(view, _) | Work::AsJpeg(view, ..) => {
-            vec![Show(Event::Files(*view, Vec::new()))]
-        }
+        Work::Files(view, _) => vec![Show(Event::Files(*view, Vec::new()))],
+        Work::AsJpeg(view, ..) => vec![
+            Tell(Command::Converting([0; 2])),
+            Show(Event::Files(*view, Vec::new())),
+        ],
         Work::OpenVideo(video) => {
             let failed = crate::video::Opened::Failed(why.into());
             vec![Show(Event::Video(*video, failed))]

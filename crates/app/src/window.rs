@@ -1832,7 +1832,9 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
         }
         WinitKey::Character(text) if text.eq_ignore_ascii_case("r") => Some(Key::Rescan),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => Some(Key::CopyEdit),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => {
+            Some(if shift { Key::CopyJpeg } else { Key::CopyFile })
+        }
         WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
         // As in browsers. Plus needs shift on some keyboards.
         WinitKey::Character(text) if matches!(text.as_str(), "+" | "=") => Some(Key::Plus),

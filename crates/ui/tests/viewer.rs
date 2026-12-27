@@ -3661,6 +3661,19 @@ fn files_are_copied_to_the_clipboard() {
     let one = copied(&mut test);
     assert!(one.len() == 1 && one[0].is_file(), "{one:?}");
 
+    // Keys do the same for the photo that is selected.
+    for key in [Key::CopyFile, Key::CopyJpeg] {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.tap(Mouse, test.viewer.photo_position(4));
+        test.rest();
+        test.input(Input::Key(key));
+        let by_key = copied(&mut test);
+        assert_eq!(by_key.len(), 1, "{by_key:?}");
+    }
+    test.input(Input::Key(Key::Home));
+    test.rest();
+
     // Others can be converted, in the same line of the menu.
     test.input(Input::Secondary(at));
     test.rest();

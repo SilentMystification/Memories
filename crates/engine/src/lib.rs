@@ -374,10 +374,16 @@ pub struct Progress {
     pub found: usize,
     /// What the user is adding is looked through before it is copied or moved.
     pub planning: bool,
+    /// The library is being consolidated, from the first look to the last move.
+    pub consolidating: bool,
     /// Photos left to copy or move, and all of the running ones.
     pub bringing: [usize; 2],
     /// Photos left to export, and all of the running ones.
     pub exporting: [usize; 2],
+    /// Photos left to make JPEG files of, to be copied elsewhere, and all of them.
+    pub converting: [usize; 2],
+    /// A backup of the catalog is being made.
+    pub backing_up: bool,
     /// Pictures that are merged from several exposures.
     pub merging: usize,
     /// Duplicates left to move to the recycle bin, and all of them.
@@ -406,6 +412,7 @@ impl Progress {
         self.folders_scanning
             + self.bringing[0]
             + self.exporting[0]
+            + self.converting[0]
             + self.merging
             + self.removing[0]
             + self.files_left
