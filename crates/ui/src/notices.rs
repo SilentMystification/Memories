@@ -15,6 +15,7 @@ use memories_engine::{
     Progress, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
+use std::mem::{discriminant, Discriminant};
 use std::sync::Arc;
 
 /// Logical pixels.
@@ -25,6 +26,7 @@ const GAP: f32 = 8.0;
 const PADDING: f32 = 12.0;
 const TITLE_LINE: f32 = 22.0;
 const DISMISS: f32 = 88.0;
+const ALL_WIDTH: f32 = 116.0;
 const NEVER: &str = "Never show again";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
@@ -39,8 +41,16 @@ const READING_TIME: f64 = 6.0;
 const NOTEWORTHY_QUIET: f64 = 2.0;
 /// Of the small line.
 pub(crate) const LINE_WIDTH: f32 = 420.0;
-/// Offer different problems than this are not worth remembering.
+/// More different problems than this are not worth remembering.
 const MAX_PROBLEMS: usize = 100;
+/// So many cards of one kind lie on top of each other, until the user wants to see them all.
+const STACK: usize = 3;
+/// How far those below stick out, and how many do.
+const EDGE: f32 = 6.0;
+const EDGES: usize = 2;
+/// With so many cards, one button closes all.
+const MANY: usize = 2;
+const DISMISS_ALL: Id = FIRST - 1;
 /// Identifier of the first close button.
 const FIRST: Id = 1 << 40;
 /// Added to that for the switch that silences a notice.
@@ -89,7 +99,7 @@ const FOLDERS: &str = "folders";
 const ON_THIS_DAY: &str = "onthisday";
 const LOW_SPACE: &str = "lowspace";
 
-/// There is one card per topic, whose text changes.
+/// There is one card per topic, whose text changes. Those of one kind can be stacked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Topic {
     Import,
@@ -103,7 +113,8 @@ enum Topic {
     /// Moving duplicates to the recycle bin.
     Remove,
     Folders,
-    Problems,
+    /// By a number for its text.
+    Problem(u64),
     /// Photos of this day in earlier years.
     OnThisDay,
     /// A camera or memory card, by a number for its identifier.
@@ -133,9 +144,20 @@ pub enum CameraAnswer {
     Ignore,
 }
 
+/// Where a card is among others of its kind.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Place {
+    Own,
+    /// The latest of so many, which are below it.
+    Top(usize),
+    Below,
+}
+
 struct Card {
     id: Id,
     topic: Topic,
+    /// Stays while it closes, so that a stack goes away as one.
+    place: Place,
     notice: Notice,
     /// What to silence if the user does not want to see this again. Empty if it
     /// only appears when asked for.
@@ -194,6 +216,10 @@ pub struct Notices {
     /// Work whose card has closed. Only its result is shown.
     closed: HashSet<Topic>,
     outbox: Vec<SystemNotice>,
+    /// Kinds of which the user wants to see each card.
+    spread: HashSet<Discriminant<Topic>>,
+    /// How far the button that closes all is there, and whether it should be.
+    all: [f32; 2],
     /// Problems the user has seen. They are not repeated while the app runs.
     seen: HashSet<String>,
     /// The system has shown a problem since the app was last in front.
@@ -226,9 +252,13 @@ struct Line {
 }
 
 fn camera_topic(id: &str) -> Topic {
+    Topic::Camera(number_of(id))
+}
+
+fn number_of(text: &str) -> u64 {
     // As good as different for the few that anybody has.
     let step = |sum: u64, byte: u8| (sum ^ u64::from(byte)).wrapping_mul(0x100_0000_01B3);
-    Topic::Camera(id.bytes().fold(0xCBF2_9CE4_8422_2325, step))
+    text.bytes().fold(0xCBF2_9CE4_8422_2325, step)
 }
 
 impl Default for Notices {
@@ -241,6 +271,8 @@ impl Default for Notices {
             quiet: None,
             closed: HashSet::new(),
             outbox: Vec::new(),
+            spread: HashSet::new(),
+            all: [0.0; 2],
             seen: HashSet::new(),
             told: false,
             silenced: Vec::new(),
@@ -305,32 +337,30 @@ impl Notices {
         self.show(topic, Kind::Done, title, note, &names);
     }
 
-    /// All problems share a card, which shows the latest.
+    /// Each problem has a card.
     pub fn problem(&mut self, text: &str) {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if self.is_silenced(&text) || self.seen.contains(&text) {
             return;
         }
-        let open = |card: &&Card| card.topic == Topic::Problems && !card.closing;
-        let mut names = match self.cards.iter().find(open) {
-            Some(card) => card.names.clone(),
-            None => Vec::new(),
-        };
+        let topic = Topic::Problem(number_of(&text));
+        let open = |card: &&Card| matches!(card.topic, Topic::Problem(_)) && !card.closing;
+        let open = self.cards.iter().filter(open);
+        let (count, known) = open.fold((0, false), |(count, known), card| {
+            (count + 1, known || card.topic == topic)
+        });
         // The same problem often concerns many photos.
-        if names.contains(&text) || names.len() >= MAX_PROBLEMS {
+        if known || count >= MAX_PROBLEMS {
             return;
         }
-        names.push(text.clone());
-        let title = match names.len() {
-            1 => "Something went wrong".to_owned(),
-            count => format!("{count} things went wrong"),
-        };
+        let title = "Something went wrong";
         self.told &= !self.active;
         if !self.told {
-            self.tell_system(&title, &text);
+            self.tell_system(title, &text);
             self.told = !self.active;
         }
-        self.show(Topic::Problems, Kind::Problem, &title, text, &names);
+        let names = [text.clone()];
+        self.show(topic, Kind::Problem, title, text, &names);
     }
 
     fn show(&mut self, topic: Topic, kind: Kind, title: &str, note: String, names: &[String]) {
@@ -350,6 +380,7 @@ impl Notices {
         self.cards.push(Card {
             id: self.last_id,
             topic,
+            place: Place::Own,
             notice,
             names,
             never: false,
@@ -462,10 +493,58 @@ impl Notices {
             if card.is_working() {
                 self.closed.insert(card.topic);
             }
-            if card.topic == Topic::Problems {
+            if matches!(card.topic, Topic::Problem(_)) {
                 self.seen.extend(card.names.iter().cloned());
             }
         }
+    }
+
+    fn close_all(&mut self) {
+        let open = self.cards.iter().filter(|card| !card.closing);
+        let ids: Vec<Id> = open.map(|card| card.id).collect();
+        ids.into_iter().for_each(|id| self.close(id));
+    }
+
+    /// Closes a card with all that are below it.
+    fn close_stack(&mut self, id: Id) {
+        let Some(top) = self.cards.iter().find(|card| card.id == id) else {
+            return;
+        };
+        let (kind, place) = (discriminant(&top.topic), top.place);
+        let below = |card: &&Card| {
+            matches!(place, Place::Top(_))
+                && discriminant(&card.topic) == kind
+                && card.place == Place::Below
+        };
+        let mut ids: Vec<Id> = self
+            .cards
+            .iter()
+            .filter(below)
+            .map(|card| card.id)
+            .collect();
+        ids.push(id);
+        ids.into_iter().for_each(|id| self.close(id));
+    }
+
+    /// Decides which cards lie on top of each other.
+    fn stack(&mut self) {
+        let mut kinds: HashMap<Discriminant<Topic>, (usize, Id)> = HashMap::new();
+        for card in self.cards.iter().filter(|card| !card.closing) {
+            let (count, last) = kinds.entry(discriminant(&card.topic)).or_default();
+            (*count, *last) = (*count + 1, card.id.max(*last));
+        }
+        self.spread
+            .retain(|kind| kinds.get(kind).is_some_and(|(count, _)| *count >= STACK));
+        for card in self.cards.iter_mut().filter(|card| !card.closing) {
+            let kind = discriminant(&card.topic);
+            card.place = match kinds[&kind] {
+                (count, _) if count < STACK || self.spread.contains(&kind) => Place::Own,
+                (count, last) if last == card.id => Place::Top(count),
+                _ => Place::Below,
+            };
+        }
+        let open = self.cards.iter().filter(|card| !card.closing).count();
+        self.all[1] = (open >= MANY) as u32 as f32;
     }
 
     fn tell_system(&mut self, title: &str, note: &str) {
@@ -562,6 +641,9 @@ impl Notices {
             self.line.done = self.line.goal.unwrap_or(0.0);
         }
         approach(shown, *goal, step, 0.01);
+        self.stack();
+        let [shown, goal] = &mut self.all;
+        approach(shown, *goal, step, 0.01);
         if let Some(goal) = self.line.goal {
             approach(&mut self.line.done, goal, step, 0.002);
         }
@@ -576,14 +658,15 @@ impl Notices {
         let line = &self.line;
         let line = line.shown[0] != line.shown[1]
             || line.shown[1] > 0.0 && line.goal.is_some_and(|goal| goal != line.done);
-        line || self.cards.iter().any(|card| {
-            // What has no room does not move visibly.
-            card.closing
-                || card.visible
-                    && (card.shown != card.goal()
-                        || card.height[0] != card.height[1]
-                        || card.bar != card.bar_goal())
-        })
+        line || self.all[0] != self.all[1]
+            || self.cards.iter().any(|card| {
+                // What has no room does not move visibly.
+                card.closing
+                    || card.visible
+                        && (card.shown != card.goal()
+                            || card.height[0] != card.height[1]
+                            || card.bar != card.bar_goal())
+            })
     }
 
     /// Frames are needed for slow movement or to count the time.
@@ -660,7 +743,38 @@ impl Notices {
         let mut y = area.y;
         let mut closed = None;
         let silence = std::mem::take(&mut self.unwanted);
+        self.stack();
+        let mut close_all = false;
+        if self.all[0] > 0.0 && width >= NARROWEST * s {
+            let wide = ALL_WIDTH * s;
+            let button = Rect::new(area.x + area.w - wide, y, wide, TARGET * s);
+            ui.inert = self.all[1] == 0.0;
+            ui.shapes.effect(Effect {
+                origin: [button.x + button.w, button.y],
+                scale: 1.0,
+                opacity: self.all[0],
+                turn: 0.0,
+            });
+            ui.surface(button, 14.0);
+            close_all = ui.button(DISMISS_ALL, button, None, "Dismiss all", false);
+            y += (TARGET + GAP) * s * self.all[0];
+        }
+        let mut spread = None;
         for card in &mut self.cards {
+            if card.place == Place::Below {
+                card.visible = false;
+                continue;
+            }
+            let count = match card.place {
+                Place::Top(count) => count,
+                _ => 1,
+            };
+            let stacked = count > 1;
+            let title = match card.topic {
+                Topic::Problem(_) if stacked => format!("{count} things went wrong"),
+                Topic::Camera(_) if stacked => format!("{count} cameras and cards"),
+                _ => card.notice.title.clone(),
+            };
             let text_x = area.x + area.w - width + 44.0 * s;
             let text_width = width - (44.0 + TARGET) * s;
             let note = &card.notice.note;
@@ -670,6 +784,7 @@ impl Notices {
             let bar = matches!(card.notice.kind, Kind::Working(Some(_)));
             let text = TITLE_LINE + lines.len() as f32 * NOTE_LINE;
             let button = match card.camera {
+                _ if stacked => TARGET + GAP,
                 Some(_) => 2.0 * (TARGET + GAP),
                 None if card.names.is_empty() => 0.0,
                 None => TARGET + GAP,
@@ -693,6 +808,17 @@ impl Notices {
                 opacity: shown,
                 turn: 0.0,
             });
+            let edges = if stacked { EDGES } else { 0 };
+            for i in (1..=edges).rev().map(|i| i as f32) {
+                let below = Rect::new(rect.x, rect.y + i * EDGE * s, rect.w, rect.h);
+                let side = 1.5 * i * EDGE * s;
+                let below = Rect {
+                    x: below.x + side,
+                    w: below.w - 2.0 * side,
+                    ..below
+                };
+                ui.surface(below, 14.0);
+            }
             ui.surface(rect, 14.0);
             let theme = ui.theme;
             let (icon, angle) = match card.notice.kind {
@@ -710,7 +836,7 @@ impl Notices {
             icons::draw(ui.shapes, icon, at, 8.0 * s, angle, theme.accent);
             // Text does not stick out while the card grows.
             ui.shapes.clip(Some(rect));
-            ui.label(&card.notice.title, text_x, title_y, text_width, 15.0, 1.0);
+            ui.label(&title, text_x, title_y, text_width, 15.0, 1.0);
             for (i, line) in lines.iter().enumerate() {
                 let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
                 ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
@@ -731,7 +857,20 @@ impl Notices {
             }
             ui.shapes.clip(None);
             let target = TARGET * s;
-            if card.names.is_empty() {
+            if stacked {
+                let (gap, inside) = (GAP * s, PADDING * s);
+                let low = rect.y + rect.h - inside - target;
+                let wide = DISMISS * s;
+                let right = rect.x + rect.w - inside - wide;
+                let button = Rect::new(right, low, wide, target);
+                if ui.button(card.id, button, None, "Dismiss", true) {
+                    closed = Some(card.id);
+                }
+                let button = Rect::new(right - gap - wide, low, wide, target);
+                if ui.button(card.id + SHOW, button, None, "Show all", false) {
+                    spread = Some(discriminant(&card.topic));
+                }
+            } else if card.names.is_empty() {
                 let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
                 if ui.plain_button(card.id, close, Icon::Close) {
                     closed = Some(card.id);
@@ -791,13 +930,17 @@ impl Notices {
                 }
             }
             // Those below move up while it disappears.
-            y += (card.height[0] + GAP * s) * shown;
+            y += (card.height[0] + (edges as f32 * EDGE + GAP) * s) * shown;
         }
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
         if let Some(id) = closed {
-            self.close(id);
+            self.close_stack(id);
         }
+        if close_all {
+            self.close_all();
+        }
+        self.spread.extend(spread);
         silence
     }
 }
@@ -1487,15 +1630,54 @@ mod tests {
             notices.problem("The disk is full");
             notices.problem(&format!("Problem {i}"));
         }
-        assert_eq!(titles(&notices), ["21 things went wrong"]);
-        assert_eq!(notices.iter().last().unwrap().note, "Problem 19");
+        assert_eq!(notices.cards.len(), 21);
         assert_eq!(notices.take_outbox(true).len(), 1, "the system hears once");
+        notices.stack();
+        let top = notices.cards.last().unwrap();
+        assert_eq!(
+            (top.place, &*top.notice.note),
+            (Place::Top(21), "Problem 19")
+        );
+        let below = notices.cards.iter().filter(|c| c.place == Place::Below);
+        assert_eq!(below.count(), 20);
         // What the user has read and closed does not come back.
-        notices.close(notices.cards[0].id);
+        let id = top.id;
+        notices.close_stack(id);
         notices.problem("The disk is full");
         assert!(titles(&notices).is_empty());
         notices.problem("Something new");
         assert_eq!(titles(&notices), ["Something went wrong"]);
+    }
+
+    #[test]
+    fn cards_are_stacked_from_three_of_a_kind_on() {
+        let mut notices = Notices::default();
+        let places = |notices: &mut Notices| -> Vec<Place> {
+            notices.stack();
+            notices.cards.iter().map(|card| card.place).collect()
+        };
+        notices.confirm("Changed");
+        assert_eq!((places(&mut notices).len(), notices.all[1]), (1, 0.0));
+        notices.problem("One");
+        notices.problem("Two");
+        assert_eq!(places(&mut notices), [Place::Own; 3]);
+        assert_eq!(notices.all[1], 1.0, "one button for all");
+        notices.problem("Three");
+        use Place::*;
+        assert_eq!(places(&mut notices), [Own, Below, Below, Top(3)]);
+        let kind = discriminant(&notices.cards[1].topic);
+        notices.spread.insert(kind);
+        assert_eq!(places(&mut notices), [Own; 4]);
+        // One less, and it begins anew.
+        notices.close_stack(notices.cards[1].id);
+        assert_eq!(titles(&notices).len(), 3);
+        assert_eq!(places(&mut notices).len(), 4);
+        notices.problem("Four");
+        assert_eq!(places(&mut notices)[2..], [Below, Below, Top(3)]);
+        notices.close_all();
+        assert!(titles(&notices).is_empty());
+        notices.problem("Two");
+        assert!(titles(&notices).is_empty(), "it was seen");
     }
 
     #[test]

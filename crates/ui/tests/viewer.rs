@@ -1452,6 +1452,52 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
 }
 
 #[test]
+fn many_notices_are_stacked_and_closed_with_one_button() {
+    /// From notices.rs in `ui`.
+    const DISMISS_ALL: u64 = NOTICES - 1;
+    const SHOW: u64 = 1 << 33;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let cards = |t: &Test| {
+        let all = NOTICES..NOTICES + 20;
+        all.filter(|id| t.viewer.target_rect(*id).is_some()).count()
+    };
+    for (i, name) in ["One", "Two", "Three", "Four"].into_iter().enumerate() {
+        test.shared.report_problem(name);
+        test.rest();
+        assert_eq!(cards(&test), [1, 2, 1, 1][i]);
+        assert_eq!(test.there(DISMISS_ALL), i > 0);
+    }
+    test.picture("stacked");
+    let card = test.card();
+    for id in [card, card + SHOW, DISMISS_ALL] {
+        let rect = test.viewer.target_rect(id).unwrap();
+        assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
+    }
+    let [all, first] = [DISMISS_ALL, card].map(|id| test.center(id)[1]);
+    assert!(all < first, "at the top");
+    test.tap_control(Touch, card + SHOW);
+    test.rest();
+    // The last one has to wait until there is room.
+    assert_eq!((cards(&test), test.titles().len()), (3, 4));
+    test.picture("spread");
+    test.tap_control(Mouse, DISMISS_ALL);
+    test.rest();
+    assert!(test.titles().is_empty());
+    assert!(!test.there(DISMISS_ALL));
+    // A stack also goes away as one.
+    for name in ["Five", "Six", "Seven"] {
+        test.shared.report_problem(name);
+    }
+    test.rest();
+    let card = test.card();
+    test.tap_control(Touch, card);
+    test.rest();
+    assert!(test.titles().is_empty());
+}
+
+#[test]
 fn the_system_shows_notices_once_turned_on() {
     let Some(mut test) = Test::new() else { return };
     test.shared.set_active(false);
