@@ -718,10 +718,19 @@ impl Context {
                         }
                         let mut from = Vec::new();
                         let brought = bring::bring(&shot.placed(), *how, &known, &mut from);
-                        // Where a file of a phone waited says nothing about it.
-                        from.retain(|(_, folder)| {
-                            !phones::is_staged(&self.library, folder.as_ref())
-                        });
+                        // Where a file of a phone waited says nothing about it, but the
+                        // place on the phone does.
+                        if from
+                            .iter()
+                            .any(|(_, f)| phones::is_staged(&self.library, f))
+                        {
+                            let list = self.phones.list();
+                            for (_, folder) in &mut from {
+                                if let Some(there) = phones::origin(&self.library, &list, folder) {
+                                    *folder = there;
+                                }
+                            }
+                        }
                         // Before the folder is looked at again.
                         if let Err(error) = self.catalog.came_from(from).wait() {
                             self.event(Event::Problem(error.to_string()));

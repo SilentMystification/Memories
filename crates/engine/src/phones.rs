@@ -30,6 +30,17 @@ pub(crate) fn camera(data: &Path, phone: &Phone) -> Camera {
     }
 }
 
+/// What a staged directory was on the phone: `phone:/Name of the phone/DCIM/...`. The catalog
+/// gives such photos the name of the phone as their device name.
+pub(crate) fn origin(data: &Path, list: &[Phone], folder: &Path) -> Option<PathBuf> {
+    list.iter().find_map(|phone| {
+        let inside = folder.strip_prefix(stage(data, &phone.id)).ok()?;
+        let name = phone.name.replace(['/', '\\'], " ");
+        let inside = inside.to_string_lossy().replace('\\', "/");
+        Some(format!("{}{name}/{inside}", memories_catalog::FROM_PHONE).into())
+    })
+}
+
 /// Whether this is a file that waits to be imported, which may be removed once it is.
 pub(crate) fn is_staged(data: &Path, file: &Path) -> bool {
     file.starts_with(data.join(STAGE))

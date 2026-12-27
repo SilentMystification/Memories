@@ -1347,6 +1347,8 @@ impl Writer {
         let mut rows = Vec::with_capacity(photos.len());
         // New photos whose files say which camera it was, by the model and its number.
         let mut bodies: BTreeMap<(u32, String), Vec<PhotoId>> = BTreeMap::new();
+        // New photos from a phone, by its name.
+        let mut phones: BTreeMap<String, Vec<PhotoId>> = BTreeMap::new();
         let mut insert_device = self
             .db
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
@@ -1422,6 +1424,16 @@ impl Writer {
                 let body = (device, serial.clone());
                 bodies.entry(body).or_default().push(PhotoId(id as u64));
             }
+            let origin = origins.get(&PhotoId(id as u64));
+            let phone = origin.and_then(|origin| origin.strip_prefix(origins::FROM_PHONE));
+            if let (None, Some(phone)) = (row, phone) {
+                // The number of its camera says more than the name of the phone.
+                if photo.serial.is_none() {
+                    let name = phone.split('/').next().unwrap_or_default();
+                    let name: String = name.chars().take(80).collect();
+                    phones.entry(name).or_default().push(PhotoId(id as u64));
+                }
+            }
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
@@ -1488,6 +1500,9 @@ impl Writer {
         rows.into_iter().for_each(|row| columns.put(row));
         for ((device, serial), photos) in bodies {
             self.name_body(device, &serial, &photos)?;
+        }
+        for (name, photos) in phones {
+            self.assign(&photos, fields::DEVICE_NAME.into(), name)?;
         }
         Ok(ids)
     }

@@ -5175,6 +5175,10 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
     ui.until("the news", |ui| ui.brought.len() == 1);
     assert_eq!(ui.brought[0].1.photos, 2);
     assert_eq!(listing(&on_it), before);
+    // They are known as photos of this phone.
+    let fields = &ui.scene.snapshot.fields;
+    let phones = fields.values.iter().find(|value| value.name == "A phone");
+    assert_eq!(phones.map(|value| value.photos.len()), Some(2));
     // Our own copies on the way are gone.
     let waiting = camera.folders[0].join("100APPLE");
     assert_eq!(fs::read_dir(waiting).unwrap().count(), 0);

@@ -24,6 +24,9 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// The origin of a photo from a phone begins with this and the name of the phone.
+pub const FROM_PHONE: &str = "phone:/";
+
 pub(crate) fn load(db: &Connection) -> Result<Texts, Error> {
     let mut select = db.prepare("SELECT photo, path FROM origin")?;
     let rows = select.query_map([], |r| {
