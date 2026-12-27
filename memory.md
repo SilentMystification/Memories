@@ -5,6 +5,9 @@
 - Item 7, first part: the menu of a photo has "Device that took this photo…", an own field "Device name" with one value for each photo (search finds it). Left: names from serial numbers and from the import source.
 - CI of `main` failed in each finished run since at least 08:35, so no release was made. Look at the run after a push.
 - Item 11, for a selection: "Correct the time of N photos…" takes a shift (`+1h`, `-30m`) or the true time of the photo that was pointed at; program only. Left: writing into files (needs the explicit question), and the same from the menu of a group (it has only the camera clock).
+- Released: v0.2.9 (`bcbc381`), without a Mac build (GitHub cancelled that job).
+- Some UI tests depend on timing and can fail once on CI (camera card offer, videos beside each other, map). Both failures of `bcbc381` passed when the failed jobs were run again (`gh api -X POST .../actions/runs/ID/rerun-failed-jobs`).
+- Next, without the user's devices: device names from serial numbers (new format of the catalog), writing a corrected time into files (with the explicit question), tests without waits. HEIC speed, video zoom lag, MTP and Lightroom looks need the laptop, a phone or a test catalog.
 - CI tests pass again and `main` released at `df6a2e7`. Watch CI with `gh api`; `gh release list` does not work here.
 - Fixed and on `main`: thumbnails that failed while a drive was away are made when it returns. Two tests that were out of date (the full disk warns now; a damaged photo has a notice).
 - The stash of the earlier session is gone with its container.
