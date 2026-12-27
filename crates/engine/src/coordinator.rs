@@ -533,6 +533,9 @@ struct Coordinator {
     desk: Arc<Desk>,
     /// The model that reads is ready, and the user wants it to be used.
     texts_open: bool,
+    opening_texts: bool,
+    /// The user has changed that since it began.
+    texts_wish: bool,
     /// Photos up to this one are in `to_read`, or were read. `None` if there are no more.
     texts_after: Option<PhotoId>,
     finding_unread: bool,
@@ -843,6 +846,8 @@ pub(crate) fn run(
         guessing_people: false,
         desk,
         texts_open: false,
+        opening_texts: false,
+        texts_wish: false,
         texts_after: Some(PhotoId(0)),
         finding_unread: false,
         to_read: VecDeque::new(),
@@ -1806,6 +1811,12 @@ impl Coordinator {
     fn open_texts(&mut self) {
         self.texts_open = false;
         self.to_read.clear();
+        // One after the other, or an older wish could be the last one that is done.
+        self.texts_wish = self.opening_texts;
+        if self.opening_texts {
+            return;
+        }
+        self.opening_texts = true;
         let _ = self.submit(
             Work::OpenTexts(self.preferences.texts),
             Priority::Visible,
@@ -2244,6 +2255,10 @@ impl Coordinator {
                 }
             }
             Command::TextsOpened(result) => {
+                self.opening_texts = false;
+                if self.texts_wish {
+                    return self.open_texts();
+                }
                 self.texts_open = result.is_ok() && self.preferences.texts;
                 self.texts_after = Some(PhotoId(0));
                 self.layout_needed = true;

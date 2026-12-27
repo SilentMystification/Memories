@@ -110,7 +110,11 @@ pub struct Words {
 
 /// Shared by everyone who reads, and who shows what was read.
 #[derive(Default)]
-pub(crate) struct Desk(Mutex<Inner>);
+pub(crate) struct Desk {
+    inner: Mutex<Inner>,
+    /// Held while everything is loaded or deleted, or one would undo the other.
+    whole: Mutex<()>,
+}
 
 #[derive(Default)]
 struct Inner {
@@ -126,7 +130,7 @@ struct Inner {
 
 impl Desk {
     fn inner(&self) -> MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Loads what was read before, of photos that are still there. Without a reader, that is
@@ -137,6 +141,7 @@ impl Desk {
         reader: Option<Box<dyn Reader>>,
         is_there: &dyn Fn(PhotoId) -> bool,
     ) -> Result<(), String> {
+        let _whole = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
         let path = library.join(Pages::FILE);
         self.close();
         if reader.is_none() && !path.exists() {
@@ -232,8 +237,8 @@ impl Desk {
     }
 
     pub fn forget(&self, library: &Path) -> Result<(), memories_catalog::Error> {
-        let mut inner = self.inner();
-        *inner = Inner::default();
+        let _whole = self.whole.lock().unwrap_or_else(PoisonError::into_inner);
+        *self.inner() = Inner::default();
         Pages::forget(&library.join(Pages::FILE))
     }
 }

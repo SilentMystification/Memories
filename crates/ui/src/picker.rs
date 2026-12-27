@@ -144,6 +144,8 @@ pub enum Answer {
     Faces(Vec<u32>, String),
     /// Forgets all faces and what was said about them.
     ForgetFaces,
+    /// Deletes everything that was read in photos.
+    ForgetTexts,
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),

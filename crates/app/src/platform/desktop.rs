@@ -148,6 +148,24 @@ pub fn album() -> Option<Arc<dyn Album>> {
     None
 }
 
+/// Puts a text where other programs can paste it.
+pub fn copy(text: String) -> Result<(), String> {
+    use std::cell::RefCell;
+    thread_local! {
+        // On Linux, the text is there only for as long as this is.
+        static CLIPBOARD: RefCell<Option<arboard::Clipboard>> = const { RefCell::new(None) };
+    }
+    CLIPBOARD.with_borrow_mut(|kept| {
+        if kept.is_none() {
+            *kept = Some(arboard::Clipboard::new().map_err(|error| error.to_string())?);
+        }
+        let Some(clipboard) = kept else {
+            return Err("there is none".into());
+        };
+        clipboard.set_text(text).map_err(|error| error.to_string())
+    })
+}
+
 /// Opens a file in the program that the user has for it. Does not wait for that.
 pub fn open_file(path: &std::path::Path) {
     // Without a shell, which would read signs in the name.

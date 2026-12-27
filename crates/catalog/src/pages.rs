@@ -179,7 +179,7 @@ mod tests {
         let pages = Pages::open(&path, None).unwrap();
         assert_eq!(pages.all().unwrap(), [first.clone(), second.clone()]);
         pages.remove(&[PhotoId(9)].into()).unwrap();
-        assert_eq!(pages.all().unwrap(), [first.clone()]);
+        assert_eq!(pages.all().unwrap(), std::slice::from_ref(&first));
         drop(pages);
         assert!(Pages::open(&path, Some("b"))
             .unwrap()

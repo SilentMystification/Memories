@@ -7,7 +7,7 @@ use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS};
+use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS, TEXT_MODEL};
 use memories_engine::{
     Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
     Spread, ThumbSize,
@@ -65,6 +65,9 @@ pub enum Change {
     /// Download the model for faces, or stop that.
     FaceModel,
     ForgetFaces,
+    /// Download the model that reads text, or stop that.
+    TextModel,
+    ForgetTexts,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -199,6 +202,9 @@ const CHOOSE_MODEL: Id = 1663;
 const TIMELINE: Id = 1610;
 /// One for each screen.
 const SCREENS: Id = 1670;
+const TEXTS: Id = 1665;
+const TEXT_MODEL_BUTTON: Id = 1666;
+const FORGET_TEXTS: Id = 1667;
 
 /// For downloads, rounded up.
 fn megabytes(bytes: u64) -> u64 {
@@ -236,6 +242,9 @@ pub struct Shown<'a> {
     pub merged: usize,
     pub screens: &'a [Screen],
     pub face_model: Option<&'a FaceModelNews>,
+    pub text_model: Option<&'a FaceModelNews>,
+    /// Photos that were read, and those of them with text.
+    pub texts: [usize; 2],
     /// Some were found.
     pub faces: bool,
     /// The latest first.
@@ -964,6 +973,66 @@ impl Panel {
                     let rect = Rect::new(left, y, width, target);
                     if ui.button(FORGET_FACES, rect, None, "Forget all faces…", false) {
                         change = Some(Change::ForgetFaces);
+                    }
+                    y += target + gap;
+                }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let name = "Read text in photos";
+                let note = "To search for it. On this computer only";
+                if ui.toggle(TEXTS, toggle, name, note, preferences.texts) {
+                    let mut new = preferences.clone();
+                    new.texts = !new.texts;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
+                let [read, written] = shared.texts;
+                let counts = match read {
+                    0 => "Nothing is read yet. It begins when nothing else is to do".into(),
+                    _ => format!("Text in {written} of {read} photos that were read"),
+                };
+                if preferences.texts {
+                    match shared.text_model {
+                        Some(FaceModelNews::Ready) => {
+                            ui.label(&counts, left, y + 10.0 * s, width, 12.0, 0.7);
+                            y += 28.0 * s;
+                        }
+                        None => {
+                            let rect = Rect::new(left, y, width, target);
+                            ui.blocked_button(rect, "Loading the model…");
+                            y += target + gap;
+                        }
+                        Some(news) => {
+                            let size = megabytes(TEXT_MODEL.bytes);
+                            let (label, main) = match news {
+                                FaceModelNews::Loading(share) => {
+                                    (format!("Downloading: {:.0} %. Stop", share * 100.0), false)
+                                }
+                                FaceModelNews::Failed(_) => {
+                                    ("It was not possible. Download again".into(), true)
+                                }
+                                _ => (format!("Download the model from GitHub ({size} MB)"), true),
+                            };
+                            let rect = Rect::new(left, y, width, target);
+                            if ui.button(TEXT_MODEL_BUTTON, rect, None, &label, main) {
+                                change = Some(Change::TextModel);
+                            }
+                            y += target + gap;
+                            let what = "English, Japanese, Chinese and most Latin letters";
+                            ui.label(what, left, y + 2.0 * s, width, 12.0, 0.7);
+                            y += 20.0 * s;
+                        }
+                    }
+                }
+                if read > 0 {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(
+                        FORGET_TEXTS,
+                        rect,
+                        None,
+                        "Delete the text of all photos…",
+                        false,
+                    ) {
+                        change = Some(Change::ForgetTexts);
                     }
                     y += target + gap;
                 }

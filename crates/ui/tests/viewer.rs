@@ -7881,3 +7881,84 @@ fn another_shot_stands_for_a_burst() {
         assert_eq!(all.iter().filter(|id| picked(id)).count(), 1);
     }
 }
+
+/// Text is found, marked where it is, and copied.
+#[test]
+fn words_in_photos_are_marked_and_copied() {
+    use memories_reading::sample::{Colors, WORDS};
+    const TEXTS: u64 = 1665;
+    const TEXT_MODEL: u64 = 1666;
+    const FORGET_TEXTS: u64 = 1667;
+    const COPY_TEXT: u64 = 1736;
+    let write = |photos: &Path| {
+        let (red, green, gray) = ([200, 0, 0], [0, 200, 0], [90, 90, 90]);
+        write_faces(&photos.join("0.png"), &[gray, red]);
+        write_faces(&photos.join("1.png"), &[green, gray]);
+        write_faces(&photos.join("2.png"), &[gray, gray]);
+    };
+    let start = |dir: &Path| {
+        let reader: memories_engine::OpenReader = Arc::new(|_| Ok(Box::new(Colors)));
+        Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
+    };
+    let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
+        return;
+    };
+    let library = |test: &mut Test, kind| {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.tap_control(kind, SETTINGS);
+        test.rest();
+        // The tab of the library.
+        test.tap_control(kind, 82);
+        test.rest();
+    };
+    for kind in [Mouse, Touch] {
+        library(&mut test, kind);
+        assert!(!test.there(FORGET_TEXTS) && !test.there(TEXT_MODEL));
+        test.tap_control(kind, TEXTS);
+        test.until("the texts", |t| t.viewer.scene().words.read == 3);
+        assert_eq!(test.viewer.scene().words.pages.len(), 2);
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        test.shared.search("text:hotel");
+        test.until("one of them", |t| {
+            t.viewer.scene().base.len() == 1 && !t.viewer.scene().search.is_empty()
+        });
+        test.rest();
+        test.open(0);
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+        // The word is in the right half, at half of the height.
+        let photo = test.viewer.scene().base[0];
+        let zoom = (test.viewer.view().zoom * test.viewer.photo_swell(0)) as f32;
+        let [x, y] = test.viewer.photo_position(0);
+        let bytes = test.bytes();
+        let color = |u: f32, v: f32| {
+            let x = x + (u - 0.5) * photo.width * zoom;
+            let y = y + (v - 0.5) * photo.height * zoom;
+            let at = 4 * (y as usize * SIZE[0] as usize + x as usize);
+            [bytes[at], bytes[at + 1], bytes[at + 2]]
+        };
+        let (marked, beside) = (color(0.75, 0.5), color(0.75, 0.3));
+        assert!(marked[1] > 60 && beside[1] < 40, "{marked:?} {beside:?}");
+        let at = test.viewer.photo_position(0);
+        test.menu(kind, at);
+        test.viewer.take_actions();
+        test.tap_control(kind, COPY_TEXT);
+        let copied = Action::Copy(WORDS[0].into());
+        assert_eq!(test.viewer.take_actions(), [copied]);
+        test.rest();
+        test.shared.search("");
+        test.until("all", |t| t.viewer.scene().base.len() == 3);
+        library(&mut test, kind);
+        test.tap_control(kind, FORGET_TEXTS);
+        test.rest();
+        assert!(test.viewer.has_question());
+        test.tap_control(kind, ROWS + 1);
+        test.until("nothing", |t| {
+            t.viewer.scene().words.read == 0 && !t.shared.preferences().texts
+        });
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}

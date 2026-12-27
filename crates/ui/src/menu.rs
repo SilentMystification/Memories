@@ -100,6 +100,8 @@ pub enum Choice {
     MergeGroup(u32),
     /// Shows what was merged into it.
     Merges(u32),
+    /// Copies what is written in this photo.
+    CopyText(usize),
     /// Shows the faces in this photo.
     Faces(usize),
     /// The camera of this photo had the wrong time.
@@ -137,6 +139,7 @@ pub const NEST: Id = 1720;
 pub const MERGE_GROUP: Id = 1729;
 pub const MERGES: Id = 1733;
 pub const FACES: Id = 1734;
+pub const COPY_TEXT: Id = 1736;
 const MORE: Id = 1724;
 pub const BRACKET: Id = 1721;
 pub const MERGE: Id = 1722;
@@ -312,6 +315,10 @@ impl Menu {
             let shown = scene.photo_at(index).filter(|_| many < 2);
             if shown.is_some_and(|photo| !faces_in(scene, photo).is_empty()) {
                 add(FACES, "Who is in this photo…", Choice::Faces(index));
+            }
+            let says = shown.is_some_and(|photo| scene.words.pages.contains_key(&photo));
+            if says && !cfg!(any(target_os = "android", target_os = "ios")) {
+                add(COPY_TEXT, "Copy the text in it", Choice::CopyText(index));
             }
             add(NOTE, &format!("Note about {what}…"), Choice::Note(index));
             add(STATUS, &format!("Status of {what}…"), Choice::Status(index));

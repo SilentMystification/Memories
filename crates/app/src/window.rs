@@ -543,6 +543,12 @@ impl App {
             match action {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
+                Action::Copy(text) => {
+                    if let Err(error) = platform::copy(text) {
+                        let text = format!("The text cannot be copied: {error}");
+                        running.shared.report_problem(&text);
+                    }
+                }
                 Action::PickFolder(target) => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {

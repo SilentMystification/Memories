@@ -100,6 +100,8 @@ pub struct Shared {
     of_bursts: HashSet<ViewId>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
+    /// The same for the one that reads text.
+    pub(crate) text_model: Option<FaceModelNews>,
     /// Who faces probably are.
     pub(crate) people: Arc<PeopleGuess>,
     originals_sent: HashSet<(PhotoId, Source)>,
@@ -190,6 +192,7 @@ impl Shared {
             screens: Vec::new(),
             of_bursts: HashSet::new(),
             face_model: None,
+            text_model: None,
             people: Arc::default(),
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
@@ -496,6 +499,11 @@ impl Shared {
     }
 
     /// For tests.
+    #[doc(hidden)]
+    pub fn search(&self, text: &str) {
+        self.engine.search(text);
+    }
+
     #[doc(hidden)]
     pub fn edit(&self, photos: Vec<PhotoId>, edit: Edit) {
         self.engine
@@ -872,6 +880,14 @@ impl Shared {
                     }
                     self.face_model = Some(news);
                 }
+                Event::TextModel(news) => {
+                    if let (FaceModelNews::Failed(why), true) = (&news, self.preferences.texts) {
+                        let text =
+                            format!("The model that reads text cannot be used, because {why}");
+                        self.notices.problem(&text);
+                    }
+                    self.text_model = Some(news);
+                }
                 Event::People(people) => {
                     for window in windows.iter_mut() {
                         window.people_guessed(&people);
@@ -1010,6 +1026,18 @@ impl Shared {
             _ => self.engine.look_for_update(),
         }
         false
+    }
+
+    /// What the button about the model that reads text does.
+    pub(crate) fn go_on_with_text_model(&mut self) {
+        match &self.text_model {
+            Some(FaceModelNews::Loading(_)) => self.engine.stop_text_model(),
+            Some(FaceModelNews::Ready) => {}
+            _ => {
+                self.engine.fetch_text_model();
+                self.text_model = Some(FaceModelNews::Loading(0.0));
+            }
+        }
     }
 
     /// What the button about the model for faces does.

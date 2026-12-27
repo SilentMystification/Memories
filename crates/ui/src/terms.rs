@@ -29,7 +29,7 @@ pub enum Piece {
 }
 
 /// Filters to suggest, and what they are for. Others can be typed as well.
-pub const MEANINGS: [(&str, &str); 19] = [
+pub const MEANINGS: [(&str, &str); 20] = [
     ("camera", "Filter: which camera"),
     ("lens", "Filter: which lens"),
     ("near", "Filter: around a place, such as near:paris,50km"),
@@ -40,6 +40,7 @@ pub const MEANINGS: [(&str, &str); 19] = [
     ("group", "Filter: only groups"),
     ("folder", "Filter: which folder"),
     ("file", "Filter: name of the file"),
+    ("text", "Filter: words that are written in photos"),
     ("note", "Filter: words in your notes"),
     ("caption", "Filter: words in captions"),
     ("status", "Filter: to edit, done, printed"),
@@ -61,7 +62,7 @@ fn icon(filter: &str) -> Icon {
         "camera" | "device" => Icon::Camera,
         "lens" => Icon::Lens,
         "folder" | "file" | "path" | "import" | "imported" | "imports" => Icon::Folder,
-        "note" | "notes" | "caption" | "title" => Icon::Note,
+        "note" | "notes" | "caption" | "title" | "text" | "says" => Icon::Note,
         "stars" | "star" | "rating" => Icon::Star,
         "is" | "flag" | "status" => Icon::Check,
         "mp" | "megapixels" | "mb" | "size" | "width" | "height" => Icon::ShowAll,

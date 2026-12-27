@@ -60,6 +60,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// Seconds that the first frame after a pause moves things on.
+/// Of the pen that marks what was searched for.
+const WRITTEN: Color = [1.0, 0.8, 0.1, 1.0];
 const FIRST_STEP: f64 = 1.0 / 60.0;
 /// Longest step, in seconds. Down to four frames per second, movement keeps its
 /// speed.
@@ -104,6 +106,8 @@ fn fitting_scale([w, h]: [f32; 2], system: f32) -> f32 {
 /// What only the window system can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Put this text where other programs can paste it.
+    Copy(String),
     /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
     /// is the new location of that folder.
     PickFolder(Option<FolderId>),
@@ -211,6 +215,8 @@ pub struct Viewer {
     insets: [f32; 4],
     /// It shows all shots of one burst.
     of_burst: bool,
+    /// Where the words that were searched for are, by photo. For this scene.
+    written: HashMap<PhotoId, Vec<[Point; 4]>>,
     /// See [`Viewer::set_room`].
     room: Option<[f32; 2]>,
     /// Parts of the window beyond the edge of the screen, in the same order.
@@ -359,6 +365,7 @@ impl Viewer {
             size,
             scale,
             insets: [0.0; 4],
+            written: HashMap::new(),
             room: None,
             off_screen: [0.0; 4],
             windows: true,
@@ -695,6 +702,7 @@ impl Viewer {
                 picker.found(&scene);
             }
         }
+        self.written.clear();
         self.choosing.renew(&scene);
         self.terms = Terms::new(&scene.snapshot.fields);
         if let Some(own) = &mut self.merges {
@@ -2429,6 +2437,7 @@ impl Viewer {
                 }
             }
             Answer::ForgetFaces => shared.engine.forget_faces(),
+            Answer::ForgetTexts => shared.engine.forget_texts(),
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
@@ -2919,6 +2928,13 @@ impl Viewer {
                 self.pick(Purpose::MergeInto(value), title, String::new());
             }
             Choice::Merges(value) => self.open_merges(value),
+            Choice::CopyText(index) => {
+                let page = self.scene.words.pages.get(&self.scene.photo_id(index));
+                if let Some(page) = page {
+                    self.actions.push(Action::Copy(page.text()));
+                    self.show_message("The text is copied".into());
+                }
+            }
             Choice::Faces(index) => {
                 let photo = self.scene.photo_id(index);
                 self.open_people(shared, Some(photo));
@@ -3593,6 +3609,7 @@ impl Viewer {
         let shapes_below = self.shapes.list.len() as u32;
         self.draw_troubles(shared);
         self.draw_copies(shared);
+        self.draw_written();
         self.draw_marks(shared);
         self.draw_kinds(shared);
         self.draw_selection(shared);
@@ -4263,6 +4280,48 @@ impl Viewer {
         }
     }
 
+    /// Marks the words that were searched for where they are written, as with a pen.
+    fn draw_written(&mut self) {
+        let (s, zoom) = (self.scale, self.camera.view.zoom as f32);
+        if self.scene.search.is_empty() || self.scene.words.pages.is_empty() || zoom < 100.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let photo = self.scene.photo_id(index);
+            let scene = &self.scene;
+            let known = self.written.entry(photo);
+            let lines = known.or_insert_with(|| scene.written_at(photo)).clone();
+            if lines.is_empty() {
+                continue;
+            }
+            let quad = self.whole_photo(index);
+            let (sin, cos) = quad.angle.sin_cos();
+            let place = |[u, v]: [f32; 2]| {
+                let (x, y) = ((u - 0.5) * quad.size[0], (v - 0.5) * quad.size[1]);
+                [
+                    quad.center[0] + x * cos - y * sin,
+                    quad.center[1] + x * sin + y * cos,
+                ]
+            };
+            for line in lines {
+                // What was cut off cannot be marked.
+                let inside = |at: &[f32; 2]| at.iter().all(|side| (-0.02..=1.02).contains(side));
+                if !line.iter().all(inside) {
+                    continue;
+                }
+                let [a, b, c, d] = line.map(place);
+                let middle = |a: Point, b: Point| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let high = (d[0] - a[0]).hypot(d[1] - a[1]);
+                let (from, to) = (middle(a, d), middle(b, c));
+                self.shapes.line(from, to, high, alpha(WRITTEN, 0.3));
+                for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+                    self.shapes.line(from, to, 2.0 * s, WRITTEN);
+                }
+            }
+        }
+    }
+
     /// The control for 3D keeps clear of the labels of its photo.
     fn note_corner(&mut self, index: usize, pill: Rect) {
         if self
@@ -4860,6 +4919,8 @@ impl Viewer {
                 merged: merges::count(&self.scene),
                 screens: &shared.screens,
                 face_model: shared.face_model.as_ref(),
+                text_model: shared.text_model.as_ref(),
+                texts: [self.scene.words.read, self.scene.words.pages.len()],
                 faces: !self.scene.snapshot.photos.faces.is_empty(),
                 backups: &shared.backups,
             };
@@ -5037,6 +5098,14 @@ impl Viewer {
             }
             Some(Change::People) => self.open_people(shared, None),
             Some(Change::FaceModel) => shared.go_on_with_face_model(),
+            Some(Change::TextModel) => shared.go_on_with_text_model(),
+            Some(Change::ForgetTexts) => {
+                let ask = Ask::new("Delete the text of all photos?", "Keep")
+                    .text("What was read in them is deleted. The photos stay as they are")
+                    .text("It can be read again")
+                    .button("Delete", Answer::ForgetTexts);
+                self.ask(shared, ask);
+            }
             Some(Change::ForgetFaces) => {
                 let ask = Ask::new("Forget all faces?", "Keep")
                     .text("What was found and what you said about faces is deleted")
