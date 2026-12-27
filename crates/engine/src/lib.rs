@@ -193,6 +193,10 @@ pub struct Preferences {
     /// Distance between photos in percent of the usual one. One of
     /// [`Preferences::SPACINGS`].
     pub spacing: u8,
+    /// Looking for faces keeps at most this share of the processors busy, in percent.
+    pub processor_limit: u8,
+    /// And recognition lets a graphics card work at most this share of the time.
+    pub card_limit: u8,
     /// Name of the background theme. Only the UI interprets it.
     pub theme: String,
     /// Family of the font that the user chose. Empty for the usual one of the system.
@@ -293,6 +297,8 @@ impl Preferences {
     /// From loose to close together. Even at the last one, photos at rest do not
     /// overlap.
     pub const SPACINGS: [u8; 7] = [120, 110, 100, 90, 80, 70, 65];
+    /// What the limits for recognition can be, in percent. 100 is no limit.
+    pub const LIMITS: [u8; 5] = [25, 50, 75, 90, 100];
 
     pub fn moves(&self) -> bool {
         self.motion && !self.still
@@ -309,6 +315,8 @@ impl Default for Preferences {
             settings: Settings::default(),
             criteria: vec![Criterion::Year, Criterion::Day],
             spacing: 100,
+            processor_limit: 90,
+            card_limit: 90,
             theme: "Midnight".into(),
             font: String::new(),
             bursts: true,

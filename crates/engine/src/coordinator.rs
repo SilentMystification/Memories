@@ -558,6 +558,7 @@ struct Coordinator {
     /// How many are looked at now, and how many at most.
     looking: usize,
     most_looking: usize,
+    cores: usize,
     /// Batches with something new since people were guessed.
     faces_new: usize,
     people_due: bool,
@@ -815,6 +816,7 @@ pub(crate) fn run(
         answering(),
     );
 
+    memories_nets::limit_cards(preferences.card_limit);
     Coordinator {
         events,
         catalog,
@@ -823,7 +825,7 @@ pub(crate) fn run(
         work,
         headers,
         reads,
-        preferences,
+        preferences: preferences.clone(),
         asks_cards: mode != GpuImport::Off,
         import_limit: cores * 2,
         hands,
@@ -915,7 +917,8 @@ pub(crate) fn run(
         finding_unseen: false,
         to_look: VecDeque::new(),
         looking: 0,
-        most_looking: (cores * 9 / 10).max(1),
+        most_looking: looking(cores, preferences.processor_limit),
+        cores,
         faces_new: 0,
         people_due: false,
         guessing_people: false,
@@ -1048,6 +1051,12 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
         let criteria = criteria.filter(|criterion| !matches!(criterion, Criterion::Inner(..)));
         out.criteria = criteria.take(MOST_CRITERIA).collect();
     }
+    let limit = |name| {
+        let found = number(name).and_then(|n| u8::try_from(n).ok());
+        found.filter(|n| Preferences::LIMITS.contains(n))
+    };
+    out.processor_limit = limit("processor_limit").unwrap_or(out.processor_limit);
+    out.card_limit = limit("card_limit").unwrap_or(out.card_limit);
     let spacing = number("spacing").and_then(|n| u8::try_from(n).ok());
     if let Some(spacing) = spacing.filter(|n| Preferences::SPACINGS.contains(n)) {
         out.spacing = spacing;
@@ -3266,6 +3275,8 @@ impl Coordinator {
         let texts = old.texts != now.texts;
         let cards = old.spared_gpus != now.spared_gpus;
         let (people, reads) = (now.people, now.texts);
+        memories_nets::limit_cards(now.card_limit);
+        self.most_looking = looking(self.cores, now.processor_limit);
         if cards {
             self.hands.choose(now.spared_gpus.clone());
         }
@@ -3295,6 +3306,8 @@ impl Coordinator {
             ("cameras", cameras::rules_text(&new.cameras)),
             ("criteria", layout_name(&new.criteria)),
             ("spacing", new.spacing.to_string()),
+            ("processor_limit", new.processor_limit.to_string()),
+            ("card_limit", new.card_limit.to_string()),
             ("theme", new.theme.clone()),
             ("font", new.font.clone()),
             ("group_bursts", new.bursts.to_string()),
@@ -4175,4 +4188,9 @@ fn priority(want: &Want) -> Priority {
     } else {
         Priority::Visible
     }
+}
+
+/// How many photos are looked at for faces at once.
+fn looking(cores: usize, percent: u8) -> usize {
+    (cores * usize::from(percent) / 100).max(1)
 }

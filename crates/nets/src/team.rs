@@ -14,8 +14,18 @@
 use crate::Net;
 use memories_gpu::Gpu;
 use memories_log::{info, warn};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+
+/// How much of the time a graphics card may work, from 1 to 100.
+static CARD_SHARE: AtomicU32 = AtomicU32::new(100);
+const LONGEST_REST: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Limits the share of the time in which a graphics card works for these networks.
+pub fn limit_cards(percent: u8) {
+    CARD_SHARE.store(percent.into(), Ordering::Relaxed);
+}
 
 /// How much a card may differ, in parts of the largest number of a result.
 const NEAR: f32 = 0.01;
@@ -235,7 +245,13 @@ impl Team {
             at,
             then: None,
         };
+        let began = Instant::now();
         let found = self.members[at].compute(shape, values);
+        // Under a limit the card rests after each piece of work, for as long as the limit says.
+        let share = CARD_SHARE.load(Ordering::Relaxed).clamp(1, 100);
+        if share < 100 {
+            std::thread::sleep((began.elapsed() * (100 - share) / share).min(LONGEST_REST));
+        }
         if let Err(error) = &found {
             warn!("{} on {}: {error}", self.name, self.members[at].name());
             turn.then = Some(State::Out);

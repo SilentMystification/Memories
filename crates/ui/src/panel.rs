@@ -201,6 +201,7 @@ const REMEMBER: Id = 1765;
 const UPDATES: Id = 1766;
 const UPDATE: Id = 1767;
 const PEOPLE: Id = 1768;
+const LIMIT: Id = 4340;
 const FACE_MODEL: Id = 1769;
 const FORGET_FACES: Id = 1662;
 /// One for each of [`FACE_MODELS`].
@@ -846,6 +847,32 @@ impl Panel {
                 }
                 y += toggle.h + gap;
                 if preferences.people {
+                    let steps = Preferences::LIMITS;
+                    for (i, (name, now)) in [
+                        ("Processor", preferences.processor_limit),
+                        ("Graphics", preferences.card_limit),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    {
+                        let text = match now {
+                            100 => format!("{name}: all"),
+                            some => format!("{name}: {some} %"),
+                        };
+                        let at = steps.iter().position(|step| *step == now).unwrap_or(0);
+                        let place = [left, y, width];
+                        let id = LIMIT + i as Id;
+                        let chosen = labeled_slider(ui, id, place, &text, steps.len(), at);
+                        if chosen != at {
+                            let mut new = preferences.clone();
+                            match i {
+                                0 => new.processor_limit = steps[chosen],
+                                _ => new.card_limit = steps[chosen],
+                            }
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += target + gap;
+                    }
                     ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
                     y += 20.0 * s;
                     let own = face_model(&preferences.face_model);

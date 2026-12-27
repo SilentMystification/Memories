@@ -8,7 +8,7 @@ mod onnx;
 mod plan;
 mod team;
 
-pub use team::{Cards, Team};
+pub use team::{limit_cards, Cards, Team};
 
 use memories_gpu::{wgpu, Gpu};
 use onnx::Graph;
