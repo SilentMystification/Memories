@@ -43,8 +43,8 @@ pub use sources::{Given, Source};
 pub use texts::{Texts, LONGEST_NOTE};
 pub use unions::{Step, Union};
 pub use writer::{
-    source_key, Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, RawFile, Relink,
-    Reply, Unlocated,
+    source_key, Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, Paths, RawFile,
+    Relink, Reply, Unlocated,
 };
 
 #[derive(Clone, Debug)]

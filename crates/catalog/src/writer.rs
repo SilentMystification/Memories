@@ -244,7 +244,12 @@ pub struct Catalog {
     snapshot: Arc<RwLock<Snapshot>>,
     /// For queries that need no ordering with writes.
     reader: Mutex<Connection>,
+    /// The paths as last read, and the photos that they are of.
+    paths: Mutex<Option<(Arc<Columns>, Paths)>>,
 }
+
+/// Each photo with its path inside its folder.
+pub type Paths = Arc<Vec<(PhotoId, String)>>;
 
 pub(crate) struct Writer {
     pub db: Connection,
@@ -355,7 +360,23 @@ impl Catalog {
             writer: Some(thread),
             snapshot,
             reader: Mutex::new(reader),
+            paths: Mutex::default(),
         })
+    }
+
+    /// As [`Catalog::paths`], but read only when photos have changed since the last time.
+    /// For what asks at each letter that is typed.
+    pub fn shared_paths(&self) -> Result<Paths, Error> {
+        let photos = self.snapshot().photos;
+        let mut kept = self.paths.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((of, paths)) = &*kept {
+            if Arc::ptr_eq(of, &photos) {
+                return Ok(paths.clone());
+            }
+        }
+        let paths = Arc::new(self.paths()?);
+        *kept = Some((photos, paths.clone()));
+        Ok(paths)
     }
 
     /// The latest published state.

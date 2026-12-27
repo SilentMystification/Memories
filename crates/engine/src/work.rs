@@ -719,7 +719,7 @@ impl Context {
                     missing,
                     unchecked,
                 } = scene::build(request.clone(), (&kept.0, &kept.1), &self.reader, &|| {
-                    self.catalog.paths().unwrap_or_default()
+                    self.catalog.shared_paths().unwrap_or_default()
                 });
                 self.done(Command::LayoutReady {
                     scene: Arc::new(scene),
@@ -765,7 +765,7 @@ impl Context {
                 self.done(Command::DuplicatesFound(found));
             }
             Work::Examples(snapshot, today, habits) => {
-                let files = || self.catalog.paths().unwrap_or_default();
+                let files = || self.catalog.shared_paths().unwrap_or_default();
                 let spots = spots(snapshot);
                 let words = self.desk.words();
                 let facts = Facts {

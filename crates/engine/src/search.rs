@@ -20,11 +20,10 @@ use crate::reading::{self, folded};
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
-use memories_core::PhotoId;
 use std::collections::{HashMap, HashSet};
 
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
-pub(crate) type Files<'a> = &'a dyn Fn() -> Vec<(PhotoId, String)>;
+pub(crate) type Files<'a> = &'a dyn Fn() -> memories_catalog::Paths;
 
 pub const IS: [&str; 18] = [
     "written",
@@ -726,6 +725,8 @@ struct Search<'a> {
     /// Keys of the places of all photos, at each level.
     places: Option<Vec<Vec<Option<i64>>>>,
     paths: Option<Vec<String>>,
+    /// All paths as read, at most once for each search.
+    read: Option<memories_catalog::Paths>,
 }
 
 /// Finds all photos if nothing was typed.
@@ -735,6 +736,7 @@ pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
         files,
         places: None,
         paths: None,
+        read: None,
     };
     let query = parse(text);
     let rows = search.run(&query);
@@ -848,6 +850,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
         files,
         places: None,
         paths: None,
+        read: None,
     };
     let mut out: Vec<Example> = Vec::new();
     let finds = |search: &mut Search, text: &str| {
@@ -1363,9 +1366,9 @@ impl Search<'_> {
             let files = self.files;
             let paths = self.paths.get_or_insert_with(|| {
                 let mut paths = vec![String::new(); photos.len()];
-                for (photo, path) in files() {
-                    if let Some(row) = photos.position(photo) {
-                        paths[row] = path;
+                for (photo, path) in files().iter() {
+                    if let Some(row) = photos.position(*photo) {
+                        paths[row] = path.clone();
                     }
                 }
                 paths
@@ -1474,12 +1477,31 @@ impl Search<'_> {
             kinds.push(places.map(|(n, c)| Hint::new(filter, n, c)).collect());
         }
         if asked(&["folder"]) {
-            let folders = snapshot.folders.iter().filter_map(|folder| {
+            // The folders that were added, and each folder inside them.
+            let roots = snapshot.folders.iter().filter_map(|folder| {
                 let name = folder.path.file_name()?.to_string_lossy().into_owned();
-                let count = photos.folder.iter().filter(|id| **id == folder.id).count();
-                fits(&name).then(|| Hint::new("folder", name, count as u32))
+                Some((folder.id, name))
             });
-            kinds.push(folders.collect());
+            let roots: HashMap<_, String> = roots.collect();
+            let read = self.read.get_or_insert_with(self.files);
+            let mut counts: HashMap<&str, u32> = HashMap::new();
+            for (photo, path) in read.iter() {
+                let Some(row) = photos.position(*photo) else {
+                    continue;
+                };
+                let inside = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+                let root = roots.get(&photos.folder[row]).map(String::as_str);
+                let mut last: Vec<&str> = Vec::new();
+                for name in root.into_iter().chain(inside.split('/')) {
+                    // A photo counts once for each name.
+                    if !name.is_empty() && !last.contains(&name) {
+                        last.push(name);
+                        *counts.entry(name).or_default() += 1;
+                    }
+                }
+            }
+            let found = counts.into_iter().filter(|(name, _)| fits(name));
+            kinds.push(found.map(|(n, c)| Hint::new("folder", n, c)).collect());
         }
         let digits = word.text.bytes().all(|b| b.is_ascii_digit());
         if asked(&["year", "date", "taken"]) && digits && (!any || word.text.len() <= 4) {
@@ -1579,6 +1601,7 @@ mod tests {
     use crate::trips::Trips;
     use memories_catalog::{Columns, Device, Field, Fields, Folder, Snapshot, Value};
     use memories_core::FolderId;
+    use memories_core::PhotoId;
     use memories_testkit::Rng;
     use std::sync::Arc;
 
@@ -1702,7 +1725,7 @@ mod tests {
         let files = || {
             let names = ["2019/Trip/IMG_1234.jpg", "b.jpg", "c.jpg", "Scans/old.jpg"];
             let ids = (1..).map(PhotoId);
-            ids.zip(names.map(str::to_owned)).collect()
+            Arc::new(ids.zip(names.map(str::to_owned)).collect())
         };
         let facts = Facts {
             snapshot,
@@ -1763,7 +1786,7 @@ mod tests {
         for text in ["anna", "tokyo", "tokyo", "berlin 2022", "berlin 2022"] {
             habits.add(text, 0);
         }
-        let found = examples(facts, &Vec::new, &habits, 1);
+        let found = examples(facts, &Default::default, &habits, 1);
         let texts: Vec<&str> = found.iter().map(|example| &*example.text).collect();
         // Nothing in Tokyo, however often one looks for it.
         assert_eq!(texts[..2], ["berlin 2022", "anna"]);
@@ -1783,7 +1806,7 @@ mod tests {
         // Over some openings, everything that there is gets its turn, also in combination.
         let mut all = std::collections::HashSet::new();
         for seed in 0..40 {
-            let found = examples(facts, &Vec::new, &habits, seed * 7919);
+            let found = examples(facts, &Default::default, &habits, seed * 7919);
             all.extend(found.into_iter().map(|example| example.text));
         }
         for text in ["Holiday", "\"Canon EOS R5\"", "is:portrait"] {
@@ -1806,7 +1829,7 @@ mod tests {
             snapshot: &empty,
             ..facts
         };
-        assert_eq!(examples(facts, &Vec::new, &habits, 1), []);
+        assert_eq!(examples(facts, &Default::default, &habits, 1), []);
     }
 
     fn rows(text: &str) -> Vec<usize> {
@@ -2322,7 +2345,7 @@ mod tests {
                 if words.count() > MOST_TERMS {
                     continue;
                 }
-                let found = find(facts, &Vec::new, &text).rows;
+                let found = find(facts, &Default::default, &text).rows;
                 let expected: Vec<bool> = photos.iter().map(&fits).collect();
                 let wrong = (0..photos.len()).find(|row| found[*row] != expected[*row]);
                 assert_eq!(wrong, None, "{text}");
@@ -2625,7 +2648,7 @@ mod tests {
             "berlln",
         ] {
             let start = std::time::Instant::now();
-            let found = find(facts, &Vec::new, text).rows;
+            let found = find(facts, &Default::default, text).rows;
             let count = found.iter().filter(|found| **found).count();
             println!("{text}: {count} photos in {:?}", start.elapsed());
         }
