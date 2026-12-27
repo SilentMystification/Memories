@@ -4,6 +4,7 @@
 - The user: "It is correct but do not waste time over testing", on pushing each finished and tested item to `main` without a new question. "You are requiring too much feedback. Get the work done and don't stop".
 - Item 7, first part: the menu of a photo has "Device that took this photo…", an own field "Device name" with one value for each photo (search finds it). Left: names from serial numbers and from the import source.
 - CI of `main` failed in each finished run since at least 08:35, so no release was made. Look at the run after a push.
+- CI tests pass again and `main` released at `df6a2e7`. Watch CI with `gh api`; `gh release list` does not work here.
 - Fixed and on `main`: thumbnails that failed while a drive was away are made when it returns. Two tests that were out of date (the full disk warns now; a damaged photo has a notice).
 - The stash of the earlier session is gone with its container.
 - The newest preferences of the user: never push without explicit approval, and no attribution to an assistant in commits or pull requests. They replace the older lines below that say otherwise.
