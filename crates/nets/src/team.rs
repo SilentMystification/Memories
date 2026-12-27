@@ -414,11 +414,15 @@ mod tests {
 
     impl Try {
         fn new(cards: Vec<Pretended>) -> Self {
+            Self::patient(cards, 300 * MS)
+        }
+
+        fn patient(cards: Vec<Pretended>, most: Duration) -> Self {
             let cards: Vec<_> = cards.into_iter().map(Arc::new).collect();
             let members = cards.iter().map(|card| Box::new(card.clone()) as Box<_>);
             let patience = Patience {
-                trial: 300 * MS,
-                run: 300 * MS,
+                trial: most,
+                run: most,
                 look: 10 * MS,
             };
             Self {
@@ -430,11 +434,12 @@ mod tests {
         }
 
         /// For cards that must pass their trial: a busy machine can make their short times
-        /// several times longer, and then they would be slower than this processor.
+        /// several times longer, and then they would be slower than this processor, or be taken
+        /// for stuck.
         fn slow_processor(cards: Vec<Pretended>) -> Self {
             Self {
                 processor: 200 * MS,
-                ..Self::new(cards)
+                ..Self::patient(cards, 10_000 * MS)
             }
         }
 
