@@ -288,7 +288,7 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 
 ## 2026-12-27, evening: state after the cloud session
 - On `main`: camera serial names (format 31), writing corrected times and "Put old dates back…", time correction of groups, limits for recognition, restart after a lost graphics card, no import while the drive of a library folder is away, photos from a phone over USB (Windows, read only) with its name as device name.
-- **Not on `main`:** Dolby Digital sound in the player. Three fixes failed on GitHub; the video code is back to "plays without sound, and says so". See `docs/handoff.md`.
+- Dolby Digital sound in the player ("I just want it to work"): a second, sound-only player beside the pictures. On `main`, never heard yet: GitHub has no sound device.
 - **Search by what a photo shows:** the user wants a model proposed first. No code yet.
 - Never tried on real devices: phone import, restart after a lost card, writing and putting back dates on real camera files (use copies first).
 - To delete by hand on GitHub (the proxy refuses): `claude/drive-thumbnails`, `claude/serial-names`. The `dev/` branches hold temporary probes and are not merged.
