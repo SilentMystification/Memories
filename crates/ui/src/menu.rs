@@ -95,6 +95,8 @@ pub enum Choice {
     Lens(usize),
     Note(usize),
     Status(usize),
+    /// Moves the time of photos, all by the same amount.
+    CorrectTime(usize),
     /// Says which of several devices of one model it was.
     DeviceName(usize),
     ExportPhoto(usize, ExportFormat),
@@ -206,6 +208,7 @@ pub const LENS: Id = 1725;
 pub const FIND_ORIGINAL: Id = 1728;
 pub const NOTE: Id = 1726;
 pub const STATUS: Id = 1727;
+pub const CORRECT_TIME: Id = 1791;
 pub const DEVICE_NAME: Id = 1790;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
@@ -439,6 +442,11 @@ impl Menu {
             add(STATUS, &format!("Status of {what}…"), Choice::Status(index));
             let label = format!("Device that took {what}…");
             add(DEVICE_NAME, &label, Choice::DeviceName(index));
+            // One photo has the clock of its camera to correct, further down.
+            if many > 1 {
+                let label = format!("Correct the time of {what}…");
+                add(CORRECT_TIME, &label, Choice::CorrectTime(index));
+            }
             if !video && index < scene.layout.photos.len() {
                 let chosen = || {
                     let photos = &scene.snapshot.photos;

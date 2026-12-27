@@ -65,6 +65,9 @@ pub enum Purpose {
     Faces(Vec<u32>),
     /// Says when they were taken.
     Taken(Vec<PhotoId>, bool),
+    /// Moves the time of these photos by the same amount. With the time of the one that
+    /// was pointed at, if it has one, and whether the user has said a time before.
+    Time(Vec<PhotoId>, Option<i64>, bool),
     /// Says with which lens they were taken, one of these names. `true` if the user has said
     /// it before.
     Lens(Vec<PhotoId>, Vec<String>, bool),
@@ -563,8 +566,70 @@ fn suggest_people(known: &Fields, faces: &[u32], text: &str) -> Vec<Suggestion> 
     out
 }
 
+/// Seconds of a text such as "+1h", "-30m" or "+1d2h30m".
+fn parse_shift(text: &str) -> Option<i64> {
+    let text: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let (sign, rest) = match text.strip_prefix('+') {
+        Some(rest) => (1, rest),
+        None => (-1, text.strip_prefix('-')?),
+    };
+    let mut sum: i64 = 0;
+    let mut number = String::new();
+    for c in rest.chars() {
+        if c.is_ascii_digit() {
+            number.push(c);
+            continue;
+        }
+        let unit = match c.to_ascii_lowercase() {
+            'd' => 86_400,
+            'h' => 3_600,
+            'm' => 60,
+            's' => 1,
+            _ => return None,
+        };
+        let count: i64 = std::mem::take(&mut number).parse().ok()?;
+        sum = sum.checked_add(count.checked_mul(unit)?)?;
+    }
+    (number.is_empty() && sum != 0).then_some(sign * sum)
+}
+
+/// A shift, or the right time of the photo that was pointed at.
+fn suggest_correction(
+    photos: &[PhotoId],
+    taken: Option<i64>,
+    told: bool,
+    text: &str,
+) -> Vec<Suggestion> {
+    // Without a time there is nothing to move, only one to give.
+    let Some(taken) = taken else {
+        return suggest_dates(photos, told, text);
+    };
+    let right = parse_time(text, taken).filter(|_| !text.trim().is_empty());
+    let by = parse_shift(text).or(right.map(|right| right - taken));
+    match by.filter(|by| *by != 0) {
+        Some(by) => suggest_dates(photos, told, &shift_input(by)),
+        None => suggest_dates(photos, told, ""),
+    }
+}
+
+/// As `parse_shift` reads it.
+fn shift_input(by: i64) -> String {
+    let sign = if by < 0 { '-' } else { '+' };
+    format!("{sign}{}s", by.unsigned_abs())
+}
+
 fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
     let mut out = Vec::new();
+    if let Some(by) = parse_shift(text) {
+        let which = match photos.len() {
+            1 => "1 photo".to_owned(),
+            count => format!("All {count} photos"),
+        };
+        let label = format!("{which} {}", shift_text(by));
+        let answer = Answer::Tell(photos.to_vec(), Telling::Later(by));
+        out.push(Suggestion::of(label, "", answer));
+        return out;
+    }
     // A day is enough for old photos.
     let whole = format!("{} 12:00", text.trim());
     match parse_time(text, 0).or_else(|| parse_time(&whole, 0)) {
@@ -577,7 +642,7 @@ fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> 
             out.push(Suggestion::of(label, "", answer));
         }
         _ => {
-            let label = "Please write it like 1998-07-04".into();
+            let label = "Please write it like 1998-07-04, or +1h to move all".into();
             out.push(Suggestion::of(label, "", Answer::Search(text.into())));
         }
     }
@@ -848,6 +913,9 @@ impl Picker {
             Purpose::MergeInto(value) => suggest_merging(known, *value, &self.text),
             Purpose::Faces(faces) => suggest_people(known, faces, &self.text),
             Purpose::Taken(photos, told) => suggest_dates(photos, *told, &self.text),
+            Purpose::Time(photos, taken, told) => {
+                suggest_correction(photos, *taken, *told, &self.text)
+            }
             Purpose::Search => self.suggest_searches(),
             Purpose::ForgetSearches => suggest_forgetting(),
             Purpose::Lens(photos, names, told) => suggest_lenses(photos, names, *told, &self.text),
@@ -998,7 +1066,8 @@ impl Picker {
             | Purpose::Lens(..)
             | Purpose::Status(..)
             | Purpose::DeviceName(..)
-            | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
+            | Purpose::Taken(..)
+            | Purpose::Time(..) => self.suggestions.get(row)?.answer.clone(),
             // An empty one takes it away.
             Purpose::Note(photos) => Some(Answer::Note(photos.clone(), self.text.clone())),
             Purpose::SaveSearch(text) => {
@@ -1110,6 +1179,7 @@ impl Picker {
                 Purpose::Taken(..) => "Such as 1998-07-04 14:30",
                 Purpose::Lens(..) => "Name, or for example canon 50mm",
                 Purpose::Note(_) => "Only in the library, never in the file",
+                Purpose::Time(..) => "The right time, or a shift such as +1h",
                 Purpose::Status(..) => "Name, also a new one",
                 Purpose::DeviceName(..) => "Such as Anna's iPhone 13",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
@@ -1537,5 +1607,19 @@ mod tests {
         assert_eq!(picker.answer(), assign("Person", "Romana"));
         picker.select(false);
         assert_eq!(picker.answer(), assign("Person", "Romana"), "only one");
+    }
+}
+
+#[cfg(test)]
+mod shift_tests {
+    use super::parse_shift;
+
+    #[test]
+    fn a_shift_has_a_sign_and_units() {
+        assert_eq!(parse_shift("+1h"), Some(3600));
+        assert_eq!(parse_shift("- 1d 2h 30m"), Some(-95_400));
+        for no in ["1h", "+1", "+h", "+0h", "2024-06-03", "+99999999999999999d"] {
+            assert_eq!(parse_shift(no), None, "{no}");
+        }
     }
 }

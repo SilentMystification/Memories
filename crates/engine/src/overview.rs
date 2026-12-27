@@ -102,6 +102,10 @@ pub enum Telling {
     /// When the first of the photos was taken; the others follow in their order, a minute
     /// apart. `None` for what the files say.
     Taken(Option<i64>),
+    /// Each was taken so many seconds later than the program has it, or earlier if the
+    /// number is below zero. So the time between them stays. A photo without a date stays
+    /// without one.
+    Later(i64),
     /// The name of a lens. `None` for what the files say.
     Lens(Option<String>),
 }
@@ -133,6 +137,19 @@ pub(crate) fn plan(
                     device: named,
                     ..before
                 },
+                Telling::Later(by) => {
+                    let row = photos.position(file).expect("filtered above");
+                    let taken = photos.taken[row];
+                    let known = taken != NO_DATE;
+                    Fact {
+                        taken: if known {
+                            Some(taken.saturating_add(*by))
+                        } else {
+                            before.taken
+                        },
+                        ..before
+                    }
+                }
                 Telling::Lens(_) => Fact {
                     lens: named,
                     ..before

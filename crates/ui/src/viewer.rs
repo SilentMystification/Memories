@@ -3242,6 +3242,27 @@ impl Viewer {
         self.pick(Purpose::Status(photos, field, given), title, String::new());
     }
 
+    /// Asks by how much the time of the chosen photos was wrong.
+    fn pick_shift(&mut self, index: usize) {
+        let photos = self.acted_on(index);
+        let known = &self.scene.snapshot.photos;
+        let told = photos
+            .iter()
+            .any(|photo| known.fact(*photo).taken.is_some());
+        let pointed = known.position(self.scene.photo_id(index));
+        let taken = pointed.map(|row| known.taken[row]);
+        let taken = taken.filter(|taken| *taken != memories_engine::NO_DATE);
+        let title = match taken {
+            Some(taken) => format!(
+                "This photo says {}. When was it?",
+                memories_engine::time_text(taken)
+            ),
+            None => "When was this photo taken?".into(),
+        };
+        let purpose = Purpose::Time(photos, taken, told);
+        self.pick(purpose, title, String::new());
+    }
+
     fn pick_device_name(&mut self, index: usize) {
         let photos = self.acted_on(index);
         let known = &self.scene.snapshot.fields;
@@ -3484,6 +3505,7 @@ impl Viewer {
             Choice::Note(index) => self.pick_note(index),
             Choice::Status(index) => self.pick_status(index),
             Choice::DeviceName(index) => self.pick_device_name(index),
+            Choice::CorrectTime(index) => self.pick_shift(index),
             Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);

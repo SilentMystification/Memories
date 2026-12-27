@@ -1845,7 +1845,7 @@ impl Coordinator {
         if result.is_ok() {
             let what = match telling {
                 Telling::Camera(_) => "Camera",
-                Telling::Taken(_) => "Date",
+                Telling::Taken(_) | Telling::Later(_) => "Date",
                 Telling::Lens(_) => "Lens",
             };
             let name = match count {

@@ -5017,3 +5017,30 @@ fn photos_are_given_as_jpeg_without_touching_them() {
     drop(ui);
     assert_eq!(listing(&photos), before, "the photos must not change");
 }
+
+#[test]
+fn the_time_of_several_photos_is_moved_together_and_not_in_their_files() {
+    use memories_engine::Telling;
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..3 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32);
+    }
+    let before = fs::read(photos.join("1.jpg")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let ids: Vec<PhotoId> = (0..3).map(|i| ui.scene.photo_id(i)).collect();
+    let times = |ui: &Ui| {
+        let photos = &ui.scene.snapshot.photos;
+        let at = |id: &PhotoId| photos.taken[photos.position(*id).unwrap()];
+        ids.iter().map(at).collect::<Vec<i64>>()
+    };
+    let old = times(&ui);
+    let later: Vec<i64> = old.iter().map(|taken| taken + 3600).collect();
+    ui.engine.tell(ids.clone(), Telling::Later(3600));
+    ui.until("they are later", |ui| times(ui) == later);
+    ui.engine.tell(ids.clone(), Telling::Later(-3600));
+    ui.until("and back", |ui| times(ui) == old);
+    assert_eq!(fs::read(photos.join("1.jpg")).unwrap(), before);
+}

@@ -9292,3 +9292,31 @@ fn identical_devices_get_names_and_a_photo_has_one() {
     }
     assert!(!named(&test, "Anna's iPhone"), "one name for each photo");
 }
+
+#[test]
+fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(0);
+    let taken = |t: &Test| {
+        let photos = &t.viewer.scene().snapshot.photos;
+        photos.taken[photos.position(photo).unwrap()]
+    };
+    let correct = |test: &mut Test, text: &str| {
+        test.input(Input::Key(Key::SelectAll));
+        test.rest();
+        test.menu(Mouse, test.viewer.photo_position(0));
+        // The entry "Correct the time of these photos".
+        test.tap_control(Mouse, 1791);
+        test.input(Input::Text(text.into()));
+        test.input(Input::Key(Key::Enter));
+    };
+    // These have no date yet, so they get one first.
+    correct(&mut test, "2000-01-01 10:00");
+    test.until("a date", |t| taken(t) != memories_engine::NO_DATE);
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    let old = taken(&test);
+    correct(&mut test, "+2h");
+    test.until("two hours later", |t| taken(t) == old + 7200);
+}
