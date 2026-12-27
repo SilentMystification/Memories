@@ -749,11 +749,16 @@ pub struct Example {
     pub times: u32,
     /// Higher for one that was searched for later. 0 if it only comes from the library.
     pub last: u64,
+    /// For an idea that narrows down another one of them: that one, whose words are in it.
+    pub within: Option<String>,
 }
 
 /// Most of those that the user has searched for, and of those from the library.
 const MOST_HABITS: usize = 12;
 const MOST_EXAMPLES: usize = 24;
+/// Ideas with a narrower one, and how many narrower ones are tried for each.
+const MOST_PAIRS: usize = 6;
+const MOST_NARROWED: usize = 8;
 /// Ideas that are tried until there are enough, and how long that may take. Each is a search
 /// through all photos.
 const MOST_TRIED: usize = 120;
@@ -851,6 +856,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
             },
             times: habit.times,
             last: habit.last,
+            within: None,
         });
     }
     let known = out.len();
@@ -946,10 +952,85 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
                 note,
                 times: 0,
                 last: 0,
+                within: None,
             });
         }
     }
+    pairs(
+        &mut search,
+        &shown,
+        [&subjects, &years],
+        &mut dice,
+        &mut out,
+    );
     out
+}
+
+/// Adds simple ideas, each with one that has its words and more, and finds less.
+fn pairs(
+    search: &mut Search,
+    shown: &[u32],
+    [subjects, years]: [&[Part]; 2],
+    dice: &mut Dice,
+    out: &mut Vec<Example>,
+) {
+    let part = |(text, note): (&str, &str)| (text.to_owned(), note.to_owned());
+    let alone = IDEA_FILTERS.iter().filter(|(text, _)| !text.contains(' '));
+    let alone: Vec<Part> = alone.map(|&(text, note)| part((text, note))).collect();
+    let narrower: Vec<Part> = NARROWER.iter().map(|&pair| part(pair)).collect();
+    let count = |search: &mut Search, text: &str| {
+        let found = search.run(&parse(text));
+        shown.iter().filter(|row| found[**row as usize]).count()
+    };
+    let example = |text: String, note: String, within: Option<String>| Example {
+        text,
+        note,
+        times: 0,
+        last: 0,
+        within,
+    };
+    let started = std::time::Instant::now();
+    let mut pairs = 0;
+    for _ in 0..MOST_PAIRS * 3 {
+        if pairs == MOST_PAIRS || started.elapsed() > LONGEST_TRY {
+            break;
+        }
+        let from = [subjects, years, &alone][dice.roll(3)];
+        let Some((simple, note)) = dice.of(from).cloned() else {
+            continue;
+        };
+        // One that was searched for is no idea any more, and each has one narrower one.
+        let same = |other: &Example| other.text.eq_ignore_ascii_case(&simple);
+        let is_used = |other: &Example| {
+            other.within.as_ref() == Some(&simple) || same(other) && other.times > 0
+        };
+        if out.iter().any(is_used) {
+            continue;
+        }
+        let all = count(search, &simple);
+        for _ in 0..MOST_NARROWED {
+            let from = [subjects, years, &narrower][dice.roll(3)];
+            let Some((more, what)) = dice.of(from) else {
+                continue;
+            };
+            let text = format!("{simple} {more}");
+            let taken = |other: &Example| other.text.eq_ignore_ascii_case(&text);
+            if more.eq_ignore_ascii_case(&simple) || out.iter().any(taken) {
+                continue;
+            }
+            let left = count(search, &text);
+            if left == 0 || left >= all {
+                continue;
+            }
+            if !out.iter().any(same) {
+                out.push(example(simple.clone(), note.clone(), None));
+            }
+            let note = format!("{note}, {}", what.to_lowercase());
+            out.push(example(text, note, Some(simple.clone())));
+            pairs += 1;
+            break;
+        }
+    }
 }
 
 fn last(query: &Query) -> Option<&Word> {
@@ -1583,7 +1664,19 @@ mod tests {
         let texts: Vec<&str> = found.iter().map(|example| &*example.text).collect();
         // Nothing in Tokyo, however often one looks for it.
         assert_eq!(texts[..2], ["berlin 2022", "anna"]);
-        assert!(texts.len() <= 2 + MOST_EXAMPLES);
+        assert!(texts.len() <= 2 + MOST_EXAMPLES + 2 * MOST_PAIRS);
+        // A narrower idea has the words of a simple one, and finds less of what that finds.
+        let narrower: Vec<_> = found
+            .iter()
+            .filter_map(|e| e.within.as_ref().map(|within| (within, &e.text)))
+            .collect();
+        assert!(!narrower.is_empty(), "{found:?}");
+        for (simple, complex) in narrower {
+            assert!(texts.contains(&simple.as_str()), "{simple}");
+            assert!(complex.starts_with(&format!("{simple} ")), "{complex}");
+            let (all, some) = (rows(simple), rows(complex));
+            assert!(some.len() < all.len() && some.iter().all(|row| all.contains(row)));
+        }
         // Over some openings, everything that there is gets its turn, also in combination.
         let mut all = std::collections::HashSet::new();
         for seed in 0..40 {
