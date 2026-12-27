@@ -5,7 +5,11 @@
 //! Files are untrusted. All that is read of one is limited, whatever it says.
 
 mod avi;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod dxva;
 mod h264;
+mod h265;
+pub mod heif;
 #[cfg(any(windows, test))]
 mod jumps;
 mod mp4;
@@ -90,19 +94,19 @@ pub fn picture(
     }
 }
 
-/// Whether the operating system can be asked for photos in the format of its videos, by
-/// [`still`].
+/// Whether [`still`] can work at all.
 pub const HAS_STILLS: bool = cfg!(windows);
 
-/// The picture in a HEIC file, upright and in its own colors, as the operating system decodes
-/// it. Not every computer has something for that. Takes a while, but not forever.
-pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<Picture, Failure> {
+/// Decodes a HEIC photo with the video decoder of the graphics card, which every usual one has.
+/// Nothing has to be installed for that. Not each file and card can do it, and it takes a while,
+/// but not forever.
+pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<heif::Planes, Failure> {
     #[cfg(windows)]
     return windows::still(file, stop);
     #[cfg(not(windows))]
     {
         let _ = (file, stop);
-        Err(Failure::Cannot("this system is not asked for HEIC".into()))
+        Err(Failure::Cannot("only done on Windows yet".into()))
     }
 }
 

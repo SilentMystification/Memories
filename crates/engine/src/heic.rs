@@ -1,20 +1,25 @@
-//! Who decodes HEIC photos: our own decoder on all processors, or that of the operating system,
-//! which can use the graphics card. The latter is not there on every computer, and on some it
-//! is slower or shows other colors. So both decode one photo, once, and the better one stays.
+//! Who decodes HEIC photos: the video decoder of the graphics card, or our own decoder on all
+//! processors. The first is not possible with each card and file, and on some it may be slower.
+//! So both decode one photo, once, and the better one stays. How H.265 is decoded is laid down
+//! exactly, so any other difference than rounding is an error, and then the card is not used.
 
 use memories_codec::image::{self, Rgba};
-use memories_log::info;
-use memories_video::Picture;
+use memories_log::{info, warn};
+use memories_video::heif::Planes;
 use std::sync::atomic::{AtomicU8, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 const UNKNOWN: u8 = 0;
 const TRYING: u8 = 1;
 const OWN: u8 = 2;
-const SYSTEM: u8 = 3;
+const CARD: u8 = 3;
 
-/// Until the program ends: a codec can be installed at any time.
+/// Until the program ends: a driver can be renewed at any time.
 static BEST: AtomicU8 = AtomicU8::new(UNKNOWN);
+/// Photos that were no use for a trial.
+static TRIALS: AtomicU8 = AtomicU8::new(0);
+const MOST_TRIALS: u8 = 20;
 
 /// Whether a trial is worth it. `true` only once.
 pub fn wants_trial() -> bool {
@@ -30,44 +35,78 @@ pub fn compare(file: &[u8], threads: usize, stop: &dyn Fn() -> bool) {
         return BEST.store(UNKNOWN, Relaxed);
     };
     let (own, own_time) = (Rgba::from(&own), start.elapsed());
-    // The first time, Windows has to load everything.
+    // The first time, the driver has to load everything.
     let mut best = Duration::MAX;
     for _ in 0..2 {
         let start = Instant::now();
-        let picture = match memories_video::still(file.to_vec(), stop) {
-            Ok(picture) => picture,
+        let made = memories_video::still(file.to_vec(), stop);
+        let other = match made.map(|planes| converted(&planes)) {
+            Ok(other) => other,
+            // That is about this photo only. Another one may be of a usual kind.
+            Err(memories_video::Failure::Cannot(why)) => {
+                info!("a HEIC photo is not for the graphics card: {why}");
+                let more = TRIALS.fetch_add(1, Relaxed) < MOST_TRIALS;
+                return BEST.store(if more { UNKNOWN } else { OWN }, Relaxed);
+            }
             Err(why) => {
-                info!("HEIC photos are decoded by Memories itself: {why}");
+                info!("HEIC photos are decoded by the processor: {why}");
                 return BEST.store(OWN, Relaxed);
             }
         };
         best = best.min(start.elapsed());
-        if let Err(why) = is_same(&own, &picture) {
-            info!("HEIC photos are decoded by Memories itself, because Windows shows {why}");
+        if let Err(why) = is_same(&own, other.as_ref()) {
+            warn!(
+                "HEIC photos are decoded by the processor, because the graphics card shows {why}"
+            );
             return BEST.store(OWN, Relaxed);
         }
     }
-    let system = best < own_time;
-    let who = ["Memories itself", "Windows"][system as usize];
-    info!("HEIC photos are decoded by {who}: {own_time:?} here, {best:?} by Windows");
-    BEST.store(if system { SYSTEM } else { OWN }, Relaxed);
+    let card = best < own_time;
+    let who = ["the processor", "the graphics card"][card as usize];
+    info!("HEIC photos are decoded by {who}: {best:?} on the card, {own_time:?} on the processor");
+    BEST.store(if card { CARD } else { OWN }, Relaxed);
 }
 
-/// Decodes with the system, if that has won.
-pub fn by_system(file: &[u8], stop: &dyn Fn() -> bool) -> Option<Rgba> {
-    if BEST.load(Relaxed) != SYSTEM {
+/// Makes a picture of what the card has decoded, on all processors if they are free.
+fn converted(planes: &Planes) -> Option<Rgba> {
+    /// Rows in one part. An even number, because two rows share their colors.
+    const ROWS: usize = 64;
+    let [width, height] = planes.size();
+    if !planes.is_whole() {
+        return None;
+    }
+    let mut pixels = vec![0; width as usize * height as usize * 4];
+    let parts: Vec<Mutex<&mut [u8]>> = pixels
+        .chunks_mut(width as usize * 4 * ROWS)
+        .map(Mutex::new)
+        .collect();
+    let work = |i: usize| {
+        let mut part = parts[i].lock().unwrap_or_else(PoisonError::into_inner);
+        planes.rows(i * ROWS, &mut part);
+    };
+    match memories_scheduler::Crew::take(2) {
+        Some(crew) => crew.split(parts.len(), &work),
+        None => (0..parts.len()).for_each(work),
+    }
+    drop(parts);
+    Some(Rgba {
+        width,
+        height,
+        pixels,
+    })
+}
+
+/// Decodes with the graphics card, if that has won.
+pub fn by_card(file: &[u8], stop: &dyn Fn() -> bool) -> Option<Rgba> {
+    if BEST.load(Relaxed) != CARD {
         return None;
     }
     match memories_video::still(file.to_vec(), stop) {
-        Ok(picture) => Some(Rgba {
-            width: picture.width,
-            height: picture.height,
-            pixels: picture.rgba,
-        }),
+        Ok(planes) => converted(&planes),
         Err(memories_video::Failure::Cannot(_)) => None,
         Err(memories_video::Failure::NotNow(why)) => {
             if !stop() {
-                info!("HEIC photos are decoded by Memories itself from now on: {why}");
+                info!("HEIC photos are decoded by the processor from now on: {why}");
                 BEST.store(OWN, Relaxed);
             }
             None
@@ -75,76 +114,88 @@ pub fn by_system(file: &[u8], stop: &dyn Fn() -> bool) -> Option<Rgba> {
     }
 }
 
-/// Decoders round differently, and enlarge the colors in their own way, which nobody sees. But
-/// nowhere may an area be darker or have another color.
-fn is_same(own: &Rgba, other: &Picture) -> Result<(), &'static str> {
-    /// Sides of an area, and how much its mean may differ, of 255.
-    const AREA: usize = 32;
-    const MOST: u64 = 2;
+/// Colors can be rounded in another way, and nothing else.
+fn is_same(own: &Rgba, other: Option<&Rgba>) -> Result<(), &'static str> {
+    const MOST: u8 = 2;
+    let other = other.ok_or("only a part of it")?;
     if (own.width, own.height) != (other.width, other.height) {
         return Err("another size");
     }
-    if own.pixels.len() != other.rgba.len() {
-        return Err("another amount of pixels");
+    let same = own.pixels.len() == other.pixels.len();
+    let mut all = own.pixels.iter().zip(&other.pixels);
+    match same && all.all(|(a, b)| a.abs_diff(*b) <= MOST) {
+        true => Ok(()),
+        false => Err("something else"),
     }
-    let (width, height) = (own.width as usize, own.height as usize);
-    for top in (0..height).step_by(AREA * 2) {
-        for left in (0..width).step_by(AREA * 2) {
-            let (mut a, mut b, mut count) = ([0u64; 3], [0u64; 3], 0);
-            for y in top..(top + AREA).min(height) {
-                for x in left..(left + AREA).min(width) {
-                    let at = (y * width + x) * 4;
-                    for c in 0..3 {
-                        a[c] += own.pixels[at + c] as u64;
-                        b[c] += other.rgba[at + c] as u64;
-                    }
-                    count += 1;
-                }
-            }
-            if (0..3).any(|c| a[c].abs_diff(b[c]) > MOST * count) {
-                return Err("other colors");
-            }
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use memories_video::heif::Heif;
+
+    const TILES: &[u8] = include_bytes!("../../codec/tests/data/tiles.heic");
+
+    /// What the card would give for a file, made by our own decoder.
+    fn planes(file: &[u8]) -> Planes {
+        let heif = Heif::read(file).unwrap();
+        let tiles = image::heic_planes(file).unwrap();
+        assert_eq!(tiles.len(), heif.tiles.len());
+        let [w, h] = heif.tile.map(|side| side as usize);
+        let (stride, lines) = (heif.columns as usize * w, heif.rows as usize * h);
+        let mut data = vec![0; stride * lines * 3 / 2];
+        for (i, tile) in tiles.iter().enumerate() {
+            let (left, top) = (i % heif.columns as usize * w, i / heif.columns as usize * h);
+            let (light, both) = tile.split_at(w * h);
+            let (blue, red) = both.split_at(w * h / 4);
+            for y in 0..h {
+                data[(top + y) * stride + left..][..w].copy_from_slice(&light[y * w..][..w]);
+            }
+            for y in 0..h / 2 {
+                let out = &mut data[(lines + top / 2 + y) * stride + left..][..w];
+                for x in 0..w / 2 {
+                    out[x * 2] = blue[y * w / 2 + x];
+                    out[x * 2 + 1] = red[y * w / 2 + x];
+                }
+            }
+        }
+        Planes {
+            width: heif.width,
+            height: heif.height,
+            stride,
+            lines,
+            data,
+            colors: heif.colors,
+            turns: heif.turns,
+        }
+    }
+
+    /// How the file is taken apart, cut, turned and colored is the same as in our decoder,
+    /// which was compared with the library that most programs use.
+    #[test]
+    fn a_photo_of_tiles_is_put_together_in_the_same_way() {
+        let turn = TILES.windows(4).position(|name| name == b"irot").unwrap() + 4;
+        for turns in 0..4 {
+            let mut file = TILES.to_vec();
+            file[turn] = turns;
+            let own = Rgba::from(&image::decode(&file).unwrap());
+            let other = converted(&planes(&file)).unwrap();
+            assert_eq!((own.width, own.height), (other.width, other.height));
+            assert!(own.pixels == other.pixels, "{turns} turns");
+        }
+    }
 
     #[test]
-    fn other_colors_are_noticed_and_rounding_is_not() {
-        let own = Rgba {
-            width: 100,
-            height: 70,
-            pixels: (0..100 * 70 * 4).map(|i| (i % 200) as u8 + 20).collect(),
-        };
-        let other = |change: &dyn Fn(usize, u8) -> u8| Picture {
-            width: 100,
-            height: 70,
-            rgba: own
-                .pixels
-                .iter()
-                .enumerate()
-                .map(|(i, v)| change(i, *v))
-                .collect(),
-        };
-        assert_eq!(is_same(&own, &other(&|i, v| v + (i % 3) as u8)), Ok(()));
-        assert!(is_same(&own, &other(&|_, v| v + 4)).is_err(), "lighter");
-        let red = other(&|i, v| if i % 4 == 0 { v + 9 } else { v });
-        assert!(is_same(&own, &red).is_err());
-        // Only one corner.
-        let corner = other(&|i, v| {
-            if i < 30 * 400 && i % 400 < 128 {
-                v / 2
-            } else {
-                v
-            }
-        });
-        assert!(is_same(&own, &corner).is_err());
-        let mut turned = other(&|_, v| v);
-        (turned.width, turned.height) = (70, 100);
-        assert_eq!(is_same(&own, &turned), Err("another size"));
+    fn errors_are_noticed_and_rounding_is_not() {
+        let own = converted(&planes(TILES)).unwrap();
+        let mut other = own.clone();
+        other.pixels.iter_mut().step_by(7).for_each(|v| *v ^= 1);
+        assert_eq!(is_same(&own, Some(&other)), Ok(()));
+        other.pixels[4001] = other.pixels[4001].wrapping_add(90);
+        assert!(is_same(&own, Some(&other)).is_err());
+        assert!(is_same(&own, None).is_err());
+        other = own.clone();
+        (other.width, other.height) = (own.height, own.width);
+        assert_eq!(is_same(&own, Some(&other)), Err("another size"));
     }
 }

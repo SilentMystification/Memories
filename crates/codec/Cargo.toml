@@ -9,7 +9,8 @@ memories-core.workspace = true
 jpeg-encoder.workspace = true
 memories-gpu.workspace = true
 png.workspace = true
-zune-heic.workspace = true
+# The feature gives tests the tiles, to compare the decoder of graphics cards with it.
+zune-heic = { workspace = true, features = ["dump-tiles"] }
 zune-jpeg.workspace = true
 
 [dev-dependencies]

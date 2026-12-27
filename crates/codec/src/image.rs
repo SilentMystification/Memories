@@ -294,6 +294,15 @@ pub fn decode_heic_with(file: &[u8], threads: usize) -> Result<Image, Error> {
     decode_heic(file, threads)
 }
 
+/// For tests: brightness and both colors of each picture that a HEIC file is made of, as they
+/// were decoded.
+#[doc(hidden)]
+pub fn heic_planes(file: &[u8]) -> Result<Vec<Vec<u8>>, Error> {
+    let tiles = heic_decoder(ZCursor::new(file))?.decode_tiles_yuv();
+    let tiles = tiles.map_err(|e| Error::Decode(format!("{e:?}")))?;
+    Ok(tiles.into_iter().map(|tile| tile.yuv).collect())
+}
+
 fn decode_heic(file: &[u8], threads: usize) -> Result<Image, Error> {
     let mut decoder = heic_decoder_with(ZCursor::new(file), threads)?;
     let pixels = decoder

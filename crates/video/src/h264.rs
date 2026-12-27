@@ -2,25 +2,38 @@
 //! write beside them.
 
 /// Reads single bits, the highest of a byte first.
-struct Bits<'a> {
+pub struct Bits<'a> {
     data: &'a [u8],
     at: usize,
 }
 
-impl Bits<'_> {
-    fn bit(&mut self) -> Option<u32> {
+impl<'a> Bits<'a> {
+    pub fn new(data: &'a [u8]) -> Self {
+        Self { data, at: 0 }
+    }
+
+    pub fn flag(&mut self) -> Option<bool> {
+        Some(self.bit()? == 1)
+    }
+
+    pub fn skip(&mut self, count: usize) -> Option<()> {
+        self.at = self.at.checked_add(count)?;
+        (self.at <= self.data.len() * 8).then_some(())
+    }
+
+    pub fn bit(&mut self) -> Option<u32> {
         let byte = self.data.get(self.at / 8)?;
         let bit = byte >> (7 - self.at % 8) & 1;
         self.at += 1;
         Some(bit.into())
     }
 
-    fn bits(&mut self, count: u32) -> Option<u32> {
+    pub fn bits(&mut self, count: u32) -> Option<u32> {
         (0..count).try_fold(0, |n, _| Some(n << 1 | self.bit()?))
     }
 
     /// Exponential Golomb code.
-    fn number(&mut self) -> Option<u32> {
+    pub fn number(&mut self) -> Option<u32> {
         let mut zeros = 0;
         while self.bit()? == 0 {
             zeros += 1;
@@ -31,7 +44,12 @@ impl Bits<'_> {
         Some(((1u64 << zeros) - 1) as u32 + self.bits(zeros)?)
     }
 
-    fn signed(&mut self) -> Option<i32> {
+    /// One that is not larger than this in a file that is not damaged.
+    pub fn small(&mut self, most: u32) -> Option<u32> {
+        self.number().filter(|number| *number <= most)
+    }
+
+    pub fn signed(&mut self) -> Option<i32> {
         let number = self.number()? as i64;
         let half = (number + 1) / 2;
         i32::try_from(if number % 2 == 0 { -half } else { half }).ok()
@@ -62,7 +80,7 @@ pub fn units(stream: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {
 
 /// Width and height from a sequence parameter set, without its first byte.
 pub fn size(set: &[u8]) -> Option<[u32; 2]> {
-    let mut bits = Bits { data: set, at: 0 };
+    let mut bits = Bits::new(set);
     let profile = bits.bits(8)?;
     bits.bits(16)?;
     bits.number()?;

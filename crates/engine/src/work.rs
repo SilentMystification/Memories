@@ -2362,7 +2362,7 @@ impl Context {
         let mut image = match developed {
             Some(image) => image,
             None => quickly(picture, px.min(fitting))
-                .or_else(|| heic::by_system(picture, stop))
+                .or_else(|| heic::by_card(picture, stop))
                 .or_else(|| tiled(picture))
                 .or_else(|| image::decode_rgba(picture, px.min(fitting)).ok())?,
         };
