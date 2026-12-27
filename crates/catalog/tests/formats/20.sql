@@ -1,0 +1,230 @@
+PRAGMA foreign_keys = OFF;
+BEGIN;
+CREATE TABLE folder (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    offline INTEGER NOT NULL DEFAULT 0,
+    -- Names of single files, separated by `/`, which no name can contain. NULL if
+    -- the whole folder belongs to the library.
+    only TEXT,
+    -- The disk it was last seen on, and the path from the root of that disk.
+    volume TEXT,
+    volume_path TEXT
+) STRICT;
+CREATE TABLE device (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE
+) STRICT;
+CREATE TABLE photo (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    folder INTEGER NOT NULL REFERENCES folder(id) ON DELETE CASCADE,
+    path TEXT NOT NULL,
+    -- RAW file of the same shot. It can be in another folder.
+    raw_path TEXT,
+    raw_folder INTEGER REFERENCES folder(id) ON DELETE SET NULL,
+    raw_size INTEGER,
+    raw_modified INTEGER,
+    raw_hash BLOB,
+    file_size INTEGER NOT NULL,
+    modified INTEGER NOT NULL,
+    taken INTEGER,
+    device INTEGER REFERENCES device(id),
+    -- Millionths of a degree. NULL without a location.
+    latitude INTEGER,
+    longitude INTEGER,
+    -- Whether its location was looked for.
+    located INTEGER NOT NULL DEFAULT 0,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    -- Identifies the version of the file that thumbnails were made from.
+    source_key INTEGER NOT NULL,
+    -- Of the whole file. Unknown until its thumbnails are made.
+    hash BLOB,
+    -- Describes the picture. Similar ones are candidates for copies.
+    fingerprint BLOB,
+    -- The first photo of its set of copies.
+    picture INTEGER,
+    -- 0 unknown, 1 good, 2 damaged, 3 unreadable.
+    condition INTEGER NOT NULL DEFAULT 0,
+    missing INTEGER NOT NULL DEFAULT 0, duration INTEGER NOT NULL DEFAULT 0, import INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (folder, path)
+) STRICT;
+CREATE TABLE setting (name TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
+CREATE TABLE field (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    -- A photo has at most one value, and the values have an order of their own.
+    exclusive INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE source (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    path TEXT NOT NULL UNIQUE,
+    -- Followed until the user ends that. Otherwise it goes after it was read once.
+    linked INTEGER NOT NULL,
+    -- Folders it has named so far, one per line.
+    roots TEXT NOT NULL DEFAULT '',
+    -- Of the file when it was read. Empty before that.
+    stamp TEXT NOT NULL DEFAULT ''
+) STRICT;
+CREATE TABLE given (
+    id INTEGER PRIMARY KEY,
+    source INTEGER NOT NULL REFERENCES source(id) ON DELETE CASCADE,
+    field TEXT NOT NULL COLLATE NOCASE,
+    value TEXT NOT NULL COLLATE NOCASE,
+    UNIQUE (source, field, value)
+) STRICT;
+CREATE TABLE given_photo (
+    given INTEGER NOT NULL REFERENCES given(id) ON DELETE CASCADE,
+    photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+    PRIMARY KEY (given, photo)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE place (layout TEXT PRIMARY KEY, data BLOB NOT NULL) STRICT;
+CREATE TABLE thing (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind INTEGER NOT NULL DEFAULT 1,
+    -- Of values.
+    field INTEGER REFERENCES field(id) ON DELETE CASCADE,
+    -- Of values, and the words of searches. Groups are told by their conditions.
+    name TEXT NOT NULL COLLATE NOCASE
+) STRICT;
+CREATE TABLE link (
+    kind INTEGER NOT NULL,
+    source INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
+    target INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
+    PRIMARY KEY (kind, source, target)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE condition (
+    thing INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    criterion TEXT NOT NULL,
+    key INTEGER NOT NULL,
+    target INTEGER REFERENCES thing(id) ON DELETE CASCADE,
+    PRIMARY KEY (thing, position)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE "member" (
+             value INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
+             photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
+             PRIMARY KEY (value, photo)
+         ) STRICT, WITHOUT ROWID;
+CREATE TABLE clock (
+    -- A later one counts more.
+    id INTEGER PRIMARY KEY,
+    device INTEGER NOT NULL REFERENCES device(id) ON DELETE CASCADE,
+    -- In seconds since 1970, as the camera has them, without the last one.
+    first INTEGER NOT NULL,
+    last INTEGER NOT NULL,
+    shift INTEGER NOT NULL
+) STRICT;
+CREATE TABLE layout (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    -- The day on which it was last shown, counted by the caller.
+    used INTEGER NOT NULL
+) STRICT;
+CREATE TABLE slot (
+    layout INTEGER NOT NULL,
+    photo INTEGER NOT NULL,
+    -- Which of several groups, for a photo that is in more than one.
+    place INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    PRIMARY KEY (layout, photo, place)
+) STRICT, WITHOUT ROWID;
+CREATE TABLE edit (
+    photo INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,
+    -- See Edit::to_bytes.
+    data BLOB NOT NULL
+) STRICT;
+CREATE TABLE import (
+    -- Counted without gaps, because people see it.
+    id INTEGER PRIMARY KEY,
+    at INTEGER NOT NULL,
+    came INTEGER NOT NULL,
+    -- The first folder that photos of it are in, while it goes on.
+    folder INTEGER,
+    done INTEGER NOT NULL DEFAULT 0
+) STRICT;
+CREATE TABLE fact (
+    photo INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,
+    device INTEGER REFERENCES device(id),
+    -- As the clock where it was taken showed it, in seconds since 1970.
+    taken INTEGER
+) STRICT;
+INSERT INTO "folder" VALUES(1,'/photos',1,0,NULL,NULL,NULL);
+INSERT INTO "device" VALUES(1,'Sony A7');
+INSERT INTO "photo" VALUES(1,1,'a.jpg',NULL,NULL,NULL,NULL,NULL,1097,5,1700097000,1,NULL,NULL,1,600,400,-8941575250531082203,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(2,1,'b.jpg',NULL,NULL,NULL,NULL,NULL,1098,5,1700098000,1,NULL,NULL,1,600,400,3669826719835772070,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(3,1,'c.jpg',NULL,NULL,NULL,NULL,NULL,1099,5,1700099000,1,NULL,NULL,1,600,400,3535081241295041151,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(4,1,'d.jpg',NULL,NULL,NULL,NULL,NULL,1100,5,1700100000,1,NULL,NULL,1,600,400,8092104752244413424,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(5,1,'e.jpg',NULL,NULL,NULL,NULL,NULL,1101,5,1700101000,1,NULL,NULL,1,600,400,6864724638078914545,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(6,1,'f.jpg',NULL,NULL,NULL,NULL,NULL,1102,5,1700102000,1,NULL,NULL,1,600,400,1029382534736217202,NULL,NULL,NULL,0,0,0,0);
+INSERT INTO "photo" VALUES(7,1,'g.jpg',NULL,NULL,NULL,NULL,NULL,1103,5,1700103000,1,NULL,NULL,1,600,400,-1290632215054049637,NULL,NULL,NULL,0,0,0,1);
+INSERT INTO "setting" VALUES('theme','Paper');
+INSERT INTO "field" VALUES(1,'Group',0);
+INSERT INTO "field" VALUES(2,'Rating',1);
+INSERT INTO "field" VALUES(3,'Color',1);
+INSERT INTO "field" VALUES(4,'Keyword',0);
+INSERT INTO "field" VALUES(5,'Flag',1);
+INSERT INTO "field" VALUES(9,'Person',0);
+INSERT INTO "field" VALUES(12,'Stars',0);
+INSERT INTO "thing" VALUES(1,1,2,'★');
+INSERT INTO "thing" VALUES(2,1,2,'★★');
+INSERT INTO "thing" VALUES(3,1,2,'★★★');
+INSERT INTO "thing" VALUES(4,1,2,'★★★★');
+INSERT INTO "thing" VALUES(5,1,2,'★★★★★');
+INSERT INTO "thing" VALUES(6,1,3,'Red');
+INSERT INTO "thing" VALUES(7,1,3,'Yellow');
+INSERT INTO "thing" VALUES(8,1,3,'Green');
+INSERT INTO "thing" VALUES(9,1,3,'Blue');
+INSERT INTO "thing" VALUES(10,1,3,'Purple');
+INSERT INTO "thing" VALUES(11,1,5,'Picked');
+INSERT INTO "thing" VALUES(12,1,5,'Rejected');
+INSERT INTO "thing" VALUES(13,1,1,'Magfest');
+INSERT INTO "thing" VALUES(14,1,1,'Anime Boston');
+INSERT INTO "thing" VALUES(15,1,1,'Beach');
+INSERT INTO "thing" VALUES(16,1,9,'Anna');
+INSERT INTO "thing" VALUES(17,1,9,'Bob');
+INSERT INTO "thing" VALUES(18,1,4,'Sunset');
+INSERT INTO "thing" VALUES(19,1,12,'5');
+INSERT INTO "thing" VALUES(21,1,1,'Conventions');
+INSERT INTO "thing" VALUES(22,2,NULL,'');
+INSERT INTO "thing" VALUES(24,2,NULL,'');
+INSERT INTO "thing" VALUES(25,1,1,'Best');
+INSERT INTO "thing" VALUES(26,3,NULL,'stars:5 beach');
+INSERT INTO "link" VALUES(1,22,21);
+INSERT INTO "link" VALUES(1,24,21);
+INSERT INTO "link" VALUES(1,26,25);
+INSERT INTO "condition" VALUES(22,0,'field:1',13,13);
+INSERT INTO "condition" VALUES(24,0,'field:1',14,14);
+INSERT INTO "member" VALUES(13,1);
+INSERT INTO "member" VALUES(16,1);
+INSERT INTO "member" VALUES(18,1);
+INSERT INTO "member" VALUES(19,1);
+INSERT INTO "member" VALUES(11,2);
+INSERT INTO "member" VALUES(13,2);
+INSERT INTO "member" VALUES(17,2);
+INSERT INTO "member" VALUES(14,3);
+INSERT INTO "member" VALUES(15,4);
+INSERT INTO "member" VALUES(16,4);
+INSERT INTO "member" VALUES(15,5);
+INSERT INTO "member" VALUES(18,6);
+INSERT INTO "layout" VALUES(1,'day',0);
+INSERT INTO "slot" VALUES(1,2,0,7);
+INSERT INTO "edit" VALUES(3,X'010100000A00140060EA60EA0000000000000000');
+INSERT INTO "import" VALUES(1,1700000500,2,NULL,1);
+CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;
+CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
+CREATE INDEX given_photo_photo ON given_photo(photo);
+CREATE UNIQUE INDEX thing_value ON thing(field, name) WHERE kind = 1;
+CREATE INDEX thing_kind ON thing(kind) WHERE kind != 1;
+CREATE INDEX link_target ON link(target);
+CREATE INDEX condition_target ON condition(target) WHERE target IS NOT NULL;
+CREATE INDEX member_photo ON member(photo);
+CREATE TRIGGER condition_gone AFTER DELETE ON condition BEGIN
+    DELETE FROM thing WHERE id = old.thing;
+END;
+CREATE TRIGGER photo_slots AFTER DELETE ON photo BEGIN
+    DELETE FROM slot WHERE layout IN (SELECT id FROM layout) AND photo = OLD.id;
+END;
+PRAGMA user_version = 20;
+COMMIT;

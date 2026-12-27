@@ -12,6 +12,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 
 ## Rules
 - **Never modify the user's photos.** Open files outside our own data directory read-only. Never rename, move, delete or write beside them. There are two exceptions, each in one file. `crates/engine/src/prune.rs` moves duplicates to the recycle bin of the system, only after the user has confirmed their number and size, and only beside a good copy that stays; it never deletes a file for good. `crates/engine/src/bring.rs` copies or moves new files, when the user chooses "Copy" or "Move into the library": it never replaces a file, and removes an original only after its copy was compared with it. Duplicates that the user has agreed to remove go to the recycle bin, only through `crates/engine/src/prune.rs`. Exporting (`crates/engine/src/export.rs`) writes only into a folder outside the library that the user chose, and never replaces a file.
+- **An upgrade never loses what the user said.** `crates/catalog/tests/formats` has a library of each released format, written by the program of that time. They never change. A new format needs one too, or the tests fail; see the top of `tests/formats.rs`.
 - **Never block the UI thread.** No file or database access, no waiting on locks, channels or the GPU. Send a command and read the latest snapshot.
 - **Heavy work goes through the scheduler** with a `Priority`. Do not start your own thread pools.
 - **Keep one photo's GPU stages on one GPU.** Avoid reading results back to the CPU between stages.
