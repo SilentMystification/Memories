@@ -4492,7 +4492,7 @@ fn frequent_searches_are_suggested_and_can_be_forgotten() {
     new.habits = true;
     ui.engine.set_preferences(new);
     assert_eq!(suggested(&mut ui)[..2], expected);
-    ui.engine.forget_searches();
+    ui.engine.forget_searches(memories_engine::Forget::All);
     assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
 }
 

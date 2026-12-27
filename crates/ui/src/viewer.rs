@@ -118,6 +118,15 @@ fn fitting_scale([w, h]: [f32; 2], system: f32) -> f32 {
     system * grow * shrink
 }
 
+/// What the file of one photo is wanted for.
+#[derive(Clone, Copy)]
+enum Wanted {
+    /// To be shown in the file browser.
+    Shown,
+    Path,
+    Folder,
+}
+
 /// What only the window system can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
@@ -359,8 +368,8 @@ pub struct Viewer {
     /// Files were asked for to copy them: where the menu was, and whether they are of several
     /// photos, which are copied without asking which.
     copying: Option<(Point, bool)>,
-    /// The next file that is found is to be shown in the file browser.
-    showing_file: bool,
+    /// What the next file that is found is wanted for.
+    wanted_file: Option<Wanted>,
     /// Those that a menu asks about.
     to_copy: Vec<(PathBuf, u64)>,
     pointing: Pointing,
@@ -480,7 +489,7 @@ impl Viewer {
             opened_zoom: 0.0,
             stops: Stops::default(),
             copying: None,
-            showing_file: false,
+            wanted_file: None,
             to_copy: Vec::new(),
             pointing: Pointing::default(),
             setup: false,
@@ -654,14 +663,31 @@ impl Viewer {
         self.screen.pause();
     }
 
+    fn ask_for_file(&mut self, shared: &Shared, index: usize, wanted: Wanted) {
+        self.wanted_file = Some(wanted);
+        shared
+            .engine
+            .files(self.id, vec![self.scene.photo_id(index)]);
+    }
+
     /// The files of the photos that the user wants to copy.
     pub(crate) fn files_found(&mut self, files: Vec<(PathBuf, u64)>) {
-        if std::mem::take(&mut self.showing_file) {
+        if let Some(wanted) = self.wanted_file.take() {
             // The picture comes before a RAW file beside it.
-            return match files.into_iter().next() {
-                Some((path, _)) => self.actions.push(Action::ShowFile(path)),
-                None => self.show_message("The file is not there".into()),
+            let Some((path, _)) = files.into_iter().next() else {
+                return self.show_message("The file is not there".into());
             };
+            let (text, said) = match wanted {
+                Wanted::Shown => return self.actions.push(Action::ShowFile(path)),
+                Wanted::Path => (path.as_path(), "The path of the file is copied"),
+                Wanted::Folder => (
+                    path.parent().unwrap_or(&path),
+                    "The path of the folder is copied",
+                ),
+            };
+            let text = text.to_string_lossy().into_owned();
+            self.actions.push(Action::Copy(text));
+            return self.show_message(said.into());
         }
         let Some((at, many)) = self.copying.take() else {
             return;
@@ -2431,6 +2457,13 @@ impl Viewer {
         self.interaction.focus = None;
     }
 
+    fn count_search(&mut self, shared: &Shared, text: &str) {
+        shared.engine.searched(text);
+        // Those that are known are old now. The new ones are asked for after it.
+        self.examples = Default::default();
+        self.wants_examples = true;
+    }
+
     /// Returns whether a menu was open.
     fn close_menu(&mut self) -> bool {
         let open = self.menu.as_mut().filter(|menu| menu.is_open());
@@ -2461,6 +2494,9 @@ impl Viewer {
     }
 
     fn close_picker(&mut self) -> bool {
+        // Others are ready for the next time that the search opens.
+        let search = self.picker.as_ref();
+        self.wants_examples |= search.is_some_and(|picker| picker.is_search() && picker.is_open());
         let open = self.picker.as_mut().filter(|picker| picker.is_open());
         let found = open.is_some();
         if let Some(picker) = open {
@@ -2779,6 +2815,12 @@ impl Viewer {
             shared.set_asked(prompt, Some(skip));
         }
         if let Answer::Search(text) = answer {
+            // To choose one that is offered is to search for it, with or without Enter.
+            let chosen = self.picker.as_mut();
+            let chosen = chosen.filter(|picker| picker.is_offered(&text));
+            if chosen.is_some_and(|picker| picker.count(&text)) {
+                self.count_search(shared, &text);
+            }
             if let Some(picker) = &mut self.picker {
                 picker.set_text(text, &self.scene.snapshot.fields);
             }
@@ -2795,14 +2837,33 @@ impl Viewer {
         self.close_dialog();
         match answer {
             Answer::Found => {
-                let picker = self.picker.as_ref();
-                if let Some(text) = picker.and_then(Picker::completed) {
-                    shared.engine.searched(text);
-                    // So that they do not change while the user is about to press one.
-                    self.wants_examples = true;
+                let picker = self.picker.as_mut();
+                let text = picker.and_then(|picker| {
+                    let text = picker.completed()?.to_owned();
+                    picker.count(&text).then_some(text)
+                });
+                if let Some(text) = text {
+                    self.count_search(shared, &text);
                 }
             }
             Answer::Search(_) => {}
+            Answer::ClearHistory => {
+                let title = "Clear search history".to_owned();
+                self.pick(Purpose::ForgetSearches, title, String::new());
+            }
+            Answer::AskForget(what) => {
+                let ask = Ask::new("Delete this part of your search history?", "Keep")
+                    .text("Your photos stay as they are")
+                    .text("It cannot be undone")
+                    .button("Delete", Answer::Forget(what));
+                self.ask(shared, ask);
+            }
+            Answer::Forget(what) => {
+                shared.engine.forget_searches(what);
+                self.examples = Default::default();
+                self.wants_examples = true;
+                self.show_message("The search history is cleared".into());
+            }
             Answer::AskName(text) => {
                 let title = format!("Group for “{text}”");
                 self.pick(Purpose::SaveSearch(text), title, String::new());
@@ -3382,12 +3443,9 @@ impl Viewer {
                 self.copying = Some((self.cursor, many));
                 shared.engine.files(self.id, photos);
             }
-            Choice::GoToFile(index) => {
-                self.showing_file = true;
-                shared
-                    .engine
-                    .files(self.id, vec![self.scene.photo_id(index)]);
-            }
+            Choice::GoToFile(index) => self.ask_for_file(shared, index, Wanted::Shown),
+            Choice::CopyPath(index) => self.ask_for_file(shared, index, Wanted::Path),
+            Choice::CopyFolder(index) => self.ask_for_file(shared, index, Wanted::Folder),
             Choice::CopyJpeg(index) => {
                 let photos = match self.choosing.len() > 1 {
                     true => self.choosing.photos(),
@@ -5906,9 +5964,9 @@ impl Viewer {
             Some(Change::ForgetFaces) => self.ask_about_faces(shared),
             Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {
-                shared.engine.forget_searches();
-                self.examples = Default::default();
-                self.show_message("Your searches are forgotten".into());
+                self.panel.drawer.open = false;
+                let title = "Clear search history".to_owned();
+                self.pick(Purpose::ForgetSearches, title, String::new());
             }
             Some(Change::FindDuplicates) => {
                 self.panel.drawer.open = false;

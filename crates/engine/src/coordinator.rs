@@ -32,6 +32,7 @@ use crate::volumes::ListVolumes;
 use crate::work::{
     self, Context, Events, GpuLane, Kept, LastOriginal, Searched, Slots, Watched, Work,
 };
+use crate::Forget;
 use crate::{
     Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace, Source, ViewId,
     Want, BACKUPS, MAIN_VIEW,
@@ -123,6 +124,11 @@ const FACES_NEW: usize = 24;
 const TEXTS_NEW: usize = 200;
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
+
+fn seconds_now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After one that has failed.
@@ -200,7 +206,7 @@ pub(crate) enum Command {
     FacesForgotten(Result<(), memories_catalog::Error>),
     SuggestSearches,
     Searched(String),
-    ForgetSearches,
+    ForgetSearches(Forget),
     DrivesSeen(Seen),
     /// Looks what is known about the lens of a photo, for the editor.
     Lens(PhotoId),
@@ -530,6 +536,8 @@ struct Coordinator {
     greeted: bool,
     /// What the user has searched for.
     habits: Habits,
+    /// Seconds since 1970 when the program started.
+    began: u64,
     /// The models for faces are ready, and the user wants them to be used.
     faces_open: bool,
     /// Photos up to this one were looked at. `None` if there are no more.
@@ -883,6 +891,7 @@ pub(crate) fn run(
         day_at: Instant::now(),
         greeted: false,
         habits,
+        began: seconds_now(),
         faces_open: false,
         faces_after: Some(PhotoId(0)),
         looking_for_faces: false,
@@ -2388,12 +2397,21 @@ impl Coordinator {
             }
             Command::Searched(_) if !self.preferences.habits => {}
             Command::Searched(text) => {
-                self.habits.add(&text);
+                self.habits.add(&text, seconds_now());
                 self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
-            Command::ForgetSearches => {
-                self.habits = Habits::default();
-                self.catalog.save_setting(HABITS.into(), String::new());
+            Command::ForgetSearches(what) => {
+                let now = seconds_now();
+                let since = match what {
+                    Forget::Session => self.began,
+                    Forget::Hour => now.saturating_sub(60 * 60),
+                    Forget::Day => now.saturating_sub(24 * 60 * 60),
+                    Forget::Month => now.saturating_sub(30 * 24 * 60 * 60),
+                    Forget::Year => now.saturating_sub(365 * 24 * 60 * 60),
+                    Forget::All => 0,
+                };
+                self.habits.forget(since);
+                self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
             Command::DrivesSeen(seen) => {
                 self.looking_for_drives = false;

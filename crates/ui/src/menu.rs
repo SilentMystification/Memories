@@ -98,6 +98,9 @@ pub enum Choice {
     ExportPhoto(usize, ExportFormat),
     /// Shows its file in the file browser of the system.
     GoToFile(usize),
+    /// The path of its file, or of the folder that it is in, as text.
+    CopyPath(usize),
+    CopyFolder(usize),
     ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
     TagPhoto(usize),
@@ -161,6 +164,8 @@ pub const COPY_TEXT: Id = 1736;
 pub const COPY_FILES: Id = 1737;
 pub const COPY_JPEG: Id = 1738;
 pub const GO_TO_FILE: Id = 1739;
+pub const COPY_PATH: Id = 1740;
+pub const COPY_FOLDER: Id = 1741;
 /// One for each file, after that for all.
 pub const FILES: Id = 1760;
 /// More of them do not fit.
@@ -407,7 +412,14 @@ impl Menu {
         if let Some(index) = photo {
             if HAS_FILES && many < 2 && !scene.is_absent(index) {
                 add(GO_TO_FILE, "Go to file", Choice::GoToFile(index));
+                entries.push(Entry::Pair([
+                    Part(COPY_PATH, "Copy file path".into(), Choice::CopyPath(index)),
+                    Part(COPY_FOLDER, "Folder path".into(), Choice::CopyFolder(index)),
+                ]));
             }
+            let mut add = |id, label: &str, choice| {
+                entries.push(Entry::Button(id, label.to_owned(), choice));
+            };
             let choice = Choice::AssignPhoto(index);
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");

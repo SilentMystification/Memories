@@ -109,6 +109,18 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
+
+/// Which of the searches to forget: those of this long, up to now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forget {
+    /// Since the program started.
+    Session,
+    Hour,
+    Day,
+    Month,
+    Year,
+    All,
+}
 pub use search::{complete as complete_search, filters as search_filters, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use stereo::Stereo;
@@ -847,8 +859,8 @@ impl Engine {
     }
 
     /// Forgets what the user has searched for.
-    pub fn forget_searches(&self) {
-        self.send(Command::ForgetSearches);
+    pub fn forget_searches(&self, what: Forget) {
+        self.send(Command::ForgetSearches(what));
     }
 
     /// Looks for the file of a photo that is missing: at its place, on other drives and in

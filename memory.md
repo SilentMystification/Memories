@@ -2,6 +2,12 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-27: search menu, path buttons
+- Before anything is typed: the last search, one random idea in words and one with filters, the three most frequent searches, one random past one, earlier ones, and clearing. Each keeps its second line. Ideas come from "the entire pool of search terms including user generated groups", with new combinations, random at every opening.
+- Clearing: since the program started, hour, day, month, year or everything, with an "are you sure". It must work with no searches.
+- Choosing a search again counts it again.
+- Context menu: "Go to file", and "Copy file path / Folder path" as one split entry. "As JPEG" for everything but a plain JPEG. Zooming closes the menu.
+
 ## 2026-12-27: what is going on, up close
 - "When we hit the fullscreen zoom, the lower left progress indicator should fade mostly. When we zoom in past that point then it can fully disappear. At this point mousing over it should also not bring it back." `STEPS` and `BEYOND` in `ui/src/workers.rs`. This replaces hiding it where it would cover the photo.
 

@@ -776,7 +776,9 @@ impl Context {
                     spots: &spots,
                     today: *today,
                 };
-                let found = self.guarded(|| Some(search::examples(facts, &files, habits)));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let seed = now.map_or(0, |now| now.as_nanos() as u64);
+                let found = self.guarded(|| Some(search::examples(facts, &files, habits, seed)));
                 self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
             }
             Work::Drives => {

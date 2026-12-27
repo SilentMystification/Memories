@@ -9104,6 +9104,26 @@ fn a_file_can_be_gone_to_and_zooming_closes_the_menu() {
         std::thread::sleep(Duration::from_millis(1));
     };
     assert!(shown.is_file(), "{shown:?}");
+    let folder = shown.parent().unwrap().to_string_lossy().into_owned();
+    let file = shown.to_string_lossy().into_owned();
+    for (kind, id, wanted) in [(Mouse, 1740, file), (Touch, 1741, folder)] {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.input(Input::Secondary(test.viewer.photo_position(4)));
+        test.rest();
+        test.tap_control(kind, id);
+        let start = Instant::now();
+        let text = loop {
+            match test.viewer.take_actions().pop() {
+                Some(Action::Copy(text)) => break text,
+                Some(other) => panic!("{other:?}"),
+                None => test.frame(),
+            };
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(text, wanted);
+    }
     let zooms = [
         Input::Wheel(at, 1.0),
         Input::Magnify(at, 1.2),
@@ -9120,4 +9140,32 @@ fn a_file_can_be_gone_to_and_zooming_closes_the_menu() {
         test.rest();
         assert!(!test.there(GO_TO_FILE), "it is closed");
     }
+}
+
+#[test]
+fn a_search_that_is_chosen_again_counts_again() {
+    let Some(mut test) = Test::new() else { return };
+    // With a term that finds something, typed and confirmed once.
+    test.input(Input::Key(Key::Search));
+    test.input(Input::Text("is:landscape".into()));
+    test.rest();
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    for times in 2..4 {
+        test.input(Input::Key(Key::Search));
+        test.until("the history", |t| {
+            let first = t.viewer.examples().first();
+            first.is_some_and(|e| e.times == times - 1)
+        });
+        test.rest();
+        // The first row is the last search.
+        test.tap_control(Mouse, ROWS);
+        test.rest();
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+    test.input(Input::Key(Key::Search));
+    test.until("three times", |t| {
+        t.viewer.examples().first().is_some_and(|e| e.times == 3)
+    });
 }
