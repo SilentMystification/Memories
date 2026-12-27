@@ -271,12 +271,12 @@ Neighboring hues at similar darkness blend cleanly and keep attention on the pho
 ## People
 Off until the user turns it on. Everything happens on this computer, and no photo or number of a face is ever sent.
 
-- **Models** (`crates/faces`): `YuNet` finds faces and is in the program (0.23 MB). `Sface` turns an upright face into 128 numbers and is downloaded when the user presses the button. Both run on the processor with `rten`, and on graphics cards with `nets` (see below). The rest of the program knows only the traits `Finder` and `Describer`, so another model needs an entry in `MODELS` and nothing else. `sample::Colors` stands for them in tests.
+- **Models** (`crates/faces`): `YuNet` finds faces and is in the program (0.23 MB). `Sface` turns an upright face into 128 numbers and is downloaded when the user presses the button. Both run on the processor with `rten`, and on graphics cards with `nets` (see below). The rest of the program knows only the traits `Finder` and `Describer`, so another model needs an entry in `MODELS` and nothing else. `Kind` says how it wants a face and from which likeness on two are the same. `sample::Colors` stands for them in tests.
 - **Looking** (`people.rs` in `engine`): after the thumbnails are made, photos are looked at in 1600 pixels, a batch of 16 at a time with the lowest priority. Of several files of one picture only the one that is shown.
 - **What is stored**: faces, their places and what the user said about them are in the catalog (format 27) and in its backups. The numbers are in `faces.db`, because they can be made again; those of another model are thrown away.
 - **People are groups**: a person is a value of the field `Person`, so search, renaming, merging and separating work as for all others. A face keeps the number of the value that the user named, and `People::now` follows merges, so separating two people separates their faces as well.
 - **Guessing** (`who.rs`): a face is compared with the ones that the user confirmed, never with guesses, or a mistake would feed itself. Each "this is not Anna" makes the limit for Anna stricter. Faces that are like no known person are put together by likeness.
-- **Forgetting** turns it off and deletes all faces and numbers. The groups stay. Backups from before still have them.
+- **Forgetting** (`erase.rs` in `engine`): turning it off asks whether anything is deleted, and what. A second question has a button that is held for 5 seconds (`Ask::hold`). Then the library is closed, the rows are deleted and the files written anew (`VACUUM`), because deleted rows stay in unused parts of a database, and the program starts again. What was asked for is noted in `erase-faces.txt` first, so an interruption is made good at the next start. Backups are only touched if the user turns that on.
 
 ## Text in photos
 Off until the user turns it on. Everything happens on this computer; only the model is downloaded.

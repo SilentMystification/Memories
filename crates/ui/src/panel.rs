@@ -1003,8 +1003,12 @@ impl Panel {
                 );
                 if ui.toggle(PEOPLE, toggle, name, note, preferences.people) {
                     let mut new = preferences.clone();
-                    new.people = !new.people;
-                    change = Some(Change::Preferences(new.into()));
+                    new.people = true;
+                    change = Some(match preferences.people {
+                        // Asks what happens to what was found.
+                        true => Change::ForgetFaces,
+                        false => Change::Preferences(new.into()),
+                    });
                 }
                 y += toggle.h + gap;
                 if preferences.people {
@@ -1035,7 +1039,12 @@ impl Panel {
                             "It was not possible. Download again".into()
                         }
                         Some(FaceModelNews::Missing) => {
-                            format!("Download {} from GitHub", own.name)
+                            let from = own.address.split('/').nth(2).unwrap_or_default();
+                            let from = match from.ends_with("githubusercontent.com") {
+                                true => "GitHub",
+                                false => from,
+                            };
+                            format!("Download {} from {from}", own.name)
                         }
                         None => "Loading the model…".into(),
                     };
@@ -1054,7 +1063,7 @@ impl Panel {
                 }
                 if shared.faces {
                     let rect = Rect::new(left, y, width, target);
-                    if ui.button(FORGET_FACES, rect, None, "Forget all faces…", false) {
+                    if ui.button(FORGET_FACES, rect, None, "Delete facial data…", false) {
                         change = Some(Change::ForgetFaces);
                     }
                     y += target + gap;

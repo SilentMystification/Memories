@@ -15,14 +15,18 @@ use std::time::Duration;
 
 /// Where the program and the models are.
 const HOME: &str = "https://github.com/SilentMystification/Memories";
-/// GitHub keeps files of releases at the last two.
-const HOSTS: [&str; 5] = [
+/// GitHub keeps files of releases at two of them.
+const HOSTS: [&str; 7] = [
     "github.com",
     // Files of repositories, the second for large ones.
     "raw.githubusercontent.com",
     "media.githubusercontent.com",
     "objects.githubusercontent.com",
     "release-assets.githubusercontent.com",
+    // One of the models for faces, which is too large for GitHub, and where it is kept. A star
+    // stands for any name.
+    "huggingface.co",
+    "*.hf.co",
 ];
 const MOST_FORWARDS: usize = 5;
 /// Without a byte for so long, the connection is given up.
@@ -46,7 +50,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::Stopped => write!(f, "it was stopped"),
-            Self::Unreachable(why) => write!(f, "GitHub cannot be reached: {why}"),
+            Self::Unreachable(why) => write!(f, "there is no connection: {why}"),
             Self::NotThere => write!(f, "the file is not there"),
             Self::Refused(why) => write!(f, "the download was refused: {why}"),
             Self::Disk(why) => write!(f, "it cannot be stored: {why}"),
@@ -131,7 +135,12 @@ impl Online {
         };
         let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
         // "github.com@elsewhere.org" and "github.com:99" are none of them.
-        self.hosts.iter().any(|allowed| allowed == host)
+        self.hosts
+            .iter()
+            .any(|allowed| match allowed.strip_prefix('*') {
+                Some(end) => host.ends_with(end),
+                None => allowed == host,
+            })
     }
 
     fn ask(&self, address: &str) -> Result<ureq::http::Response<ureq::Body>, Error> {
@@ -271,11 +280,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_github_is_asked() {
+    fn only_known_places_are_asked() {
         let online = Online::new();
         for good in [
             "https://github.com/a",
             "https://objects.githubusercontent.com/a?b=c",
+            "https://huggingface.co/a",
+            "https://us.aws.cdn.hf.co/a?b",
         ] {
             assert!(online.is_allowed(good), "{good}");
         }
@@ -286,6 +297,10 @@ mod tests {
             "https://github.com@elsewhere.org/a",
             "https://github.com:99/a",
             "https://gist.github.com/a",
+            "https://hf.co.elsewhere.org/a",
+            "https://elsewherehf.co/a",
+            "https://a.hf.co@elsewhere.org/a",
+            "https://cdn.huggingface.co/a",
             "file:///etc/passwd",
             "",
         ] {

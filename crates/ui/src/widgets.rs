@@ -3,7 +3,7 @@
 use crate::icons::{self, Icon};
 use crate::shape::{Effect, Shapes};
 use crate::text::{Style, Text};
-use crate::theme::{alpha, mix, readable_on, Color, Theme};
+use crate::theme::{alpha, mix, readable_on, Color, Theme, LABELS};
 use crate::{Point, Rect};
 use std::collections::HashMap;
 
@@ -523,6 +523,30 @@ impl<'a> Widgets<'a> {
             self.remember_name(id, label);
         }
         clicked
+    }
+
+    /// For something that cannot be undone. `share` is how much of the time it was held.
+    pub fn held_button(&mut self, id: Id, rect: Rect, label: &str, share: f32, chosen: bool) {
+        let (_, reaction) = self.target(id, rect);
+        let s = self.scale;
+        let (color, ink) = (LABELS[0], self.theme.ink);
+        let back = alpha(color, 0.22 + 0.06 * reaction.max(0.0));
+        self.shapes.rounded(rect, 12.0 * s, back);
+        if share > 0.0 {
+            let done = Rect {
+                w: (rect.w * share).max(24.0 * s),
+                ..rect
+            };
+            self.shapes.rounded(done, 12.0 * s, color);
+        }
+        let border = if chosen { 2.5 * s } else { 1.5 * s };
+        self.shapes
+            .bordered(rect, 12.0 * s, [0.0; 4], border, color);
+        let size = 15.0 * s;
+        let label = self.text.fitted(label, size, rect.w - 16.0 * s);
+        let width = self.text.width(&label, size);
+        let [x, y] = rect.center();
+        self.write(&label, [x - width / 2.0, y], size, ink);
     }
 
     /// With a color of its own, for what must not be overlooked.

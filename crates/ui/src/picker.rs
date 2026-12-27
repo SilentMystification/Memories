@@ -10,8 +10,8 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
     complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
-    EditChange, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing, Value,
-    LONGEST_NOTE, PEOPLE_FIELD,
+    EditChange, EraseFaces, Example, Fields, FolderId, PhotoId, Removal, Scene, Telling, Thing,
+    Value, LONGEST_NOTE, PEOPLE_FIELD,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -142,8 +142,12 @@ pub enum Answer {
     Nest(u32, Option<String>),
     /// These faces are the person with this name.
     Faces(Vec<u32>, String),
-    /// Forgets all faces and what was said about them.
-    ForgetFaces,
+    /// Faces are not looked for any more. What was found stays.
+    PeopleOff,
+    /// Destroys what is known about faces, after a second question or before it.
+    AskErase(EraseFaces),
+    /// `true` also in backups.
+    Erase(EraseFaces, bool),
     /// Deletes everything that was read in photos.
     ForgetTexts,
     /// Forgets a group.

@@ -181,6 +181,15 @@ pub fn draw_absence(
             ],
             Vec::new(),
         ),
+        Absence::Erasing(share) => (
+            "Deleting facial data",
+            [
+                format!("{:.0}% done", share * 100.0),
+                "Please leave Memories open. It starts again by itself.".into(),
+                String::new(),
+            ],
+            Vec::new(),
+        ),
         Absence::Switching => (
             "Changing the graphics card",
             [

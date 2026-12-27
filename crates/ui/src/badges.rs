@@ -53,7 +53,11 @@ const DEEP: f32 = 0.52;
 
 fn usual(index: usize) -> Lch {
     Lch {
-        light: LIGHT[index % 2],
+        // With an odd number, the last one is between its neighbors.
+        light: match index + 1 == USUAL.len() && index % 2 == 0 {
+            true => (LIGHT[0] + LIGHT[1]) / 2.0,
+            false => LIGHT[index % 2],
+        },
         chroma: CHROMA,
         hue: (FIRST + index as f32 * 360.0 / USUAL.len() as f32) % 360.0,
     }

@@ -20,6 +20,8 @@ const TEXT: f32 = 14.0;
 const MOST_LINES: usize = 6;
 /// Seconds to appear.
 const OPENING: f64 = 0.2;
+/// Seconds that a button is held down for something that cannot be undone.
+pub const HOLD: f64 = 5.0;
 /// How dark it gets behind it.
 const VEIL: f32 = 0.35;
 
@@ -36,6 +38,8 @@ pub struct Button {
     pub answer: Answer,
     /// It cannot be pressed now. A text of the dialog should say why.
     pub blocked: bool,
+    /// It has to be held down for [`HOLD`] seconds.
+    pub held: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +96,16 @@ impl Ask {
             label: label.into(),
             answer,
             blocked: false,
+            held: false,
         });
+        self
+    }
+
+    /// The last button has to be held down.
+    pub fn hold(mut self) -> Self {
+        if let Some(button) = self.buttons[1..].last_mut() {
+            button.held = true;
+        }
         self
     }
 
@@ -129,6 +142,11 @@ pub struct Dialog {
     /// Ticked below the buttons.
     skip: Option<Skip>,
     fade: Fade,
+    /// How long a button is held down already.
+    held: f64,
+    /// It is held by a pointer, or was started with a key and goes on until another one.
+    holding: bool,
+    keyed: bool,
 }
 
 impl Dialog {
@@ -138,6 +156,9 @@ impl Dialog {
             selected: 0,
             skip: None,
             fade: Fade::new(OPENING),
+            held: 0.0,
+            holding: false,
+            keyed: false,
         }
     }
 
@@ -166,7 +187,26 @@ impl Dialog {
 
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
-        self.fade.update(seconds)
+        let counts = self.is_open() && (self.holding || self.keyed);
+        self.held = if counts { self.held + seconds } else { 0.0 };
+        self.fade.update(seconds) || counts
+    }
+
+    /// Starts to hold the button that has to be, for those who use keys. Returns whether there
+    /// is one that is chosen. Every other key lets go of it.
+    pub fn hold(&mut self, start: bool) -> bool {
+        let held = self.button().is_some_and(|button| button.held);
+        self.keyed = start && held;
+        held
+    }
+
+    /// The same for the button that has the focus.
+    pub fn select_focused(&mut self, id: Option<Id>) {
+        let index = id.and_then(|id| id.checked_sub(BUTTONS));
+        let index = index.map(|index| index as usize);
+        if let Some(index) = index.filter(|index| *index < self.ask.buttons.len()) {
+            self.selected = index;
+        }
     }
 
     /// What was ticked below the buttons.
@@ -278,9 +318,22 @@ impl Dialog {
             y += row + gap;
         }
         let mut answer = None;
+        self.holding = false;
         for (i, button) in self.ask.buttons.iter().enumerate() {
             let rect = Rect::new(left, y, inner, row);
-            if button.blocked {
+            if button.held {
+                let id = BUTTONS + i as Id;
+                self.holding = ui.interaction.pressed == Some(id);
+                let share = (self.held / HOLD).min(1.0);
+                let label = match share > 0.0 {
+                    true => format!("{:.1} of {HOLD:.0} seconds", self.held.min(HOLD)),
+                    false => format!("{}: hold for {HOLD:.0} seconds", button.label),
+                };
+                ui.held_button(id, rect, &label, share as f32, i == self.selected);
+                if share == 1.0 {
+                    answer = Some(button.answer.clone());
+                }
+            } else if button.blocked {
                 ui.blocked_button(rect, &button.label);
             } else if ui.button(
                 BUTTONS + i as Id,
@@ -361,6 +414,21 @@ mod tests {
             .button("Yes", Answer::Delete(1))
             .blocked(blocked.map(str::to_owned));
         Dialog::new(ask)
+    }
+
+    #[test]
+    fn a_button_is_held_with_a_key_until_another_one() {
+        let ask = Ask::new("Title", "No")
+            .button("Yes", Answer::Delete(1))
+            .hold();
+        let mut dialog = Dialog::new(ask);
+        assert!(!dialog.hold(true), "the one that changes nothing is chosen");
+        dialog.select(true);
+        assert!(dialog.hold(true));
+        assert!(dialog.update(HOLD - 1.0) && dialog.held > HOLD - 1.1);
+        dialog.hold(false);
+        dialog.update(0.1);
+        assert_eq!(dialog.held, 0.0, "it begins anew");
     }
 
     #[test]

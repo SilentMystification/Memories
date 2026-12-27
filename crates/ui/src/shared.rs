@@ -41,6 +41,8 @@ pub enum Absence {
     Restoring,
     /// It opens again with another graphics card.
     Switching,
+    /// What is known about faces is destroyed, and how much of it is done.
+    Erasing(f64),
 }
 
 pub struct Shared {

@@ -39,7 +39,7 @@ pub(crate) fn real_models() -> OpenFaces {
             return Err("the model is not there".into());
         }
         let finder = YuNet::new(cards).map_err(|error| error.to_string())?;
-        let describer = Sface::open(file, model.id, model.name, cards);
+        let describer = Sface::open(file, model, cards);
         let describer = describer.map_err(|error| error.to_string())?;
         Ok((Box::new(finder), Box::new(describer)))
     })

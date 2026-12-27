@@ -45,8 +45,8 @@ use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::{video, Point, Rect};
 use memories_engine::{
     face_model, fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup,
-    Compared, Criterion, EditChange, ExportFormat, FolderId, KnownLens, NoLens, Opened, Original,
-    OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
+    Compared, Criterion, EditChange, EraseFaces, ExportFormat, FolderId, KnownLens, NoLens, Opened,
+    Original, OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
     CAN_REMOVE, MAIN_VIEW,
 };
 use memories_engine::{AboutFaces, Example, PeopleGuess};
@@ -124,6 +124,9 @@ pub enum Action {
     PickExportFolder(Option<(Vec<PhotoId>, ExportFormat)>),
     /// End the program and start it again, because there is a new version.
     StartAgain,
+    /// Destroys what is known about faces, with `true` also in backups, and starts the program
+    /// again.
+    EraseFaces(EraseFaces, bool),
     /// Close the library, go back to this backup, and open it again.
     Restore(PathBuf),
     /// Ask for a folder and pass it to [`Shared::library_picked`].
@@ -2570,6 +2573,9 @@ impl Viewer {
         if let (Answer::Consolidate(unique), Some(dialog)) = (&mut answer, &self.dialog) {
             *unique = dialog.switches().first() == Some(&true);
         }
+        if let (Answer::Erase(_, backups), Some(dialog)) = (&mut answer, &self.dialog) {
+            *backups = dialog.switches().first() == Some(&true);
+        }
         // Only for the answer that goes ahead, or a "no" would mean "yes" from then on.
         let dialog = self.dialog.as_mut().filter(|_| answer != Answer::Nothing);
         if let Some((prompt, skip)) = dialog.and_then(Dialog::take_skip) {
@@ -2624,7 +2630,15 @@ impl Viewer {
                     own.act(people::Act::ChooseNone, &self.scene);
                 }
             }
-            Answer::ForgetFaces => shared.engine.forget_faces(),
+            Answer::PeopleOff => {
+                let mut new = shared.preferences.clone();
+                new.people = false;
+                shared.set_preferences(new);
+            }
+            Answer::AskErase(what) => self.ask_to_erase(what),
+            Answer::Erase(what, backups) => {
+                self.actions.push(Action::EraseFaces(what, backups));
+            }
             Answer::ForgetTexts => shared.engine.forget_texts(),
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
@@ -2734,15 +2748,21 @@ impl Viewer {
         let Some(dialog) = &mut self.dialog else {
             return;
         };
+        // Another key lets go of a button that is held.
+        dialog.hold(false);
         match key {
             Key::Escape => dialog.close(),
             Key::Up | Key::Down => dialog.select(key == Key::Down),
             Key::Tab(backwards) => self.interaction.move_focus(backwards),
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             Key::Enter | Key::Space if self.interaction.focus.is_some() => {
-                self.interaction.clicked = self.interaction.focus;
-                self.interaction.pointer = None;
+                dialog.select_focused(self.interaction.focus);
+                if !dialog.hold(true) {
+                    self.interaction.clicked = self.interaction.focus;
+                    self.interaction.pointer = None;
+                }
             }
+            Key::Enter | Key::Space if dialog.hold(true) => {}
             Key::Enter | Key::Space => {
                 if let Some(answer) = dialog.answer() {
                     self.answer(shared, answer);
@@ -2750,6 +2770,45 @@ impl Viewer {
             }
             _ => {}
         }
+    }
+
+    /// Facial recognition is turned off, or was. What is known can be destroyed as well.
+    fn ask_about_faces(&mut self, shared: &Shared) {
+        let mut ask = match shared.preferences.people {
+            true => Ask::new("Turn off facial recognition?", "Keep it on")
+                .button("Just turn it off", Answer::PeopleOff),
+            false => Ask::new("Delete facial data?", "Keep all of it"),
+        };
+        for what in EraseFaces::ALL {
+            ask = ask.button(erased(what)[0], Answer::AskErase(what));
+        }
+        self.open_dialog(ask);
+    }
+
+    fn ask_to_erase(&mut self, what: EraseFaces) {
+        let [title, text] = erased(what);
+        let ask = Ask::new("Are you really sure?", "Cancel")
+            .text("This action is destructive and cannot be undone.")
+            .text(format!("{title}: {text}"))
+            .text("Your photos stay as they are. Memories starts again afterwards")
+            .button("Okay", Answer::Erase(what, false))
+            .hold();
+        let in_backups = !matches!(what, EraseFaces::Model | EraseFaces::Training);
+        let ask = match in_backups {
+            true => ask
+                .warn(Some(
+                    "Your backups may still contain this information. Going back to one brings \
+                     it back"
+                        .into(),
+                ))
+                .switch(
+                    "Delete it in my backups too",
+                    "Otherwise no backup is touched",
+                    false,
+                ),
+            false => ask,
+        };
+        self.open_dialog(ask);
     }
 
     pub fn ask_to_restore(&mut self, backup: PathBuf, date: Option<&str>) {
@@ -5348,13 +5407,7 @@ impl Viewer {
                     .button("Delete", Answer::ForgetTexts);
                 self.ask(shared, ask);
             }
-            Some(Change::ForgetFaces) => {
-                let ask = Ask::new("Forget all faces?", "Keep")
-                    .text("What was found and what you said about faces is deleted")
-                    .text("The groups of people stay. This cannot be undone")
-                    .button("Forget", Answer::ForgetFaces);
-                self.ask(shared, ask);
-            }
+            Some(Change::ForgetFaces) => self.ask_about_faces(shared),
             Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {
                 shared.engine.forget_searches();
@@ -5747,6 +5800,29 @@ fn tenth_or_whole(number: f32) -> String {
     match number < 9.5 && (number - number.round()).abs() > 0.05 {
         true => format!("{number:.1}"),
         false => format!("{}", number.round()),
+    }
+}
+
+/// What goes, and what that means.
+fn erased(what: EraseFaces) -> [&'static str; 2] {
+    match what {
+        EraseFaces::Everything => [
+            "Delete EVERYTHING",
+            "faces, people, the models and all numbers",
+        ],
+        EraseFaces::People => [
+            "Delete faces and people",
+            "all faces that were found, what you said about them, and the groups of people",
+        ],
+        EraseFaces::Metadata => [
+            "Delete metadata",
+            "all faces that were found and what you said about them. The groups of people stay",
+        ],
+        EraseFaces::Model => ["Delete model data", "the models that were downloaded"],
+        EraseFaces::Training => [
+            "Delete training data",
+            "the numbers of all faces, by which people are recognized",
+        ],
     }
 }
 

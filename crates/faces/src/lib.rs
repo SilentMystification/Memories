@@ -100,7 +100,7 @@ pub struct About {
 }
 
 /// A model that tells faces apart and is downloaded if the user wants it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Model {
     pub id: &'static str,
     pub name: &'static str,
@@ -111,10 +111,34 @@ pub struct Model {
     /// SHA-256.
     pub hash: &'static str,
     pub bytes: u64,
+    /// How it wants to see a face, and what it says about it.
+    pub kind: Kind,
 }
 
-/// The first one is the usual one. All of them are as fast, so it is the smallest download.
-pub const MODELS: [Model; 2] = [
+/// Models of this kind get the same upright picture, but not the same numbers.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Kind {
+    /// How many numbers it gives for a face.
+    pub numbers: usize,
+    /// Colors go from -1 to 1, and not from 0 to 255.
+    pub centered: bool,
+    /// See [`Describer::same`].
+    pub same: f32,
+    pub license: &'static str,
+    pub source: &'static str,
+}
+
+const SFACE: Kind = Kind {
+    numbers: 128,
+    centered: false,
+    same: 0.363,
+    license: "Apache 2.0",
+    source: "https://github.com/opencv/opencv_zoo",
+};
+
+/// The first one is the usual one: it is the smallest download, the fastest, and with 600 pairs
+/// of the benchmark LFW no other was better.
+pub const MODELS: [Model; 3] = [
     Model {
         id: "sface-2021dec-w8",
         name: "SFace, small",
@@ -123,6 +147,7 @@ pub const MODELS: [Model; 2] = [
         address: "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/sface-small.onnx",
         hash: "be61b4b78fd3afc0c9045d21ae2fb674012e08b096a32f6628256ebd0ac28552",
         bytes: 9_936_172,
+        kind: SFACE,
     },
     Model {
         id: "sface-2021dec",
@@ -132,6 +157,25 @@ pub const MODELS: [Model; 2] = [
         address: "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
         hash: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
         bytes: 38_696_353,
+        kind: SFACE,
+    },
+    Model {
+        id: "auraface-v1",
+        name: "AuraFace",
+        note: "Much larger and slower. Try it if people are mixed up",
+        file: "auraface-v1.onnx",
+        address: "https://huggingface.co/fal/AuraFace-v1/resolve/af6d057c9b0ec4071d4c49c80e3539258798b609/glintr100.onnx",
+        hash: "a7933ea5330113b01c9b60351d8f4c33003f145d8470ac5f0e52ee2effe25c60",
+        bytes: 260_694_151,
+        kind: Kind {
+            numbers: 512,
+            centered: true,
+            // Measured with 600 pairs of LFW: 98.3 % of the same people, and nobody else. Its
+            // makers do not say a limit. SFace had 99.3 % there with its own.
+            same: 0.30,
+            license: "Apache 2.0",
+            source: "https://huggingface.co/fal/AuraFace-v1",
+        },
     },
 ];
 
@@ -211,8 +255,13 @@ impl Net {
             let id = model.find_node(name);
             id.ok_or_else(|| Error(format!("the model has no output {name}")))
         };
+        // Without names, all of them.
+        let outputs = match outputs {
+            [] => model.output_ids().to_vec(),
+            some => some.iter().map(find).collect::<Result<_, _>>()?,
+        };
         Ok(Self {
-            outputs: outputs.iter().map(find).collect::<Result<_, _>>()?,
+            outputs,
             model,
             input,
             pool: std::sync::Arc::new(rten::ThreadPool::with_num_threads(1)),

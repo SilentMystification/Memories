@@ -893,6 +893,7 @@ fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
     // stops before it touches the catalog.
     let db = ThumbDb::open(&data_dir.join("thumbs"), Options::default())
         .map_err(|error| error.to_string())?;
+    crate::erase::finish(data_dir);
     let path = data_dir.join(backup::CATALOG);
     if path.exists() && (1..Catalog::FORMAT).contains(&backup::format(&path).unwrap_or(0)) {
         let folder = data_dir.join(BACKUPS);

@@ -4,8 +4,8 @@ use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
 use crate::{place, platform};
 use memories_engine::{
-    restore_backup, Album, Engine, ExportFormat, FirstLook, FolderId, GpuImport, PhotoId,
-    SlidesPlace, ViewId, MAIN_VIEW,
+    restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, GpuImport,
+    PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info};
@@ -59,6 +59,9 @@ enum UserEvent {
     Place(PathBuf),
     /// How much of the library is copied, and where to.
     Copied(PathBuf, f64),
+    /// How much of the facial data is deleted, and how that has ended.
+    Erasing(f64),
+    Erased(Result<(), String>),
     /// The library can be opened there. With a message for the user.
     Moved(PathBuf, String),
     /// The graphics card that the user wants to draw with, for this key.
@@ -602,6 +605,7 @@ impl App {
                     return event_loop.exit();
                 }
                 Action::Restore(backup) => return running.go_back(backup),
+                Action::EraseFaces(what, backups) => return running.erase_faces(what, backups),
                 Action::PickLibrary => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -901,6 +905,27 @@ impl Running {
         let (config, format) = configure(&self.gpu, &surface, &open.window)?;
         (open.surface, open.config, self.format) = (Some(surface), config, format);
         Ok(())
+    }
+
+    /// Closes the library, takes everything about faces out of its files, and starts again.
+    fn erase_faces(&mut self, what: EraseFaces, in_backups: bool) {
+        let old = self.exchange(Engine::idle());
+        self.shared.set_absence(Some(Absence::Erasing(0.0)));
+        let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            // Closes the files.
+            drop(old);
+            let send = |event| {
+                let _ = proxy.send_event(event);
+            };
+            let work = AssertUnwindSafe(|| {
+                memories_engine::erase_faces(&folder, what, in_backups, &mut |share| {
+                    send(UserEvent::Erasing(share));
+                })
+            });
+            let result = catch_unwind(work).unwrap_or_else(|_| Err("it was interrupted".into()));
+            send(UserEvent::Erased(result));
+        });
     }
 
     /// Tells the user in the main window.
@@ -1546,6 +1571,29 @@ impl ApplicationHandler<UserEvent> for App {
                 running
                     .shared
                     .set_absence(Some(Absence::Copying(folder, share)));
+            }
+            UserEvent::Erasing(share) => {
+                running.shared.set_absence(Some(Absence::Erasing(share)));
+            }
+            UserEvent::Erased(result) => {
+                let can_start = !platform::ONE_WINDOW && crate::program().is_some();
+                match result {
+                    Ok(()) if can_start => {
+                        self.again = true;
+                        return event_loop.exit();
+                    }
+                    Ok(()) => {
+                        running.open_library(running.library.folder.clone());
+                        running.say("The facial data is deleted".into());
+                    }
+                    Err(error) => {
+                        running.open_library(running.library.folder.clone());
+                        running.shared.report_problem(&format!(
+                            "Not all of the facial data could be deleted: {error}. It is tried \
+                             once more when Memories starts again"
+                        ));
+                    }
+                }
             }
             UserEvent::Moved(folder, text) => {
                 running.open_library(folder);

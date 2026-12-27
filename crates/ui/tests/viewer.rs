@@ -3064,7 +3064,21 @@ fn dropped_files_are_shown_copied_or_moved() {
     test.until("copying", |t| t.titles().contains(&copied));
     test.until("both", |t| t.viewer.scene().base.len() == 12);
     assert!(files.iter().all(|file| file.exists()));
-    assert!(library.join("1.jpg").exists() && library.join("2.jpg").exists());
+    // Single files are in a folder of their day.
+    let dated = |name: &str| {
+        let folders = |folder: &Path| -> Vec<std::path::PathBuf> {
+            let entries = std::fs::read_dir(folder).unwrap().flatten();
+            entries
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
+        };
+        let years = folders(&library).into_iter();
+        years
+            .flat_map(|year| folders(&year))
+            .any(|day| day.join(name).exists())
+    };
+    assert!(dated("1.jpg") && dated("2.jpg"));
 
     test.viewer.dropped(vec![files[3].clone()]);
     test.rest();
@@ -3072,7 +3086,7 @@ fn dropped_files_are_shown_copied_or_moved() {
     let moved = "1 photo moved into the library";
     test.until("moving", |t| t.titles().contains(&moved));
     test.until("the last", |t| t.viewer.scene().base.len() == 13);
-    assert!(!files[3].exists() && library.join("3.jpg").exists());
+    assert!(!files[3].exists() && dated("3.jpg"));
 
     // The same without dropping anything, for fingers.
     test.tap_control(Touch, SETTINGS);
@@ -7720,16 +7734,51 @@ fn name_people(kind: PointerKind) {
     test.tap_control(kind, CLOSE);
     test.rest();
 
-    // Everything is forgotten, but the groups stay until they are deleted.
+    // Turning it off asks what happens to what was found. First it only turns it off.
+    library(&mut test, kind);
+    test.tap_control(kind, PEOPLE);
+    test.rest();
+    assert!(test.viewer.has_question() && test.shared.preferences().people);
+    test.picture("off");
+    test.tap_control(kind, ROWS + 1);
+    test.until("off", |t| !t.shared.preferences().people);
+    assert_eq!(test.viewer.scene().snapshot.photos.faces.len(), 11);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    // It can still be deleted. A second question follows, whose button has to be held.
     library(&mut test, kind);
     test.tap_control(kind, FORGET_FACES);
     test.rest();
-    assert!(test.viewer.has_question());
     test.tap_control(kind, ROWS + 1);
-    test.until("nothing", |t| {
-        t.viewer.scene().snapshot.photos.faces.is_empty() && !t.shared.preferences().people
-    });
-    assert_eq!((photos(&test, "Ruby"), photos(&test, "Gina")), (4, 1));
+    test.rest();
+    test.viewer.take_actions();
+    let okay = test.center(ROWS + 1);
+    test.tap(kind, okay);
+    assert!(test.viewer.has_question(), "a tap is not enough");
+    test.input(Input::Down(kind, 7, okay));
+    for _ in 0..4 * 60 {
+        test.frame();
+    }
+    test.picture("held");
+    assert_eq!(test.viewer.take_actions(), []);
+    // Letting go begins anew.
+    test.input(Input::Up(kind, 7, okay));
+    test.rest();
+    const IN_BACKUPS: u64 = 3030;
+    let backups = kind == Mouse;
+    if backups {
+        test.tap_control(kind, IN_BACKUPS);
+    }
+    test.input(Input::Down(kind, 7, okay));
+    for _ in 0..6 * 60 {
+        test.frame();
+    }
+    let what = memories_engine::EraseFaces::Everything;
+    let expected = Action::EraseFaces(what, backups);
+    assert_eq!(test.viewer.take_actions(), [expected]);
+    test.input(Input::Up(kind, 7, okay));
+    test.rest();
+    assert!(!test.viewer.has_question());
 }
 
 /// A screen of 480 x 600 at the right of one of 320 x 600, whose window has the controls.

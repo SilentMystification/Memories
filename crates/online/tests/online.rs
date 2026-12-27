@@ -204,7 +204,13 @@ fn github_answers_as_expected() {
     assert!(release.version.split('.').count() == 3, "{release:?}");
     assert_eq!(online.newer("999.0.0"), Ok(None));
     // The models for faces are where the program looks for them.
-    for model in memories_faces::MODELS {
+    // Not the largest one, which would be 260 MB for each run of this test.
+    let small = |model: &memories_faces::Model| model.bytes < 100_000_000;
+    let all = std::env::var_os("MEMORIES_ALL_MODELS").is_some();
+    for model in memories_faces::MODELS
+        .into_iter()
+        .filter(|m| all || small(m))
+    {
         let dir = tempfile::tempdir().unwrap();
         let wanted = Wanted {
             hash: model.hash,
@@ -214,7 +220,7 @@ fn github_answers_as_expected() {
         online
             .file(model.address, wanted, &to, &mut |_| true)
             .unwrap();
-        memories_faces::Sface::open(&to, model.id, model.name, &Default::default()).unwrap();
+        memories_faces::Sface::open(&to, &model, &Default::default()).unwrap();
     }
     // The one for text too.
     let model = memories_reading::MODEL;
