@@ -8,15 +8,19 @@
 
 mod lane;
 mod split;
+mod watch;
 
 pub use lane::{Job, Lane, LaneConfig, LaneStats, SubmitError, Task, Ticket};
 
 pub use split::{split, Crew};
+pub use watch::{alive, is_given_up, Fallback, Trouble};
+
+use std::time::Duration;
 
 /// Owns the threads of every lane.
 ///
 /// Dropping it discards queued work, asks running jobs to stop and waits for
-/// them, so do not drop it on the UI thread.
+/// them, so do not drop it on the UI thread. Those that are stuck are left alone.
 #[derive(Default)]
 pub struct Scheduler {
     lanes: Vec<lane::Running>,
@@ -34,7 +38,25 @@ impl Scheduler {
         T: Send + 'static,
         F: Fn(Vec<Job<T>>) + Send + Sync + 'static,
     {
-        let (lane, running) = lane::start(config, handler);
+        self.add_watched_lane(config, handler, |_| Fallback {
+            give_up: Duration::MAX,
+            answer: Box::new(|_| ()),
+        })
+    }
+
+    /// The same, for jobs that somebody waits for. `fallback` says who is told if one of them
+    /// fails or hangs.
+    pub fn add_watched_lane<T, F>(
+        &mut self,
+        config: LaneConfig,
+        handler: F,
+        fallback: impl Fn(&T) -> Fallback + Send + 'static,
+    ) -> Lane<T>
+    where
+        T: Send + 'static,
+        F: Fn(Vec<Job<T>>) + Send + Sync + 'static,
+    {
+        let (lane, running) = lane::start(config, handler, Box::new(fallback));
         self.lanes.push(running);
         lane
     }

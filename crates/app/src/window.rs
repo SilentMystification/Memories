@@ -826,12 +826,16 @@ impl Running {
             // Closes the files.
             drop(old);
             let mut last = 0.0;
-            let copied = place::copy(&from, &folder, &mut |share| {
-                if share - last >= 0.01 {
-                    last = share;
-                    send(UserEvent::Copied(folder.clone(), share));
-                }
+            let copy = AssertUnwindSafe(|| {
+                place::copy(&from, &folder, &mut |share| {
+                    if share - last >= 0.01 {
+                        last = share;
+                        send(UserEvent::Copied(folder.clone(), share));
+                    }
+                })
             });
+            let copied =
+                catch_unwind(copy).unwrap_or_else(|_| Err(std::io::ErrorKind::Interrupted.into()));
             send(match copied {
                 Ok(()) => {
                     let text = format!(
@@ -858,7 +862,10 @@ impl Running {
         std::thread::spawn(move || {
             // Closes the files.
             drop(old);
-            let text = match restore_backup(&folder, &backup) {
+            let restore = AssertUnwindSafe(|| restore_backup(&folder, &backup).map_err(text));
+            let restored = catch_unwind(restore);
+            let restored = restored.unwrap_or_else(|_| Err("it was interrupted".into()));
+            let text = match restored {
                 Ok(()) => "The library is as it was in the backup".into(),
                 Err(error) => format!("Nothing has changed. The backup cannot be used: {error}"),
             };

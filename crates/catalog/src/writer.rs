@@ -13,6 +13,7 @@ use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::HashMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
@@ -1209,7 +1210,9 @@ impl Writer {
     /// Commands change memory last, after everything that can fail.
     fn isolated<T>(&mut self, run: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         self.db.execute_batch("SAVEPOINT command")?;
-        let result = run(self);
+        // An error in one must not end the writer: then nothing could be saved any more.
+        let result = catch_unwind(AssertUnwindSafe(|| run(self)));
+        let result = result.unwrap_or_else(|_| Err(Error::Database("an error inside".into())));
         if result.is_err() {
             self.db.execute_batch("ROLLBACK TO command")?;
         }

@@ -7,6 +7,7 @@ use crate::drives::{Search as OriginalSearch, Seen};
 use crate::duplicates::DuplicateSet;
 use crate::edits::{self, EditChange};
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
+use crate::failing::{self, Failed};
 use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
 use crate::gpu_import::{GpuImport, Hands, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
@@ -51,6 +52,7 @@ use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
@@ -257,6 +259,10 @@ pub(crate) enum Command {
     Quit,
 
     // From jobs.
+    /// In place of one that has failed, after what others wait for.
+    Failed(Failed),
+    /// The next change begins another one.
+    LayoutFailed,
     /// What has to be copied or moved into this folder, and what is not a photo.
     Planned(Bring, PathBuf, Vec<Shot>, Brought),
     /// Some of it is done.
@@ -662,22 +668,38 @@ pub(crate) fn run(
     FirstLook::keep(&data_dir, &preferences);
 
     let mut scheduler = Scheduler::new();
+    let own = commands.clone();
+    // Whoever waits for a job that fails or hangs has an answer nevertheless.
+    let answering = || {
+        let (commands, events) = (own.clone(), events.clone());
+        move |work: &Work| failing::of_work(work, &commands, &events)
+    };
     let cores = std::thread::available_parallelism().map_or(4, |n| n.get());
     let store = {
         let (db, commands) = (Mutex::new(db), Mutex::new(commands.clone()));
         let catalog = catalog.clone();
         let events = Mutex::new(events.clone());
         let config = LaneConfig::new("store", 1, cores * 2).batches(64, u64::MAX);
-        scheduler.add_lane(config, move |jobs| {
-            work::store(&db, &catalog, jobs, &commands, &events)
-        })
+        let answers = own.clone();
+        let fallback = move |store: &work::Store| {
+            let photo = store.photo();
+            let failed = Command::ThumbFailed(photo);
+            failing::of_photo("store a thumbnail", photo, &answers, failed)
+        };
+        let handler = move |jobs| work::store(&db, &catalog, jobs, &commands, &events);
+        scheduler.add_watched_lane(config, handler, fallback)
     };
     let reads = {
         let (reader, commands) = (reader.clone(), Mutex::new(commands.clone()));
         let events = Mutex::new(events.clone());
         let config = LaneConfig::new("read", PARALLEL_READS, 100_000).batches(16, u64::MAX);
-        scheduler.add_lane(config, move |jobs: Vec<Job<(PhotoId, ThumbSize)>>| {
+        let handler = move |jobs: Vec<Job<(PhotoId, ThumbSize)>>| {
             read_thumbs(&reader, &jobs, &commands, &events)
+        };
+        let answers = own.clone();
+        scheduler.add_watched_lane(config, handler, move |&(photo, size)| {
+            let none = Command::ThumbRead(photo, size, false);
+            failing::of_photo("read a thumbnail", photo, &answers, none)
         })
     };
     let watcher = {
@@ -706,7 +728,22 @@ pub(crate) fn run(
         let mut config = LaneConfig::new("gpu", PARALLEL_BATCHES, BATCH_PHOTOS)
             .batches(BATCH_PHOTOS, BATCH_BYTES);
         config.background_workers = PARALLEL_BATCHES;
-        scheduler.add_lane(config, move |jobs| handler.run(jobs))
+        let answers = own.clone();
+        scheduler.add_watched_lane(
+            config,
+            move |jobs| handler.run(jobs),
+            move |job: &work::GpuJob| {
+                let photo = job.photo();
+                // The processor makes it instead.
+                let again = Command::GpuDeclined(photo, Priority::Import);
+                failing::of_photo(
+                    "make a thumbnail on a graphics card",
+                    photo,
+                    &answers,
+                    again,
+                )
+            },
+        )
     };
     let last_original = LastOriginal::default();
     let found = Arc::new(AtomicUsize::new(0));
@@ -740,14 +777,17 @@ pub(crate) fn run(
         let mut config = LaneConfig::new("headers", PARALLEL_READS, 1000);
         // Nothing the user waits for runs here, so no worker is kept free.
         config.background_workers = PARALLEL_READS;
-        scheduler.add_lane(config, move |jobs: Vec<Job<Work>>| {
-            jobs.into_iter().for_each(|job| context.run(job))
-        })
+        scheduler.add_watched_lane(
+            config,
+            move |jobs: Vec<Job<Work>>| jobs.into_iter().for_each(|job| context.run(job)),
+            answering(),
+        )
     };
     // One more than the cores, because reading files leaves the CPU idle.
-    let work = scheduler.add_lane(
+    let work = scheduler.add_watched_lane(
         LaneConfig::new("work", cores + 1, 100_000),
         move |jobs: Vec<Job<Work>>| jobs.into_iter().for_each(|job| context.run(job)),
+        answering(),
     );
 
     Coordinator {
@@ -1098,7 +1138,7 @@ impl Coordinator {
             };
             match command {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
-                Ok(command) => self.handle(command),
+                Ok(command) => self.try_to_handle(command),
                 Err(RecvTimeoutError::Timeout) => {}
             }
             // Take what else has arrived, so that work is planned once for all.
@@ -1106,8 +1146,17 @@ impl Coordinator {
                 if matches!(command, Command::Quit) {
                     return;
                 }
-                self.handle(command);
+                self.try_to_handle(command);
             }
+        }
+    }
+
+    /// An error in one command must not end all others, or the program would still be there,
+    /// but do nothing any more.
+    fn try_to_handle(&mut self, command: Command) {
+        let handle = AssertUnwindSafe(|| self.handle(command));
+        if catch_unwind(handle).is_err() {
+            self.problem("Something in Memories failed. Everything else goes on");
         }
     }
 
@@ -2672,6 +2721,13 @@ impl Coordinator {
                 // Shown together with the next hashes, not after every few photos.
                 self.hashes_new |= found;
             }
+            Command::Failed(failed) => {
+                let path = failed.photo.and_then(|p| self.catalog.photo_path(p).ok());
+                let name = path.as_ref().and_then(|path| path.file_name());
+                let name = name.map(|name| name.to_string_lossy());
+                self.problem(failed.text(name.as_deref()));
+            }
+            Command::LayoutFailed => self.layout_running = false,
             Command::Scanned { folder, files } => {
                 debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);

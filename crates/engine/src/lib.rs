@@ -16,6 +16,7 @@ mod duplicates;
 mod edits;
 mod erase;
 mod export;
+mod failing;
 mod first_look;
 mod gather;
 mod gpu_import;
@@ -687,7 +688,14 @@ impl Engine {
             .name("engine".into())
             .spawn(move || {
                 let events = work::Events { sender, waker };
-                coordinator::run(data_dir, gpus, own, inbox, events, shared, outside)
+                let told = events.clone();
+                let run = std::panic::AssertUnwindSafe(|| {
+                    coordinator::run(data_dir, gpus, own, inbox, events, shared, outside);
+                });
+                if std::panic::catch_unwind(run).is_err() {
+                    let text = "The library stopped because of an error. Please start again";
+                    told.send(Event::Fatal(text.into()));
+                }
             })
             .expect("the OS can start a thread");
         Self {

@@ -248,7 +248,7 @@ pub(crate) enum Work {
 
 impl Work {
     /// For recordings of the speed.
-    fn name(&self) -> &'static str {
+    pub fn name(&self) -> &'static str {
         match self {
             Work::Sample(_) => "measure the computer",
             Work::SaveProfile => "save the recording",
@@ -335,6 +335,12 @@ pub(crate) struct Store {
     plain: Option<u128>,
 }
 
+impl Store {
+    pub fn photo(&self) -> PhotoId {
+        self.target.photo
+    }
+}
+
 /// What jobs need. Shared by all workers.
 pub(crate) struct Context {
     /// The folder of the library.
@@ -417,11 +423,17 @@ fn shares_a_file(found: &Scan, known: &[FileRecord]) -> bool {
 impl Context {
     /// Tells the user what is being worked on.
     fn begins(&self, file: &Path) {
+        memories_scheduler::alive();
         let name = file.file_name().unwrap_or_default().to_string_lossy();
         *self.file.lock().unwrap_or_else(PoisonError::into_inner) = name.into_owned();
     }
 
+    /// Not if somebody else has answered in the meantime, see [`crate::failing`].
     fn done(&self, command: Command) {
+        memories_scheduler::alive();
+        if memories_scheduler::is_given_up() {
+            return;
+        }
         let commands = self.commands.lock();
         let _ = commands
             .unwrap_or_else(PoisonError::into_inner)
@@ -429,6 +441,10 @@ impl Context {
     }
 
     fn event(&self, event: Event) {
+        memories_scheduler::alive();
+        if memories_scheduler::is_given_up() {
+            return;
+        }
         let events = self.events.lock();
         events.unwrap_or_else(PoisonError::into_inner).send(event);
     }
@@ -1109,6 +1125,7 @@ impl Context {
     ) -> FaceModelNews {
         let mut told = -1.0;
         let mut progress = |now: u64| {
+            memories_scheduler::alive();
             let share = now as f32 / bytes as f32;
             if share - told >= 0.01 {
                 told = share;
@@ -1625,7 +1642,14 @@ impl Context {
             }
             // Asked for again after the next start.
             Err(Failure::NotNow(reason)) => {
-                info!("no picture of {} yet: {reason}", path.display());
+                if !stop() {
+                    let name = path.file_name().unwrap_or_default().to_string_lossy();
+                    let text = format!(
+                        "There is no picture of the video {name} yet: {reason}. Memories tries \
+                         again after the next start"
+                    );
+                    self.event(Event::Problem(text));
+                }
                 return None;
             }
         };
@@ -2491,6 +2515,12 @@ fn edited(image: &image::Image, edit: &Edit) -> image::Image {
     })
 }
 
+impl GpuJob {
+    pub fn photo(&self) -> PhotoId {
+        self.target.photo
+    }
+}
+
 /// Handler of the GPU lane.
 pub(crate) struct GpuLane {
     pub hands: Arc<Hands>,
@@ -2532,6 +2562,8 @@ impl GpuLane {
                     };
                     let _ = self.store.submit_blocking(Task::new(priority, store));
                 }
+                // Somebody else has said so already.
+                None if memories_scheduler::is_given_up() => {}
                 None => {
                     let commands = self.commands.lock();
                     let _ = commands
@@ -2723,6 +2755,9 @@ pub(crate) fn store(
                 .collect::<Vec<_>>()
         }
     };
+    if memories_scheduler::is_given_up() {
+        return;
+    }
     let commands = commands.lock().unwrap_or_else(PoisonError::into_inner);
     for command in stored {
         let _ = commands.send(command);

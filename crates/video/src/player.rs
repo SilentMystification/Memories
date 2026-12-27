@@ -2,6 +2,7 @@
 //! the time. Whoever shows it only takes the latest picture, and never waits.
 
 use crate::Picture;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -76,7 +77,8 @@ impl Player {
         };
         let thread = std::thread::Builder::new().name("video".into());
         let started = thread.spawn(move || {
-            if let Err(error) = run(&mut stage) {
+            let result = catch_unwind(AssertUnwindSafe(|| run(&mut stage)));
+            if let Err(error) = result.unwrap_or_else(|_| Err("it is damaged".into())) {
                 stage.tell(|state| {
                     state.error = Some(error);
                     state.playing = false;
@@ -182,6 +184,14 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(20), "{what}");
             std::thread::sleep(Duration::from_millis(1));
         }
+    }
+
+    #[test]
+    fn a_player_that_fails_says_so() {
+        let player = Player::start(|| {}, |_| panic!("on purpose")).unwrap();
+        until("the error", || {
+            player.state().is_some_and(|state| state.error.is_some())
+        });
     }
 
     #[test]

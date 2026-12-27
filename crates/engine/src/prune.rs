@@ -176,6 +176,7 @@ fn compare(mut file: &File, other: &[u8]) -> io::Result<(u128, bool)> {
     let mut part = vec![0; PART];
     let (mut at, mut same) = (0, true);
     loop {
+        memories_scheduler::alive();
         let count = fill(&mut file, &mut part)?;
         if count == 0 {
             break;

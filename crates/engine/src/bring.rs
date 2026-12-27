@@ -687,6 +687,7 @@ fn same(a: &Path, b: &Path) -> io::Result<bool> {
     }
     let (mut left, mut right) = (vec![0; 1 << 18], vec![0; 1 << 18]);
     loop {
+        memories_scheduler::alive();
         let count = a.read(&mut left)?;
         if count == 0 {
             return Ok(b.read(&mut right)? == 0);

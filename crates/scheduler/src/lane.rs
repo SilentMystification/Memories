@@ -1,13 +1,18 @@
+use crate::watch::{Fallback, Trouble, Watched};
 use memories_core::Priority;
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, AtomicUsize, Ordering::SeqCst};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 const PRIORITIES: usize = 4;
+/// Workers that replace stuck ones, for each worker of a lane. If that is not enough, more
+/// would not help either.
+const SPARE: usize = 2;
 const HIGHEST_FIRST: [Priority; PRIORITIES] = [
     Priority::Visible,
     Priority::NearViewport,
@@ -33,6 +38,10 @@ pub struct LaneConfig {
     /// Upper limit for the summed [`Task::weight`] of a batch. A single heavier
     /// job still runs, alone.
     pub batch_weight: u64,
+    /// A worker whose job has not shown for so long that it goes on is replaced. That costs
+    /// little, so it does not matter if the job was only slow. The same for how long the end
+    /// of the lane waits for it.
+    pub patience: Duration,
 }
 
 impl LaneConfig {
@@ -46,6 +55,7 @@ impl LaneConfig {
             capacity,
             batch_items: 1,
             batch_weight: u64::MAX,
+            patience: Duration::from_secs(20),
         }
     }
 
@@ -111,11 +121,20 @@ pub struct Job<T> {
     pub priority: Priority,
     state: Arc<AtomicU8>,
     closed: Arc<AtomicBool>,
+    /// While it runs.
+    watched: Option<Arc<Watched>>,
 }
 
 impl<T> Job<T> {
-    /// Check between stages and stop early when true.
+    /// Check between stages and stop early when true. This also shows that the job goes on.
     pub fn is_cancelled(&self) -> bool {
+        if let Some(watched) = &self.watched {
+            watched.alive();
+            // Whatever it still did, nobody would know of it.
+            if watched.is_over() {
+                return true;
+            }
+        }
         self.state.load(SeqCst) == ABORTED || self.closed.load(SeqCst)
     }
 }
@@ -146,8 +165,8 @@ impl<T> Ord for Queued<T> {
 
 enum Event<T> {
     Submit(Queued<T>),
-    /// A worker finished. Holds its index and whether the batch was background.
-    Idle(usize, bool),
+    /// A worker finished. Holds its number.
+    Idle(usize),
     /// Capacity was freed, or the lane closed.
     Wake,
 }
@@ -267,6 +286,7 @@ impl<T: Send + 'static> Lane<T> {
                 priority,
                 state: state.clone(),
                 closed: shared.closed.clone(),
+                watched: None,
             },
         };
         if let Err(error) = self.events.send(Event::Submit(queued)) {
@@ -356,7 +376,13 @@ impl Running {
     }
 }
 
-pub(crate) fn start<T, F>(config: LaneConfig, handler: F) -> (Lane<T>, Running)
+type FallbackOf<T> = Box<dyn Fn(&T) -> Fallback + Send>;
+
+pub(crate) fn start<T, F>(
+    config: LaneConfig,
+    handler: F,
+    fallback: FallbackOf<T>,
+) -> (Lane<T>, Running)
 where
     T: Send + 'static,
     F: Fn(Vec<Job<T>>) + Send + Sync + 'static,
@@ -376,20 +402,30 @@ where
     });
     let (events, inbox) = channel();
     let handler = Arc::new(handler);
-    let workers = (0..config.workers)
-        .map(|index| {
+    let hire = {
+        let (events, shared, name) = (events.clone(), shared.clone(), config.name);
+        move |number: usize| {
             let (batches, work) = channel();
             let (events, handler, shared) = (events.clone(), handler.clone(), shared.clone());
             let thread = std::thread::Builder::new()
-                .name(format!("{}-{index}", config.name))
-                .spawn(move || run_worker(index, work, &events, &*handler, &shared))
-                .expect("the OS can start a thread");
-            Worker { batches, thread }
-        })
-        .collect();
+                .name(format!("{name}-{number}"))
+                .spawn(move || run_worker(number, work, &events, &*handler, &shared));
+            thread.map(|thread| Worker {
+                batches,
+                thread,
+                running: None,
+            })
+        }
+    };
+    let workers = (0..config.workers)
+        .map(|number| (number, hire(number).expect("the OS can start a thread")));
     let dispatcher = Dispatcher {
         idle: (0..config.workers).collect(),
-        workers,
+        workers: workers.collect(),
+        next: config.workers,
+        hire: Box::new(hire),
+        fallback,
+        stuck: Vec::new(),
         background_running: 0,
         queues: std::array::from_fn(|_| BinaryHeap::new()),
         shared: shared.clone(),
@@ -416,43 +452,69 @@ where
 }
 
 fn run_worker<T>(
-    index: usize,
-    work: Receiver<Vec<Job<T>>>,
+    number: usize,
+    work: Receiver<Batch<T>>,
     events: &Sender<Event<T>>,
     handler: &dyn Fn(Vec<Job<T>>),
     shared: &Shared,
 ) {
-    for batch in work {
-        let background = batch.first().is_some_and(|job| is_background(job.priority));
+    for (batch, watched) in work {
+        watched.begin();
         // One bad photo must not take a worker down with it.
         if catch_unwind(AssertUnwindSafe(|| handler(batch))).is_err() {
             shared.panicked.fetch_add(1, SeqCst);
+            watched.answer(Trouble::Panicked);
         }
+        watched.finish();
         shared.running.fetch_sub(1, SeqCst);
-        if events.send(Event::Idle(index, background)).is_err() {
+        if events.send(Event::Idle(number)).is_err() {
             break;
         }
     }
 }
 
+type Batch<T> = (Vec<Job<T>>, Arc<Watched>);
+
 struct Worker<T> {
-    batches: Sender<Vec<Job<T>>>,
+    batches: Sender<Batch<T>>,
     thread: JoinHandle<()>,
+    running: Option<Arc<Watched>>,
+}
+
+/// A thread that was replaced, and what it is at.
+struct Stuck {
+    thread: JoinHandle<()>,
+    running: Arc<Watched>,
 }
 
 struct Dispatcher<T> {
     config: LaneConfig,
     shared: Arc<Shared>,
     queues: [BinaryHeap<Queued<T>>; PRIORITIES],
-    workers: Vec<Worker<T>>,
+    /// By number. That of a stuck one is not given again.
+    workers: HashMap<usize, Worker<T>>,
+    next: usize,
+    hire: Box<dyn Fn(usize) -> std::io::Result<Worker<T>> + Send>,
+    fallback: FallbackOf<T>,
+    stuck: Vec<Stuck>,
     idle: Vec<usize>,
     background_running: usize,
 }
 
 impl<T> Dispatcher<T> {
     fn run(mut self, inbox: Receiver<Event<T>>) {
-        while let Ok(event) = inbox.recv() {
-            self.handle(event);
+        let look = (self.config.patience / 4).min(Duration::from_secs(1));
+        loop {
+            let running = self.workers.values().any(|worker| worker.running.is_some());
+            let event = match running || !self.stuck.is_empty() {
+                true => inbox.recv_timeout(look),
+                false => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match event {
+                Ok(event) => self.handle(event),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
             // Take everything that has arrived before choosing what runs next.
             while let Ok(event) = inbox.try_recv() {
                 self.handle(event);
@@ -460,22 +522,81 @@ impl<T> Dispatcher<T> {
             if self.shared.closed.load(SeqCst) {
                 break;
             }
+            self.replace_stuck();
             self.discard_dead();
             self.dispatch();
             self.shared.announce_room();
         }
-        for worker in self.workers {
-            drop(worker.batches);
-            let _ = worker.thread.join();
+        self.end();
+    }
+
+    /// Waits for the workers, but not for those that are stuck.
+    fn end(self) {
+        let patience = self.config.patience;
+        // Those that wait for work end by this.
+        let ending = self.workers.into_values().map(|worker| Stuck {
+            running: worker
+                .running
+                .unwrap_or_else(|| Arc::new(Watched::new(Vec::new(), false))),
+            thread: worker.thread,
+        });
+        let ending: Vec<Stuck> = ending.collect();
+        for worker in ending.into_iter().chain(self.stuck) {
+            while !worker.thread.is_finished() && worker.running.silent() < patience {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            if worker.thread.is_finished() {
+                let _ = worker.thread.join();
+            }
+        }
+    }
+
+    /// Goes on without workers that have not shown for a while that they work.
+    fn replace_stuck(&mut self) {
+        self.stuck.retain(|stuck| !stuck.thread.is_finished());
+        for stuck in &self.stuck {
+            stuck.running.give_up();
+        }
+        let silent = self.workers.iter().filter(|(_, worker)| {
+            let running = worker.running.as_ref();
+            running.is_some_and(|running| running.silent() >= self.config.patience)
+        });
+        let silent: Vec<usize> = silent.map(|(number, _)| *number).collect();
+        for number in silent {
+            if self.stuck.len() >= SPARE * self.config.workers {
+                // Nobody waits for it for ever, though.
+                if let Some(running) = &self.workers[&number].running {
+                    running.give_up();
+                }
+                continue;
+            }
+            let Ok(new) = (self.hire)(self.next) else {
+                continue;
+            };
+            let old = self.workers.remove(&number).expect("found above");
+            let running = old.running.expect("found above");
+            self.background_running -= running.background as usize;
+            self.stuck.push(Stuck {
+                thread: old.thread,
+                running,
+            });
+            self.workers.insert(self.next, new);
+            self.idle.push(self.next);
+            self.next += 1;
         }
     }
 
     fn handle(&mut self, event: Event<T>) {
         match event {
             Event::Submit(queued) => self.queues[queued.job.priority as usize].push(queued),
-            Event::Idle(worker, background) => {
-                self.idle.push(worker);
-                self.background_running -= background as usize;
+            Event::Idle(number) => {
+                // One that was replaced is not needed any more, and ends.
+                if let Some(worker) = self.workers.get_mut(&number) {
+                    let running = worker.running.take();
+                    let background = running.is_some_and(|running| running.background);
+                    self.background_running -= background as usize;
+                    self.idle.push(number);
+                }
             }
             Event::Wake => {}
         }
@@ -498,15 +619,23 @@ impl<T> Dispatcher<T> {
 
     fn dispatch(&mut self) {
         while let Some(&worker) = self.idle.last() {
-            let Some(batch) = self.next_batch() else {
+            let Some(mut batch) = self.next_batch() else {
                 return;
             };
             self.idle.pop();
-            self.background_running += is_background(batch[0].priority) as usize;
+            let background = is_background(batch[0].priority);
+            self.background_running += background as usize;
             self.shared.running.fetch_add(1, SeqCst);
-            self.workers[worker]
+            let fallbacks = batch.iter().map(|job| (self.fallback)(&job.item));
+            let watched = Arc::new(Watched::new(fallbacks.collect(), background));
+            for job in &mut batch {
+                job.watched = Some(watched.clone());
+            }
+            let worker = self.workers.get_mut(&worker).expect("idle ones are there");
+            worker.running = Some(watched.clone());
+            worker
                 .batches
-                .send(batch)
+                .send((batch, watched))
                 .expect("workers outlive the dispatcher");
         }
     }

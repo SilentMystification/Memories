@@ -4871,3 +4871,36 @@ fn text_in_photos_is_read_and_found() {
     find(&mut ui, "text:invoice", 0);
     assert_eq!(ui.problems, Vec::<String>::new());
 }
+
+/// Whatever happens in a job, the user hears of it, whoever waits gets an answer, and all
+/// others go on.
+#[test]
+fn a_job_that_fails_is_told_and_ends_nothing_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("1.jpg"), 1, 3);
+    let reader: memories_engine::OpenReader = Arc::new(|_, _| panic!("on purpose"));
+    let (sender, woken) = channel();
+    let waker = Arc::new(move || {
+        let _ = sender.send(());
+    });
+    let engine = Engine::with_reader(dir.path().join("data"), reader, waker);
+    let mut ui = Ui::with_engine(engine, woken);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(1);
+    let mut new = ui.preferences.clone().unwrap();
+    new.texts = true;
+    ui.engine.set_preferences(new);
+    ui.until("the answer", |ui| {
+        let failed = |news: &_| matches!(news, memories_engine::FaceModelNews::Failed(_));
+        ui.text_model.last().is_some_and(failed)
+    });
+    ui.until("the notice", |ui| !ui.problems.is_empty());
+    assert_eq!(
+        ui.problems,
+        ["Memories failed to load texts. Everything else goes on"]
+    );
+    write_photo(&photos.join("2.jpg"), 2, 3);
+    ui.engine.rescan();
+    ui.until_imported(2);
+}
