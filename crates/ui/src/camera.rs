@@ -347,6 +347,18 @@ impl Camera {
         }
     }
 
+    /// What is looked at has moved by this, and stays where it is in the window. A zoom or a
+    /// flight goes on.
+    pub fn go_along(&mut self, [dx, dy]: [f64; 2]) {
+        for view in [&mut self.view, &mut self.target] {
+            (view.x, view.y) = (view.x + dx, view.y + dy);
+        }
+        let points = self.anchor.iter_mut().map(|(canvas, _)| canvas);
+        for [x, y] in points.chain([&mut self.zoom_point]) {
+            (*x, *y) = (*x + dx, *y + dy);
+        }
+    }
+
     pub fn show_all(&mut self) {
         let size = self.extent * 2.0;
         self.fly_to(0.0, 0.0, size, size);

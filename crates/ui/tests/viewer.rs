@@ -967,6 +967,7 @@ fn the_cloud_always_drifts_unless_it_is_turned_off() {
     }
     // Only a finger or button that is held down stops it.
     test.input(Input::Down(Touch, 7, [100.0, 500.0]));
+    run(&mut test, 0.3);
     let held = position(&test);
     run(&mut test, 0.3);
     assert_eq!(position(&test), held);

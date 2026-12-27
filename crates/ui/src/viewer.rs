@@ -3968,7 +3968,6 @@ impl Viewer {
         let step = (seconds / 0.2) as f32;
         self.tabs.shown += (goal - self.tabs.shown).clamp(-step, step);
         busy |= self.tabs.shown != goal;
-        // Nothing moves away while the user drags or watches a flight.
         // The cursor of the picker blinks.
         // The next photo of a slideshow comes by time.
         let waiting = self.picker.is_some() || self.show.is_some();
@@ -3976,7 +3975,9 @@ impl Viewer {
         if !self.is_single() && self.camera.target().zoom < self.opened_zoom / 3.0 {
             self.focused = None;
         }
-        let held = moving || self.scene.base.is_empty() || self.gestures.is_active();
+        // Nothing moves away from a finger. It goes on during a zoom, because it would be seen
+        // to stop and to start again.
+        let held = self.scene.base.is_empty() || self.gestures.is_active();
         // Also one that is zoomed in on, or it would leave the mouse.
         let steady = self.focused.or(self.zooming_on.map(|(index, _)| index));
         let steady = steady.filter(|index| *index < self.scene.base.len());
@@ -3991,7 +3992,7 @@ impl Viewer {
             // An open photo stays in its place, and the others drift past it.
             let [new_x, new_y] = self.motion.photo(&self.scene, index);
             if [new_x, new_y] != [x, y] {
-                self.camera.follow(1.0, [new_x - x, new_y - y]);
+                self.camera.go_along([new_x - x, new_y - y]);
             }
         }
         let at = self.interaction.hover.filter(|at| {

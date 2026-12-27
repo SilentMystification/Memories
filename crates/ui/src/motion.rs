@@ -38,7 +38,7 @@ const BOB_LEAN: f64 = 0.02;
 /// That ends where one photo is larger than the window, as shares of its shorter side.
 const ALONE: [f64; 2] = [1.4, 1.8];
 /// Seconds in which it begins and ends.
-const BOB_STARTS: f64 = 0.5;
+const BOB_STARTS: f64 = 1.2;
 /// The farthest that a photo is from its place, in photo units.
 pub const FARTHEST: f64 = DRIFT + 2.0 * BOB_PX * 0.83 / RESTING_PX[0];
 /// The same for what answers to the user.
@@ -52,8 +52,17 @@ const UPRIGHT_PX: f64 = 360.0;
 const TILTED_PX: f64 = 130.0;
 /// ...except where a tilt could only be seen as a rough edge.
 const TINY_PX: [f64; 2] = [4.0, 9.0];
-/// Seconds to get going again after an interruption.
+/// Seconds to get going again after an interruption, and to come to rest. Nothing ever begins
+/// or stops at once, which would catch the eye.
 const START: f64 = 1.5;
+const STOP: f64 = 0.15;
+/// Seconds in which everything gets used to a smaller zoom, so that it does not get quicker
+/// all at once. To a larger one much sooner, or it would race past.
+const SETTLING: f64 = 0.8;
+const CLOSER: f64 = 0.1;
+/// Seconds in which photos straighten, and in which they lean again.
+const STRAIGHTENS: f64 = 0.15;
+const LEANS: f64 = 1.0;
 /// Most photos that shake at the same time. The shader has as many places.
 pub const MOST_SHAKES: usize = 4;
 /// How strongly a photo answers to the mouse above it, a click and a double click.
@@ -188,6 +197,8 @@ pub struct Motion {
     time: f64,
     /// 0 when stopped, 1 at full speed.
     pace: f64,
+    /// Logical pixels of a photo to which everything is used by now.
+    seen: f64,
     /// How far a photo with the largest tilt is turned now, in radians.
     lean: f64,
     /// The clock of the photos that bob, from 0 to 1 in units of [`PERIOD`].
@@ -210,8 +221,7 @@ impl Motion {
     /// Moves on by some seconds. How far everything can get from its place is fixed,
     /// or it would slide away from the cursor during a zoom. Only the speed follows
     /// the zoom: far out groups are seen to move, and further in photos. `held`
-    /// stops the movement, for example during a flight. Returns whether anything
-    /// moves.
+    /// stops the movement. Returns whether anything moves.
     ///
     /// Up close, where all that has come to rest, photos bob a little. All but `focus`, the
     /// one that the user looks at.
@@ -227,29 +237,45 @@ impl Motion {
         // A typical photo is 0.83 long, for a diagonal of 1.
         let logical = |zoom: f64| zoom * 0.83 / scale as f64;
         let px = logical(camera.view.zoom);
-        // Follows the zoom and nothing else, so photos straighten under the hand.
-        let upright = smooth((px - TILTED_PX) / (UPRIGHT_PX - TILTED_PX));
+        // How fast something may get closer to where it should be.
+        let share = |lasts: f64| 1.0 - (-seconds / lasts).exp();
+        let going = match held {
+            true => -seconds / STOP,
+            false => seconds / START,
+        };
+        self.pace = (self.pace + going).clamp(0.0, 1.0);
+        let next = px.max(logical(camera.target().zoom)).max(1e-9);
+        let before = self.seen.max(1e-9);
+        let lasts = if next < before { SETTLING } else { CLOSER };
+        self.seen = match self.seen == 0.0 {
+            true => next,
+            false => before * (next / before).powf(share(lasts)),
+        };
+        let upright = smooth((self.seen - TILTED_PX) / (UPRIGHT_PX - TILTED_PX));
         let tiny = smooth((px - TINY_PX[0]) / (TINY_PX[1] - TINY_PX[0]));
-        self.lean = TILT * (1.0 - upright) * tiny;
+        let lean = TILT * (1.0 - upright) * tiny;
+        let lasts = if lean < self.lean { STRAIGHTENS } else { LEANS };
+        self.lean += (lean - self.lean) * share(lasts);
+        let leans = (lean - self.lean).abs() > 1e-4;
+        if !leans {
+            self.lean = lean;
+        }
 
         // The closer the user looks, the less there is to distract them.
         let calm = smooth((px - CALM_PX[0]) / (CALM_PX[1] - CALM_PX[0]));
         self.firm = (110.0 / px.max(1.0)).min(1.0) * (1.0 - calm);
         self.large = calm == 1.0;
 
-        // Never more pixels, also while everything else is held.
-        self.bob_reach = self.bob_reach.min(BOB_PX * scale as f64 / camera.view.zoom);
-        let bobs = !held && self.bob(scene, camera, scale, px, seconds, focus);
+        let changes = self.bob(scene, camera, scale, self.seen, seconds, focus) || leans;
 
-        let px = px.max(logical(camera.target().zoom));
+        let px = self.seen;
         let resting = smooth((px - RESTING_PX[0]) / (RESTING_PX[1] - RESTING_PX[0]));
         let still = self.calm && !self.breathing && self.depth == 0.0;
-        if held || resting == 1.0 || still {
-            self.pace = 0.0;
-            return bobs;
+        if self.pace == 0.0 || resting == 1.0 || still {
+            // It gets smaller, and then it moves again.
+            return !still && next < 0.99 * px || changes;
         }
-        self.pace = (self.pace + seconds / START).min(1.0);
-        let step = self.pace * (1.0 - resting) * seconds / PERIOD;
+        let step = smooth(self.pace) * (1.0 - resting) * seconds / PERIOD;
         let goal = self.breathing as u32 as f64;
         let most = seconds / BREATH_STARTS;
         self.depth += (goal - self.depth).clamp(-most, most);
@@ -259,7 +285,7 @@ impl Motion {
         let drifting = !self.calm as u32 as f64;
         self.time = (self.time + photos * drifting).fract();
         self.breath_time = (self.breath_time + photos).fract();
-        let zoom = camera.view.zoom / scale as f64;
+        let zoom = px / 0.83;
         for ((_, clocks), group) in self.clocks.iter_mut().zip(&scene.layout.groups) {
             let slower = (GROUP_PX / (group.radius * zoom).max(1e-9)).min(1.0);
             let step = step * slower * slower.sqrt();
@@ -293,8 +319,8 @@ impl Motion {
             // Only now, so that nothing jumps.
             self.still = focus;
         }
-        self.bob_reach = self.bobbing * BOB_PX * scale as f64 / camera.view.zoom;
-        self.bob_time = (self.bob_time + seconds / PERIOD).fract();
+        self.bob_reach = smooth(self.bobbing) * BOB_PX * 0.83 / px;
+        self.bob_time = (self.bob_time + smooth(self.pace) * seconds / PERIOD).fract();
         self.bobbing > 0.0 || (near > 0.0 && stops && !self.calm && scene.base.len() > 1)
     }
 
@@ -304,14 +330,14 @@ impl Motion {
             return [0.0; 3];
         }
         let [x, y, angle] = bob(seed, self.bob_time);
-        let lean = BOB_LEAN * self.bobbing;
+        let lean = BOB_LEAN * smooth(self.bobbing);
         [x * self.bob_reach, y * self.bob_reach, angle * lean]
     }
 
     /// For the shader: the clock of the photos that bob, how far they get and how much they
     /// lean, and the seed of the one that does not, if there is one.
     pub fn bobs(&self) -> ([f32; 4], [u32; 4]) {
-        let lean = BOB_LEAN * self.bobbing;
+        let lean = BOB_LEAN * smooth(self.bobbing);
         let bob = [self.bob_time, self.bob_reach, lean, 0.0].map(|v| v as f32);
         let still = [self.still.unwrap_or(0), self.still.is_some() as u32, 0, 0];
         (bob, still)
@@ -665,12 +691,22 @@ mod tests {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = placed(&scene);
         motion.update(&scene, &camera, 1.0, 1.0, false, None);
+        // It comes to rest in a moment, and not at once.
+        let mut steps = 0;
+        while motion.update(&scene, &camera, 1.0, 1.0 / 60.0, true, None) {
+            steps += 1;
+            assert!(steps < 600);
+        }
+        assert!(steps > 5);
         let before = places(&motion, &scene);
         assert!(!motion.update(&scene, &camera, 1.0, 0.1, true, None));
         camera.fly_to(-9.0, 0.0, 0.8, 0.6);
-        // At once, so that the flight arrives where the photo is.
-        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
-        assert_eq!(places(&motion, &scene), before);
+        // Before it has got going again, the user is there.
+        for _ in 0..60 {
+            motion.update(&scene, &camera, 1.0, 1.0 / 60.0, false, None);
+        }
+        let now = places(&motion, &scene);
+        assert!((0..16).all(|i| distance(now[i], before[i]) < 0.01));
     }
 
     #[test]
@@ -710,13 +746,54 @@ mod tests {
         assert!((0..16).all(|i| i == 3 || focused[i][0] > 3.0));
         // "Disable All Movement" is for this as well.
         motion.calm = true;
-        run(&mut motion, Some(3), 1.0);
+        run(&mut motion, Some(3), 2.0);
         assert!(run(&mut motion, None, 2.0).iter().all(|w| *w == [0.0; 2]));
         assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
         // Where one photo is larger than the window, nothing has to be drawn again.
         motion.calm = false;
         camera.view.zoom = 1200.0 / 0.83;
-        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
+        let mut update = |_: &i32| motion.update(&scene, &camera, 1.0, 0.1, false, None);
+        assert!((0..60).find(|i| !update(i)).is_some());
+    }
+
+    #[test]
+    fn nothing_gets_quicker_all_at_once() {
+        let (scene, mut camera) = (scene(), camera());
+        let mut motion = placed(&scene);
+        let mut last: Option<[f64; 2]> = None;
+        let mut before = ([0.0; 2], 0.0);
+        let mut most = [0f64; 2];
+        // Up close, and then out with some turns of the wheel, and in again.
+        let zooms = [
+            (0..240, 1.0),
+            (240..500, 0.8),
+            (500..800, 1.0),
+            (800..860, 1.2),
+        ];
+        camera.zoom_now([400.0, 300.0], 1e6);
+        for frame in 0..860 {
+            let (_, factor) = zooms
+                .iter()
+                .find(|(when, _)| when.contains(&frame))
+                .unwrap();
+            if frame % 6 == 0 && (*factor > 1.0 || camera.view.zoom * 0.83 > 15.0) {
+                camera.zoom_to([400.0, 300.0], *factor);
+            }
+            camera.update(1.0 / 60.0);
+            motion.update(&scene, &camera, 1.0, 1.0 / 60.0, false, None);
+            let zoom = camera.view.zoom;
+            let now = (motion.photo(&scene, 5), motion.angle(&scene, 5));
+            // Pixels and radians in a second.
+            let way = [0, 1].map(|i| (now.0[i] - before.0[i]) * zoom * 60.0);
+            let speed = [way[0].hypot(way[1]), (now.1 - before.1).abs() * 60.0];
+            if let Some(last) = last {
+                most[0] = most[0].max((speed[0] - last[0]).abs());
+                most[1] = most[1].max((speed[1] - last[1]).abs());
+            }
+            last = (frame > 0).then_some(speed);
+            before = now;
+        }
+        assert!(most[0] < 3.0 && most[1] < 0.03, "{most:?}");
     }
 
     #[test]
@@ -792,9 +869,13 @@ mod tests {
     fn photos_straighten_while_zooming_in() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = placed(&scene);
+        // Without what they do up close.
+        motion.calm = true;
         let mut lean = |px: f64| {
             camera.view.zoom = px / 0.83;
-            motion.update(&scene, &camera, 1.0, 0.0, true, None);
+            // After a moment.
+            motion.update(&scene, &camera, 1.0, 30.0, true, None);
+            motion.update(&scene, &camera, 1.0, 30.0, true, None);
             let angles = (0..16).map(|i| motion.angle(&scene, i));
             angles.collect::<Vec<_>>()
         };
