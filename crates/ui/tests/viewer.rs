@@ -6230,7 +6230,15 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     test.until("the controls", |t| {
         t.there(VIDEO_PLAY) && t.viewer.video().duration == 3000
     });
-    test.until("it plays by itself", |t| t.viewer.video().playing);
+    test.until("it plays by itself", |t| {
+        let video = t.viewer.video();
+        video.playing || video.ended
+    });
+    // A slow computer may see it only after its three seconds.
+    if test.viewer.video().ended {
+        test.input(Input::Key(Key::Space));
+        test.until("it plays once more", |t| t.viewer.video().playing);
+    }
     test.input(Input::Key(Key::Space));
     test.until("it stands", |t| !t.viewer.video().playing);
     test.now += 0.5;
@@ -6345,10 +6353,9 @@ fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
 
     // It goes on as long as it is in the window.
     test.input(Input::Key(Key::Home));
-    for _ in 0..60 {
-        test.frame();
-    }
-    assert!(longest(&test) < 290.0 && test.viewer.videos() == 1);
+    test.until("small again", |t| {
+        longest(t) < 290.0 && t.viewer.videos() == 1
+    });
     test.input(Input::Magnify([1.0, 1.0], 40.0));
     for _ in 0..3 {
         test.frame();
@@ -8980,6 +8987,13 @@ fn graphics_cards_are_chosen_in_the_settings() {
     }
 }
 
+/// macOS names the key Cmd.
+const SEARCH_NAME: &str = if cfg!(target_os = "macos") {
+    "Search and group (Cmd + F)"
+} else {
+    "Search and group (Ctrl + F)"
+};
+
 /// Icons do not say everything, so the name of a button shows once the mouse rests on it, or a
 /// finger stays on it.
 #[test]
@@ -8993,10 +9007,7 @@ fn a_button_tells_its_name() {
     test.frame();
     assert_eq!(test.viewer.shown_name(), None, "not while the mouse passes");
     test.rest();
-    assert_eq!(
-        test.viewer.shown_name(),
-        Some("Search and group (Ctrl + F)")
-    );
+    assert_eq!(test.viewer.shown_name(), Some(SEARCH_NAME));
     test.picture("name");
     let settings = test.center(SETTINGS);
     test.input(Input::Move(Mouse, 0, settings));
@@ -9028,10 +9039,7 @@ fn a_button_tells_its_name() {
     for _ in 0..60 {
         test.frame();
     }
-    assert_eq!(
-        test.viewer.shown_name(),
-        Some("Search and group (Ctrl + F)")
-    );
+    assert_eq!(test.viewer.shown_name(), Some(SEARCH_NAME));
     test.input(Input::Cancel);
     test.rest();
     assert_eq!(test.viewer.shown_name(), None);
