@@ -4,6 +4,7 @@ use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::terms::{Terms, MEANINGS};
+use crate::text::Style;
 use crate::text::{erase_last, erase_word};
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -23,8 +24,8 @@ const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
 /// Of the search before anything is typed.
 const MOST_SEARCH_ROWS: usize = 12;
-/// Of what the user has searched for before, after the others.
-const MOST_EARLIER: usize = 3;
+/// Height of the line that says where the suggestions begin.
+const DIVIDER: f32 = 24.0;
 /// Of all that fit. More can be reached with the arrow keys, or by typing more.
 const MOST_LENSES: usize = 50;
 /// Seconds to appear.
@@ -194,6 +195,8 @@ struct Suggestion {
     note: String,
     /// For a search: what it does.
     answer: Option<Answer>,
+    /// The suggestions of the library begin here.
+    divided: bool,
 }
 
 impl Suggestion {
@@ -206,6 +209,7 @@ impl Suggestion {
             given: None,
             note: note.into(),
             answer: Some(answer),
+            divided: false,
         }
     }
 }
@@ -285,6 +289,7 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                     given: None,
                     note: String::new(),
                     answer: None,
+                    divided: false,
                 },
             ));
         }
@@ -310,6 +315,7 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                 given: None,
                 note: String::new(),
                 answer: None,
+                divided: false,
             });
         }
     }
@@ -335,6 +341,7 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
             given,
             note: String::new(),
             answer: None,
+            divided: false,
         };
         found.push(((given.is_none(), fit), suggestion));
     }
@@ -349,6 +356,7 @@ fn suggest_keywords(known: &Fields, text: &str, target: &Target) -> Vec<Suggesti
             given: None,
             note: String::new(),
             answer: None,
+            divided: false,
         });
     }
     out
@@ -585,8 +593,20 @@ fn seed() -> u64 {
     })
 }
 
-fn has_filter(text: &str) -> bool {
-    text.contains([':', '<', '>']) || text.contains("..") || text.contains("stars")
+/// A line across with a small word in its middle.
+fn divider(ui: &mut Widgets, left: f32, middle: f32, width: f32) {
+    let s = ui.scale;
+    let (word, size) = ("suggestions", 11.0 * s);
+    let wide = ui.text.styled_width(word, size, Style::Italic);
+    let at = [left + (width - wide) / 2.0, middle];
+    let ink = alpha(ui.theme.ink, 0.6);
+    ui.text
+        .draw_styled(ui.shapes, word, at, size, ink, Style::Italic, false);
+    let line = ((width - wide) / 2.0 - GAP * s).max(0.0);
+    for x in [left, left + width - line] {
+        let across = Rect::new(x, middle, line, s.max(1.0));
+        ui.shapes.rounded(across, 0.0, alpha(ui.theme.ink, 0.2));
+    }
 }
 
 fn suggest_forgetting() -> Vec<Suggestion> {
@@ -669,15 +689,11 @@ impl Picker {
         self.renew(&scene.snapshot.fields);
     }
 
-    /// Before anything is typed: the last search, an idea in words and one with filters, the
-    /// most frequent searches, and earlier ones.
+    /// Before anything is typed: the last search and the most frequent ones, then from the
+    /// library a simple idea, one that narrows that down, and any other one.
     fn first_searches(&self) -> Vec<Suggestion> {
         let all = &self.examples;
         let mut used: Vec<&Example> = all.iter().filter(|e| e.times > 0).collect();
-        let ideas = |filters: bool| -> Vec<&Example> {
-            let kind = |e: &&Example| e.times == 0 && has_filter(&e.text) == filters;
-            all.iter().filter(kind).collect()
-        };
         let of = |example: &Example, note: String| {
             let answer = Answer::Search(example.text.clone());
             Suggestion::of(example.text.clone(), &note, answer)
@@ -688,40 +704,43 @@ impl Picker {
             let last = used.remove(at);
             out.push(of(last, format!("Your last search · {}", last.note)));
         }
-        let mut pick = self.seed;
-        let mut random = Vec::new();
-        for ideas in [ideas(false), ideas(true)] {
-            if !ideas.is_empty() {
-                let idea = ideas[(pick % ideas.len() as u64) as usize];
-                random.push(of(idea, idea.note.clone()));
-            }
-            pick /= 7;
-        }
-        if self.seed % 2 == 1 {
-            random.reverse();
-        }
-        out.append(&mut random);
         // They are in the order of how often they came.
-        let top = used.len().min(3);
-        let frequent: Vec<_> = used.drain(..top).collect();
-        out.extend(frequent.into_iter().map(|e| of(e, e.note.clone())));
-        // One from the past, whichever it is.
-        if !used.is_empty() {
-            let at = (self.seed / 49 % used.len() as u64) as usize;
-            let past = used.remove(at);
-            out.push(of(past, format!("From your history · {}", past.note)));
+        out.extend(used.iter().take(3).map(|e| of(e, e.note.clone())));
+
+        let ideas: Vec<&Example> = all.iter().filter(|e| e.times == 0).collect();
+        let pick = |from: &[&Example], seed: u64| {
+            let at = seed.checked_rem(from.len() as u64)?;
+            Some(from[at as usize].clone())
+        };
+        let narrowing: Vec<&Example> = ideas
+            .iter()
+            .copied()
+            .filter(|e| e.within.is_some())
+            .collect();
+        let complex = pick(&narrowing, self.seed);
+        let within = complex.as_ref().and_then(|e| e.within.as_deref());
+        let simple = ideas.iter().find(|e| Some(e.text.as_str()) == within);
+        let others: Vec<&Example> = ideas
+            .iter()
+            .copied()
+            .filter(|e| {
+                Some(e.text.as_str()) != within && complex.as_ref().is_none_or(|c| c.text != e.text)
+            })
+            .collect();
+        let random = pick(&others, self.seed / 7);
+        let begin = out.len();
+        let kinds = [
+            ("Simple", simple.copied()),
+            ("Complex", complex.as_ref()),
+            ("Random", random.as_ref()),
+        ];
+        for (kind, idea) in kinds {
+            if let Some(idea) = idea {
+                out.push(of(idea, format!("{kind} · {}", idea.note)));
+            }
         }
-        used.sort_by_key(|e| std::cmp::Reverse(e.last));
-        let earlier = used.into_iter().take(MOST_EARLIER);
-        out.extend(earlier.map(|e| of(e, format!("Earlier · {}", e.note))));
-        // With little or no history, more ideas from the library.
-        for idea in all.iter().filter(|e| e.times == 0) {
-            if out.len() >= MOST_ROWS {
-                break;
-            }
-            if !out.iter().any(|shown| shown.label == idea.text) {
-                out.push(of(idea, idea.note.clone()));
-            }
+        if let Some(first) = out.get_mut(begin) {
+            first.divided = true;
         }
         if all.iter().any(|e| e.times > 0) {
             let clear = "Clear search history…".into();
@@ -1025,7 +1044,8 @@ impl Picker {
         let y = y + row + gap;
         let visible = self.suggestions.len().min(self.most_rows());
         let answer = self.draw_rows(ui, left, y, inner, visible);
-        let y = y + visible as f32 * (row + gap);
+        let lines = self.suggestions.iter().filter(|s| s.divided).count();
+        let y = y + visible as f32 * (row + gap) + lines as f32 * DIVIDER * s;
         self.draw_keys(ui, left, y, inner, known);
         let (_, rows) = self.key_grid(inner, s);
         (answer, y + rows as f32 * (row + 4.0 * s))
@@ -1125,6 +1145,10 @@ impl Picker {
                 true => count - 1,
                 false => first + i,
             };
+            if !rename && self.suggestions[at].divided {
+                divider(ui, left, y + DIVIDER * s / 2.0 - gap / 2.0, inner);
+                y += DIVIDER * s;
+            }
             let rect = Rect::new(left, y, inner, row);
             let id = ROWS + i as Id;
             let clicked = if rename {
@@ -1410,6 +1434,7 @@ mod tests {
             note: String::new(),
             times,
             last: times as u64,
+            within: None,
         };
         let title = "Search".to_owned();
         let mut picker = Picker::new(Purpose::Search, title, String::new(), &known, false);
@@ -1420,7 +1445,7 @@ mod tests {
             example("is:portrait", 0),
         ];
         picker.show_examples(Arc::new(all), &known);
-        // The last one, an idea with a filter, the other two, and clearing.
+        // The last one, the other two, an idea, and clearing.
         assert_eq!(picker.suggestions.len(), 5);
         assert_eq!(picker.rest(), None, "nothing is typed");
         picker.set_text("Ro".into(), &known);
@@ -1442,36 +1467,33 @@ mod tests {
     }
 
     #[test]
-    fn without_any_history_there_are_ideas_and_nothing_to_clear() {
+    fn without_any_history_there_are_three_ideas_and_nothing_to_clear() {
         let known = known();
-        let idea = |text: &str| Example {
+        let idea = |text: &str, within: Option<&str>| Example {
             text: text.into(),
             note: "An idea".into(),
             times: 0,
             last: 0,
+            within: within.map(Into::into),
         };
         let title = "Search".to_owned();
         let mut picker = Picker::new(Purpose::Search, title, String::new(), &known, false);
         picker.show_examples(Arc::new(Vec::new()), &known);
         assert!(picker.suggestions.is_empty());
-        let texts = [
-            "Rome",
-            "2023",
-            "4 stars",
-            "is:portrait",
-            "Anna",
-            "Canon",
-            "Beach",
-            "Sun",
+        let all = [
+            idea("2023", None),
+            idea("Rome", None),
+            idea("Rome is:portrait", Some("Rome")),
+            idea("Anna", None),
         ];
-        picker.show_examples(Arc::new(texts.map(idea).to_vec()), &known);
-        assert_eq!(picker.suggestions.len(), MOST_ROWS);
-        let clears = |s: &Suggestion| s.answer == Some(Answer::ClearHistory);
-        assert!(!picker.suggestions.iter().any(clears));
-        let mut labels: Vec<&str> = picker.suggestions.iter().map(|s| &*s.label).collect();
-        labels.sort_unstable();
-        labels.dedup();
-        assert_eq!(labels.len(), MOST_ROWS, "each once");
+        picker.show_examples(Arc::new(all.to_vec()), &known);
+        let labels: Vec<&str> = picker.suggestions.iter().map(|s| &*s.label).collect();
+        assert_eq!(labels[..2], ["Rome", "Rome is:portrait"]);
+        assert!(["2023", "Anna"].contains(&labels[2]) && labels.len() == 3);
+        let notes: Vec<&str> = picker.suggestions.iter().map(|s| &*s.note).collect();
+        assert_eq!(notes[..2], ["Simple · An idea", "Complex · An idea"]);
+        let divided: Vec<bool> = picker.suggestions.iter().map(|s| s.divided).collect();
+        assert_eq!(divided, [true, false, false]);
     }
 
     #[test]

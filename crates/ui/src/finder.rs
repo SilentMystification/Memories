@@ -214,8 +214,7 @@ impl Finder {
             find = answer.map(Find::Answer);
             column.y = end;
         }
-        // The groups are beside both, if there is room.
-        find = find.or(filters(ui, &mut column, text, snapshot));
+        // The groups and what to show only are beside it, if there is room.
         let mut lowest = column.y;
         if two {
             column = Column {
@@ -225,6 +224,7 @@ impl Finder {
             };
         }
         find = find.or(grouping(ui, &mut column, preferences, snapshot));
+        find = find.or(filters(ui, &mut column, text, snapshot));
         lowest = lowest.max(column.y);
         self.content = lowest - top;
         self.drawer.end(lowest, view.y + view.h);

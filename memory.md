@@ -2,6 +2,11 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-27: order of the search menu
+- Replaces the order below. Last search, the three most frequent, a line "suggestions" (small, italic), then Simple, Complex (contains the simple one) and Random. "Earlier" and "From your history" are gone; "Clear search history…" stays. Random is an idea from the library (our reading, not said by the user).
+- "Show only" is under the groups, on the right side.
+- Sound work "will be merged into main", and this session takes more work, not only cloud work.
+
 ## 2026-12-27: search menu, path buttons
 - Before anything is typed: the last search, one random idea in words and one with filters, the three most frequent searches, one random past one, earlier ones, and clearing. Each keeps its second line. Ideas come from "the entire pool of search terms including user generated groups", with new combinations, random at every opening.
 - Clearing: since the program started, hour, day, month, year or everything, with an "are you sure". It must work with no searches.
