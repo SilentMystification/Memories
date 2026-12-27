@@ -22,9 +22,12 @@ const LONG: Duration = Duration::from_secs(20 * 60);
 /// How each text about a part of the program that has failed ends.
 const GOES_ON: &str = "Everything else goes on";
 
+/// How the text about a photo that took too long to read begins.
+pub const ENCOUNTERED: &str = "Memories encountered a failure. ";
+
 /// Whether a problem is about the program itself, and not about a file or a drive.
 pub fn is_failure(problem: &str) -> bool {
-    problem.ends_with(GOES_ON)
+    problem.ends_with(GOES_ON) || problem.starts_with(ENCOUNTERED)
 }
 
 /// A job that has failed.
@@ -40,6 +43,15 @@ impl Failed {
     /// For people. `file` is the name of that photo.
     pub fn text(&self, file: Option<&str>) -> String {
         let (work, file) = (self.work, file.map_or(String::new(), |f| format!(": {f}")));
+        // In the words of the user.
+        if self.trouble == Trouble::Stuck && self.work == "read text" {
+            let file = file.strip_prefix(": ").unwrap_or("a photo");
+            let seconds = USUAL.as_secs();
+            return format!(
+                "{ENCOUNTERED}Timed out while reading {file} after {seconds} seconds. The drive \
+                 did not respond within its allotted {seconds} seconds."
+            );
+        }
         match self.trouble {
             Trouble::Panicked => {
                 format!("Memories failed to {work}{file}. Everything else goes on")
@@ -289,5 +301,17 @@ mod tests {
             assert!(is_failure(&failed.text(None)), "{trouble:?}");
         }
         assert!(!is_failure("IMG_1.jpg cannot be read"));
+        let failed = Failed {
+            work: "read text",
+            photo: None,
+            trouble: Trouble::Stuck,
+        };
+        let text = failed.text(Some("IMG_1.jpg"));
+        assert!(is_failure(&text), "{text}");
+        assert_eq!(
+            text,
+            "Memories encountered a failure. Timed out while reading IMG_1.jpg after 120 \
+             seconds. The drive did not respond within its allotted 120 seconds."
+        );
     }
 }

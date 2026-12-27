@@ -390,10 +390,14 @@ impl Notices {
         if known || count >= MAX_PROBLEMS {
             return;
         }
+        // Its first sentence is the title.
+        let timed_out = text.strip_prefix(memories_engine::ENCOUNTERED);
         let (kind, title) = match memories_engine::is_failure(&text) {
+            true if timed_out.is_some() => (Kind::Failure, "Memories encountered a failure"),
             true => (Kind::Failure, "A part of Memories failed"),
             false => (Kind::Error, "Something went wrong"),
         };
+        let text = timed_out.map_or_else(|| text.clone(), str::to_owned);
         self.told &= !self.active;
         if !self.told {
             self.tell_system(title, &text);

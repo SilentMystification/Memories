@@ -175,6 +175,7 @@ impl Team {
         processor: impl Fn() -> Result<Found, E>,
     ) -> Result<Found, E> {
         loop {
+            memories_scheduler::alive();
             let mut lines = self.lines();
             self.look_for_stuck(&mut lines);
             if let Some(at) = lines.iter().position(|line| line.state == State::New) {
@@ -217,6 +218,9 @@ impl Team {
     ) -> Option<Found> {
         lines[at].count += 1;
         while lines[at].state == State::Good && lines[at].since.is_some() {
+            // Others can have the card for minutes. That is no fault of this job, and a card
+            // that is stuck is noticed below.
+            memories_scheduler::alive();
             lines = self.rest(lines);
             self.look_for_stuck(&mut lines);
         }
@@ -444,6 +448,46 @@ mod tests {
             time,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_job_that_waits_for_a_busy_card_is_not_taken_for_stuck() {
+        use memories_core::Priority;
+        use memories_scheduler::{Fallback, Job, LaneConfig, Scheduler, Task};
+        let all = Arc::new(Try::new(vec![card(MS)]));
+        // The trial, and then somebody else has the card.
+        all.once(1.0);
+        all.team.lines()[0].since = Some(Instant::now());
+        let (stuck, answers) = std::sync::mpsc::channel();
+        let (report, done) = std::sync::mpsc::channel();
+        let mut scheduler = Scheduler::new();
+        let mut config = LaneConfig::new("waiting", 1, 10);
+        config.patience = 20 * MS;
+        let team = all.clone();
+        let handler = move |jobs: Vec<Job<u32>>| {
+            for _ in jobs {
+                team.once(2.0);
+                let _ = report.send(());
+            }
+        };
+        let lane = scheduler.add_watched_lane(config, handler, move |_| {
+            let stuck = stuck.clone();
+            Fallback {
+                give_up: 150 * MS,
+                answer: Box::new(move |trouble| {
+                    let _ = stuck.send(trouble);
+                }),
+            }
+        });
+        assert!(lane.submit(Task::new(Priority::Visible, 0)).is_ok());
+        for _ in 0..60 {
+            std::thread::sleep(10 * MS);
+            all.team.lines()[0].since = Some(Instant::now());
+        }
+        all.team.lines()[0].since = None;
+        all.team.changed.notify_all();
+        done.recv_timeout(2000 * MS).expect("it gets its turn");
+        assert!(answers.try_recv().is_err(), "it was taken for stuck");
     }
 
     #[test]

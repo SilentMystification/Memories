@@ -62,7 +62,7 @@ pub use duplicates::DuplicateSet;
 pub use edits::EditChange;
 pub use erase::{erase_faces, EraseFaces};
 pub use export::{ExportChoices, ExportFormat, Exported};
-pub use failing::is_failure;
+pub use failing::{is_failure, ENCOUNTERED};
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;

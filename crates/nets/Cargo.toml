@@ -7,8 +7,11 @@ license.workspace = true
 [dependencies]
 memories-gpu = { workspace = true }
 memories-log = { workspace = true }
+# To say that a job which waits for a card is not stuck.
+memories-scheduler = { workspace = true }
 
 [dev-dependencies]
+memories-core = { workspace = true }
 rten = { workspace = true }
 rten-tensor = { workspace = true }
 
