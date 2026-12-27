@@ -7,7 +7,7 @@ use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, LONG_NOTE, TARGET};
 use crate::Rect;
-use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS, TEXT_MODEL};
+use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS};
 use memories_engine::{
     Backup, Card, Criterion, ExportChoices, FolderId, ImportFolders, Preferences, Progress, Reason,
     Settings, Snapshot, Spread, ThumbSize,
@@ -67,8 +67,6 @@ pub enum Change {
     /// Download the model for faces, or stop that.
     FaceModel,
     ForgetFaces,
-    /// Download the model that reads text, or stop that.
-    TextModel,
     ForgetTexts,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
@@ -215,7 +213,6 @@ const DRAWING: Id = 1 << 24;
 /// One for each card.
 const COMPUTING: Id = DRAWING + 1000;
 const TEXTS: Id = 1665;
-const TEXT_MODEL_BUTTON: Id = 1666;
 const FORGET_TEXTS: Id = 1667;
 
 /// For downloads, rounded up.
@@ -832,6 +829,115 @@ impl Panel {
                 }
             }
             Tab::Library => {
+                heading(ui, &mut y, "Recognition");
+                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
+                let (name, note) = (
+                    "Facial Recognition",
+                    "Using a local model that NEVER sends anything to the internet",
+                );
+                if ui.toggle(PEOPLE, toggle, name, note, preferences.people) {
+                    let mut new = preferences.clone();
+                    new.people = true;
+                    change = Some(match preferences.people {
+                        // Asks what happens to what was found.
+                        true => Change::ForgetFaces,
+                        false => Change::Preferences(new.into()),
+                    });
+                }
+                y += toggle.h + gap;
+                if preferences.people {
+                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
+                    y += 20.0 * s;
+                    let own = face_model(&preferences.face_model);
+                    for (i, model) in FACE_MODELS.iter().enumerate() {
+                        let rect = Rect::new(left, y, width, 56.0 * s);
+                        let label = format!("{}  ·  {} MB", model.name, megabytes(model.bytes));
+                        let id = CHOOSE_MODEL + i as Id;
+                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
+                            && model.id != own.id
+                        {
+                            let mut new = preferences.clone();
+                            new.face_model = model.id.into();
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += rect.h + gap;
+                    }
+                    let rect = Rect::new(left, y, width, target);
+                    let ready = matches!(shared.face_model, Some(FaceModelNews::Ready));
+                    let label = match shared.face_model {
+                        Some(FaceModelNews::Ready) => "People…".into(),
+                        Some(FaceModelNews::Loading(share)) => {
+                            format!("Downloading: {:.0} %. Stop", share * 100.0)
+                        }
+                        Some(FaceModelNews::Failed(_)) => {
+                            "It was not possible. Download again".into()
+                        }
+                        Some(FaceModelNews::Missing) => {
+                            let from = own.address.split('/').nth(2).unwrap_or_default();
+                            let from = match from.ends_with("githubusercontent.com") {
+                                true => "GitHub",
+                                false => from,
+                            };
+                            format!("Download {} from {from}", own.name)
+                        }
+                        None => "Loading the model…".into(),
+                    };
+                    let waits = shared.face_model.is_none();
+                    let main =
+                        !waits && !matches!(shared.face_model, Some(FaceModelNews::Loading(_)));
+                    if waits {
+                        ui.blocked_button(rect, &label);
+                    } else if ui.button(FACE_MODEL, rect, None, &label, main) {
+                        change = Some(match ready {
+                            true => Change::People,
+                            false => Change::FaceModel,
+                        });
+                    }
+                    y += target + gap;
+                }
+                if shared.faces {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(FORGET_FACES, rect, None, "Delete facial data…", false) {
+                        change = Some(Change::ForgetFaces);
+                    }
+                    y += target + gap;
+                }
+                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
+                let name = "Text Recognition";
+                let note = "To search for words in photos. NEVER sends anything to the internet";
+                if ui.toggle(TEXTS, toggle, name, note, preferences.texts) {
+                    let mut new = preferences.clone();
+                    new.texts = !new.texts;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
+                let [read, written] = shared.texts;
+                let counts = match read {
+                    0 => "Nothing is read yet. It begins when nothing else is to do".into(),
+                    _ => format!("Text in {written} of {read} photos that were read"),
+                };
+                if preferences.texts {
+                    let line = match shared.text_model {
+                        Some(FaceModelNews::Ready) => counts,
+                        Some(FaceModelNews::Failed(_)) => "The model cannot be used".into(),
+                        _ => "Loading the model…".into(),
+                    };
+                    ui.label(&line, left, y + 10.0 * s, width, 12.0, 0.7);
+                    y += 28.0 * s;
+                }
+                if read > 0 {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(
+                        FORGET_TEXTS,
+                        rect,
+                        None,
+                        "Delete the text of all photos…",
+                        false,
+                    ) {
+                        change = Some(Change::ForgetTexts);
+                    }
+                    y += target + gap;
+                }
                 heading(ui, &mut y, "Photos");
                 let mut lines = vec![format!("{} photos", snapshot.photos.len())];
                 lines.extend(progress_text(shared.progress));
@@ -1006,138 +1112,6 @@ impl Panel {
                     let forget = Rect::new(left, y, width, target);
                     if ui.button(FORGET, forget, None, "Forget my searches", false) {
                         change = Some(Change::ForgetSearches);
-                    }
-                    y += target + gap;
-                }
-                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
-                let (name, note) = (
-                    "Facial Recognition",
-                    "Using a local model that NEVER sends anything to the internet",
-                );
-                if ui.toggle(PEOPLE, toggle, name, note, preferences.people) {
-                    let mut new = preferences.clone();
-                    new.people = true;
-                    change = Some(match preferences.people {
-                        // Asks what happens to what was found.
-                        true => Change::ForgetFaces,
-                        false => Change::Preferences(new.into()),
-                    });
-                }
-                y += toggle.h + gap;
-                if preferences.people {
-                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
-                    y += 20.0 * s;
-                    let own = face_model(&preferences.face_model);
-                    for (i, model) in FACE_MODELS.iter().enumerate() {
-                        let rect = Rect::new(left, y, width, 56.0 * s);
-                        let label = format!("{}  ·  {} MB", model.name, megabytes(model.bytes));
-                        let id = CHOOSE_MODEL + i as Id;
-                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
-                            && model.id != own.id
-                        {
-                            let mut new = preferences.clone();
-                            new.face_model = model.id.into();
-                            change = Some(Change::Preferences(new.into()));
-                        }
-                        y += rect.h + gap;
-                    }
-                    let rect = Rect::new(left, y, width, target);
-                    let ready = matches!(shared.face_model, Some(FaceModelNews::Ready));
-                    let label = match shared.face_model {
-                        Some(FaceModelNews::Ready) => "People…".into(),
-                        Some(FaceModelNews::Loading(share)) => {
-                            format!("Downloading: {:.0} %. Stop", share * 100.0)
-                        }
-                        Some(FaceModelNews::Failed(_)) => {
-                            "It was not possible. Download again".into()
-                        }
-                        Some(FaceModelNews::Missing) => {
-                            let from = own.address.split('/').nth(2).unwrap_or_default();
-                            let from = match from.ends_with("githubusercontent.com") {
-                                true => "GitHub",
-                                false => from,
-                            };
-                            format!("Download {} from {from}", own.name)
-                        }
-                        None => "Loading the model…".into(),
-                    };
-                    let waits = shared.face_model.is_none();
-                    let main =
-                        !waits && !matches!(shared.face_model, Some(FaceModelNews::Loading(_)));
-                    if waits {
-                        ui.blocked_button(rect, &label);
-                    } else if ui.button(FACE_MODEL, rect, None, &label, main) {
-                        change = Some(match ready {
-                            true => Change::People,
-                            false => Change::FaceModel,
-                        });
-                    }
-                    y += target + gap;
-                }
-                if shared.faces {
-                    let rect = Rect::new(left, y, width, target);
-                    if ui.button(FORGET_FACES, rect, None, "Delete facial data…", false) {
-                        change = Some(Change::ForgetFaces);
-                    }
-                    y += target + gap;
-                }
-                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
-                let name = "Text Recognition";
-                let note = "Using a local model that NEVER sends anything to the internet";
-                if ui.toggle(TEXTS, toggle, name, note, preferences.texts) {
-                    let mut new = preferences.clone();
-                    new.texts = !new.texts;
-                    change = Some(Change::Preferences(new.into()));
-                }
-                y += toggle.h + gap;
-                let [read, written] = shared.texts;
-                let counts = match read {
-                    0 => "Nothing is read yet. It begins when nothing else is to do".into(),
-                    _ => format!("Text in {written} of {read} photos that were read"),
-                };
-                if preferences.texts {
-                    match shared.text_model {
-                        Some(FaceModelNews::Ready) => {
-                            ui.label(&counts, left, y + 10.0 * s, width, 12.0, 0.7);
-                            y += 28.0 * s;
-                        }
-                        None => {
-                            let rect = Rect::new(left, y, width, target);
-                            ui.blocked_button(rect, "Loading the model…");
-                            y += target + gap;
-                        }
-                        Some(news) => {
-                            let size = megabytes(TEXT_MODEL.bytes);
-                            let (label, main) = match news {
-                                FaceModelNews::Loading(share) => {
-                                    (format!("Downloading: {:.0} %. Stop", share * 100.0), false)
-                                }
-                                FaceModelNews::Failed(_) => {
-                                    ("It was not possible. Download again".into(), true)
-                                }
-                                _ => (format!("Download the model from GitHub ({size} MB)"), true),
-                            };
-                            let rect = Rect::new(left, y, width, target);
-                            if ui.button(TEXT_MODEL_BUTTON, rect, None, &label, main) {
-                                change = Some(Change::TextModel);
-                            }
-                            y += target + gap;
-                            let what = "English, Japanese, Chinese and most Latin letters";
-                            ui.label(what, left, y + 2.0 * s, width, 12.0, 0.7);
-                            y += 20.0 * s;
-                        }
-                    }
-                }
-                if read > 0 {
-                    let rect = Rect::new(left, y, width, target);
-                    if ui.button(
-                        FORGET_TEXTS,
-                        rect,
-                        None,
-                        "Delete the text of all photos…",
-                        false,
-                    ) {
-                        change = Some(Change::ForgetTexts);
                     }
                     y += target + gap;
                 }

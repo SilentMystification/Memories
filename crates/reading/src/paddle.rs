@@ -1,10 +1,9 @@
 //! The two models of PaddleOCR, and what goes into them.
 
 use crate::lines::{self, side};
-use crate::{failed, Cards, Corners, Error, Line, Picture, Reader, MODEL};
+use crate::{failed, Cards, Corners, Error, Line, Picture, Reader};
 use memories_nets::Team;
 use rten_tensor::prelude::*;
-use std::path::Path;
 use std::sync::Arc;
 
 /// Text is looked for in this size, along the longest side. Letters of a 65th of that are found
@@ -19,7 +18,7 @@ const SURE: f32 = 0.6;
 /// Below this, a line may be upside down.
 const DOUBT: f32 = 0.85;
 
-/// The parts of the file that is downloaded. See `tools/make_text_model.py`.
+/// The parts of the file with the model. See `tools/make_text_model.py`.
 pub struct Parts<'a> {
     pub find: &'a [u8],
     pub read: &'a [u8],
@@ -91,11 +90,6 @@ pub struct Paddle {
 }
 
 impl Paddle {
-    pub fn open(path: &Path, cards: &Cards) -> Result<Self, Error> {
-        let file = std::fs::read(path).map_err(|e| failed("the model cannot be read", e))?;
-        Self::new(&file, cards)
-    }
-
     pub fn new(file: &[u8], cards: &Cards) -> Result<Self, Error> {
         let parts = Parts::of(file).ok_or(Error("this is not a model for text".into()))?;
         let mut letters: Vec<String> = parts.letters.split('\n').map(str::to_owned).collect();
@@ -161,7 +155,7 @@ impl Paddle {
 
 impl Reader for Paddle {
     fn id(&self) -> &'static str {
-        MODEL.id
+        "ppocr-v6-small-w8"
     }
 
     fn read(&self, picture: Picture) -> Result<Vec<Line>, Error> {

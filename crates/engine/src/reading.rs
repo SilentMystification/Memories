@@ -15,26 +15,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// one, and read in this one.
 pub(crate) const LONGEST: u32 = 3200;
 
-/// Opens the model in this file. Graphics cards may help. Tests have their own.
-pub type OpenReader = Arc<dyn Fn(&Path, &Cards) -> Result<Box<dyn Reader>, String> + Send + Sync>;
+/// Opens the model. Graphics cards may help. Tests have their own.
+pub type OpenReader = Arc<dyn Fn(&Cards) -> Result<Box<dyn Reader>, String> + Send + Sync>;
 
 pub(crate) fn real_reader() -> OpenReader {
-    Arc::new(|file, cards| {
-        let wanted = memories_online::Wanted {
-            hash: MODEL.hash,
-            bytes: MODEL.bytes,
-        };
-        // It is what the program was made for, or nobody knows what it does.
-        if !memories_online::is_wanted(file, wanted) {
-            return Err("the model is not there".into());
-        }
-        let reader = Paddle::open(file, cards).map_err(|error| error.to_string())?;
+    Arc::new(|cards| {
+        let reader = Paddle::new(MODEL, cards).map_err(|error| error.to_string())?;
         Ok(Box::new(reader))
     })
 }
 
-pub(crate) fn file_in(library: &Path) -> PathBuf {
-    library.join(MODELS_FOLDER).join(MODEL.file)
+/// Where the model was before it became a part of the program.
+pub(crate) fn downloaded(library: &Path) -> PathBuf {
+    library.join(MODELS_FOLDER).join("text-small.bin")
 }
 
 /// What a photo says.

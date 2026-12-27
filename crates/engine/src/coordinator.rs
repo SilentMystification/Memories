@@ -189,9 +189,6 @@ pub(crate) enum Command {
     TellFaces(Vec<u32>, AboutFaces),
     GuessPeople,
     PeopleGuessed(Option<Arc<PeopleGuess>>),
-    FetchTextModel,
-    StopTextModel,
-    TextModelFetched(FaceModelNews),
     /// What was read before is loaded, and the model, if the user wants more to be read.
     TextsOpened(Result<(), FaceModelNews>),
     /// Photos to read, and where to go on. `None` if there are no more.
@@ -557,7 +554,6 @@ struct Coordinator {
     most_reading: usize,
     /// Since the last scene.
     texts_new: usize,
-    fetching_text_model: Option<Arc<AtomicBool>>,
     /// Set to stop a download.
     fetching_model: Option<Arc<AtomicBool>>,
     /// The version that runs, and its file.
@@ -903,7 +899,6 @@ pub(crate) fn run(
         reading: 0,
         most_reading: (cores * 3 / 4).max(1),
         texts_new: 0,
-        fetching_text_model: None,
         fetching_model: None,
         program: None,
         update_at: Instant::now(),
@@ -2302,28 +2297,6 @@ impl Coordinator {
                 self.guessing_people = false;
                 if let Some(found) = found {
                     self.events.send(Event::People(found));
-                }
-            }
-            Command::FetchTextModel => {
-                if self.fetching_text_model.is_none() {
-                    let stop = Arc::new(AtomicBool::new(false));
-                    let work = Work::FetchTextModel(stop.clone());
-                    if self.submit(work, Priority::Visible, 0).is_some() {
-                        self.fetching_text_model = Some(stop);
-                    }
-                }
-            }
-            Command::StopTextModel => {
-                if let Some(stop) = &self.fetching_text_model {
-                    stop.store(true, Relaxed);
-                }
-            }
-            Command::TextModelFetched(news) => {
-                self.fetching_text_model = None;
-                match news == FaceModelNews::Ready && self.preferences.texts {
-                    // Told once it can be used.
-                    true => self.open_texts(),
-                    false => self.events.send(Event::TextModel(news)),
                 }
             }
             Command::TextsOpened(result) => {

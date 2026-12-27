@@ -1060,18 +1060,6 @@ impl Shared {
         false
     }
 
-    /// What the button about the model that reads text does.
-    pub(crate) fn go_on_with_text_model(&mut self) {
-        match &self.text_model {
-            Some(FaceModelNews::Loading(_)) => self.engine.stop_text_model(),
-            Some(FaceModelNews::Ready) => {}
-            _ => {
-                self.engine.fetch_text_model();
-                self.text_model = Some(FaceModelNews::Loading(0.0));
-            }
-        }
-    }
-
     /// What the button about the model for faces does.
     pub(crate) fn go_on_with_face_model(&mut self) {
         match &self.face_model {

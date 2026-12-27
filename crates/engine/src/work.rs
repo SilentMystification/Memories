@@ -177,8 +177,6 @@ pub(crate) enum Work {
     TryHeic(PhotoId),
     /// Of all photos, also what the user said about them.
     ForgetFaces,
-    /// Downloads the model that reads, unless it is stopped.
-    FetchTextModel(Arc<AtomicBool>),
     /// Loads what was read, and the model if more is to be read.
     OpenTexts(bool),
     /// Looks for photos after this one that nobody has read.
@@ -273,7 +271,6 @@ impl Work {
             Work::FindCards => "look for graphics cards",
             Work::TryHeic(_) => "compare decoders",
             Work::ForgetFaces => "forget faces",
-            Work::FetchTextModel(_) => "fetch a model",
             Work::OpenTexts(_) => "load texts",
             Work::FindUnread(..) => "look for photos to read",
             Work::ReadText(_) => "read text",
@@ -495,13 +492,6 @@ impl Context {
                     let threads = crew.as_ref().map_or(1, |crew| crew.threads());
                     heic::compare(&file, threads, &cancelled);
                 }
-            }
-            Work::FetchTextModel(stop) => {
-                let model = memories_reading::MODEL;
-                let to = reading::file_in(&self.library);
-                let from = (model.address, model.hash, model.bytes);
-                let news = self.fetch(from, &to, stop, &Event::TextModel);
-                self.done(Command::TextModelFetched(news));
             }
             Work::OpenTexts(more) => self.done(Command::TextsOpened(self.open_texts(*more))),
             Work::FindUnread(after, scene) => {
@@ -1183,24 +1173,19 @@ impl Context {
 
     /// Loads what was read, and with `more` the model as well.
     fn open_texts(&self, more: bool) -> Result<(), FaceModelNews> {
-        let file = reading::file_in(&self.library);
-        let reader = more.then(|| (self.open_reader)(&file, &self.hands.now().cards()));
-        let (reader, missing) = match reader {
+        // Older versions had downloaded the model.
+        let _ = std::fs::remove_file(reading::downloaded(&self.library));
+        let reader = more.then(|| (self.open_reader)(&self.hands.now().cards()));
+        let (reader, failed) = match reader {
             Some(Ok(reader)) => (Some(reader), None),
-            Some(Err(error)) => (
-                None,
-                Some(match file.exists() {
-                    true => FaceModelNews::Failed(error),
-                    false => FaceModelNews::Missing,
-                }),
-            ),
+            Some(Err(error)) => (None, Some(FaceModelNews::Failed(error))),
             None => (None, None),
         };
         let photos = self.catalog.snapshot().photos;
         let is_there = |photo| photos.position(photo).is_some();
         let opened = self.desk.open(&self.library, reader, &is_there);
         opened.map_err(FaceModelNews::Failed)?;
-        missing.map_or(Ok(()), Err)
+        failed.map_or(Ok(()), Err)
     }
 
     fn find_unread(

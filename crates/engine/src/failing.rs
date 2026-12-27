@@ -101,7 +101,6 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         }
         Work::OpenFaces(None) => Vec::new(),
         Work::OpenFaces(Some(_)) => vec![Tell(Command::FacesOpened(Err(failed())))],
-        Work::FetchTextModel(_) => vec![Tell(Command::TextModelFetched(failed()))],
         Work::OpenTexts(_) => vec![Tell(Command::TextsOpened(Err(failed())))],
         Work::FindUnread(..) => vec![Tell(Command::UnreadFound(Vec::new(), None))],
         Work::ReadText(_) => vec![Tell(Command::TextRead)],

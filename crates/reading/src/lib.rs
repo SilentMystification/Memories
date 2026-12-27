@@ -89,26 +89,6 @@ pub trait Reader: Send + Sync {
     fn read(&self, picture: Picture) -> Result<Vec<Line>, Error>;
 }
 
-/// What is downloaded if the user wants it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Model {
-    pub id: &'static str,
-    pub name: &'static str,
-    pub file: &'static str,
-    pub address: &'static str,
-    /// SHA-256.
-    pub hash: &'static str,
-    pub bytes: u64,
-}
-
 /// PP-OCRv6 small, by the authors of PaddleOCR. Apache License 2.0. Reads English, Japanese,
-/// Chinese and 46 other languages with Latin letters.
-pub const MODEL: Model = Model {
-    id: "ppocr-v6-small-w8",
-    name: "PP-OCRv6, small",
-    file: "text-small.bin",
-    address:
-        "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/text-small.bin",
-    hash: "24e3064fab093283ec8accef03bce6bb1e96dd26c2440fe70dc2d9e5e4cfacf7",
-    bytes: 8_359_547,
-};
+/// Chinese and 46 other languages with Latin letters. Part of the program, because it is small.
+pub static MODEL: &[u8] = include_bytes!("../../../models/text-small.bin");

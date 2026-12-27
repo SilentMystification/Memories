@@ -234,16 +234,6 @@ fn github_answers_as_expected() {
         patiently(|| online.file(model.address, wanted, &to, &mut |_| true)).unwrap();
         memories_faces::Sface::open(&to, &model, &Default::default()).unwrap();
     }
-    // The one for text too.
-    let model = memories_reading::MODEL;
-    let dir = tempfile::tempdir().unwrap();
-    let wanted = Wanted {
-        hash: model.hash,
-        bytes: model.bytes,
-    };
-    let to = dir.path().join(model.file);
-    patiently(|| online.file(model.address, wanted, &to, &mut |_| true)).unwrap();
-    memories_reading::Paddle::open(&to, &Default::default()).unwrap();
 }
 
 /// The promise to the user: no other part of the program can go online.

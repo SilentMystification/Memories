@@ -89,7 +89,6 @@ pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
-pub use memories_reading::MODEL as TEXT_MODEL;
 pub use memories_thumbdb::Thumb;
 pub use memories_video::{
     Ask as VideoAsk, Next as VideoNext, Player as VideoPlayer, State as VideoState,
@@ -794,16 +793,6 @@ impl Engine {
     /// Guesses anew who faces are. Answered with [`Event::People`].
     pub fn guess_people(&self) {
         self.send(Command::GuessPeople);
-    }
-
-    /// Downloads the model that reads text from GitHub, because the user wants it. Answered
-    /// with [`Event::TextModel`].
-    pub fn fetch_text_model(&self) {
-        self.send(Command::FetchTextModel);
-    }
-
-    pub fn stop_text_model(&self) {
-        self.send(Command::StopTextModel);
     }
 
     /// Deletes everything that was read in photos, and reads no more.

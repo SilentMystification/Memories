@@ -5850,7 +5850,6 @@ impl Viewer {
             }
             Some(Change::People) => self.open_people(shared, None),
             Some(Change::FaceModel) => shared.go_on_with_face_model(),
-            Some(Change::TextModel) => shared.go_on_with_text_model(),
             Some(Change::ForgetTexts) => {
                 let ask = Ask::new("Delete the text of all photos?", "Keep")
                     .text("What was read in them is deleted. The photos stay as they are")

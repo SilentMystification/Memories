@@ -1,22 +1,15 @@
-//! With the model that the program downloads, which is part of the repository.
+//! With the model that is part of the program.
 
 use memories_reading::{Cards, Paddle, Picture, Reader, MODEL};
-use std::path::PathBuf;
-
-fn model() -> PathBuf {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    root.join("../../models").join(MODEL.file)
-}
 
 #[test]
-fn the_model_is_what_the_program_expects() {
-    assert_eq!(std::fs::metadata(model()).unwrap().len(), MODEL.bytes);
+fn the_model_works_and_sees_no_text_in_noise() {
     let mut cards = Cards {
         slow_too: true,
         ..Default::default()
     };
     cards.gpus.extend(memories_gpu::Gpu::for_test());
-    let reader = Paddle::open(&model(), &cards).unwrap();
+    let reader = Paddle::new(MODEL, &cards).unwrap();
     let gray: Vec<u8> = (0..200 * 120)
         .flat_map(|i| [(i % 7) as u8 + 100; 3])
         .collect();
@@ -39,7 +32,7 @@ fn files_are_read() {
     if std::env::var_os("MEMORIES_CARDS").is_some() {
         cards.gpus = memories_gpu::Gpu::all();
     }
-    let reader = Paddle::open(&model(), &cards).unwrap();
+    let reader = Paddle::new(MODEL, &cards).unwrap();
     for name in std::env::var("MEMORIES_TEXT").unwrap().split(',') {
         let size = name.trim_end_matches(".rgb").rsplit('-').next().unwrap();
         let (w, h) = size.split_once('x').unwrap();

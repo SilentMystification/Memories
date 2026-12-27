@@ -8652,7 +8652,6 @@ fn another_shot_stands_for_a_burst() {
 fn words_in_photos_are_marked_and_copied() {
     use memories_reading::sample::{Colors, WORDS};
     const TEXTS: u64 = 1665;
-    const TEXT_MODEL: u64 = 1666;
     const FORGET_TEXTS: u64 = 1667;
     const COPY_TEXT: u64 = 1736;
     let write = |photos: &Path| {
@@ -8662,7 +8661,7 @@ fn words_in_photos_are_marked_and_copied() {
         write_faces(&photos.join("2.png"), &[gray, gray]);
     };
     let start = |dir: &Path| {
-        let reader: memories_engine::OpenReader = Arc::new(|_, _| Ok(Box::new(Colors)));
+        let reader: memories_engine::OpenReader = Arc::new(|_| Ok(Box::new(Colors)));
         Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
     };
     let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
@@ -8679,7 +8678,8 @@ fn words_in_photos_are_marked_and_copied() {
     };
     for kind in [Mouse, Touch] {
         library(&mut test, kind);
-        assert!(!test.there(FORGET_TEXTS) && !test.there(TEXT_MODEL));
+        assert!(!test.there(FORGET_TEXTS));
+        test.picture("recognition");
         test.tap_control(kind, TEXTS);
         test.until("the texts", |t| t.viewer.scene().words.read == 3);
         assert_eq!(test.viewer.scene().words.pages.len(), 2);

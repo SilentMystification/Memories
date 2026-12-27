@@ -281,7 +281,7 @@ Off until the user turns it on. Everything happens on this computer, and no phot
 - **Forgetting** (`erase.rs` in `engine`): turning it off asks whether anything is deleted, and what. A second question has a button that is held for 5 seconds (`Ask::hold`). Then the library is closed, the rows are deleted and the files written anew (`VACUUM`), because deleted rows stay in unused parts of a database, and the program starts again. What was asked for is noted in `erase-faces.txt` first, so an interruption is made good at the next start. Backups are only touched if the user turns that on.
 
 ## Text in photos
-Off until the user turns it on. Everything happens on this computer; only the model is downloaded.
+Off until the user turns it on (settings, Library, "Text Recognition"). Everything happens on this computer, and the model is part of the program (8 MB).
 
 - **Model** (`crates/reading`, `models/text-small.bin`): PP-OCRv6 small. The first network marks where text is, in a picture of 960 pixels. `lines.rs` makes rectangles of that, which can be tilted. The second one reads each line, in 48 pixels of height, with 18,708 letters: Latin, Japanese, Chinese and more. A column is laid down, and an unsure line is read upside down as well. `tools/make_text_model.py` made the file.
 - **When**: after everything else, with the lowest priority and three quarters of the processors, in up to 3200 pixels.

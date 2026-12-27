@@ -4785,7 +4785,7 @@ fn text_in_photos_is_read_and_found() {
     let there = Arc::new(AtomicBool::new(false));
     let start = || {
         let there = there.clone();
-        let reader: memories_engine::OpenReader = Arc::new(move |_, _| match there.load(Relaxed) {
+        let reader: memories_engine::OpenReader = Arc::new(move |_| match there.load(Relaxed) {
             true => Ok(Box::new(Colors)),
             false => Err("not there".into()),
         });
@@ -4808,7 +4808,8 @@ fn text_in_photos_is_read_and_found() {
     new.texts = true;
     ui.engine.set_preferences(new.clone());
     ui.until("the model", |ui| {
-        ui.text_model.last() == Some(&memories_engine::FaceModelNews::Missing)
+        let why = memories_engine::FaceModelNews::Failed("not there".into());
+        ui.text_model.last() == Some(&why)
     });
     there.store(true, Relaxed);
     new.texts = false;
@@ -4882,7 +4883,7 @@ fn a_job_that_fails_is_told_and_ends_nothing_else() {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     write_photo(&photos.join("1.jpg"), 1, 3);
-    let reader: memories_engine::OpenReader = Arc::new(|_, _| panic!("on purpose"));
+    let reader: memories_engine::OpenReader = Arc::new(|_| panic!("on purpose"));
     let (sender, woken) = channel();
     let waker = Arc::new(move || {
         let _ = sender.send(());
