@@ -386,7 +386,8 @@ impl Shared {
 
     /// What the operating system should show since the last call.
     pub fn take_system_notices(&mut self) -> Vec<SystemNotice> {
-        self.notices.take_outbox(self.preferences.system_notices)
+        self.notices
+            .take_outbox(self.preferences.notices && self.preferences.system_notices)
     }
 
     /// What the user is being told, oldest first.
@@ -560,6 +561,7 @@ impl Shared {
             self.notices.confirm_system();
         }
         self.notices.silenced = new.silenced.clone();
+        self.notices.allow(new.notices);
         self.photos.set_memory(new.settings.photo_memory);
         self.preferences = new.clone();
         self.engine.set_preferences(new);
@@ -759,6 +761,7 @@ impl Shared {
                 Event::Preferences(preferences) => {
                     self.preferences_known = true;
                     self.notices.silenced = preferences.silenced.clone();
+                    self.notices.allow(preferences.notices);
                     // What was asked for at the start of the program counts more.
                     if self.preferences.log != preferences.log && !self.log_is_given {
                         memories_log::set_levels(preferences.log);

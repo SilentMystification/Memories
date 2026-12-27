@@ -1053,6 +1053,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(on) = get("smooth").and_then(|value| value.parse().ok()) {
         out.smooth = on;
     }
+    if let Some(on) = get("notices").and_then(|value| value.parse().ok()) {
+        out.notices = on;
+    }
     if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
         out.system_notices = on;
     }
@@ -3209,6 +3212,7 @@ impl Coordinator {
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
             ("smooth", new.smooth.to_string()),
+            ("notices", new.notices.to_string()),
             ("system_notices", new.system_notices.to_string()),
             (
                 "timeline",

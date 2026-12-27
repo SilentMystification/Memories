@@ -164,6 +164,7 @@ const UNDO: Id = 44;
 const PROMPTS: Id = 60;
 const PLACE: Id = 46;
 const RECORD: Id = 48;
+const NOTICES: Id = 49;
 /// Two sliders.
 const LOG: Id = 56;
 /// Fonts count up from here. The first stands for the usual one.
@@ -561,12 +562,21 @@ impl Panel {
                 }
             }
             Tab::System => {
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let notices = preferences.notices;
+                let note = "What is done, and what went wrong";
+                if ui.toggle(NOTICES, toggle, "Notifications", note, notices) {
+                    set(&|new| new.notices = !notices);
+                }
+                y += toggle.h + gap;
                 // Phones have no way to show them yet.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let toggle = Rect::new(left, y, width, 56.0 * s);
                     let note = "When Memories is in the background";
                     let on = preferences.system_notices;
-                    if ui.toggle(26, toggle, "System notifications", note, on) {
+                    if !notices {
+                        ui.disabled_toggle(toggle, "System notifications", note, false);
+                    } else if ui.toggle(26, toggle, "System notifications", note, on) {
                         set(&|new| new.system_notices = !on);
                     }
                     y += toggle.h + gap;

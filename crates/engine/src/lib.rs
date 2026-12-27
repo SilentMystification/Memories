@@ -200,6 +200,9 @@ pub struct Preferences {
     pub breathing: bool,
     /// Movement is drawn as often as the screen shows pictures, with soft edges.
     pub smooth: bool,
+    /// Cards tell what goes on, what is done and what went wrong. Without them, only the log
+    /// does.
+    pub notices: bool,
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
@@ -300,6 +303,7 @@ impl Default for Preferences {
             motion: true,
             breathing: true,
             smooth: true,
+            notices: true,
             system_notices: false,
             timeline: None,
             silenced: Vec::new(),

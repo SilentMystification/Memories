@@ -1520,6 +1520,33 @@ fn the_system_shows_notices_once_turned_on() {
 }
 
 #[test]
+fn all_notices_can_be_switched_off() {
+    /// From panel.rs in `ui`.
+    const ALL_NOTICES: u64 = 49;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    assert!(test.shared.preferences().notices, "on at first");
+    test.shared.report_problem("One");
+    test.tap_control(Touch, SETTINGS);
+    test.input(Input::Wheel([700.0, 300.0], -6.0));
+    test.rest();
+    test.picture("notices");
+    test.tap_control(Touch, ALL_NOTICES);
+    test.rest();
+    assert!(!test.shared.preferences().notices && test.titles().is_empty());
+    assert!(!test.there(SYSTEM_NOTICES), "there is nothing to pass on");
+    test.shared.report_problem("Two");
+    test.shared.set_active(false);
+    test.shared.report_problem("Three");
+    assert!(test.titles().is_empty() && test.shared.take_system_notices().is_empty());
+    test.shared.set_active(true);
+    test.tap_control(Mouse, ALL_NOTICES);
+    test.shared.report_problem("Four");
+    assert_eq!(test.titles().len(), 1);
+}
+
+#[test]
 fn a_notice_can_be_silenced_and_brought_back() {
     let Some(mut test) = Test::new() else { return };
     test.shared.report_problem("The disk is full");

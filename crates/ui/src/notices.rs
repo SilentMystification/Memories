@@ -224,6 +224,8 @@ pub struct Notices {
     seen: HashSet<String>,
     /// The system has shown a problem since the app was last in front.
     told: bool,
+    /// The user wants none at all.
+    off: bool,
     /// Names of notices that are not wanted.
     pub silenced: Vec<String>,
     /// Those of closed cards that are not wanted any more, until they are in the settings.
@@ -275,6 +277,7 @@ impl Default for Notices {
             all: [0.0; 2],
             seen: HashSet::new(),
             told: false,
+            off: false,
             silenced: Vec::new(),
             unwanted: Vec::new(),
             active: true,
@@ -293,6 +296,14 @@ impl Notices {
 
     fn is_silenced(&self, name: &str) -> bool {
         self.silenced.iter().any(|other| other == name)
+    }
+
+    /// Whether there are notices at all. Those that are open go away with them.
+    pub fn allow(&mut self, wanted: bool) {
+        self.off = !wanted;
+        if self.off {
+            self.cards.iter_mut().for_each(|card| card.closing = true);
+        }
     }
 
     /// `name` is for work that the user did not ask for.
@@ -340,7 +351,7 @@ impl Notices {
     /// Each problem has a card.
     pub fn problem(&mut self, text: &str) {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
-        if self.is_silenced(&text) || self.seen.contains(&text) {
+        if self.off || self.is_silenced(&text) || self.seen.contains(&text) {
             return;
         }
         let topic = Topic::Problem(number_of(&text));
@@ -364,6 +375,9 @@ impl Notices {
     }
 
     fn show(&mut self, topic: Topic, kind: Kind, title: &str, note: String, names: &[String]) {
+        if self.off {
+            return;
+        }
         let title = title.to_owned();
         let notice = Notice { kind, title, note };
         let names = names.to_vec();
@@ -1646,6 +1660,22 @@ mod tests {
         notices.problem("The disk is full");
         assert!(titles(&notices).is_empty());
         notices.problem("Something new");
+        assert_eq!(titles(&notices), ["Something went wrong"]);
+    }
+
+    #[test]
+    fn nothing_appears_while_they_are_off() {
+        let mut notices = Notices::default();
+        notices.problem("One");
+        notices.allow(false);
+        assert!(titles(&notices).is_empty(), "those that are open go away");
+        notices.problem("Two");
+        notices.confirm("Changed");
+        notices.working(Topic::Import, "Work", String::new(), None, None);
+        assert!(titles(&notices).is_empty());
+        notices.allow(true);
+        // It has not been seen.
+        notices.problem("Two");
         assert_eq!(titles(&notices), ["Something went wrong"]);
     }
 

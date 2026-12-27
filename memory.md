@@ -168,3 +168,4 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Loading ahead** (2026-12-27): "intelligently figure out what the user is about to do based off of where theyre zooming and preload the content". The faster one zooms, the earlier; also below a resting mouse.
 - **Keys of the toolbar** (2026-12-27): every button there has one, and it is shown with its name.
 - **Stuck threads** (2026-12-27): "No stuck worker thread should ever hang / crash the application. In the case of a failure, a we should display a notification to the user. Like notifications should stack if 3 or more of them exist and we should have a dismiss all button at the top of the list".
+- **Notifications can be switched off completely** (2026-12-27): "a notification master toggle in the settings". On by default. Without them, only the log tells what goes wrong.
