@@ -614,6 +614,7 @@ impl Notices {
             origin: rect.center(),
             scale: 1.0,
             opacity,
+            turn: 0.0,
         });
         // Nothing can be done with it, so touching it reaches the photos.
         let inert = std::mem::replace(&mut ui.inert, true);
@@ -690,6 +691,7 @@ impl Notices {
                 origin: [rect.x + rect.w, rect.y],
                 scale: 0.85 + 0.15 * shown,
                 opacity: shown,
+                turn: 0.0,
             });
             ui.surface(rect, 14.0);
             let theme = ui.theme;

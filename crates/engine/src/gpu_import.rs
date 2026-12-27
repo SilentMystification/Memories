@@ -18,6 +18,7 @@ use memories_codec::{bc1, image::Image};
 use memories_core::PhotoId;
 use memories_gpu::Gpu;
 use memories_log::{debug, warn};
+use memories_nets::Cards;
 use memories_profile::scope;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
@@ -75,6 +76,9 @@ struct Importer {
 
 pub(crate) struct Importers {
     mode: GpuImport,
+    /// Keys of cards that the user keeps free.
+    spared: Vec<String>,
+    gpus: OnceLock<Vec<Gpu>>,
     opened: OnceLock<Vec<Importer>>,
     /// Indices of GPUs free to take a batch.
     free: Mutex<Vec<usize>>,
@@ -98,6 +102,36 @@ impl Drop for Place {
     }
 }
 
+/// The importers of now. The user can choose other cards at any time, and what is on its way
+/// ends with the old ones.
+pub(crate) struct Hands {
+    mode: GpuImport,
+    workers: usize,
+    now: Mutex<Arc<Importers>>,
+}
+
+impl Hands {
+    pub fn new(mode: GpuImport, workers: usize, spared: Vec<String>) -> Self {
+        Self {
+            mode,
+            workers,
+            now: Mutex::new(Arc::new(Importers::new(mode, workers, spared))),
+        }
+    }
+
+    pub fn now(&self) -> Arc<Importers> {
+        self.now
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    pub fn choose(&self, spared: Vec<String>) {
+        let new = Arc::new(Importers::new(self.mode, self.workers, spared));
+        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = new;
+    }
+}
+
 /// BC1 data of each size, or `None` if the CPU has to make them.
 type Made = Vec<Option<Vec<Vec<u8>>>>;
 
@@ -115,9 +149,11 @@ enum Verdict {
 }
 
 impl Importers {
-    pub fn new(mode: GpuImport, workers: usize) -> Self {
+    pub fn new(mode: GpuImport, workers: usize, spared: Vec<String>) -> Self {
         Self {
             mode,
+            spared,
+            gpus: OnceLock::new(),
             opened: OnceLock::new(),
             free: Mutex::new(Vec::new()),
             returned: Condvar::new(),
@@ -145,13 +181,39 @@ impl Importers {
         (fast || before < AHEAD).then_some(place)
     }
 
+    /// The cards that may compute, opened by whoever asks first.
+    fn gpus(&self) -> &[Gpu] {
+        self.gpus.get_or_init(|| {
+            Gpu::all_that(|card| {
+                let real = match self.mode {
+                    GpuImport::Off => false,
+                    GpuImport::Real => !card.software,
+                    GpuImport::Any => true,
+                };
+                real && !self.spared.contains(&card.key)
+            })
+        })
+    }
+
+    /// The same for the models.
+    pub fn cards(&self) -> Cards {
+        Cards {
+            gpus: match self.mode {
+                // Nothing has to be looked for.
+                GpuImport::Off => Vec::new(),
+                _ => self.gpus().to_vec(),
+            },
+            slow_too: self.mode == GpuImport::Any,
+        }
+    }
+
     fn open(&self) -> &[Importer] {
         self.opened.get_or_init(|| {
-            let wanted = |gpu: &Gpu| self.mode == GpuImport::Any || !gpu.is_software();
-            let importers: Vec<Importer> = Gpu::all()
-                .into_iter()
-                .filter(wanted)
+            let importers: Vec<Importer> = self
+                .gpus()
+                .iter()
                 .take(PARALLEL_BATCHES)
+                .cloned()
                 .filter_map(|gpu| {
                     // A shader that a driver does not accept panics in wgpu.
                     let made = catch_unwind(AssertUnwindSafe(|| Thumbnailer::new(&gpu)));
@@ -367,7 +429,7 @@ mod tests {
 
     #[test]
     fn a_slow_gpu_gets_only_what_it_has_room_for() {
-        let importers = Importers::new(GpuImport::Real, 4);
+        let importers = Importers::new(GpuImport::Real, 4, Vec::new());
         assert!(importers.place(true).is_none(), "the user waits for it");
         let mut places: Vec<Place> = (0..AHEAD).filter_map(|_| importers.place(false)).collect();
         assert_eq!(places.len(), AHEAD);

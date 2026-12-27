@@ -9,7 +9,7 @@ use crate::edits::{self, EditChange};
 use crate::export::{Export, ExportChoices, ExportFormat, Exported};
 use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
-use crate::gpu_import::{GpuImport, Importers, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
+use crate::gpu_import::{GpuImport, Hands, BATCH_BYTES, BATCH_PHOTOS, PARALLEL_BATCHES};
 use crate::habits::Habits;
 use crate::history::{Change, History, Noted};
 use crate::lenses::NoLens;
@@ -405,9 +405,11 @@ struct Coordinator {
     headers: Lane<Work>,
     reads: Lane<(PhotoId, ThumbSize)>,
     preferences: Preferences,
+    /// Tell which graphics cards there are.
+    asks_cards: bool,
     /// Import jobs submitted at a time. The rest waits here, not in the queue.
     import_limit: usize,
-    importers: Arc<Importers>,
+    hands: Arc<Hands>,
 
     scene: Arc<Scene>,
     /// By the name of the criteria.
@@ -656,7 +658,7 @@ pub(crate) fn run(
     if recovery != Default::default() {
         warn!("thumbnails were repaired: {recovery:?}");
     }
-    events.send(Event::Preferences(preferences.clone()));
+    events.send(Event::Preferences(Box::new(preferences.clone())));
     FirstLook::keep(&data_dir, &preferences);
 
     let mut scheduler = Scheduler::new();
@@ -690,10 +692,12 @@ pub(crate) fn run(
         })
     };
     let watcher: Watched = Arc::new(Mutex::new(watcher.ok().filter(|_| outside.watch)));
-    let importers = Arc::new(Importers::new(gpus, cores));
+    let spared = preferences.spared_gpus.clone();
+    let mode = gpus;
+    let hands = Arc::new(Hands::new(mode, cores, spared));
     let gpus = {
         let handler = GpuLane {
-            importers: importers.clone(),
+            hands: hands.clone(),
             catalog: catalog.clone(),
             store: store.clone(),
             commands: Mutex::new(commands.clone()),
@@ -713,7 +717,7 @@ pub(crate) fn run(
         open_reader: outside.reader,
         library: data_dir.clone(),
         last_original: last_original.clone(),
-        importers: importers.clone(),
+        hands: hands.clone(),
         gpus,
         catalog: catalog.clone(),
         reader: reader.clone(),
@@ -755,8 +759,9 @@ pub(crate) fn run(
         headers,
         reads,
         preferences,
+        asks_cards: mode != GpuImport::Off,
         import_limit: cores * 2,
-        importers,
+        hands,
         scene: Default::default(),
         slots: HashMap::new(),
         places: HashMap::new(),
@@ -1018,6 +1023,8 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     };
     (out.silenced, out.skipped) = (list("silenced"), list("skipped"));
     out.screens = list("screens");
+    out.spared_gpus = list("spared_gpus");
+    out.drawing_gpu = get("drawing_gpu").unwrap_or_default();
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
         out.library = Some(path.into());
     }
@@ -1048,6 +1055,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Font"
     } else if old.timeline != new.timeline {
         "Timeline"
+    } else if old.drawing_gpu != new.drawing_gpu || old.spared_gpus != new.spared_gpus {
+        "Graphics cards"
     } else if old.log != new.log {
         "Logging"
     } else {
@@ -1071,6 +1080,9 @@ impl Coordinator {
         self.resume();
         if self.preferences.people {
             self.open_faces();
+        }
+        if self.asks_cards {
+            let _ = self.submit(Work::FindCards, Priority::Maintenance, 0);
         }
         // What was read before can be searched, also if no more is read.
         self.open_texts();
@@ -1948,7 +1960,7 @@ impl Coordinator {
             Change::Preferences(both) => {
                 let [before, after] = *both;
                 let new = if undo { before } else { after };
-                self.events.send(Event::Preferences(new.clone()));
+                self.events.send(Event::Preferences(Box::new(new.clone())));
                 self.set_preferences(new);
                 Ok(())
             }
@@ -2289,7 +2301,7 @@ impl Coordinator {
                 let mut new = self.preferences.clone();
                 if std::mem::take(&mut new.texts) {
                     self.set_preferences(new.clone());
-                    self.events.send(Event::Preferences(new));
+                    self.events.send(Event::Preferences(Box::new(new)));
                 }
                 let _ = self.submit(Work::ForgetTexts, Priority::Visible, 0);
             }
@@ -2299,7 +2311,7 @@ impl Coordinator {
                 let mut new = self.preferences.clone();
                 if std::mem::take(&mut new.people) {
                     self.set_preferences(new.clone());
-                    self.events.send(Event::Preferences(new));
+                    self.events.send(Event::Preferences(Box::new(new)));
                 }
                 let _ = self.submit(Work::ForgetFaces, Priority::Visible, 0);
             }
@@ -2863,7 +2875,7 @@ impl Coordinator {
             let mut new = self.preferences.clone();
             new.library = Some(to.join(rest).components().collect());
             self.set_preferences(new.clone());
-            self.events.send(Event::Preferences(new));
+            self.events.send(Event::Preferences(Box::new(new)));
         }
         self.changed_by_user();
     }
@@ -3091,11 +3103,19 @@ impl Coordinator {
 
     fn set_preferences(&mut self, new: Preferences) {
         let old = std::mem::replace(&mut self.preferences, new);
-        if (old.people, &old.face_model) != (self.preferences.people, &self.preferences.face_model)
-        {
+        let now = &self.preferences;
+        let faces = (old.people, &old.face_model) != (now.people, &now.face_model);
+        let texts = old.texts != now.texts;
+        let cards = old.spared_gpus != now.spared_gpus;
+        let (people, reads) = (now.people, now.texts);
+        if cards {
+            self.hands.choose(now.spared_gpus.clone());
+        }
+        // Models are loaded for certain cards.
+        if faces || cards && people {
             self.open_faces();
         }
-        if old.texts != self.preferences.texts {
+        if texts || cards && reads {
             self.open_texts();
         }
         let new = &self.preferences;
@@ -3141,6 +3161,8 @@ impl Coordinator {
             ("skipped", new.skipped.join("\n")),
             ("library", text(&new.library)),
             ("backup", text(&new.backup)),
+            ("drawing_gpu", new.drawing_gpu.clone()),
+            ("spared_gpus", new.spared_gpus.join("\n")),
         ];
         for (name, value) in values {
             // Not waited for. A lost preference is not worth a message.
@@ -3355,7 +3377,7 @@ impl Coordinator {
         }
         // A GPU works on many photos at a time.
         let batches = (PARALLEL_BATCHES + 1) * BATCH_PHOTOS;
-        let limit = self.import_limit + self.importers.usable() as usize * batches;
+        let limit = self.import_limit + self.hands.now().usable() as usize * batches;
         let limit = self.shortage.at_once(limit);
         self.make_line();
         while self.making.len() < limit {

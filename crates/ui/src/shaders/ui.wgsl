@@ -6,6 +6,8 @@ struct Shape {
     // Sectors: kind, angle of the middle, half the angle between the sides.
     params: vec4f,
     clip: vec4f,
+    // Turned around this point, by this angle.
+    turn: vec4f,
 }
 
 @group(1) @binding(0) var<storage, read> shapes: array<Shape>;
@@ -36,7 +38,14 @@ fn vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Var
     low = max(low - margin, shape.clip.xy);
     high = max(min(high + margin, shape.clip.zw), low);
     let at = mix(low, high, corner(v));
-    return Varying(to_clip(at), at, i);
+    if shape.turn.z == 0.0 {
+        return Varying(to_clip(at), at, i);
+    }
+    let away = at - shape.turn.xy;
+    let c = cos(shape.turn.z);
+    let s = sin(shape.turn.z);
+    let turned = shape.turn.xy + vec2f(away.x * c - away.y * s, away.x * s + away.y * c);
+    return Varying(to_clip(turned), at, i);
 }
 
 // A glyph between its pixels. There is nothing beyond its area in the atlas.

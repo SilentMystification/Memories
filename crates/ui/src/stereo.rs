@@ -321,6 +321,7 @@ impl Eyes {
             origin: rect.center(),
             scale: 1.0,
             opacity: self.shown,
+            turn: 0.0,
         });
         ui.surface(rect, 16.0);
         let mut chosen = None;

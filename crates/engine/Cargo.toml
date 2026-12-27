@@ -13,6 +13,7 @@ memories-core.workspace = true
 memories-duplicates.workspace = true
 memories-faces.workspace = true
 memories-reading.workspace = true
+memories-nets.workspace = true
 memories-gpu.workspace = true
 memories-ingest.workspace = true
 memories-lenses.workspace = true

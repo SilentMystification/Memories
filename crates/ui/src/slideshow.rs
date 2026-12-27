@@ -352,6 +352,7 @@ impl Show {
             origin: rect.center(),
             scale: 1.0,
             opacity: self.controls * self.shown(),
+            turn: 0.0,
         };
         ui.shapes.effect(effect);
         ui.inert |= !self.open;
@@ -362,14 +363,20 @@ impl Show {
             x += wide + gap;
             rect
         };
-        if ui.plain_button(BACK, place(target), Icon::Left) {
+        if ui
+            .called("Previous photo")
+            .plain_button(BACK, place(target), Icon::Left)
+        {
             self.step(false);
         }
         let icon = if self.paused { Icon::Play } else { Icon::Pause };
         if ui.plain_button(PAUSE, place(target), icon) {
             self.paused = !self.paused;
         }
-        if ui.plain_button(NEXT, place(target), Icon::Right) {
+        if ui
+            .called("Next photo")
+            .plain_button(NEXT, place(target), Icon::Right)
+        {
             self.step(true);
         }
         let shuffled = self.shuffled;
@@ -379,7 +386,11 @@ impl Show {
         if roomy {
             let now = SECONDS.iter().position(|n| *n >= self.seconds);
             let now = now.unwrap_or(SECONDS.len() - 1);
-            if ui.plain_button(FASTER, place(target), Icon::Minus) && now > 0 {
+            if ui
+                .called("Faster")
+                .plain_button(FASTER, place(target), Icon::Minus)
+                && now > 0
+            {
                 wish = Some(Wish::Pace(SECONDS[now - 1], shuffled));
             }
             let middle = place(clock);
@@ -390,14 +401,24 @@ impl Show {
             let wide = ui.text.width(&text, 14.0 * s);
             let [cx, cy] = middle.center();
             ui.label(&text, cx - wide / 2.0, cy, clock, 14.0, 0.9);
-            if ui.plain_button(SLOWER, place(target), Icon::Plus) && now + 1 < SECONDS.len() {
+            if ui
+                .called("Slower")
+                .plain_button(SLOWER, place(target), Icon::Plus)
+                && now + 1 < SECONDS.len()
+            {
                 wish = Some(Wish::Pace(SECONDS[now + 1], shuffled));
             }
         }
-        if ui.plain_button(FULL, place(target), Icon::ShowAll) {
+        if ui
+            .called("Full screen")
+            .plain_button(FULL, place(target), Icon::ShowAll)
+        {
             wish = Some(Wish::Fullscreen);
         }
-        if ui.plain_button(CLOSE, place(target), Icon::Close) {
+        if ui
+            .called("End the slideshow")
+            .plain_button(CLOSE, place(target), Icon::Close)
+        {
             wish = Some(Wish::Close);
         }
         ui.shapes.effect(Effect::NONE);

@@ -17,6 +17,8 @@ pub struct Shape {
     pub params: [f32; 4],
     /// Nothing is drawn outside: left, top, right, bottom.
     pub clip: [f32; 4],
+    /// All of it is turned around this point, by this angle, clockwise in radians.
+    pub turn: [f32; 4],
 }
 
 const BOX: f32 = 0.0;
@@ -34,6 +36,8 @@ pub struct Effect {
     pub origin: Point,
     pub scale: f32,
     pub opacity: f32,
+    /// Around `origin`, clockwise in radians.
+    pub turn: f32,
 }
 
 impl Effect {
@@ -41,6 +45,7 @@ impl Effect {
         origin: [0.0; 2],
         scale: 1.0,
         opacity: 1.0,
+        turn: 0.0,
     };
 }
 
@@ -84,6 +89,7 @@ impl Shapes {
                 origin: [x, y],
                 scale,
                 opacity,
+                ..
             } = self.effect;
             let kind = params[0];
             rect[0] = x + (rect[0] - x) * scale;
@@ -110,6 +116,12 @@ impl Shapes {
             extra,
             params,
             clip: self.clip,
+            turn: [
+                self.effect.origin[0],
+                self.effect.origin[1],
+                self.effect.turn,
+                0.0,
+            ],
         });
     }
 
@@ -211,6 +223,7 @@ mod tests {
             origin: [20.0, 0.0],
             scale: 0.5,
             opacity: 0.5,
+            turn: 0.1,
         });
         shapes.rounded(rect, 4.0, ink);
         shapes.line([20.0, 0.0], [40.0, 20.0], 2.0, ink);
@@ -226,6 +239,7 @@ mod tests {
         assert_eq!(slice.rect, [25.0, 5.0, 10.0, 10.0]);
         let quarter = std::f32::consts::FRAC_PI_2;
         assert_eq!(slice.params[1..3], [quarter, quarter], "angles stay");
+        assert_eq!((small.turn, line.turn), ([20.0, 0.0, 0.1, 0.0], small.turn));
         assert_eq!(plain, after);
     }
 }

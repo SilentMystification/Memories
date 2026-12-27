@@ -9,8 +9,8 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS, TEXT_MODEL};
 use memories_engine::{
-    Backup, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings, Snapshot,
-    Spread, ThumbSize,
+    Backup, Card, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings,
+    Snapshot, Spread, ThumbSize,
 };
 use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
@@ -147,6 +147,8 @@ pub struct Panel {
     pub timeline: bool,
     /// The list of fonts is shown.
     fonts: bool,
+    /// The list of graphics cards to draw with is shown.
+    cards: bool,
     /// The background colors that the user mixed last, to go back to them.
     own: Option<Own>,
     /// The color at the edge is being mixed, not the one in the middle.
@@ -202,6 +204,10 @@ const CHOOSE_MODEL: Id = 1663;
 const TIMELINE: Id = 1610;
 /// One for each screen.
 const SCREENS: Id = 1670;
+/// The list, and one for each card in it.
+const DRAWING: Id = 1 << 24;
+/// One for each card.
+const COMPUTING: Id = DRAWING + 1000;
 const TEXTS: Id = 1665;
 const TEXT_MODEL_BUTTON: Id = 1666;
 const FORGET_TEXTS: Id = 1667;
@@ -219,6 +225,8 @@ pub struct Shown<'a> {
     /// What can be undone, and done again.
     pub history: &'a [Option<String>; 2],
     pub gpu: &'a str,
+    /// Empty until they are known.
+    pub cards: &'a [Card],
     pub importer: Option<&'a str>,
     /// For each of [`Prompt::ALL`].
     pub asked: [bool; Prompt::ALL.len()],
@@ -299,7 +307,10 @@ impl Panel {
         let middle = above + gap + target / 2.0;
         ui.label("Settings", left, middle, width, 20.0, 1.0);
         let close = Rect::new(left + width - target, above + gap, target, target);
-        if ui.icon_button(1, close, Icon::Close) {
+        if ui
+            .called("Close the settings")
+            .icon_button(1, close, Icon::Close)
+        {
             change = Some(Change::Close);
         }
 
@@ -512,7 +523,7 @@ impl Panel {
                     y += toggle.h + gap;
                     // The first one decides about the next two.
                     if (1..=2).contains(&i) && still {
-                        ui.disabled_toggle(toggle, name, note);
+                        ui.disabled_toggle(toggle, name, note, false);
                     } else if ui.toggle(id, toggle, name, note, on) {
                         set(&|new| *switch(new) = !on);
                     }
@@ -589,10 +600,12 @@ impl Panel {
                 let text = format!("{} px", max.px());
                 let middle = left + (width - ui.text.width(&text, 16.0 * s)) / 2.0;
                 ui.label(&text, middle, y + target / 2.0, width, 16.0, 1.0);
-                if ui.icon_button(30, minus, Icon::Minus) && current > 0 {
+                if ui.called("Smaller").icon_button(30, minus, Icon::Minus) && current > 0 {
                     set(&|new| new.settings.max_thumb = sizes[current - 1]);
                 }
-                if ui.icon_button(31, plus, Icon::Plus) && current + 1 < sizes.len() {
+                if ui.called("Larger").icon_button(31, plus, Icon::Plus)
+                    && current + 1 < sizes.len()
+                {
                     set(&|new| new.settings.max_thumb = sizes[current + 1]);
                 }
                 y += target + gap;
@@ -614,6 +627,68 @@ impl Panel {
                     set(&|new| new.settings.photo_memory = steps[chosen]);
                 }
                 y += target + gap;
+
+                if !shared.cards.is_empty() {
+                    heading(ui, &mut y, "Graphics cards");
+                    let real: Vec<&Card> = shared.cards.iter().filter(|c| !c.software).collect();
+                    // Without any, only the processor can draw.
+                    let choices = match real.is_empty() {
+                        true => shared.cards.iter().collect(),
+                        false => real.clone(),
+                    };
+                    let key = &preferences.drawing_gpu;
+                    let own = choices.iter().find(|card| card.key == *key);
+                    let label = match own {
+                        Some(card) => card.name.clone(),
+                        None if key.is_empty() => format!("Automatic: {}", shared.gpu),
+                        None => format!("Not connected. Drawn by {}", shared.gpu),
+                    };
+                    ui.label("Draws the windows", left, y + 8.0 * s, width, 13.0, 0.85);
+                    y += 22.0 * s;
+                    let arrow = [Icon::Down, Icon::Up][self.cards as usize];
+                    let button = Rect::new(left, y, width, target);
+                    if ui.button(DRAWING, button, Some(arrow), &label, self.cards) {
+                        self.cards = !self.cards;
+                    }
+                    y += target + gap;
+                    if self.cards {
+                        let automatic = ("", "Automatic: the fastest one");
+                        let all = choices.iter().map(|c| (c.key.as_str(), c.name.as_str()));
+                        for (i, (key, name)) in std::iter::once(automatic).chain(all).enumerate() {
+                            let row = Rect::new(left, y, width, target);
+                            y += target + 2.0 * s;
+                            let chosen = *key == preferences.drawing_gpu;
+                            let id = DRAWING + 1 + i as Id;
+                            if ui.button(id, row, None, name, chosen) {
+                                self.cards = false;
+                                if !chosen {
+                                    set(&|new| new.drawing_gpu = key.to_owned());
+                                }
+                            }
+                        }
+                        let note = "Another one opens the library again, which takes a moment";
+                        ui.label(note, left, y + 6.0 * s, width, 12.0, 0.7);
+                        y += 24.0 * s;
+                    }
+                    ui.label("Help the processor", left, y + 8.0 * s, width, 13.0, 0.85);
+                    y += 22.0 * s;
+                    for (i, card) in real.iter().enumerate() {
+                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        y += toggle.h + gap;
+                        let on = !preferences.spared_gpus.contains(&card.key);
+                        let note = "Thumbnails, faces and text, where it is faster";
+                        if ui.toggle(COMPUTING + i as Id, toggle, &card.name, note, on) {
+                            set(&|new| match on {
+                                true => new.spared_gpus.push(card.key.clone()),
+                                false => new.spared_gpus.retain(|key| *key != card.key),
+                            });
+                        }
+                    }
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let note = "The processor does what no graphics card can. Always on";
+                    ui.disabled_toggle(toggle, "Software fallback", note, true);
+                    y += toggle.h + gap;
+                }
 
                 // Phones install programs by themselves.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
@@ -788,7 +863,10 @@ impl Panel {
                         target,
                         target,
                     );
-                    if ui.icon_button(id + 1, remove, Icon::Close) {
+                    if ui
+                        .called("Remove this folder from the library")
+                        .icon_button(id + 1, remove, Icon::Close)
+                    {
                         change = Some(Change::ForgetFolder(folder.id));
                     }
                     y += row + gap;

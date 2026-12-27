@@ -52,7 +52,7 @@ impl User {
                     self.history = [undo, redo];
                     self.told += 1;
                 }
-                Event::Preferences(preferences) => self.preferences = preferences,
+                Event::Preferences(preferences) => self.preferences = *preferences,
                 Event::People(people) => self.looked = people.looked,
                 Event::MergesRefused(_) => self.told += 1,
                 Event::Fatal(text) => panic!("{text}"),
@@ -294,7 +294,7 @@ fn run(seed: u64, rounds: usize) {
     let waker = Arc::new(move || {
         let _ = sender.send(());
     });
-    let models: OpenFaces = Arc::new(|_, _| Ok((Box::new(Colors), Box::new(Colors))));
+    let models: OpenFaces = Arc::new(|_, _, _| Ok((Box::new(Colors), Box::new(Colors))));
     let data = dir.path().join("data");
     let engine = Engine::with_faces(data, GpuImport::Off, models, waker);
     let mut user = User {

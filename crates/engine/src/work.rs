@@ -9,7 +9,7 @@ use crate::drives;
 use crate::duplicates::{self, DuplicateSet};
 use crate::export::{self, Export};
 use crate::gather;
-use crate::gpu_import::{self, Importers, Prepared};
+use crate::gpu_import::{self, Hands, Prepared};
 use crate::habits::Habits;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
@@ -168,6 +168,8 @@ pub(crate) enum Work {
     FetchFaceModel(String, Arc<AtomicBool>),
     /// Loads this model, or puts away the one that is loaded.
     OpenFaces(Option<String>),
+    /// See which graphics cards there are.
+    FindCards,
     /// Of all photos, also what the user said about them.
     ForgetFaces,
     /// Downloads the model that reads, unless it is stopped.
@@ -259,6 +261,7 @@ impl Work {
             Work::Drives => "look for drives",
             Work::FetchFaceModel(..) => "fetch a model",
             Work::OpenFaces(_) => "load models",
+            Work::FindCards => "look for graphics cards",
             Work::ForgetFaces => "forget faces",
             Work::FetchTextModel(_) => "fetch a model",
             Work::OpenTexts(_) => "load texts",
@@ -337,7 +340,7 @@ pub(crate) struct Context {
     pub catalog: Arc<Catalog>,
     pub reader: Reader,
     pub store: Lane<Store>,
-    pub importers: Arc<Importers>,
+    pub hands: Arc<Hands>,
     pub gpus: Lane<GpuJob>,
     pub commands: Mutex<Sender<Command>>,
     pub events: Mutex<Events>,
@@ -451,6 +454,10 @@ impl Context {
                     let model = memories_faces::model(model);
                     self.done(Command::FacesOpened(self.open_eyes(model)));
                 }
+            }
+            Work::FindCards => {
+                let cards = self.guarded(|| Some(memories_gpu::Gpu::cards()));
+                self.event(Event::Cards(cards.unwrap_or_default()));
             }
             Work::FetchTextModel(stop) => {
                 let model = memories_reading::MODEL;
@@ -899,7 +906,7 @@ impl Context {
                         return None;
                     }
                     let urgent = job.priority > memories_core::Priority::Import;
-                    let place = || self.importers.place(urgent);
+                    let place = || self.hands.now().place(urgent);
                     if let Some(place) = (!cpu_only).then(place).flatten() {
                         if let Some(job) = prepare(target, &file, place) {
                             return Some(Made::Prepared(Box::new(job)));
@@ -1114,7 +1121,7 @@ impl Context {
     /// Loads what was read, and with `more` the model as well.
     fn open_texts(&self, more: bool) -> Result<(), FaceModelNews> {
         let file = reading::file_in(&self.library);
-        let reader = more.then(|| (self.open_reader)(&file));
+        let reader = more.then(|| (self.open_reader)(&file, &self.hands.now().cards()));
         let (reader, missing) = match reader {
             Some(Ok(reader)) => (Some(reader), None),
             Some(Err(error)) => (
@@ -1186,7 +1193,12 @@ impl Context {
             true => FaceModelNews::Failed(error),
             false => FaceModelNews::Missing,
         };
-        let opened = Eyes::open(&self.library, model, &self.open_faces);
+        let opened = Eyes::open(
+            &self.library,
+            model,
+            &self.open_faces,
+            &self.hands.now().cards(),
+        );
         let eyes = opened.map_err(failed)?;
         let store = |error: Error| FaceModelNews::Failed(error.to_string());
         let faces = self.catalog.snapshot().photos.faces.clone();
@@ -2452,7 +2464,7 @@ fn edited(image: &image::Image, edit: &Edit) -> image::Image {
 
 /// Handler of the GPU lane.
 pub(crate) struct GpuLane {
-    pub importers: Arc<Importers>,
+    pub hands: Arc<Hands>,
     pub catalog: Arc<Catalog>,
     pub store: Lane<Store>,
     pub commands: Mutex<Sender<Command>>,
@@ -2474,7 +2486,7 @@ impl GpuLane {
             let events = self.events.lock().unwrap_or_else(PoisonError::into_inner);
             events.send(Event::Importer(text));
         };
-        let made = self.importers.run(&photos, &cpu, &report);
+        let made = self.hands.now().run(&photos, &cpu, &report);
         for (job, levels) in jobs.into_iter().zip(made) {
             let priority = job.priority;
             let GpuJob {

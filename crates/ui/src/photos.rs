@@ -457,10 +457,9 @@ pub struct Look<'a> {
     pub focused: Option<usize>,
     /// The photo that was clicked, which is likely to be opened next.
     pub selected: Option<usize>,
-    /// How far the opened photo has become fully visible although its file is missing, and the
-    /// scale of the window. See [`absent`].
+    /// How far the opened photo has become fully visible although its file is missing. See
+    /// [`absent`].
     pub opened: f32,
-    pub scale: f32,
     /// Something else is drawn in its place.
     pub hidden: Option<usize>,
     /// The marked months, and how far all others have faded. See [`Globals::months`].
@@ -474,10 +473,19 @@ pub struct Look<'a> {
 const VEIL: f32 = 0.5;
 
 /// How far a photo whose file is missing has faded, from 0 to 1, for how large it is in the
-/// window. Small ones look like all others, and one that was opened is shown as it is.
-pub fn absent(longest: f32, scale: f32, opened: f32) -> f32 {
-    let t = ((longest / scale - 140.0) / 70.0).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t) * (1.0 - opened)
+/// window. It looks like all others until its thumbnail is nearly as large as it can be, which
+/// is when one would expect the file. One that was opened is shown as it is.
+pub fn absent(size: [f32; 2], pixels: (u32, u32), max: ThumbSize, window: [f32; 2]) -> f32 {
+    let longest = size[0].max(size[1]).max(1.0);
+    let stored = match pixels.0.max(pixels.1) {
+        0 => max.px(),
+        known => known.min(max.px()),
+    };
+    // Large thumbnails can be more than there is room for.
+    let fits = (window[0] / size[0].max(1.0)).min(window[1] / size[1].max(1.0)) * longest;
+    let limit = (stored as f32).min(fits * 0.9);
+    let t = ((longest / limit.max(1.0) - 0.75) / 0.2).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 impl Look<'_> {
@@ -1296,7 +1304,10 @@ impl Photos {
             let prominence = prominence(base.tiny_size, look.months);
             // What is behind it tells that the file is missing.
             let visible = match scene.is_absent(index) {
-                true => 1.0 - VEIL * absent(longest, look.scale, look.opened_at(index)),
+                true => {
+                    let faded = absent(quad_size, pixels, max, size);
+                    1.0 - VEIL * faded * (1.0 - look.opened_at(index))
+                }
                 false => 1.0,
             };
             let quad = |texels: Texels, layer, alpha: f32, turn: u32| PhotoQuad {

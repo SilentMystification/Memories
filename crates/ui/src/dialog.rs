@@ -234,6 +234,7 @@ impl Dialog {
             origin: [area.x + width / 2.0, area.y],
             scale: 0.9 + 0.1 * shown,
             opacity: shown,
+            turn: 0.0,
         });
         // Nothing shines through, or it could not be read well.
         let color = ui.theme.surface;

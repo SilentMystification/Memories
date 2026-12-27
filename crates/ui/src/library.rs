@@ -92,6 +92,7 @@ impl Library {
             origin: rect.center(),
             scale: 1.0,
             opacity: self.shown(),
+            turn: 0.0,
         });
         // Nothing can be done with it, so touching it reaches the photos.
         let inert = std::mem::replace(&mut ui.inert, true);

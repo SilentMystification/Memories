@@ -153,7 +153,7 @@ impl Test {
                     Event::Removed(removed) => self.removed.push(removed),
                     Event::Spread(spread) => self.spreads.push(spread),
                     Event::Brought(how, result) => self.brought.push((how, result)),
-                    Event::Preferences(preferences) => self.preferences = Some(preferences),
+                    Event::Preferences(preferences) => self.preferences = Some(*preferences),
                     Event::Problem(text) | Event::Fatal(text) => self.problems.push(text),
                     _ => {}
                 }

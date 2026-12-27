@@ -522,6 +522,7 @@ impl Menu {
             origin: self.at,
             scale: SMALLEST + (1.0 - SMALLEST) * self.fade.shown(),
             opacity: self.fade.shown(),
+            turn: 0.0,
         };
         ui.shapes.effect(effect);
         ui.surface(area, 16.0);

@@ -170,7 +170,7 @@ impl Ui {
                     } => self.lenses.push([corrected, unknown, already]),
                     Event::Camera(camera, count) => self.cameras.push((camera, count)),
                     Event::CameraGone(id) => self.cameras.retain(|(c, _)| c.id != id),
-                    Event::Preferences(p) => self.preferences = Some(p),
+                    Event::Preferences(p) => self.preferences = Some(*p),
                     Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                     Event::Scene(id, scene) => drop(self.views.insert(id, scene)),
                     Event::Tiny(lines) => self.tiny_lines += lines.bytes.len(),
@@ -195,7 +195,7 @@ impl Ui {
                     Event::Importer(text) => self.importer.push(text),
                     Event::Lightroom(news) => self.lightroom.push(news),
                     Event::Linked(all) => self.linked = all,
-                    Event::Spread(_) | Event::Video(..) | Event::LowSpace(_) => {}
+                    Event::Spread(_) | Event::Video(..) | Event::LowSpace(_) | Event::Cards(_) => {}
                     Event::OnThisDay(count) => self.on_this_day.push(count),
                     Event::Shortage(level) => self.shortage = level,
                     Event::Backups(all, _) => self.backups = all,
@@ -4607,7 +4607,7 @@ fn people_are_found_named_merged_and_separated() {
         let there = there.clone();
         let models: memories_engine::OpenFaces =
             Arc::new(
-                move |_, _| match there.load(std::sync::atomic::Ordering::Relaxed) {
+                move |_, _, _| match there.load(std::sync::atomic::Ordering::Relaxed) {
                     true => Ok((
                         Box::new(memories_faces::sample::Colors),
                         Box::new(memories_faces::sample::Colors),
@@ -4760,7 +4760,7 @@ fn text_in_photos_is_read_and_found() {
     let there = Arc::new(AtomicBool::new(false));
     let start = || {
         let there = there.clone();
-        let reader: memories_engine::OpenReader = Arc::new(move |_| match there.load(Relaxed) {
+        let reader: memories_engine::OpenReader = Arc::new(move |_, _| match there.load(Relaxed) {
             true => Ok(Box::new(Colors)),
             false => Err("not there".into()),
         });

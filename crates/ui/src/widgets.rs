@@ -45,7 +45,15 @@ pub struct Interaction {
     touched: Option<(Id, f64)>,
     /// Controls of the last frame that something was in front of.
     behind: Vec<Id>,
+    /// The size of the window. Names of controls stay inside of it.
+    pub window: [f32; 2],
+    /// The name that is shown now.
+    pub named: Option<String>,
 }
+
+/// Seconds until the name of the control under the mouse, or under a finger that stays,
+/// begins to show, and until all of it is there.
+const NAME_AFTER: [f64; 2] = [0.45, 0.6];
 
 /// How far a control shakes in logical pixels when the mouse reaches it, and how
 /// often in a second at first. It gets slower and stops.
@@ -82,6 +90,9 @@ impl Interaction {
             Some((before, age)) if before == id => (id, age + seconds),
             _ => (id, 0.0),
         });
+        busy |= self
+            .touched
+            .is_some_and(|(_, seconds)| seconds < NAME_AFTER[1]);
         let reactions = &mut self.reactions;
         for (id, rect) in &self.targets {
             let goal = if self.pressed == Some(*id) {
@@ -194,6 +205,10 @@ pub struct Widgets<'a> {
     targets: Vec<(Id, Rect)>,
     /// Controls that something is in front of now.
     behind: Vec<Id>,
+    /// What the next control is called.
+    called: Option<String>,
+    /// The name of the control that the pointer is on, if one cannot read it there.
+    name: Option<(Id, String)>,
 }
 
 impl<'a> Widgets<'a> {
@@ -218,10 +233,74 @@ impl<'a> Widgets<'a> {
             shaking: None,
             targets: Vec::new(),
             behind: Vec::new(),
+            called: None,
+            name: None,
         }
     }
 
-    pub fn finish(self) {
+    /// What the next button with an icon is called, if its icon says too little.
+    pub fn called(&mut self, name: &str) -> &mut Self {
+        self.called = Some(name.to_owned());
+        self
+    }
+
+    fn remember_name(&mut self, id: Id, name: &str) {
+        let name = self.called.take().unwrap_or_else(|| name.to_owned());
+        if !self.inert && self.interaction.touched.is_some_and(|(now, _)| now == id) {
+            self.name = Some((id, name));
+        }
+    }
+
+    /// The name of the control that the pointer rests on, below it or above.
+    fn draw_name(&mut self) {
+        self.interaction.named = None;
+        let Some((id, name)) = self.name.take() else {
+            return;
+        };
+        let there = self.targets.iter().find(|(other, _)| *other == id);
+        let (Some((_, rect)), Some((_, seconds))) = (there, self.interaction.touched) else {
+            return;
+        };
+        let [from, to] = NAME_AFTER;
+        let shown = ((seconds - from) / (to - from)).clamp(0.0, 1.0) as f32;
+        if shown == 0.0 {
+            return;
+        }
+        let (s, rect) = (self.scale, *rect);
+        let [w, h] = self.interaction.window;
+        let size = 13.0 * s;
+        let name = self.text.fitted(&name, size, w - 32.0 * s);
+        let (wide, high) = (self.text.width(&name, size) + 18.0 * s, 26.0 * s);
+        let below = rect.y + rect.h + 6.0 * s;
+        let y = match below + high + 4.0 * s <= h {
+            true => below,
+            false => rect.y - high - 6.0 * s,
+        };
+        let most = (w - wide - 6.0 * s).max(6.0 * s);
+        let x = (rect.center()[0] - wide / 2.0).clamp(6.0 * s, most);
+        let (theme, label) = (self.theme, Rect::new(x, y, wide, high));
+        self.shapes.clip(None);
+        self.shapes.effect(Effect {
+            opacity: shown,
+            ..Effect::NONE
+        });
+        self.shapes.shadow(label, 8.0 * s, 10.0 * s, theme.shadow());
+        self.shapes.bordered(
+            label,
+            8.0 * s,
+            theme.surface,
+            s.max(1.0),
+            alpha(theme.ink, 0.2),
+        );
+        let at = [x + 9.0 * s, label.center()[1]];
+        self.text
+            .draw(self.shapes, &name, at[0], at[1], size, theme.ink);
+        self.shapes.effect(Effect::NONE);
+        self.interaction.named = Some(name);
+    }
+
+    pub fn finish(mut self) {
+        self.draw_name();
         if let Some(rect) = self
             .targets
             .iter()
@@ -348,6 +427,7 @@ impl<'a> Widgets<'a> {
 
     /// An icon without a surface of its own, for use on one.
     pub fn plain_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
+        self.remember_name(id, icon.name());
         let s = self.scale;
         let (clicked, reaction) = self.target(id, rect);
         let (rect, highlight) = self.alive(rect, reaction);
@@ -360,6 +440,7 @@ impl<'a> Widgets<'a> {
 
     /// An icon on a button like those with a text, for use on a surface.
     pub fn icon_field(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
+        self.remember_name(id, icon.name());
         let s = self.scale;
         let (clicked, reaction) = self.target(id, rect);
         let (rect, highlight) = self.alive(rect, reaction);
@@ -382,6 +463,7 @@ impl<'a> Widgets<'a> {
 
     /// An icon button whose icon is turned by an angle.
     pub fn turning_button(&mut self, id: Id, rect: Rect, icon: Icon, angle: f32) -> bool {
+        self.remember_name(id, icon.name());
         let (clicked, reaction) = self.target(id, rect);
         let (rect, highlight) = self.alive(rect, reaction);
         let shaken = self.interaction.shaken()[0] * reaction.max(0.0);
@@ -417,7 +499,9 @@ impl<'a> Widgets<'a> {
         } else {
             (alpha(theme.ink, 0.08 + highlight), theme.ink)
         };
-        self.fill_button(rect, icon, label, fill, ink);
+        if self.fill_button(rect, icon, label, fill, ink) || self.called.is_some() {
+            self.remember_name(id, label);
+        }
         clicked
     }
 
@@ -426,10 +510,13 @@ impl<'a> Widgets<'a> {
         let (clicked, reaction) = self.target(id, rect);
         let (rect, highlight) = self.alive(rect, reaction);
         let ink = readable_on(color);
-        self.fill_button(rect, None, label, mix(color, ink, highlight), ink);
+        if self.fill_button(rect, None, label, mix(color, ink, highlight), ink) {
+            self.remember_name(id, label);
+        }
         clicked
     }
 
+    /// Returns whether the label had to be shortened.
     fn fill_button(
         &mut self,
         rect: Rect,
@@ -437,7 +524,7 @@ impl<'a> Widgets<'a> {
         label: &str,
         fill: Color,
         ink: Color,
-    ) {
+    ) -> bool {
         self.shapes.rounded(rect, 12.0 * self.scale, fill);
         let size = 15.0 * self.scale;
         let space = if icon.is_some() {
@@ -445,6 +532,7 @@ impl<'a> Widgets<'a> {
         } else {
             0.0
         };
+        let whole = label;
         let label = self
             .text
             .fitted(label, size, rect.w - space - 16.0 * self.scale);
@@ -456,6 +544,7 @@ impl<'a> Widgets<'a> {
             icons::draw(self.shapes, icon, at, 8.0 * self.scale, 0.0, ink);
         }
         self.write(&label, [left + space, y], size, ink);
+        label != whole
     }
 
     fn write(&mut self, text: &str, at: [f32; 2], size: f32, color: Color) {
@@ -542,14 +631,14 @@ impl<'a> Widgets<'a> {
         clicked
     }
 
-    /// A switch that is off because of another one, and cannot be used now.
-    pub fn disabled_toggle(&mut self, rect: Rect, label: &str, note: &str) {
+    /// A switch that cannot be used now, because of another one or because it is always on.
+    pub fn disabled_toggle(&mut self, rect: Rect, label: &str, note: &str, on: bool) {
         let before = std::mem::replace(&mut self.inert, true);
         self.shapes.effect(Effect {
             opacity: 0.4,
             ..Effect::NONE
         });
-        self.toggle(0, rect, label, note, false);
+        self.toggle(0, rect, label, note, on);
         self.shapes.effect(Effect::NONE);
         self.inert = before;
     }

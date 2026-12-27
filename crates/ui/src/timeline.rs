@@ -223,15 +223,25 @@ impl Bar {
         });
         let button = |x: f32| Rect::new(x, line.y, target, target);
         let right = line.x + line.w - 4.0 * s;
-        if ui.plain_button(EARLIER, button(line.x + 4.0 * s), Icon::Left) && self.step(-1, timeline)
+        if ui
+            .called("Earlier")
+            .plain_button(EARLIER, button(line.x + 4.0 * s), Icon::Left)
+            && self.step(-1, timeline)
         {
             act = Some(Act::Marked);
         }
         let later = line.x + 4.0 * s + target;
-        if ui.plain_button(LATER, button(later), Icon::Right) && self.step(1, timeline) {
+        if ui
+            .called("Later")
+            .plain_button(LATER, button(later), Icon::Right)
+            && self.step(1, timeline)
+        {
             act = Some(Act::Marked);
         }
-        if ui.plain_button(CLEAR, button(right - target), Icon::Close) {
+        if ui
+            .called("Mark no time")
+            .plain_button(CLEAR, button(right - target), Icon::Close)
+        {
             self.clear();
         }
         let left = later + target + 6.0 * s;

@@ -421,6 +421,7 @@ impl Sorter {
             origin: inside.center(),
             scale: 1.0,
             opacity: self.fade.shown(),
+            turn: 0.0,
         });
         let (margin, gap, target) = (MARGIN * s, GAP * s, TARGET * s);
         let mut act = None;
@@ -483,7 +484,10 @@ impl Sorter {
             x += width + gap;
             rect
         };
-        if ui.icon_button(BACK, place(target), Icon::Left) {
+        if ui
+            .called("Previous photo")
+            .icon_button(BACK, place(target), Icon::Left)
+        {
             self.turn(scene, false);
         }
         let names = if wide > 100.0 * s {
@@ -502,7 +506,10 @@ impl Sorter {
                 act = self.flag(own);
             }
         }
-        if ui.icon_button(NEXT, place(target), Icon::Right) {
+        if ui
+            .called("Next photo")
+            .icon_button(NEXT, place(target), Icon::Right)
+        {
             self.turn(scene, true);
         }
 
@@ -538,7 +545,7 @@ impl Sorter {
                 }
                 x += each + gap;
             }
-            if ui.icon_button(
+            if ui.called("New group").icon_button(
                 NEW_GROUP,
                 Rect::new(x, row(1.0), target, target),
                 Icon::Plus,

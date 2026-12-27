@@ -54,6 +54,50 @@ pub enum Icon {
     Person,
 }
 
+impl Icon {
+    /// What a button with it does, unless that has another name.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Settings => "Settings",
+            Self::AddFolder => "Add a folder",
+            Self::ShowAll => "Show all",
+            Self::Rescan => "Look for changes",
+            Self::Close => "Close",
+            Self::Check => "Yes",
+            Self::Plus => "More",
+            Self::Minus => "Less",
+            Self::Warning => "Problems",
+            Self::Erase => "Erase",
+            Self::Search => "Search",
+            Self::Help => "Help",
+            Self::Select => "Choose photos",
+            Self::Down => "Further down",
+            Self::Up => "Further up",
+            Self::Left => "Back",
+            Self::Right => "Next",
+            Self::Timeline => "Timeline",
+            Self::Play => "Play",
+            Self::Pause => "Pause",
+            Self::Sound => "Sound off",
+            Self::Muted => "Sound on",
+            Self::TurnLeft => "Turn left",
+            Self::TurnRight => "Turn right",
+            Self::FlipSideways => "Mirror left and right",
+            Self::FlipOver => "Mirror up and down",
+            Self::Shuffle => "Random order",
+            Self::Pin => "Photos on the map",
+            Self::Clock => "Time",
+            Self::Camera => "Camera",
+            Self::Lens => "Lens",
+            Self::Folder => "Folder",
+            Self::Note => "Note",
+            Self::Star => "Stars",
+            Self::Tag => "Tag",
+            Self::Person => "People",
+        }
+    }
+}
+
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
     let (sin, cos) = angle.sin_cos();
     let width = (r * 0.2).max(1.2);

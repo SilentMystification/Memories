@@ -826,6 +826,7 @@ impl Atlas {
             origin: inside.center(),
             scale: 1.0,
             opacity: shown,
+            turn: 0.0,
         });
         let theme = ui.theme;
         for pin in &self.shown {
@@ -853,11 +854,19 @@ impl Atlas {
         let (margin, gap, target) = (MARGIN * s, GAP * s, TARGET * s);
         let right = inside.x + inside.w - margin - target;
         let top = inside.y + margin;
-        if ui.icon_button(CLOSE, Rect::new(right, top, target, target), Icon::Close) {
+        if ui.called("Close the map").icon_button(
+            CLOSE,
+            Rect::new(right, top, target, target),
+            Icon::Close,
+        ) {
             act = Some(Act::Close);
         }
         let left = right - target - gap;
-        if ui.icon_button(ALL, Rect::new(left, top, target, target), Icon::ShowAll) {
+        if ui.called("Show all places").icon_button(
+            ALL,
+            Rect::new(left, top, target, target),
+            Icon::ShowAll,
+        ) {
             self.show_all();
         }
         self.draw_title(
@@ -871,11 +880,15 @@ impl Atlas {
         let below = inside.y + inside.h - margin - target;
         let wide = inside.w > (CARD + 2.0 * (TARGET + 3.0 * MARGIN)) * s;
         if !card || wide {
-            if ui.icon_button(AWAY, Rect::new(right, below, target, target), Icon::Minus) {
+            if ui.called("Zoom out").icon_button(
+                AWAY,
+                Rect::new(right, below, target, target),
+                Icon::Minus,
+            ) {
                 self.zoom_by_key(1.0 / 1.8);
             }
             let above = Rect::new(right, below - target - gap, target, target);
-            if ui.icon_button(CLOSER, above, Icon::Plus) {
+            if ui.called("Zoom in").icon_button(CLOSER, above, Icon::Plus) {
                 self.zoom_by_key(1.8);
             }
         }

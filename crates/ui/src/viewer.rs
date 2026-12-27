@@ -2062,54 +2062,84 @@ impl Viewer {
     }
 
     /// Tells behind photos whose files are missing that they are. The photos themselves let it
-    /// through, see [`crate::photos::absent`].
+    /// through, see [`crate::photos::absent`]. It is like written on the photo: it moves, grows
+    /// and turns with it.
     fn draw_absent(&mut self, shared: &mut Shared) {
-        let s = self.scale;
+        /// Letters are this part of the photo's width, or of its height if that is small.
+        const LETTERS: [f32; 2] = [1.0 / 15.0, 1.0 / 6.0];
+        /// Lines are broken in this size, so that they stay the same in every other one.
+        const BROKEN_AT: f32 = 32.0;
         let zoom = self.camera.view.zoom as f32;
-        if zoom * 0.83 < 100.0 * s || !self.scene.snapshot.folders.iter().any(|f| f.offline) {
+        if zoom < 60.0 || !self.scene.snapshot.folders.iter().any(|f| f.offline) {
             return;
         }
         let theme = shared.theme();
+        let max = shared.preferences.settings.max_thumb;
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
         for index in ranges.into_iter().flatten().map(|i| i as usize) {
             if !self.scene.is_absent(index) {
                 continue;
             }
-            let PhotoQuad { center, size, .. } = self.whole_photo(index);
+            let PhotoQuad {
+                center,
+                size,
+                angle,
+                ..
+            } = self.whole_photo(index);
             let opened = match self.focused == Some(index) || self.is_single() {
                 true => self.opened,
                 false => 0.0,
             };
-            let strength = absent(size[0].max(size[1]), s, opened);
+            let pixels = self.scene.photo_size(index);
+            let strength = absent(size, pixels, max, self.size) * (1.0 - opened);
             if strength < 0.02 {
                 continue;
             }
-            // The same on any background. A turned photo would not cover its corners.
+            self.shapes.effect(Effect {
+                origin: center,
+                turn: angle,
+                ..Effect::NONE
+            });
+            // The same on any background. The photo covers its edge.
             let short = size[0].min(size[1]);
-            let back = Rect::new(
-                center[0] - size[0] * 0.47,
-                center[1] - size[1] * 0.47,
-                size[0] * 0.94,
-                size[1] * 0.94,
-            );
+            let [w, h] = size.map(|side| side - 0.01 * short);
+            let back = Rect::new(center[0] - w / 2.0, center[1] - h / 2.0, w, h);
             let color = alpha(theme.surface, strength);
             self.shapes.rounded(back, short * 0.02, color);
             let what = match self.scene.is_video(index) {
                 true => "The original video is missing",
                 false => "The original image is missing",
             };
-            let height = (size[0] / 13.0).clamp(13.0 * s, 36.0 * s);
-            let lines = shared.text.wrapped(what, height, size[0] * 0.86, 3);
-            let step = height * 1.3;
+            let height = (size[0] * LETTERS[0]).min(size[1] * LETTERS[1]);
+            let room = size[0] * 0.86 / height * BROKEN_AT;
+            let lines = shared.text.wrapped(what, BROKEN_AT, room, 3);
+            // Letters are made in few sizes, and the rest is scaled, or they would jump
+            // while the photo grows.
+            let made = [16.0, 24.0, 36.0, 54.0, 80.0];
+            let made = made
+                .into_iter()
+                .find(|made| *made >= height)
+                .unwrap_or(80.0);
+            self.shapes.effect(Effect {
+                origin: center,
+                scale: height / made,
+                opacity: 1.0,
+                turn: angle,
+            });
+            let step = made * 1.3;
             let mut y = center[1] - step * (lines.len() - 1) as f32 / 2.0;
             for line in lines {
-                let width = shared.text.width(&line, height);
-                let x = center[0] - width / 2.0;
-                let ink = alpha(theme.ink, strength);
-                shared.text.draw(&mut self.shapes, &line, x, y, height, ink);
+                let width = shared.text.width(&line, made);
+                let at = [center[0] - width / 2.0, y];
+                let (ink, style) = (alpha(theme.ink, strength), Style::Regular);
+                let shapes = &mut self.shapes;
+                shared
+                    .text
+                    .draw_styled(shapes, &line, at, made, ink, style, true);
                 y += step;
             }
         }
+        self.shapes.effect(Effect::NONE);
     }
 
     /// Selects a photo and shows it as large as its largest thumbnail.
@@ -3644,7 +3674,6 @@ impl Viewer {
             focused: self.focused,
             selected: self.selected,
             opened: self.opened,
-            scale: self.scale,
             hidden: self
                 .eyes
                 .subject
@@ -4500,6 +4529,7 @@ impl Viewer {
         let asked = Prompt::ALL.map(|prompt| shared.asks(prompt));
         let recording = shared.is_recording();
         let has_timeline = self.has_timeline(shared);
+        self.interaction.window = self.size;
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -4543,6 +4573,7 @@ impl Viewer {
                 origin: window.center(),
                 scale: 1.0,
                 opacity: own.shown(),
+                turn: 0.0,
             });
             ui.shapes.rounded(window, 0.0, theme.outside);
             let inside = Rect::new(left, top, w - left - right, h - top - below);
@@ -4572,6 +4603,7 @@ impl Viewer {
                 origin: window.center(),
                 scale: 1.0,
                 opacity: own.shown(),
+                turn: 0.0,
             });
             ui.shapes.rounded(window, 0.0, theme.outside);
             let inside = Rect::new(left, top, w - left - right, h - top - below);
@@ -4595,6 +4627,7 @@ impl Viewer {
                 origin: window.center(),
                 scale: 1.0,
                 opacity: own.shown(),
+                turn: 0.0,
             });
             ui.shapes.rounded(window, 0.0, theme.outside);
             let inside = Rect::new(left, top, w - left - right, h - top - below);
@@ -4624,6 +4657,7 @@ impl Viewer {
                 origin: window.center(),
                 scale: 1.0,
                 opacity: own.opacity(),
+                turn: 0.0,
             });
             ui.shapes.rounded(window, 0.0, theme.outside);
             let inside = Rect::new(left, top, w - left - right, h - top - below);
@@ -4724,6 +4758,7 @@ impl Viewer {
                 origin: window.center(),
                 scale: 1.0,
                 opacity: own.shown(),
+                turn: 0.0,
             };
             ui.shapes.effect(effect);
             ui.shapes.rounded(window, 0.0, theme.outside);
@@ -4907,6 +4942,7 @@ impl Viewer {
                 imports_none: self.scene.snapshot.imports.is_empty(),
                 history: &shared.history,
                 gpu: &shared.gpu.info.name,
+                cards: &shared.cards,
                 importer: shared.importer.as_deref(),
                 asked,
                 place: shared.place.as_deref(),
@@ -5271,6 +5307,12 @@ impl Viewer {
         self.focused
     }
 
+    /// For tests: the name of a control that is shown now.
+    #[doc(hidden)]
+    pub fn shown_name(&self) -> Option<&str> {
+        self.interaction.named.as_deref()
+    }
+
     /// For tests: the control chosen with the Tab key.
     #[doc(hidden)]
     pub fn focused_control(&self) -> Option<u64> {
@@ -5340,7 +5382,10 @@ impl Tabs {
             }
             if closes {
                 let close = Rect::new(rect.x + rect.w - row, rect.y, row, row);
-                if ui.plain_button(CLOSE_TAB, close, Icon::Close) {
+                if ui
+                    .called("Close the tab")
+                    .plain_button(CLOSE_TAB, close, Icon::Close)
+                {
                     action = Some(Action::CloseTab(i));
                 }
             }

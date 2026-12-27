@@ -5,7 +5,7 @@ use memories_catalog::{Face, FaceNumbers, FaceTold, Fields, FoundFace, People, P
 use memories_codec::image::Image;
 use memories_core::PhotoId;
 use memories_faces::who::{guess, packed, Guesses, One};
-use memories_faces::{upright, Describer, Finder, Model, Picture, Sface, YuNet, SIDE};
+use memories_faces::{upright, Cards, Describer, Finder, Model, Picture, Sface, YuNet, SIDE};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,13 +21,15 @@ const MOST: usize = 60;
 pub const MODELS_FOLDER: &str = "models";
 
 /// Loads the models: what finds faces, and what tells them apart, from this file. Tests have
-/// their own.
+/// their own. Graphics cards may help.
 pub type OpenFaces = Arc<
-    dyn Fn(&Model, &Path) -> Result<(Box<dyn Finder>, Box<dyn Describer>), String> + Send + Sync,
+    dyn Fn(&Model, &Path, &Cards) -> Result<(Box<dyn Finder>, Box<dyn Describer>), String>
+        + Send
+        + Sync,
 >;
 
 pub(crate) fn real_models() -> OpenFaces {
-    Arc::new(|model, file| {
+    Arc::new(|model, file, cards| {
         let wanted = memories_online::Wanted {
             hash: model.hash,
             bytes: model.bytes,
@@ -36,8 +38,8 @@ pub(crate) fn real_models() -> OpenFaces {
         if !memories_online::is_wanted(file, wanted) {
             return Err("the model is not there".into());
         }
-        let finder = YuNet::new().map_err(|error| error.to_string())?;
-        let describer = Sface::open(file, model.id, model.name);
+        let finder = YuNet::new(cards).map_err(|error| error.to_string())?;
+        let describer = Sface::open(file, model.id, model.name, cards);
         let describer = describer.map_err(|error| error.to_string())?;
         Ok((Box::new(finder), Box::new(describer)))
     })
@@ -55,8 +57,13 @@ pub(crate) struct Eyes {
 }
 
 impl Eyes {
-    pub fn open(library: &Path, model: &Model, load: &OpenFaces) -> Result<Self, String> {
-        let (finder, describer) = load(model, &file_of(library, model))?;
+    pub fn open(
+        library: &Path,
+        model: &Model,
+        load: &OpenFaces,
+        cards: &Cards,
+    ) -> Result<Self, String> {
+        let (finder, describer) = load(model, &file_of(library, model), cards)?;
         let numbers = FaceNumbers::open(&library.join(FaceNumbers::FILE), describer.about().id);
         Ok(Self {
             finder,

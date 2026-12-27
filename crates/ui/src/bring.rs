@@ -166,6 +166,7 @@ impl Arrival {
             origin: [area.x + width / 2.0, area.y + height / 2.0],
             scale: 0.9 + 0.1 * shown,
             opacity: shown,
+            turn: 0.0,
         });
         ui.surface(area, 16.0);
         let (left, inner) = (area.x + padding, width - 2.0 * padding);

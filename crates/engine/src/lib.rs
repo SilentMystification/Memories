@@ -79,6 +79,7 @@ pub use memories_core::{
 };
 pub use memories_faces::who::Guesses;
 pub use memories_faces::{model as face_model, Model as FaceModel, MODELS as FACE_MODELS};
+pub use memories_gpu::Card;
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
@@ -204,6 +205,10 @@ pub struct Preferences {
     pub timeline: Option<bool>,
     /// Notices the user does not want to see again. Only the UI interprets them.
     pub silenced: Vec<String>,
+    /// The key of the graphics card that draws, or empty for the best one.
+    pub drawing_gpu: String,
+    /// Keys of those that make no thumbnails and run no models.
+    pub spared_gpus: Vec<String>,
     /// Names of the screens that full screen uses together. With less than two, it uses the
     /// one where the window is.
     pub screens: Vec<String>,
@@ -294,6 +299,8 @@ impl Default for Preferences {
             timeline: None,
             silenced: Vec::new(),
             screens: Vec::new(),
+            drawing_gpu: String::new(),
+            spared_gpus: Vec::new(),
             skipped: Vec::new(),
             library: None,
             backup: None,
@@ -413,7 +420,7 @@ pub struct Original {
 #[derive(Debug)]
 pub enum Event {
     /// Sent once at the start.
-    Preferences(Preferences),
+    Preferences(Box<Preferences>),
     /// New photos, groups or positions, for [`MAIN_VIEW`] or one from
     /// [`Engine::open_view`].
     Scene(ViewId, Arc<Scene>),
@@ -503,6 +510,8 @@ pub enum Event {
     },
     /// What makes thumbnails now, or why a GPU does not.
     Importer(String),
+    /// The graphics cards of this computer.
+    Cards(Vec<Card>),
     /// The computer has little memory left, or enough again.
     Shortage(Shortage),
     /// About a catalog of Lightroom.

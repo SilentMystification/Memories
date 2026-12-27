@@ -14,9 +14,9 @@ use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
 use crate::viewer::Viewer;
 use memories_engine::{
-    fields, Backup, Bring, Camera, CameraRule, Edit, Engine, Event, ExportFormat, Folder, FolderId,
-    Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source, Spread, View,
-    ViewId, Want, MAIN_VIEW,
+    fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
+    FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source,
+    Spread, View, ViewId, Want, MAIN_VIEW,
 };
 use memories_engine::{FaceModelNews, PeopleGuess, Update};
 use memories_gpu::{wgpu, Gpu};
@@ -39,6 +39,8 @@ pub enum Absence {
     Copying(PathBuf, f64),
     /// It goes back to a backup.
     Restoring,
+    /// It opens again with another graphics card.
+    Switching,
 }
 
 pub struct Shared {
@@ -97,6 +99,10 @@ pub struct Shared {
     /// What is known about a new version of the program.
     pub(crate) update: Option<Update>,
     pub(crate) screens: Vec<Screen>,
+    /// The graphics cards of this computer, once they are known.
+    pub(crate) cards: Vec<Card>,
+    /// The engine has told what the user prefers.
+    preferences_known: bool,
     of_bursts: HashSet<ViewId>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
@@ -190,6 +196,8 @@ impl Shared {
             wants_sent: f64::MIN,
             update: None,
             screens: Vec::new(),
+            cards: Vec::new(),
+            preferences_known: false,
             of_bursts: HashSet::new(),
             face_model: None,
             text_model: None,
@@ -518,6 +526,19 @@ impl Shared {
         changed
     }
 
+    /// The key of the graphics card that the user wants to draw with, empty for the best one.
+    /// `None` until it is known.
+    pub fn drawing_gpu(&self) -> Option<&str> {
+        self.preferences_known
+            .then_some(self.preferences.drawing_gpu.as_str())
+    }
+
+    /// For tests, whose engine does not look for any.
+    #[doc(hidden)]
+    pub fn set_cards(&mut self, cards: Vec<Card>) {
+        self.cards = cards;
+    }
+
     /// Those that full screen uses together, beginning with this one if it is one of them.
     /// `None` if it is only one.
     pub fn screens_for(&self, here: Option<&str>) -> Option<Vec<Screen>> {
@@ -734,13 +755,14 @@ impl Shared {
         while let Some(event) = self.engine.poll() {
             match event {
                 Event::Preferences(preferences) => {
+                    self.preferences_known = true;
                     self.notices.silenced = preferences.silenced.clone();
                     // What was asked for at the start of the program counts more.
                     if self.preferences.log != preferences.log && !self.log_is_given {
                         memories_log::set_levels(preferences.log);
                     }
                     self.photos.set_memory(preferences.settings.photo_memory);
-                    self.preferences = preferences;
+                    self.preferences = *preferences;
                     self.watch_space();
                 }
                 Event::Scene(id, scene) => {
@@ -806,6 +828,7 @@ impl Shared {
                     }
                 }
                 Event::Importer(text) => self.importer = Some(text),
+                Event::Cards(cards) => self.cards = cards,
                 Event::Linked(all) => self.linked = all,
                 Event::Shortage(level) => {
                     self.photos.set_shortage(level);

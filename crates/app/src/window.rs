@@ -61,6 +61,8 @@ enum UserEvent {
     Copied(PathBuf, f64),
     /// The library can be opened there. With a message for the user.
     Moved(PathBuf, String),
+    /// The graphics card that the user wants to draw with, for this key.
+    Gpu(String, Option<Box<Gpu>>),
     /// Something for the user to know.
     Problem(String),
     /// The user has decided whether this app may see the photos.
@@ -159,6 +161,8 @@ struct Opening {
     config: wgpu::SurfaceConfiguration,
     instance: wgpu::Instance,
     gpu: Gpu,
+    /// See [`Running::gpu_key`].
+    gpu_key: String,
     format: wgpu::TextureFormat,
     library: Library,
     start_screen: StartScreen,
@@ -255,6 +259,9 @@ struct Running {
     measured: Option<u32>,
     instance: wgpu::Instance,
     gpu: Gpu,
+    /// The key that `gpu` was opened for, or is being exchanged for, and the one before.
+    gpu_key: String,
+    gpu_before: String,
     /// Of every window, because the pipelines are made for it.
     format: wgpu::TextureFormat,
     shared: Shared,
@@ -417,7 +424,9 @@ impl App {
         platform::prepare_gpu();
         let instance = Gpu::instance();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
-        let gpu = Gpu::for_surface(&instance, &surface).map_err(text)?;
+        let library = self.library.take().ok_or("the window was opened twice")?;
+        let look = FirstLook::read(&library.folder);
+        let gpu = Gpu::for_surface(&instance, &surface, &look.gpu).map_err(text)?;
         let (config, format) = configure(&gpu, &surface, &window)?;
         memories_log::fact(format!(
             "window {:?} in {:?}, scale {}, surface {}x{} {:?}, {} ({:?})",
@@ -430,8 +439,6 @@ impl App {
             gpu.info.name,
             gpu.info.backend
         ));
-        let library = self.library.take().ok_or("the window was opened twice")?;
-        let look = FirstLook::read(&library.folder);
         let start_screen = StartScreen::new(&gpu, format, &look.theme, look.still);
         let mut opening = Opening {
             window,
@@ -439,6 +446,7 @@ impl App {
             config,
             instance,
             gpu,
+            gpu_key: look.gpu,
             format,
             library,
             start_screen,
@@ -500,6 +508,8 @@ impl App {
             phone: Phone::New,
             instance: opening.instance,
             gpu: opening.gpu,
+            gpu_before: opening.gpu_key.clone(),
+            gpu_key: opening.gpu_key,
             format: opening.format,
             shared,
             library: opening.library,
@@ -806,6 +816,91 @@ impl Running {
             info!("{}: {text}", backup.display());
             let _ = proxy.send_event(UserEvent::Moved(folder, text));
         });
+    }
+
+    /// Opens the graphics card that the user wants to draw with, away from this thread. See
+    /// [`UserEvent::Gpu`].
+    fn look_at_gpu(&mut self) {
+        let Some(wanted) = self.shared.drawing_gpu().filter(|key| *key != self.gpu_key) else {
+            return;
+        };
+        // Not while the library is copied, or while there is nothing to draw to.
+        let ready = self.windows.first().is_some_and(|w| w.surface.is_some());
+        if !ready || self.asleep || self.shared.absence().is_some() {
+            return;
+        }
+        let key = wanted.to_owned();
+        self.gpu_before = std::mem::replace(&mut self.gpu_key, key.clone());
+        let (instance, proxy) = (self.instance.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            // Its driver can fail.
+            let open = AssertUnwindSafe(|| Gpu::with_key(&instance, &key));
+            let gpu = catch_unwind(open).ok().flatten();
+            let _ = proxy.send_event(UserEvent::Gpu(key, gpu.map(Box::new)));
+        });
+    }
+
+    /// Draws with this graphics card from now on. Everything that is drawn was made for the
+    /// old one, so the library is closed and opened again.
+    fn exchange_gpu(&mut self, key: &str, gpu: Option<Box<Gpu>>) {
+        // The user can have chosen again.
+        if key != self.gpu_key || self.windows.is_empty() {
+            return;
+        }
+        let Some(gpu) = gpu else {
+            return self.keep_gpu("The graphics card cannot be used");
+        };
+        if gpu.key == self.gpu.key {
+            return;
+        }
+        let name = gpu.info.name.clone();
+        self.end_span(self.windows[0].window.id());
+        self.windows.truncate(1);
+        let old = std::mem::replace(&mut self.gpu, *gpu);
+        if let Err(error) = self.new_surface() {
+            info!("{name}: {error}");
+            self.gpu = old;
+            if let Err(error) = self.new_surface() {
+                self.shared.report_problem(&error);
+            }
+            return self.keep_gpu(&format!("{name} cannot draw to this window"));
+        }
+        self.start_screen = None;
+        let old = self.exchange(Engine::idle());
+        self.shared.set_absence(Some(Absence::Switching));
+        let (folder, proxy) = (self.library.folder.clone(), self.proxy.clone());
+        std::thread::spawn(move || {
+            // Closes the files.
+            drop(old);
+            info!("drawn by {name} from now on");
+            let text = format!("Memories is drawn by {name} now");
+            let _ = proxy.send_event(UserEvent::Moved(folder, text));
+        });
+    }
+
+    /// Goes back to the choice before.
+    fn keep_gpu(&mut self, problem: &str) {
+        self.gpu_key.clone_from(&self.gpu_before);
+        let mut preferences = self.shared.preferences().clone();
+        preferences.drawing_gpu.clone_from(&self.gpu_before);
+        self.shared.change_preferences(preferences);
+        self.shared
+            .report_problem(&format!("{problem}. Everything stays as it was"));
+    }
+
+    /// Connects the first window with the graphics card.
+    fn new_surface(&mut self) -> Result<(), String> {
+        let open = &mut self.windows[0];
+        // A window can only have one.
+        open.surface = None;
+        let surface = self.instance.create_surface(open.window.clone());
+        let surface = surface.map_err(text)?;
+        if !self.gpu.adapter.is_surface_supported(&surface) {
+            return Err("this graphics card cannot draw to the window".into());
+        }
+        let (config, format) = configure(&self.gpu, &surface, &open.window)?;
+        (open.surface, open.config, self.format) = (Some(surface), config, format);
+        Ok(())
     }
 
     /// Tells the user in the main window.
@@ -1198,6 +1293,7 @@ impl Running {
         let tabs = self.windows.iter_mut().flat_map(|w| &mut w.tabs);
         let mut viewers: Vec<&mut Viewer> = tabs.map(|tab| &mut tab.viewer).collect();
         self.shared.poll(now, &mut viewers);
+        self.look_at_gpu();
         for notice in self.shared.take_system_notices() {
             self.system.show(notice);
         }
@@ -1428,6 +1524,7 @@ impl ApplicationHandler<UserEvent> for App {
                 running.gpu.queue.submit([]);
             }
             UserEvent::Problem(text) => running.shared.report_problem(&text),
+            UserEvent::Gpu(key, gpu) => running.exchange_gpu(&key, gpu),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::MoreFonts(more) => running.shared.add_fonts(more),
             UserEvent::Folder(folder, path) => running.shared.folder_picked(folder, path),

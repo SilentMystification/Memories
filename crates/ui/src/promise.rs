@@ -23,8 +23,6 @@ enum Kind {
     Text,
     /// A small heading.
     Title,
-    /// Of a list.
-    Point,
 }
 
 type Words = Vec<(String, bool)>;
@@ -35,10 +33,9 @@ fn parts(text: &str) -> (&str, Vec<(Kind, Words)>) {
     let mut lines = lines.filter(|line| !line.is_empty() && !line.starts_with('#'));
     let heading = lines.next().unwrap_or("");
     let part = |line: &str| {
-        let (kind, line) = match line.strip_prefix("* ") {
-            Some(point) => (Kind::Point, point),
-            None if line.ends_with(':') && line.len() < 40 => (Kind::Title, line),
-            None => (Kind::Text, line),
+        let kind = match line.ends_with(':') && line.len() < 40 {
+            true => Kind::Title,
+            false => Kind::Text,
         };
         let mut words = Vec::new();
         for (i, some) in line.split("**").enumerate() {
@@ -57,17 +54,17 @@ fn style(bold: bool) -> Style {
     }
 }
 
-/// A line that is ready: from the left, and with room above it. In pixels.
 struct Line {
     words: Words,
-    kind: Kind,
+    /// In pixels.
+    width: f32,
+    /// Begins a paragraph.
     first: bool,
 }
 
 fn lines(ui: &mut Widgets, all: &[(Kind, Words)], size: f32, width: f32) -> Vec<Line> {
     let mut out: Vec<Line> = Vec::new();
-    for (kind, words) in all {
-        let width = width - indent(*kind, size);
+    for (_, words) in all {
         let space = ui.text.width(" ", size);
         let mut used = f32::MAX;
         for (first, word) in words.iter().enumerate() {
@@ -75,7 +72,7 @@ fn lines(ui: &mut Widgets, all: &[(Kind, Words)], size: f32, width: f32) -> Vec<
             if used + space + wide > width {
                 out.push(Line {
                     words: Vec::new(),
-                    kind: *kind,
+                    width: 0.0,
                     first: first == 0,
                 });
                 used = -space;
@@ -83,17 +80,11 @@ fn lines(ui: &mut Widgets, all: &[(Kind, Words)], size: f32, width: f32) -> Vec<
             used += space + wide;
             if let Some(line) = out.last_mut() {
                 line.words.push(word.clone());
+                line.width = used;
             }
         }
     }
     out
-}
-
-fn indent(kind: Kind, size: f32) -> f32 {
-    match kind {
-        Kind::Point => 1.4 * size,
-        _ => 0.0,
-    }
 }
 
 /// Draws a page. Returns whether the user has read the last one.
@@ -137,7 +128,6 @@ pub fn draw(ui: &mut Widgets, inside: Rect, page: &mut usize) -> bool {
     *page = (*page).min(pages.len() - 1);
     let text = pages[*page].last().map_or(0.0, |(y, _)| y + size);
     let top = inside.y + ((inside.h - title - text - below) * 0.4).max(0.0);
-    let left = inside.x + (inside.w - width) / 2.0;
     let ink = ui.theme.ink;
     let wide = ui.text.styled_width(heading, HEADING * s, Style::Bold);
     let at = [
@@ -148,12 +138,7 @@ pub fn draw(ui: &mut Widgets, inside: Rect, page: &mut usize) -> bool {
         .draw_styled(ui.shapes, heading, at, HEADING * s, ink, Style::Bold, false);
     for (y, line) in &pages[*page] {
         let y = top + title + y;
-        let mut x = left + indent(line.kind, size);
-        if line.kind == Kind::Point && line.first {
-            let at = [left + 0.6 * size, y];
-            ui.shapes
-                .circle(at, 0.17 * size, ui.theme.accent, 0.0, ui.theme.accent);
-        }
+        let mut x = inside.x + (inside.w - line.width) / 2.0;
         let space = ui.text.width(" ", size);
         for (word, bold) in &line.words {
             let ink = if *bold { ink } else { alpha(ink, 0.86) };
@@ -184,7 +169,7 @@ mod tests {
         assert_eq!(heading, "Welcome to Memories");
         let kinds: Vec<Kind> = all.iter().map(|(kind, _)| *kind).collect();
         use Kind::*;
-        assert_eq!(kinds, [Text, Title, Text, Text, Text, Point, Point]);
+        assert_eq!(kinds, [Text, Title, Text, Text, Text, Text, Text]);
         let bold: Vec<&str> = all
             .iter()
             .flat_map(|(_, words)| words)

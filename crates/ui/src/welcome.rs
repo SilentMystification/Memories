@@ -181,6 +181,15 @@ pub fn draw_absence(
             ],
             Vec::new(),
         ),
+        Absence::Switching => (
+            "Changing the graphics card",
+            [
+                "This takes a moment.".into(),
+                "What was going on goes on afterwards.".into(),
+                String::new(),
+            ],
+            Vec::new(),
+        ),
         Absence::Missing(path) => (
             "Where is your library?",
             [
@@ -206,7 +215,12 @@ pub fn draw_absence(
     };
     let screen = Screen {
         heading,
-        paragraphs: text.iter().map(String::as_str).chain(news).collect(),
+        paragraphs: text
+            .iter()
+            .map(String::as_str)
+            .chain(news)
+            .filter(|text| !text.is_empty())
+            .collect(),
         last: Vec::new(),
         buttons,
     };

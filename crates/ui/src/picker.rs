@@ -1117,6 +1117,7 @@ impl Picker {
             origin: [area.x + width / 2.0, area.y],
             scale: 0.9 + 0.1 * shown,
             opacity: shown,
+            turn: 0.0,
         });
         ui.surface(area, 16.0);
         let left = area.x + padding;

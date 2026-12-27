@@ -232,7 +232,10 @@ impl Finder {
         let [middle, _] = area.center();
         let y = area.y + height - bar + gap / 2.0;
         let close = Rect::new(middle - target / 2.0, y, target, target);
-        if ui.plain_button(CLOSE, close, Icon::Up) {
+        if ui
+            .called("Close the search")
+            .plain_button(CLOSE, close, Icon::Up)
+        {
             find = Some(Find::Close);
         }
         let room = middle - target / 2.0 - area.x - padding - gap;

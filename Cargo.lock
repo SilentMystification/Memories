@@ -1135,6 +1135,7 @@ dependencies = [
  "memories-lenses",
  "memories-lightroom",
  "memories-log",
+ "memories-nets",
  "memories-online",
  "memories-places",
  "memories-profile",

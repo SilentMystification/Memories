@@ -146,7 +146,8 @@ impl Arrivals {
             for (i, icon) in [(1, Icon::Right), (0, Icon::Left)] {
                 right -= target + gap;
                 let rect = Rect::new(right, top, target, target);
-                if self.others[i] && ui.icon_button(OTHER + i as Id, rect, icon) {
+                let name = ["Earlier import", "Later import"][i];
+                if self.others[i] && ui.called(name).icon_button(OTHER + i as Id, rect, icon) {
                     wish = Some(Wish::Other(i == 1));
                 }
             }

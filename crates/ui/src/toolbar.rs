@@ -149,7 +149,15 @@ impl Toolbar<'_> {
             ),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {
-            if ui.icon_button(id, Rect::new(x, top, target, target), icon) {
+            let name = match id {
+                SHOW_ALL => "Show all photos",
+                CHOOSE => "Choose photos",
+                SLIDES => "Slideshow",
+                SORT => "Sort photos quickly",
+                _ => icon.name(),
+            };
+            let rect = Rect::new(x, top, target, target);
+            if ui.called(name).icon_button(id, rect, icon) {
                 tool = Some(what);
             }
             x += step;
@@ -167,7 +175,11 @@ impl Toolbar<'_> {
             } else {
                 x += step;
             }
-            if ui.icon_button(SEARCH, Rect::new(at, top, target, target), Icon::Down) {
+            if ui.called("Search and group").icon_button(
+                SEARCH,
+                Rect::new(at, top, target, target),
+                Icon::Down,
+            ) {
                 tool = Some(Tool::Search);
             }
         }

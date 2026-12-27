@@ -30,7 +30,7 @@ impl Ui {
             while let Some(event) = self.engine.poll() {
                 match event {
                     Event::Scene(_, scene) => self.scene = scene,
-                    Event::Preferences(preferences) => self.preferences = preferences,
+                    Event::Preferences(preferences) => self.preferences = *preferences,
                     Event::Problem(text) | Event::Fatal(text) => panic!("{text}"),
                     _ => {}
                 }

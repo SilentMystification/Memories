@@ -6,7 +6,7 @@ use crate::FaceModelNews;
 use memories_catalog::{Pages, TextLine};
 use memories_codec::image::Image;
 use memories_core::{Edit, PhotoId};
-use memories_reading::{Paddle, Picture, Reader, MODEL};
+use memories_reading::{Cards, Paddle, Picture, Reader, MODEL};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -15,11 +15,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 /// one, and read in this one.
 pub(crate) const LONGEST: u32 = 3200;
 
-/// Opens the model in this file. Tests have their own.
-pub type OpenReader = Arc<dyn Fn(&Path) -> Result<Box<dyn Reader>, String> + Send + Sync>;
+/// Opens the model in this file. Graphics cards may help. Tests have their own.
+pub type OpenReader = Arc<dyn Fn(&Path, &Cards) -> Result<Box<dyn Reader>, String> + Send + Sync>;
 
 pub(crate) fn real_reader() -> OpenReader {
-    Arc::new(|file| {
+    Arc::new(|file, cards| {
         let wanted = memories_online::Wanted {
             hash: MODEL.hash,
             bytes: MODEL.bytes,
@@ -28,7 +28,7 @@ pub(crate) fn real_reader() -> OpenReader {
         if !memories_online::is_wanted(file, wanted) {
             return Err("the model is not there".into());
         }
-        let reader = Paddle::open(file).map_err(|error| error.to_string())?;
+        let reader = Paddle::open(file, cards).map_err(|error| error.to_string())?;
         Ok(Box::new(reader))
     })
 }

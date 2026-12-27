@@ -187,6 +187,14 @@ impl Test {
         Some(test)
     }
 
+    /// Saves what is drawn, for somebody who wants to see it.
+    fn picture(&mut self, name: &str) {
+        if let Some(folder) = std::env::var_os("MEMORIES_PICTURES") {
+            let file = Path::new(&folder).join(format!("{name}-{}x{}.rgba", SIZE[0], SIZE[1]));
+            std::fs::write(file, self.bytes()).unwrap();
+        }
+    }
+
     fn titles(&self) -> Vec<&str> {
         self.shared.notices().map(|n| n.title.as_str()).collect()
     }
@@ -4879,7 +4887,22 @@ fn a_photo_whose_file_is_missing_lets_the_text_behind_it_through() {
     test.rest();
     assert_eq!(strength(&test, 0), 1.0);
     near(&mut test);
+    let longest = |t: &Test| {
+        let photo = t.viewer.scene().base[0];
+        photo.width.max(photo.height) * t.viewer.view().zoom as f32
+    };
+    let closer = |t: &mut Test, factor: f32| {
+        let at = t.viewer.photo_position(0);
+        t.input(Input::Magnify(at, factor));
+        t.rest();
+    };
+    // Its thumbnail has 512 pixels. Well below that, nothing is said yet.
+    let factor = 330.0 / longest(&test);
+    closer(&mut test, factor);
+    assert_eq!(strength(&test, 0), 1.0);
+    closer(&mut test, 1.5);
     let faded = strength(&test, 0);
+    test.picture("absent");
     assert!((0.4..0.8).contains(&faded), "{faded}");
     for kind in [Mouse, Touch] {
         near(&mut test);
@@ -7562,7 +7585,7 @@ fn name_people(kind: PointerKind) {
     };
     let start = |dir: &Path| {
         let models: memories_engine::OpenFaces =
-            Arc::new(|_, _| Ok((Box::new(Colors), Box::new(Colors))));
+            Arc::new(|_, _, _| Ok((Box::new(Colors), Box::new(Colors))));
         Engine::with_faces(dir.join("data"), GpuImport::Off, models, Arc::new(|| {}))
     };
     let Some(mut test) = Test::with_photos(SIZE, 6, write, start) else {
@@ -7897,7 +7920,7 @@ fn words_in_photos_are_marked_and_copied() {
         write_faces(&photos.join("2.png"), &[gray, gray]);
     };
     let start = |dir: &Path| {
-        let reader: memories_engine::OpenReader = Arc::new(|_| Ok(Box::new(Colors)));
+        let reader: memories_engine::OpenReader = Arc::new(|_, _| Ok(Box::new(Colors)));
         Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
     };
     let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
@@ -7961,4 +7984,85 @@ fn words_in_photos_are_marked_and_copied() {
         test.input(Input::Key(Key::Escape));
         test.rest();
     }
+}
+
+/// The user chooses which graphics card draws, and which ones compute.
+#[test]
+fn graphics_cards_are_chosen_in_the_settings() {
+    const DRAWING: u64 = 1 << 24;
+    const COMPUTING: u64 = DRAWING + 1000;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let card = |key: &str, name: &str, software| memories_engine::Card {
+        key: key.into(),
+        name: name.into(),
+        software,
+    };
+    let cards = vec![
+        card("1:1", "Large one", false),
+        card("1:1 #2", "Large one", false),
+        card("2:1", "Small one", false),
+        card("3:0", "Pretended one", true),
+    ];
+    test.shared.set_cards(cards);
+    for kind in [Mouse, Touch] {
+        test.tap_control(kind, SETTINGS);
+        test.rest();
+        assert_eq!(test.shared.drawing_gpu(), Some(""));
+        test.tap_control(kind, DRAWING);
+        test.reveal(DRAWING + 3);
+        // Automatic, and those that are real.
+        assert!(!test.there(DRAWING + 5));
+        test.tap_control(kind, DRAWING + 3);
+        assert_eq!(test.shared.drawing_gpu(), Some("1:1 #2"));
+        assert!(!test.there(DRAWING + 1), "the list is closed again");
+        test.tap_control(kind, COMPUTING);
+        test.tap_control(kind, COMPUTING + 2);
+        assert_eq!(test.shared.preferences().spared_gpus, ["1:1", "2:1"]);
+        assert!(
+            !test.there(COMPUTING + 3),
+            "the software cannot be turned off"
+        );
+        test.picture("cards");
+        test.tap_control(kind, COMPUTING);
+        test.tap_control(kind, COMPUTING + 2);
+        assert!(test.shared.preferences().spared_gpus.is_empty());
+        test.tap_control(kind, DRAWING);
+        test.tap_control(kind, DRAWING + 1);
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}
+
+/// Icons do not say everything, so the name of a button shows once the mouse rests on it, or a
+/// finger stays on it.
+#[test]
+fn a_button_tells_its_name() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let search = test.center(1100);
+    test.input(Input::Move(Mouse, 0, search));
+    test.frame();
+    test.frame();
+    assert_eq!(test.viewer.shown_name(), None, "not while the mouse passes");
+    test.rest();
+    assert_eq!(test.viewer.shown_name(), Some("Search and group"));
+    test.picture("name");
+    let settings = test.center(SETTINGS);
+    test.input(Input::Move(Mouse, 0, settings));
+    test.rest();
+    assert_eq!(test.viewer.shown_name(), Some("Settings"));
+    test.input(Input::Move(Mouse, 0, [400.0, 590.0]));
+    test.rest();
+    assert_eq!(test.viewer.shown_name(), None);
+    test.input(Input::Down(Touch, 7, search));
+    for _ in 0..60 {
+        test.frame();
+    }
+    assert_eq!(test.viewer.shown_name(), Some("Search and group"));
+    test.input(Input::Cancel);
+    test.rest();
+    assert_eq!(test.viewer.shown_name(), None);
 }

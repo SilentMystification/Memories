@@ -13,11 +13,51 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub info: wgpu::AdapterInfo,
+    /// See [`Card::key`].
+    pub key: String,
+}
+
+/// A graphics card of this computer, which need not be in use.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Card {
+    /// The same at every start, and different for each card.
+    pub key: String,
+    pub name: String,
+    /// It only computes with the processor.
+    pub software: bool,
+}
+
+/// A card with the ways to use it. Windows lists each once for Vulkan and once for Direct3D.
+struct Found {
+    card: Card,
+    adapters: Vec<wgpu::Adapter>,
+}
+
+/// What a card is, without which one of several.
+fn kind(info: &wgpu::AdapterInfo) -> String {
+    match (info.vendor, info.device) {
+        // A Mac gives no numbers.
+        (0, 0) => info.name.clone(),
+        (vendor, device) => format!("{vendor:04x}:{device:04x}"),
+    }
+}
+
+/// Which card each one is, for its kind and the way to use it.
+fn numbered(all: &[(String, wgpu::Backend)]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, own) in all.iter().enumerate() {
+        let before = all[..i].iter().filter(|other| *other == own).count();
+        out.push(match before {
+            0 => own.0.clone(),
+            more => format!("{} #{}", own.0, more + 1),
+        });
+    }
+    out
 }
 
 impl Gpu {
     /// Opens an adapter with everything it offers that we can use.
-    pub fn open(adapter: wgpu::Adapter) -> Result<Self, wgpu::RequestDeviceError> {
+    fn open(adapter: wgpu::Adapter, key: &str) -> Result<Self, wgpu::RequestDeviceError> {
         let info = adapter.get_info();
         let descriptor = wgpu::DeviceDescriptor {
             label: Some(&info.name),
@@ -31,6 +71,7 @@ impl Gpu {
             device,
             queue,
             info,
+            key: key.to_owned(),
         })
     }
 
@@ -55,9 +96,8 @@ impl Gpu {
         name.to_lowercase().contains(&wanted.to_lowercase())
     }
 
-    /// Every distinct GPU, fastest kind first. Empty if there is none.
-    pub fn all() -> Vec<Self> {
-        let instance = Self::instance();
+    /// Every distinct GPU, fastest kind first.
+    fn find(instance: &wgpu::Instance) -> Vec<Found> {
         let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
         adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
             wgpu::DeviceType::DiscreteGpu => 0,
@@ -65,47 +105,106 @@ impl Gpu {
             wgpu::DeviceType::VirtualGpu | wgpu::DeviceType::Other => 2,
             wgpu::DeviceType::Cpu => 3,
         });
-        let mut gpus: Vec<Self> = Vec::new();
-        for adapter in adapters {
-            let info = adapter.get_info();
-            if !Self::is_wanted(&info.name) {
+        adapters.retain(|adapter| Self::is_wanted(&adapter.get_info().name));
+        let info =
+            |adapter: &wgpu::Adapter| (kind(&adapter.get_info()), adapter.get_info().backend);
+        let keys = numbered(&adapters.iter().map(info).collect::<Vec<_>>());
+        let mut out: Vec<Found> = Vec::new();
+        for (key, adapter) in keys.into_iter().zip(adapters) {
+            if let Some(known) = out.iter_mut().find(|found| found.card.key == key) {
+                known.adapters.push(adapter);
                 continue;
             }
-            // Windows lists each GPU once for Vulkan and once for Direct3D.
-            let known = gpus.iter().any(|gpu| {
-                gpu.info.backend != info.backend
-                    && (gpu.info.vendor, gpu.info.device) == (info.vendor, info.device)
+            let info = adapter.get_info();
+            let software = info.device_type == wgpu::DeviceType::Cpu;
+            // Two of the same kind are told apart by their number.
+            let name = match key.split_once(" #") {
+                Some((_, number)) => format!("{} ({number})", info.name),
+                None => info.name,
+            };
+            out.push(Found {
+                card: Card {
+                    key,
+                    name,
+                    software,
+                },
+                adapters: vec![adapter],
             });
-            if !known {
-                match Self::open(adapter) {
-                    Ok(gpu) => gpus.push(gpu),
-                    Err(error) => warn!("{} ({:?}): {error}", info.name, info.backend),
-                }
-            }
         }
-        gpus
+        out
     }
 
-    /// The GPU to draw a window with.
+    /// The cards of this computer, fastest kind first, without opening them.
+    pub fn cards() -> Vec<Card> {
+        let all = Self::find(&Self::instance());
+        all.into_iter().map(|found| found.card).collect()
+    }
+
+    /// Every distinct GPU, fastest kind first. Empty if there is none.
+    pub fn all() -> Vec<Self> {
+        Self::all_that(|_| true)
+    }
+
+    pub fn all_that(wanted: impl Fn(&Card) -> bool) -> Vec<Self> {
+        let all = Self::find(&Self::instance()).into_iter();
+        let all = all.filter(|found| wanted(&found.card));
+        all.filter_map(|found| Self::first_of(found.adapters, &found.card.key))
+            .collect()
+    }
+
+    fn first_of(adapters: Vec<wgpu::Adapter>, key: &str) -> Option<Self> {
+        adapters.into_iter().find_map(|adapter| {
+            let info = adapter.get_info();
+            let opened = Self::open(adapter, key);
+            opened
+                .inspect_err(|error| warn!("{} ({:?}): {error}", info.name, info.backend))
+                .ok()
+        })
+    }
+
+    /// The GPU to draw a window with: the one with this key, or else the best one.
     pub fn for_surface(
         instance: &wgpu::Instance,
         surface: &wgpu::Surface,
+        key: &str,
     ) -> Result<Self, Box<dyn std::error::Error>> {
+        if !key.is_empty() {
+            let all = Self::find(instance).into_iter();
+            if let Some(mut found) = all.into_iter().find(|found| found.card.key == key) {
+                found
+                    .adapters
+                    .retain(|adapter| adapter.is_surface_supported(surface));
+                if let Some(gpu) = Self::first_of(found.adapters, key) {
+                    return Ok(gpu);
+                }
+            }
+            warn!("the graphics card that was chosen for drawing cannot be used");
+        }
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             compatible_surface: Some(surface),
             ..Default::default()
         }))?;
-        if Self::is_wanted(&adapter.get_info().name) {
-            return Ok(Self::open(adapter)?);
+        let info = adapter.get_info();
+        if Self::is_wanted(&info.name) {
+            return Ok(Self::open(adapter, &kind(&info))?);
         }
-        let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
-        let other = all.into_iter().find(|adapter| {
-            Self::is_wanted(&adapter.get_info().name) && adapter.is_surface_supported(surface)
+        let mut all = Self::find(instance).into_iter();
+        let other = all.find_map(|mut found| {
+            found
+                .adapters
+                .retain(|adapter| adapter.is_surface_supported(surface));
+            Self::first_of(found.adapters, &found.card.key)
         });
-        Ok(Self::open(
-            other.ok_or("no GPU has the name in MEMORIES_GPU")?,
-        )?)
+        Ok(other.ok_or("no GPU has the name in MEMORIES_GPU")?)
+    }
+
+    /// The one with this key, or the best one for an empty key. Whether it can draw to a
+    /// window is another question.
+    pub fn with_key(instance: &wgpu::Instance, key: &str) -> Option<Self> {
+        let mut all = Self::find(instance).into_iter();
+        let found = all.find(|found| key.is_empty() || found.card.key == key)?;
+        Self::first_of(found.adapters, &found.card.key)
     }
 
     /// Runs shaders on the CPU, for example lavapipe. Fine for correctness
@@ -161,4 +260,33 @@ impl Gpu {
 /// Waits for one of `wgpu`'s asynchronous calls.
 pub fn block_on<T>(future: impl std::future::Future<Output = T>) -> T {
     pollster::block_on(future)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_card_has_its_own_name_with_every_driver() {
+        use wgpu::Backend::{Dx12, Vulkan};
+        let all = [
+            ("a", Vulkan),
+            ("b", Vulkan),
+            ("a", Dx12),
+            ("a", Vulkan),
+            ("a", Dx12),
+        ];
+        let all = all.map(|(kind, backend)| (kind.to_owned(), backend));
+        assert_eq!(numbered(&all), ["a", "b", "a", "a #2", "a #2"]);
+    }
+
+    #[test]
+    fn only_wanted_cards_are_opened() {
+        let cards = Gpu::cards();
+        let Some(first) = cards.first() else { return };
+        let one = Gpu::all_that(|card| card.key == first.key);
+        assert_eq!(one.len(), 1);
+        assert_eq!((&one[0].key, &one[0].info.name), (&first.key, &first.name));
+        assert_eq!(Gpu::all_that(|_| false).len(), 0);
+    }
 }

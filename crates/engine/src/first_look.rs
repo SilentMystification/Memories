@@ -16,6 +16,8 @@ pub struct FirstLook {
     pub theme: String,
     /// See [`Preferences::still`].
     pub still: bool,
+    /// See [`Preferences::drawing_gpu`].
+    pub gpu: String,
 }
 
 impl FirstLook {
@@ -31,6 +33,7 @@ impl FirstLook {
         Self {
             theme: lines.next().unwrap_or_default().to_owned(),
             still: lines.next() == Some("still"),
+            gpu: lines.next().unwrap_or_default().to_owned(),
         }
     }
 
@@ -40,14 +43,16 @@ impl FirstLook {
         let new = Self {
             theme: preferences.theme.clone(),
             still: preferences.still,
+            gpu: preferences.drawing_gpu.clone(),
         };
         if Self::read(data_dir) == new {
             return;
         }
         let text = format!(
-            "{}\n{}\n",
+            "{}\n{}\n{}\n",
             new.theme,
-            if new.still { "still" } else { "moving" }
+            if new.still { "still" } else { "moving" },
+            new.gpu,
         );
         let beside = data_dir.join("look.new");
         if let Err(error) =
@@ -70,11 +75,13 @@ mod tests {
             let preferences = Preferences {
                 theme: theme.into(),
                 still,
+                drawing_gpu: "10de:2206 #2".into(),
                 ..Default::default()
             };
             FirstLook::keep(dir.path(), &preferences);
             let read = FirstLook::read(dir.path());
             assert_eq!((read.theme.as_str(), read.still), (theme, still));
+            assert_eq!(read.gpu, "10de:2206 #2");
         }
         // Whatever is in it does no harm.
         fs::write(dir.path().join(FILE), [0xFF; 5000]).unwrap();
