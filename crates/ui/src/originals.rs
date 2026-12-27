@@ -9,10 +9,12 @@ use crate::camera::Movement;
 use memories_engine::PhotoId;
 use std::collections::HashMap;
 
-/// A photo that the view zooms in on is loaded from this share of its largest
-/// thumbnail on, so that the original is there when the thumbnail runs out. A quick zoom
-/// from there on takes about as long as decoding.
-pub const LEAD: f32 = 0.3;
+/// The photo that the view zooms in on is loaded from this share of its largest thumbnail on.
+/// The user should zoom into the photo itself, and never see that there was a thumbnail: so it
+/// has to be there while that still has a pixel for each one of the window. This is three
+/// doublings before, and even a quick zoom takes longer for them than a slow drive for a
+/// photo. It is only one photo at a time.
+pub const LEAD: f32 = 0.125;
 /// Most photos for which loading starts while the view moves.
 const HEADED: usize = 2;
 
@@ -98,7 +100,13 @@ pub fn choose(
             }
             continue;
         }
-        let wanted = if whole {
+        // Who goes on into a photo that is large already wants to see all of it. The one for
+        // the window comes first, because it is there sooner.
+        let deeper = movement == Movement::ZoomingIn
+            && place == 0
+            && c.have.is_some()
+            && c.longest * c.foreseen >= screen * 0.5;
+        let wanted = if whole || deeper {
             c.pixels
         } else {
             (c.longest as u32).clamp(1, c.pixels)
@@ -154,14 +162,14 @@ mod tests {
     fn starts_before_the_thumbnail_runs_out_when_zooming_in() {
         use Movement::*;
         let small = |longest| vec![photo(1, longest, 0.0)];
-        assert_eq!(choose_from(small(150.0), ZoomingIn, &[]), []);
+        assert_eq!(choose_from(small(60.0), ZoomingIn, &[]), []);
         // One load that lasts, not one of the size that is needed right now.
-        assert_eq!(choose_from(small(160.0), ZoomingIn, &[]), [(1, 3000)]);
+        assert_eq!(choose_from(small(66.0), ZoomingIn, &[]), [(1, 3000)]);
         assert_eq!(choose_from(small(320.0), Rest, &[]), []);
         assert_eq!(choose_from(small(320.0), Flying, &[]), []);
         assert_eq!(choose_from(small(3000.0), Flying, &[]), [(1, 3000)]);
         // The faster the user zooms, the sooner.
-        let mut quick = photo(1, 60.0, 0.0);
+        let mut quick = photo(1, 30.0, 0.0);
         quick.foreseen = 3.0;
         assert_eq!(choose_from(vec![quick], ZoomingIn, &[]), [(1, 3000)]);
         assert_eq!(choose_from(vec![quick], Rest, &[]), []);
@@ -186,6 +194,21 @@ mod tests {
         assert_eq!(requests, [(1, 6000)]);
         arrived.have = Some((6000, true));
         assert_eq!(choose_from(vec![arrived], ZoomingIn, &[(1, 6000)]), []);
+    }
+
+    #[test]
+    fn all_pixels_follow_before_they_are_needed() {
+        use Movement::*;
+        let mut one = photo(1, 1000.0, 0.0);
+        assert_eq!(choose_from(vec![one], ZoomingIn, &[]), [(1, 3000)]);
+        one.have = Some((3000, false));
+        assert_eq!(choose_from(vec![one], ZoomingIn, &[]), [(1, 6000)]);
+        // Not while it is small, or if the user only looks at it.
+        assert_eq!(choose_from(vec![one], Rest, &[]), []);
+        one.longest = 700.0;
+        assert_eq!(choose_from(vec![one], ZoomingIn, &[]), []);
+        one.foreseen = 2.0;
+        assert_eq!(choose_from(vec![one], ZoomingIn, &[]), [(1, 6000)]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use memories_engine::{
     TINY_LINE, TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
+use memories_log::debug;
 use memories_profile::scope;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -37,6 +38,8 @@ const WITHOUT_THUMB: f32 = 96.0;
 const FIRST_RANKS: u32 = 10_000;
 /// Seconds for a sharper image to replace a softer one.
 const FADE: f64 = 0.18;
+/// And for an original over something so soft that everybody would see it change at once.
+const SLOWEST_FADE: f64 = 0.35;
 /// Seconds for which an image counts as still on screen. Several windows take
 /// turns drawing.
 const IN_USE: f64 = 0.25;
@@ -292,6 +295,8 @@ struct Sharp {
     last_used: f64,
     /// When it was first drawn, which is when it starts to fade in.
     shown: Option<f64>,
+    /// Seconds that this takes, see [`fade_over`].
+    fades: f64,
 }
 
 impl Sharp {
@@ -301,6 +306,13 @@ impl Sharp {
             .as_ref()
             .map_or(0, |old| Texture::bytes(&old.texture));
         Texture::bytes(&self.image.texture) + old
+    }
+
+    /// How much of it shows, once it has been drawn.
+    fn opacity(&self, now: f64) -> Option<f32> {
+        let share = ((now - self.shown?) / self.fades).clamp(0.0, 1.0) as f32;
+        // Begins and ends gently.
+        Some(share * share * (3.0 - 2.0 * share))
     }
 
     /// Drawn in one of the last frames.
@@ -806,7 +818,7 @@ impl Photos {
             let photo = next.original.photo;
             // One fade at a time, so that never more than two are kept.
             let fading = self.originals.get(&photo).is_some_and(|sharp| {
-                sharp.on_screen(now) && sharp.shown.is_some_and(|t| fade(t, now) < 1.0)
+                sharp.on_screen(now) && sharp.opacity(now).is_some_and(|share| share < 1.0)
             });
             let first = !self
                 .arriving
@@ -845,6 +857,7 @@ impl Photos {
             substitute: original.substitute,
             last_used: now,
             shown: None,
+            fades: FADE,
         };
         if let Some(previous) = previous.filter(|p| p.shown.is_some()) {
             let both = sharp.bytes() + Texture::bytes(&previous.image.texture);
@@ -911,8 +924,8 @@ impl Photos {
     /// How much of the original shows, once it has been drawn.
     pub fn original_opacity(&self, photo: PhotoId, now: f64) -> Option<f32> {
         let sharp = self.originals.get(&photo)?;
-        let shown = sharp.shown?;
-        Some(sharp.old.as_ref().map_or(fade(shown, now), |_| 1.0))
+        let opacity = sharp.opacity(now)?;
+        Some(sharp.old.as_ref().map_or(opacity, |_| 1.0))
     }
 
     /// The originals to load for where the camera is heading.
@@ -1342,7 +1355,22 @@ impl Photos {
             }
             if let Some(sharp) = self.originals.get_mut(&photo) {
                 sharp.last_used = now;
-                let alpha = fade(*sharp.shown.get_or_insert(now), now);
+                if sharp.shown.is_none() {
+                    // What has been there until now.
+                    let below = match &sharp.old {
+                        Some(old) => old.texture.width().max(old.texture.height()),
+                        None => stored_size(max, pixels.0.max(pixels.1)).px(),
+                    };
+                    let soft = longest / below.max(1) as f32;
+                    (sharp.shown, sharp.fades) = (Some(now), fade_over(soft));
+                    debug!(
+                        "photo {} gets sharp at {:.0} % of what was there, in {:.2} s",
+                        photo.0,
+                        soft * 100.0,
+                        sharp.fades
+                    );
+                }
+                let alpha = sharp.opacity(now).unwrap_or(1.0);
                 covered = alpha == 1.0;
                 plan.busy |= !covered;
                 if covered {
@@ -1730,6 +1758,14 @@ fn prominence(tiny_size: u32, [from, to, faded, _]: [f32; 4]) -> f32 {
     }
 }
 
+/// Seconds for an original to fade in over something that is enlarged so many times. As long
+/// as that has a pixel for each one of the window, both look the same. After that, the
+/// difference grows with each step of the zoom.
+fn fade_over(enlarged: f32) -> f64 {
+    let steps = enlarged.max(1.0).log2() as f64;
+    (FADE + steps * 0.15).min(SLOWEST_FADE)
+}
+
 fn fade(loaded: f64, now: f64) -> f32 {
     ((now - loaded) / FADE).clamp(0.0, 1.0) as f32
 }
@@ -1913,6 +1949,13 @@ pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soft_picture_gets_sharp_slowly() {
+        assert_eq!([0.2, 1.0].map(fade_over), [FADE; 2]);
+        assert!(fade_over(1.4) > FADE * 1.2 && fade_over(1.4) < fade_over(2.0));
+        assert_eq!(fade_over(40.0), SLOWEST_FADE);
+    }
 
     #[test]
     fn asks_only_for_sizes_that_exist() {

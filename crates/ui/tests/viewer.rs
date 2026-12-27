@@ -3508,14 +3508,21 @@ fn an_original_fades_in_over_the_thumbnail_by_time() {
         test.unheard();
         test.give(index, 450, false);
         let start = test.now + test.step;
-        let mut last = 0.0;
+        let (mut last, mut took) = (0.0, None);
         loop {
             test.unheard();
             let layers = test.viewer.layers(index);
             let (top, alpha) = *layers.last().unwrap();
             assert_eq!(top, Layer::Original, "{layers:?}");
-            let expected = ((test.now - start) / 0.18).clamp(0.0, 1.0);
-            assert!((alpha as f64 - expected).abs() < 1e-3, "{alpha} {expected}");
+            // It begins and ends gently. How long it takes depends on how soft the thumbnail
+            // is, and not on the number of frames.
+            if (0.05..0.95).contains(&alpha) {
+                let share = 0.5 - ((1.0 - 2.0 * alpha as f64).asin() / 3.0).sin();
+                let whole = (test.now - start) / share;
+                assert!((0.17..0.36).contains(&whole), "{alpha}: {whole}");
+                assert!(took.is_none_or(|took: f64| (took - whole).abs() < 0.01));
+                took = Some(whole);
+            }
             assert!(alpha >= last);
             last = alpha;
             if alpha == 1.0 {
@@ -3545,8 +3552,8 @@ fn an_original_fades_in_over_the_thumbnail_by_time() {
             assert_eq!(layers[..layers.len() - 1], [(Layer::Previous, 1.0)]);
         }
         assert_eq!(alphas[0], 0.0);
-        let frames = (0.18 * rate).ceil() as usize + 1;
-        assert!(alphas.len().abs_diff(frames) <= 1, "{alphas:?}");
+        let time = (alphas.len() - 1) as f64 / rate;
+        assert!((0.17..0.40).contains(&time), "{alphas:?}");
         assert!(alphas.windows(2).all(|a| a[0] < a[1]), "{alphas:?}");
     }
 }
@@ -3711,7 +3718,7 @@ fn originals_are_turned_as_their_orientation_says() {
             full: true,
             substitute: true,
         });
-        for _ in 0..30 {
+        for _ in 0..60 {
             test.unheard();
         }
         let green = test.green();
