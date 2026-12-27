@@ -14,6 +14,7 @@ The session in the cloud has ended its work. Begin from `main`; everything that 
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
 - Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
 - Searching by what a photo shows.
+- Small, and not urgent: if the graphics card is lost, start the program again by itself, as after choosing another card. Not twice in a row, or it would never end. See `memory.md`.
 
 **To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
 
