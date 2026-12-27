@@ -1,7 +1,7 @@
 # Memories
 Memories is a high performance photo viewer meant to quickly and easily see your entire collection at a glance and focus in trivially
 
-It draws everything on the GPU, is written in Rust, and runs on Windows, macOS and Linux. Android and iOS builds are experimental. It never changes your photos, and never sends anything about them.
+It draws everything on the GPU, is written in Rust, and runs on Windows, macOS and Linux. Android and iOS builds are experimental. It changes your files only after you confirm it, and never sends anything about your photos.
 
 ```
 git clone https://github.com/SilentMystification/Memories.git

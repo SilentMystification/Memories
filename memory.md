@@ -1,5 +1,25 @@
 # Memory
 
+## 2026-12-27: work list of the cloud session
+All wanted, in any order:
+1. Critical notifications, allowed by the user: a folder not connected, an import where nothing came in, a change that cannot be saved, a removal of duplicates that stops with an error, damaged photos found by the check, a failed backup, a consolidation that does not copy everything. A nearly full disk is a warning.
+2. HEIC sharpening is too slow on both paths. Time it with a large test file.
+3. Search: typing "SON" offers the text and every kind of value that matches (camera, lens, person, group, keyword, place, folder, text, year, month, own fields), one of each kind first; accepting writes the whole filter.
+4. Tests without waits: jobs on the test thread and a clock the test sets; real threads only for the tests of failures.
+5. Import over MTP (Android, iPhone, cameras), without ever changing the device.
+6. Wireless sync through the own Android and iOS apps (never run on a real phone; iOS is not signed). Asked: an Apple developer account? one way?
+7. Telling identical devices apart: the model stays, each device below it has a name ("Andrew's iPhone 13"). From the import source, a serial number, or by hand. A new library format is approved. To be there before the user imports their own iPhone; the iPhone photos now in the library are of another person's phone.
+8. Show pictures as edited in Lightroom (its previews; crop, rotation and flip from the settings). No editing of them. Needs a small test catalog with its `.lrdata`.
+9. A toggle "Original / Edited" for every changed photo, crops and rotations too.
+10. From the laptop notes: video zoom lag, a drive unplugged and back, faster face recognition.
+11. Time correction of a selection or group: by an offset, or by the true time of one photo. Each time the user chooses: keep in the program, or write into the files. "Never do it without prompting the user for an explicit answer." "The less original things we modify the better": program only is the default, a side file for RAW and unsafe formats.
+
+The rule for writing (all features, the latest word of the user): "any modification of files that are not program specific, even xmp should still require an explicit confirm". Only the program's own data is written without asking. No preselected "yes", no "do not ask again", an earlier "yes" does not count. If it cannot be undone, the question says so.
+
+No signing for now (iOS cannot go on a real phone). Phone sync is one way, phone to computer.
+
+**Tests** (user: "we're still over-testing"): during a feature only those of the changed code; all of them once before a push to `main`; do not watch a run, wait for its notice.
+
 ## 2026-12-27: notification shelf (branch `dev/notice-shelf`)
 The words of the user:
 - "The design principle here is that the notifications should never pile up and be annoying and always in view." No long run of them after being away. Tests must prove that.

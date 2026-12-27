@@ -194,7 +194,8 @@ impl Test {
         test.step = 1.0 / 60.0;
         // The thumbnails come from the threads of the engine.
         test.until("thumbnails", |t| {
-            (0..shown).all(|i| !matches!(t.viewer.layers(i)[..], [(Layer::Tiny, _)]))
+            t.shared.progress().is_idle()
+                && (0..shown).all(|i| !matches!(t.viewer.layers(i)[..], [(Layer::Tiny, _)]))
         });
         test.rest();
         Some(test)
@@ -3632,9 +3633,9 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
     }
 }
 
-/// What is shown is chosen below the search, and how it is grouped beside both.
+/// How photos are grouped is beside the search, and what is shown below that.
 #[test]
-fn what_to_show_is_below_the_search_and_the_groups_are_beside_it() {
+fn what_to_show_is_below_the_groups_and_both_are_beside_the_search() {
     /// From finder.rs in `ui`.
     const STARS: u64 = 1130;
     const GROUPS: u64 = 10;
@@ -3648,8 +3649,8 @@ fn what_to_show_is_below_the_search_and_the_groups_are_beside_it() {
         test.rest();
         let place = |id| test.viewer.target_rect(id).unwrap();
         let (stars, groups) = (place(STARS), place(GROUPS));
-        assert!(stars.x + stars.w < w / 2.0 && groups.x > w / 2.0);
-        assert!(stars.y > groups.y, "the search is above them");
+        assert!(stars.x > w / 2.0 && groups.x > w / 2.0);
+        assert!(stars.y > groups.y, "the groups are above");
         test.input(Input::Key(Key::Escape));
         test.rest();
     }
@@ -3720,6 +3721,8 @@ fn files_are_copied_to_the_clipboard() {
         (Touch, COPY_JPEG, "other.jpg"),
         (Mouse, COPY_FILES, "other.png"),
     ] {
+        // No card about the last copy lies on the photo.
+        test.quiet();
         test.input(Input::Secondary(test.viewer.photo_position(index)));
         test.rest();
         test.picture("pair");
@@ -4125,6 +4128,11 @@ fn originals_are_turned_as_their_orientation_says() {
     let Some(mut test) = Test::with_pixels() else {
         return;
     };
+    // Nothing moves by itself, which would move what is compared.
+    let mut new = test.shared.preferences().clone();
+    new.still = true;
+    test.shared.change_preferences(new);
+    test.rest();
     let index = 4;
     let at = test.viewer.photo_position(index);
     test.input(Input::Magnify(at, 600.0 / test.longest(index) as f32));
@@ -5949,8 +5957,10 @@ fn duplicates_are_reviewed_with_keys_and_a_refused_file_stays() {
     assert_eq!((test.files(), test.in_bin()), (10, 2));
     assert!(test.photos.join("stuck.jpg").exists() && test.photos.join("2.jpg").exists());
     test.input(Input::Key(Key::Enter));
-    test.until("what is left", |t| t.there(REVIEW_FILES + 1));
-    assert!(!test.there(REVIEW_NEXT), "only one picture has copies now");
+    // Only one picture has copies now.
+    test.until("what is left", |t| {
+        t.there(REVIEW_FILES + 1) && !t.there(REVIEW_NEXT)
+    });
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.there(REVIEW_CLOSE));
