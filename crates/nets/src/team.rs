@@ -408,6 +408,8 @@ mod tests {
         cards: Vec<Arc<Pretended>>,
         /// How often the processor was used.
         alone: AtomicUsize,
+        /// How long the processor takes.
+        processor: Duration,
     }
 
     impl Try {
@@ -423,13 +425,23 @@ mod tests {
                 team: Team::of("a test", members.collect(), false, patience),
                 cards,
                 alone: AtomicUsize::new(0),
+                processor: 40 * MS,
+            }
+        }
+
+        /// For cards that must pass their trial: a busy machine can make their short times
+        /// several times longer, and then they would be slower than this processor.
+        fn slow_processor(cards: Vec<Pretended>) -> Self {
+            Self {
+                processor: 200 * MS,
+                ..Self::new(cards)
             }
         }
 
         fn once(&self, value: f32) {
             let found = self.team.run([1, 1, 1], &[value], || {
                 self.alone.fetch_add(1, SeqCst);
-                std::thread::sleep(40 * MS);
+                std::thread::sleep(self.processor);
                 Ok::<_, ()>(vec![vec![value]])
             });
             assert_eq!(found, Ok(vec![vec![value]]));
@@ -517,7 +529,7 @@ mod tests {
 
     #[test]
     fn several_cards_share_the_work_by_their_speed() {
-        let all = Try::new(vec![card(24 * MS), card(4 * MS)]);
+        let all = Try::slow_processor(vec![card(24 * MS), card(4 * MS)]);
         all.many(1, 2);
         assert_eq!((all.team.trusted(), all.alone()), (2, 2));
         let before = all.used();
@@ -584,7 +596,7 @@ mod tests {
             fails: Some(6),
             ..card(2 * MS)
         };
-        let all = Try::new(vec![failing, card(8 * MS)]);
+        let all = Try::slow_processor(vec![failing, card(8 * MS)]);
         all.many(6, 6);
         assert_eq!(
             (all.team.trusted(), all.alone()),

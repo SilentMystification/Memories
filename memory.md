@@ -20,6 +20,12 @@
 - The stash of the earlier session is gone with its container.
 - The newest preferences of the user: never push without explicit approval, and no attribution to an assistant in commits or pull requests. They replace the older lines below that say otherwise.
 
+## Loose ends and suggestions (2026-12-27)
+The user: "Finish everything you can do without the computer", "Including any loose ends".
+- Loose ends: update `docs/handoff.md`; older lines here conflict with the newest preferences; a library folder on an unplugged drive; `photos_are_on_the_map...` failed once; `large_library` LIMITS=1 "settled" without a graphics card; a release without a Mac build (run the job again).
+- Needs the user: try date writing and the restart after a lost card; measure face recognition; may the branches `claude/drive-thumbnails` and `claude/serial-names` be deleted.
+- Suggestions, NOT approved: undo for date writing (keep the old date); a report of changed and unchanged files after writing; a "what changed" note after an update.
+
 ## 2026-12-27: work list of the cloud session
 All wanted, in any order:
 1. DONE (not yet on `main`): critical notifications, allowed by the user: a folder not connected, an import where nothing came in, a change that cannot be saved, a removal of duplicates that stops with an error, damaged photos found by the check, a failed backup, a consolidation that does not copy everything. A nearly full disk is a warning.
