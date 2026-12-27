@@ -652,8 +652,10 @@ mod tests {
             let mut out = Vec::new();
             for at in [None, Some(900)] {
                 if let Some(at) = at {
-                    screen.ask(VideoAsk::Play(true));
-                    while screen.state.position < at {
+                    // Paused, so that both ways show the same moment.
+                    screen.ask(VideoAsk::Seek(at));
+                    let asked = std::time::Instant::now();
+                    while screen.state.position != at || asked.elapsed().as_secs() < 2 {
                         screen.update(&gpu, &shrinker, 160.0, 0.01, true);
                         let _ = gpu.device.poll(wgpu::PollType::Poll);
                         assert!(start.elapsed().as_secs() < 60, "{:?}", screen.state);
@@ -683,10 +685,17 @@ mod tests {
             let colors = a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3);
             colors.map(|(_, (a, b))| a.abs_diff(*b) as f32).sum::<f32>() / a.len() as f32
         };
-        let same = apart(&pixels[0].0, &on_card[0].0);
+        // Decoders smooth colors differently where they change, so only flat areas must agree.
+        let (same, flat) = flat_apart(&pixels[0].0, &on_card[0].0);
+        let all = apart(&pixels[0].0, &on_card[0].0);
         let about = |pixels: &[u8]| {
             let mean = |c: usize| {
-                pixels.iter().skip(c).step_by(4).map(|v| *v as f32).sum::<f32>()
+                pixels
+                    .iter()
+                    .skip(c)
+                    .step_by(4)
+                    .map(|v| *v as f32)
+                    .sum::<f32>()
                     / (pixels.len() / 4) as f32
             };
             let row = 160 * 4;
@@ -698,9 +707,39 @@ mod tests {
                 eprintln!("{what} {at}: {}", about(picture));
             }
         }
-        assert!(same < 2.0, "{same} apart");
+        assert!(flat > 160 * 90 / 4, "{flat} flat pixels");
+        assert!(
+            same < 2.0 && all < 10.0,
+            "{same} apart where flat, {all} in all"
+        );
         let other = apart(&on_card[1].0, &on_card[0].0);
         assert!(other > 2.0, "it stands still: {other}");
+    }
+
+    /// How far two pictures of 160 x 90 are apart where the first one has one color around, and
+    /// how many such pixels there are.
+    #[cfg(windows)]
+    fn flat_apart(a: &[u8], b: &[u8]) -> (f32, usize) {
+        let (mut sum, mut count) = (0.0, 0);
+        for y in 2..88 {
+            for x in 2..158 {
+                let at = |x: usize, y: usize, c: usize| a[(y * 160 + x) * 4 + c];
+                let flat = (0..3).all(|c| {
+                    let around = (y - 2..=y + 2).flat_map(|y| (x - 2..=x + 2).map(move |x| (x, y)));
+                    let mut around = around.map(|(x, y)| at(x, y, c));
+                    around.all(|value| value.abs_diff(at(x, y, c)) < 8)
+                });
+                if flat {
+                    count += 1;
+                    let other = |c: usize| b[(y * 160 + x) * 4 + c];
+                    sum += (0..3)
+                        .map(|c| at(x, y, c).abs_diff(other(c)) as f32)
+                        .sum::<f32>()
+                        / 3.0;
+                }
+            }
+        }
+        (sum / count.max(1) as f32, count)
     }
 
     #[cfg(windows)]

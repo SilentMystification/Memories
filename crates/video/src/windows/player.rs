@@ -39,6 +39,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
     MFCreateAttributes, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_CALLBACK,
     MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDDATA,
     MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED,
     MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
 };
@@ -50,6 +51,7 @@ const STILL: Duration = Duration::from_millis(30);
 /// Longest side of pictures before anybody has said what is shown.
 const USUAL: u32 = 1920;
 const MOST_SIDE: u32 = 16_384;
+const BLACK_TRIES: u32 = 15;
 
 /// Passes news of the engine, which come on threads of its own.
 #[implement(IMFMediaEngineNotify)]
@@ -506,6 +508,11 @@ fn play_on(
     let mut again = false;
     let mut jumps = Jumps::default();
     let mut duration = 0;
+    // Before that, the engine gives out black.
+    let mut has_picture = false;
+    // Even then it does so now and then for the first picture. So often it is asked again,
+    // and after that the video does begin with black.
+    let mut black_left = BLACK_TRIES;
     loop {
         let waiting = wishes.playing || jumps.is_busy();
         let wait = if waiting { PLAYING } else { STILL };
@@ -584,6 +591,11 @@ fn play_on(
                         let _ = player.Play();
                     }
                 }
+                if event == MF_MEDIA_ENGINE_EVENT_LOADEDDATA.0 as u32
+                    || event == MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 as u32
+                {
+                    has_picture = true;
+                }
                 if event == MF_MEDIA_ENGINE_EVENT_SEEKED.0 as u32 {
                     jumps.arrived();
                 }
@@ -618,6 +630,9 @@ fn play_on(
                 }
                 Step::Wait | Step::Nothing => {}
             }
+            if !has_picture {
+                continue;
+            }
             // Fails if there is no new one, too.
             let new = player.OnVideoStreamTick().ok();
             let new = new.filter(|time| last != Some(*time));
@@ -633,7 +648,14 @@ fn play_on(
             }
             if let Some(target) = &target {
                 match target.take(device, player) {
-                    Ok(Some(picture)) => stage.show_frame(picture),
+                    Ok(Some(Frame::Pixels(picture))) if black_left > 0 && is_black(&picture) => {
+                        black_left -= 1;
+                        again = true;
+                    }
+                    Ok(Some(picture)) => {
+                        black_left = 0;
+                        stage.show_frame(picture);
+                    }
                     // The same one is tried again.
                     Ok(None) => again = true,
                     Err(error) => return failed(error),
@@ -647,6 +669,11 @@ fn play_on(
             }
         }
     }
+}
+
+fn is_black(picture: &Picture) -> bool {
+    let pixels = picture.rgba.as_chunks::<4>().0;
+    pixels.iter().all(|[r, g, b, _]| [*r, *g, *b] == [0; 3])
 }
 
 /// The size of a video at which its longest side is not longer than this.
