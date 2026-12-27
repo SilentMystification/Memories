@@ -1204,6 +1204,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "memories-nets"
+version = "0.2.0"
+dependencies = [
+ "memories-gpu",
+ "rten",
+ "rten-tensor",
+]
+
+[[package]]
 name = "memories-online"
 version = "0.2.0"
 dependencies = [
