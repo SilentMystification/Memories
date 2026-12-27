@@ -7,9 +7,10 @@ use crate::card::{that_draws, Card, OnCard, Shared};
 use crate::jumps::{Jumps, Now, Step};
 use crate::mts::{Hidden, Without};
 use crate::player::{Ask, Frame, Next, Stage};
+use crate::sound::Wav;
 use crate::source::Source;
 use crate::{Picture, WITHOUT_DOLBY};
-use memories_log::warn;
+use memories_log::{info, warn};
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
@@ -35,10 +36,11 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_SHARED_RESOURCE_WRITE,
 };
 use windows::Win32::Media::MediaFoundation::{
-    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
-    IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
-    MFCreateAttributes, MFCreateDXGIDeviceManager, MF_MEDIA_ENGINE_CALLBACK,
-    MF_MEDIA_ENGINE_DXGI_MANAGER, MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
+    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFByteStream, IMFDXGIDeviceManager,
+    IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify,
+    IMFMediaEngineNotify_Impl, MFCreateAttributes, MFCreateDXGIDeviceManager,
+    MF_MEDIA_ENGINE_AUDIOONLY, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_DXGI_MANAGER,
+    MF_MEDIA_ENGINE_EVENT_ENDED, MF_MEDIA_ENGINE_EVENT_ERROR,
     MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_EVENT_LOADEDDATA,
     MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA, MF_MEDIA_ENGINE_EVENT_SEEKED,
     MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT,
@@ -52,6 +54,10 @@ const STILL: Duration = Duration::from_millis(30);
 const USUAL: u32 = 1920;
 const MOST_SIDE: u32 = 16_384;
 const BLACK_TRIES: u32 = 15;
+/// How far our sound may be from the pictures, in seconds, and how long after it was put right
+/// it is left alone, because a jump takes a moment.
+const APART: f64 = 0.15;
+const SETTLES: Duration = Duration::from_secs(1);
 
 /// Passes news of the engine, which come on threads of its own.
 #[implement(IMFMediaEngineNotify)]
@@ -339,11 +345,24 @@ impl Engine {
             Some(hidden) => {
                 let file = File::open(path).map_err(|error| error.to_string())?;
                 let length = file.metadata().map_err(|error| error.to_string())?.len();
-                stream(Without::new(file, hidden.clone()), length)?
+                stream(Box::new(Without::new(file, hidden.clone())), length)?
             }
         };
+        // The name only tells what kind of file it is.
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let engine = Self::of(Some(device), &file, &name, news).map_err(text)?;
+        Ok((engine, events))
+    }
+
+    /// Without a device it plays only sound.
+    fn of(
+        device: Option<&Device>,
+        file: &IMFByteStream,
+        name: &str,
+        news: Sender<u32>,
+    ) -> Result<Self> {
         // SAFETY: all calls get valid values, which the engine keeps by itself.
-        let made = || unsafe {
+        unsafe {
             let factory: IMFMediaEngineClassFactory =
                 CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
             let mut attributes = None;
@@ -351,18 +370,18 @@ impl Engine {
             let attributes: IMFAttributes = attributes.ok_or_else(windows::core::Error::empty)?;
             let notify: IMFMediaEngineNotify = News(news).into();
             attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)?;
-            attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &device.manager)?;
-            let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
-            attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
-            let engine = Self(factory.CreateInstance(0, &attributes)?);
-            // The name only tells what kind of file it is.
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let name = BSTR::from(&*name);
+            let mut flags = MF_MEDIA_ENGINE_AUDIOONLY.0 as u32;
+            if let Some(device) = device {
+                flags = 0;
+                attributes.SetUnknown(&MF_MEDIA_ENGINE_DXGI_MANAGER, &device.manager)?;
+                let format = DXGI_FORMAT_B8G8R8A8_UNORM.0 as u32;
+                attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, format)?;
+            }
+            let engine = Self(factory.CreateInstance(flags, &attributes)?);
             let more: IMFMediaEngineEx = engine.0.cast()?;
-            more.SetSourceFromByteStream(&file, &name)?;
-            Result::Ok(engine)
-        };
-        Ok((made().map_err(text)?, events))
+            more.SetSourceFromByteStream(file, &BSTR::from(name))?;
+            Ok(engine)
+        }
     }
 
     /// Why it cannot go on.
@@ -372,6 +391,95 @@ impl Engine {
         match error {
             Ok(Err(error)) => text(error),
             _ => "Windows cannot play this kind of video".into(),
+        }
+    }
+}
+
+/// The sound that we decode ourselves, played beside the pictures, which have none then.
+/// What happens to the one is done to the other.
+struct OurSound {
+    engine: Engine,
+    events: Receiver<u32>,
+    failed: bool,
+    put_right: Instant,
+}
+
+impl OurSound {
+    /// `None` if we cannot decode it either.
+    fn new(path: &Path) -> Option<Self> {
+        let wav = Wav::new(File::open(path).ok()?)?;
+        let length = wav.length();
+        let (news, events) = channel();
+        let made = stream(Box::new(wav), length)
+            .and_then(|file| Engine::of(None, &file, "sound.wav", news).map_err(text));
+        match made {
+            Ok(engine) => Some(Self {
+                engine,
+                events,
+                failed: false,
+                put_right: Instant::now(),
+            }),
+            Err(error) => {
+                warn!("our sound of a video cannot be played: {error}");
+                None
+            }
+        }
+    }
+
+    /// Whether it has just failed.
+    fn fails(&mut self) -> bool {
+        let before = self.failed;
+        while let Ok(event) = self.events.try_recv() {
+            self.failed |= event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32;
+        }
+        if self.failed && !before {
+            warn!("our sound of a video stopped: {}", self.engine.error());
+        }
+        self.failed && !before
+    }
+
+    fn play(&self, on: bool) {
+        // SAFETY: no conditions.
+        let done = unsafe {
+            match on {
+                true => self.engine.0.Play(),
+                false => self.engine.0.Pause(),
+            }
+        };
+        if let Err(error) = done {
+            warn!("our sound of a video: {}", text(error));
+        }
+    }
+
+    fn volume(&self, volume: f32) {
+        // SAFETY: no conditions.
+        let _ = unsafe { self.engine.0.SetVolume(volume.into()) };
+    }
+
+    /// In seconds.
+    fn go(&mut self, to: f64) {
+        // SAFETY: no conditions. Before it knows the file this does nothing, and `follow`
+        // puts it right.
+        let _ = unsafe { self.engine.0.SetCurrentTime(to) };
+        self.put_right = Instant::now();
+    }
+
+    /// Keeps it where the pictures are.
+    fn follow(&mut self, pictures: f64) {
+        if self.failed || self.put_right.elapsed() < SETTLES {
+            return;
+        }
+        // SAFETY: no conditions.
+        let (at, ready) = unsafe {
+            let engine = &self.engine.0;
+            let ready = engine.GetReadyState() > 0 && !engine.IsSeeking().as_bool();
+            (
+                engine.GetCurrentTime(),
+                ready && !engine.IsEnded().as_bool(),
+            )
+        };
+        if ready && (at - pictures).abs() > APART {
+            self.go(pictures);
         }
     }
 }
@@ -500,6 +608,11 @@ fn play_on(
         Err(error) => return Outcome::Refused(error),
     };
     let player = &engine.0;
+    // What is left out of the pictures is decoded by us.
+    let mut sound = hidden.and_then(|_| OurSound::new(path));
+    if sound.is_some() {
+        stage.tell(|state| (state.has_sound, state.unheard) = (true, None));
+    }
     let failed = |error: windows::core::Error| Outcome::Failed(text(error));
     let mut target: Option<Target> = None;
     let mut native = [0; 2];
@@ -517,6 +630,9 @@ fn play_on(
         let waiting = wishes.playing || jumps.is_busy();
         let wait = if waiting { PLAYING } else { STILL };
         let next = stage.next(wait);
+        if sound.as_mut().is_some_and(OurSound::fails) {
+            stage.tell(|state| (state.has_sound, state.unheard) = (false, Some(Hidden::NAME)));
+        }
         // SAFETY: all calls get valid values.
         unsafe {
             match next {
@@ -527,6 +643,11 @@ fn play_on(
                     let done = if on { player.Play() } else { player.Pause() };
                     if let Err(error) = done {
                         return failed(error);
+                    }
+                    if let Some(sound) = &mut sound {
+                        // From where the pictures are.
+                        sound.go(player.GetCurrentTime().max(0.0));
+                        sound.play(on);
                     }
                     stage.tell(|state| {
                         state.playing = on;
@@ -542,6 +663,9 @@ fn play_on(
                 Next::Ask(Ask::Volume(volume)) => {
                     wishes.volume = volume.clamp(0.0, 1.0);
                     let _ = player.SetVolume(wishes.volume.into());
+                    if let Some(sound) = &sound {
+                        sound.volume(wishes.volume);
+                    }
                 }
                 // Begins anew, with pixels.
                 Next::Ask(Ask::Pixels) if wishes.on_card => {
@@ -574,9 +698,10 @@ fn play_on(
                         return Outcome::Failed("there are no pictures in it".into());
                     }
                     let length = player.GetDuration();
-                    let sound = player.HasAudio().as_bool();
+                    let own = sound.as_ref().is_some_and(|sound| !sound.failed);
+                    let heard = own || player.HasAudio().as_bool();
                     stage.tell(|state| {
-                        state.has_sound = sound;
+                        state.has_sound = heard;
                         if length.is_finite() && length > 0.0 {
                             state.duration = (length * 1000.0) as u32;
                         }
@@ -584,6 +709,12 @@ fn play_on(
                     });
                     // As it was on the device before this one.
                     let _ = player.SetVolume(wishes.volume.into());
+                    if let Some(sound) = &sound {
+                        sound.volume(wishes.volume);
+                        if wishes.playing {
+                            sound.play(true);
+                        }
+                    }
                     if wishes.at > 0 {
                         jumps.ask(wishes.at);
                     }
@@ -601,6 +732,12 @@ fn play_on(
                 }
                 if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 {
                     wishes.playing = false;
+                    if let Some(sound) = &sound {
+                        // SAFETY: no conditions.
+                        let at = sound.engine.0.GetCurrentTime();
+                        info!("our sound of a video was at {at:.2} s when the pictures ended");
+                        sound.play(false);
+                    }
                     stage.tell(|state| {
                         (state.playing, state.ended) = (false, true);
                         // The last picture began before.
@@ -622,6 +759,9 @@ fn play_on(
             match step {
                 Step::Go(at) => {
                     let _ = player.SetCurrentTime(at as f64 / 1000.0);
+                    if let Some(sound) = &mut sound {
+                        sound.go(at as f64 / 1000.0);
+                    }
                     continue;
                 }
                 Step::Arrived => {
@@ -632,6 +772,11 @@ fn play_on(
             }
             if !has_picture {
                 continue;
+            }
+            if wishes.playing && !jumps.is_busy() && !player.IsSeeking().as_bool() {
+                if let Some(sound) = &mut sound {
+                    sound.follow(player.GetCurrentTime());
+                }
             }
             // Fails if there is no new one, too.
             let new = player.OnVideoStreamTick().ok();
