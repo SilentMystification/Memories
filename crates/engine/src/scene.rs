@@ -114,7 +114,7 @@ pub struct Scene {
     /// What was searched for. Only what was found is shown then.
     pub search: String,
     /// Names for the word that is being typed, with their photos.
-    pub hints: Vec<(String, u32)>,
+    pub hints: Vec<search::Hint>,
     /// Photos taken in quick succession, by the one that is shown for them. That one is
     /// among them.
     pub bursts: HashMap<PhotoId, Vec<PhotoId>>,

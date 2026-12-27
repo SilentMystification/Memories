@@ -122,7 +122,7 @@ pub enum Forget {
     Year,
     All,
 }
-pub use search::{complete as complete_search, filters as search_filters, IS as SEARCH_IS};
+pub use search::{complete as complete_search, filters as search_filters, Hint, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};

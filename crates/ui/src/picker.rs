@@ -11,8 +11,8 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
     complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
-    EditChange, EraseFaces, Example, Fields, FolderId, Forget, PhotoId, Removal, Scene, Telling,
-    Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
+    EditChange, EraseFaces, Example, Fields, FolderId, Forget, Hint, PhotoId, Removal, Scene,
+    Telling, Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -219,7 +219,7 @@ impl Suggestion {
 struct Results {
     text: String,
     photos: u32,
-    names: Vec<(String, u32)>,
+    names: Vec<Hint>,
 }
 
 pub struct Picker {
@@ -791,8 +791,8 @@ impl Picker {
             let with = with.filter(|example| example.text.to_lowercase().contains(&name));
             with.map(|example| example.times).sum()
         };
-        let mut names: Vec<&(String, u32)> = self.results.names.iter().collect();
-        names.sort_by_key(|(name, _)| std::cmp::Reverse(used(name)));
+        let mut names: Vec<&Hint> = self.results.names.iter().collect();
+        names.sort_by_key(|hint| std::cmp::Reverse(used(&hint.name)));
         // A filter that begins like the last word.
         let start = self.text.rfind(|c: char| !c.is_alphanumeric());
         let start = start.map_or(0, |at| {
@@ -809,10 +809,17 @@ impl Picker {
             let label = format!("{name}:");
             out.push(Suggestion::of(label, note, Answer::Search(text)));
         }
-        let room = (MOST_ROWS - 1).saturating_sub(out.len());
-        for (name, count) in names.into_iter().filter(|_| known).take(room) {
-            let text = complete_search(&self.text, name);
-            let label = format!("{name}  ·  {count}");
+        let room = (MOST_SEARCH_ROWS - 1).saturating_sub(out.len());
+        for hint in names.into_iter().filter(|_| known).take(room) {
+            let text = complete_search(&self.text, &hint.filter, &hint.name);
+            let filter = match hint.filter.as_str() {
+                "" => String::new(),
+                filter => format!("{filter}: "),
+            };
+            let label = match hint.all {
+                true => format!("{filter}all with {}  ·  {}", hint.name, hint.count),
+                false => format!("{filter}{}  ·  {}", hint.name, hint.count),
+            };
             // It would change nothing.
             if text.trim() != self.text.trim() {
                 out.push(Suggestion::of(label, "", Answer::Search(text)));

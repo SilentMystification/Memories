@@ -54,8 +54,8 @@ const TEXT: [&str; 2] = ["text", "says"];
 const DEEPEST: usize = 20;
 /// More words than this are ignored. Each needs a look at every photo.
 const MOST_TERMS: usize = 40;
-/// Names suggested for the last word.
-const MOST_HINTS: usize = 5;
+/// Values suggested for the last word.
+const MOST_HINTS: usize = 12;
 const NEAR_KM: f64 = 30.0;
 const DAY: i64 = 86_400;
 
@@ -690,11 +690,34 @@ fn nearly_same(typed: &str, word: &str) -> bool {
     mistakes(typed, word) <= allowed
 }
 
-/// Photos that were found, by row, and names for the last word with their photos.
+/// A value of a filter that the last word can be meant to be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hint {
+    /// What tells where to look, such as "camera". Empty if there is no filter for it.
+    pub filter: String,
+    /// The value: a camera, a person, a year, or what was typed.
+    pub name: String,
+    pub count: u32,
+    /// Stands for every value that has the typed word in it.
+    pub all: bool,
+}
+
+impl Hint {
+    fn new(filter: &str, name: impl Into<String>, count: u32) -> Self {
+        Self {
+            filter: filter.to_owned(),
+            name: name.into(),
+            count,
+            all: false,
+        }
+    }
+}
+
+/// Photos that were found, by row, and values for the last word with their photos.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Found {
     pub rows: Vec<bool>,
-    pub hints: Vec<(String, u32)>,
+    pub hints: Vec<Hint>,
 }
 
 struct Search<'a> {
@@ -861,7 +884,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
     }
     let known = out.len();
 
-    let name = |name: &str| complete("", name).trim().to_owned();
+    let name = |name: &str| complete("", "", name).trim().to_owned();
     let part = |text: String, note: &str| (text, note.to_owned());
     // Everything that photos can be looked for by.
     let mut subjects: Vec<Part> = Vec::new();
@@ -1361,62 +1384,80 @@ impl Search<'_> {
         out
     }
 
-    /// Complete names for a word that is being typed, the most frequent first.
-    fn hints(&mut self, word: &Word) -> Vec<(String, u32)> {
+    /// What a word that is being typed can be meant to be: values of every filter that fit
+    /// it. The most frequent of each filter come first, then the second of each, and so on.
+    fn hints(&mut self, word: &Word) -> Vec<Hint> {
         let everything = word.text.is_empty() && !word.scope.is_empty();
         if word.text.chars().count() < 2 && word.scope.is_empty() {
             return Vec::new();
         }
         let fits = |name: &str| everything || word.fits(name, false);
-        let snapshot = self.facts.snapshot;
-        let mut names: HashMap<String, u32> = HashMap::new();
         let any = word.scope.is_empty();
-        let own = |name: &str| {
-            let name = plain(name);
-            name == word.scope || format!("{name}s") == word.scope
+        let asked = |filters: &[&str]| any || filters.contains(&word.scope.as_str());
+        let snapshot = self.facts.snapshot;
+        let photos = &snapshot.photos;
+        // One list for each filter, in the order in which they are offered.
+        let mut kinds: Vec<Vec<Hint>> = Vec::new();
+
+        let named = |ids: &mut dyn Iterator<Item = &u32>, names: Vec<(u32, &str)>, filter: &str| {
+            let mut counts: HashMap<u32, u32> = HashMap::new();
+            ids.for_each(|id| *counts.entry(*id).or_default() += 1);
+            let found = names.into_iter().filter(|(_, name)| fits(name));
+            let found = found.filter_map(|(id, name)| {
+                let count = *counts.get(&id)?;
+                Some(Hint::new(filter, name, count))
+            });
+            let mut found: Vec<Hint> = found.collect();
+            // All of them at once, such as each camera of one maker.
+            if found.len() > 1 && !word.text.is_empty() {
+                let count = found.iter().map(|hint| hint.count).sum();
+                let mut all = Hint::new(filter, word.text.clone(), count);
+                all.all = true;
+                found.push(all);
+            }
+            found
         };
-        let scoped = snapshot.fields.fields.iter().filter(|f| own(&f.name));
-        let scoped: Vec<u32> = scoped.map(|field| field.id).collect();
-        if any || !scoped.is_empty() {
-            for value in snapshot
-                .fields
-                .values
-                .iter()
-                .filter(|v| fits(&v.name))
-                .filter(|v| any || scoped.contains(&v.field))
-            {
+        if asked(&["camera", "device"]) {
+            let names = snapshot.devices.iter().map(|d| (d.id, d.name.as_str()));
+            kinds.push(named(&mut photos.device.iter(), names.collect(), "camera"));
+        }
+        if asked(&["lens"]) {
+            let names = snapshot.lenses.iter().map(|l| (l.id, l.name.as_str()));
+            kinds.push(named(&mut photos.lens.iter(), names.collect(), "lens"));
+        }
+        for field in &snapshot.fields.fields {
+            let own = plain(&field.name);
+            let scoped = own == word.scope || format!("{own}s") == word.scope;
+            if !(any || scoped) || field.id == fields::RATING {
+                continue;
+            }
+            // A name of several words cannot be before a colon.
+            let filter = match own.chars().all(char::is_alphanumeric) {
+                true => own.as_str(),
+                false => "",
+            };
+            let values = snapshot.fields.values_of(field.id).into_iter();
+            let values = values.filter(|value| fits(&value.name)).map(|value| {
                 let mut rows: Vec<u32> = self.facts.rows(value).collect();
                 rows.sort_unstable();
                 rows.dedup();
-                *names.entry(value.name.clone()).or_default() += rows.len() as u32;
-            }
-        }
-        if any || word.scope == "camera" {
-            let mut counts: HashMap<u32, u32> = HashMap::new();
-            let devices = snapshot.photos.device.iter();
-            devices.for_each(|device| *counts.entry(*device).or_default() += 1);
-            for device in snapshot.devices.iter().filter(|d| fits(&d.name)) {
-                let count = counts.get(&device.id).copied().unwrap_or(0);
-                *names.entry(device.name.clone()).or_default() += count;
-            }
-        }
-        if word.scope == "is" {
-            for kind in IS.into_iter().filter(|kind| fits(kind)) {
-                let count = self.is(kind).iter().filter(|found| **found).count();
-                names.insert(kind.to_owned(), count as u32);
-            }
+                Hint::new(filter, value.name.clone(), rows.len() as u32)
+            });
+            kinds.push(values.collect());
         }
         // Around cities, and a place at any level.
-        let levels = match word.scope.as_str() {
-            "" | "place" | "location" => 0..6,
-            "town" => 0..2,
-            "city" | "near" => 2..3,
-            "state" => 3..4,
-            "country" => 4..5,
-            "continent" => 5..6,
-            _ => 0..0,
+        let (levels, filter) = match word.scope.as_str() {
+            "" | "place" | "location" => (0..6, "place"),
+            "town" => (0..2, "town"),
+            "city" => (2..3, "city"),
+            "near" => (2..3, "near"),
+            "state" => (3..4, "state"),
+            "country" => (4..5, "country"),
+            "continent" => (5..6, "continent"),
+            _ => (0..0, ""),
         };
         if !levels.is_empty() {
+            let mut places: HashMap<&str, u32> = HashMap::new();
             for keys in &self.place_keys()[levels] {
                 let mut counts: HashMap<i64, u32> = HashMap::new();
                 let keys = keys.iter().flatten();
@@ -1424,16 +1465,69 @@ impl Search<'_> {
                 for (key, count) in counts {
                     if let Some(name) = memories_places::name(key).filter(|n| fits(n)) {
                         // The same city has photos at several levels.
-                        let known = names.entry(name.to_owned()).or_default();
+                        let known = places.entry(name).or_default();
                         *known = count.max(*known);
                     }
                 }
             }
+            let places = places.into_iter();
+            kinds.push(places.map(|(n, c)| Hint::new(filter, n, c)).collect());
         }
-        let mut names: Vec<_> = names.into_iter().filter(|(_, count)| *count > 0).collect();
-        names.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        names.truncate(MOST_HINTS);
-        names
+        if asked(&["folder"]) {
+            let folders = snapshot.folders.iter().filter_map(|folder| {
+                let name = folder.path.file_name()?.to_string_lossy().into_owned();
+                let count = photos.folder.iter().filter(|id| **id == folder.id).count();
+                fits(&name).then(|| Hint::new("folder", name, count as u32))
+            });
+            kinds.push(folders.collect());
+        }
+        let digits = word.text.bytes().all(|b| b.is_ascii_digit());
+        if asked(&["year", "date", "taken"]) && digits && (!any || word.text.len() <= 4) {
+            let mut years: HashMap<i64, u32> = HashMap::new();
+            for &taken in photos.taken.iter().filter(|taken| **taken != NO_DATE) {
+                let year = crate::onthisday::civil(taken.div_euclid(DAY)).0;
+                *years.entry(year).or_default() += 1;
+            }
+            let years = years.into_iter();
+            let years = years.map(|(year, count)| (year.to_string(), count));
+            let years = years.filter(|(year, _)| year.starts_with(&word.text));
+            kinds.push(years.map(|(y, c)| Hint::new("year", y, c)).collect());
+        }
+        if asked(&["is"]) {
+            let found = IS.into_iter().filter(|kind| fits(kind)).map(|kind| {
+                let count = self.is(kind).iter().filter(|found| **found).count();
+                Hint::new("is", kind, count as u32)
+            });
+            kinds.push(found.collect());
+        }
+        // Where the word only is in a text: in the photo, a note or a caption.
+        if any {
+            let wanted = folded(&word.text);
+            let pages = self.facts.words.pages.iter();
+            let pages = pages.filter(|(_, page)| reading::has(page.plain(), &wanted, word.phrase));
+            let count = pages
+                .filter(|(id, _)| photos.position(**id).is_some())
+                .count();
+            kinds.push(vec![Hint::new("text", word.text.clone(), count as u32)]);
+            for (texts, filter) in [(&photos.notes, "note"), (&photos.captions, "caption")] {
+                let found = texts.iter().filter(|(_, text)| word.fits(text, false));
+                let count = found
+                    .filter(|(id, _)| photos.position(**id).is_some())
+                    .count();
+                kinds.push(vec![Hint::new(filter, word.text.clone(), count as u32)]);
+            }
+        }
+
+        for kind in &mut kinds {
+            kind.retain(|hint| hint.count > 0);
+            kind.sort_by(|a, b| {
+                let order = a.all.cmp(&b.all).then(b.count.cmp(&a.count));
+                order.then_with(|| a.name.cmp(&b.name))
+            });
+        }
+        let longest = kinds.iter().map(Vec::len).max().unwrap_or(0);
+        let rounds = (0..longest).flat_map(|at| kinds.iter().filter_map(move |k| k.get(at)));
+        rounds.take(MOST_HINTS).cloned().collect()
     }
 }
 
@@ -1456,8 +1550,9 @@ pub(crate) fn written(text: &str) -> Vec<(String, bool)> {
     out
 }
 
-/// Replaces the word that is being typed by a complete name.
-pub fn complete(text: &str, name: &str) -> String {
+/// Replaces the word that is being typed by a complete value, with the filter before it if
+/// that has not been typed.
+pub fn complete(text: &str, filter: &str, name: &str) -> String {
     let start = text
         .char_indices()
         .rev()
@@ -1465,10 +1560,15 @@ pub fn complete(text: &str, name: &str) -> String {
         .map_or(0, |(at, c)| at + c.len_utf8());
     let quoted = name.contains(|c: char| !c.is_alphanumeric());
     let name = name.replace('"', " ");
+    let before = &text[..start];
+    let filter = match filter.is_empty() || before.ends_with(':') {
+        true => String::new(),
+        false => format!("{filter}:"),
+    };
     if quoted {
-        format!("{}\"{name}\" ", &text[..start])
+        format!("{before}{filter}\"{name}\" ")
     } else {
-        format!("{}{name} ", &text[..start])
+        format!("{before}{filter}{name} ")
     }
 }
 
@@ -1595,14 +1695,17 @@ mod tests {
     }
 
     fn run(text: &str) -> Found {
-        let snapshot = library();
+        run_in(&library(), text)
+    }
+
+    fn run_in(snapshot: &Snapshot, text: &str) -> Found {
         let files = || {
             let names = ["2019/Trip/IMG_1234.jpg", "b.jpg", "c.jpg", "Scans/old.jpg"];
             let ids = (1..).map(PhotoId);
             ids.zip(names.map(str::to_owned)).collect()
         };
         let facts = Facts {
-            snapshot: &snapshot,
+            snapshot,
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
@@ -2308,8 +2411,14 @@ mod tests {
             let text = odd_text(&mut rng);
             let found = run(&text);
             assert_eq!(found.rows.len(), 4, "{text:?}");
-            for (name, count) in &found.hints {
-                let whole = complete(&text, name);
+            for Hint {
+                filter,
+                name,
+                count,
+                ..
+            } in &found.hints
+            {
+                let whole = complete(&text, filter, name);
                 let rows = run(&whole).rows;
                 assert!(*count > 0, "{text:?} {name}");
                 // Together with others it can be too much.
@@ -2361,14 +2470,60 @@ mod tests {
     }
 
     #[test]
+    fn a_word_is_offered_for_every_filter_that_it_fits() {
+        let mut library = library();
+        let mut devices = library.devices.to_vec();
+        devices[1].name = "Canon IXUS".into();
+        library.devices = Arc::new(devices);
+        library.photos = {
+            let mut photos = (*library.photos).clone();
+            photos.captions = Arc::new([(PhotoId(1), "At the canal".into())].into());
+            Arc::new(photos)
+        };
+        let hints = run_in(&library, "can").hints;
+        let found: Vec<(&str, &str, u32, bool)> = hints
+            .iter()
+            .map(|h| (h.filter.as_str(), h.name.as_str(), h.count, h.all))
+            .collect();
+        // One of each filter first, then the other camera and all cameras at once.
+        assert_eq!(
+            found,
+            [
+                ("camera", "Canon EOS R5", 2, false),
+                ("caption", "can", 1, false),
+                ("camera", "Canon IXUS", 1, false),
+                ("camera", "can", 3, true),
+            ]
+        );
+        for hint in hints {
+            let text = complete("can", &hint.filter, &hint.name);
+            let rows = run_in(&library, &text).rows;
+            let count = rows.iter().filter(|found| **found).count();
+            assert_eq!(count as u32, hint.count, "{text}");
+        }
+        assert!(run("20")
+            .hints
+            .iter()
+            .any(|h| h.filter == "year" && h.name == "2019"));
+    }
+
+    #[test]
     fn suggests_names_for_the_last_word() {
-        assert_eq!(run("canon ger").hints, [("Germany".to_owned(), 2)]);
-        assert_eq!(run("hol").hints, [("Holiday".to_owned(), 1)]);
-        assert_eq!(run("ca").hints[0], ("Canon EOS R5".to_owned(), 2));
+        let found = |text: &str| -> Vec<(String, String, u32)> {
+            let hints = run(text).hints.into_iter();
+            hints.map(|h| (h.filter, h.name, h.count)).collect()
+        };
+        let one = |filter: &str, name: &str, count| (filter.into(), name.into(), count);
+        assert!(found("canon ger").contains(&one("place", "Germany", 2)));
+        assert!(found("hol")
+            .iter()
+            .any(|h| h.1 == "Holiday" && !h.0.is_empty()));
+        // The first of each filter before the second of any.
+        assert_eq!(found("ca")[0], one("camera", "Canon EOS R5", 2));
         assert!(run("germany ").hints.is_empty(), "it is complete");
         // What there is for a filter, before anything is typed.
         let names = |text: &str| -> Vec<String> {
-            run(text).hints.into_iter().map(|(name, _)| name).collect()
+            run(text).hints.into_iter().map(|hint| hint.name).collect()
         };
         assert_eq!(names("rome camera:")[0], "Canon EOS R5");
         assert_eq!(names("person:"), ["Anna May"]);
@@ -2377,12 +2532,17 @@ mod tests {
         assert_eq!(names("is:por"), ["portrait"]);
         assert!(names("camera:a").iter().all(|name| name != "Anna May"));
         assert!(names("nothing:").is_empty() && names(":").is_empty());
-        assert_eq!(complete("canon ger", "Germany"), "canon Germany ");
         assert_eq!(
-            complete("-camera:ca", "Canon EOS R5"),
+            complete("canon ger", "country", "Germany"),
+            "canon country:Germany "
+        );
+        // A filter that was typed stays as it is.
+        assert_eq!(complete("town:ger", "place", "Germany"), "town:Germany ");
+        assert_eq!(
+            complete("-camera:ca", "camera", "Canon EOS R5"),
             "-camera:\"Canon EOS R5\" "
         );
-        assert_eq!(complete("ro", "Rome"), "Rome ");
+        assert_eq!(complete("ro", "", "Rome"), "Rome ");
     }
 
     #[test]

@@ -2759,7 +2759,9 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.input(Input::Key(Key::Tab(false)));
     test.input(Input::Key(Key::Enter));
     test.rest();
-    test.until("the whole word", |t| t.viewer.scene().search == "Winter ");
+    test.until("the filter and the whole word", |t| {
+        t.viewer.scene().search == "keyword:Winter "
+    });
     assert_eq!(test.shown(), 1);
 
     // One term is taken away, and what is left stays.
