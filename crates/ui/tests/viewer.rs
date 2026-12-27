@@ -6166,12 +6166,17 @@ impl Test {
     /// Adds a video of ten pictures, each with another gray, that lasts three seconds, and
     /// one that only the operating system could play. Returns their places in the scene.
     fn add_videos(&mut self) -> [usize; 2] {
+        self.add_videos_of(10)
+    }
+
+    /// As `add_videos`, with a film of so many pictures of 0.3 s each.
+    fn add_videos_of(&mut self, count: u8) -> [usize; 2] {
         let gray = |i: u8| {
             let mut image = memories_codec::image::Image::new(320, 240);
-            image.rgb.fill(20 + i * 20);
+            image.rgb.fill(20 + (i % 10) * 20);
             memories_codec::encode::jpeg(&image, 90, None).unwrap()
         };
-        let pictures: Vec<Vec<u8>> = (0..10).map(gray).collect();
+        let pictures: Vec<Vec<u8>> = (0..count).map(gray).collect();
         let file = memories_testkit::video::avi(&pictures, [320, 240], 300);
         std::fs::write(self.photos.join("film.avi"), file).unwrap();
         let other = memories_testkit::video::mp4(&Default::default());
@@ -6307,7 +6312,8 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
 #[test]
 fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
     let Some(mut test) = Test::new() else { return };
-    let [film, other] = test.add_videos();
+    // Long, so that a slow computer does not see only its end.
+    let [film, other] = test.add_videos_of(200);
     test.until("the thumbnail", |t| t.shared.progress().is_idle());
     let longest = |t: &Test| {
         let base = &t.viewer.scene().base[film];
@@ -6326,7 +6332,7 @@ fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
         wheel(&mut test, 1.0);
     }
     assert!(longest(&test) < 290.0);
-    test.until("it is ready", |t| t.viewer.video().duration == 3000);
+    test.until("it is ready", |t| t.viewer.video().duration == 60_000);
     // Its length is written on it, and moves with it, also between two pixels.
     assert!(test.shared.preferences().smooth && test.viewer.has_moving_letters());
     for _ in 0..30 {
@@ -6437,7 +6443,7 @@ fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
         image.rgb.fill(20 + i * 2);
         memories_codec::encode::jpeg(&image, 90, None).unwrap()
     };
-    let pictures: Vec<Vec<u8>> = (0..100).map(gray).collect();
+    let pictures: Vec<Vec<u8>> = (0..600).map(|i| gray((i % 100) as u8)).collect();
     // Long enough for a slow computer, and different.
     for (i, name) in ["one.avi", "two.avi"].iter().enumerate() {
         let file = memories_testkit::video::avi(&pictures[i..], [320, 240], 300);
@@ -7310,7 +7316,10 @@ fn photos_show_one_after_the_other_by_themselves() {
         all.map(|(x, y)| green(x, y)).sum::<i32>() / 880
     };
     let before = light(&test);
+    // In larger steps, or a slow computer draws for minutes until it is time.
+    test.step = 0.2;
     test.until("the next one", |t| t.viewer.slide() != Some(first));
+    test.step = 1.0 / 60.0;
     let mut darkest = before;
     for _ in 0..90 {
         test.frame();
