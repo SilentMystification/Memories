@@ -1,6 +1,5 @@
 //! Media Foundation, which comes with Windows: what is needed for pictures of videos.
 
-mod joined;
 mod picture;
 mod player;
 mod still;

@@ -18,13 +18,11 @@ windows = { workspace = true, features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Time",
     "Win32_System_Variant",
-    "Win32_UI_Shell_PropertiesSystem",
 ] }
 # Part of `windows`. Its macro for news of the player needs the name.
 windows-core.workspace = true
 
 [dev-dependencies]
-memories-log.workspace = true
 memories-testkit.workspace = true
 
 [lints]

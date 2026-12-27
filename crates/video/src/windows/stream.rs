@@ -1,6 +1,8 @@
 //! Gives Media Foundation a file in which something is hidden. It cannot write to it.
 
 use super::text;
+use crate::mts::Without;
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Mutex, PoisonError};
 use windows::core::{implement, Ref, Result, HRESULT};
@@ -11,16 +13,13 @@ use windows::Win32::System::Com::{
     STREAM_SEEK, STREAM_SEEK_CUR, STREAM_SEEK_END, STREAM_SEEK_SET,
 };
 
-pub trait Readable: Read + Seek + Send {}
-impl<T: Read + Seek + Send> Readable for T {}
-
 #[implement(IStream)]
 struct Stream {
-    file: Mutex<Box<dyn Readable>>,
+    file: Mutex<Without<File>>,
     length: u64,
 }
 
-pub fn stream(file: Box<dyn Readable>, length: u64) -> std::result::Result<IMFByteStream, String> {
+pub fn stream(file: Without<File>, length: u64) -> std::result::Result<IMFByteStream, String> {
     let file = Mutex::new(file);
     let stream: IStream = Stream { file, length }.into();
     // SAFETY: the stream is valid, and Media Foundation keeps it as long as it needs it.
