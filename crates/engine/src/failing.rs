@@ -19,12 +19,15 @@ const USUAL: Duration = Duration::from_secs(2 * 60);
 /// For work on all of a large library that cannot show it.
 const LONG: Duration = Duration::from_secs(20 * 60);
 
-/// How each text about a part of the program that has failed ends.
-const GOES_ON: &str = "Everything else goes on";
+/// How the text about something in Memories that failed ends, if no job is known.
+const GOES_ON: &str = "Other tasks continue.";
+
+/// How the text about a job that failed begins.
+pub const ENCOUNTERED: &str = "Memories had a failure. ";
 
 /// Whether a problem is about the program itself, and not about a file or a drive.
 pub fn is_failure(problem: &str) -> bool {
-    problem.ends_with(GOES_ON)
+    problem.ends_with(GOES_ON) || problem.starts_with(ENCOUNTERED)
 }
 
 /// A job that has failed.
@@ -34,20 +37,32 @@ pub(crate) struct Failed {
     /// What it was about, if that was a single photo.
     pub photo: Option<PhotoId>,
     pub trouble: Trouble,
+    /// How long it was waited for, if it was stuck.
+    pub waited: Duration,
 }
 
 impl Failed {
-    /// For people. `file` is the name of that photo.
+    /// For people, in Simplified Technical English. `file` is the name of that photo.
     pub fn text(&self, file: Option<&str>) -> String {
-        let (work, file) = (self.work, file.map_or(String::new(), |f| format!(": {f}")));
+        let deed = match (self.work, file) {
+            ("read text", Some(file)) => format!("read the text in {file}"),
+            (work, Some(file)) => format!("{work}: {file}"),
+            (work, None) => work.to_owned(),
+        };
         match self.trouble {
             Trouble::Panicked => {
-                format!("Memories failed to {work}{file}. Everything else goes on")
+                format!("{ENCOUNTERED}It could not {deed}. {GOES_ON}")
             }
-            Trouble::Stuck => format!(
-                "Memories does not wait any longer to {work}{file}. A drive or a driver does not \
-                 answer. Everything else goes on"
-            ),
+            Trouble::Stuck => {
+                let time = match self.waited.as_secs() {
+                    seconds if seconds > 300 => format!("{} minutes", seconds / 60),
+                    seconds => format!("{seconds} seconds"),
+                };
+                format!(
+                    "{ENCOUNTERED}It could not {deed}. There was no response for {time}. The \
+                     drive or the graphics driver can be the cause."
+                )
+            }
         }
     }
 }
@@ -235,8 +250,9 @@ pub(crate) fn of_work(work: &Work, commands: &Sender<Command>, events: &Events) 
     // What it needs is small, and little compared with the work.
     let answers = answers(work, "it was given up, because it failed or took too long");
     let (commands, events) = (commands.clone(), events.clone());
+    let waited = give_up(work);
     Fallback {
-        give_up: give_up(work),
+        give_up: waited,
         answer: Box::new(move |trouble| {
             for answer in answers {
                 match answer {
@@ -250,6 +266,7 @@ pub(crate) fn of_work(work: &Work, commands: &Sender<Command>, events: &Events) 
                 work: name,
                 photo,
                 trouble,
+                waited,
             }));
         }),
     }
@@ -271,6 +288,7 @@ pub(crate) fn of_photo(
                 work,
                 photo: Some(photo),
                 trouble,
+                waited: USUAL,
             }));
         }),
     }
@@ -282,14 +300,24 @@ mod tests {
 
     #[test]
     fn what_is_told_about_a_failure_is_known_as_one() {
-        for trouble in [Trouble::Panicked, Trouble::Stuck] {
-            let failed = Failed {
-                work: "load texts",
-                photo: None,
-                trouble,
-            };
-            assert!(is_failure(&failed.text(None)), "{trouble:?}");
-        }
+        let mut failed = Failed {
+            work: "load texts",
+            photo: None,
+            trouble: Trouble::Panicked,
+            waited: USUAL,
+        };
+        assert!(is_failure(&failed.text(None)));
         assert!(!is_failure("IMG_1.jpg cannot be read"));
+        (failed.work, failed.trouble) = ("read text", Trouble::Stuck);
+        let text = failed.text(Some("IMG_1.jpg"));
+        assert!(is_failure(&text), "{text}");
+        assert_eq!(
+            text,
+            "Memories had a failure. It could not read the text in IMG_1.jpg. There was no \
+             response for 120 seconds. The drive or the graphics driver can be the cause."
+        );
+        (failed.work, failed.waited) = ("make a backup", LONG);
+        let text = failed.text(None);
+        assert!(text.contains("no response for 20 minutes"), "{text}");
     }
 }

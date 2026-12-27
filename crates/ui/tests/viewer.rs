@@ -180,12 +180,22 @@ impl Test {
         test.until("import", |t| {
             t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == shown
         });
-        // The notice about the result comes and goes, quickly here.
+        // The notice about the result comes, and is not needed.
         test.step = 0.2;
         let title = format!("{count} photos added");
         test.until("notice", |t| t.titles() == [title.as_str()]);
-        test.until("no notice", |t| t.titles().is_empty());
+        test.shared.dismiss_notices();
         test.step = 1.0 / 60.0;
+        // New photos still move for some seconds, which pass here in few frames.
+        test.step = 0.2;
+        (0..50).for_each(|_| {
+            test.frame();
+        });
+        test.step = 1.0 / 60.0;
+        // The thumbnails come from the threads of the engine.
+        test.until("thumbnails", |t| {
+            (0..shown).all(|i| !matches!(t.viewer.layers(i)[..], [(Layer::Tiny, _)]))
+        });
         test.rest();
         Some(test)
     }
@@ -1594,23 +1604,34 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     test.frame();
     test.step = 0.2;
     test.until("result", |t| t.titles() == ["No new photos found"]);
-    let [x, y] = test.center(test.card());
-    let wait = |test: &mut Test| {
-        (0..100).for_each(|_| {
+    let card = test.card();
+    let [x, y] = test.center(card);
+    // Somebody is there, or not.
+    let wait = |test: &mut Test, at: Option<Point>| {
+        (0..150).for_each(|_| {
+            if let Some(at) = at {
+                test.input(Input::Move(Mouse, 7, at));
+            }
             test.frame();
         })
     };
 
-    test.input(Input::Move(Mouse, 7, [x - 200.0, y]));
-    wait(&mut test);
-    assert_eq!(test.titles().len(), 1, "the mouse is on it");
-    test.input(Input::Move(Mouse, 7, [100.0, 500.0]));
+    wait(&mut test, Some([x - 200.0, y]));
+    assert!(
+        test.viewer.target_rect(card).is_some(),
+        "the mouse is on it"
+    );
+    let away = Some([100.0, 500.0]);
     test.shared.set_active(false);
-    wait(&mut test);
-    assert_eq!(test.titles().len(), 1, "nobody has seen it");
+    wait(&mut test, away);
+    assert!(test.viewer.target_rect(card).is_some(), "in the background");
     test.shared.set_active(true);
-    wait(&mut test);
-    assert!(test.titles().is_empty());
+    test.input(Input::Move(Mouse, 7, [100.0, 501.0]));
+    wait(&mut test, None);
+    assert!(test.viewer.target_rect(card).is_some(), "left alone");
+    wait(&mut test, away);
+    assert!(test.viewer.target_rect(card).is_none());
+    assert_eq!(test.titles(), ["No new photos found"], "it is in the shelf");
 }
 
 #[test]
@@ -1653,7 +1674,7 @@ fn what_popups_say_can_be_copied() {
     // Each kind has its color.
     test.shared.show_on_this_day(12);
     test.shared
-        .report_problem("Memories failed to load texts. Everything else goes on");
+        .report_problem("Memories had a failure. It could not load texts. Other tasks continue.");
     test.shared.confirm("Backup made");
     (0..60).for_each(|_| {
         test.frame();
@@ -1807,7 +1828,8 @@ fn an_open_photo_that_breaks_is_replaced_and_marked() {
     test.input(Input::Key(Key::Rescan));
     test.until("the copy", |t| t.viewer.scene().copies.contains(&2));
     test.step = 0.2;
-    test.until("quiet", |t| t.titles().is_empty());
+    test.shared.dismiss_notices();
+    test.rest();
     test.step = 1.0 / 60.0;
     let copies = &test.viewer.scene().copies;
     let index = copies.iter().position(|n| *n == 2).unwrap();
@@ -1917,7 +1939,8 @@ impl Test {
     /// Until no card can cover a photo any more.
     fn quiet(&mut self) {
         let step = std::mem::replace(&mut self.step, 0.2);
-        self.until("quiet", |t| t.titles().is_empty());
+        self.shared.dismiss_notices();
+        self.rest();
         self.step = step;
     }
 
@@ -1988,7 +2011,8 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
 
     // Grouped by them, one photo is in both.
     test.step = 0.2;
-    test.until("quiet", |t| t.titles().is_empty());
+    test.shared.dismiss_notices();
+    test.rest();
     test.step = 1.0 / 60.0;
     test.tap_control(Touch, SEARCH);
     for criterion in [10 + 2, 10 + 4, GROUP_BY_GROUP] {
@@ -4014,7 +4038,10 @@ fn an_original_lines_up_with_its_thumbnail() {
     // Large at once, so that only a small thumbnail is there to be stretched.
     let at = test.viewer.photo_position(index);
     test.input(Input::Magnify(at, 700.0 / test.longest(index) as f32));
-    test.unheard();
+    // The photo comes to rest first, without the sharper file.
+    for _ in 0..30 {
+        test.unheard();
+    }
     let layers = test.viewer.layers(index);
     let [(Layer::Thumb(px), _)] = layers[..] else {
         panic!("expected a thumbnail, not {layers:?}");
@@ -4766,7 +4793,8 @@ impl Test {
             t.shared.progress().thumbs_done == 11 && t.viewer.scene().base.len() == 11
         });
         self.step = 0.2;
-        self.until("no notice", |t| t.titles().is_empty());
+        self.shared.dismiss_notices();
+        self.rest();
         self.step = 1.0 / 60.0;
         self.rest();
         let scene = self.viewer.scene();
@@ -5009,7 +5037,8 @@ impl Test {
             t.viewer.scene().base.len() == count && t.shared.progress().thumbs_left == 0
         });
         self.step = 0.2;
-        self.until("no notice", |t| t.titles().is_empty());
+        self.shared.dismiss_notices();
+        self.rest();
         self.step = 1.0 / 60.0;
         self.input(Input::Key(Key::Home));
         self.rest();
@@ -7931,7 +7960,10 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             test.frame();
         }
         let title = format!("1 new photo on “Card {id}”");
-        assert_eq!(test.titles(), [title.as_str()], "it waits for an answer");
+        assert!(
+            test.titles().contains(&title.as_str()),
+            "it waits for an answer"
+        );
         for button in [ONCE, ALWAYS, IGNORE] {
             let rect = test.viewer.target_rect(test.card() + button).unwrap();
             assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
@@ -7958,7 +7990,8 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
     test.shared.offer_camera(camera("d"), 5);
     test.rest();
     test.shared.camera_gone("d");
-    test.until("no question", |t| t.titles().is_empty());
+    test.shared.dismiss_notices();
+    test.rest();
 
     // In the settings, a device can be forgotten, and the question switched off.
     test.tap_control(Touch, SETTINGS);
@@ -9119,7 +9152,7 @@ fn a_file_can_be_gone_to_and_zooming_closes_the_menu() {
     assert!(shown.is_file(), "{shown:?}");
     let folder = shown.parent().unwrap().to_string_lossy().into_owned();
     let file = shown.to_string_lossy().into_owned();
-    for (kind, id, wanted) in [(Mouse, 1740, file), (Touch, 1741, folder)] {
+    for (kind, id, wanted) in [(Mouse, 1718, file), (Touch, 1719, folder)] {
         test.input(Input::Key(Key::Home));
         test.rest();
         test.input(Input::Secondary(test.viewer.photo_position(4)));

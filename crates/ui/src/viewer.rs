@@ -917,6 +917,8 @@ impl Viewer {
             self.first_tap = None;
         }
         self.screen.stir();
+        // Notices only count down while somebody is there.
+        shared.notices.used();
         if let Some(show) = &mut self.show {
             show.stir();
         }
@@ -970,7 +972,9 @@ impl Viewer {
                     }
                     if pointer.dragging {
                         let dy = pointer.last[1] - at[1];
-                        if self.finder.contains(pointer.start) {
+                        if shared.notices.contains(pointer.start) {
+                            shared.notices.scroll_by(dy);
+                        } else if self.finder.contains(pointer.start) {
                             self.finder.drawer.scroll_by(dy);
                         } else if self
                             .panel
@@ -1049,7 +1053,9 @@ impl Viewer {
                 }
             }
             Input::Wheel(at, notches) => {
-                if self.finder.contains(at) {
+                if shared.notices.contains(at) {
+                    shared.notices.scroll_by(-notches * 60.0 * self.scale);
+                } else if self.finder.contains(at) {
                     self.finder.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_panel(at) {
                     self.panel.drawer.scroll_by(-notches * 60.0 * self.scale);

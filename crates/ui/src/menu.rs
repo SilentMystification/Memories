@@ -164,8 +164,8 @@ pub const COPY_TEXT: Id = 1736;
 pub const COPY_FILES: Id = 1737;
 pub const COPY_JPEG: Id = 1738;
 pub const GO_TO_FILE: Id = 1739;
-pub const COPY_PATH: Id = 1740;
-pub const COPY_FOLDER: Id = 1741;
+pub const COPY_PATH: Id = 1718;
+pub const COPY_FOLDER: Id = 1719;
 /// One for each file, after that for all.
 pub const FILES: Id = 1760;
 /// More of them do not fit.

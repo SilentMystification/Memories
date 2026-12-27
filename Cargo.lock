@@ -1213,8 +1213,10 @@ dependencies = [
 name = "memories-nets"
 version = "0.2.0"
 dependencies = [
+ "memories-core",
  "memories-gpu",
  "memories-log",
+ "memories-scheduler",
  "rten",
  "rten-tensor",
 ]

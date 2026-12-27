@@ -1,5 +1,21 @@
 # Memory
 
+## 2026-12-27: notification shelf (branch `dev/notice-shelf`)
+The words of the user:
+- "The design principle here is that the notifications should never pile up and be annoying and always in view." No long run of them after being away. Tests must prove that.
+- A card goes into the shelf after 10 seconds. The time only runs while the user is there: the window in front and in use. The shelf is at the top, cards merge up into it, and it has a number badge for each color. Seeing one in the open shelf takes it off the number.
+- "Notifications persist until the user dismisses them in the shelf. they should survive relaunches but cease to exist when dismissed". They can be copied.
+- Only critical ones stay in view ("a library drive being disconnected, an import failing"). "This must not be overused by lower level errors".
+- More than 3 in view is not forbidden, only not useful.
+- With notifications off in the settings, there is no shelf, and nothing is collected: stored ones are removed.
+- "There" is any interaction: mouse, keyboard "or any other interaction with the program".
+- Error messages are written in Simplified Technical English (ASD-STE100), and must be accurate.
+- Push and merge into `main` are approved ("everything ends up in main by the time you are done"), for this session's work.
+
+Choices of the assistant, not yet confirmed: "there" means input in the last 5 seconds; 3 ordinary cards in view; 500 kept in the shelf; a disconnected folder, low space and a camera are not stored, as the program tells them again while they are true.
+
+A text job that waits for a busy graphics card was taken for stuck after 120 s (`nets/src/team.rs` calls `alive()` now). The message no longer says that the drive did not respond, as the cause is not known.
+
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
 ## 2026-12-27: JPEGs, copy keys and the progress indicator

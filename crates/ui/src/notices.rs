@@ -30,12 +30,21 @@ const ALL_WIDTH: f32 = 116.0;
 const NEVER: &str = "Never show again";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
-const NOTE_LINES: usize = 4;
+const NOTE_LINES: usize = 5;
 /// Seconds to appear, and to disappear.
 const OPENING: f64 = 0.24;
 const CLOSING: f64 = 0.16;
-/// Seconds that results stay. Problems stay until they are closed.
-const READING_TIME: f64 = 6.0;
+/// Seconds that a card is in view before it goes to the shelf.
+const READING_TIME: f64 = 10.0;
+/// Without a touch or a move for this long, nobody is taken to be there.
+const AWAY: f64 = 5.0;
+/// Seconds to go up into the shelf.
+const MERGE: f64 = 0.3;
+/// More cards than this are not in view by themselves. Older ones go to the shelf at once.
+/// Critical ones and questions are beside this.
+const AT_ONCE: usize = 3;
+/// So many are kept in the shelf.
+const HISTORY: usize = 500;
 /// More different problems than this are not worth remembering.
 const MAX_PROBLEMS: usize = 100;
 /// So many cards of one kind lie on top of each other, until the user wants to see them all.
@@ -46,6 +55,10 @@ const EDGES: usize = 2;
 /// With so many cards, one button closes all.
 const MANY: usize = 2;
 const DISMISS_ALL: Id = FIRST - 1;
+/// The button that opens the shelf.
+const SHELF: Id = FIRST - 2;
+/// Below that: one button for each kind, which dismisses all of it.
+const OF_KIND: Id = FIRST - 3;
 /// Identifier of the first close button.
 const FIRST: Id = 1 << 40;
 /// Added to that for the switch that silences a notice.
@@ -77,6 +90,8 @@ pub enum Kind {
     Warning,
     /// Something could not be done.
     Error,
+    /// The user has to look at this: it stays in view. Not for usual errors.
+    Critical,
     /// A part of the program itself does not work.
     Failure,
     /// The user has to decide something.
@@ -89,11 +104,38 @@ pub enum Kind {
 
 impl Kind {
     /// The icon tells them apart as well, for those who do not see all colors.
+    const ALL: [Self; 9] = [
+        Self::Critical,
+        Self::Failure,
+        Self::Error,
+        Self::Warning,
+        Self::Question,
+        Self::Success,
+        Self::Info,
+        Self::News,
+        Self::Memory,
+    ];
+
+    /// For all of a kind.
+    fn plural(self) -> &'static str {
+        match self {
+            Self::Critical => "critical",
+            Self::Failure => "failures",
+            Self::Error => "errors",
+            Self::Warning => "warnings",
+            Self::Question => "questions",
+            Self::Success => "done",
+            Self::Info => "info",
+            Self::News => "updates",
+            Self::Memory => "memories",
+        }
+    }
+
     fn icon(self) -> Icon {
         match self {
             Self::Info => Icon::Note,
             Self::Success => Icon::Check,
-            Self::Warning | Self::Error => Icon::Warning,
+            Self::Warning | Self::Error | Self::Critical => Icon::Warning,
             Self::Failure => Icon::Close,
             Self::Question => Icon::Help,
             Self::News => Icon::Star,
@@ -107,6 +149,7 @@ impl Kind {
             Self::Success => Tone::Green,
             Self::Warning => Tone::Orange,
             Self::Error => Tone::Red,
+            Self::Critical => Tone::Crimson,
             Self::Failure => Tone::DeepRed,
             Self::Question => Tone::Blue,
             Self::News => Tone::Violet,
@@ -215,8 +258,14 @@ struct Card {
     /// 0 is hidden, 1 completely visible.
     shown: f32,
     closing: bool,
-    /// Seconds until it closes by itself.
+    /// Seconds until it goes to the shelf.
     left: f64,
+    /// It is on its way there, and how far.
+    leaving: bool,
+    away: f32,
+    shelved: bool,
+    /// The user has had it in view in the shelf.
+    seen: bool,
     /// There was room for it in the last frame, and where.
     visible: bool,
     rect: Rect,
@@ -227,16 +276,54 @@ struct Card {
 }
 
 impl Card {
+    fn new(id: Id, topic: Topic, notice: Notice, names: Vec<String>) -> Self {
+        Self {
+            id,
+            topic,
+            place: Place::Own,
+            notice,
+            names,
+            never: false,
+            more: None,
+            camera: None,
+            shown: 0.0,
+            closing: false,
+            left: READING_TIME,
+            leaving: false,
+            away: 0.0,
+            shelved: false,
+            seen: false,
+            visible: false,
+            rect: Rect::default(),
+            height: [0.0; 2],
+            copied: COPIED,
+        }
+    }
+
     fn goal(&self) -> f32 {
         !self.closing as u32 as f32
     }
 
     fn is_counting(&self) -> bool {
-        let waits = matches!(self.more, Some(Offer::Install | Offer::Restart));
-        let broken = matches!(self.notice.kind, Kind::Error | Kind::Failure);
-        let lasts = matches!(self.topic, Topic::Folders | Topic::Space);
-        let stays = broken || lasts || self.camera.is_some() || waits;
-        self.visible && !self.closing && !stays
+        let there = !self.closing && !self.shelved && !self.leaving;
+        self.visible && there && self.notice.kind != Kind::Critical
+    }
+
+    /// Goes to the shelf, with a movement if it has been seen.
+    fn shelve(&mut self) {
+        if self.shown == 0.0 || !self.visible {
+            (self.shelved, self.leaving, self.away) = (true, false, 1.0);
+        } else {
+            self.leaving = true;
+        }
+    }
+
+    /// Title and note, for the clipboard.
+    fn text(&self) -> String {
+        match &*self.notice.note {
+            "" => self.notice.title.clone(),
+            note => format!("{}: {note}", self.notice.title),
+        }
     }
 }
 
@@ -270,6 +357,18 @@ pub struct Notices {
     pub pressed: Option<Offer>,
     /// What the user has said about a camera.
     pub answered: Option<(Camera, CameraAnswer)>,
+    /// The shelf is open.
+    open: bool,
+    /// Where it was drawn.
+    area: Rect,
+    scroll: f32,
+    overflow: f32,
+    /// Seconds since the user has last done something.
+    idle: f64,
+    /// Those of the last run are here.
+    restored: bool,
+    /// What is to be kept has changed.
+    changed: bool,
 }
 
 struct Ongoing {
@@ -328,13 +427,21 @@ impl Default for Notices {
             active: true,
             pressed: None,
             answered: None,
+            open: false,
+            area: Rect::default(),
+            scroll: 0.0,
+            overflow: 0.0,
+            idle: 0.0,
+            restored: false,
+            changed: false,
         }
     }
 }
 
 impl Notices {
     pub fn iter(&self) -> impl Iterator<Item = &Notice> {
-        let open = self.cards.iter().filter(|card| !card.closing);
+        let open = self.cards.iter();
+        let open = open.filter(|card| !card.closing && !self.off);
         open.map(|card| &card.notice)
     }
 
@@ -342,12 +449,29 @@ impl Notices {
         self.silenced.iter().any(|other| other == name)
     }
 
-    /// Whether there are notices at all. Those that are open go away with them.
+    /// Whether there are notices at all. Without them nothing is collected either, so there is
+    /// no shelf, and those that there were are gone.
     pub fn allow(&mut self, wanted: bool) {
         self.off = !wanted;
         if self.off {
-            self.cards.iter_mut().for_each(|card| card.closing = true);
+            self.open = false;
+            self.changed |= !self.cards.is_empty();
+            self.cards.clear();
         }
+    }
+
+    /// The user has done something, so is there.
+    pub fn used(&mut self) {
+        self.idle = 0.0;
+    }
+
+    /// The pointer is on the open shelf.
+    pub fn contains(&self, at: crate::Point) -> bool {
+        self.open && !self.off && self.area.contains(at)
+    }
+
+    pub fn scroll_by(&mut self, pixels: f32) {
+        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
     }
 
     /// Something goes on, until [`Notices::done`] or [`Notices::dismiss`].
@@ -387,16 +511,22 @@ impl Notices {
         let open = |card: &&Card| matches!(card.topic, Topic::Problem(_)) && !card.closing;
         let open = self.cards.iter().filter(open);
         let (count, known) = open.fold((0, false), |(count, known), card| {
-            (count + 1, known || card.topic == topic)
+            (
+                count + usize::from(!card.shelved),
+                known || card.topic == topic,
+            )
         });
         // The same problem often concerns many photos.
         if known || count >= MAX_PROBLEMS {
             return;
         }
+        // Its first sentence is the title.
+        let failure = text.strip_prefix(memories_engine::ENCOUNTERED);
         let (kind, title) = match memories_engine::is_failure(&text) {
-            true => (Kind::Failure, "A part of Memories failed"),
+            true => (Kind::Failure, "Memories had a failure"),
             false => (Kind::Error, "Something went wrong"),
         };
+        let text = failure.map_or_else(|| text.clone(), str::to_owned);
         self.told &= !self.active;
         if !self.told {
             self.tell_system(title, &text);
@@ -413,30 +543,88 @@ impl Notices {
         let title = title.to_owned();
         let notice = Notice { kind, title, note };
         let names = names.to_vec();
-        let same = |card: &&mut Card| card.topic == topic && !card.closing;
-        if let Some(card) = self.cards.iter_mut().find(same) {
-            card.left = READING_TIME;
+        // A result that is in the shelf stays there as it is, and so does a critical one that
+        // something less grave follows.
+        let results = matches!(
+            topic,
+            Topic::Import
+                | Topic::Bring
+                | Topic::Export
+                | Topic::Duplicates
+                | Topic::Lenses
+                | Topic::Returned
+                | Topic::Remove
+                | Topic::Change
+                | Topic::Lightroom
+                | Topic::Merge
+        );
+        let critical = notice.kind == Kind::Critical;
+        let same = |card: &&mut Card| {
+            let kept = card.shelved && results || card.notice.kind == Kind::Critical && !critical;
+            card.topic == topic && !card.closing && !kept
+        };
+        if let Some(card) = self.cards.iter_mut().rev().find(same) {
+            // The same news again does not come back into view.
+            if card.notice != notice {
+                (card.shelved, card.leaving, card.away) = (false, false, 0.0);
+                (card.seen, card.left) = (false, READING_TIME);
+                self.changed = true;
+            }
             (card.notice, card.names) = (notice, names);
             return;
         }
         self.last_id += 1;
-        self.cards.push(Card {
-            id: self.last_id,
-            topic,
-            place: Place::Own,
-            notice,
-            names,
-            never: false,
-            more: None,
-            camera: None,
-            shown: 0.0,
-            closing: false,
-            left: READING_TIME,
-            visible: false,
-            rect: Rect::default(),
-            height: [0.0; 2],
-            copied: COPIED,
+        self.cards
+            .push(Card::new(self.last_id, topic, notice, names));
+        self.changed = true;
+        self.limit();
+    }
+
+    /// Sends the oldest cards to the shelf, if there are too many.
+    fn limit(&mut self) {
+        self.stack();
+        let ordinary = |card: &&Card| {
+            let beside = matches!(card.notice.kind, Kind::Critical | Kind::Question);
+            let there = !card.closing && !card.shelved && !card.leaving;
+            there && card.place != Place::Below && !beside
+        };
+        let ids: Vec<Id> = self.cards.iter().filter(ordinary).map(|c| c.id).collect();
+        for id in ids.iter().take(ids.len().saturating_sub(AT_ONCE)) {
+            self.shelve(*id);
+        }
+        let shelved = self.cards.iter().filter(|card| card.shelved).count();
+        let mut over = shelved.saturating_sub(HISTORY);
+        self.cards.retain(|card| {
+            let drop = card.shelved && over > 0;
+            over -= drop as usize;
+            !drop
         });
+    }
+
+    /// A card and all below it.
+    fn stack_of(&self, id: Id) -> Vec<Id> {
+        let Some(top) = self.cards.iter().find(|card| card.id == id) else {
+            return Vec::new();
+        };
+        let (kind, place) = (discriminant(&top.topic), top.place);
+        let below = |card: &&Card| {
+            matches!(place, Place::Top(_))
+                && discriminant(&card.topic) == kind
+                && card.place == Place::Below
+                && !card.shelved
+        };
+        let mut ids: Vec<Id> = self.cards.iter().filter(below).map(|c| c.id).collect();
+        ids.push(id);
+        ids
+    }
+
+    fn shelve(&mut self, id: Id) {
+        for id in self.stack_of(id) {
+            if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
+                // Those below are not drawn, and go at once.
+                card.shelve();
+            }
+        }
     }
 
     /// A new version of the program, or one that was installed.
@@ -518,58 +706,57 @@ impl Notices {
     }
 
     fn close_topic(&mut self, topic: Topic) {
-        let mut cards = self.cards.iter_mut();
-        if let Some(card) = cards.find(|card| card.topic == topic) {
+        for card in self.cards.iter_mut().filter(|card| card.topic == topic) {
             card.closing = true;
+            self.changed = true;
         }
     }
 
     fn close(&mut self, id: Id) {
         if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
             card.closing = true;
+            self.changed = true;
             if matches!(card.topic, Topic::Problem(_)) {
                 self.seen.extend(card.names.iter().cloned());
             }
         }
     }
 
-    fn close_all(&mut self) {
+    pub(crate) fn close_all(&mut self) {
         let open = self.cards.iter().filter(|card| !card.closing);
         let ids: Vec<Id> = open.map(|card| card.id).collect();
         ids.into_iter().for_each(|id| self.close(id));
     }
 
+    /// Those that are not in the shelf.
+    fn close_shown(&mut self) {
+        let shown = |card: &&Card| !card.closing && !card.shelved;
+        let ids: Vec<Id> = self.cards.iter().filter(shown).map(|c| c.id).collect();
+        ids.into_iter().for_each(|id| self.close(id));
+    }
+
     /// Closes a card with all that are below it.
     fn close_stack(&mut self, id: Id) {
-        let Some(top) = self.cards.iter().find(|card| card.id == id) else {
-            return;
-        };
-        let (kind, place) = (discriminant(&top.topic), top.place);
-        let below = |card: &&Card| {
-            matches!(place, Place::Top(_))
-                && discriminant(&card.topic) == kind
-                && card.place == Place::Below
-        };
-        let mut ids: Vec<Id> = self
-            .cards
-            .iter()
-            .filter(below)
-            .map(|card| card.id)
-            .collect();
-        ids.push(id);
-        ids.into_iter().for_each(|id| self.close(id));
+        for id in self.stack_of(id) {
+            self.close(id);
+        }
     }
 
     /// Decides which cards lie on top of each other.
     fn stack(&mut self) {
         let mut kinds: HashMap<Discriminant<Topic>, (usize, Id)> = HashMap::new();
-        for card in self.cards.iter().filter(|card| !card.closing) {
+        let stacked = |card: &&Card| !card.closing && !card.shelved;
+        for card in self.cards.iter().filter(stacked) {
             let (count, last) = kinds.entry(discriminant(&card.topic)).or_default();
             (*count, *last) = (*count + 1, card.id.max(*last));
         }
         self.spread
             .retain(|kind| kinds.get(kind).is_some_and(|(count, _)| *count >= STACK));
-        for card in self.cards.iter_mut().filter(|card| !card.closing) {
+        self.cards
+            .iter_mut()
+            .filter(|card| card.shelved)
+            .for_each(|card| card.place = Place::Own);
+        for card in self.cards.iter_mut().filter(|c| !c.closing && !c.shelved) {
             let kind = discriminant(&card.topic);
             card.place = match kinds[&kind] {
                 (count, _) if count < STACK || self.spread.contains(&kind) => Place::Own,
@@ -577,7 +764,8 @@ impl Notices {
                 _ => Place::Below,
             };
         }
-        let open = self.cards.iter().filter(|card| !card.closing).count();
+        let open = |card: &&Card| !card.closing && (self.open || !card.shelved);
+        let open = self.cards.iter().filter(open).count();
         self.all[1] = (open >= MANY) as u32 as f32;
     }
 
@@ -611,24 +799,74 @@ impl Notices {
         }
     }
 
+    /// The notices of the last run, as [`Notices::take_to_keep`] gave them.
+    pub fn restore(&mut self, text: &str) {
+        if std::mem::replace(&mut self.restored, true) {
+            return;
+        }
+        let mut old = Vec::new();
+        for line in text.lines().take(HISTORY) {
+            let Some(mut card) = read_card(line) else {
+                continue;
+            };
+            // It may have been told again already.
+            let problem = matches!(card.topic, Topic::Problem(_));
+            if problem && self.cards.iter().any(|new| new.topic == card.topic) {
+                continue;
+            }
+            self.last_id += 1;
+            card.id = self.last_id;
+            old.push(card);
+        }
+        if self.off {
+            // What was stored goes as well.
+            self.changed |= !old.is_empty();
+            return;
+        }
+        self.cards.splice(0..0, old);
+    }
+
+    /// All that are not dismissed, to be kept for the next start. `None` if nothing has
+    /// changed, or if those of the last run are not here yet.
+    pub fn take_to_keep(&mut self) -> Option<String> {
+        if !self.restored || !std::mem::take(&mut self.changed) {
+            return None;
+        }
+        let open = self.cards.iter().filter(|card| !card.closing);
+        Some(open.filter_map(write_card).collect())
+    }
+
     /// Moves everything on by the time that has passed.
     pub fn update(&mut self, seconds: f64, interaction: &Interaction) {
         self.told &= !self.active;
-        // Nothing disappears while the user reads or aims at it.
+        self.idle += seconds;
+        // Nothing goes away while the user reads or aims at it, or is not there.
         let held = !self.active
+            || self.idle >= AWAY
             || self.cards.iter().any(|card| {
                 let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
                 let used = [interaction.pressed, interaction.focus];
                 let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
                 let used = used.iter().any(|id| own.contains(id));
-                hovered || used
+                card.visible && (hovered || used)
             });
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
+        let mut expired = Vec::new();
         for card in &mut self.cards {
             card.copied = (card.copied + seconds).min(COPIED);
             if card.is_counting() && !held {
-                card.left -= seconds;
-                card.closing = card.left <= 0.0;
+                // A frame after a long rest does not count for all of it.
+                card.left -= seconds.min(0.1);
+                if card.left <= 0.0 {
+                    expired.push(card.id);
+                }
+            }
+            if card.leaving {
+                card.away = (card.away + (seconds / MERGE) as f32).min(1.0);
+                if card.away == 1.0 {
+                    (card.leaving, card.shelved) = (false, true);
+                    self.changed = true;
+                }
             }
             let change = if card.closing {
                 -seconds / CLOSING
@@ -638,6 +876,9 @@ impl Notices {
             card.shown = (card.shown + change as f32).clamp(0.0, 1.0);
             let [height, goal] = &mut card.height;
             approach(height, *goal, step, 0.5);
+        }
+        for id in expired {
+            self.shelve(id);
         }
         // By the user or by themselves.
         for card in self.cards.iter_mut().filter(|card| card.closing) {
@@ -670,6 +911,7 @@ impl Notices {
             || self.cards.iter().any(|card| {
                 // What has no room does not move visibly.
                 card.closing
+                    || card.leaving
                     || card.visible
                         && (card.shown != card.goal() || card.height[0] != card.height[1])
             })
@@ -677,21 +919,31 @@ impl Notices {
 
     /// Frames are needed to count the time.
     pub fn is_waiting(&self) -> bool {
-        let waits = |card: &Card| card.copied < COPIED || card.is_counting() && self.active;
+        let here = self.active && self.idle < AWAY;
+        let waits = |card: &Card| card.copied < COPIED || card.is_counting() && here;
         self.cards.iter().any(waits)
     }
 
-    /// Draws the cards from the top right of `area` downwards. Returns the names of notices
-    /// that have closed and that the user does not want to see again.
+    /// Draws the shelf and the cards below it from the top right of `area` downwards. Returns
+    /// the names of notices that have closed and that the user does not want to see again.
     pub fn draw(&mut self, ui: &mut Widgets, area: Rect) -> Vec<String> {
         let s = ui.scale;
-        let width = (WIDTH * s).min(area.w);
-        let mut y = area.y;
-        let mut closed = None;
         let silence = std::mem::take(&mut self.unwanted);
+        let width = (WIDTH * s).min(area.w);
         self.stack();
+        let shelf = |card: &Card| !card.closing && card.shelved;
+        let has_shelf = self.cards.iter().any(shelf);
+        self.open &= has_shelf;
+        if self.off || width < NARROWEST * s {
+            self.cards.iter_mut().for_each(|card| card.visible = false);
+            return silence;
+        }
+        let left = area.x + area.w - width;
+        let mut y = area.y;
+        let mut out = Drawn::default();
         let mut close_all = false;
-        if self.all[0] > 0.0 && width >= NARROWEST * s {
+        let mut taken = 0.0;
+        if self.all[0] > 0.0 {
             let wide = ALL_WIDTH * s;
             let button = Rect::new(area.x + area.w - wide, y, wide, TARGET * s);
             ui.inert = self.all[1] == 0.0;
@@ -703,201 +955,500 @@ impl Notices {
             });
             ui.surface(button, 14.0);
             close_all = ui.button(DISMISS_ALL, button, None, "Dismiss all", false);
-            y += (TARGET + GAP) * s * self.all[0];
+            ui.inert = false;
+            ui.shapes.effect(Effect::NONE);
+            taken = (ALL_WIDTH + GAP) * s * self.all[0];
         }
-        let mut spread = None;
-        for card in &mut self.cards {
-            if card.place == Place::Below {
-                card.visible = false;
-                continue;
-            }
-            let count = match card.place {
-                Place::Top(count) => count,
-                _ => 1,
-            };
-            let stacked = count > 1;
-            let title = match card.topic {
-                Topic::Problem(_) if stacked => format!("{count} things went wrong"),
-                Topic::Camera(_) if stacked => format!("{count} cameras and cards"),
-                _ => card.notice.title.clone(),
-            };
-            let text_x = area.x + area.w - width + 44.0 * s;
-            let buttons = match card.names.is_empty() && !card.notice.note.is_empty() {
-                true if !stacked => 2.0,
-                _ => 1.0,
-            };
-            let text_width = width - (44.0 + buttons * TARGET) * s;
-            let note = &card.notice.note;
-            let lines = ui
-                .text
-                .wrapped(note, 13.0 * s, text_width.max(1.0), NOTE_LINES);
-            let text = TITLE_LINE + lines.len() as f32 * NOTE_LINE;
-            let button = match card.camera {
-                _ if stacked => TARGET + GAP,
-                Some(_) => 2.0 * (TARGET + GAP),
-                None if card.names.is_empty() => 0.0,
-                None => TARGET + GAP,
-            };
-            let height = text + button + 2.0 * PADDING;
-            card.height[1] = (height.max(TARGET + 4.0) * s).round();
-            if card.height[0] == 0.0 {
-                card.height[0] = card.height[1];
-            }
-            let rect = Rect::new(area.x + area.w - width, y, width, card.height[0]);
-            card.rect = rect;
-            card.visible = width >= NARROWEST * s && rect.y + rect.h <= area.y + area.h;
-            if !card.visible {
-                continue;
-            }
-            let shown = ease(card.shown);
-            ui.inert = card.closing;
-            ui.shapes.effect(Effect {
-                origin: [rect.x + rect.w, rect.y],
-                scale: 0.85 + 0.15 * shown,
-                opacity: shown,
-                turn: 0.0,
-            });
-            let edges = if stacked { EDGES } else { 0 };
-            for i in (1..=edges).rev().map(|i| i as f32) {
-                let below = Rect::new(rect.x, rect.y + i * EDGE * s, rect.w, rect.h);
-                let side = 1.5 * i * EDGE * s;
-                let below = Rect {
-                    x: below.x + side,
-                    w: below.w - 2.0 * side,
-                    ..below
+        // The shelf is at the top, and what goes into it moves up to here.
+        let header = Rect::new(left, y, width - taken, TARGET * s);
+        let leaving = self.cards.iter().any(|card| card.leaving);
+        if has_shelf || leaving {
+            self.draw_header(ui, header);
+        }
+        if has_shelf || leaving || self.all[0] > 0.0 {
+            y += (TARGET + GAP) * s;
+        }
+        if self.open {
+            let view = Rect::new(left, y, width, (area.y + area.h - y).max(0.0));
+            self.draw_shelf(ui, view, &mut out);
+        } else {
+            self.area = Rect::default();
+            for card in &mut self.cards {
+                if card.place == Place::Below || card.shelved {
+                    card.visible = false;
+                    continue;
+                }
+                let count = match card.place {
+                    Place::Top(count) => count,
+                    _ => 1,
                 };
-                ui.surface(below, 14.0);
+                let height = measure(ui, card, count, width);
+                let mut rect = Rect::new(left, y, width, height);
+                card.rect = rect;
+                card.visible = rect.y + rect.h <= area.y + area.h;
+                if !card.visible {
+                    continue;
+                }
+                let (shown, away) = (ease(card.shown), ease(card.away));
+                ui.inert = card.closing || card.leaving;
+                rect.y += (header.y - rect.y) * away;
+                ui.shapes.effect(Effect {
+                    origin: [rect.x + rect.w, rect.y],
+                    scale: (0.85 + 0.15 * shown) * (1.0 - 0.3 * away),
+                    opacity: shown * (1.0 - away),
+                    turn: 0.0,
+                });
+                draw_card(ui, card, rect, count, None, &mut out);
+                // Those below move up while it disappears.
+                let edges = if count > 1 { EDGES } else { 0 };
+                y += (card.height[0] + (edges as f32 * EDGE + GAP) * s) * shown * (1.0 - away);
             }
-            ui.surface(rect, 14.0);
-            let theme = ui.theme;
-            // The color says what kind of news it is, before anything is read.
-            let tone = theme.tone(card.notice.kind.tone());
-            ui.shapes.bordered(
-                rect,
-                14.0 * s,
-                alpha(tone, 0.035),
-                1.5 * s,
-                alpha(tone, 0.9),
-            );
-            let icon = card.notice.kind.icon();
-            // At the right, and beside the cross where that is there.
-            let crossed = !stacked && card.names.is_empty();
-            let can_copy = !stacked && !note.is_empty();
-            let title_y = rect.y + (PADDING + TITLE_LINE / 2.0) * s;
-            let title_y = if lines.is_empty() && button == 0.0 {
-                rect.center()[1]
-            } else {
-                title_y
-            };
-            let at = [rect.x + 24.0 * s, title_y];
-            icons::draw(ui.shapes, icon, at, 8.0 * s, 0.0, tone);
-            // Text does not stick out while the card grows.
-            ui.shapes.clip(Some(rect));
-            ui.label(&title, text_x, title_y, text_width, 15.0, 1.0);
-            for (i, line) in lines.iter().enumerate() {
-                let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
-                ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
-            }
-            ui.shapes.clip(None);
-            let target = TARGET * s;
-            if can_copy {
-                let left = rect.x + rect.w - (1.0 + crossed as u32 as f32) * target;
-                let icon = match card.copied < COPIED {
-                    true => Icon::Check,
-                    false => Icon::Copy,
-                };
-                let button = Rect::new(left, rect.y, target, target);
-                if ui.plain_button(card.id + COPY, button, icon) {
-                    card.copied = 0.0;
-                    self.to_copy = Some(format!("{title}: {note}"));
-                }
-            }
-            if stacked {
-                let (gap, inside) = (GAP * s, PADDING * s);
-                let low = rect.y + rect.h - inside - target;
-                let wide = DISMISS * s;
-                let right = rect.x + rect.w - inside - wide;
-                let button = Rect::new(right, low, wide, target);
-                if ui.button(card.id, button, None, "Dismiss", true) {
-                    closed = Some(card.id);
-                }
-                let button = Rect::new(right - gap - wide, low, wide, target);
-                if ui.button(card.id + SHOW, button, None, "Show all", false) {
-                    spread = Some(discriminant(&card.topic));
-                }
-            } else if card.names.is_empty() {
-                let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
-                if ui.plain_button(card.id, close, Icon::Close) {
-                    closed = Some(card.id);
-                }
-                if let Some(camera) = &card.camera {
-                    let (gap, inside) = (GAP * s, PADDING * s);
-                    let (left, wide) = (rect.x + inside, rect.w - 2.0 * inside);
-                    let half = (wide - gap) / 2.0;
-                    let low = rect.y + rect.h - inside - target;
-                    let up = low - gap - target;
-                    let mut answer = None;
-                    let once = Rect::new(left, up, wide, target);
-                    if ui.button(card.id + SHOW, once, None, "Import once", true) {
-                        answer = Some(CameraAnswer::Once);
-                    }
-                    let always = Rect::new(left, low, half, target);
-                    if ui.button(card.id + ALWAYS, always, None, "Always import", false) {
-                        answer = Some(CameraAnswer::Always);
-                    }
-                    let ignore = Rect::new(left + half + gap, low, half, target);
-                    if ui.button(card.id + IGNORE, ignore, None, "Ignore device", false) {
-                        answer = Some(CameraAnswer::Ignore);
-                    }
-                    if let Some(answer) = answer {
-                        self.answered = Some((camera.clone(), answer));
-                        closed = Some(card.id);
-                    }
-                }
-            } else {
-                // From the right, so that what is pressed most is where the cross would be.
-                let (gap, inside) = (GAP * s, PADDING * s);
-                let y = rect.y + rect.h - inside - target;
-                let mut right = rect.x + rect.w - inside;
-                let mut place = |width: f32| {
-                    right -= width * s + gap;
-                    Rect::new(right + gap, y, width * s, target)
-                };
-                let main = card.more.is_none();
-                if ui.button(card.id, place(DISMISS), None, "Dismiss", main) {
-                    closed = Some(card.id);
-                }
-                if let Some(more) = card.more {
-                    let (name, wide) = match more {
-                        Offer::Search(_) => ("Show", 72.0),
-                        Offer::Install => ("Install", 84.0),
-                        Offer::Restart => ("Restart", 84.0),
-                    };
-                    if ui.button(card.id + SHOW, place(wide), None, name, true) {
-                        self.pressed = Some(more);
-                        closed = Some(card.id);
-                    }
-                }
-                let left = rect.x + inside;
-                let switch = Rect::new(left, y, right - left, target);
-                if ui.small_switch(card.id + SILENCE, switch, NEVER, card.never) {
-                    card.never = !card.never;
-                }
-            }
-            // Those below move up while it disappears.
-            y += (card.height[0] + (edges as f32 * EDGE + GAP) * s) * shown;
         }
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
-        if let Some(id) = closed {
-            self.close_stack(id);
-        }
-        if close_all {
-            self.close_all();
-        }
-        self.spread.extend(spread);
+        self.finish(out, close_all);
         silence
     }
+
+    /// What has been pressed.
+    fn finish(&mut self, out: Drawn, close_all: bool) {
+        if let Some(id) = out.copy {
+            let ids = self.stack_of(id);
+            let cards = self.cards.iter().filter(|card| ids.contains(&card.id));
+            let texts: Vec<String> = cards.map(Card::text).collect();
+            self.to_copy = Some(texts.join("\n"));
+        }
+        if let Some(answer) = out.answered {
+            self.answered = Some(answer);
+        }
+        self.pressed = out.pressed.or(self.pressed);
+        if let Some(id) = out.closed {
+            self.close_stack(id);
+        }
+        if let Some(kind) = out.kind {
+            let of = |card: &&Card| !card.closing && card.notice.kind == kind;
+            let ids: Vec<Id> = self.cards.iter().filter(of).map(|c| c.id).collect();
+            ids.into_iter().for_each(|id| self.close(id));
+        }
+        if close_all {
+            match self.open {
+                true => self.close_all(),
+                false => self.close_shown(),
+            }
+        }
+        self.spread.extend(out.spread);
+    }
+
+    /// The button that opens the shelf, with how many of each kind are new in it.
+    fn draw_header(&mut self, ui: &mut Widgets, rect: Rect) {
+        let s = ui.scale;
+        ui.surface(rect, 14.0);
+        let (clicked, reaction) = ui.target(SHELF, rect);
+        let (rect, highlight) = ui.alive(rect, reaction);
+        let ink = ui.theme.ink;
+        ui.shapes.rounded(rect, 14.0 * s, alpha(ink, highlight));
+        let middle = rect.center()[1];
+        let icon = if self.open { Icon::Up } else { Icon::Down };
+        icons::draw(
+            ui.shapes,
+            icon,
+            [rect.x + 20.0 * s, middle],
+            7.0 * s,
+            0.0,
+            ink,
+        );
+        let mut right = rect.x + rect.w - 8.0 * s;
+        for kind in Kind::ALL.into_iter().rev() {
+            let count = self.unseen(kind);
+            if count == 0 {
+                continue;
+            }
+            let text = count.to_string();
+            let wide = ui.text.width(&text, 12.0 * s);
+            let badge = (wide + 10.0 * s).max(20.0 * s);
+            right -= badge;
+            let place = Rect::new(right, middle - 10.0 * s, badge, 20.0 * s);
+            let tone = ui.theme.tone(kind.tone());
+            ui.shapes.rounded(place, 10.0 * s, tone);
+            let dark = crate::theme::Color::from([0.05, 0.05, 0.08, 1.0]);
+            ui.text.draw(
+                ui.shapes,
+                &text,
+                right + (badge - wide) / 2.0,
+                middle,
+                12.0 * s,
+                dark,
+            );
+            right -= 4.0 * s;
+        }
+        let room = right - (rect.x + 36.0 * s);
+        if room >= ui.text.width("Notifications", 14.0 * s) {
+            ui.label("Notifications", rect.x + 36.0 * s, middle, room, 14.0, 0.9);
+        }
+        if clicked {
+            self.open = !self.open;
+            self.scroll = 0.0;
+        }
+    }
+
+    fn unseen(&self, kind: Kind) -> usize {
+        let new =
+            |card: &&Card| !card.closing && card.shelved && !card.seen && card.notice.kind == kind;
+        self.cards.iter().filter(new).count()
+    }
+
+    /// Everything that is not dismissed, newest first, in a list that scrolls.
+    fn draw_shelf(&mut self, ui: &mut Widgets, view: Rect, out: &mut Drawn) {
+        let s = ui.scale;
+        let (gap, target) = (GAP * s, TARGET * s);
+        self.area = view;
+        ui.surface(view, 14.0);
+        ui.clip(Some(view));
+        self.scroll = self.scroll.clamp(0.0, self.overflow);
+        let top = view.y - self.scroll;
+        let mut y = top + gap;
+        let kinds: Vec<Kind> = Kind::ALL
+            .into_iter()
+            .filter(|kind| {
+                let of = |card: &Card| !card.closing && card.notice.kind == *kind;
+                self.cards.iter().any(of)
+            })
+            .collect();
+        let half = (view.w - 3.0 * gap) / 2.0;
+        for (i, kind) in kinds.iter().enumerate() {
+            let x = view.x + gap + (i % 2) as f32 * (half + gap);
+            let rect = Rect::new(x, y + (i / 2) as f32 * (target + gap), half, target);
+            let label = format!("Dismiss {}", kind.plural());
+            if ui.button(OF_KIND - i as Id, rect, None, &label, false) {
+                out.kind = Some(*kind);
+            }
+        }
+        y += kinds.len().div_ceil(2) as f32 * (target + gap);
+        for card in self.cards.iter_mut().rev() {
+            // What is far from view keeps the height that it had.
+            let near = y < view.y + view.h && y + card.height[0].max(view.h) > view.y;
+            let height = match near || card.height[0] == 0.0 {
+                true => measure(ui, card, 1, view.w - 2.0 * gap),
+                false => card.height[0],
+            };
+            let rect = Rect::new(view.x + gap, y, view.w - 2.0 * gap, height);
+            card.rect = rect;
+            let inside = (rect.y + rect.h).min(view.y + view.h) - rect.y.max(view.y);
+            card.visible = inside > 0.0;
+            if card.visible {
+                if inside >= (rect.h / 2.0).min(view.h / 2.0) && !card.seen {
+                    card.seen = true;
+                    self.changed = true;
+                }
+                ui.inert = card.closing;
+                ui.shapes.effect(Effect {
+                    origin: [rect.x + rect.w, rect.y],
+                    scale: 1.0,
+                    opacity: if card.closing { ease(card.shown) } else { 1.0 },
+                    turn: 0.0,
+                });
+                draw_card(ui, card, rect, 1, Some(view), out);
+            }
+            y += height + gap;
+        }
+        ui.shapes.effect(Effect::NONE);
+        ui.inert = false;
+        ui.clip(None);
+        self.overflow = (y - top - view.h).max(0.0);
+    }
+}
+
+/// What was done with the cards that were drawn.
+#[derive(Default)]
+struct Drawn {
+    closed: Option<Id>,
+    spread: Option<Discriminant<Topic>>,
+    copy: Option<Id>,
+    kind: Option<Kind>,
+    pressed: Option<Offer>,
+    answered: Option<(Camera, CameraAnswer)>,
+}
+
+/// The part of `rect` that is inside of the view.
+fn within(rect: Rect, view: Option<Rect>) -> Rect {
+    let Some(view) = view else {
+        return rect;
+    };
+    let (x, y) = (rect.x.max(view.x), rect.y.max(view.y));
+    let right = (rect.x + rect.w).min(view.x + view.w);
+    let low = (rect.y + rect.h).min(view.y + view.h);
+    Rect::new(x, y, (right - x).max(0.0), (low - y).max(0.0))
+}
+
+fn title_of(card: &Card, count: usize) -> String {
+    let stacked = count > 1;
+    match card.topic {
+        Topic::Problem(_) if stacked => format!("{count} things went wrong"),
+        Topic::Camera(_) if stacked => format!("{count} cameras and cards"),
+        _ => card.notice.title.clone(),
+    }
+}
+
+/// The lines of the note, and the room for buttons below it.
+fn parts(ui: &mut Widgets, card: &Card, count: usize, width: f32) -> (Vec<String>, f32, f32) {
+    let s = ui.scale;
+    let stacked = count > 1;
+    let crossed = !stacked && card.names.is_empty();
+    let buttons = 1.0 + crossed as u32 as f32;
+    let text_width = width - (44.0 + buttons * TARGET) * s;
+    let lines = ui
+        .text
+        .wrapped(&card.notice.note, 13.0 * s, text_width.max(1.0), NOTE_LINES);
+    let button = match card.camera {
+        _ if stacked => TARGET + GAP,
+        Some(_) => 2.0 * (TARGET + GAP),
+        None if card.names.is_empty() => 0.0,
+        None => TARGET + GAP,
+    };
+    (lines, button, text_width)
+}
+
+/// How high the card is now, which grows and shrinks smoothly.
+fn measure(ui: &mut Widgets, card: &mut Card, count: usize, width: f32) -> f32 {
+    let (lines, button, _) = parts(ui, card, count, width);
+    let text = TITLE_LINE + lines.len() as f32 * NOTE_LINE;
+    let height = text + button + 2.0 * PADDING;
+    card.height[1] = (height.max(TARGET + 4.0) * ui.scale).round();
+    if card.height[0] == 0.0 {
+        card.height[0] = card.height[1];
+    }
+    card.height[0]
+}
+
+fn draw_card(
+    ui: &mut Widgets,
+    card: &mut Card,
+    rect: Rect,
+    count: usize,
+    view: Option<Rect>,
+    out: &mut Drawn,
+) {
+    let s = ui.scale;
+    let stacked = count > 1;
+    let title = title_of(card, count);
+    let text_x = rect.x + 44.0 * s;
+    let (lines, button, text_width) = parts(ui, card, count, rect.w);
+    let edges = if stacked { EDGES } else { 0 };
+    for i in (1..=edges).rev().map(|i| i as f32) {
+        let below = Rect::new(rect.x, rect.y + i * EDGE * s, rect.w, rect.h);
+        let side = 1.5 * i * EDGE * s;
+        let below = Rect {
+            x: below.x + side,
+            w: below.w - 2.0 * side,
+            ..below
+        };
+        ui.surface(below, 14.0);
+    }
+    ui.surface(rect, 14.0);
+    let theme = ui.theme;
+    // The color says what kind of news it is, before anything is read.
+    let tone = theme.tone(card.notice.kind.tone());
+    ui.shapes.bordered(
+        rect,
+        14.0 * s,
+        alpha(tone, 0.035),
+        1.5 * s,
+        alpha(tone, 0.9),
+    );
+    let icon = card.notice.kind.icon();
+    // At the right, and beside the cross where that is there.
+    let crossed = !stacked && card.names.is_empty();
+    let title_y = rect.y + (PADDING + TITLE_LINE / 2.0) * s;
+    let title_y = if lines.is_empty() && button == 0.0 {
+        rect.center()[1]
+    } else {
+        title_y
+    };
+    let at = [rect.x + 24.0 * s, title_y];
+    icons::draw(ui.shapes, icon, at, 8.0 * s, 0.0, tone);
+    // Text does not stick out while the card grows.
+    ui.shapes.clip(Some(within(rect, view)));
+    ui.label(&title, text_x, title_y, text_width, 15.0, 1.0);
+    for (i, line) in lines.iter().enumerate() {
+        let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
+        ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
+    }
+    ui.shapes.clip(view);
+    let target = TARGET * s;
+    let left = rect.x + rect.w - (1.0 + crossed as u32 as f32) * target;
+    let copy = match card.copied < COPIED {
+        true => Icon::Check,
+        false => Icon::Copy,
+    };
+    let button = Rect::new(left, rect.y, target, target);
+    if ui.plain_button(card.id + COPY, button, copy) {
+        card.copied = 0.0;
+        out.copy = Some(card.id);
+    }
+    // How long it stays in view.
+    if !card.shelved && card.notice.kind != Kind::Critical {
+        let share = (card.left / READING_TIME).clamp(0.0, 1.0) as f32;
+        let (inside, high) = (14.0 * s, 3.0 * s);
+        let y = rect.y + rect.h - high - 2.0 * s;
+        let bar = Rect::new(rect.x + inside, y, (rect.w - 2.0 * inside) * share, high);
+        ui.shapes.rounded(bar, high / 2.0, alpha(tone, 0.8));
+    }
+    if stacked {
+        let (gap, inside) = (GAP * s, PADDING * s);
+        let low = rect.y + rect.h - inside - target;
+        let wide = DISMISS * s;
+        let right = rect.x + rect.w - inside - wide;
+        let button = Rect::new(right, low, wide, target);
+        if ui.button(card.id, button, None, "Dismiss", true) {
+            out.closed = Some(card.id);
+        }
+        let button = Rect::new(right - gap - wide, low, wide, target);
+        if ui.button(card.id + SHOW, button, None, "Show all", false) {
+            out.spread = Some(discriminant(&card.topic));
+        }
+    } else if card.names.is_empty() {
+        let close = Rect::new(rect.x + rect.w - target, rect.y, target, target);
+        if ui.plain_button(card.id, close, Icon::Close) {
+            out.closed = Some(card.id);
+        }
+        if let Some(camera) = &card.camera {
+            let (gap, inside) = (GAP * s, PADDING * s);
+            let (left, wide) = (rect.x + inside, rect.w - 2.0 * inside);
+            let half = (wide - gap) / 2.0;
+            let low = rect.y + rect.h - inside - target;
+            let up = low - gap - target;
+            let mut answer = None;
+            let once = Rect::new(left, up, wide, target);
+            if ui.button(card.id + SHOW, once, None, "Import once", true) {
+                answer = Some(CameraAnswer::Once);
+            }
+            let always = Rect::new(left, low, half, target);
+            if ui.button(card.id + ALWAYS, always, None, "Always import", false) {
+                answer = Some(CameraAnswer::Always);
+            }
+            let ignore = Rect::new(left + half + gap, low, half, target);
+            if ui.button(card.id + IGNORE, ignore, None, "Ignore device", false) {
+                answer = Some(CameraAnswer::Ignore);
+            }
+            if let Some(answer) = answer {
+                out.answered = Some((camera.clone(), answer));
+                out.closed = Some(card.id);
+            }
+        }
+    } else {
+        // From the right, so that what is pressed most is where the cross would be.
+        let (gap, inside) = (GAP * s, PADDING * s);
+        let y = rect.y + rect.h - inside - target;
+        let mut right = rect.x + rect.w - inside;
+        let mut place = |width: f32| {
+            right -= width * s + gap;
+            Rect::new(right + gap, y, width * s, target)
+        };
+        let main = card.more.is_none();
+        if ui.button(card.id, place(DISMISS), None, "Dismiss", main) {
+            out.closed = Some(card.id);
+        }
+        if let Some(more) = card.more {
+            let (name, wide) = match more {
+                Offer::Search(_) => ("Show", 72.0),
+                Offer::Install => ("Install", 84.0),
+                Offer::Restart => ("Restart", 84.0),
+            };
+            if ui.button(card.id + SHOW, place(wide), None, name, true) {
+                out.pressed = Some(more);
+                out.closed = Some(card.id);
+            }
+        }
+        let left = rect.x + inside;
+        let switch = Rect::new(left, y, right - left, target);
+        if ui.small_switch(card.id + SILENCE, switch, NEVER, card.never) {
+            card.never = !card.never;
+        }
+    }
+}
+
+/// Topics whose notices are kept. The others are told again by the program while they hold.
+const KEPT: [(Topic, &str); 12] = [
+    (Topic::Update, "update"),
+    (Topic::Import, "import"),
+    (Topic::Bring, "bring"),
+    (Topic::Export, "export"),
+    (Topic::Duplicates, "duplicates"),
+    (Topic::Lenses, "lenses"),
+    (Topic::Returned, "returned"),
+    (Topic::Remove, "remove"),
+    (Topic::OnThisDay, "onthisday"),
+    (Topic::Change, "change"),
+    (Topic::Lightroom, "lightroom"),
+    (Topic::Merge, "merge"),
+];
+
+/// One line, its parts apart by tabs.
+fn write_card(card: &Card) -> Option<String> {
+    // Its button to install or restart only works in the run that told it.
+    if matches!(card.more, Some(Offer::Install | Offer::Restart)) {
+        return None;
+    }
+    let topic = match card.topic {
+        Topic::Problem(number) => format!("problem {number}"),
+        topic => KEPT.iter().find(|(kept, _)| *kept == topic)?.1.to_owned(),
+    };
+    let kind = Kind::ALL
+        .iter()
+        .position(|kind| *kind == card.notice.kind)?;
+    let plain = |text: &str| {
+        text.replace('\\', "\\\\")
+            .replace('\t', "\\t")
+            .replace('\n', "\\n")
+            .replace('\r', "")
+    };
+    Some(format!(
+        "{kind}\t{topic}\t{}\t{}\t{}\t{}\n",
+        card.seen as u8,
+        plain(&card.notice.title),
+        plain(&card.notice.note),
+        plain(&card.names.join("\n")),
+    ))
+}
+
+fn read_card(line: &str) -> Option<Card> {
+    let read = |text: &str| {
+        let mut out = String::new();
+        let mut letters = text.chars();
+        while let Some(letter) = letters.next() {
+            out.push(match letter {
+                '\\' => match letters.next()? {
+                    't' => '\t',
+                    'n' => '\n',
+                    other => other,
+                },
+                other => other,
+            });
+        }
+        Some(out)
+    };
+    let mut parts = line.split('\t');
+    let kind = *Kind::ALL.get(parts.next()?.parse::<usize>().ok()?)?;
+    let topic = parts.next()?;
+    let topic = match topic.strip_prefix("problem ") {
+        Some(number) => Topic::Problem(number.parse().ok()?),
+        None => KEPT.iter().find(|(_, name)| *name == topic)?.0,
+    };
+    let seen = parts.next()? == "1";
+    let title = read(parts.next()?)?;
+    let note = read(parts.next()?)?;
+    let names = read(parts.next()?)?;
+    let names = names.lines().map(str::to_owned).collect();
+    let mut card = Card::new(0, topic, Notice { kind, title, note }, names);
+    card.seen = seen;
+    if topic == Topic::OnThisDay {
+        card.more = Some(Offer::Search("is:onthisday"));
+    }
+    // A critical one stays in view until it is dismissed.
+    if kind != Kind::Critical {
+        (card.shelved, card.away) = (true, 1.0);
+    }
+    Some(card)
 }
 
 /// Title, and how far it is.
@@ -1029,14 +1580,20 @@ impl Activity {
         } else {
             "copied"
         };
+        let error = result.error.as_deref().unwrap_or_default();
+        let what = counted(result.failed, "photo");
+        let failed = format!("{what} could not be {done}");
+        // An import of which nothing came in needs the user. One photo among many does not.
+        if result.failed > 0 && result.photos == 0 {
+            let note = error.to_owned();
+            let title = &failed;
+            return notices.done(Topic::Bring, Kind::Critical, title, note, true, None);
+        }
         if result.failed > 0 {
-            let error = result.error.as_deref().unwrap_or_default();
-            let what = counted(result.failed, "photo");
-            notices.problem(&format!("{what} could not be {done}: {error}"));
+            notices.problem(&format!("{failed}: {error}"));
         }
         let mut notes = Vec::new();
         let title = match (result.photos, result.known) {
-            (0, 0) if result.failed > 0 => return,
             (0, 0) if how == Bring::Gather => "All photos are in the library".to_owned(),
             (0, 0) => "There are no photos in what you added".to_owned(),
             (0, _) => "All photos are in the library already".to_owned(),
@@ -1396,7 +1953,7 @@ impl Activity {
                 if new {
                     notices.tell_system(&title, note);
                     let names = [FOLDERS.to_owned()];
-                    notices.show(Topic::Folders, Kind::Warning, &title, note.into(), &names);
+                    notices.show(Topic::Folders, Kind::Critical, &title, note.into(), &names);
                 }
             }
             _ => {}
@@ -1765,9 +2322,23 @@ mod tests {
         notices.working(Topic::Import, "Work", String::new(), None);
         assert!(titles(&notices).is_empty());
         notices.allow(true);
+        assert!(titles(&notices).is_empty(), "nothing was collected");
         // It has not been seen.
         notices.problem("Two");
         assert_eq!(titles(&notices), ["Something went wrong"]);
+    }
+
+    #[test]
+    fn switching_them_off_empties_what_is_stored() {
+        let mut first = Notices::default();
+        first.restore("");
+        first.confirm("Done");
+        let text = first.take_to_keep().unwrap();
+        let mut off = Notices::default();
+        off.allow(false);
+        off.restore(&text);
+        assert!(titles(&off).is_empty());
+        assert_eq!(off.take_to_keep().as_deref(), Some(""));
     }
 
     #[test]
@@ -1817,7 +2388,7 @@ mod tests {
         assert_eq!(kind(&notices), Kind::Warning);
         notices.problem("IMG_1.jpg cannot be read");
         assert_eq!(kind(&notices), Kind::Error);
-        notices.problem("Memories failed to load texts. Everything else goes on");
+        notices.problem("Memories had a failure. It could not load texts. Other tasks continue.");
         assert_eq!(kind(&notices), Kind::Failure);
         notices.on_this_day(4);
         assert_eq!(kind(&notices), Kind::Memory);
@@ -1883,40 +2454,180 @@ mod tests {
         assert_eq!(told[0].note, "Three");
     }
 
-    #[test]
-    fn results_disappear_and_problems_stay() {
-        for rate in [10, 60, 144] {
-            let mut notices = Notices::default();
-            notices.done(
-                Topic::Import,
-                Kind::Success,
-                "Done",
-                String::new(),
-                false,
-                None,
-            );
-            notices.problem("Broken");
-            let interaction = Interaction::default();
-            let step = 1.0 / rate as f64;
-            let mut time = 0.0;
-            while titles(&notices).len() == 2 {
-                // As if both had been drawn.
-                notices
-                    .cards
-                    .iter_mut()
-                    .for_each(|card| card.visible = true);
-                notices.update(step, &interaction);
-                time += step;
-                // Without anyone to read it, it waits.
-                notices.active = !(2.0..5.0).contains(&time);
-                assert!(time < 20.0);
+    /// As if all that is not in the shelf had been drawn, for so many seconds.
+    fn pass(notices: &mut Notices, seconds: f64, there: bool) {
+        for _ in 0..(seconds * 20.0).round() as usize {
+            let shown = notices.cards.iter_mut();
+            shown.for_each(|card| card.visible = !card.shelved);
+            if there {
+                notices.used();
             }
-            let expected = READING_TIME + 3.0;
-            assert!((time - expected).abs() < 0.3, "{rate} fps: {time}");
-            (0..rate).for_each(|_| notices.update(step, &interaction));
-            assert_eq!(notices.cards.len(), 1);
-            assert_eq!(titles(&notices), ["Something went wrong"]);
+            notices.update(0.05, &Interaction::default());
         }
+    }
+
+    fn in_view(notices: &mut Notices) -> usize {
+        notices.stack();
+        let in_view = |card: &&Card| {
+            !card.closing && !card.shelved && !card.leaving && card.place != Place::Below
+        };
+        notices.cards.iter().filter(in_view).count()
+    }
+
+    fn shelved(notices: &Notices) -> usize {
+        notices.cards.iter().filter(|card| card.shelved).count()
+    }
+
+    fn result(notices: &mut Notices, title: &str) {
+        notices.confirm(title);
+    }
+
+    #[test]
+    fn a_card_goes_to_the_shelf_after_ten_seconds_with_somebody_there() {
+        let mut notices = Notices::default();
+        result(&mut notices, "Done");
+        notices.problem("Broken");
+        pass(&mut notices, 9.0, true);
+        assert_eq!((in_view(&mut notices), shelved(&notices)), (2, 0));
+        pass(&mut notices, 2.0, true);
+        assert_eq!((in_view(&mut notices), shelved(&notices)), (0, 2));
+        assert_eq!(notices.unseen(Kind::Success), 1);
+        assert_eq!(notices.unseen(Kind::Error), 1);
+        assert_eq!(titles(&notices).len(), 2, "nothing is lost");
+        assert!(!notices.is_waiting());
+    }
+
+    #[test]
+    fn cards_wait_while_nobody_is_there() {
+        let mut notices = Notices::default();
+        result(&mut notices, "Done");
+        // In the background, however much the pointer moves.
+        notices.active = false;
+        pass(&mut notices, 60.0, true);
+        assert_eq!(in_view(&mut notices), 1);
+        // In front, but left alone.
+        notices.active = true;
+        pass(&mut notices, 60.0, false);
+        assert_eq!(in_view(&mut notices), 1);
+        assert!(!notices.is_waiting(), "no frames are drawn for nobody");
+        pass(&mut notices, 11.0, true);
+        assert_eq!(in_view(&mut notices), 0);
+    }
+
+    #[test]
+    fn a_flood_never_fills_the_window() {
+        for active in [true, false] {
+            let mut notices = Notices {
+                active,
+                ..Default::default()
+            };
+            let (mut activity, _) = started();
+            for i in 0..300 {
+                notices.problem(&format!("Problem {i}"));
+                result(&mut notices, &format!("Change {i}"));
+                activity.duplicates_found(i, 0, &mut notices);
+                notices.on_this_day(i + 1);
+                activity.lenses_corrected([i, 0, 0], &mut notices);
+                assert!(in_view(&mut notices) <= AT_ONCE, "at step {i}");
+            }
+            assert!(shelved(&notices) <= HISTORY);
+            // And there is no long run of them afterwards.
+            notices.active = true;
+            pass(&mut notices, READING_TIME + 1.0, true);
+            assert_eq!(in_view(&mut notices), 0);
+        }
+    }
+
+    #[test]
+    fn only_what_is_critical_stays_and_usual_errors_are_not() {
+        let (mut activity, mut notices) = started();
+        notices.problem("IMG_1.jpg cannot be read");
+        notices.problem("Memories had a failure. It could not load texts. Other tasks continue.");
+        let partly = Brought {
+            photos: 5,
+            failed: 1,
+            ..Default::default()
+        };
+        activity.brought(Bring::Copy, &partly, &mut notices);
+        assert!(notices.iter().all(|notice| notice.kind != Kind::Critical));
+        let nothing = Brought {
+            failed: 5,
+            ..Default::default()
+        };
+        activity.brought(Bring::Copy, &nothing, &mut notices);
+        pass(&mut notices, 60.0, true);
+        let left: Vec<Kind> = notices
+            .cards
+            .iter()
+            .filter(|card| !card.shelved)
+            .map(|card| card.notice.kind)
+            .collect();
+        assert_eq!(left, [Kind::Critical]);
+    }
+
+    #[test]
+    fn they_are_kept_until_they_are_dismissed() {
+        let mut first = Notices::default();
+        first.restore("");
+        first.problem("Broken\twith\ttabs\nand lines \\ more");
+        result(&mut first, "Done");
+        let text = first.take_to_keep().unwrap();
+        assert_eq!(first.take_to_keep(), None, "nothing has changed");
+        let mut second = Notices::default();
+        assert_eq!(
+            second.take_to_keep(),
+            None,
+            "not before the old ones are here"
+        );
+        second.restore(&text);
+        assert_eq!(
+            second.iter().collect::<Vec<_>>(),
+            first.iter().collect::<Vec<_>>()
+        );
+        assert_eq!(in_view(&mut second), 0, "they do not come into view again");
+        let id = second.cards[0].id;
+        second.close(id);
+        let text = second.take_to_keep().unwrap();
+        let mut third = Notices::default();
+        third.restore(&text);
+        assert_eq!(titles(&third), ["Done"]);
+        third.close_all();
+        assert_eq!(third.take_to_keep().as_deref(), Some(""));
+        let mut broken = Notices::default();
+        broken.restore("nonsense\n99\tchange\t0\ta\tb\t\n2\tproblem x\t0\ta\tb\t");
+        assert!(titles(&broken).is_empty());
+    }
+
+    #[test]
+    fn a_card_and_the_shelf_copy_their_text() {
+        let mut notices = Notices::default();
+        notices.problem("It broke");
+        let id = notices.cards[0].id;
+        let out = Drawn {
+            copy: Some(id),
+            ..Default::default()
+        };
+        notices.finish(out, false);
+        assert_eq!(
+            notices.take_copy().as_deref(),
+            Some("Something went wrong: It broke")
+        );
+    }
+
+    #[test]
+    fn all_of_one_kind_can_be_dismissed() {
+        let mut notices = Notices::default();
+        for i in 0..5 {
+            notices.problem(&format!("Problem {i}"));
+            result(&mut notices, &format!("Change {i}"));
+        }
+        let out = Drawn {
+            kind: Some(Kind::Error),
+            ..Default::default()
+        };
+        notices.finish(out, false);
+        assert!(notices.iter().all(|notice| notice.kind == Kind::Success));
+        assert!(!titles(&notices).is_empty());
     }
 
     #[test]
@@ -1950,9 +2661,10 @@ mod tests {
             error: Some("a.jpg: full".into()),
             ..Default::default()
         });
-        assert!(failed.iter().any(|(title, note)| {
-            format!("{title} {note}").contains("1 photo could not be moved: a.jpg: full")
-        }));
+        assert_eq!(
+            failed,
+            [("1 photo could not be moved".into(), "a.jpg: full".into())]
+        );
         let nothing = told(Brought::default());
         assert_eq!(nothing[0].0, "There are no photos in what you added");
     }
