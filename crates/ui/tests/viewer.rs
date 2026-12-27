@@ -9286,7 +9286,7 @@ fn identical_devices_get_names_and_a_photo_has_one() {
     for name in ["Anna's iPhone", "Ben's iPhone"] {
         test.menu(Mouse, test.viewer.photo_position(0));
         // The entry "Device that took this photo".
-        test.tap_control(Mouse, 1770);
+        test.tap_control(Mouse, 1790);
         test.input(Input::Text(name.into()));
         test.input(Input::Key(Key::Enter));
         test.until("the name", |t| named(t, name));

@@ -206,7 +206,7 @@ pub const LENS: Id = 1725;
 pub const FIND_ORIGINAL: Id = 1728;
 pub const NOTE: Id = 1726;
 pub const STATUS: Id = 1727;
-pub const DEVICE_NAME: Id = 1770;
+pub const DEVICE_NAME: Id = 1790;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
 const CLOCK: Id = 1700;
