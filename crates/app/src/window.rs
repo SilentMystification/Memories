@@ -749,7 +749,7 @@ fn start_engine(
     });
     let engine = Engine::with_album(folder.to_owned(), GpuImport::Real, album, waker);
     if let Some(program) = crate::program() {
-        engine.set_program(memories_ui::VERSION, program);
+        engine.set_program(memories_ui::version(), program);
     }
     engine
 }

@@ -178,6 +178,7 @@ fn run() -> Result<(), String> {
 }
 
 fn open(arguments: Arguments) -> Result<(), String> {
+    memories_ui::set_version(env!("MEMORIES_BUILD"));
     let usual = default_data_dir();
     let chosen = arguments.data_dir.clone().or_else(|| usual.clone());
     let chosen = chosen.ok_or("no place to keep the library; use --data-dir")?;
@@ -196,7 +197,7 @@ fn open(arguments: Arguments) -> Result<(), String> {
     memories_log::set_levels(arguments.log);
     memories_log::fact(format!(
         "Memories {} on {} {}",
-        memories_ui::VERSION,
+        memories_ui::version(),
         std::env::consts::OS,
         std::env::consts::ARCH
     ));

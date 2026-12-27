@@ -779,7 +779,7 @@ impl Panel {
                 heading(ui, &mut y, "This computer");
                 let mut lines = vec![format!("Drawn by {}", shared.gpu)];
                 lines.extend(shared.importer.map(str::to_owned));
-                lines.push(format!("Memories {}", crate::VERSION));
+                lines.push(format!("Memories {}", crate::version()));
                 lines.push(format!(
                     "Catalog format {}",
                     memories_engine::CATALOG_FORMAT

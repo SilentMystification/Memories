@@ -51,6 +51,10 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The version comes from the last release and the commits since then.
+          fetch-depth: 0
+          filter: blob:none
       - run: rustup show active-toolchain || rustup toolchain install
       # Keeps the compiled dependencies. A branch finds those of its own earlier
       # builds, and those of a run that was started for `main`.

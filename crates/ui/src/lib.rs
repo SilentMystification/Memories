@@ -66,11 +66,17 @@ pub use text::{Fonts, Missing, More};
 pub use toolbar::SHORTCUTS as TOOLBAR;
 pub use viewer::{Action, Next, Viewer};
 
-/// Such as 0.2.3 for a release. GitHub makes the last number.
-pub const VERSION: &str = match option_env!("MEMORIES_VERSION") {
-    Some(version) => version,
-    None => concat!(env!("CARGO_PKG_VERSION"), "-local"),
-};
+static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+
+/// Such as 0.2.3 for a release. GitHub makes the last number. The program says it once at the
+/// start with [`set_version`], so that nothing here is compiled again for each commit.
+pub fn version() -> &'static str {
+    VERSION.get().unwrap_or(&env!("CARGO_PKG_VERSION"))
+}
+
+pub fn set_version(version: &'static str) {
+    let _ = VERSION.set(version);
+}
 
 /// Position in physical pixels from the top left.
 pub type Point = [f32; 2];
