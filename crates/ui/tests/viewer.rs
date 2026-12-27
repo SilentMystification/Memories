@@ -6530,6 +6530,8 @@ const CORRECT_LENS: u64 = 1723;
 const EDIT_GRAY: u64 = 4050;
 const EDIT_MORE: u64 = 4051;
 const EDIT_COMPARE: u64 = 4061;
+const SHOW_EDITED: u64 = 4064;
+const SHOW_ORIGINAL: u64 = 4065;
 const EDIT_CANCEL: u64 = 4062;
 const EDIT_DONE: u64 = 4063;
 const EDIT_CORNER: u64 = 4070;
@@ -6923,6 +6925,35 @@ fn colored_edges_are_the_same_in_the_editor() {
         let gray = apart(&outside, &outside, 1);
         assert!(color == 1 || gray > 12.0, "{color}: {gray}");
     }
+}
+
+#[test]
+fn a_changed_photo_can_be_seen_as_it_is_in_its_file() {
+    let Some(mut test) = Test::new() else { return };
+    test.open(4);
+    // Nothing to show of a photo that was not changed.
+    test.input(Input::Key(Key::Original));
+    test.rest();
+    assert!(test.viewer.editor().is_none() && !test.there(SHOW_ORIGINAL));
+
+    test.input(Input::Key(Key::Turn(true)));
+    test.until("the button", |t| t.there(SHOW_ORIGINAL));
+    test.tap_control(Touch, SHOW_ORIGINAL);
+    test.until("the file", |t| {
+        t.viewer.editor().is_some_and(|editor| editor.is_ready())
+    });
+    test.rest();
+    // It only looks: keys that change do nothing.
+    test.input(Input::Key(Key::Turn(true)));
+    let editor = test.viewer.editor().unwrap();
+    assert!(editor.only_original && !editor.is_changed());
+    test.tap_control(Mouse, SHOW_EDITED);
+    test.until("back", |t| t.viewer.editor().is_none());
+    test.until("the button again", |t| t.there(SHOW_ORIGINAL));
+    test.input(Input::Key(Key::Original));
+    assert!(test.viewer.editor().is_some());
+    test.input(Input::Key(Key::Original));
+    test.until("back", |t| t.viewer.editor().is_none());
 }
 
 #[test]

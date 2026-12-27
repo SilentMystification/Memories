@@ -1902,6 +1902,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             "r" => Key::Turn(true),
             "R" => Key::Turn(false),
             "c" | "C" => Key::Edit,
+            "b" | "B" => Key::Original,
             "a" | "A" => Key::Slides,
             "w" | "W" => Key::Map,
             "q" | "Q" => Key::Sort,

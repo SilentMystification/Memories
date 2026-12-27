@@ -84,6 +84,8 @@ pub enum Key {
     CopyJpeg,
     /// Gives other photos the changes that were copied in the menu.
     PasteEdit,
+    /// Shows the open photo as it is in its file, and back.
+    Original,
     /// Picks a photo, or rejects it.
     Flag(bool),
     /// `true` goes backwards.

@@ -31,6 +31,8 @@ pub const RESET: Id = 4060;
 pub const COMPARE: Id = 4061;
 pub const CANCEL: Id = 4062;
 pub const DONE: Id = 4063;
+/// Below a changed photo that is shown as it is in its file.
+pub const SHOW_EDITED: Id = 4064;
 /// Corners from the top left, clockwise, then the sides from the top, then the inside.
 pub const HANDLES: Id = 4070;
 const INSIDE: usize = 8;
@@ -162,6 +164,8 @@ pub struct Editor {
     /// The file cannot be read.
     pub failed: bool,
     comparing: bool,
+    /// Only looks at the file as it is, and changes nothing.
+    pub only_original: bool,
     /// The handle that is held, and the crop before it was moved.
     held: Option<(usize, [u16; 4])>,
     fade: Fade,
@@ -194,6 +198,7 @@ impl Editor {
             lens: None,
             failed: false,
             comparing: false,
+            only_original: false,
             held: None,
             fade: Fade::new(OPENING),
             leaving: None,
@@ -329,6 +334,14 @@ impl Editor {
         self.chosen = chosen.crop;
         // It is another place in the window, and nothing to follow.
         self.view = None;
+    }
+
+    /// Shows a changed photo as it is in its file, without any of the changes.
+    pub fn original(photo: PhotoId, whole: (u32, u32), edit: Edit) -> Self {
+        let mut own = Self::new(photo, whole, edit);
+        own.comparing = true;
+        own.only_original = true;
+        own
     }
 
     pub fn compare(&mut self, on: bool) {
@@ -596,6 +609,22 @@ impl Editor {
     pub fn draw(&mut self, ui: &mut Widgets, window: Rect, inside: Rect) -> Option<Verdict> {
         let s = ui.scale;
         ui.block(window);
+        if self.only_original {
+            let button = TARGET * s;
+            let height = button + 2.0 * PADDING * s;
+            let photo = Rect::new(inside.x, inside.y, inside.w, inside.h - height);
+            self.area = photo.inset((MARGIN * s).min(photo.w.min(photo.h) * 0.2));
+            self.aim();
+            if self.view.is_none() {
+                self.view = Some(self.goal);
+            }
+            self.draw_crop(ui, window);
+            let width = (PANEL * s).min(inside.w);
+            let x = inside.x + (inside.w - width) / 2.0;
+            let place = Rect::new(x, inside.y + inside.h - height + PADDING * s, width, button);
+            let back = ui.button(SHOW_EDITED, place, None, "Original. Show edited", true);
+            return back.then_some(Verdict::Cancel);
+        }
         let beside = inside.w > inside.h && inside.w >= 640.0 * s;
         let padding = PADDING * s;
         let rows = self.rows();

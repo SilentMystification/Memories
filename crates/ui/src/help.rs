@@ -80,6 +80,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["R", "Shift R"], "Turn right, or left"),
             (&["C"], "Crop, straighten, colors"),
             (&["Space"], "Before and after, while you change one"),
+            (&["B"], "The original of a changed photo, and back"),
             (&["Enter", "Esc"], "Done, or cancel"),
             (&["Ctrl C"], "Copy the file, to paste it elsewhere"),
             (&["Ctrl Shift C"], "Copy it as a JPEG file"),

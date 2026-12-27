@@ -8,6 +8,9 @@ use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{self, Choosing, Lasso, Way};
 use crate::dialog::{Ask, Dialog};
 use crate::editor::{self, Editor, Verdict};
+
+/// Below the open photo, if it was changed.
+pub const SHOW_ORIGINAL: crate::widgets::Id = 4065;
 use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
@@ -1986,6 +1989,19 @@ impl Viewer {
             return;
         };
         let focus = self.interaction.focus;
+        if editor.only_original {
+            match key {
+                Key::Tab(backwards) => self.interaction.move_focus(backwards),
+                Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+                Key::Enter | Key::Space if focus.is_some() => {
+                    self.interaction.clicked = focus;
+                    self.interaction.pointer = None;
+                }
+                Key::Escape | Key::Original => self.end_editing(shared, Verdict::Cancel),
+                _ => {}
+            }
+            return;
+        }
         match key {
             Key::Tab(backwards) => self.interaction.move_focus(backwards),
             Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
@@ -2083,6 +2099,23 @@ impl Viewer {
         self.copying = Some((self.cursor, true));
         self.show_message("Converting to JPEG…".into());
         shared.engine.as_jpeg(self.id, photos);
+    }
+
+    /// The changed photo that is open, if one is, so that its original can be looked at.
+    fn open_changed(&self) -> Option<usize> {
+        let index = self.fills()?;
+        let edit = self.scene.snapshot.photos.edit(self.scene.photo_id(index));
+        (!edit.is_none()).then_some(index)
+    }
+
+    fn open_original(&mut self, shared: &Shared, index: usize) {
+        self.open_editor(shared, index);
+        let photos = &self.scene.snapshot.photos;
+        if let Some(editor) = &mut self.editor {
+            let row = self.scene.layout.photos[index].row as usize;
+            let (photo, whole) = (editor.photo, photos.whole(row));
+            *editor = Editor::original(photo, whole, photos.edit(photo));
+        }
     }
 
     fn copy_edit(&mut self, shared: &mut Shared, index: usize) {
@@ -3758,6 +3791,12 @@ impl Viewer {
         if self.show.as_ref().is_some_and(Show::is_open) {
             return self.show_key(key);
         }
+        if key == Key::Original {
+            if let Some(index) = self.open_changed() {
+                self.open_original(shared, index);
+            }
+            return;
+        }
         if self.sorter().is_some() {
             return self.sort_key(shared, key);
         }
@@ -3879,6 +3918,8 @@ impl Viewer {
                     self.copy_as_jpeg(shared, index);
                 }
             }
+            // Taken above.
+            Key::Original => {}
             Key::PasteEdit => {
                 if let Some(index) = self.acted() {
                     self.paste_edit(shared, index);
@@ -5331,6 +5372,7 @@ impl Viewer {
         let recording = shared.is_recording();
         let has_timeline = self.has_timeline(shared);
         self.interaction.window = self.size;
+        let changed = self.open_changed();
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -5741,6 +5783,7 @@ impl Viewer {
         self.panel.overlay = on;
         let mut chosen = None;
         let mut wish = None;
+        let mut original = None;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let area = Rect::new(left, top, w - left - right, last - top);
@@ -5750,6 +5793,16 @@ impl Viewer {
             taken.push(self.library.rect());
             chosen = self.eyes.draw(&mut ui, area, &taken);
             wish = self.screen.draw(&mut ui, area, &taken);
+            if self.editor.is_none() && self.show.is_none() {
+                if let Some(index) = changed {
+                    let (width, height) = (220.0 * s, 48.0 * s);
+                    let x = area.x + (area.w - width) / 2.0;
+                    let place = Rect::new(x, area.y + area.h - height, width, height);
+                    if ui.button(SHOW_ORIGINAL, place, None, "Edited. Show original", false) {
+                        original = Some(index);
+                    }
+                }
+            }
         }
         self.panel.timeline = has_timeline;
         if self.help.drawer.is_visible() {
@@ -5851,6 +5904,9 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
+        if let Some(index) = original {
+            self.open_original(shared, index);
+        }
         if switched {
             // What it tells depends on them.
             self.renew_dialog(shared);
