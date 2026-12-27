@@ -19,6 +19,7 @@ mod imports;
 mod origins;
 mod pages;
 mod pairs;
+mod serials;
 mod shots;
 mod sources;
 mod texts;

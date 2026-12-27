@@ -9,6 +9,7 @@ use std::time::Instant;
 
 fn photo(path: &str) -> NewPhoto {
     NewPhoto {
+        serial: None,
         path: path.into(),
         raw: None,
         file_size: 1000,
@@ -1046,6 +1047,7 @@ fn measure_a_million_photos() {
     let photos: Vec<NewPhoto> = synthetic_catalog(1_000_000, 12, 1)
         .iter()
         .map(|p| NewPhoto {
+            serial: None,
             path: format!("{}/IMG_{:07}.jpg", p.taken / 86_400, p.id),
             taken: Some(p.taken),
             device: Some(format!("Camera {}", p.device)),
@@ -1190,6 +1192,7 @@ fn photos_are_looked_at_again_after_an_upgrade() {
     let catalog = Catalog::open(&path).unwrap();
     let folder = catalog.add_folder("/p".into()).wait().unwrap();
     let nothing = NewPhoto {
+        serial: None,
         device: None,
         ..photo("b.jpg")
     };
@@ -1841,4 +1844,44 @@ fn faces_and_what_the_user_said_about_them_are_kept() {
     assert_eq!(who(&c, faces[0][0]), None, "she was deleted");
     c.forget_faces(true).wait().unwrap();
     assert!(c.snapshot().photos.faces.is_empty());
+}
+
+#[test]
+fn each_camera_of_a_model_gets_a_name_that_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Catalog::open(&dir.path().join("c.db")).unwrap();
+    let folder = c.add_folder("/photos".into()).wait().unwrap();
+    let photo = |name: &str, serial: &str| NewPhoto {
+        serial: Some(serial.into()),
+        path: format!("{name}.jpg"),
+        raw: None,
+        file_size: 10,
+        modified: 1,
+        taken: None,
+        device: Some("Sony A7".into()),
+        location: None,
+        shot: Default::default(),
+        lens: None,
+        caption: None,
+        width: 6,
+        height: 4,
+        duration: 0,
+    };
+    let names = |c: &Catalog, id| {
+        let fields = c.snapshot().fields;
+        let has = fields.values.iter().filter(|v| v.photos.contains(&id));
+        has.map(|v| v.name.clone()).collect::<Vec<_>>()
+    };
+    let ids = c
+        .put_photos(folder, vec![photo("a", "1"), photo("b", "2")])
+        .wait()
+        .unwrap();
+    assert_eq!(names(&c, ids[0]), ["Sony A7 #1"]);
+    assert_eq!(names(&c, ids[1]), ["Sony A7 #2"]);
+    let fields = c.snapshot().fields;
+    let first = fields.values.iter().find(|v| v.name == "Sony A7 #1");
+    let first = first.unwrap().id;
+    c.rename_value(first, "Anna's", false).wait().unwrap();
+    let later = c.put_photos(folder, vec![photo("c", "1")]).wait().unwrap();
+    assert_eq!(names(&c, later[0]), ["Anna's"]);
 }

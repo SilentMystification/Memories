@@ -20,13 +20,14 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 6] = [
+const RELEASED: [(i64, u64); 7] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
     (27, 0x36341a4a81414e04),
     (28, 0x508ef615bef54c15),
     (29, 0x77af43642f846d43),
+    (30, 0x20faace7616375b2),
 ];
 
 /// FNV-1a.
@@ -47,6 +48,7 @@ fn fill(path: &Path) {
     let c = Catalog::open(path).unwrap();
     let folder = c.add_folder("/photos".into()).wait().unwrap();
     let photo = |name: &str| NewPhoto {
+        serial: (name == "a").then(|| "123".into()),
         path: format!("{name}.jpg"),
         raw: None,
         file_size: 1000 + name.as_bytes()[0] as u64,

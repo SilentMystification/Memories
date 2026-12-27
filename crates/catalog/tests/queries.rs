@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 fn photo(path: &str) -> NewPhoto {
     NewPhoto {
+        serial: None,
         path: path.into(),
         raw: None,
         file_size: 1000,
@@ -34,6 +35,7 @@ fn raw(path: &str, file_size: u64) -> RawFile {
 
 fn with_raw(path: &str, raw_path: &str) -> NewPhoto {
     NewPhoto {
+        serial: None,
         raw: Some(raw(raw_path, 30)),
         ..photo(path)
     }
@@ -183,6 +185,7 @@ fn files_of_the_same_size() {
     let (a, b) = (l.folder("/a"), l.folder("/b"));
     let ids = l.put(a, vec![photo("1"), photo("2"), photo("3")]);
     let other = NewPhoto {
+        serial: None,
         file_size: 1001,
         ..photo("4")
     };

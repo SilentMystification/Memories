@@ -229,6 +229,7 @@ mod tests {
         let catalog = Catalog::open(&dir.join(CATALOG)).unwrap();
         let folder = catalog.add_folder("/photos".into()).wait().unwrap();
         let photo = memories_catalog::NewPhoto {
+            serial: None,
             path: "a.jpg".into(),
             raw: None,
             file_size: 1,

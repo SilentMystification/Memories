@@ -22,6 +22,7 @@ fn listen(db: &mut Connection, seen: &Seen) {
 
 fn photo(path: &str) -> NewPhoto {
     NewPhoto {
+        serial: None,
         path: path.into(),
         raw: Some(RawFile {
             path: format!("{path}.nef"),

@@ -25,6 +25,8 @@ pub struct Metadata {
     /// Seconds since 1970 in the camera's local time.
     pub taken: Option<i64>,
     pub device: Option<String>,
+    /// The serial number of the body of the camera.
+    pub serial: Option<String>,
     /// Latitude and longitude in millionths of a degree.
     pub location: Option<[i32; 2]>,
     pub shot: Shot,
@@ -93,6 +95,7 @@ impl Metadata {
             location: location.or(video.location),
             shot: Shot::default(),
             lens: None,
+            serial: None,
             caption: None,
             adobe_rgb: false,
             duration: video.duration,
@@ -188,6 +191,7 @@ impl Metadata {
             orientation: 1,
             taken: None,
             device: None,
+            serial: None,
             location: None,
             shot: Shot::default(),
             lens: None,
@@ -213,6 +217,7 @@ impl Metadata {
         out.device = device_name(field(Tag::Make), field(Tag::Model));
         out.shot = shot(&field);
         out.lens = field(Tag::LensModel).and_then(|value| name(Some(value)));
+        out.serial = field(Tag::BodySerialNumber).and_then(|value| name(Some(value)));
         let gps = [
             Tag::GPSLatitudeRef,
             Tag::GPSLatitude,
@@ -438,6 +443,7 @@ mod tests {
             location: None,
             shot: Shot::default(),
             lens: None,
+            serial: None,
             caption: None,
             adobe_rgb: false,
             duration: 0,
@@ -559,6 +565,7 @@ mod tests {
             location: None,
             shot: Shot::default(),
             lens: None,
+            serial: None,
             caption: None,
             adobe_rgb: false,
             duration: 0,

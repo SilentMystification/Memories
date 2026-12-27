@@ -16,6 +16,7 @@ pub fn make(count: usize, data: &Path) {
     let photos = synthetic_catalog(count, 12, 1);
     for chunk in photos.chunks(10_000) {
         let new = chunk.iter().map(|p| NewPhoto {
+            serial: None,
             path: format!("{}/IMG_{:07}.jpg", p.taken / 86_400, p.id),
             raw: None,
             file_size: 5_000_000 + p.id % 1000,

@@ -1592,6 +1592,7 @@ impl Context {
             let new = chunk.iter().filter_map(|file| {
                 let photo = known.get(file.path.as_str())?;
                 Some(NewPhoto {
+                    serial: None,
                     path: file.path.clone(),
                     raw: None,
                     file_size: file.file_size,
@@ -2834,6 +2835,7 @@ fn new_photo(file: &FoundFile, metadata: Metadata) -> NewPhoto {
         modified: file.modified,
         taken: metadata.taken,
         device: metadata.device,
+        serial: metadata.serial,
         location: metadata.location,
         shot: metadata.shot,
         lens: metadata.lens,

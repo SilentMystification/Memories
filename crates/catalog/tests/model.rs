@@ -266,6 +266,7 @@ impl Random {
 
 fn photo(number: u32, modified: i64) -> NewPhoto {
     NewPhoto {
+        serial: None,
         path: format!("{number}.jpg"),
         raw: None,
         file_size: 1000,

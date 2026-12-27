@@ -51,6 +51,7 @@ impl Random {
     fn photo(&mut self) -> NewPhoto {
         let end = self.one(&["jpg", "png", "mp4", "mpo"]).unwrap();
         NewPhoto {
+            serial: None,
             path: format!("{}.{end}", self.below(6)),
             raw: self.maybe(Self::raw),
             file_size: 1000 + self.below(3) as u64,

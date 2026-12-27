@@ -4,15 +4,15 @@ use crate::columns::{
 };
 use crate::imports::Batch;
 use crate::{
-    clocks, edits, faces, facts, fields, graph, imports, origins, pairs, shots, sources, texts,
-    unions, Error,
+    clocks, edits, faces, facts, fields, graph, imports, origins, pairs, serials, shots, sources,
+    texts, unions, Error,
 };
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
 use memories_profile::scope;
 use rusqlite::functions::FunctionFlags;
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 30;
+pub(crate) const FORMAT: i64 = 31;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -144,6 +144,8 @@ pub struct NewPhoto {
     pub modified: i64,
     pub taken: Option<i64>,
     pub device: Option<String>,
+    /// The serial number of the camera, if its file says it.
+    pub serial: Option<String>,
     /// Latitude and longitude in millionths of a degree.
     pub location: Option<[i32; 2]>,
     pub shot: Shot,
@@ -299,6 +301,7 @@ impl Catalog {
                 edits::colored_edges(&db)?;
                 imports::add_ends(&db)?;
                 origins::upgrade(&db)?;
+                serials::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -331,6 +334,7 @@ impl Catalog {
                     edits::colored_edges,
                     imports::add_ends,
                     origins::upgrade,
+                    serials::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1341,6 +1345,8 @@ impl Writer {
         let mut captions = self.state.photos.captions.clone();
         let mut origins = self.state.photos.origins.clone();
         let mut rows = Vec::with_capacity(photos.len());
+        // New photos whose files say which camera it was, by the model and its number.
+        let mut bodies: BTreeMap<(u32, String), Vec<PhotoId>> = BTreeMap::new();
         let mut insert_device = self
             .db
             .prepare_cached("INSERT INTO device (name) VALUES (?1)")?;
@@ -1412,6 +1418,10 @@ impl Writer {
             let old = &self.state.photos;
             let row = old.position(PhotoId(id as u64));
             added += row.is_none() as usize;
+            if let (None, Some(device), Some(serial)) = (row, device, &photo.serial) {
+                let body = (device, serial.clone());
+                bodies.entry(body).or_default().push(PhotoId(id as u64));
+            }
             rows.push(Row {
                 id: PhotoId(id as u64),
                 folder,
@@ -1476,6 +1486,9 @@ impl Writer {
         let ids = rows.iter().map(|row| row.id).collect();
         let columns = Arc::make_mut(&mut self.state.photos);
         rows.into_iter().for_each(|row| columns.put(row));
+        for ((device, serial), photos) in bodies {
+            self.name_body(device, &serial, &photos)?;
+        }
         Ok(ids)
     }
 }
