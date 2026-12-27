@@ -16,7 +16,5 @@ jobs:
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with: { shared-key: probe }
-      - run: cargo test -p memories-ui --lib video -- --nocapture
+      - run: cargo test -p memories-ui --lib pictures_on -- --nocapture
         env: { RUST_BACKTRACE: 1, MEMORIES_REQUIRE_GPU: 1 }
-      - if: always()
-        run: cargo test -p memories-ui --test viewer -- a_video --nocapture

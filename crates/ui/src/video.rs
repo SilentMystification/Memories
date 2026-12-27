@@ -684,6 +684,20 @@ mod tests {
             colors.map(|(_, (a, b))| a.abs_diff(*b) as f32).sum::<f32>() / a.len() as f32
         };
         let same = apart(&pixels[0].0, &on_card[0].0);
+        let about = |pixels: &[u8]| {
+            let mean = |c: usize| {
+                pixels.iter().skip(c).step_by(4).map(|v| *v as f32).sum::<f32>()
+                    / (pixels.len() / 4) as f32
+            };
+            let row = 160 * 4;
+            let some = [0, 40, 80, 120].map(|x| pixels[row * 45 + x * 4..][..4].to_vec());
+            format!("{:?} {some:?} {}", [0, 1, 2, 3].map(mean), pixels.len())
+        };
+        for (what, all) in [("pixels", &pixels), ("card", &on_card)] {
+            for (at, (picture, _)) in all.iter().enumerate() {
+                eprintln!("{what} {at}: {}", about(picture));
+            }
+        }
         assert!(same < 2.0, "{same} apart");
         let other = apart(&on_card[1].0, &on_card[0].0);
         assert!(other > 2.0, "it stands still: {other}");
