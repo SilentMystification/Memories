@@ -19,9 +19,16 @@ const PERIOD: f64 = 300.0;
 /// they never reach farther than [`DRIFT`], for which the layout leaves room.
 const ALONG: f64 = 0.94;
 const ACROSS: f64 = 0.34;
-/// Photos larger than this many logical pixels get slower, so that what is seen
-/// moves equally fast at any zoom...
-const PHOTO_PX: f64 = 70.0;
+/// Photos of this many logical pixels move at the usual speed. Larger ones are slower, so
+/// that what is seen moves less the closer it is. Smaller ones are quicker, or a cloud would
+/// seem to stand still, as all in it moves by fewer pixels...
+const PHOTO_PX: f64 = 60.0;
+const SLOWER: f64 = 1.6;
+const QUICKEST: f64 = 2.5;
+/// Where photos have fewer pixels than the first, groups are this much quicker as well. That
+/// begins at the second.
+const CLOUD_PX: [f64; 2] = [16.0, 70.0];
+const CLOUDS: f64 = 2.2;
 /// ...and between these sizes they come to rest, because one is looked at.
 const RESTING_PX: [f64; 2] = [240.0, 520.0];
 /// While the drift comes to rest, photos begin to bob: so many logical pixels to every side,
@@ -246,7 +253,9 @@ impl Motion {
         let goal = self.breathing as u32 as f64;
         let most = seconds / BREATH_STARTS;
         self.depth += (goal - self.depth).clamp(-most, most);
-        let photos = step * (PHOTO_PX / px).min(1.0);
+        let photos = step * (PHOTO_PX / px).powf(SLOWER).min(QUICKEST);
+        let far = 1.0 - smooth((px - CLOUD_PX[0]) / (CLOUD_PX[1] - CLOUD_PX[0]));
+        let step = step * (1.0 + (CLOUDS - 1.0) * far);
         let drifting = !self.calm as u32 as f64;
         self.time = (self.time + photos * drifting).fract();
         self.breath_time = (self.breath_time + photos).fract();
@@ -601,8 +610,54 @@ mod tests {
         let expected = place(1000.0);
         for rate in [10.0, 30.0, 60.0, 144.0, 360.0] {
             let away = distance(place(rate), expected);
-            assert!(away < 0.005, "{away} at {rate} frames per second");
+            // Small photos go some units in this time.
+            assert!(away < 0.012, "{away} at {rate} frames per second");
         }
+    }
+
+    #[test]
+    fn less_moves_the_closer_the_user_is() {
+        // Pixels on the screen in a second, on average.
+        let speed = |px: f64| {
+            let (scene, mut camera) = (scene(), camera());
+            let now = camera.view.zoom * 0.83;
+            camera.zoom_now([400.0, 300.0], (px / now) as f32);
+            let mut motion = placed(&scene);
+            let mut last = places(&motion, &scene);
+            let mut way = 0.0;
+            for _ in 0..60 * 60 {
+                motion.update(&scene, &camera, 1.0, 1.0 / 60.0, false, None);
+                let now = places(&motion, &scene);
+                way += (0..16).map(|i| distance(now[i], last[i])).sum::<f64>() * camera.view.zoom;
+                last = now;
+            }
+            way / 60.0
+        };
+        let speeds = [60.0, 110.0, 200.0].map(speed);
+        assert!(speeds.is_sorted_by(|a, b| *b < 0.8 * a), "{speeds:?}");
+    }
+
+    #[test]
+    fn a_cloud_moves_more_the_further_away_it_is() {
+        let way = |px: f64| {
+            let (scene, mut camera) = (scene(), camera());
+            camera.show_all();
+            camera.jump();
+            let out = camera.view.zoom * 0.83 / px;
+            camera.zoom_now([400.0, 300.0], (1.0 / out) as f32);
+            let mut motion = placed(&scene);
+            let mut last = motion.group(0);
+            let mut way = 0.0;
+            for _ in 0..60 * 60 {
+                motion.update(&scene, &camera, 1.0, 1.0 / 60.0, false, None);
+                let now = motion.group(0);
+                way += distance(now, last);
+                last = now;
+            }
+            way
+        };
+        let [near, far] = [70.0, 14.0].map(way);
+        assert!(far > 1.8 * near, "{far} and {near}");
     }
 
     #[test]

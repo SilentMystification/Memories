@@ -4836,9 +4836,11 @@ impl Viewer {
             self.note_corner(index, pill);
             let at = pill.x + 7.0 * s;
             let middle = pill.center()[1];
+            let smooth = shared.preferences.smooth;
+            let (shapes, at) = (&mut self.shapes, [at, middle]);
             shared
                 .text
-                .draw(&mut self.shapes, &text, at, middle, size, theme.ink);
+                .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
     }
 
@@ -4892,10 +4894,12 @@ impl Viewer {
                 self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
             }
             let left = left + dots + between;
-            let shapes = &mut self.shapes;
+            // It moves with its photo, also between two pixels.
+            let smooth = shared.preferences.smooth;
+            let (shapes, at) = (&mut self.shapes, [left, middle]);
             shared
                 .text
-                .draw(shapes, &text, left, middle, size, theme.ink);
+                .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
     }
 
@@ -4995,9 +4999,10 @@ impl Viewer {
                 let shapes = &mut self.shapes;
                 shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
                 let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+                let (at, smooth) = ([left, middle], shared.preferences.smooth);
                 shared
                     .text
-                    .draw(shapes, &kind, left, middle, size, theme.ink);
+                    .draw_styled(shapes, &kind, at, size, theme.ink, Style::Regular, smooth);
                 self.note_corner(index, pill);
             }
         }
@@ -5870,6 +5875,14 @@ impl Viewer {
     #[doc(hidden)]
     pub fn corner_labels(&self) -> &[Rect] {
         &self.corners
+    }
+
+    /// For tests: whether there are letters between two pixels.
+    pub fn has_moving_letters(&self) -> bool {
+        self.shapes
+            .list
+            .iter()
+            .any(|shape| shape.is_moving_letter())
     }
 
     /// For tests: what was chosen for pictures for 3D, and from where they are seen, from -1

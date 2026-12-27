@@ -210,6 +210,13 @@ impl Shapes {
     }
 }
 
+impl Shape {
+    /// A letter that may be between two pixels.
+    pub fn is_moving_letter(&self) -> bool {
+        self.params[..2] == [GLYPH, 1.0]
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

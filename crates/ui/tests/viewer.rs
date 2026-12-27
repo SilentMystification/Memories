@@ -6044,6 +6044,8 @@ fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
     }
     assert!(longest(&test) < 290.0);
     test.until("it is ready", |t| t.viewer.video().duration == 3000);
+    // Its length is written on it, and moves with it, also between two pixels.
+    assert!(test.shared.preferences().smooth && test.viewer.has_moving_letters());
     for _ in 0..30 {
         test.frame();
     }

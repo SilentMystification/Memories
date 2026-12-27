@@ -161,8 +161,13 @@ impl Target {
                     .add(y * mapped.RowPitch as usize)
                     .cast_const();
                 let row = std::slice::from_raw_parts(row, width as usize * 4);
-                let pixels = row.as_chunks::<4>().0.iter();
-                rgba.extend(pixels.flat_map(|&[b, g, r, _]| [r, g, b, 255]));
+                // Copied first and changed then, which is many times as fast as one by one.
+                let from = rgba.len();
+                rgba.extend_from_slice(row);
+                for pixel in rgba[from..].as_chunks_mut::<4>().0 {
+                    let [b, g, r, _] = *pixel;
+                    *pixel = [r, g, b, 255];
+                }
             }
             device.context.Unmap(&self.read, 0);
         }
