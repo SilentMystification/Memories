@@ -5,6 +5,7 @@ use super::{open, start, text};
 use crate::jumps::{Jumps, Now, Step};
 use crate::player::{Ask, Next, Stage};
 use crate::Picture;
+use memories_log::warn;
 use std::path::Path;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
@@ -57,13 +58,19 @@ struct Device {
 impl Device {
     fn new(kind: D3D_DRIVER_TYPE) -> Result<Self> {
         let (mut device, mut context) = (None, None);
+        // The one that only uses the processor has no decoder, and on many systems it cannot be
+        // made at all if one is asked for. Media Foundation decodes without it then.
+        let flags = match kind == D3D_DRIVER_TYPE_WARP {
+            true => D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            false => D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+        };
         // SAFETY: all pointers are valid for the calls.
         unsafe {
             D3D11CreateDevice(
                 None,
                 kind,
                 HMODULE::default(),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                flags,
                 None,
                 D3D11_SDK_VERSION,
                 Some(&mut device),
@@ -248,12 +255,17 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
         (D3D_DRIVER_TYPE_HARDWARE, "Media Foundation on the GPU"),
         (D3D_DRIVER_TYPE_WARP, "Media Foundation on the processor"),
     ];
-    let mut why = String::new();
+    // The first reason counts. Those of the others are about what they are.
+    let mut why: Option<String> = None;
+    let mut failed = |name: &str, error: String| {
+        warn!("a video does not play with {name}: {error}");
+        why.get_or_insert(error);
+    };
     for (kind, name) in kinds {
         let device = match Device::new(kind) {
             Ok(device) => device,
             Err(error) => {
-                why = text(error);
+                failed(name, text(error));
                 continue;
             }
         };
@@ -261,10 +273,10 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
         match play_on(&device, path, stage, &mut wishes) {
             Outcome::End => return Ok(()),
             // Whatever the GPU cannot do, the processor may.
-            Outcome::Failed(error) => why = error,
+            Outcome::Failed(error) => failed(name, error),
         }
     }
-    Err(why)
+    Err(why.unwrap_or_default())
 }
 
 fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes) -> Outcome {

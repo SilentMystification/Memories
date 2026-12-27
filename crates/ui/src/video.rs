@@ -36,6 +36,8 @@ const LOUDER: f32 = 0.1;
 const MOST_OTHERS: usize = 3;
 /// A video is only opened once the user stays with it for so many seconds.
 const STAYING: f64 = 0.1;
+/// Seconds until a player has surely done what it was told.
+const ANSWER: f64 = 1.0;
 /// Once a video has shrunk to this share of where it began to play, it begins again if it
 /// grows.
 const LEFT: f32 = 0.8;
@@ -87,6 +89,9 @@ pub struct Screen {
     quiet: bool,
     player: Option<VideoPlayer>,
     state: VideoState,
+    /// The player was told to play or to stop, and has not done so yet. For so many seconds,
+    /// that counts more than what it says.
+    told_to_play: Option<(bool, f64)>,
     frame: Option<Frame>,
     /// Its longest side on the screen, as the player knows it.
     longest: u32,
@@ -270,6 +275,7 @@ impl Screen {
         let on = !self.state.playing;
         // At once, so that a second tap does the opposite.
         self.state.playing = on;
+        self.told_to_play = Some((on, ANSWER));
         self.ask(VideoAsk::Play(on));
     }
 
@@ -316,7 +322,14 @@ impl Screen {
         let Some(player) = &self.player else {
             return false;
         };
-        if let Some(state) = player.state() {
+        if let Some(mut state) = player.state() {
+            self.told_to_play = self.told_to_play.and_then(|(on, left)| {
+                let left = left - seconds;
+                (state.playing != on && state.error.is_none() && left > 0.0).then_some((on, left))
+            });
+            if let Some((on, _)) = self.told_to_play {
+                (state.playing, state.ended) = (on, state.ended && !on);
+            }
             if !state.decoder.is_empty() && state.decoder != self.state.decoder {
                 info!("a video is decoded by {}", state.decoder);
             }
@@ -564,6 +577,48 @@ mod tests {
         });
         let sizes: Vec<u32> = sizes.collect();
         assert_eq!(sizes, [384, 576, 864, 1296, 1944, 2916, 4374, 1296]);
+    }
+
+    #[test]
+    fn a_video_that_was_just_started_counts_as_playing() {
+        let Some(gpu) = Gpu::for_test() else { return };
+        // It answers late.
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let player = memories_engine::VideoPlayer::start(
+            || {},
+            move |stage| {
+                let _ = wait.recv();
+                stage.tell(|state| state.playing = true);
+                while stage.next(std::time::Duration::from_secs(9))
+                    != memories_engine::VideoNext::End
+                {}
+                Ok(())
+            },
+        );
+        let mut screen = Screen {
+            subject: Some((0, PhotoId(1))),
+            asked: true,
+            open: true,
+            player: Some(player.unwrap()),
+            ..Default::default()
+        };
+        let shrinker = Shrinker::new(&gpu);
+        screen.toggle();
+        for _ in 0..5 {
+            screen.update(&gpu, &shrinker, 100.0, 0.01, true);
+            assert!(screen.plays(), "it was only told a moment ago");
+        }
+        go.send(()).unwrap();
+        while screen.told_to_play.is_some() {
+            screen.update(&gpu, &shrinker, 100.0, 0.0, true);
+        }
+        assert!(screen.plays());
+        // One that never does it is not believed forever.
+        screen.toggle();
+        for _ in 0..3 {
+            screen.update(&gpu, &shrinker, 100.0, 0.9, true);
+        }
+        assert!(screen.plays(), "it goes on playing");
     }
 
     #[test]
