@@ -24,6 +24,16 @@ const ACROSS: f64 = 0.34;
 const PHOTO_PX: f64 = 70.0;
 /// ...and between these sizes they come to rest, because one is looked at.
 const RESTING_PX: [f64; 2] = [240.0, 520.0];
+/// While the drift comes to rest, photos begin to bob: so many logical pixels to every side,
+/// at any zoom, and turned by so many radians. They can be aimed at as if they stood still.
+const BOB_PX: f64 = 3.5;
+const BOB_LEAN: f64 = 0.011;
+/// That ends where one photo is larger than the window, as shares of its shorter side.
+const ALONE: [f64; 2] = [1.4, 1.8];
+/// Seconds in which it begins and ends.
+const BOB_STARTS: f64 = 0.5;
+/// The farthest that a photo is from its place, in photo units.
+pub const FARTHEST: f64 = DRIFT + 2.0 * BOB_PX * 0.83 / RESTING_PX[0];
 /// The same for what answers to the user.
 const CALM_PX: [f64; 2] = [140.0, 400.0];
 /// Groups with a larger radius get slower as well. More so, or everything in the
@@ -119,6 +129,17 @@ fn leaning(seed: u32, time: f64) -> f64 {
     (1.0 - ROCKING) * tilt(seed) + ROCKING * rocking
 }
 
+/// How a photo bobs at a time: sideways, up and down, and its angle, each from -1 to 1. Back
+/// and forth in 5 to 8 seconds. The same as `bob` in photos.wgsl.
+fn bob(seed: u32, time: f64) -> [f64; 3] {
+    let wave = |cycles: f64, start: f64| ((cycles * time + start / 128.0).fract() * TAU).sin();
+    [
+        0.5 * wave(37.0 + 2.0 * bits(seed, 21, 3), bits(seed, 7, 7)),
+        0.8 * wave(43.0 + 2.0 * bits(seed, 24, 3), bits(seed, 14, 7)),
+        wave(39.0 + 2.0 * bits(seed, 3, 3), bits(seed, 10, 7)),
+    ]
+}
+
 fn share(scene: &Scene) -> f64 {
     liveliness(scene.spacing as f64 / 100.0)
 }
@@ -162,6 +183,13 @@ pub struct Motion {
     pace: f64,
     /// How far a photo with the largest tilt is turned now, in radians.
     lean: f64,
+    /// The clock of the photos that bob, from 0 to 1 in units of [`PERIOD`].
+    bob_time: f64,
+    /// How much of it shows, from 0 to 1, and how far that is in photo units.
+    bobbing: f64,
+    bob_reach: f64,
+    /// The seed of the photo that the user looks at. It does not bob.
+    still: Option<u32>,
     /// Where the center of every group is now.
     groups: Vec<[f64; 2]>,
     /// Size of every group and all in it, as a share of the usual one.
@@ -177,6 +205,9 @@ impl Motion {
     /// the zoom: far out groups are seen to move, and further in photos. `held`
     /// stops the movement, for example during a flight. Returns whether anything
     /// moves.
+    ///
+    /// Up close, where all that has come to rest, photos bob a little. All but `focus`, the
+    /// one that the user looks at.
     pub fn update(
         &mut self,
         scene: &Scene,
@@ -184,6 +215,7 @@ impl Motion {
         scale: f32,
         seconds: f64,
         held: bool,
+        focus: Option<usize>,
     ) -> bool {
         // A typical photo is 0.83 long, for a diagonal of 1.
         let logical = |zoom: f64| zoom * 0.83 / scale as f64;
@@ -198,12 +230,16 @@ impl Motion {
         self.firm = (110.0 / px.max(1.0)).min(1.0) * (1.0 - calm);
         self.large = calm == 1.0;
 
+        // Never more pixels, also while everything else is held.
+        self.bob_reach = self.bob_reach.min(BOB_PX * scale as f64 / camera.view.zoom);
+        let bobs = !held && self.bob(scene, camera, scale, px, seconds, focus);
+
         let px = px.max(logical(camera.target().zoom));
         let resting = smooth((px - RESTING_PX[0]) / (RESTING_PX[1] - RESTING_PX[0]));
         let still = self.calm && !self.breathing && self.depth == 0.0;
         if held || resting == 1.0 || still {
             self.pace = 0.0;
-            return false;
+            return bobs;
         }
         self.pace = (self.pace + seconds / START).min(1.0);
         let step = self.pace * (1.0 - resting) * seconds / PERIOD;
@@ -223,6 +259,53 @@ impl Motion {
         }
         self.place(scene);
         true
+    }
+
+    /// Moves the photos on that bob. Returns whether any does.
+    fn bob(
+        &mut self,
+        scene: &Scene,
+        camera: &Camera,
+        scale: f32,
+        px: f64,
+        seconds: f64,
+        focus: Option<usize>,
+    ) -> bool {
+        let focus = focus.and_then(|index| Some(scene.base.get(index)?.seed));
+        let within = |[from, to]: [f64; 2], at: f64| smooth((at - from) / (to - from));
+        let window = camera.shortest_side() / scale as f64;
+        let near = within(RESTING_PX, px) * (1.0 - within(ALONE, px / window.max(1.0)));
+        // One that is alone in its window is looked at.
+        let stops = self.calm || scene.base.len() < 2 || self.still != focus;
+        let goal = if stops { 0.0 } else { near };
+        let most = seconds / BOB_STARTS;
+        self.bobbing += (goal - self.bobbing).clamp(-most, most);
+        if self.bobbing == 0.0 {
+            // Only now, so that nothing jumps.
+            self.still = focus;
+        }
+        self.bob_reach = self.bobbing * BOB_PX * scale as f64 / camera.view.zoom;
+        self.bob_time = (self.bob_time + seconds / PERIOD).fract();
+        self.bobbing > 0.0 || (near > 0.0 && stops && !self.calm && scene.base.len() > 1)
+    }
+
+    /// How far a photo is from its place because it bobs, and its angle.
+    fn bobbed(&self, seed: u32) -> [f64; 3] {
+        if self.bobbing == 0.0 || self.still == Some(seed) {
+            return [0.0; 3];
+        }
+        let [x, y, angle] = bob(seed, self.bob_time);
+        let lean = BOB_LEAN * self.bobbing;
+        [x * self.bob_reach, y * self.bob_reach, angle * lean]
+    }
+
+    /// For the shader: the clock of the photos that bob, how far they get and how much they
+    /// lean, and the seed of the one that does not, if there is one.
+    pub fn bobs(&self) -> ([f32; 4], [u32; 4]) {
+        let lean = BOB_LEAN * self.bobbing;
+        let bob = [self.bob_time, self.bob_reach, lean, 0.0].map(|v| v as f32);
+        let still = [self.still.unwrap_or(0), self.still.is_some() as u32, 0, 0];
+        (bob, still)
     }
 
     /// Lets a photo shake for a moment.
@@ -375,6 +458,8 @@ impl Motion {
         let photo = &scene.base[index];
         let [group_x, group_y] = self.group(photo.group as usize);
         let [x, y] = drift(photo.seed, self.time).map(|v| v * share(scene));
+        let [aside, up, _] = self.bobbed(photo.seed);
+        let (x, y) = (x + aside, y + up);
         let scale = self.scale(photo.group as usize);
         [
             group_x + (photo.x as f64 + x) * scale,
@@ -384,7 +469,9 @@ impl Motion {
 
     /// Angle by which a photo is turned now, clockwise in radians.
     pub fn angle(&self, scene: &Scene, index: usize) -> f64 {
-        self.lean * share(scene) * leaning(scene.base[index].seed, self.time) + self.shaken(index).0
+        let seed = scene.base[index].seed;
+        let tilted = self.lean * share(scene) * leaning(seed, self.time);
+        tilted + self.bobbed(seed)[2] + self.shaken(index).0
     }
 }
 
@@ -466,7 +553,7 @@ mod tests {
         let mut steps = Vec::new();
         const FRAMES: usize = 30 * 120;
         for _ in 0..FRAMES {
-            assert!(motion.update(&scene, &camera, 1.0, 1.0 / 30.0, false));
+            assert!(motion.update(&scene, &camera, 1.0, 1.0 / 30.0, false, None));
             let now = places(&motion, &scene);
             for i in 0..16 {
                 let away = distance(now[i], anchor(i));
@@ -507,7 +594,7 @@ mod tests {
             let (scene, camera) = (scene(), camera());
             let mut motion = placed(&scene);
             for _ in 0..(6.0 * rate) as u32 {
-                motion.update(&scene, &camera, 1.0, 1.0 / rate, false);
+                motion.update(&scene, &camera, 1.0, 1.0 / rate, false, None);
             }
             motion.photo(&scene, 3)
         };
@@ -522,20 +609,66 @@ mod tests {
     fn stands_still_up_close_and_while_held() {
         let (scene, mut camera) = (scene(), camera());
         let mut motion = placed(&scene);
-        motion.update(&scene, &camera, 1.0, 1.0, false);
+        motion.update(&scene, &camera, 1.0, 1.0, false, None);
         let before = places(&motion, &scene);
-        assert!(!motion.update(&scene, &camera, 1.0, 0.1, true));
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, true, None));
         camera.fly_to(-9.0, 0.0, 0.8, 0.6);
         // At once, so that the flight arrives where the photo is.
-        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false));
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
         assert_eq!(places(&motion, &scene), before);
+    }
+
+    #[test]
+    fn photos_bob_up_close_except_the_one_that_is_looked_at() {
+        let (scene, mut camera) = (scene(), camera());
+        let mut motion = placed(&scene);
+        // As large as the largest thumbnails, in pixels of the window.
+        let zoom = 520.0 / 0.83;
+        camera.view.zoom = zoom;
+        let run = |motion: &mut Motion, focus: Option<usize>, seconds: f64| {
+            let start = places(motion, &scene);
+            let mut widest = [[0f64; 2]; 16];
+            let mut step = 0f64;
+            let mut last = start.clone();
+            for _ in 0..(seconds * 60.0) as usize {
+                motion.update(&scene, &camera, 1.0, 1.0 / 60.0, false, focus);
+                let now = places(motion, &scene);
+                for i in 0..16 {
+                    let away = distance(now[i], start[i]) * zoom;
+                    widest[i][0] = widest[i][0].max(away);
+                    widest[i][1] = widest[i][1].max(motion.angle(&scene, i).abs());
+                    step = step.max(distance(now[i], last[i]) * zoom);
+                }
+                last = now;
+            }
+            assert!(step < 0.5, "it jumps by {step} pixels");
+            widest
+        };
+        for [away, angle] in run(&mut motion, None, 20.0) {
+            assert!((1.5..8.0).contains(&away), "{away} pixels");
+            assert!((0.005..0.02).contains(&angle), "{angle}");
+        }
+        // It comes to rest, and the others go on.
+        run(&mut motion, Some(3), 2.0);
+        let focused = run(&mut motion, Some(3), 20.0);
+        assert_eq!(focused[3], [0.0; 2]);
+        assert!((0..16).all(|i| i == 3 || focused[i][0] > 1.5));
+        // "Disable All Movement" is for this as well.
+        motion.calm = true;
+        run(&mut motion, Some(3), 1.0);
+        assert!(run(&mut motion, None, 2.0).iter().all(|w| *w == [0.0; 2]));
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
+        // Where one photo is larger than the window, nothing has to be drawn again.
+        motion.calm = false;
+        camera.view.zoom = 1200.0 / 0.83;
+        assert!(!motion.update(&scene, &camera, 1.0, 0.1, false, None));
     }
 
     #[test]
     fn photos_answer_more_strongly_the_more_the_user_does() {
         let (scene, camera) = (scene(), camera());
         let mut motion = placed(&scene);
-        motion.update(&scene, &camera, 1.0, 0.0, true);
+        motion.update(&scene, &camera, 1.0, 0.0, true, None);
         let mut widest = |strength: f64| {
             let still = motion.angle(&scene, 3);
             motion.shake(3, strength);
@@ -584,7 +717,7 @@ mod tests {
         let mut motion = placed(&scene);
         let mut widest = |px: f64, index: usize| {
             camera.view.zoom = px / 0.83;
-            motion.update(&scene, &camera, 1.0, 0.0, true);
+            motion.update(&scene, &camera, 1.0, 0.0, true, None);
             motion.hover(None, true);
             while motion.update_shakes(0.02) {}
             motion.hover(Some(index), true);
@@ -606,7 +739,7 @@ mod tests {
         let mut motion = placed(&scene);
         let mut lean = |px: f64| {
             camera.view.zoom = px / 0.83;
-            motion.update(&scene, &camera, 1.0, 0.0, true);
+            motion.update(&scene, &camera, 1.0, 0.0, true, None);
             let angles = (0..16).map(|i| motion.angle(&scene, i));
             angles.collect::<Vec<_>>()
         };

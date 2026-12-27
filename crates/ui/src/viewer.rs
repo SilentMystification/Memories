@@ -871,6 +871,9 @@ impl Viewer {
                     return;
                 }
                 let gesture = self.gestures.down(kind, id, at, time);
+                if self.gestures.count() == 2 {
+                    self.stops.pinch_begins();
+                }
                 self.gesture(shared, gesture, time);
             }
             Input::Move(kind, id, at) => {
@@ -1064,7 +1067,12 @@ impl Viewer {
 
     /// Fingers are followed exactly, until one of the stops of the photo below them.
     fn pinch(&mut self, at: Point, factor: f32, time: f64) {
-        if !self.stops.lets(factor, self.camera.target().zoom, time) {
+        let zoom = self.camera.target().zoom;
+        let lets = match self.gestures.count() > 1 {
+            true => self.stops.lets_fingers(factor, zoom, time),
+            false => self.stops.lets(factor, zoom, time),
+        };
+        if !lets {
             return;
         }
         let photo = self.photo_under(at).filter(|_| factor > 1.0);
@@ -3972,16 +3980,19 @@ impl Viewer {
         // Also one that is zoomed in on, or it would leave the mouse.
         let steady = self.focused.or(self.zooming_on.map(|(index, _)| index));
         let steady = steady.filter(|index| *index < self.scene.base.len());
+        let steady = steady.or_else(|| self.looked_at());
         let open_at = steady.map(|i| self.motion.photo(&self.scene, i));
         self.motion.calm = !shared.preferences.moves();
         self.motion.breathing = shared.preferences.breathes();
-        let drifting = self
-            .motion
-            .update(&self.scene, &self.camera, self.scale, seconds, held);
-        if let (true, Some(index), Some([x, y])) = (drifting, steady, open_at) {
+        let drifting =
+            self.motion
+                .update(&self.scene, &self.camera, self.scale, seconds, held, steady);
+        if let (Some(index), Some([x, y])) = (steady, open_at) {
             // An open photo stays in its place, and the others drift past it.
             let [new_x, new_y] = self.motion.photo(&self.scene, index);
-            self.camera.follow(1.0, [new_x - x, new_y - y]);
+            if [new_x, new_y] != [x, y] {
+                self.camera.follow(1.0, [new_x - x, new_y - y]);
+            }
         }
         let at = self.interaction.hover.filter(|at| {
             !self.gestures.is_active() && !self.interaction.covers(*at) && !self.is_single()
@@ -4197,6 +4208,7 @@ impl Viewer {
         let [time, lean, reach] = self.motion.globals(&self.scene);
         let marks = self.marks_strength(shared.preferences.settings.max_thumb.px());
         let [breath_time, breath] = self.motion.breath();
+        let (bob, still) = self.motion.bobs();
         let globals = Globals {
             size: self.size,
             scale: self.scale,
@@ -4223,6 +4235,8 @@ impl Viewer {
             glow: GLOW,
             far: [plan.fading, 0.0, 0.0, 0.0],
             months,
+            bob,
+            still,
         };
         let step = scope("frame: draw").of(plan.quads.len());
         let first = plan.quads.len() as u32;
@@ -4361,6 +4375,13 @@ impl Viewer {
         } else {
             Next::OnChange
         }
+    }
+
+    /// The photo in the middle, if it is as large as most of the window.
+    fn looked_at(&self) -> Option<usize> {
+        let index = self.photo_under([self.size[0] / 2.0, self.size[1] / 2.0])?;
+        let [w, h] = self.size_of(index);
+        (w.max(h) * self.camera.view.zoom >= 0.7 * self.camera.shortest_side()).then_some(index)
     }
 
     /// The photo that is open or fills most of the window, and its file for 3D.

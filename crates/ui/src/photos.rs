@@ -2,7 +2,7 @@
 //! images are missing.
 
 use crate::camera::{Camera, Movement};
-use crate::motion::Motion;
+use crate::motion::{Motion, FARTHEST};
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
 use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE};
@@ -10,8 +10,8 @@ use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
 use memories_engine::{
-    Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want, DRIFT,
-    TINY_LINE, TINY_LINE_BYTES,
+    Original, PhotoId, Scene, Shortage, Source, Thumb, ThumbSize, TinyLines, Want, TINY_LINE,
+    TINY_LINE_BYTES,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::debug;
@@ -1858,7 +1858,7 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
             return photos.into_iter().find(|&i| {
                 // Most are far away, and there can be a million.
                 let anchor = &scene.base[i];
-                let far = |to: f64, at: f32| (to - at as f64 * scale).abs() > 0.5 + DRIFT;
+                let far = |to: f64, at: f32| (to - at as f64 * scale).abs() > 0.5 + FARTHEST;
                 if far(x - group_x, anchor.x) || far(y - group_y, anchor.y) {
                     return false;
                 }
@@ -1897,7 +1897,7 @@ pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option
             let away = (x - group_x - anchor.x as f64 * scale)
                 .abs()
                 .max((y - group_y - anchor.y as f64 * scale).abs());
-            if away - DRIFT >= best.0 {
+            if away - FARTHEST >= best.0 {
                 continue;
             }
             let [photo_x, photo_y] = motion.photo(scene, i);

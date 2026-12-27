@@ -3270,7 +3270,7 @@ impl Test {
     }
 }
 
-/// A quick zoom leads to the photo, and only another one goes into it.
+/// One swipe leads to the photo at most, the next one to its own pixels, and then further.
 #[test]
 fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
     let Some(mut test) = Test::with_pixels() else {
@@ -3305,7 +3305,7 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
                 t.frame();
             });
         };
-        for _ in 0..16 {
+        for _ in 0..40 {
             turn(&mut test, 2);
         }
         if kind == "fingers" {
@@ -3329,12 +3329,27 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
         ];
         assert!(edges.iter().all(|edge| *edge > 0.0), "{kind}: {edges:?}");
         if kind == "fingers" {
-            // They hold it where they are.
+            // The next pinches lead further, however long the fingers rest on the way.
+            for expected in [900.0, 900.0 * 8.0] {
+                for i in 0..20 {
+                    turn(&mut test, if i == 12 { 40 } else { 2 });
+                }
+                for (id, side) in [(1, -390.0), (2, 390.0)] {
+                    test.input(Input::Up(Touch, id, [at[0] + side, at[1]]));
+                }
+                test.apart = 0.0;
+                (0..60).for_each(|_| {
+                    test.frame();
+                });
+                let [w, _] = sides(&test);
+                assert!((w - expected).abs() < 2.0, "{kind}: {w} and not {expected}");
+            }
             continue;
         }
-        assert!(edges[1] > 59.0 && edges[3] > 59.0, "clear of the buttons");
+        let clear = edges[1] > 59.0 && edges[3] > 59.0;
+        assert!(clear, "{kind}: not clear of the buttons: {edges:?}");
         // After a moment, to its own 900 pixels, and then far beyond.
-        for (expected, turns) in [(900.0, 9), (900.0 * 8.0, 14)] {
+        for (expected, turns) in [(900.0, 40), (900.0 * 8.0, 40)] {
             for _ in 0..turns {
                 turn(&mut test, 2);
             }
@@ -3344,24 +3359,36 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
             let [w, _] = sides(&test);
             assert!((w - expected).abs() < 2.0, "{kind}: {w} and not {expected}");
         }
-        // Whoever does not pause gets there as well, also with a trembling hand.
+        // A small swipe is a small zoom, and does not lead to a stop.
         test.input(Input::Key(Key::Home));
         test.rest();
-        for i in 0..150 {
-            match kind {
-                _ if i % 5 != 4 => turn(&mut test, 1),
-                "wheel" => test.input(Input::Wheel(at, -0.2)),
-                _ => test.input(Input::Magnify(at, 0.97)),
+        let [before, _] = sides(&test);
+        (0..2).for_each(|_| turn(&mut test, 2));
+        test.rest();
+        let grown = sides(&test)[0] / before;
+        assert!((1.3..1.8).contains(&grown), "{kind}: {grown}");
+        // Slow swipes with a trembling hand lead to the same places.
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let mut met = Vec::new();
+        for _ in 0..12 {
+            for i in 0..5 {
+                match kind {
+                    _ if i != 3 => turn(&mut test, 4),
+                    "wheel" => test.input(Input::Wheel(at, -0.1)),
+                    _ => test.input(Input::Magnify(at, 0.98)),
+                }
             }
+            (0..30).for_each(|_| {
+                test.frame();
+            });
+            met.push(sides(&test)[0].round());
         }
-        (0..60).for_each(|_| {
-            test.frame();
-        });
-        assert!(
-            sides(&test)[0] > 5000.0,
-            "{kind}: stuck at {:?}",
-            sides(&test)
-        );
+        let fit = met.iter().position(|side| (*side - w).abs() < 3.0);
+        let fit = fit.unwrap_or_else(|| panic!("{kind}: not at {w}: {met:?}"));
+        assert!((met[fit + 1] - 900.0).abs() < 3.0, "{kind}: {met:?}");
+        assert!(met[fit + 2] > 1200.0, "{kind}: {met:?}");
+        assert!(met[11] > 5000.0, "{kind}: stuck, {met:?}");
     }
 }
 

@@ -25,6 +25,10 @@ struct Globals {
     far: vec4f,         // How far every other photo has faded, 0 to 1.
     // First and last of the marked months, and how far all others have faded.
     months: vec4f,
+    // Photos that bob: clock, how far in photo units, largest angle. And the seed of the
+    // one that does not, with whether there is one.
+    bob: vec4f,
+    still: vec4u,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

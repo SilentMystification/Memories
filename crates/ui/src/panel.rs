@@ -1081,9 +1081,9 @@ impl Panel {
                     }
                     y += target + gap;
                 }
-                let toggle = Rect::new(left, y, width, 56.0 * s);
-                let name = "Read text in photos";
-                let note = "To search for it. On this computer only";
+                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
+                let name = "Text Recognition";
+                let note = "Using a local model that NEVER sends anything to the internet";
                 if ui.toggle(TEXTS, toggle, name, note, preferences.texts) {
                     let mut new = preferences.clone();
                     new.texts = !new.texts;

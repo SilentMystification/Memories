@@ -41,6 +41,10 @@ pub struct Globals {
     /// First and last of the marked months, as in the photos, and how far all others have
     /// faded, 0 to 1. The rest is unused.
     pub months: [f32; 4],
+    /// Photos that bob: their clock from 0 to 1, how far in photo units, and the largest angle.
+    pub bob: [f32; 4],
+    /// The seed of the photo that does not, and whether there is one.
+    pub still: [u32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.
