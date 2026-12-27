@@ -2,12 +2,18 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
-## Next: 2026-12-27
-The session in the cloud has ended its work. Begin from `main`; everything that is finished is there.
+## Next: 2026-12-27, evening, from the laptop to the cloud
+The session on the laptop has ended. Everything it finished is in `main`, also videos that stay on the graphics card. Begin from `main`.
 
-**Begun, to go on with first:**
-- **Videos stay on the graphics card**, branch `dev/video-on-card`. It runs on Windows with Direct3D 12 in software and all tests of playing pass, but the pictures are not the same as those that go through the processor (81 of 255 apart, `pictures_on_the_card_are_the_same_as_those_of_the_processor` in `ui/src/video.rs`). Do not merge it before that test passes. The last commit there prints the colors of both; its run on GitHub is "Probe" 52074999167. Remove `.github/workflows/probe.yml` before merging. Until then, videos of all formats are decoded by the card, but each picture goes to the processor and back, which is why 4K and MTS are slow.
-- **Sound of MTS videos**: an own decoder for Dolby Digital (AC-3), and giving it to Media Foundation as a second source beside the pictures. Not begun in code. Idea: Media Foundation gets the pictures as now, and the decoded sound as a WAV stream that is made while it is read, both as one source (`MFCreateAggregateSource`, through `IMFMediaEngineExtension`), so that it keeps them in time. The decoder can be compared with ffmpeg. Its tables are in the standard ATSC A/52, which the cloud could not download. The sound is hidden until then (`Hidden` in `video/src/mts.rs`).
+**How the user wants it:** push after each step, and ask before a new push to `main`. Run only the tests that a change concerns, and in the background.
+
+**Unfinished, to go on with:**
+- **Sound of MTS videos (AC-3):** the cloud session "Memories project MTS AC3 sound" does this, on `claude/mts-sound`. Merge `main` into it first: `video` changed. Until then the sound is hidden (`Hidden` in `video/src/mts.rs`).
+- **Lag while zooming into videos.** Videos that Windows plays no longer go through the processor. Whether that ends the lag was not tried by the user. The user says videos of JPEGs (our own decoder, `engine/src/video.rs`) must not lag either, wherever they are decoded. Nothing was measured: time the frames of a zoom (decoding, upload, mipmaps, the new sizes asked for at each step) before changing anything.
+- **A drive that is unplugged and comes back:** thumbnails that failed meanwhile stay in `Coordinator::failed` until a rescan or restart (`DrivesSeen` does not clear it, and a failed thumbnail does not send `FileGone`). Found by reading, not tried. A library folder on the unplugged drive was not looked at.
+- **Faster face recognition:** `Work::Faces` looks at 16 photos one after the other. Queue one job for each photo, as `ReadText` does. After that two settings, a most for the processor and for the graphics card, both 90% at first, 100% for no limit.
+- **Time correction for a group or batch** of photos. Not to be built before the user agrees to a shape. Proposed: "Correct the time…" on groups and chosen photos, by an offset or by the true time of one of them; that needs a new format of the catalog.
+- **Tests that fail on the laptop, with and without the latest work:** `menus_are_always_completely_on_the_screen` and `a_video_plays_pauses_and_goes_to_any_time` in `ui/tests/viewer.rs`. `photos_are_on_the_map_where_they_were_taken` failed once. Look whether the release of GitHub passed.
 
 **After that:**
 - RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
