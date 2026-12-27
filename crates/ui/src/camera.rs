@@ -49,6 +49,10 @@ pub struct Camera {
     size: [f32; 2],
     /// What everything is fitted into, around the middle, if that is not the whole window.
     room: Option<[f32; 2]>,
+    /// Kept free at each side and above and below by what is fitted into the window, in pixels.
+    margin: Option<[f32; 2]>,
+    /// The zoom at which the photo that is zoomed in on is shown pixel by pixel.
+    exact: f64,
     /// Canvas position that was zoomed around or flown to last.
     zoom_point: [f64; 2],
     /// Seconds for which a pinch counts as going on; negative when outwards.
@@ -108,6 +112,8 @@ impl Camera {
             frame: None,
             size,
             room: None,
+            margin: None,
+            exact: 0.0,
             zoom_point: [0.0; 2],
             pinching: 0.0,
             flying: false,
@@ -152,8 +158,9 @@ impl Camera {
         }
         let shortest = self.size[0].min(self.size[1]).max(1.0) as f64;
         let all = shortest / (2.2 * self.extent.max(0.5));
-        // Closest: a photo four times as large as the window.
-        (all * 0.6, (shortest * 5.0).max(all * 2.0))
+        // Closest: a photo four times as large as the window, or far beyond its own pixels.
+        let closest = (shortest * 5.0).max(self.exact * MAGNIFIED);
+        (all * 0.6, closest.max(all * 2.0))
     }
 
     /// Follows a finger or a dragged mouse exactly.
@@ -216,7 +223,8 @@ impl Camera {
         }
         let from = self.goal().view;
         let from_zoom = from.zoom;
-        let zoom = (from.zoom * factor as f64).min(self.limits().1);
+        // Exactly there, and not beyond it.
+        let zoom = (from.zoom * factor as f64).min(fit);
         let grown = zoom / from.zoom;
         // What is left of the way to the middle in pixels, if only the photo counted.
         let rest = (1.0 - zoom / fit).max(0.0) / (1.0 - from.zoom / fit).max(1e-9);
@@ -285,9 +293,23 @@ impl Camera {
         self.target.zoom = self.target.zoom.min(pixels / size[0].max(size[1]));
     }
 
-    fn fit(&self, width: f64, height: f64) -> f64 {
+    /// One can zoom in to several times this. See [`MAGNIFIED`].
+    pub fn set_exact(&mut self, zoom: f64) {
+        self.exact = zoom;
+    }
+
+    /// Room for the controls, which are at the edges of the window.
+    pub fn set_margin(&mut self, margin: [f32; 2]) {
+        self.margin = Some(margin);
+    }
+
+    /// The zoom at which something of this size fills the window, as far as the controls let
+    /// it.
+    pub fn fit(&self, width: f64, height: f64) -> f64 {
         let [w, h] = self.room.unwrap_or(self.size);
-        (w as f64 / width).min(h as f64 / height) * 0.9
+        let margin = self.margin.unwrap_or([w * 0.05, h * 0.05]);
+        let left = |side: f32, margin: f32| (side - 2.0 * margin.min(side * 0.1)) as f64;
+        (left(w, margin[0]) / width).min(left(h, margin[1]) / height)
     }
 
     /// Between seeing the whole photo and seeing its pixels as they are.

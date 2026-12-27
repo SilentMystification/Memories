@@ -7,7 +7,7 @@
 //! program looks through all fonts of the system on another thread: see [`More`].
 
 use crate::shape::Shapes;
-use crate::theme::Color;
+use crate::theme::{rgb, Color};
 use crate::Rect;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -75,6 +75,8 @@ const BOLD: u16 = u16::MAX;
 const ITALIC: u16 = u16::MAX - 1;
 /// The star that is drawn here, because few fonts have it.
 const STAR: u16 = u16::MAX - 2;
+/// Of stars, wherever they are. Readable on dark and on light ground.
+const GOLD: Color = rgb(0xF2B01E);
 
 #[derive(Clone)]
 struct Font {
@@ -1040,6 +1042,11 @@ impl Text {
                     glyph.rect.w,
                     glyph.rect.h,
                 );
+                // One that is only a place for a star is dim, and golden as well.
+                let color = match placed.slot {
+                    STAR => [GOLD[0], GOLD[1], GOLD[2], color[3]],
+                    _ => color,
+                };
                 shapes.glyph(rect, glyph.atlas, color, moving, glyph.colorful);
             }
         }

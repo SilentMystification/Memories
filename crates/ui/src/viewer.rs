@@ -71,6 +71,11 @@ const LONGEST_STEP: f64 = 0.25;
 /// A canvas dragged by more than this share of the window's shortest side in a
 /// second is passing photos, not looking at them.
 const DRAGGED_FAST: f64 = 0.5;
+/// After so many seconds without a turn of the wheel or a movement of the fingers, another
+/// zoom begins.
+const SAME_ZOOM: f64 = 0.3;
+/// Kept free by an opened photo beside it, and above and below, where the controls are.
+const MARGIN: [f32; 2] = [24.0, 70.0];
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 /// The processor should need far less for a frame. Then it is in the log.
@@ -333,6 +338,9 @@ pub struct Viewer {
     promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
+    /// A zoom has ended because a photo fills the window, and when the user last went on with
+    /// it.
+    zoom_stopped: Option<f64>,
     /// Files were asked for to copy them: where the menu was, and whether they are of several
     /// photos, which are copied without asking which.
     copying: Option<(Point, bool)>,
@@ -394,7 +402,11 @@ impl Viewer {
             tabs: Tabs::default(),
             now: 0.0,
             paused: true,
-            camera: Camera::new(size),
+            camera: {
+                let mut camera = Camera::new(size);
+                camera.set_margin(MARGIN.map(|side| side * scale));
+                camera
+            },
             seen: Camera::new(size).view,
             dragged_until: f64::MIN,
             loading: HashMap::new(),
@@ -445,6 +457,7 @@ impl Viewer {
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
+            zoom_stopped: None,
             copying: None,
             to_copy: Vec::new(),
             pointing: Pointing::default(),
@@ -479,6 +492,7 @@ impl Viewer {
         self.scale = scale;
         self.gestures.scale = scale;
         self.camera.resize(size);
+        self.camera.set_margin(MARGIN.map(|side| side * self.scale));
         if let Some(atlas) = &mut self.atlas {
             atlas.resize(size, scale);
         }
@@ -973,7 +987,7 @@ impl Viewer {
                 } else if self.over_arrivals(at) {
                     self.arrivals.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else {
-                    self.wheel(at, 1.25f32.powf(notches));
+                    self.wheel(at, 1.25f32.powf(notches), time);
                 }
             }
             Input::Scroll(dx, dy) if self.map().is_some() => {
@@ -1001,7 +1015,7 @@ impl Viewer {
                 }
             }
             Input::Magnify(..) if self.is_covered() => {}
-            Input::Magnify(at, factor) => self.camera.zoom_now(at, factor),
+            Input::Magnify(at, factor) => self.pinch(at, factor, time),
             Input::Secondary(at) => {
                 if !self.interaction.covers(at) {
                     self.gesture(shared, Gesture::LongPress(at), time);
@@ -1017,6 +1031,7 @@ impl Viewer {
             Input::Key(key) => {
                 trace!("key {key:?}");
                 self.zooming_on = None;
+                self.zoom_stopped = None;
                 self.key(shared, key);
             }
             Input::Text(text) => {
@@ -1029,14 +1044,68 @@ impl Viewer {
         }
     }
 
-    /// Zooms in on the photo under the mouse, and otherwise around the mouse.
-    fn wheel(&mut self, mut at: Point, factor: f32) {
-        if self.is_covered() {
+    /// Whether a zoom goes on. It stops where the photo fills the window, and once more where
+    /// each of its pixels has one of the window, until the user zooms in anew: a quick zoom
+    /// should lead to the photo and not into it.
+    fn zooms_on(&mut self, factor: f32, time: f64) -> bool {
+        let stopped = self.zoom_stopped.filter(|_| factor > 1.0);
+        // As long as it is still the same zoom.
+        self.zoom_stopped = stopped.filter(|last| time - last < SAME_ZOOM).map(|_| time);
+        self.zoom_stopped.is_none()
+    }
+
+    fn size_of(&self, index: usize) -> [f64; 2] {
+        let photo = &self.scene.base[index];
+        [photo.width as f64, photo.height as f64]
+    }
+
+    /// The zoom at which a photo is shown pixel by pixel.
+    fn exact_zoom(&self, index: usize) -> f64 {
+        let (width, height) = self.scene.photo_size(index);
+        width.max(height) as f64 / self.size_of(index)[0].max(self.size_of(index)[1])
+    }
+
+    /// The next zoom at which one that comes from here stops.
+    fn stop_after(&self, index: usize, zoom: f64) -> Option<f64> {
+        let [w, h] = self.size_of(index);
+        let (fit, exact) = (self.camera.fit(w, h), self.exact_zoom(index));
+        let exact = (exact > fit * 1.1).then_some(exact);
+        let stops = [Some(fit), exact].into_iter().flatten();
+        stops.into_iter().find(|stop| zoom < stop * 0.999)
+    }
+
+    /// Fingers are followed exactly, until one of the stops of the photo below them.
+    fn pinch(&mut self, at: Point, factor: f32, time: f64) {
+        if !self.zooms_on(factor, time) {
+            return;
+        }
+        let photo = self.photo_under(at).filter(|_| factor > 1.0);
+        let zoom = self.camera.view.zoom;
+        let stop = photo.and_then(|index| Some((index, self.stop_after(index, zoom)?)));
+        if let Some(index) = photo {
+            self.camera.set_exact(self.exact_zoom(index));
+        }
+        let Some((index, stop)) = stop.filter(|(_, stop)| zoom * factor as f64 >= stop * 0.999)
+        else {
+            return self.camera.zoom_now(at, factor);
+        };
+        self.camera.zoom_now(at, (stop / zoom) as f32);
+        let [w, h] = self.size_of(index);
+        if stop <= self.camera.fit(w, h) {
+            let [x, y] = self.motion.photo(&self.scene, index);
+            self.camera.fly_to(x, y, w, h);
+        }
+        self.zoom_stopped = Some(time);
+    }
+
+    /// Zooms in on the photo under the mouse or the closest one, and out around the mouse.
+    fn wheel(&mut self, mut at: Point, mut factor: f32, time: f64) {
+        if self.is_covered() || !self.zooms_on(factor, time) {
             return;
         }
         let near = 24.0 * self.scale;
         let same = |from: Point| (from[0] - at[0]).hypot(from[1] - at[1]) < near;
-        let closer = factor > 1.0 && !self.is_single();
+        let closer = factor > 1.0;
         let known = self.zooming_on.filter(|(_, from)| closer && same(*from));
         self.zooming_on = known.or_else(|| {
             // Nobody wants to see what is between photos.
@@ -1046,11 +1115,19 @@ impl Viewer {
             Some((photo.filter(|_| closer)?, at))
         });
         if let Some((index, _)) = self.zooming_on {
-            let photo = &self.scene.base[index];
-            let size = [photo.width as f64, photo.height as f64];
+            let size = self.size_of(index);
             let center = self.motion.photo(&self.scene, index);
-            if self.camera.zoom_on(at, center, size, factor) {
+            self.camera.set_exact(self.exact_zoom(index));
+            if !self.is_single() && self.camera.zoom_on(at, center, size, factor) {
+                let filled = self.camera.target().zoom >= self.camera.fit(size[0], size[1]) * 0.999;
+                self.zoom_stopped = filled.then_some(time);
                 return;
+            }
+            let zoom = self.camera.target().zoom;
+            let stop = self.stop_after(index, zoom);
+            if let Some(stop) = stop.filter(|stop| zoom * factor as f64 >= stop * 0.999) {
+                factor = (stop / zoom) as f32;
+                self.zoom_stopped = Some(time);
             }
             // It fills the window. Beside it, its edge is what is looked at.
             let (middle, zoom) = (
@@ -2075,9 +2152,12 @@ impl Viewer {
                 self.eyes.drag(dx / width.min(self.size[0]).max(1.0));
             }
             Gesture::Fling(..) if self.eyes.is_held() => {}
+            // Fingers that spread also move their middle. The photo stays where it has just
+            // come to rest.
+            Gesture::Pan(..) if self.zoom_stopped.is_some_and(|last| now - last < SAME_ZOOM) => {}
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
-            Gesture::Zoom(at, factor) => self.camera.zoom_now(at, factor),
+            Gesture::Zoom(at, factor) => self.pinch(at, factor, now),
             Gesture::Tap(at) => {
                 if self.close_arrival() || self.close_picker() || self.close_menu() {
                     // Tapping beside the menu only closes it.
@@ -3888,13 +3968,16 @@ impl Viewer {
             self.focused = None;
         }
         let held = moving || self.scene.base.is_empty() || self.gestures.is_active();
-        let open_at = self.focused.map(|i| self.motion.photo(&self.scene, i));
+        // Also one that is zoomed in on, or it would leave the mouse.
+        let steady = self.focused.or(self.zooming_on.map(|(index, _)| index));
+        let steady = steady.filter(|index| *index < self.scene.base.len());
+        let open_at = steady.map(|i| self.motion.photo(&self.scene, i));
         self.motion.calm = !shared.preferences.moves();
         self.motion.breathing = shared.preferences.breathes();
         let drifting = self
             .motion
             .update(&self.scene, &self.camera, self.scale, seconds, held);
-        if let (true, Some(index), Some([x, y])) = (drifting, self.focused, open_at) {
+        if let (true, Some(index), Some([x, y])) = (drifting, steady, open_at) {
             // An open photo stays in its place, and the others drift past it.
             let [new_x, new_y] = self.motion.photo(&self.scene, index);
             self.camera.follow(1.0, [new_x - x, new_y - y]);
@@ -4432,10 +4515,10 @@ impl Viewer {
         let pixels = pixels.0.max(pixels.1);
         // A small one has no more than its thumbnail.
         let stored = stored_size(max, pixels).px().min(pixels) as f32;
-        let fits = (self.size[0] / base.width).min(self.size[1] / base.height);
+        let fits = self.camera.fit(base.width as f64, base.height as f64) as f32;
         let fits = fits * base.width.max(base.height);
         // One that is enlarged by a double tap is as large as the thumbnail.
-        0.95 * stored.min(0.9 * fits)
+        0.95 * stored.min(fits)
     }
 
     /// A photo would cover this share of where a video begins to play, or more.

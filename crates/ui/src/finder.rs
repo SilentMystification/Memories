@@ -214,6 +214,8 @@ impl Finder {
             find = answer.map(Find::Answer);
             column.y = end;
         }
+        // The groups are beside both, if there is room.
+        find = find.or(filters(ui, &mut column, text, snapshot));
         let mut lowest = column.y;
         if two {
             column = Column {
@@ -222,7 +224,6 @@ impl Finder {
                 y: top,
             };
         }
-        find = find.or(filters(ui, &mut column, text, snapshot));
         find = find.or(grouping(ui, &mut column, preferences, snapshot));
         lowest = lowest.max(column.y);
         self.content = lowest - top;

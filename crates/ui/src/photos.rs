@@ -497,7 +497,7 @@ pub fn absent(size: [f32; 2], pixels: (u32, u32), max: ThumbSize, window: [f32; 
     };
     // Large thumbnails can be more than there is room for.
     let fits = (window[0] / size[0].max(1.0)).min(window[1] / size[1].max(1.0)) * longest;
-    let limit = (stored as f32).min(fits * 0.9);
+    let limit = (stored as f32).min(fits * 0.8);
     let t = ((longest / limit.max(1.0) - 0.75) / 0.2).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }

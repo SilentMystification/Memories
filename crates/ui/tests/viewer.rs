@@ -41,6 +41,8 @@ const NOTICES: u64 = 1 << 40;
 const SILENCE: u64 = 1 << 32;
 
 struct Test {
+    /// Half the distance of two fingers.
+    apart: f32,
     photos: std::path::PathBuf,
     shared: Shared,
     viewer: Viewer,
@@ -162,6 +164,7 @@ impl Test {
         shared.any_space = true;
         let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
+            apart: 0.0,
             photos,
             shared,
             viewer,
@@ -3267,6 +3270,106 @@ impl Test {
     }
 }
 
+/// A quick zoom leads to the photo, and only another one goes into it.
+#[test]
+fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let sides = |t: &Test| {
+        let base = &t.viewer.scene().base[4];
+        [base.width, base.height].map(|side| side * t.viewer.view().zoom as f32)
+    };
+    for kind in ["wheel", "trackpad", "fingers"] {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        let at = test.viewer.photo_position(4);
+        let turn = |t: &mut Test, frames: usize| {
+            match kind {
+                "wheel" => t.input(Input::Wheel(at, 1.0)),
+                "trackpad" => t.input(Input::Magnify(at, 1.2)),
+                _ => {
+                    // Two fingers that move apart, without letting go.
+                    let [x, y] = at;
+                    if t.apart == 0.0 {
+                        t.input(Input::Down(Touch, 1, [x - 10.0, y]));
+                        t.input(Input::Down(Touch, 2, [x + 10.0, y]));
+                        t.apart = 10.0;
+                    }
+                    t.apart = (t.apart * 1.2).min(390.0);
+                    t.input(Input::Move(Touch, 1, [x - t.apart, y]));
+                    t.input(Input::Move(Touch, 2, [x + t.apart, y]));
+                }
+            }
+            (0..frames).for_each(|_| {
+                t.frame();
+            });
+        };
+        for _ in 0..40 {
+            turn(&mut test, 2);
+        }
+        if kind == "fingers" {
+            for (id, side) in [(1, -390.0), (2, 390.0)] {
+                test.input(Input::Up(Touch, id, [at[0] + side, at[1]]));
+            }
+            test.apart = 0.0;
+        }
+        (0..60).for_each(|_| {
+            test.frame();
+        });
+        test.picture(kind);
+        let [w, h] = sides(&test);
+        let [x, y] = test.viewer.photo_position(4);
+        assert!(w > 0.7 * 800.0 || h > 0.7 * 600.0, "{kind}: {w} {h}");
+        let edges = [
+            x - w / 2.0,
+            y - h / 2.0,
+            800.0 - x - w / 2.0,
+            600.0 - y - h / 2.0,
+        ];
+        assert!(edges.iter().all(|edge| *edge > 0.0), "{kind}: {edges:?}");
+        if kind == "fingers" {
+            // They hold it where they are.
+            continue;
+        }
+        assert!(edges[1] > 59.0 && edges[3] > 59.0, "clear of the buttons");
+        // After a moment, to its own 900 pixels, and then far beyond.
+        for expected in [900.0, 900.0 * 8.0] {
+            for _ in 0..40 {
+                turn(&mut test, 2);
+            }
+            (0..60).for_each(|_| {
+                test.frame();
+            });
+            let [w, _] = sides(&test);
+            assert!((w - expected).abs() < 2.0, "{kind}: {w} and not {expected}");
+        }
+    }
+}
+
+/// What is shown is chosen below the search, and how it is grouped beside both.
+#[test]
+fn what_to_show_is_below_the_search_and_the_groups_are_beside_it() {
+    /// From finder.rs in `ui`.
+    const STARS: u64 = 1130;
+    const GROUPS: u64 = 10;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let [w, h] = SIZE.map(|side| side as f32);
+    for scale in [0.5, 1.0] {
+        test.viewer.resize([w, h], scale);
+        test.input(Input::Key(Key::Search));
+        test.rest();
+        let place = |id| test.viewer.target_rect(id).unwrap();
+        let (stars, groups) = (place(STARS), place(GROUPS));
+        assert!(stars.x + stars.w < w / 2.0 && groups.x > w / 2.0);
+        assert!(stars.y > groups.y, "the search is above them");
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}
+
 /// From menu.rs in `ui`.
 const COPY_FILES: u64 = 1737;
 const FILES: u64 = 1760;
@@ -3397,7 +3500,7 @@ fn originals_are_asked_for_while_the_camera_zooms_in() {
     for _ in 0..20 {
         test.unheard();
     }
-    assert!(test.longest(4) > 900.0);
+    assert!(test.longest(4) > 512.0, "it fills the window");
     assert_eq!(test.asked(4), [900]);
 
     // Zooming out cancels it, as soon as the thumbnail is enough again.
