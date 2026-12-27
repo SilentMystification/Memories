@@ -502,6 +502,35 @@ fn a_photo_shakes_once_under_the_mouse() {
 }
 
 #[test]
+fn a_photo_fills_the_window_with_one_key() {
+    let Some(mut test) = Test::new() else { return };
+    let filled = |t: &Test, index: usize| {
+        let [x, y] = t.viewer.photo_position(index);
+        let base = &t.viewer.scene().base[index];
+        let side = base.width * t.viewer.view().zoom as f32;
+        assert!((x - 400.0).abs() < 2.0 && (y - 300.0).abs() < 2.0);
+        side
+    };
+    // The one below the mouse, from far away.
+    let at = test.viewer.photo_position(4);
+    test.input(Input::Move(Mouse, 7, at));
+    test.frame();
+    test.input(Input::Key(Key::Fit));
+    test.rest();
+    let side = filled(&test, 4);
+    // The same from closer.
+    for _ in 0..4 {
+        test.input(Input::Key(Key::Plus));
+    }
+    test.rest();
+    let base = test.viewer.scene().base[4].width;
+    assert!(base * test.viewer.view().zoom as f32 > 1.5 * side);
+    test.input(Input::Key(Key::Fit));
+    test.rest();
+    assert!((filled(&test, 4) - side).abs() < 1.0);
+}
+
+#[test]
 fn badges_fade_with_the_zoom() {
     let Some(mut test) = Test::new() else { return };
     // From where none can be seen to where all can.
@@ -521,6 +550,23 @@ fn badges_fade_with_the_zoom() {
         steps.iter().all(|step| (0.0..0.15).contains(step)),
         "{steps:?}"
     );
+    // On a screen with twice the pixels, a photo needs twice as many.
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let zoom_at_half = |t: &mut Test| {
+        let at = t.viewer.photo_position(4);
+        while t.viewer.badges() < 0.5 {
+            t.input(Input::Magnify(at, 1.01));
+            t.frame();
+        }
+        t.viewer.view().zoom
+    };
+    let usual = zoom_at_half(&mut test);
+    test.input(Input::Key(Key::Home));
+    test.viewer.resize([1600.0, 1200.0], 2.0);
+    test.rest();
+    let fine = zoom_at_half(&mut test);
+    assert!((fine / usual - 2.0).abs() < 0.05, "{usual} and {fine}");
 }
 
 /// The numbers fade in once the whole library is in the window, wherever the user was
@@ -1475,6 +1521,51 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     test.shared.set_active(true);
     wait(&mut test);
     assert!(test.titles().is_empty());
+}
+
+#[test]
+fn what_popups_say_can_be_copied() {
+    /// From viewer.rs and notices.rs in `ui`.
+    const COPY_MESSAGE: u64 = 1510;
+    const COPY: u64 = 1 << 36;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let copied = |t: &mut Test| {
+        let actions = t.viewer.take_actions().into_iter();
+        let texts = actions.filter_map(|action| match action {
+            Action::Copy(text) => Some(text),
+            _ => None,
+        });
+        texts.collect::<Vec<_>>()
+    };
+    assert!(!test.there(COPY_MESSAGE));
+    let text = "This video cannot be played: it is damaged";
+    let frames = |t: &mut Test| {
+        (0..3).for_each(|_| {
+            t.frame();
+        });
+    };
+    for kind in [Mouse, Touch] {
+        test.viewer.show_error(text.into());
+        frames(&mut test);
+        let at = test.center(COPY_MESSAGE);
+        test.touch_and_go(kind, at);
+        frames(&mut test);
+        assert_eq!(copied(&mut test), [text]);
+    }
+    test.viewer.show_error(text.into());
+    test.shared.report_problem("a.jpg cannot be read");
+    (0..60).for_each(|_| {
+        test.frame();
+    });
+    test.picture("popups");
+    let button = test.card() + COPY;
+    test.tap_control(Touch, button);
+    assert_eq!(
+        copied(&mut test),
+        ["Something went wrong: a.jpg cannot be read"]
+    );
 }
 
 #[test]
@@ -3382,6 +3473,12 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
             let [w, _] = sides(&test);
             assert!((w - expected).abs() < 2.0, "{kind}: {w} and not {expected}");
         }
+        // It says what this photo is, without being opened, and not from far away.
+        assert!(test.viewer.focused().is_none());
+        assert!(test.viewer.described().unwrap().contains("900 × 600"));
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        assert_eq!(test.viewer.described(), None);
         // A small swipe is a small zoom, and does not lead to a stop.
         test.input(Input::Key(Key::Home));
         test.rest();

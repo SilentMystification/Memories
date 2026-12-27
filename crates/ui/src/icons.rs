@@ -60,6 +60,8 @@ pub enum Icon {
     Star,
     Tag,
     Person,
+    /// Two sheets, one in front of the other.
+    Copy,
 }
 
 impl Icon {
@@ -108,6 +110,7 @@ impl Icon {
             Self::Star => "Stars",
             Self::Tag => "Tag",
             Self::Person => "People",
+            Self::Copy => "Copy the text",
         }
     }
 }
@@ -274,6 +277,22 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             for (y, end) in [(-0.55, 0.85), (0.0, 0.85), (0.55, 0.25)] {
                 path(&[[-0.85, y], [end, y]]);
             }
+        }
+        Icon::Copy => {
+            path(&[
+                [-0.3, -0.3],
+                [0.85, -0.3],
+                [0.85, 0.9],
+                [-0.3, 0.9],
+                [-0.3, -0.3],
+            ]);
+            path(&[
+                [-0.6, 0.35],
+                [-0.85, 0.35],
+                [-0.85, -0.85],
+                [0.35, -0.85],
+                [0.35, -0.6],
+            ]);
         }
         Icon::Star => {
             let points = (0..=10).map(|i| {

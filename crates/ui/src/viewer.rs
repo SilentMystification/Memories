@@ -76,6 +76,9 @@ const DRAGGED_FAST: f64 = 0.5;
 const MARGIN: [f32; 2] = [24.0, 70.0];
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
+/// An error is read more than once, and copied.
+const ERROR_TIME: f64 = 25.0;
+const COPY_MESSAGE: u64 = 1510;
 /// The processor should need far less for a frame. Then it is in the log.
 const SLOW: Duration = Duration::from_millis(30);
 
@@ -198,8 +201,11 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
 
 /// Chosen photos that get a line around them. More could not be told apart.
 const MOST_OUTLINED: usize = 5000;
-/// Badges on photos fade in while photos grow between these logical pixels.
-const BADGES_PX: [f32; 2] = [58.0, 92.0];
+/// Height of a badge on a photo, which grows with the scale of the interface like all else.
+const BADGE: f32 = 20.0;
+/// Badges fade in while the longer side of photos grows from the first to the second, as
+/// multiples of the height of a badge. So it looks the same on every screen.
+const BADGES_ON: [f32; 2] = [8.5, 12.0];
 /// A badge that hardly fits on its photo fades in with so many logical pixels of room.
 const FITTING: f32 = 14.0;
 
@@ -355,6 +361,10 @@ pub struct Viewer {
     to_copy: Vec<(PathBuf, u64)>,
     pointing: Pointing,
     message: Option<(String, f64)>,
+    /// It is about something that did not work.
+    message_fails: bool,
+    /// Until when the button says that it was copied.
+    message_copied: f64,
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
     /// Text for the photo that keys act on, by its place in the scene.
@@ -472,6 +482,8 @@ impl Viewer {
             promised: false,
             promise_page: 0,
             message: None,
+            message_fails: false,
+            message_copied: 0.0,
             asked: None,
             described: None,
             menu: None,
@@ -594,6 +606,17 @@ impl Viewer {
         // One line only.
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         self.message = Some((text, self.now + MESSAGE_TIME));
+        (self.message_fails, self.message_copied) = (false, 0.0);
+    }
+
+    /// The same for something that did not work.
+    pub fn show_error(&mut self, text: String) {
+        self.show_message(text);
+        self.message = self
+            .message
+            .take()
+            .map(|(text, _)| (text, self.now + ERROR_TIME));
+        self.message_fails = true;
     }
 
     /// For tests: as if the GPU had room for only this many photos in a buffer.
@@ -3689,6 +3712,17 @@ impl Viewer {
             }
             Key::Plus => self.camera.zoom_to(center, 1.6),
             Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
+            Key::Fit => {
+                // What is large counts, then what was chosen, then what the mouse is on.
+                let index = self.looked_at().or(self.subject());
+                let index = index.or(self.motion.hovered()).or_else(|| {
+                    let middle = self.camera.to_canvas(center);
+                    nearest_photo(&self.scene, &self.motion, middle)
+                });
+                if index.is_some() {
+                    self.open_photo(index);
+                }
+            }
             Key::Search if self.is_main() => self.open_search(),
             Key::Select if self.choosing.active => self.choosing.stop(),
             Key::Select => self.choosing.active = !self.is_single(),
@@ -4389,6 +4423,13 @@ impl Viewer {
         }
     }
 
+    /// The photo in the middle, if it is as large as an open one, however the user got there.
+    fn fills(&self) -> Option<usize> {
+        let index = self.looked_at()?;
+        let [w, h] = self.size_of(index);
+        (self.camera.view.zoom >= 0.95 * self.camera.fit(w, h)).then_some(index)
+    }
+
     /// The photo in the middle, if it is as large as most of the window.
     fn looked_at(&self) -> Option<usize> {
         let index = self.photo_under([self.size[0] / 2.0, self.size[1] / 2.0])?;
@@ -4502,7 +4543,7 @@ impl Viewer {
             .update(&shared.gpu, shrinker, sharp, seconds, !moving);
         let busy = self.update_others(shared, seconds, !moving) || busy;
         if let Some(error) = self.screen.news() {
-            self.show_message(format!("This video cannot be played: {error}"));
+            self.show_error(format!("This video cannot be played: {error}"));
         }
         busy
     }
@@ -4816,9 +4857,10 @@ impl Viewer {
     /// How strongly the badges on photos show, from 0 to 1. They fade in where they can be
     /// read and do not hide the photo.
     fn badges_shown(&self) -> f32 {
-        let px = self.camera.view.zoom as f32 * 0.83 / self.scale;
-        let [from, to] = BADGES_PX;
-        ease(((px - from) / (to - from)).clamp(0.0, 1.0))
+        let side = self.camera.view.zoom as f32 * 0.83 / (BADGE * self.scale);
+        let [from, to] = BADGES_ON;
+        let part = ((side - from) / (to - from)).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
     }
 
     /// How many files show the same picture, in the corner of a photo.
@@ -5145,7 +5187,7 @@ impl Viewer {
         let theme = shared.theme();
         let (s, [w, h]) = (self.scale, self.size);
         // Every frame needs it, and it takes a look at all keywords.
-        let subject = self.subject();
+        let subject = self.fills().or(self.subject());
         if self.described.as_ref().map(|(index, _)| *index) != subject {
             self.described = subject.map(|index| (index, self.photo_text(index)));
         }
@@ -5500,23 +5542,37 @@ impl Viewer {
             .clone()
             .or(message)
             .or(photo_text.filter(|_| !setup));
+        let (fatal, message_shown) = (shared.fatal.is_some(), self.message.is_some());
+        let can_copy = line.is_some() && (fatal || message_shown);
+        let fails = fatal || message_shown && self.message_fails;
         let mut line_at = Vec::new();
         let crowded = line.is_some() && w < 1000.0 * s;
         if let Some(text) = line {
             let padding = 16.0 * s;
+            let copy = if can_copy { target } else { 0.0 };
             let width = ui
                 .text
                 .width(&text, 14.0 * s)
-                .min(w - left - right - 2.0 * (margin + padding));
-            let x = (w - width) / 2.0 - padding;
-            let up = self.library.lift([x, x + width + 2.0 * padding], 8.0 * s);
-            let rect = Rect::new(
-                x,
-                h - bottom - margin - 40.0 * s - up,
-                width + 2.0 * padding,
-                40.0 * s,
-            );
-            ui.surface(rect, 20.0);
+                .min(w - left - right - 2.0 * (margin + padding) - copy);
+            let whole = width + 2.0 * padding + copy;
+            let x = (w - whole) / 2.0;
+            let up = self.library.lift([x, x + whole], 8.0 * s);
+            let high = if can_copy { target } else { 40.0 * s };
+            let rect = Rect::new(x, h - bottom - margin - high - up, whole, high);
+            ui.surface(rect, high / 2.0 / s);
+            if fails {
+                let (clear, red) = (alpha(theme.surface, 0.0), theme.alarm());
+                ui.shapes.bordered(rect, high / 2.0, clear, 1.5 * s, red);
+            }
+            if can_copy {
+                let done = self.now < self.message_copied;
+                let icon = if done { Icon::Check } else { Icon::Copy };
+                let button = Rect::new(rect.x + rect.w - copy - 4.0 * s, rect.y, target, target);
+                if ui.plain_button(COPY_MESSAGE, button, icon) {
+                    self.message_copied = self.now + crate::notices::COPIED;
+                    self.actions.push(Action::Copy(text.clone()));
+                }
+            }
             line_at.push(rect);
             ui.label(
                 &text,
@@ -5542,6 +5598,8 @@ impl Viewer {
             let corner = [left + margin, h - bottom - margin - up];
             lines.extend(shared.notices.draw_line(&mut ui, corner, end - start));
             silence = shared.notices.draw(&mut ui, area);
+            self.actions
+                .extend(shared.notices.take_copy().map(Action::Copy));
         }
         let on = shared.overlay.is_on();
         self.overlay = on.then(|| {
@@ -5967,6 +6025,11 @@ impl Viewer {
     #[doc(hidden)]
     pub fn menu_rect(&self) -> Option<Rect> {
         self.menu.as_ref().map(|menu| menu.area)
+    }
+
+    #[doc(hidden)]
+    pub fn described(&self) -> Option<&str> {
+        self.described.as_ref().map(|(_, text)| text.as_str())
     }
 
     #[doc(hidden)]

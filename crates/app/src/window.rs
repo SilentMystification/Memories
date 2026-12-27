@@ -1833,6 +1833,10 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
         WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => Some(Key::CopyEdit),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
+        // As in browsers. Plus needs shift on some keyboards.
+        WinitKey::Character(text) if matches!(text.as_str(), "+" | "=") => Some(Key::Plus),
+        WinitKey::Character(text) if matches!(text.as_str(), "-" | "_") => Some(Key::Minus),
+        WinitKey::Character(text) if matches!(text.as_str(), "0" | ")") => Some(Key::Fit),
         _ => None,
     }
 }
@@ -1915,6 +1919,17 @@ mod tests {
         assert!(!is_drawn(false, false, later, now + WIND_DOWN));
         // Minimized or covered.
         assert!(!is_drawn(true, true, later, now));
+    }
+
+    #[test]
+    fn zooms_with_control_as_browsers_do() {
+        let pressed = |text: &str| tab_key(&WinitKey::Character(text.into()), false);
+        let keys = ["+", "=", "-", "0"].map(pressed);
+        assert_eq!(keys, [Key::Plus, Key::Plus, Key::Minus, Key::Fit].map(Some));
+        assert_eq!(
+            key(&WinitKey::Character("0".into()), false),
+            Some(Key::Digit(0))
+        );
     }
 
     /// What the buttons say about their keys is true, and no key does two things.

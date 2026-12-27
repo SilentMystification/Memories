@@ -373,6 +373,11 @@ impl Theme {
         [0.0, 0.0, 0.0, strength * share]
     }
 
+    /// Around what tells that something went wrong.
+    pub fn alarm(&self) -> Color {
+        self.readable(LABELS[0])
+    }
+
     /// The same color, as light as it has to be to read text in it on the background.
     pub fn readable(&self, color: Color) -> Color {
         Lch::from(color).until(!self.is_light(), |color| {

@@ -20,7 +20,8 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
     (
         "Look around",
         &[
-            (&["Wheel", "+", "-"], "Zoom"),
+            (&["Wheel", "+", "-", "Ctrl +", "Ctrl -"], "Zoom"),
+            (&["Ctrl 0"], "Fill the window with a photo"),
             (&["Drag", "Arrows"], "Move"),
             (&["Home"], "Show everything"),
             (&["Esc"], "Back out, close what is open"),

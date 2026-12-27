@@ -60,6 +60,10 @@ const SHOW: Id = 1 << 33;
 /// Added to that for the answers about a camera.
 const ALWAYS: Id = 1 << 34;
 const IGNORE: Id = 1 << 35;
+/// Added to that for the button that copies the text.
+const COPY: Id = 1 << 36;
+/// Seconds for which that button says that it is done.
+pub(crate) const COPIED: f64 = 1.5;
 
 /// Seconds without work after which it has really finished: there are short
 /// breaks between reading files and making thumbnails.
@@ -180,6 +184,8 @@ struct Card {
     height: [f32; 2],
     /// How far the bar is drawn.
     bar: f32,
+    /// Seconds since its text was copied, up to [`COPIED`].
+    copied: f64,
 }
 
 impl Card {
@@ -207,6 +213,8 @@ impl Card {
 
 pub struct Notices {
     cards: Vec<Card>,
+    /// What the user wants to have in the clipboard.
+    to_copy: Option<String>,
     last_id: Id,
     /// Work that is going on, and how much of it is done if that is known.
     ongoing: HashMap<Topic, (Option<f32>, String)>,
@@ -267,6 +275,7 @@ impl Default for Notices {
     fn default() -> Self {
         Self {
             cards: Vec::new(),
+            to_copy: None,
             last_id: FIRST,
             ongoing: HashMap::new(),
             line: Line::default(),
@@ -407,6 +416,7 @@ impl Notices {
             rect: Rect::default(),
             height: [0.0; 2],
             bar: 0.0,
+            copied: COPIED,
         });
     }
 
@@ -578,6 +588,10 @@ impl Notices {
         });
     }
 
+    pub fn take_copy(&mut self) -> Option<String> {
+        self.to_copy.take()
+    }
+
     pub fn take_outbox(&mut self, wanted: bool) -> Vec<SystemNotice> {
         let taken = std::mem::take(&mut self.outbox);
         if wanted {
@@ -595,12 +609,13 @@ impl Notices {
             || self.cards.iter().any(|card| {
                 let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
                 let used = [interaction.pressed, interaction.focus];
-                let own = [card.id, card.id + SILENCE, card.id + SHOW].map(Some);
+                let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
                 let used = used.iter().any(|id| own.contains(id));
                 hovered || used
             });
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
         for card in &mut self.cards {
+            card.copied = (card.copied + seconds).min(COPIED);
             if card.is_counting() && !held {
                 card.left -= seconds;
                 card.closing = card.left <= 0.0;
@@ -688,7 +703,9 @@ impl Notices {
         let turns = self.line.bar && self.line.goal.is_none();
         let line = self.line.shown[1] > 0.0 && turns && turning;
         line || self.cards.iter().any(|card| {
-            card.is_counting() && self.active || card.visible && card.is_working() && turning
+            card.copied < COPIED
+                || card.is_counting() && self.active
+                || card.visible && card.is_working() && turning
         })
     }
 
@@ -790,7 +807,11 @@ impl Notices {
                 _ => card.notice.title.clone(),
             };
             let text_x = area.x + area.w - width + 44.0 * s;
-            let text_width = width - (44.0 + TARGET) * s;
+            let buttons = match card.names.is_empty() && !card.notice.note.is_empty() {
+                true if !stacked && !card.is_working() => 2.0,
+                _ => 1.0,
+            };
+            let text_width = width - (44.0 + buttons * TARGET) * s;
             let note = &card.notice.note;
             let lines = ui
                 .text
@@ -835,11 +856,18 @@ impl Notices {
             }
             ui.surface(rect, 14.0);
             let theme = ui.theme;
+            if card.notice.kind == Kind::Problem {
+                let (clear, red) = (alpha(theme.surface, 0.0), theme.alarm());
+                ui.shapes.bordered(rect, 14.0 * s, clear, 1.5 * s, red);
+            }
             let (icon, angle) = match card.notice.kind {
                 Kind::Working(_) => (Icon::Rescan, self.angle),
                 Kind::Done => (Icon::Check, 0.0),
                 Kind::Problem => (Icon::Warning, 0.0),
             };
+            // At the right, and beside the cross where that is there.
+            let crossed = !stacked && card.names.is_empty();
+            let can_copy = !stacked && !note.is_empty() && !card.is_working();
             let title_y = rect.y + (PADDING + TITLE_LINE / 2.0) * s;
             let title_y = if lines.is_empty() && !bar && button == 0.0 {
                 rect.center()[1]
@@ -871,6 +899,18 @@ impl Notices {
             }
             ui.shapes.clip(None);
             let target = TARGET * s;
+            if can_copy {
+                let left = rect.x + rect.w - (1.0 + crossed as u32 as f32) * target;
+                let icon = match card.copied < COPIED {
+                    true => Icon::Check,
+                    false => Icon::Copy,
+                };
+                let button = Rect::new(left, rect.y, target, target);
+                if ui.plain_button(card.id + COPY, button, icon) {
+                    card.copied = 0.0;
+                    self.to_copy = Some(format!("{title}: {note}"));
+                }
+            }
             if stacked {
                 let (gap, inside) = (GAP * s, PADDING * s);
                 let low = rect.y + rect.h - inside - target;

@@ -16,6 +16,8 @@ pub enum Key {
     Down,
     Plus,
     Minus,
+    /// The photo that is looked at fills the window.
+    Fit,
     Home,
     Escape,
     Enter,
