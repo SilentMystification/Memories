@@ -285,3 +285,10 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Decoding** (2026-12-27): "All decoding should be multithreaded or offloaded to the GPU." For HEIC, "roll our own heic decoder instead of using the windows one", "for offloading onto the gpu". RAW on the graphics card as well.
 - **Typing** (2026-12-27): Ctrl+Delete, and Ctrl+Backspace, removes a word at a time.
 - **Copying** (2026-12-27): "a 2 part button that you can click either side": to the clipboard as it is, or as JPEG if it is no JPG.
+
+## 2026-12-27, evening: state after the cloud session
+- On `main`: camera serial names (format 31), writing corrected times and "Put old dates back…", time correction of groups, limits for recognition, restart after a lost graphics card, no import while the drive of a library folder is away, photos from a phone over USB (Windows, read only) with its name as device name.
+- **Not on `main`:** Dolby Digital sound in the player. Three fixes failed on GitHub; the video code is back to "plays without sound, and says so". See `docs/handoff.md`.
+- **Search by what a photo shows:** the user wants a model proposed first. No code yet.
+- Never tried on real devices: phone import, restart after a lost card, writing and putting back dates on real camera files (use copies first).
+- To delete by hand on GitHub (the proxy refuses): `claude/drive-thumbnails`, `claude/serial-names`. The `dev/` branches hold temporary probes and are not merged.

@@ -5,23 +5,18 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 ## Next: 2026-12-27, evening, from the laptop to the cloud
 The session on the laptop has ended. Everything it finished is in `main`, also videos that stay on the graphics card. Begin from `main`.
 
-**How the user wants it:** push after each step, and ask before a new push to `main`. Run only the tests that a change concerns, and in the background.
+**How the user wants it:** push after each step. On 2026-12-27 the user let finished and tested items go to `main` without a new question; ask again in a later session. Run only the tests that a change concerns, and in the background.
 
 **Unfinished, to go on with:**
 - **Sound of MTS videos**: our own decoder (`video/src/ac3/`) and the sound of an MTS file as a WAV stream (`Wav`, `video/src/sound.rs`) are done and tested. Compared with ffmpeg: at a high bit rate at most 6 of 32768 apart, otherwise only the random noise differs. ffmpeg makes no short blocks, so these are only tested against the formulas; try real camera files with `cargo run --release -p memories-video --example ac3_wav`. **Not done:** the player. Give Media Foundation the pictures as now (`Without`) and `Wav` as a second source, as one (`MFCreateAggregateSource`, through `IMFMediaEngineExtension`). It can only be tried on Windows. Then change the message about Dolby Digital. A first player part (commits `6f1fabe` to `0c3cc46`, taken out again) failed on GitHub with "No streams are selected in source presentation descriptor", also with every stream selected.
 - **Photos from a phone over USB** (`crates/phone`, `engine/src/phones.rs`): Windows only, tried with a pretend phone only. To try with an iPhone and an Android phone: whether it is offered, how long the count takes, whether all photos arrive with the right dates, and a locked phone. The photos get the name of the phone as device name.
 - **Lag while zooming into videos.** Videos that Windows plays no longer go through the processor. Whether that ends the lag was not tried by the user. The user says videos of JPEGs (our own decoder, `engine/src/video.rs`) must not lag either, wherever they are decoded. Nothing was measured: time the frames of a zoom (decoding, upload, mipmaps, the new sizes asked for at each step) before changing anything.
-- **A drive that is unplugged and comes back:** thumbnails that failed meanwhile stay in `Coordinator::failed` until a rescan or restart (`DrivesSeen` does not clear it, and a failed thumbnail does not send `FileGone`). Found by reading, not tried. A library folder on the unplugged drive was not looked at.
-- **Faster face recognition:** done, one job for each photo, at most 90% of the processors. Left: two settings, a most for the processor and for the graphics card, both 90% at first, 100% for no limit. The gain was not measured.
-- **Time correction for a group or batch** of photos. Not to be built before the user agrees to a shape. Proposed: "Correct the time…" on groups and chosen photos, by an offset or by the true time of one of them; that needs a new format of the catalog.
-- **Tests that fail on the laptop, with and without the latest work:** `menus_are_always_completely_on_the_screen` and `a_video_plays_pauses_and_goes_to_any_time` in `ui/tests/viewer.rs`. `photos_are_on_the_map_where_they_were_taken` failed once. Look whether the release of GitHub passed.
 
 **After that:**
 - RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
 - Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
 - Searching by what a photo shows.
-- Small, and not urgent: if the graphics card is lost, start the program again by itself, as after choosing another card. Not twice in a row, or it would never end. See `memory.md`.
 
 **To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
 
