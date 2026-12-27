@@ -53,8 +53,11 @@ pub enum Key {
     Rename,
     /// Shows all shortcuts.
     Help,
-    /// Choose several photos.
+    /// Choose several photos, or end that.
     Select,
+    /// Choose all photos, or those that are not chosen.
+    SelectAll,
+    Invert,
     /// Shows or hides the bar with all months.
     Timeline,
     /// Turns a photo by a quarter, clockwise with `true`.
@@ -96,6 +99,11 @@ pub enum Input {
     /// Right mouse button. Does the same as a long press.
     Secondary(Point),
     Key(Key),
+    /// Which of these keys are held down from now on. The second one is Command on a Mac.
+    Modifiers {
+        shift: bool,
+        control: bool,
+    },
     /// Letters, while [`crate::Viewer::wants_text`] is true.
     Text(String),
 }

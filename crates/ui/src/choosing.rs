@@ -4,12 +4,50 @@ use crate::Point;
 use memories_engine::{PhotoId, Scene};
 use std::collections::HashSet;
 
+/// How photos are chosen while one drags.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Way {
+    /// A line around them.
+    #[default]
+    Around,
+    /// A rectangle over them.
+    Rectangle,
+    /// Painting over them.
+    Brush,
+    /// Whole groups, by tapping them. Dragging moves the view.
+    Groups,
+}
+
+impl Way {
+    pub const ALL: [Self; 4] = [Self::Around, Self::Rectangle, Self::Brush, Self::Groups];
+
+    /// What to do, for the user.
+    pub fn text(self) -> &'static str {
+        match self {
+            Self::Around => "Draw around photos, or tap them",
+            Self::Rectangle => "Drag over photos, or tap them",
+            Self::Brush => "Paint over photos, or tap them",
+            Self::Groups => "Tap groups",
+        }
+    }
+}
+
+/// Half the width of what one paints with, in logical pixels.
+pub const BRUSH: f32 = 22.0;
+
 #[derive(Default)]
 pub struct Choosing {
     /// Fingers and mouse choose now, and do not move the view.
     pub active: bool,
-    /// What has been drawn since the finger or button went down.
+    pub way: Way,
+    /// Photos are taken away from those that are chosen, for those without a keyboard.
+    pub minus: bool,
+    /// What has been drawn since the finger or button went down. Of a rectangle, two corners.
     pub line: Option<Vec<Point>>,
+    /// Up to where the brush has chosen what is under it.
+    pub painted: usize,
+    /// The photo that was clicked last, where a range begins.
+    pub last: Option<PhotoId>,
     photos: HashSet<PhotoId>,
     /// Where they are in the scene, in order. A photo can be in several groups.
     places: Vec<usize>,
@@ -17,7 +55,11 @@ pub struct Choosing {
 
 impl Choosing {
     pub fn stop(&mut self) {
-        *self = Self::default();
+        // The way is that of the last time again.
+        *self = Self {
+            way: self.way,
+            ..Self::default()
+        };
     }
 
     /// There is something to say about it.
@@ -54,6 +96,25 @@ impl Choosing {
 
     pub fn add(&mut self, photos: impl Iterator<Item = PhotoId>, scene: &Scene) {
         self.photos.extend(photos);
+        self.renew(scene);
+    }
+
+    pub fn remove(&mut self, photos: impl Iterator<Item = PhotoId>, scene: &Scene) {
+        photos.for_each(|photo| {
+            self.photos.remove(&photo);
+        });
+        self.renew(scene);
+    }
+
+    pub fn clear(&mut self) {
+        self.photos.clear();
+        self.places.clear();
+    }
+
+    /// All others that the scene shows.
+    pub fn invert(&mut self, scene: &Scene) {
+        let all = (0..scene.layout.photos.len()).map(|place| scene.photo_id(place));
+        self.photos = all.filter(|photo| !self.photos.contains(photo)).collect();
         self.renew(scene);
     }
 
@@ -186,7 +247,13 @@ mod tests {
             .truncate(3);
         choosing.renew(&scene);
         assert_eq!(choosing.photos(), [PhotoId(2)]);
+        choosing.invert(&scene);
+        assert_eq!(choosing.photos().len(), 2);
+        choosing.remove([1, 9].map(PhotoId).into_iter(), &scene);
+        assert_eq!(choosing.photos(), [PhotoId(3)]);
+        choosing.way = Way::Brush;
         choosing.stop();
+        assert_eq!(choosing.way, Way::Brush, "as the last time");
         assert!(!choosing.is_on() && choosing.places().is_empty());
     }
 

@@ -692,11 +692,11 @@ impl Panel {
 
                 // Phones install programs by themselves.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
-                    heading(ui, &mut y, "New versions");
+                    heading(ui, &mut y, "New Versions");
                     let toggle = Rect::new(left, y, width, 56.0 * s);
                     let (name, note) = (
-                        "Look for new versions",
-                        "Asks GitHub once a day. Nothing about you is sent",
+                        "Automatic Updater",
+                        "Checks for updates daily, nothing about you is sent",
                     );
                     if ui.toggle(UPDATES, toggle, name, note, preferences.updates) {
                         let mut new = preferences.clone();
@@ -705,10 +705,11 @@ impl Panel {
                     }
                     y += toggle.h + gap;
                     let (label, main) = match shared.update {
-                        None => ("Look now".into(), false),
-                        Some(Update::Latest) => {
-                            ("This is the latest one. Look again".into(), false)
-                        }
+                        None => ("Manually Check".into(), false),
+                        Some(Update::Latest) => (
+                            "You are running the latest version. Check again?".into(),
+                            false,
+                        ),
                         Some(Update::Found(new)) if new.file.is_some() => {
                             (format!("Install Memories {}", new.version), true)
                         }

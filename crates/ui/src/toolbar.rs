@@ -1,7 +1,9 @@
 //! The buttons that float above the photos, and lines that say what is shown.
 
+use crate::choosing::Way;
 use crate::icons;
 use crate::icons::Icon;
+use crate::shape::Effect;
 use crate::terms::{split, without, Terms};
 use crate::theme::{alpha, mix, readable_on, FILTER};
 use crate::widgets::{Id, Widgets, TARGET};
@@ -26,6 +28,11 @@ pub const TIMELINE: Id = 1609;
 pub const SLIDES: Id = 4310;
 pub const MAP: Id = 4311;
 pub const SORT: Id = 4312;
+/// One for each of [`Way::ALL`], and then what else there is below the button.
+const WAYS: Id = 4320;
+const MINUS: Id = 4324;
+const ALL: Id = 4325;
+const INVERT: Id = 4326;
 
 /// Logical pixels.
 const MARGIN: f32 = 12.0;
@@ -51,6 +58,12 @@ pub enum Tool {
     Search,
     /// Begin or end choosing photos.
     Choose,
+    /// Choose them like this.
+    Way(Way),
+    /// Take photos away, or add them again.
+    Minus,
+    ChooseAll,
+    Invert,
     /// Shows or hides the bar with all months.
     Timeline,
     /// Shows the photos of the window one after the other.
@@ -84,6 +97,14 @@ pub struct Toolbar<'a> {
     pub empty: bool,
     /// Photos are being chosen, and how many there are.
     pub choosing: Option<usize>,
+    /// Fingers and mouse choose, and how.
+    pub way: Option<Way>,
+    pub minus: bool,
+    /// How far the ways to choose have grown out of their button.
+    pub grown: f32,
+    /// The bar with all months is there.
+    pub timeline: bool,
+    pub help: bool,
     /// Only what these words find is shown.
     pub search: Option<&'a str>,
     pub found: u32,
@@ -114,6 +135,7 @@ impl Toolbar<'_> {
 
         // From the left.
         let mut x = inside.x + margin;
+        let mut chooser = None;
         let left = [
             (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
             (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
@@ -157,8 +179,19 @@ impl Toolbar<'_> {
                 _ => icon.name(),
             };
             let rect = Rect::new(x, top, target, target);
+            if id == CHOOSE {
+                chooser = Some(rect);
+            }
             if ui.called(name).icon_button(id, rect, icon) {
                 tool = Some(what);
+            }
+            let on = match id {
+                CHOOSE => self.way.is_some(),
+                TIMELINE => self.timeline,
+                _ => false,
+            };
+            if on {
+                ui.outline(rect);
             }
             x += step;
         }
@@ -196,7 +229,13 @@ impl Toolbar<'_> {
             if !phone && question.x >= x && ui.icon_button(HELP, question, Icon::Help) {
                 tool = Some(Tool::Help);
             }
+            if !phone && question.x >= x && self.help {
+                ui.outline(question);
+            }
         }
+
+        let ways = chooser.filter(|_| self.grown > 0.01);
+        let ways = ways.and_then(|from| self.draw_ways(ui, inside, from, &mut tool));
 
         // Beside the buttons, or below them if the window is narrow.
         let start = x + 4.0 * s;
@@ -205,12 +244,14 @@ impl Toolbar<'_> {
         let mut line = if beside >= LINE[1] * s {
             Rect::new(start, top, beside.min(LINE[0] * s), target)
         } else {
-            let room = inside.w - 2.0 * margin;
+            // Not where the ways to choose are.
+            let left = ways.map_or(inside.x, |ways| ways.x + ways.w);
+            let room = inside.x + inside.w - left - 2.0 * margin;
             let y = top + target + margin;
-            Rect::new(inside.x + margin, y, room.min(LINE[0] * s), target)
+            Rect::new(left + margin, y, room.min(LINE[0] * s).max(target), target)
         };
         let choosing = self.choosing.map(|count| match count {
-            0 => "Draw around photos, or tap them".to_owned(),
+            0 => self.way.unwrap_or_default().text().to_owned(),
             1 => "1 photo chosen: what to do…".to_owned(),
             count => format!("{count} photos chosen: what to do…"),
         });
@@ -256,12 +297,94 @@ impl Toolbar<'_> {
                 continue;
             }
             ui.surface(line, 14.0);
-            if ui.button(id, line, None, &label, main) {
+            if self.choosing == Some(0) && id == CHOSEN {
+                // There is nothing to do with them yet.
+                let (padding, y) = (16.0 * s, line.center()[1]);
+                ui.label(
+                    &label,
+                    line.x + padding,
+                    y,
+                    line.w - 2.0 * padding,
+                    15.0,
+                    0.9,
+                );
+            } else if ui.button(id, line, None, &label, main) {
                 tool = Some(what);
             }
             line.y += target + margin;
         }
         tool
+    }
+
+    /// The ways to choose photos, which grow down from the button `from`. Returns where they
+    /// are.
+    fn draw_ways(
+        &self,
+        ui: &mut Widgets,
+        inside: Rect,
+        from: Rect,
+        tool: &mut Option<Tool>,
+    ) -> Option<Rect> {
+        let step = from.h + GAP * ui.scale;
+        let icons = [Icon::Lasso, Icon::Area, Icon::Brush, Icon::Groups];
+        let ways = Way::ALL.into_iter().zip(icons).enumerate();
+        let ways = ways.map(|(i, (way, icon))| {
+            (
+                WAYS + i as Id,
+                icon,
+                "",
+                self.way == Some(way),
+                Tool::Way(way),
+            )
+        });
+        let others = [
+            (
+                MINUS,
+                Icon::Minus,
+                "Take photos away",
+                self.minus,
+                Tool::Minus,
+            ),
+            (ALL, Icon::All, "", false, Tool::ChooseAll),
+            (INVERT, Icon::Invert, "", false, Tool::Invert),
+        ];
+        // Beside each other as well, in a window that is not high.
+        let rows = ((inside.y + inside.h - from.y - from.h) / step).floor() as usize;
+        let rows = rows.max(1);
+        let inert = ui.inert;
+        ui.inert |= self.way.is_none();
+        let grown = self.grown;
+        let mut area = from;
+        // The last ones come out from behind the others.
+        for (i, (id, icon, name, on, what)) in ways
+            .chain(others)
+            .enumerate()
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            let (row, column) = (i % rows + 1, i / rows);
+            let rect = Rect {
+                x: from.x + column as f32 * step * grown,
+                y: from.y + row as f32 * step * grown,
+                ..from
+            };
+            area.w = area.w.max(rect.x + rect.w - from.x);
+            ui.shapes.effect(Effect {
+                opacity: grown,
+                ..Effect::NONE
+            });
+            let name = if name.is_empty() { icon.name() } else { name };
+            if ui.called(name).icon_button(id, rect, icon) {
+                *tool = Some(what);
+            }
+            if on {
+                ui.outline(rect);
+            }
+        }
+        ui.shapes.effect(Effect::NONE);
+        ui.inert = inert;
+        Some(area)
     }
 
     /// What is searched for, each term with a cross that takes it away, and a button that

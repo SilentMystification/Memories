@@ -8066,3 +8066,121 @@ fn a_button_tells_its_name() {
     test.rest();
     assert_eq!(test.viewer.shown_name(), None);
 }
+
+/// Rectangle, brush and whole groups, from the buttons below the one for choosing, and Shift
+/// and Control as in other programs.
+#[test]
+fn photos_are_chosen_in_several_ways() {
+    const WAYS: u64 = 4320;
+    const MINUS: u64 = 4324;
+    const ALL: u64 = 4325;
+    const INVERT: u64 = 4326;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let count = |t: &Test| t.viewer.chosen().len();
+    let drag = |t: &mut Test, kind, from: Point, to: Point| {
+        t.input(Input::Down(kind, 7, from));
+        for step in 1..=20 {
+            let at = |i: usize| from[i] + (to[i] - from[i]) * step as f32 / 20.0;
+            t.input(Input::Move(kind, 7, [at(0), at(1)]));
+            t.frame();
+        }
+        t.input(Input::Up(kind, 7, to));
+        t.rest();
+    };
+    let keys = |t: &mut Test, shift, control| t.input(Input::Modifiers { shift, control });
+    let around = |t: &Test, i: usize| {
+        let [x, y] = t.viewer.photo_position(i);
+        ([x - 9.0, y - 9.0], [x + 9.0, y + 9.0])
+    };
+    // Not behind the buttons, nor behind the numbers at the bottom.
+    let free: Vec<usize> = (0..9)
+        .filter(|i| {
+            let [x, y] = test.viewer.photo_position(*i);
+            x > 200.0 && (140.0..480.0).contains(&y)
+        })
+        .collect();
+    let [a, b, c, ..] = free[..] else {
+        panic!("{free:?}")
+    };
+    for kind in [Touch, Mouse] {
+        assert!(!test.there(WAYS));
+        test.tap_control(kind, SELECT);
+        test.tap_control(kind, WAYS + 1);
+        let view = test.viewer.view();
+        for (photo, expected) in [(a, 1), (b, if kind == Touch { 2 } else { 1 })] {
+            let (from, to) = around(&test, photo);
+            drag(&mut test, kind, from, to);
+            // A finger adds. The mouse begins anew, as everywhere.
+            assert_eq!(count(&test), expected, "{kind:?}");
+        }
+        assert_eq!(test.viewer.view(), view);
+        test.tap_control(kind, ALL);
+        assert_eq!(count(&test), 9);
+        test.tap_control(kind, MINUS);
+        let (from, to) = around(&test, a);
+        drag(&mut test, kind, from, to);
+        assert_eq!(count(&test), 8);
+        test.tap_control(kind, MINUS);
+        test.tap_control(kind, INVERT);
+        let first = test.viewer.scene().photo_id(a);
+        assert_eq!(test.viewer.chosen(), [first]);
+        // The brush goes over two of them.
+        test.tap_control(kind, INVERT);
+        test.tap_control(kind, INVERT);
+        test.tap_control(kind, WAYS + 2);
+        let (from, to) = (test.viewer.photo_position(b), test.viewer.photo_position(c));
+        test.picture("ways");
+        drag(&mut test, kind, from, to);
+        let chosen = test.viewer.chosen();
+        for photo in [b, c] {
+            assert!(chosen.contains(&test.viewer.scene().photo_id(photo)));
+        }
+        // One tap takes the whole day, and another one takes it away.
+        test.tap_control(kind, INVERT);
+        test.tap_control(kind, WAYS + 3);
+        let at = test.viewer.photo_position(a);
+        test.tap(kind, at);
+        assert_eq!(count(&test), 9);
+        test.tap(kind, at);
+        assert_eq!(count(&test), 0);
+        test.tap_control(kind, WAYS);
+        test.tap_control(kind, SELECT);
+        test.rest();
+        assert!(!test.there(WAYS));
+    }
+    // With keys, without the buttons.
+    let tap = |t: &mut Test, i: usize| {
+        let at = t.viewer.photo_position(i);
+        t.tap(Mouse, at);
+    };
+    tap(&mut test, a);
+    keys(&mut test, false, true);
+    tap(&mut test, b);
+    assert_eq!(count(&test), 2, "the one before belongs to it");
+    tap(&mut test, b);
+    assert_eq!(count(&test), 1);
+    keys(&mut test, true, false);
+    let (from, to) = around(&test, c);
+    drag(&mut test, Mouse, from, [to[0], to[1]]);
+    keys(&mut test, false, false);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert_eq!(count(&test), 0);
+    test.input(Input::Key(Key::Escape));
+    tap(&mut test, 2);
+    keys(&mut test, true, false);
+    tap(&mut test, 6);
+    assert_eq!(count(&test), 5, "all from one to the other");
+    keys(&mut test, false, true);
+    let near = |t: &Test, i: usize| around(t, i);
+    let (from, to) = near(&test, 4);
+    drag(&mut test, Mouse, from, to);
+    assert!(count(&test) < 5);
+    keys(&mut test, false, false);
+    test.input(Input::Key(Key::SelectAll));
+    assert_eq!(count(&test), 9);
+    test.input(Input::Key(Key::Invert));
+    assert_eq!(count(&test), 0);
+}

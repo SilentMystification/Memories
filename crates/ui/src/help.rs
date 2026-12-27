@@ -63,7 +63,12 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
     (
         "Many photos",
         &[
-            (&["L"], "Draw around photos, or click them"),
+            (&["S"], "Choose photos by drawing or clicking, or stop"),
+            (&["Ctrl click"], "Choose one more, or not"),
+            (&["Shift click"], "Choose all from the last one to this one"),
+            (&["Shift drag"], "Add photos"),
+            (&["Ctrl drag"], "Take photos away"),
+            (&["Ctrl A", "Ctrl I"], "Choose all, or the others instead"),
             (&["Esc"], "Choose none"),
         ],
     ),
@@ -141,7 +146,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Tab", "Shift Tab"], "Next control, Enter presses it"),
             (&["Ctrl Z"], "Undo"),
             (&["Ctrl Y"], "Redo"),
-            (&["S"], "Settings"),
+            (&[","], "Settings"),
             (&["O"], "Add a folder"),
             (&["F5"], "Look for new and changed files"),
             (&["Ctrl Tab"], "Next tab"),

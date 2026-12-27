@@ -5,7 +5,7 @@ use crate::arrivals::{self, Arrivals};
 use crate::atlas::{self, Atlas};
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
-use crate::choosing::{Choosing, Lasso};
+use crate::choosing::{self, Choosing, Lasso, Way};
 use crate::dialog::{Ask, Dialog};
 use crate::editor::{self, Editor, Verdict};
 use crate::finder::{with_word, Find, Finder};
@@ -310,6 +310,10 @@ pub struct Viewer {
     selected: Option<usize>,
     /// Photos chosen together. The menu and the keys act on all of them.
     choosing: Choosing,
+    /// How far the ways to choose have grown out of their button.
+    ways_shown: f32,
+    /// Shift, and Control or Command, are held down.
+    held: [bool; 2],
     /// The first-time setup is shown although there are photos.
     setup: bool,
     /// The promise of the author was read, up to this page.
@@ -418,6 +422,8 @@ impl Viewer {
             focused: None,
             selected: None,
             choosing: Choosing::default(),
+            ways_shown: 0.0,
+            held: [false; 2],
             opened_zoom: 0.0,
             setup: false,
             promised: false,
@@ -870,8 +876,8 @@ impl Viewer {
                 if !self.gestures.is_active() {
                     self.eyes.release();
                 }
-                if let Some(line) = self.choosing.line.take().filter(|line| line.len() > 2) {
-                    self.choose_inside(&line);
+                if let Some(line) = self.choosing.line.take().filter(|line| line.len() > 1) {
+                    self.choose_drawn(&line);
                 }
                 if kind == PointerKind::Touch {
                     self.interaction.hover = None;
@@ -947,6 +953,7 @@ impl Viewer {
                     self.gesture(shared, Gesture::LongPress(at), time);
                 }
             }
+            Input::Modifiers { shift, control } => self.held = [shift, control],
             Input::Key(key) if self.dialog.as_ref().is_some_and(Dialog::is_open) => {
                 self.dialog_key(shared, key);
             }
@@ -1952,32 +1959,22 @@ impl Viewer {
             }
             return;
         }
-        if self.choosing.active {
+        // Shift and Control choose at any time, as in other programs.
+        let held = self.held != [false; 2] && !self.touch && !self.is_single();
+        if self.choosing.active || held || self.choosing.line.is_some() {
             match gesture {
-                Gesture::Touch => self.choosing.line = Some(vec![self.cursor]),
-                Gesture::Pan(..) if self.choosing.line.is_some() => {
-                    let cursor = self.cursor;
-                    let line = self.choosing.line.get_or_insert_with(Vec::new);
-                    let far = |last: &Point| {
-                        (last[0] - cursor[0]).hypot(last[1] - cursor[1]) > 4.0 * self.scale
-                    };
-                    if line.last().is_none_or(far) {
-                        line.push(cursor);
-                    }
-                    return;
+                Gesture::Touch if self.drawing_way().is_some() => {
+                    self.choosing.line = Some(vec![self.cursor]);
+                    self.choosing.painted = 0;
                 }
+                Gesture::Pan(..) if self.choosing.line.is_some() => return self.draw_on(),
                 // Two fingers move the view.
                 Gesture::Zoom(..) => self.choosing.line = None,
                 Gesture::Fling(..) if self.choosing.line.is_some() => return,
                 Gesture::Tap(at)
                     if self.menu.is_none() && !self.panel.is_open() && !self.help.is_open() =>
                 {
-                    if let Some(index) = self.photo_under(at) {
-                        self.motion.shake(index, CLICKED);
-                        let photo = self.scene.photo_id(index);
-                        self.choosing.toggle(photo, &self.scene);
-                    }
-                    return;
+                    return self.choose_at(at);
                 }
                 Gesture::DoubleTap(_) => return,
                 _ => {}
@@ -2330,9 +2327,170 @@ impl Viewer {
         self.subject().or_else(|| self.first_chosen())
     }
 
-    /// Adds the photos whose middle is inside the line that was drawn.
-    fn choose_inside(&mut self, line: &[Point]) {
-        let inside = Lasso::new(line, self.size);
+    /// How dragging chooses photos now, if it does.
+    fn drawing_way(&self) -> Option<Way> {
+        let held = self.held != [false; 2] && !self.touch;
+        match self.choosing.way {
+            // As in other programs, for those who only hold a key.
+            _ if !self.choosing.active => Some(Way::Rectangle),
+            Way::Groups if !held => None,
+            // Dragging has to do something else than tapping.
+            Way::Groups => Some(Way::Rectangle),
+            way => Some(way),
+        }
+    }
+
+    /// The pointer moves on while it draws.
+    fn draw_on(&mut self) {
+        let (cursor, way) = (self.cursor, self.drawing_way());
+        let Some(line) = &mut self.choosing.line else {
+            return;
+        };
+        if way == Some(Way::Rectangle) {
+            line.truncate(1);
+            line.push(cursor);
+            return;
+        }
+        let far =
+            |last: &Point| (last[0] - cursor[0]).hypot(last[1] - cursor[1]) > 4.0 * self.scale;
+        if line.last().is_none_or(far) {
+            line.push(cursor);
+        }
+    }
+
+    /// With the mouse, something new replaces what was chosen, as in other programs. A finger
+    /// has no key for that and adds. `true` if photos are taken away.
+    fn begin_choosing(&mut self) -> bool {
+        let [shift, control] = self.held;
+        let minus = self.choosing.minus || control && !self.touch;
+        if !(minus || shift || self.touch) {
+            self.choosing.clear();
+        }
+        minus
+    }
+
+    /// Photos were drawn around, or a rectangle over them.
+    fn choose_drawn(&mut self, line: &[Point]) {
+        let found = match self.drawing_way() {
+            Some(Way::Brush) => {
+                self.choosing.line = Some(line.to_vec());
+                self.paint();
+                self.choosing.line = None;
+                return;
+            }
+            Some(Way::Rectangle) => {
+                let [a, b] = [line[0], line[line.len() - 1]];
+                let within =
+                    |at: Point| (0..2).all(|i| (a[i].min(b[i])..=a[i].max(b[i])).contains(&at[i]));
+                self.photos_where(within)
+            }
+            // A dot has no inside.
+            _ if line.len() < 3 => return,
+            _ => {
+                let inside = Lasso::new(line, self.size);
+                self.photos_where(|at| inside.contains(at))
+            }
+        };
+        match self.begin_choosing() {
+            true => self.choosing.remove(found.into_iter(), &self.scene),
+            false => self.choosing.add(found.into_iter(), &self.scene),
+        }
+    }
+
+    /// Chooses what the brush went over since the last time.
+    fn paint(&mut self) {
+        let Some(line) = &self.choosing.line else {
+            return;
+        };
+        let from = self.choosing.painted;
+        if self.drawing_way() != Some(Way::Brush) || line.len() < 2 || from + 1 >= line.len() {
+            return;
+        }
+        let new = line[from..].to_vec();
+        // A photo counts from the middle on.
+        let size = 0.3 * self.camera.view.zoom as f32;
+        let reach = choosing::BRUSH * self.scale + size.min(0.25 * self.size[0]);
+        let found = self.photos_where(|[x, y]| {
+            new.windows(2).any(|pair| {
+                let [a, b] = [pair[0], pair[1]];
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let along = ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy).max(1e-6);
+                let t = along.clamp(0.0, 1.0);
+                (a[0] + t * dx - x).hypot(a[1] + t * dy - y) <= reach
+            })
+        });
+        self.choosing.painted = from + new.len() - 1;
+        let minus = match from {
+            0 => self.begin_choosing(),
+            _ => self.choosing.minus || self.held[1] && !self.touch,
+        };
+        let known = |photo: &PhotoId| self.choosing.contains(*photo) != minus;
+        let new: Vec<PhotoId> = found.into_iter().filter(|photo| !known(photo)).collect();
+        match (new.is_empty(), minus) {
+            (true, _) => {}
+            (_, true) => self.choosing.remove(new.into_iter(), &self.scene),
+            (_, false) => self.choosing.add(new.into_iter(), &self.scene),
+        }
+    }
+
+    /// A tap or click while photos are chosen: takes one, or takes it away again. With shift,
+    /// all from the last one to this one.
+    fn choose_at(&mut self, at: Point) {
+        let held = self.held.map(|held| held && !self.touch);
+        let minus = self.choosing.minus;
+        if self.choosing.active && self.choosing.way == Way::Groups && held == [false; 2] {
+            let group = group_at(&self.scene, &self.motion, self.camera.to_canvas(at));
+            // Around everything is no group of its own.
+            let Some(group) = group else { return };
+            let photos = self.scene.photos_in(group);
+            let all = photos.iter().all(|photo| self.choosing.contains(*photo));
+            match minus || all {
+                true => self.choosing.remove(photos.into_iter(), &self.scene),
+                false => self.choosing.add(photos.into_iter(), &self.scene),
+            }
+            return;
+        }
+        let Some(index) = self.photo_under(at) else {
+            return;
+        };
+        self.motion.shake(index, CLICKED);
+        let photo = self.scene.photo_id(index);
+        // The one that was clicked before belongs to it.
+        let selected = self.selected.filter(|_| self.choosing.is_empty());
+        let selected = selected.filter(|_| held != [false; 2]);
+        let selected = selected.map(|index| self.scene.photo_id(index));
+        let last = self.choosing.last.or(selected);
+        if let [true, _] = held {
+            let place = |photo: PhotoId| {
+                (0..self.scene.base.len()).find(|index| self.scene.photo_id(*index) == photo)
+            };
+            let from = last.and_then(place).unwrap_or(index);
+            let range = from.min(index)..=from.max(index);
+            let photos: Vec<PhotoId> = range.map(|i| self.scene.photo_id(i)).collect();
+            match minus || held[1] {
+                true => self.choosing.remove(photos.into_iter(), &self.scene),
+                false => self.choosing.add(photos.into_iter(), &self.scene),
+            }
+            self.choosing.last = last.or(Some(photo));
+            return;
+        }
+        if let Some(selected) = selected.filter(|other| *other != photo) {
+            self.choosing.add(std::iter::once(selected), &self.scene);
+        }
+        match minus {
+            true => self.choosing.remove(std::iter::once(photo), &self.scene),
+            false => self.choosing.toggle(photo, &self.scene),
+        }
+        self.choosing.last = Some(photo);
+    }
+
+    fn choose_all(&mut self) {
+        let all = (0..self.scene.base.len()).map(|index| self.scene.photo_id(index));
+        self.choosing.add(all, &self.scene);
+    }
+
+    /// The photos whose middle is at places in the window that `inside` accepts.
+    fn photos_where(&self, inside: impl Fn(Point) -> bool) -> Vec<PhotoId> {
         // Smaller ones do not visibly leave their places.
         let exact = self.camera.view.zoom * 0.83 > 12.0 * self.scale as f64;
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
@@ -2345,10 +2503,9 @@ impl Viewer {
                 let [x, y] = self.motion.group(photo.group as usize);
                 [x + photo.x as f64, y + photo.y as f64]
             };
-            inside.contains(self.camera.to_window(x, y))
+            inside(self.camera.to_window(x, y))
         });
-        let photos = found.map(|index| self.scene.photo_id(index));
-        self.choosing.add(photos, &self.scene);
+        found.map(|index| self.scene.photo_id(index)).collect()
     }
 
     /// Returns whether the picker uses this key.
@@ -3294,6 +3451,9 @@ impl Viewer {
             Key::Search if self.is_main() => self.open_search(),
             Key::Select if self.choosing.active => self.choosing.stop(),
             Key::Select => self.choosing.active = !self.is_single(),
+            Key::SelectAll if !self.is_single() => self.choose_all(),
+            Key::Invert if !self.is_single() => self.choosing.invert(&self.scene),
+            Key::SelectAll | Key::Invert => {}
             Key::Flag(flag) => {
                 let Some(index) = self.acted() else {
                     return;
@@ -3560,6 +3720,11 @@ impl Viewer {
         let step = (seconds / 0.25) as f32;
         self.opened += (goal - self.opened).clamp(-step, step);
         busy |= self.opened != goal;
+        let goal = self.choosing.active as u32 as f32;
+        let step = (seconds / 0.18) as f32;
+        self.ways_shown += (goal - self.ways_shown).clamp(-step, step);
+        busy |= self.ways_shown != goal;
+        self.paint();
         let goal = self.hovering as u32 as f32;
         let step = (seconds / 0.15) as f32;
         self.hover_shown += (goal - self.hover_shown).clamp(-step, step);
@@ -4194,7 +4359,34 @@ impl Viewer {
                 self.outline(index, 1.0 * s, 3.0 * s, accent);
             }
         }
-        if let Some(line) = &self.choosing.line {
+        let way = self.drawing_way();
+        let minus = self.choosing.minus || self.held[1] && !self.touch;
+        let accent = if minus { LABELS[0] } else { accent };
+        if let (Some(Way::Brush), true, false) = (way, self.choosing.active, self.touch) {
+            // What the mouse will paint over.
+            let at = self
+                .interaction
+                .hover
+                .filter(|at| !self.interaction.covers(*at));
+            if let Some(at) = at {
+                let (r, clear) = (choosing::BRUSH * s, alpha(accent, 0.12));
+                self.shapes.circle(at, r, clear, 1.5 * s, accent);
+            }
+        }
+        if let (Some(line), Some(Way::Brush)) = (&self.choosing.line, way) {
+            for pair in line.windows(2) {
+                let width = 2.0 * choosing::BRUSH * s;
+                self.shapes
+                    .line(pair[0], pair[1], width, alpha(accent, 0.12));
+            }
+        } else if let (Some(line), Some(Way::Rectangle)) = (&self.choosing.line, way) {
+            if let [a, .., b] = line[..] {
+                let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+                let rect = Rect::new(x, y, (a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                let clear = alpha(accent, 0.12);
+                self.shapes.bordered(rect, 2.0 * s, clear, 1.5 * s, accent);
+            }
+        } else if let Some(line) = &self.choosing.line {
             for pair in line.windows(2) {
                 self.shapes.line(pair[0], pair[1], 2.5 * s, accent);
             }
@@ -4489,8 +4681,12 @@ impl Viewer {
                 self.camera.show_all();
             }
             Tool::Search => self.open_search(),
-            Tool::Choose if self.choosing.is_on() => self.choosing.stop(),
+            Tool::Choose if self.choosing.active => self.choosing.stop(),
             Tool::Choose => self.choosing.active = true,
+            Tool::Way(way) => self.choosing.way = way,
+            Tool::Minus => self.choosing.minus = !self.choosing.minus,
+            Tool::ChooseAll => self.choose_all(),
+            Tool::Invert => self.choosing.invert(&self.scene),
             Tool::Chosen(at) => {
                 if let Some(index) = self.first_chosen() {
                     self.open_menu_for_chosen(at, index);
@@ -4794,6 +4990,11 @@ impl Viewer {
             setup,
             empty,
             choosing: self.choosing.is_on().then(|| self.choosing.len()),
+            way: self.choosing.active.then_some(self.choosing.way),
+            minus: self.choosing.minus,
+            grown: ease(self.ways_shown),
+            timeline: has_timeline && strip > 0.0,
+            help: self.help.is_open(),
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),
             found: self.scene.layout.groups.first().map_or(0, |all| all.count),
             terms: &self.terms,

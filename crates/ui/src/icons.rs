@@ -23,6 +23,14 @@ pub enum Icon {
     Help,
     /// Choose several photos.
     Select,
+    /// Ways to choose: a free line, a rectangle, a brush, whole groups.
+    Lasso,
+    Area,
+    Brush,
+    Groups,
+    /// Everything is chosen, or what was not chosen.
+    All,
+    Invert,
     /// Opens what is above, and closes it.
     Down,
     Up,
@@ -71,6 +79,12 @@ impl Icon {
             Self::Search => "Search",
             Self::Help => "Help",
             Self::Select => "Choose photos",
+            Self::Lasso => "Draw around photos",
+            Self::Area => "Rectangle",
+            Self::Brush => "Brush",
+            Self::Groups => "Whole groups",
+            Self::All => "Choose all",
+            Self::Invert => "Choose the others instead",
             Self::Down => "Further down",
             Self::Up => "Further up",
             Self::Left => "Back",
@@ -365,6 +379,66 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 path(&arc(0.85, from, from + 0.055 * TAU));
             }
             path(&[[-0.35, 0.0], [-0.08, 0.27], [0.38, -0.27]]);
+        }
+        Icon::Lasso => {
+            let line = arc(0.8, -0.6 * PI, 1.1 * PI);
+            path(
+                &line
+                    .iter()
+                    .map(|[x, y]| [*x, y * 0.7 - 0.15])
+                    .collect::<Vec<_>>(),
+            );
+            path(&[[-0.72, -0.35], [-0.35, 0.3], [-0.6, 0.95]]);
+        }
+        Icon::Area => {
+            // Dashes along four sides.
+            for i in 0..4 {
+                let turn = |[x, y]: [f32; 2]| match i {
+                    0 => [x, y],
+                    1 => [-y, x],
+                    2 => [-x, -y],
+                    _ => [y, -x],
+                };
+                path(&[[-0.8, -0.35], [-0.8, -0.8], [-0.35, -0.8]].map(turn));
+                path(&[[-0.12, -0.8], [0.12, -0.8]].map(turn));
+            }
+        }
+        Icon::Brush => {
+            path(&[[0.9, -0.9], [0.05, 0.2]]);
+            path(&[[-0.25, -0.1], [0.3, 0.42]]);
+            path(&[
+                [-0.25, -0.1],
+                [-0.65, 0.25],
+                [-0.9, 0.9],
+                [-0.2, 0.8],
+                [0.3, 0.42],
+            ]);
+        }
+        Icon::Groups => {
+            path(&arc(0.9, 0.0, TAU));
+            for (x, y) in [(-0.35, -0.25), (0.38, -0.2), (0.0, 0.4)] {
+                let dot = arc(0.16, 0.0, TAU);
+                path(&dot.iter().map(|[u, v]| [u + x, v + y]).collect::<Vec<_>>());
+            }
+        }
+        Icon::All => {
+            path(&[
+                [-0.85, -0.85],
+                [0.85, -0.85],
+                [0.85, 0.85],
+                [-0.85, 0.85],
+                [-0.85, -0.85],
+            ]);
+            path(&[[-0.45, 0.02], [-0.1, 0.38], [0.48, -0.35]]);
+        }
+        Icon::Invert => {
+            path(&arc(0.85, 0.0, TAU));
+            // One half is full.
+            for i in 0..5 {
+                let x = 0.08 + i as f32 * 0.16;
+                let y = (0.85f32.powi(2) - x * x).max(0.0).sqrt() - 0.08;
+                path(&[[x, -y], [x, y]]);
+            }
         }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);

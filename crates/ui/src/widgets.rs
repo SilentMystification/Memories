@@ -251,7 +251,7 @@ impl<'a> Widgets<'a> {
         }
     }
 
-    /// The name of the control that the pointer rests on, below it or above.
+    /// The name of the control that the pointer rests on, where it covers no other one.
     fn draw_name(&mut self) {
         self.interaction.named = None;
         let Some((id, name)) = self.name.take() else {
@@ -271,14 +271,22 @@ impl<'a> Widgets<'a> {
         let size = 13.0 * s;
         let name = self.text.fitted(&name, size, w - 32.0 * s);
         let (wide, high) = (self.text.width(&name, size) + 18.0 * s, 26.0 * s);
-        let below = rect.y + rect.h + 6.0 * s;
-        let y = match below + high + 4.0 * s <= h {
-            true => below,
-            false => rect.y - high - 6.0 * s,
-        };
-        let most = (w - wide - 6.0 * s).max(6.0 * s);
-        let x = (rect.center()[0] - wide / 2.0).clamp(6.0 * s, most);
-        let (theme, label) = (self.theme, Rect::new(x, y, wide, high));
+        let (gap, [middle_x, middle_y]) = (6.0 * s, rect.center());
+        let most = (w - wide - gap).max(gap);
+        let x = (middle_x - wide / 2.0).clamp(gap, most);
+        let y = middle_y - high / 2.0;
+        let places = [
+            [x, rect.y + rect.h + gap],
+            [rect.x + rect.w + gap, y],
+            [rect.x - wide - gap, y],
+            [x, rect.y - high - gap],
+        ];
+        let places = places.map(|[x, y]| Rect::new(x, y, wide, high));
+        let inside = |r: &&Rect| r.x >= 0.0 && r.y >= 0.0 && r.x + wide <= w && r.y + high <= h;
+        let free = |r: &&Rect| !self.targets.iter().any(|(_, other)| other.overlaps(r));
+        let mut good = places.iter().filter(inside);
+        let best = good.clone().find(free).or_else(|| good.next());
+        let (theme, label) = (self.theme, *best.unwrap_or(&places[0]));
         self.shapes.clip(None);
         self.shapes.effect(Effect {
             opacity: shown,
@@ -292,7 +300,7 @@ impl<'a> Widgets<'a> {
             s.max(1.0),
             alpha(theme.ink, 0.2),
         );
-        let at = [x + 9.0 * s, label.center()[1]];
+        let at = [label.x + 9.0 * s, label.center()[1]];
         self.text
             .draw(self.shapes, &name, at[0], at[1], size, theme.ink);
         self.shapes.effect(Effect::NONE);
@@ -423,6 +431,15 @@ impl<'a> Widgets<'a> {
 
     pub fn icon_button(&mut self, id: Id, rect: Rect, icon: Icon) -> bool {
         self.turning_button(id, rect, icon, 0.0)
+    }
+
+    /// Around a button that has switched something on.
+    pub fn outline(&mut self, rect: Rect) {
+        let s = self.scale;
+        let accent = self.theme.accent;
+        let around = rect.inset(-3.0 * s);
+        self.shapes
+            .bordered(around, 17.0 * s, [0.0; 4], 2.5 * s, accent);
     }
 
     /// An icon without a surface of its own, for use on one.

@@ -1668,7 +1668,10 @@ impl ApplicationHandler<UserEvent> for App {
                 let state = modifiers.state();
                 open.shift = state.shift_key();
                 open.control = state.control_key() || state.super_key();
-                return;
+                Input::Modifiers {
+                    shift: open.shift,
+                    control: open.control,
+                }
             }
             WindowEvent::Ime(Ime::Commit(text)) if open.viewer().wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
@@ -1761,6 +1764,8 @@ fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
         WinitKey::Character(text) if text.eq_ignore_ascii_case("z") => {
             Some(if shift { Key::Redo } else { Key::Undo })
         }
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
+        WinitKey::Character(text) if text.eq_ignore_ascii_case("i") => Some(Key::Invert),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => Some(Key::CopyEdit),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
@@ -1804,7 +1809,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             // The key with the tilde, with or without shift. On some keyboards it waits
             // for another letter, so there are others.
             "`" | "~" | "/" => Key::Search,
-            "l" | "L" => Key::Select,
+            "s" | "S" | "l" | "L" => Key::Select,
             "t" | "T" => Key::Timeline,
             "r" => Key::Turn(true),
             "R" => Key::Turn(false),
@@ -1817,7 +1822,7 @@ fn key(key: &WinitKey, shift: bool) -> Option<Key> {
             digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
                 Key::Digit(digit.as_bytes()[0] - b'0')
             }
-            "," | "s" | "S" => Key::Settings,
+            "," => Key::Settings,
             "o" | "O" => Key::AddFolder,
             "d" | "D" => Key::FindDuplicates,
             "m" | "M" => Key::Menu,
