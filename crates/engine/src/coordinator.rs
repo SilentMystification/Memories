@@ -193,7 +193,9 @@ pub(crate) enum Command {
     FacesOpened(Result<bool, FaceModelNews>),
     /// The last photo that was looked at, or `None` if there are no more, and whether there
     /// was something new.
-    FacesLooked(Option<PhotoId>, bool),
+    /// Whether there were faces in the photo.
+    FacesLooked(bool),
+    UnseenFound(Vec<Unseen>, Option<PhotoId>),
     TellFaces(Vec<u32>, AboutFaces),
     GuessPeople,
     PeopleGuessed(Option<Arc<PeopleGuess>>),
@@ -548,7 +550,11 @@ struct Coordinator {
     faces_open: bool,
     /// Photos up to this one were looked at. `None` if there are no more.
     faces_after: Option<PhotoId>,
-    looking_for_faces: bool,
+    finding_unseen: bool,
+    to_look: VecDeque<Unseen>,
+    /// How many are looked at now, and how many at most.
+    looking: usize,
+    most_looking: usize,
     /// Batches with something new since people were guessed.
     faces_new: usize,
     people_due: bool,
@@ -903,7 +909,10 @@ pub(crate) fn run(
         began: seconds_now(),
         faces_open: false,
         faces_after: Some(PhotoId(0)),
-        looking_for_faces: false,
+        finding_unseen: false,
+        to_look: VecDeque::new(),
+        looking: 0,
+        most_looking: (cores * 9 / 10).max(1),
         faces_new: 0,
         people_due: false,
         guessing_people: false,
@@ -2292,18 +2301,27 @@ impl Coordinator {
             Command::FacesOpened(result) => {
                 self.faces_open = result.is_ok() && self.preferences.people;
                 self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
                 self.people_due = true;
                 self.events.send(Event::FaceModel(match result {
                     Ok(_) => FaceModelNews::Ready,
                     Err(news) => news,
                 }));
             }
-            Command::FacesLooked(last, new) => {
-                self.looking_for_faces = false;
-                self.faces_after = last;
+            Command::UnseenFound(photos, after) => {
+                self.finding_unseen = false;
+                if self.faces_open {
+                    self.to_look.extend(photos);
+                    self.faces_after = after;
+                }
+            }
+            Command::FacesLooked(new) => {
+                self.looking = self.looking.saturating_sub(1);
                 self.faces_new += new as usize;
+                let done =
+                    self.looking == 0 && self.to_look.is_empty() && self.faces_after.is_none();
                 // Now and then while it goes on, and at the end.
-                if self.faces_new >= FACES_NEW || last.is_none() && self.faces_new > 0 {
+                if self.faces_new >= FACES_NEW || done && self.faces_new > 0 {
                     self.faces_new = 0;
                     self.people_due = true;
                     // Windows get the faces with the next scene.
@@ -2764,6 +2782,7 @@ impl Coordinator {
                 self.raw_after = Some(PhotoId(0));
                 self.locate_after = Some(PhotoId(0));
                 self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
                 self.texts_after = Some(PhotoId(0));
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
@@ -3503,10 +3522,17 @@ impl Coordinator {
             let quiet = idle && self.missing.is_empty();
             if let Some(after) = self
                 .faces_after
-                .filter(|_| quiet && !self.looking_for_faces)
+                .filter(|_| quiet && !self.finding_unseen && self.to_look.len() < self.most_looking)
             {
-                let work = Work::Faces(after, self.scene.clone());
-                self.looking_for_faces = self.submit(work, Priority::Maintenance, 1).is_some();
+                let work = Work::FindUnseen(after, self.scene.clone());
+                self.finding_unseen = self.submit(work, Priority::Maintenance, 1).is_some();
+            }
+            while quiet && self.looking < self.most_looking {
+                let Some(photo) = self.to_look.pop_front() else {
+                    break;
+                };
+                let submitted = self.submit(Work::Faces(photo), Priority::Maintenance, 1);
+                self.looking += submitted.is_some() as usize;
             }
             if self.people_due && !self.guessing_people {
                 self.people_due = false;
@@ -3652,7 +3678,7 @@ impl Coordinator {
             (self.locating, Background::Locations, unknown),
             (self.hashing_raw, Background::RawFiles, unknown),
             (
-                self.looking_for_faces,
+                self.looking > 0 || self.finding_unseen,
                 Background::Faces,
                 [until(self.faces_after), all],
             ),

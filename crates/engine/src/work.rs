@@ -185,7 +185,9 @@ pub(crate) enum Work {
     ReadText(Unseen),
     ForgetTexts,
     /// Looks for faces in the next photos after this one, except in files that are not shown.
-    Faces(PhotoId, Arc<Scene>),
+    FindUnseen(PhotoId, Arc<Scene>),
+    /// One photo for each job, so that several processors can look at once.
+    Faces(Unseen),
     GuessPeople,
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
     LookForUpdate(String, bool),
@@ -276,6 +278,7 @@ impl Work {
             Work::FindUnread(..) => "look for photos to read",
             Work::ReadText(_) => "read text",
             Work::ForgetTexts => "forget texts",
+            Work::FindUnseen(..) => "look for photos with faces to find",
             Work::Faces(..) => "look for faces",
             Work::GuessPeople => "guess people",
             Work::LookForUpdate(..) => "look for a new version",
@@ -511,11 +514,14 @@ impl Context {
                 let result = self.forget_faces();
                 self.done(Command::FacesForgotten(result));
             }
-            Work::Faces(after, scene) => {
-                let mut new = false;
-                let last =
-                    self.guarded(|| self.look_for_faces(*after, scene, &mut new, &cancelled));
-                self.done(Command::FacesLooked(last, new));
+            Work::FindUnseen(after, scene) => {
+                let found = self.guarded(|| Some(self.find_unseen(*after, scene)));
+                let (photos, after) = found.unwrap_or_default();
+                self.done(Command::UnseenFound(photos, after));
+            }
+            Work::Faces(photo) => {
+                let new = self.guarded(|| self.look_for_faces(photo));
+                self.done(Command::FacesLooked(new.unwrap_or(false)));
             }
             Work::GuessPeople => {
                 let found = self.guarded(|| {
@@ -1277,55 +1283,48 @@ impl Context {
         FaceNumbers::forget(&self.library.join(FaceNumbers::FILE))
     }
 
-    fn look_for_faces(
-        &self,
-        after: PhotoId,
-        scene: &Scene,
-        new: &mut bool,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Option<PhotoId> {
-        const BATCH: u32 = 16;
+    /// The next photos to find faces in, and after which one to go on.
+    fn find_unseen(&self, after: PhotoId, scene: &Scene) -> (Vec<Unseen>, Option<PhotoId>) {
+        const BATCH: u32 = 64;
+        let photos = self.catalog.unseen_faces(after, BATCH).unwrap_or_default();
+        let last = photos.last().map(|photo| photo.photo);
+        // The file that is shown stands for the others.
+        let copies: HashSet<PhotoId> = scene
+            .versions
+            .values()
+            .flat_map(|all| all.iter().skip(1).copied())
+            .collect();
+        let shown = photos.into_iter();
+        let shown = shown.filter(|photo| !copies.contains(&photo.photo));
+        (shown.collect(), last)
+    }
+
+    /// Whether faces were found in the photo.
+    fn look_for_faces(&self, photo: &Unseen) -> Option<bool> {
         let eyes = self.eyes()?;
-        let photos = self.catalog.unseen_faces(after, BATCH).ok()?;
-        let last = photos.last()?.photo;
-        let hidden = |photo: PhotoId| {
-            let mut sets = scene.versions.values();
-            sets.any(|all| all[1..].contains(&photo))
+        // One that cannot be read now is tried again after the next scan.
+        let image = read_once(&photo.path).and_then(|file| decode(&file, people::LONGEST))?;
+        let image = smaller(image.image, people::LONGEST);
+        let found = match self.guarded(|| Some(eyes.look(&image))) {
+            Some(Ok(found)) => found,
+            Some(Err(error)) => {
+                warn!("no faces in photo {}: {error}", photo.photo.0);
+                Vec::new()
+            }
+            None => Vec::new(),
         };
-        for photo in photos {
-            if cancelled() {
-                return None;
-            }
-            // The file that is shown stands for the others.
-            if hidden(photo.photo) {
-                continue;
-            }
-            let image = read_once(&photo.path).and_then(|file| decode(&file, people::LONGEST));
-            // One that cannot be read now is tried again after the next scan.
-            let Some(image) = image else { continue };
-            let image = image.image;
-            let image = smaller(image, people::LONGEST);
-            let found = match self.guarded(|| Some(eyes.look(&image))) {
-                Some(Ok(found)) => found,
-                Some(Err(error)) => {
-                    warn!("no faces in photo {}: {error}", photo.photo.0);
-                    Vec::new()
-                }
-                None => Vec::new(),
-            };
-            *new |= !found.is_empty();
-            let (faces, numbers): (Vec<_>, Vec<_>) = found.into_iter().unzip();
-            let looked = vec![(photo.photo, photo.source_key, faces)];
-            // Nothing is stored any more after the user has turned it off or forgets all of it.
-            let now = self.eyes.lock().unwrap_or_else(PoisonError::into_inner);
-            if !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &eyes)) {
-                return None;
-            }
-            let ids = self.catalog.set_faces(looked).wait().ok()?;
-            let numbers = ids.into_iter().flatten().zip(numbers);
-            eyes.numbers.put(&numbers.collect::<Vec<_>>()).ok()?;
+        let new = !found.is_empty();
+        let (faces, numbers): (Vec<_>, Vec<_>) = found.into_iter().unzip();
+        let looked = vec![(photo.photo, photo.source_key, faces)];
+        // Nothing is stored any more after the user has turned it off or forgets all of it.
+        let now = self.eyes.lock().unwrap_or_else(PoisonError::into_inner);
+        if !now.as_ref().is_some_and(|now| Arc::ptr_eq(now, &eyes)) {
+            return None;
         }
-        Some(last)
+        let ids = self.catalog.set_faces(looked).wait().ok()?;
+        let numbers = ids.into_iter().flatten().zip(numbers);
+        eyes.numbers.put(&numbers.collect::<Vec<_>>()).ok()?;
+        Some(new)
     }
 
     fn install_update(&self, release: &Release, program: &Path, stop: &AtomicBool) -> Update {

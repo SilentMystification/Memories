@@ -20,7 +20,7 @@ The rule for writing (all features, the latest word of the user): "any modificat
 
 Pushing: on 2026-12-27 the user said "You can push as you see fit." Push `main` only after the tests of the changed code pass.
 
-Open: a stash holds a fix for thumbnails after a drive returns, without a working test. Identical device names, time correction for a selection and into files, HEIC speed, MTP, Android sync, tests without waits, video zoom lag, parallel face recognition. Lightroom looks wait for a test catalog.
+Open: a stash holds a fix for thumbnails after a drive returns, without a working test. Identical device names, time correction for a selection and into files, HEIC speed, MTP, Android sync, tests without waits, video zoom lag. Parallel face recognition is done (not measured; the two limit settings are left). Lightroom looks wait for a test catalog.
 
 No signing for now (iOS cannot go on a real phone). Phone sync is one way, phone to computer.
 

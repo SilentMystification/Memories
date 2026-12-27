@@ -93,7 +93,7 @@ fn photo_of(work: &Work) -> Option<PhotoId> {
     match work {
         Work::Thumbnail { photo, .. } | Work::Original { photo, .. } => Some(*photo),
         Work::Export(photo, _) | Work::Merge(photo, _) | Work::Plain(photo, _) => Some(*photo),
-        Work::ReadText(unseen) => Some(unseen.photo),
+        Work::ReadText(unseen) | Work::Faces(unseen) => Some(unseen.photo),
         Work::OpenVideo(photo) => Some(*photo),
         Work::Stereo(files) => files.first().copied(),
         _ => None,
@@ -129,7 +129,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::ReadText(_) => vec![Tell(Command::TextRead)],
         Work::ForgetTexts => vec![Tell(Command::TextsForgotten(error()))],
         Work::ForgetFaces => vec![Tell(Command::FacesForgotten(error()))],
-        Work::Faces(..) => vec![Tell(Command::FacesLooked(None, false))],
+        Work::FindUnseen(..) => vec![Tell(Command::UnseenFound(Vec::new(), None))],
+        Work::Faces(..) => vec![Tell(Command::FacesLooked(false))],
         Work::GuessPeople => vec![Tell(Command::PeopleGuessed(None))],
         Work::LookForUpdate(_, asked) => {
             let mut out = vec![Tell(Command::LookedForUpdate(false))];
