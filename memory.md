@@ -24,6 +24,7 @@
 The user: "Finish everything you can do without the computer", "Including any loose ends".
 - Loose ends: update `docs/handoff.md`; older lines here conflict with the newest preferences; a library folder on an unplugged drive; `photos_are_on_the_map...` failed once; `large_library` LIMITS=1 "settled" without a graphics card; a release without a Mac build (run the job again).
 - The user answered (2026-12-27): build the undo for date writing (DONE: `old-dates.txt` in the library, "Put old dates back…" in the library settings). Phone import and Dolby Digital: write them and release them, although they cannot be tried here. Search by what a photo shows: propose a model first. Delete the two old `claude/` branches (the proxy does not allow it: the user deletes them).
+- DONE and on `main`: Dolby Digital sound with our decoder (check CI on Windows); phone import over USB for Windows (never tried with a real phone).
 - "You are not done until everything is merged into main" (the user). The `dev/` branches with unmerged commits hold only temporary probes.
 - Needs the user: try date writing and the restart after a lost card; measure face recognition; may the branches `claude/drive-thumbnails` and `claude/serial-names` be deleted.
 - Suggestions, NOT approved: undo for date writing (keep the old date); a report of changed and unchanged files after writing; a "what changed" note after an update.

@@ -15,6 +15,7 @@ use crate::heic;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
 use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
+use crate::phones;
 use crate::possible::{self, Compared};
 use crate::prune::{self, Bin, Moved, OpenBin, Refusal};
 use crate::reading::{self, Desk, OpenReader};
@@ -376,6 +377,7 @@ pub(crate) struct Context {
     pub volumes: ListVolumes,
     /// Only those that can be taken away.
     pub removable: ListVolumes,
+    pub phones: Arc<dyn memories_phone::Phones>,
     pub bin: OpenBin,
     pub desk: Arc<Desk>,
     pub open_reader: OpenReader,
@@ -647,6 +649,24 @@ impl Context {
                         }
                         false => paths,
                     };
+                    if *how == Bring::Camera {
+                        let go_on = || {
+                            memories_scheduler::alive();
+                            !cancelled()
+                        };
+                        for folder in paths {
+                            if !phones::is_staged(&self.library, folder) {
+                                continue;
+                            }
+                            let phones = &*self.phones;
+                            let done = phones::fetch(&self.library, phones, folder, &go_on);
+                            if let Err(error) = done {
+                                self.event(Event::Problem(format!(
+                                    "Not all photos of the phone were copied: {error}"
+                                )));
+                            }
+                        }
+                    }
                     let (mut shots, result) = bring::plan(paths, into, *by, &cancelled, &|count| {
                         self.found.fetch_add(count, Relaxed);
                     });
@@ -698,12 +718,22 @@ impl Context {
                         }
                         let mut from = Vec::new();
                         let brought = bring::bring(&shot.placed(), *how, &known, &mut from);
+                        // Where a file of a phone waited says nothing about it.
+                        from.retain(|(_, folder)| {
+                            !phones::is_staged(&self.library, folder.as_ref())
+                        });
                         // Before the folder is looked at again.
                         if let Err(error) = self.catalog.came_from(from).wait() {
                             self.event(Event::Problem(error.to_string()));
                         }
                         if *how == Bring::Camera && brought.failed == 0 {
                             self.note_copied(shot);
+                            // They are in the library now, and our own copies can go.
+                            for file in shot.photo_files() {
+                                if phones::is_staged(&self.library, file) {
+                                    let _ = std::fs::remove_file(file);
+                                }
+                            }
                         }
                         result.add(brought);
                     }
@@ -866,8 +896,27 @@ impl Context {
                     let count = new.then(|| cameras::count_new(&self.library, &camera, &cancelled));
                     (camera, count)
                 };
-                let found = self.connected_cameras().into_iter().map(news);
-                self.done(Command::CamerasFound(found.collect()));
+                let volumes = (self.removable)();
+                let found = volumes.iter().filter_map(cameras::of).map(news);
+                let mut found: Vec<_> = found.collect();
+                let go_on = || {
+                    memories_scheduler::alive();
+                    !cancelled()
+                };
+                for phone in self.phones.list() {
+                    let camera = phones::camera(&self.library, &phone);
+                    if known.contains(&camera.id) {
+                        found.push((camera, None));
+                        continue;
+                    }
+                    let phones = &*self.phones;
+                    // One that shows nothing yet, such as a locked one, is asked again.
+                    let count = phones::count_new(&self.library, phones, &camera, &go_on);
+                    if count.is_some() {
+                        found.push((camera, count));
+                    }
+                }
+                self.done(Command::CamerasFound(found));
             }
             Work::World => {
                 let map = self.guarded(|| Some(memories_places::map::Map::load()));
@@ -1111,7 +1160,11 @@ impl Context {
     }
 
     fn connected_cameras(&self) -> Vec<Camera> {
-        (self.removable)().iter().filter_map(cameras::of).collect()
+        let phones = self.phones.list().into_iter();
+        let phones = phones.map(|phone| phones::camera(&self.library, &phone));
+        let volumes = (self.removable)();
+        let cards = volumes.iter().filter_map(cameras::of);
+        cards.chain(phones).collect()
     }
 
     /// Shots that came from the same camera before.

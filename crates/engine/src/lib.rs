@@ -32,6 +32,7 @@ mod numbers;
 mod onthisday;
 mod overview;
 mod people;
+mod phones;
 mod pins;
 mod possible;
 mod prune;
@@ -89,6 +90,7 @@ pub use memories_gpu::Card;
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
+pub use memories_phone::{Item as PhoneItem, Phone, Phones};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
@@ -671,6 +673,22 @@ impl Engine {
         Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 
+    /// For tests: with phones that are not real.
+    #[doc(hidden)]
+    pub fn with_phones(data_dir: PathBuf, phones: Arc<dyn Phones>, waker: Waker) -> Self {
+        let outside = coordinator::Outside {
+            album: None,
+            volumes: volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            phones,
+            watch: false,
+            bin: prune::of_this_computer(),
+            faces: people::real_models(),
+            reader: reading::real_reader(),
+        };
+        Self::with(data_dir, GpuImport::Off, outside, waker)
+    }
+
     /// For tests: with another place than the recycle bin of this computer.
     #[doc(hidden)]
     pub fn with_bin(data_dir: PathBuf, gpus: GpuImport, bin: OpenBin, waker: Waker) -> Self {
@@ -679,6 +697,7 @@ impl Engine {
             volumes: volumes::of_this_computer(),
             // Nothing that is connected to this computer.
             removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
             watch: false,
             bin,
             faces: people::real_models(),
@@ -694,6 +713,7 @@ impl Engine {
             album: None,
             volumes: volumes::of_this_computer(),
             removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
             watch: false,
             bin: prune::of_this_computer(),
             faces,
@@ -709,6 +729,7 @@ impl Engine {
             album: None,
             volumes: volumes::of_this_computer(),
             removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
             watch: false,
             bin: prune::of_this_computer(),
             faces: people::real_models(),
@@ -728,6 +749,10 @@ impl Engine {
             album,
             volumes,
             removable,
+            phones: match watch {
+                true => memories_phone::of_this_computer(),
+                false => memories_phone::none(),
+            },
             watch,
             bin: prune::of_this_computer(),
             faces: people::real_models(),

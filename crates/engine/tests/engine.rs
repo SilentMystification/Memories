@@ -5093,3 +5093,97 @@ fn a_date_is_written_into_a_jpeg_and_beside_nothing_that_is_there() {
         ui.old_dates == [0, 0] && fs::read(&path).unwrap() == before
     });
 }
+
+/// A phone that is not real: its files are in a folder of the test.
+struct Pretend {
+    photos: std::path::PathBuf,
+    there: std::sync::atomic::AtomicBool,
+}
+
+impl memories_engine::Phones for Pretend {
+    fn list(&self) -> Vec<memories_engine::Phone> {
+        let there = self.there.load(std::sync::atomic::Ordering::SeqCst);
+        let phone = memories_engine::Phone {
+            id: "usb#1".into(),
+            name: "A phone".into(),
+        };
+        there.then_some(phone).into_iter().collect()
+    }
+
+    fn files(
+        &self,
+        _: &str,
+        _: &dyn Fn() -> bool,
+    ) -> Result<Vec<memories_engine::PhoneItem>, String> {
+        let entries = fs::read_dir(&self.photos).map_err(|error| error.to_string())?;
+        let item = |entry: fs::DirEntry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            memories_engine::PhoneItem {
+                object: name.clone(),
+                path: format!("DCIM/100APPLE/{name}"),
+                size: entry.metadata().unwrap().len(),
+                modified: 1_700_000_000,
+            }
+        };
+        Ok(entries.map(|entry| item(entry.unwrap())).collect())
+    }
+
+    fn fetch(
+        &self,
+        _: &str,
+        items: &[memories_engine::PhoneItem],
+        take: &mut dyn FnMut(&memories_engine::PhoneItem, &mut dyn std::io::Read) -> bool,
+    ) -> Result<(), String> {
+        for item in items {
+            let mut file = fs::File::open(self.photos.join(&item.object)).unwrap();
+            if !take(item, &mut file) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn the_photos_of_a_phone_are_offered_and_copied_once() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let on_it = dir.path().join("on the phone");
+    for i in 1..3 {
+        write_photo(&on_it.join(format!("IMG_{i}.jpg")), i, 1);
+    }
+    let library = dir.path().join("library");
+    let phone = Arc::new(Pretend {
+        photos: on_it.clone(),
+        there: true.into(),
+    });
+    let (sender, woken) = channel();
+    let waker = Arc::new(move || {
+        let _ = sender.send(());
+    });
+    let data = dir.path().join("data");
+    let engine = Engine::with_phones(data.clone(), phone.clone(), waker);
+    let mut ui = Ui::with_engine(engine, woken);
+    ui.engine.watch_space(library.clone());
+    ui.until("the question", |ui| ui.cameras.len() == 1);
+    let (camera, count) = ui.cameras[0].clone();
+    assert_eq!((camera.name.as_str(), count), ("A phone", 2));
+    let before = listing(&on_it);
+    ui.engine
+        .bring(camera.folders.clone(), Bring::Camera, library.clone());
+    ui.until_imported(2);
+    ui.until("the news", |ui| ui.brought.len() == 1);
+    assert_eq!(ui.brought[0].1.photos, 2);
+    assert_eq!(listing(&on_it), before);
+    // Our own copies on the way are gone.
+    let waiting = camera.folders[0].join("100APPLE");
+    assert_eq!(fs::read_dir(waiting).unwrap().count(), 0);
+
+    // It goes, and comes back without anything new: no question.
+    phone.there.store(false, SeqCst);
+    ui.until("it is gone", |ui| ui.cameras.is_empty());
+    phone.there.store(true, SeqCst);
+    let start = Instant::now();
+    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    assert!(ui.cameras.is_empty(), "{:?}", ui.cameras);
+}

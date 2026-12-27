@@ -99,6 +99,11 @@ impl Copied {
         Self(lines.filter_map(line).collect())
     }
 
+    /// Whether a file at this place on the device, of this size and time, was copied.
+    pub fn contains(&self, place: &str, size: u64, time: i64) -> bool {
+        self.0.contains(&(place.to_owned(), size, time))
+    }
+
     pub fn has(&self, camera: &Camera, file: &Path) -> bool {
         let folder = camera
             .folders

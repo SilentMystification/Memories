@@ -1138,6 +1138,7 @@ dependencies = [
  "memories-log",
  "memories-nets",
  "memories-online",
+ "memories-phone",
  "memories-places",
  "memories-profile",
  "memories-reading",
@@ -1233,6 +1234,13 @@ dependencies = [
  "rustls",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "memories-phone"
+version = "0.2.0"
+dependencies = [
+ "windows",
 ]
 
 [[package]]

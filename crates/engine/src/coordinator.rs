@@ -642,6 +642,7 @@ pub(crate) struct Outside {
     pub album: Option<Arc<dyn Album>>,
     pub volumes: ListVolumes,
     pub removable: ListVolumes,
+    pub phones: Arc<dyn memories_phone::Phones>,
     /// Notice changes in the folders at once.
     pub watch: bool,
     pub bin: OpenBin,
@@ -797,6 +798,7 @@ pub(crate) fn run(
         album: outside.album,
         volumes: outside.volumes,
         removable: outside.removable,
+        phones: outside.phones,
         bin: outside.bin,
         open_faces: outside.faces,
         eyes: Mutex::new(None),
