@@ -183,7 +183,7 @@ impl Test {
             let known = |i: usize| photos.missing[i] || photos.content[i] != 0;
             t.scene.base.len() == pictures
                 && t.progress.is_idle()
-                && t.progress.background.is_none()
+                && t.progress.background.is_empty()
                 && (0..photos.len()).all(known)
         });
     }
@@ -869,7 +869,7 @@ fn never_lose(seed: u64, steps: usize) {
             test.until(&text, |t| {
                 let photos = &t.scene.snapshot.photos;
                 let known = |i: usize| photos.missing[i] || photos.content[i] != 0;
-                let idle = t.progress.is_idle() && t.progress.background.is_none();
+                let idle = t.progress.is_idle() && t.progress.background.is_empty();
                 idle && (0..photos.len()).all(known)
             });
         }

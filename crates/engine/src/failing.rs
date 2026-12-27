@@ -19,6 +19,14 @@ const USUAL: Duration = Duration::from_secs(2 * 60);
 /// For work on all of a large library that cannot show it.
 const LONG: Duration = Duration::from_secs(20 * 60);
 
+/// How each text about a part of the program that has failed ends.
+const GOES_ON: &str = "Everything else goes on";
+
+/// Whether a problem is about the program itself, and not about a file or a drive.
+pub fn is_failure(problem: &str) -> bool {
+    problem.ends_with(GOES_ON)
+}
+
 /// A job that has failed.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Failed {
@@ -263,5 +271,23 @@ pub(crate) fn of_photo(
                 trouble,
             }));
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_told_about_a_failure_is_known_as_one() {
+        for trouble in [Trouble::Panicked, Trouble::Stuck] {
+            let failed = Failed {
+                work: "load texts",
+                photo: None,
+                trouble,
+            };
+            assert!(is_failure(&failed.text(None)), "{trouble:?}");
+        }
+        assert!(!is_failure("IMG_1.jpg cannot be read"));
     }
 }

@@ -940,7 +940,6 @@ impl Panel {
                 }
                 heading(ui, &mut y, "Photos");
                 let mut lines = vec![format!("{} photos", snapshot.photos.len())];
-                lines.extend(progress_text(shared.progress));
                 if shared.progress.failed > 0 {
                     lines.push(format!("{} could not be read", shared.progress.failed));
                 }
@@ -1404,21 +1403,4 @@ fn row_button(
     ui.two_lines(left, y + target / 2.0, room, label, note);
     let rect = Rect::new(left + width - wide, y, wide, target);
     ui.button(id, rect, None, button, false)
-}
-
-/// What is going on in the background, if anything.
-pub fn progress_text(progress: &Progress) -> Option<String> {
-    if progress.files_left > 0 {
-        Some(format!("Reading {} files", progress.files_left))
-    } else if progress.folders_scanning > 0 {
-        Some("Looking for photos".into())
-    } else if progress.comparing > 0 {
-        Some(format!("Comparing {} photos", progress.comparing))
-    } else if progress.lightroom {
-        Some("Reading the Lightroom catalog".into())
-    } else if progress.thumbs_left > 0 {
-        Some(format!("Making {} thumbnails", progress.thumbs_left))
-    } else {
-        None
-    }
 }

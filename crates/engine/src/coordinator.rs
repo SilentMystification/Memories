@@ -33,8 +33,8 @@ use crate::work::{
     self, Context, Events, GpuLane, Kept, LastOriginal, Searched, Slots, Watched, Work,
 };
 use crate::{
-    Album, Background, Event, Preferences, Progress, Removed, SlidesPlace, Source, ViewId, Want,
-    BACKUPS, MAIN_VIEW,
+    Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace, Source, ViewId,
+    Want, BACKUPS, MAIN_VIEW,
 };
 use memories_catalog::Unseen;
 use memories_catalog::{
@@ -3549,16 +3549,7 @@ impl Coordinator {
             thumbs_left: self.missing.len().saturating_sub(self.ahead.len()) + self.making.len(),
             merging: self.merging,
             lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
-            background: [
-                (self.searching, Background::Duplicates),
-                (self.checking, Background::Damage),
-                (self.locating, Background::Locations),
-                (self.hashing_raw, Background::RawFiles),
-                (self.looking_for_faces, Background::Faces),
-                (self.reading > 0, Background::Texts),
-            ]
-            .into_iter()
-            .find_map(|(running, what)| running.then_some(what)),
+            background: self.quiet_work(),
             file: String::new(),
             ..self.progress
         };
@@ -3585,6 +3576,37 @@ impl Coordinator {
                 self.events.send(Event::Progress(self.progress.clone()));
             }
         }
+    }
+
+    /// What runs in the background, and how far it is.
+    fn quiet_work(&self) -> Vec<Quiet> {
+        let snapshot = self.catalog.snapshot();
+        let photos = &snapshot.photos;
+        let all = photos.len();
+        // They go through all photos in their order.
+        let until = |last: Option<PhotoId>| match last {
+            None => all,
+            Some(last) => photos.position(last).map_or(0, |at| at + 1),
+        };
+        let waiting = self.to_read.len() + self.reading;
+        let read = until(self.texts_after).saturating_sub(waiting);
+        let unknown = [0; 2];
+        [
+            (self.searching, Background::Duplicates, unknown),
+            (self.checking, Background::Damage, unknown),
+            (self.locating, Background::Locations, unknown),
+            (self.hashing_raw, Background::RawFiles, unknown),
+            (
+                self.looking_for_faces,
+                Background::Faces,
+                [until(self.faces_after), all],
+            ),
+            (self.reading > 0, Background::Texts, [read, all]),
+        ]
+        .into_iter()
+        .filter(|(running, ..)| *running)
+        .map(|(_, what, [done, all])| Quiet { what, done, all })
+        .collect()
     }
 
     /// Gives memory back if the computer has little left.

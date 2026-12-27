@@ -2,6 +2,22 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Next: 2026-12-27
+The session in the cloud has ended its work. Begin from `main`; everything that is finished is there.
+
+**Begun, to go on with first:**
+- **Videos stay on the graphics card**, branch `dev/video-on-card`. It runs on Windows with Direct3D 12 in software and all tests of playing pass, but the pictures are not the same as those that go through the processor (81 of 255 apart, `pictures_on_the_card_are_the_same_as_those_of_the_processor` in `ui/src/video.rs`). Do not merge it before that test passes. The last commit there prints the colors of both; its run on GitHub is "Probe" 52074999167. Remove `.github/workflows/probe.yml` before merging. Until then, videos of all formats are decoded by the card, but each picture goes to the processor and back, which is why 4K and MTS are slow.
+- **Sound of MTS videos**: an own decoder for Dolby Digital (AC-3), and giving it to Media Foundation as a second source beside the pictures. Not begun in code. Idea: Media Foundation gets the pictures as now, and the decoded sound as a WAV stream that is made while it is read, both as one source (`MFCreateAggregateSource`, through `IMFMediaEngineExtension`), so that it keeps them in time. The decoder can be compared with ffmpeg. Its tables are in the standard ATSC A/52, which the cloud could not download. The sound is hidden until then (`Hidden` in `video/src/mts.rs`).
+
+**After that:**
+- RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
+- The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
+- Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
+- Searching by what a photo shows.
+- Small, and not urgent: if the graphics card is lost, start the program again by itself, as after choosing another card. Not twice in a row, or it would never end. See `memory.md`.
+
+**To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
+
 ## Start here: 2026-12-26, from the laptop to the cloud
 `main` has everything that is finished; a push to it publishes a release if all tests pass (the first with a new name is v0.2.0). Start from `main`. Read `CLAUDE.md`, `memory.md` and this section first.
 
@@ -54,6 +70,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 - **People** with real photos: whether faces are found (28 pixels or more in a photo of 1600), how many guesses are wrong, how many groups one person falls into, and how long it takes (measured here in software only, with one test face). The limits are at the top of `who.rs`. How sharp small faces are in the view; they come from the thumbnail, and up to 24 at a time from the photo. Whether the words are clear.
 - **Dolby Digital in MTS** (2026-12-27): the user tested six files of JVC and Sony cameras on Windows 11 26H2. It has no decoder for AC-3, and then Media Foundation refuses the whole video. The sound is hidden from it now (`Hidden` in `video/src/mts.rs`), so that it plays silently, and a message says why. To check in the app: that these videos play, that one can go to any time in them, and the message. Next: an own decoder for AC-3, in time with the pictures.
 - **Videos stay on the graphics card** (2026-12-27): the decoder writes four textures in turn that the card which draws opens directly (`video/src/card.rs`, `gpu/src/shared.rs`), instead of sending each picture through the processor. To try with a 4K video of an iPhone, playing and zooming in: whether it is smooth, whether the colors are right, and which way the log names ("a video is decoded by ..."). Once with Vulkan and once with Direct3D (`WGPU_BACKEND=dx12`). GitHub only has a card in software, with Direct3D 12.
+- **Work waits for the graphics cards** (2026-12-27, `nets/src/team.rs`): only tried with pretended cards and one in software. To check on a computer with cards: that text and faces go on quickly, that thumbnails of new photos and closing the window do not wait for it, and how busy the processor is.
 - **Text in photos** (settings, Library, "Text Recognition"): only made pictures were tried. How much is read right in real photos of signs, menus and documents in English, Japanese and Chinese, which wrong hits a search gives, and how long it takes (0.65 to 1 s for each photo on one processor here). "Copy the text in it" on Windows and macOS.
 - **Models on a real graphics card**: `--log info` says for each card "looking for faces on …: 5 ms instead of 80 ms on the processor", or why it is not used. In the cloud only a software card was tried, which gives the same results.
 - **Choosing the graphics card** (settings, System, "Graphics cards") on the laptop with two: changing the one that draws without a new start left the user with a dead window (2026-12-27), so now it asks to start again. A card that does not get the library to show is left out at the next start (`trial.rs`). To try: both cards, and whether the ones that are off stay idle in the debug overlay (F3).

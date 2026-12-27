@@ -29,6 +29,8 @@ use std::sync::Arc;
 
 /// Shortest time between two lists of wanted images, in seconds.
 const WANT_INTERVAL: f64 = 0.05;
+/// Among the jobs of [`crate::workers`].
+const DOWNLOAD: u64 = 200;
 
 /// Why there is no library at the moment.
 #[derive(Clone, Debug, PartialEq)]
@@ -243,7 +245,7 @@ impl Shared {
 
     /// Takes a folder chosen for [`crate::Action::PickFolder`].
     pub fn folder_picked(&mut self, folder: Option<FolderId>, path: PathBuf) {
-        self.activity.asked(&mut self.notices);
+        self.activity.asked();
         match folder {
             Some(folder) => self.engine.move_folder(folder, path),
             None => self.engine.add_folder(path),
@@ -335,7 +337,7 @@ impl Shared {
 
     pub(crate) fn bring(&mut self, paths: Vec<PathBuf>, how: Bring) {
         if how == Bring::Reference {
-            self.activity.asked(&mut self.notices);
+            self.activity.asked();
         }
         let library = self.library_folder().to_owned();
         self.engine.bring(paths, how, library);
@@ -368,13 +370,18 @@ impl Shared {
     }
 
     pub(crate) fn rescan(&mut self) {
-        self.activity.asked(&mut self.notices);
+        self.activity.asked();
         self.engine.rescan();
     }
 
     /// Looks for changes in all folders, without telling that it does.
     pub fn look_again(&self) {
         self.engine.rescan();
+    }
+
+    /// Tells the user that something was done.
+    pub fn confirm(&mut self, text: &str) {
+        self.notices.confirm(text);
     }
 
     /// Tells the user about something that went wrong outside the engine.
@@ -397,6 +404,12 @@ impl Shared {
     /// What the user is being told, oldest first.
     pub fn notices(&self) -> impl Iterator<Item = &Notice> {
         self.notices.iter()
+    }
+
+    /// For tests: what is going on.
+    #[doc(hidden)]
+    pub fn workers(&self) -> &crate::workers::Workers {
+        &self.notices.workers
     }
 
     /// What is in the library is known.
@@ -584,6 +597,12 @@ impl Shared {
                 "Shader error, see the log"
             }
         }
+    }
+
+    /// For tests: as if the engine had said so.
+    #[doc(hidden)]
+    pub fn pretend(&mut self, progress: Progress) {
+        self.progress = progress;
     }
 
     pub fn progress(&self) -> Progress {
@@ -992,6 +1011,14 @@ impl Shared {
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);
+        // It has its place there as well.
+        if let Some(FaceModelNews::Loading(share)) = self.face_model {
+            let note = format!("{:.0} %", share * 100.0);
+            let title = "Downloading the model for faces";
+            self.notices
+                .workers
+                .tell(DOWNLOAD, title, &note, Some(share), true);
+        }
     }
 
     /// Offers to show the photos of this day in earlier years.

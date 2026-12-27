@@ -45,7 +45,7 @@ use crate::toolbar::{Tool, Toolbar};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
-use crate::{video, Point, Rect};
+use crate::{video, workers, Point, Rect};
 use memories_engine::{
     face_model, fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup,
     Compared, Criterion, EditChange, EraseFaces, ExportFormat, FolderId, KnownLens, NoLens, Opened,
@@ -4086,8 +4086,12 @@ impl Viewer {
         self.atlas.take_if(|atlas| atlas.is_gone());
         busy |= self.update_screen(shared, seconds, now, moving);
         if self.is_main() {
+            shared.notices.update(seconds, &self.interaction);
+            let sight = self.sight_of_workers(shared.notices.workers.rect());
+            let mouse = self.interaction.hover;
             let turning = shared.preferences.moves();
-            shared.notices.update(seconds, &self.interaction, turning);
+            let workers = &mut shared.notices.workers;
+            workers.update(seconds, sight, mouse, turning);
         }
 
         drop(moving_things);
@@ -4112,8 +4116,12 @@ impl Viewer {
         let mut waiting = waiting;
         if self.is_main() {
             // Only known after drawing, which sets their size.
-            busy |= shared.notices.is_moving();
-            waiting |= shared.notices.is_waiting(shared.preferences.moves());
+            busy |= shared.notices.is_moving() || shared.notices.workers.is_moving();
+            waiting |= shared.notices.is_waiting();
+            waiting |= shared
+                .notices
+                .workers
+                .is_waiting(shared.preferences.moves());
         }
         let pages = shared.text.take_changes();
         shared.renderer.upload_glyphs(&shared.gpu, pages);
@@ -4420,6 +4428,22 @@ impl Viewer {
             Next::Soon
         } else {
             Next::OnChange
+        }
+    }
+
+    /// How much may be seen of what is going on: less up close, and nothing where it would
+    /// cover the photo that is looked at.
+    fn sight_of_workers(&self, place: Option<Rect>) -> f32 {
+        let photo = self.looked_at().or(self.focused);
+        let covers = photo.zip(place).is_some_and(|(index, place)| {
+            let quad = self.whole_photo(index);
+            let [x, y] = quad.center;
+            let [w, h] = quad.size;
+            Rect::new(x - w / 2.0, y - h / 2.0, w, h).overlaps(&place)
+        });
+        match covers {
+            true => 0.0,
+            false => workers::sight(self.camera.view.zoom as f32 * 0.83 / self.scale),
         }
     }
 
@@ -5597,11 +5621,12 @@ impl Viewer {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let start = left + margin;
             let area = Rect::new(start, first, end - start, last - first);
-            let line = (crate::notices::LINE_WIDTH * s).min(end - start);
+            let line = (crate::workers::WIDTH * s).min(end - start);
             let up = if crowded { 48.0 * s } else { 0.0 }
                 + self.library.lift([start, start + line], 8.0 * s);
             let corner = [left + margin, h - bottom - margin - up];
-            lines.extend(shared.notices.draw_line(&mut ui, corner, end - start));
+            let room = [end - start, corner[1] - first];
+            lines.extend(shared.notices.workers.draw(&mut ui, corner, room));
             silence = shared.notices.draw(&mut ui, area);
             self.actions
                 .extend(shared.notices.take_copy().map(Action::Copy));

@@ -53,6 +53,7 @@ mod video;
 mod viewer;
 mod welcome;
 pub mod widgets;
+pub mod workers;
 
 pub use gesture::{Input, Key, PointerKind};
 pub use notices::{Kind, Notice, SystemNotice};
