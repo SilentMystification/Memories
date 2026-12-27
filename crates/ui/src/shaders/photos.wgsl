@@ -73,7 +73,7 @@ fn bob(seed: u32) -> vec3f {
     if globals.still.y == 1u && globals.still.x == seed {
         return vec3f();
     }
-    let cycles = vec3f(37.0, 43.0, 39.0)
+    let cycles = vec3f(17.0, 21.0, 15.0)
         + 2.0 * vec3f(bits(seed, 21u, 3u), bits(seed, 24u, 3u), bits(seed, 3u, 3u));
     let start = vec3f(bits(seed, 7u, 7u), bits(seed, 14u, 7u), bits(seed, 10u, 7u)) / 128.0;
     let most = vec3f(0.5 * globals.bob.y, 0.8 * globals.bob.y, globals.bob.z);

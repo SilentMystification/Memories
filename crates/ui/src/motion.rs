@@ -26,8 +26,8 @@ const PHOTO_PX: f64 = 70.0;
 const RESTING_PX: [f64; 2] = [240.0, 520.0];
 /// While the drift comes to rest, photos begin to bob: so many logical pixels to every side,
 /// at any zoom, and turned by so many radians. They can be aimed at as if they stood still.
-const BOB_PX: f64 = 3.5;
-const BOB_LEAN: f64 = 0.011;
+const BOB_PX: f64 = 7.0;
+const BOB_LEAN: f64 = 0.02;
 /// That ends where one photo is larger than the window, as shares of its shorter side.
 const ALONE: [f64; 2] = [1.4, 1.8];
 /// Seconds in which it begins and ends.
@@ -130,13 +130,13 @@ fn leaning(seed: u32, time: f64) -> f64 {
 }
 
 /// How a photo bobs at a time: sideways, up and down, and its angle, each from -1 to 1. Back
-/// and forth in 5 to 8 seconds. The same as `bob` in photos.wgsl.
+/// and forth in 9 to 20 seconds. The same as `bob` in photos.wgsl.
 fn bob(seed: u32, time: f64) -> [f64; 3] {
     let wave = |cycles: f64, start: f64| ((cycles * time + start / 128.0).fract() * TAU).sin();
     [
-        0.5 * wave(37.0 + 2.0 * bits(seed, 21, 3), bits(seed, 7, 7)),
-        0.8 * wave(43.0 + 2.0 * bits(seed, 24, 3), bits(seed, 14, 7)),
-        wave(39.0 + 2.0 * bits(seed, 3, 3), bits(seed, 10, 7)),
+        0.5 * wave(17.0 + 2.0 * bits(seed, 21, 3), bits(seed, 7, 7)),
+        0.8 * wave(21.0 + 2.0 * bits(seed, 24, 3), bits(seed, 14, 7)),
+        wave(15.0 + 2.0 * bits(seed, 3, 3), bits(seed, 10, 7)),
     ]
 }
 
@@ -644,15 +644,15 @@ mod tests {
             assert!(step < 0.5, "it jumps by {step} pixels");
             widest
         };
-        for [away, angle] in run(&mut motion, None, 20.0) {
-            assert!((1.5..8.0).contains(&away), "{away} pixels");
-            assert!((0.005..0.02).contains(&angle), "{angle}");
+        for [away, angle] in run(&mut motion, None, 40.0) {
+            assert!((3.0..14.0).contains(&away), "{away} pixels");
+            assert!((0.01..=0.0201).contains(&angle), "{angle}");
         }
         // It comes to rest, and the others go on.
         run(&mut motion, Some(3), 2.0);
         let focused = run(&mut motion, Some(3), 20.0);
         assert_eq!(focused[3], [0.0; 2]);
-        assert!((0..16).all(|i| i == 3 || focused[i][0] > 1.5));
+        assert!((0..16).all(|i| i == 3 || focused[i][0] > 3.0));
         // "Disable All Movement" is for this as well.
         motion.calm = true;
         run(&mut motion, Some(3), 1.0);
