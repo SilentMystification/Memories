@@ -12,6 +12,8 @@
 - Item 11: "Write the time into files…" (after a time was told, or for a camera with a clock correction) asks each time; JPEG dates are changed in place, others get a new `.xmp`. Never tried on real camera files: try on copies first.
 - Added: time correction from a group's menu; two limits for recognition in the library settings (processor: share of the processors for looking for faces; graphics card: rests between pieces of work, also for text).
 - Measured 2026-12-27 with 1M photos in the cloud: layout 1.5 s, a change to 10,000 photos 0.3 s. "settled" takes 36 s there only because drawing is in software; LIMITS=1 fails for that reason.
+- Released: v0.2.10 (`12bd0a1`), all tests passed on Linux and Windows; no Mac build (GitHub cancelled it).
+- Left, each needs the user's equipment or a decision: HEIC speed and RAW on the graphics card, video zoom lag, MTP import, Android sync, Lightroom looks (test catalog), Dolby Digital in the player (Windows), search by what a photo shows (a model to agree on). Optional: restart after a lost graphics card, the code cleanup. Two `team` tests in `nets` depend on timing and fail at times on macOS.
 - CI tests pass again and `main` released at `df6a2e7`. Watch CI with `gh api`; `gh release list` does not work here.
 - Fixed and on `main`: thumbnails that failed while a drive was away are made when it returns. Two tests that were out of date (the full disk warns now; a damaged photo has a notice).
 - The stash of the earlier session is gone with its container.
