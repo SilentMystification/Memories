@@ -20,6 +20,7 @@ memories-gpu = { path = "crates/gpu" }
 memories-ingest = { path = "crates/ingest" }
 memories-scheduler = { path = "crates/scheduler" }
 memories-faces = { path = "crates/faces" }
+memories-reading = { path = "crates/reading" }
 memories-lenses = { path = "crates/lenses" }
 memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
