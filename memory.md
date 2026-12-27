@@ -24,6 +24,12 @@ Short notes to find older decisions again. Newest first. Details are in the docu
 - Ctrl+C copies the original file, Ctrl+Shift+C a JPEG.
 - The indicator lists every job over a group of things, and backups. Nothing tiny appears and disappears.
 
+## 2026-12-27: HEIC is still slow to sharpen
+- The user: "It still feels like HEIC photos take a second to load when zooming in quickly. This is too long and there is visible snapping from thumbnail to full resolution." Not changed yet. Wanted first: "Last original" in F3, and the log line "HEIC photos are decoded by …".
+
+## 2026-12-27: sound of MTS videos begun
+- The user: "begin implementation on the mts ac3 sound". State: `docs/handoff.md`. The tables of the decoder come from `filmcraft-ac3` (MIT OR Apache-2.0), as `atsc.org` cannot be reached from the cloud.
+
 ## 2026-12-27: search menu, path buttons
 - Before anything is typed: the last search, one random idea in words and one with filters, the three most frequent searches, one random past one, earlier ones, and clearing. Each keeps its second line. Ideas come from "the entire pool of search terms including user generated groups", with new combinations, random at every opening.
 - Clearing: since the program started, hour, day, month, year or everything, with an "are you sure". It must work with no searches.

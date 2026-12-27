@@ -5,15 +5,15 @@ use crate::source::{at, text, Source, MOST};
 use crate::{time, Info, Taken};
 use std::io::{Read, Seek, SeekFrom};
 
-const PACKET: usize = 188;
+pub(crate) const PACKET: usize = 188;
 /// The first pictures are in here.
-const HEAD: usize = 2 << 20;
+pub(crate) const HEAD: usize = 2 << 20;
 /// Has a time of the last pictures.
-const TAIL: usize = 1 << 20;
+pub(crate) const TAIL: usize = 1 << 20;
 /// Of a stream that is put together again.
 const STREAM: usize = 256 << 10;
 
-const H264: u8 = 0x1B;
+pub(crate) const H264: u8 = 0x1B;
 /// Dolby Digital, for which many copies of Windows 11 have no decoder.
 const DOLBY: u8 = 0x81;
 /// Packets of this stream are skipped by everybody.
@@ -27,14 +27,14 @@ pub fn layout<R: Read + Seek>(file: &mut Source<R>) -> Option<[usize; 2]> {
     [[0, PACKET], [4, PACKET + 4]].into_iter().find(fits)
 }
 
-struct Packet<'a> {
-    stream: u16,
+pub(crate) struct Packet<'a> {
+    pub stream: u16,
     /// Something new begins here.
-    start: bool,
-    data: &'a [u8],
+    pub start: bool,
+    pub data: &'a [u8],
 }
 
-fn packets(data: &[u8], [start, step]: [usize; 2]) -> impl Iterator<Item = Packet<'_>> {
+pub(crate) fn packets(data: &[u8], [start, step]: [usize; 2]) -> impl Iterator<Item = Packet<'_>> {
     data.chunks_exact(step).filter_map(move |packet| {
         let packet = &packet[start..start + PACKET];
         let [sync, high, low, flags] = at(packet, 0)?;
@@ -92,7 +92,7 @@ fn number(stream: &[u8]) -> u16 {
 }
 
 /// Number and type of the stream with the pictures.
-fn video(data: &[u8], layout: [usize; 2]) -> Option<(u16, u8)> {
+pub(crate) fn video(data: &[u8], layout: [usize; 2]) -> Option<(u16, u8)> {
     let mut list = None;
     for packet in packets(data, layout).filter(|packet| packet.start) {
         if packet.stream == 0 && list.is_none() {
@@ -108,7 +108,7 @@ fn video(data: &[u8], layout: [usize; 2]) -> Option<(u16, u8)> {
 }
 
 /// When pictures are shown, in 1/90000 s.
-fn shown(packet: &Packet) -> Option<u64> {
+pub(crate) fn shown(packet: &Packet) -> Option<u64> {
     let head = at::<14>(packet.data, 0).filter(|_| packet.start)?;
     if head[..3] != [0, 0, 1] || head[7] & 0x80 == 0 {
         return None;
@@ -255,6 +255,11 @@ impl Hidden {
             }
         }
         None
+    }
+
+    /// The first stream of sound that is hidden.
+    pub(crate) fn first(&self) -> (u16, [usize; 2]) {
+        (self.sound[0], self.layout)
     }
 
     /// Changes whole packets, the first of which begins with `data`.
