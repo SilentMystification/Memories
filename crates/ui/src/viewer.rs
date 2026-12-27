@@ -2530,7 +2530,8 @@ impl Viewer {
         let target = self.interaction.target_at(at);
         let covered = self.interaction.covers(at);
         let question = self.has_question();
-        format!("covered: {covered}, control: {target:?}, question: {question}")
+        let panels = self.interaction.panels_at(at);
+        format!("covered: {covered}, control: {target:?}, question: {question}, panels: {panels:?}")
     }
 
     /// Returns whether a menu was open.
