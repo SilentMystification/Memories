@@ -1843,13 +1843,51 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
     None
 }
 
-/// The photo closest to a canvas position.
+/// The photo whose middle is closest to a canvas position.
 pub fn nearest_photo(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
-    let distance = |i: &usize| {
-        let [px, py] = motion.photo(scene, *i);
-        (px - x).hypot(py - y)
+    let groups = &scene.layout.groups;
+    // No photo in a group can be closer than its edge.
+    let least = |index: usize| {
+        let [group_x, group_y] = motion.group(index);
+        (group_x - x).hypot(group_y - y) - groups[index].radius * motion.scale(index)
     };
-    (0..scene.base.len()).min_by(|a, b| distance(a).total_cmp(&distance(b)))
+    let mut best = (f64::INFINITY, None);
+    let mut look_at = |leaf: usize| {
+        let ([group_x, group_y], scale) = (motion.group(leaf), motion.scale(leaf));
+        let photos = &groups[leaf].photos;
+        for i in photos.start as usize..photos.end as usize {
+            // Most are far away, and there can be a million.
+            let anchor = &scene.base[i];
+            let away = (x - group_x - anchor.x as f64 * scale)
+                .abs()
+                .max((y - group_y - anchor.y as f64 * scale).abs());
+            if away - DRIFT >= best.0 {
+                continue;
+            }
+            let [photo_x, photo_y] = motion.photo(scene, i);
+            let distance = (photo_x - x).hypot(photo_y - y);
+            if distance < best.0 {
+                best = (distance, Some(i));
+            }
+        }
+        best.0
+    };
+    let leaves = || (0..groups.len()).filter(|&i| scene.layout.is_leaf(i as u32));
+    // It is likely in the closest group, and then hardly any other has to be looked at.
+    let first = leaves().min_by(|a, b| least(*a).total_cmp(&least(*b)))?;
+    let mut closest = look_at(first);
+    let mut index = 0;
+    while index < groups.len() {
+        if least(index) >= closest {
+            index = groups[index].end as usize;
+            continue;
+        }
+        if index != first && scene.layout.is_leaf(index as u32) {
+            closest = look_at(index);
+        }
+        index += 1;
+    }
+    best.1
 }
 
 /// The innermost group at a canvas position.

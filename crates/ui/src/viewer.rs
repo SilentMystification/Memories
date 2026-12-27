@@ -991,15 +991,21 @@ impl Viewer {
     }
 
     /// Zooms in on the photo under the mouse, and otherwise around the mouse.
-    fn wheel(&mut self, at: Point, factor: f32) {
+    fn wheel(&mut self, mut at: Point, factor: f32) {
         if self.is_covered() {
             return;
         }
         let near = 24.0 * self.scale;
         let same = |from: Point| (from[0] - at[0]).hypot(from[1] - at[1]) < near;
-        let known = self.zooming_on.filter(|(_, from)| same(*from));
-        let on = known.or_else(|| Some((self.photo_under(at)?, at)));
-        self.zooming_on = on.filter(|_| factor > 1.0 && !self.is_single());
+        let closer = factor > 1.0 && !self.is_single();
+        let known = self.zooming_on.filter(|(_, from)| closer && same(*from));
+        self.zooming_on = known.or_else(|| {
+            // Nobody wants to see what is between photos.
+            let place = self.camera.to_canvas(at);
+            let nearest = || nearest_photo(&self.scene, &self.motion, place);
+            let photo = self.photo_under(at).or_else(nearest);
+            Some((photo.filter(|_| closer)?, at))
+        });
         if let Some((index, _)) = self.zooming_on {
             let photo = &self.scene.base[index];
             let size = [photo.width as f64, photo.height as f64];
@@ -1007,6 +1013,15 @@ impl Viewer {
             if self.camera.zoom_on(at, center, size, factor) {
                 return;
             }
+            // It fills the window. Beside it, its edge is what is looked at.
+            let (middle, zoom) = (
+                self.camera.to_window(center[0], center[1]),
+                self.camera.view.zoom,
+            );
+            at = std::array::from_fn(|i| {
+                let half = (size[i] * zoom) as f32 * 0.45;
+                at[i].clamp(middle[i] - half, middle[i] + half)
+            });
         }
         self.camera.zoom_to(at, factor);
     }

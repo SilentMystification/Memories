@@ -624,4 +624,24 @@ mod tests {
         assert!(lean(365.0).iter().all(|angle| *angle == 0.0));
         assert!(lean(3.0).iter().all(|angle| *angle == 0.0));
     }
+
+    #[test]
+    fn the_nearest_photo_is_found_without_looking_at_all() {
+        let scene = scene();
+        let motion = placed(&scene);
+        let radius = scene.layout.groups[0].radius * 1.5;
+        for step in 0..400 {
+            let angle = step as f64 * 2.4;
+            let far = radius * (step as f64 / 400.0).sqrt();
+            let at = [far * angle.cos(), far * angle.sin()];
+            let distance = |i: usize| {
+                let [x, y] = motion.photo(&scene, i);
+                (x - at[0]).hypot(y - at[1])
+            };
+            let all = 0..scene.base.len();
+            let least = all.map(distance).fold(f64::INFINITY, f64::min);
+            let found = crate::photos::nearest_photo(&scene, &motion, at).unwrap();
+            assert!((distance(found) - least).abs() < 1e-9, "{at:?}");
+        }
+    }
 }

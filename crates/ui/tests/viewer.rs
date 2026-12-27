@@ -3267,6 +3267,45 @@ impl Test {
     }
 }
 
+/// Nobody wants to see what is between photos.
+#[test]
+fn the_wheel_leads_to_the_closest_photo() {
+    let Some(mut test) = Test::new() else { return };
+    let spots = [
+        [400.0, 300.0],
+        [20.0, 300.0],
+        [700.0, 120.0],
+        [300.0, 520.0],
+    ];
+    for at in spots {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.input(Input::Move(Mouse, 7, at));
+        test.rest();
+        let distance = |i: usize| {
+            let [x, y] = test.viewer.photo_position(i);
+            (x - at[0]).hypot(y - at[1])
+        };
+        let nearest = (0..9).min_by(|a, b| distance(*a).total_cmp(&distance(*b)));
+        for _ in 0..14 {
+            test.input(Input::Wheel(at, 1.0));
+            test.rest();
+        }
+        assert_eq!(test.viewer.hovered(), nearest, "at {at:?}");
+        // Without end, and still on it.
+        for _ in 0..14 {
+            test.input(Input::Wheel(at, 1.0));
+            test.frame();
+        }
+        test.rest();
+        let index = nearest.unwrap();
+        let side = test.viewer.scene().base[index].width as f64 * test.viewer.view().zoom;
+        let [x, y] = test.viewer.photo_position(index);
+        let off = (x - at[0]).abs().max((y - at[1]).abs()) as f64;
+        assert!(off < side / 2.0, "{off} of {side}");
+    }
+}
+
 #[test]
 fn originals_are_asked_for_while_the_camera_zooms_in() {
     let Some(mut test) = Test::new() else { return };
