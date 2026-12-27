@@ -805,6 +805,7 @@ impl Shared {
                 }
                 Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
+                Event::Warning(text) => self.notices.warning(&text),
                 Event::Damaged(count) => self.notices.damaged(count),
                 Event::Scene(id, scene) => {
                     let mut again = self.photos.set_epoch(scene.epoch);

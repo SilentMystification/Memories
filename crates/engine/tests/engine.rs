@@ -208,7 +208,9 @@ impl Ui {
                     Event::Backups(all, _) => self.backups = all,
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
-                    Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
+                    Event::Problem(message) | Event::Warning(message) | Event::Fatal(message) => {
+                        self.problems.push(message)
+                    }
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
                     // See `prune.rs`.

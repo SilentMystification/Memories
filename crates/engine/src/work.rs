@@ -86,7 +86,7 @@ impl Events {
 fn note(event: &Event) {
     match event {
         Event::Fatal(text) => error!("{text}"),
-        Event::Problem(text) | Event::Critical(text) => warn!("{text}"),
+        Event::Problem(text) | Event::Warning(text) | Event::Critical(text) => warn!("{text}"),
         Event::Importer(text) => info!("{text}"),
         Event::Unreadable(photo) => warn!("photo {} cannot be opened", photo.0),
         Event::Lightroom(news) => info!("Lightroom: {news:?}"),

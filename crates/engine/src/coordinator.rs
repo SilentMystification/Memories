@@ -2619,7 +2619,7 @@ impl Coordinator {
                 self.consolidating = None;
                 if !fits {
                     let text = "There is not enough free space to consolidate the library";
-                    self.events.send(Event::Critical(text.into()));
+                    self.events.send(Event::Warning(text.into()));
                 } else if sources.is_empty() {
                     // Whoever asked for it is told that it is done.
                     let nothing = Brought::default();

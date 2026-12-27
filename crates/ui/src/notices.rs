@@ -537,8 +537,20 @@ impl Notices {
         }
     }
 
-    /// Each problem has a card.
+    /// Something to know of, which is no failure.
+    pub fn warning(&mut self, text: &str) {
+        self.problem_as(text, Kind::Warning);
+    }
+
+    /// Each problem has a card. A disk that is full is critical.
     pub fn problem(&mut self, text: &str) {
+        if out_of_space(text) {
+            return self.critical(text);
+        }
+        self.problem_as(text, Kind::Error);
+    }
+
+    fn problem_as(&mut self, text: &str, usual: Kind) {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
         if self.off || self.is_silenced(&text) || self.seen.contains(&text) {
             return;
@@ -560,7 +572,8 @@ impl Notices {
         let failure = text.strip_prefix(memories_engine::ENCOUNTERED);
         let (kind, title) = match memories_engine::is_failure(&text) {
             true => (Kind::Failure, "Memories had a failure"),
-            false => (Kind::Error, "Something went wrong"),
+            false if usual == Kind::Warning => (usual, "Be aware"),
+            false => (usual, "Something went wrong"),
         };
         let text = failure.map_or_else(|| text.clone(), str::to_owned);
         self.told &= !self.active;
@@ -2021,6 +2034,14 @@ fn counted(count: usize, noun: &str) -> String {
     format!("{count} {noun}{plural}")
 }
 
+/// Whether a message says that there was no room left to write, in the words of the system
+/// or of the catalog.
+fn out_of_space(text: &str) -> bool {
+    // The numbers of the errors of each system for a full disk.
+    let number = if cfg!(windows) { 112 } else { 28 };
+    text.contains(&format!("(os error {number})")) || text.contains("database or disk is full")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2610,6 +2631,28 @@ mod tests {
             .map(|card| card.notice.kind)
             .collect();
         assert_eq!(left, [Kind::Critical]);
+    }
+
+    #[test]
+    fn too_little_space_warns_and_a_full_disk_is_critical() {
+        let (mut activity, mut notices) = started();
+        notices.warning("There is not enough free space to consolidate the library");
+        assert_eq!(notices.cards[0].notice.kind, Kind::Warning);
+        let number = if cfg!(windows) { 112 } else { 28 };
+        let full = format!("a.jpg: no room (os error {number})");
+        // Also if other photos came in before.
+        let result = Brought {
+            photos: 5,
+            failed: 1,
+            error: Some(full.clone()),
+            ..Default::default()
+        };
+        activity.brought(Bring::Copy, &result, &mut notices);
+        notices.problem(&format!("1 photo could not be exported: {full}"));
+        notices.problem("catalog: database or disk is full");
+        let cards = notices.cards.iter();
+        let critical = cards.filter(|card| card.notice.kind == Kind::Critical);
+        assert_eq!(critical.count(), 3);
     }
 
     #[test]

@@ -466,6 +466,8 @@ pub enum Event {
     /// Something that the user has to look at, such as a backup that failed. Not for usual
     /// errors, which are [`Event::Problem`].
     Critical(String),
+    /// Something to know of before it goes wrong, such as too little free space.
+    Warning(String),
     /// Photos were newly found to be damaged. So many are now.
     Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
