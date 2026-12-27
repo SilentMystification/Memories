@@ -1,7 +1,8 @@
 //! The two models of PaddleOCR, and what goes into them.
 
 use crate::lines::{self, side};
-use crate::{failed, Corners, Error, Finder, Line, Picture, Reader, MODEL};
+use crate::{failed, Cards, Corners, Error, Line, Picture, Reader, MODEL};
+use memories_nets::Team;
 use rten_tensor::prelude::*;
 use std::path::Path;
 use std::sync::Arc;
@@ -81,45 +82,47 @@ impl Net {
     }
 }
 
-impl Finder for Net {
-    fn find(&self, size: [usize; 2], values: &[f32]) -> Result<Vec<f32>, Error> {
-        Ok(self.run(size, values)?.0)
-    }
-}
-
 pub struct Paddle {
-    find: Box<dyn Finder>,
+    find: Net,
+    /// Graphics cards for the first step, which is the longer one.
+    team: Team,
     read: Net,
     letters: Vec<String>,
 }
 
 impl Paddle {
-    pub fn open(path: &Path) -> Result<Self, Error> {
+    pub fn open(path: &Path, cards: &Cards) -> Result<Self, Error> {
         let file = std::fs::read(path).map_err(|e| failed("the model cannot be read", e))?;
-        Self::new(&file, None)
+        Self::new(&file, cards)
     }
 
-    /// `find` does the first step instead of the processor.
-    pub fn new(file: &[u8], find: Option<Box<dyn Finder>>) -> Result<Self, Error> {
+    pub fn new(file: &[u8], cards: &Cards) -> Result<Self, Error> {
         let parts = Parts::of(file).ok_or(Error("this is not a model for text".into()))?;
-        let find = match find {
-            Some(find) => find,
-            None => Box::new(Net::new(parts.find)?),
-        };
         let mut letters: Vec<String> = parts.letters.split('\n').map(str::to_owned).collect();
         letters.push(" ".into());
         Ok(Self {
-            find,
+            find: Net::new(parts.find)?,
+            team: Team::new(cards, "looking for text", parts.find, &[]),
             read: Net::new(parts.read)?,
             letters,
         })
     }
 
+    /// How many graphics cards help.
+    pub fn helpers(&self) -> usize {
+        self.team.trusted()
+    }
+
     /// Where lines are, in pixels of the picture.
     pub fn places(&self, picture: Picture) -> Result<Vec<Corners>, Error> {
         let ([width, height], values) = for_finding(picture);
-        let map = self.find.find([height, width], &values)?;
-        let found = lines::find(&map, width, height).into_iter();
+        let alone = || Ok(vec![self.find.run([height, width], &values)?.0]);
+        let maps = self.team.run([3, height, width], &values, alone)?;
+        let map = maps.first().map_or(&[][..], |map| map);
+        if map.len() != width * height {
+            return Err(Error("the model gave a map of another size".into()));
+        }
+        let found = lines::find(map, width, height).into_iter();
         let scale = [
             picture.width as f32 / width as f32,
             picture.height as f32 / height as f32,
@@ -276,7 +279,10 @@ mod tests {
         for end in 0..good.len() {
             assert!(Parts::of(&good[..end]).is_none(), "{end}");
         }
-        assert!(Paddle::new(&good, None).is_err(), "no models in it");
+        assert!(
+            Paddle::new(&good, &Cards::default()).is_err(),
+            "no models in it"
+        );
         good[5..9].fill(255);
         assert!(Parts::of(&good).is_none());
     }

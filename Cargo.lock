@@ -1156,6 +1156,8 @@ dependencies = [
 name = "memories-faces"
 version = "0.2.0"
 dependencies = [
+ "memories-gpu",
+ "memories-nets",
  "rten",
  "rten-tensor",
 ]
@@ -1208,6 +1210,7 @@ name = "memories-nets"
 version = "0.2.0"
 dependencies = [
  "memories-gpu",
+ "memories-log",
  "rten",
  "rten-tensor",
 ]
@@ -1219,6 +1222,7 @@ dependencies = [
  "flate2",
  "memories-faces",
  "memories-log",
+ "memories-reading",
  "ring",
  "rustls",
  "tempfile",
@@ -1240,6 +1244,8 @@ dependencies = [
 name = "memories-reading"
 version = "0.2.0"
 dependencies = [
+ "memories-gpu",
+ "memories-nets",
  "rten",
  "rten-tensor",
 ]

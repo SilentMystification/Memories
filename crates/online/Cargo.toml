@@ -13,6 +13,7 @@ ureq = { workspace = true }
 
 [dev-dependencies]
 memories-faces = { workspace = true }
+memories-reading = { workspace = true }
 tempfile = { workspace = true }
 
 [lints]

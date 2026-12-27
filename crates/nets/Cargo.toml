@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-memories-gpu.workspace = true
+memories-gpu = { workspace = true }
+memories-log = { workspace = true }
 
 [dev-dependencies]
 rten = { workspace = true }

@@ -9,9 +9,11 @@ pub mod who;
 mod yunet;
 
 pub use align::upright;
+pub use memories_nets::Cards;
 pub use sface::Sface;
 pub use yunet::YuNet;
 
+use memories_nets::Team;
 use std::fmt;
 
 /// Side of the upright picture of a face that [`Describer`] gets.
@@ -186,37 +188,51 @@ fn failed(what: &str, why: impl fmt::Display) -> Error {
 struct Net {
     model: rten::Model,
     input: rten::NodeId,
+    outputs: Vec<rten::NodeId>,
     /// One thread, because the scheduler of the program decides how much is done at once.
     pool: std::sync::Arc<rten::ThreadPool>,
+    team: Team,
 }
 
 impl Net {
-    fn new(load: impl FnOnce() -> Result<rten::Model, rten::LoadError>) -> Result<Self, Error> {
-        let model = load().map_err(|e| failed("the model cannot be read", e))?;
+    /// `name` is for messages, and `outputs` are the names of what [`Net::run`] gives.
+    fn new(
+        name: &'static str,
+        file: Vec<u8>,
+        outputs: &[&str],
+        cards: &Cards,
+    ) -> Result<Self, Error> {
+        let team = Team::new(cards, name, &file, outputs);
+        let model = rten::Model::load(file).map_err(|e| failed("the model cannot be read", e))?;
         let &[input] = model.input_ids() else {
             return Err(Error("this is not a model for pictures".into()));
         };
-        let pool = std::sync::Arc::new(rten::ThreadPool::with_num_threads(1));
-        Ok(Self { model, input, pool })
-    }
-
-    fn output(&self, name: &str) -> Result<rten::NodeId, Error> {
-        let id = self.model.find_node(name);
-        id.ok_or_else(|| Error(format!("the model has no output {name}")))
+        let find = |name: &&str| {
+            let id = model.find_node(name);
+            id.ok_or_else(|| Error(format!("the model has no output {name}")))
+        };
+        Ok(Self {
+            outputs: outputs.iter().map(find).collect::<Result<_, _>>()?,
+            model,
+            input,
+            pool: std::sync::Arc::new(rten::ThreadPool::with_num_threads(1)),
+            team,
+        })
     }
 
     /// `values` has three layers of `side` by `side`.
-    fn run(
-        &self,
-        side: usize,
-        values: Vec<f32>,
-        outputs: &[rten::NodeId],
-    ) -> Result<Vec<Vec<f32>>, Error> {
+    fn run(&self, side: usize, values: &[f32]) -> Result<Vec<Vec<f32>>, Error> {
+        let alone = || self.run_alone(side, values);
+        self.team.run([3, side, side], values, alone)
+    }
+
+    /// The same on the processor.
+    fn run_alone(&self, side: usize, values: &[f32]) -> Result<Vec<Vec<f32>>, Error> {
         use rten_tensor::prelude::*;
-        let input = rten_tensor::NdTensor::from_data([1, 3, side, side], values);
+        let input = rten_tensor::NdTensorView::from_data([1, 3, side, side], values);
         let options = rten::RunOptions::default().with_thread_pool(Some(self.pool.clone()));
-        let inputs = vec![(self.input, input.view().into())];
-        let found = self.model.run(inputs, outputs, Some(options));
+        let inputs = vec![(self.input, input.into())];
+        let found = self.model.run(inputs, &self.outputs, Some(options));
         let found = found.map_err(|e| failed("the model stopped", e))?;
         let numbers = found.into_iter().map(|value| {
             let value: Result<rten_tensor::Tensor<f32>, _> = value.try_into();

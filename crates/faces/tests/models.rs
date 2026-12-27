@@ -1,4 +1,6 @@
-use memories_faces::{likeness, upright, Describer, Finder, Picture, Sface, YuNet, SIDE};
+use memories_faces::{
+    likeness, model, upright, Cards, Describer, Finder, Picture, Sface, YuNet, MODELS, SIDE,
+};
 
 /// Colored waves, which are no face.
 fn waves(width: usize, height: usize, turn: f32) -> Vec<u8> {
@@ -15,7 +17,7 @@ fn waves(width: usize, height: usize, turn: f32) -> Vec<u8> {
 
 #[test]
 fn a_picture_without_faces_has_none() {
-    let finder = YuNet::new().unwrap();
+    let finder = YuNet::new(&Cards::default()).unwrap();
     for (w, h) in [(900, 600), (50, 300), (1, 1)] {
         let pixels = waves(w, h, 1.0);
         let picture = Picture::new(w, h, &pixels).unwrap();
@@ -28,17 +30,25 @@ fn sizes_that_do_not_fit_are_refused() {
     assert!(Picture::new(2, 2, &[0; 11]).is_none());
     assert!(Picture::new(0, 2, &[]).is_none());
     assert!(Picture::new(usize::MAX, 2, &[0; 3]).is_none());
-    assert!(Sface::full(std::path::Path::new("/nothing/here.onnx")).is_err());
+    let nothing = std::path::Path::new("/nothing/here.onnx");
+    assert!(Sface::open(nothing, "a", "b", &Cards::default()).is_err());
 }
 
 fn file(name: &str) -> std::path::PathBuf {
     std::env::var(name).unwrap().into()
 }
 
+/// The usual model, which is part of the repository.
+fn small(cards: &Cards) -> Sface {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models");
+    let own = MODELS[0];
+    let path = std::path::Path::new(folder).join(own.file);
+    Sface::open(&path, own.id, own.name, cards).unwrap()
+}
+
 #[test]
-#[ignore = "needs files"]
 fn the_same_picture_has_the_same_numbers() {
-    let model = Sface::small(&file("MEMORIES_SFACE_SMALL")).unwrap();
+    let model = small(&Cards::default());
     let numbers = |turn| {
         let pixels = waves(SIDE, SIDE, turn);
         let picture = Picture::new(SIDE, SIDE, &pixels).unwrap();
@@ -54,18 +64,19 @@ fn the_same_picture_has_the_same_numbers() {
 }
 
 /// With photos that are not part of this repository: `MEMORIES_FACE` is a file with raw
-/// pixels, 640 by 640, and `MEMORIES_SFACE` and
-/// `MEMORIES_SFACE_SMALL` are the models that the program downloads.
+/// pixels, 640 by 640, and `MEMORIES_SFACE` is the large model that the program downloads.
 #[test]
 #[ignore = "needs files"]
 fn a_real_face_is_found_and_described() {
     let pixels = std::fs::read(file("MEMORIES_FACE")).unwrap();
     let picture = Picture::new(640, 640, &pixels).unwrap();
     let start = std::time::Instant::now();
-    let finder = YuNet::new().unwrap();
-    let small = Sface::small(&file("MEMORIES_SFACE_SMALL")).unwrap();
+    let finder = YuNet::new(&Cards::default()).unwrap();
+    let small = small(&Cards::default());
     println!("loading {:?}", start.elapsed());
-    let full = Sface::full(&file("MEMORIES_SFACE")).unwrap();
+    let own = model("sface-2021dec");
+    let full = file("MEMORIES_SFACE");
+    let full = Sface::open(&full, own.id, own.name, &Cards::default()).unwrap();
     let start = std::time::Instant::now();
     let faces = finder.find(picture).unwrap();
     println!("{:?} {faces:?}", start.elapsed());
@@ -78,4 +89,30 @@ fn a_real_face_is_found_and_described() {
     assert!(likeness(&a, &b) > 0.99);
     let length = b.iter().map(|n| n * n).sum::<f32>();
     println!("{length} {:?}", &b[..4]);
+}
+
+#[test]
+fn graphics_cards_say_the_same() {
+    let Some(gpu) = memories_gpu::Gpu::for_test() else {
+        return;
+    };
+    let cards = Cards {
+        gpus: vec![gpu],
+        slow_too: true,
+    };
+    let (alone, helped) = (small(&Cards::default()), small(&cards));
+    for turn in [1.0, -3.0, 0.5] {
+        let pixels = waves(SIDE, SIDE, turn);
+        let picture = Picture::new(SIDE, SIDE, &pixels).unwrap();
+        let [a, b] = [&alone, &helped].map(|model| model.describe(picture).unwrap());
+        assert!(likeness(&a, &b) > 0.9999);
+    }
+    assert_eq!((alone.helpers(), helped.helpers()), (0, 1));
+    let finder = YuNet::new(&cards).unwrap();
+    for _ in 0..2 {
+        let pixels = waves(640, 400, 1.0);
+        let picture = Picture::new(640, 400, &pixels).unwrap();
+        assert_eq!(finder.find(picture).unwrap(), []);
+    }
+    assert_eq!(finder.helpers(), 1);
 }

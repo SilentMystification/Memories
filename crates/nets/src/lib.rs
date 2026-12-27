@@ -6,6 +6,9 @@ mod host;
 mod kernels;
 mod onnx;
 mod plan;
+mod team;
+
+pub use team::{Cards, Team};
 
 use memories_gpu::{wgpu, Gpu};
 use onnx::Graph;
@@ -13,7 +16,7 @@ use plan::Plan;
 use std::collections::HashMap;
 use std::fmt;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Mutex, PoisonError, TryLockError};
+use std::sync::{Mutex, PoisonError};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Error(pub String);
@@ -75,20 +78,6 @@ impl Net {
     pub fn run(&self, shape: [usize; 3], values: &[f32]) -> Result<Vec<Vec<f32>>, Error> {
         let mut ready = self.ready.lock().unwrap_or_else(PoisonError::into_inner);
         self.guarded(&mut ready, shape, values)
-    }
-
-    /// The same, or `None` if somebody else uses it now.
-    pub fn try_run(
-        &self,
-        shape: [usize; 3],
-        values: &[f32],
-    ) -> Option<Result<Vec<Vec<f32>>, Error>> {
-        let mut ready = match self.ready.try_lock() {
-            Ok(ready) => ready,
-            Err(TryLockError::Poisoned(ready)) => ready.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
-        Some(self.guarded(&mut ready, shape, values))
     }
 
     /// A lost graphics card, or a shader that its driver does not accept, panics in wgpu.

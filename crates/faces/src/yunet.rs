@@ -1,4 +1,4 @@
-use crate::{About, Error, Face, Finder, Net, Picture};
+use crate::{About, Cards, Error, Face, Finder, Net, Picture};
 
 /// The model sees a picture of this size. Its steps must be parts of it.
 const INPUT: usize = 640;
@@ -12,20 +12,26 @@ const SHARED: f32 = 0.3;
 /// Peng and Shiqi Yu.
 pub struct YuNet {
     net: Net,
-    /// For each step: whether it is a face, whether there is anything, its place, its points.
-    outputs: Vec<rten::NodeId>,
 }
 
 impl YuNet {
     /// The one that is part of the program.
-    pub fn new() -> Result<Self, Error> {
+    pub fn new(cards: &Cards) -> Result<Self, Error> {
         let model = include_bytes!("../models/yunet.onnx");
-        let net = Net::new(|| rten::Model::load_static_slice(model))?;
-        let names = STEPS.iter().flat_map(|step| {
-            ["cls", "obj", "bbox", "kps"].map(|what| net.output(&format!("{what}_{step}")))
-        });
-        let outputs = names.collect::<Result<_, _>>()?;
-        Ok(Self { net, outputs })
+        // For each step: whether it is a face, whether there is anything, its place, its
+        // points.
+        let names = STEPS
+            .iter()
+            .flat_map(|step| ["cls", "obj", "bbox", "kps"].map(|what| format!("{what}_{step}")));
+        let names: Vec<String> = names.collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let net = Net::new("looking for faces", model.to_vec(), &names, cards)?;
+        Ok(Self { net })
+    }
+
+    /// How many graphics cards help.
+    pub fn helpers(&self) -> usize {
+        self.net.team.trusted()
     }
 }
 
@@ -62,7 +68,7 @@ impl Finder for YuNet {
                 }
             }
         }
-        let found = self.net.run(INPUT, values, &self.outputs)?;
+        let found = self.net.run(INPUT, &values)?;
         let mut faces = Vec::new();
         for (step, parts) in STEPS.iter().zip(found.as_chunks::<4>().0) {
             decode(*step, parts, scale, &mut faces)?;

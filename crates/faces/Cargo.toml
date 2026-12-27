@@ -5,8 +5,12 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-nets = { workspace = true }
 rten = { workspace = true }
 rten-tensor = { workspace = true }
+
+[dev-dependencies]
+memories-gpu = { workspace = true }
 
 [lints]
 workspace = true

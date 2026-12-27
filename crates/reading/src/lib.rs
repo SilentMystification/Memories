@@ -6,6 +6,7 @@ pub mod lines;
 mod paddle;
 pub mod sample;
 
+pub use memories_nets::Cards;
 pub use paddle::{Paddle, Parts};
 
 use std::fmt;
@@ -78,13 +79,6 @@ impl std::error::Error for Error {}
 
 pub(crate) fn failed(what: &str, error: impl fmt::Display) -> Error {
     Error(format!("{what}: {error}"))
-}
-
-/// Says where text is, as [`lines`] needs it.
-pub trait Finder: Send + Sync {
-    /// `values` has three layers of `height` by `width`, which can be divided by 32. Returns
-    /// one layer of that size, from 0 to 1, how likely there is text.
-    fn find(&self, size: [usize; 2], values: &[f32]) -> Result<Vec<f32>, Error>;
 }
 
 /// Reads whole pictures.
