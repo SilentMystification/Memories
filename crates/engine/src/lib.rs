@@ -455,6 +455,8 @@ pub struct Original {
 pub enum Event {
     /// Sent once at the start.
     Preferences(Box<Preferences>),
+    /// Sent once at the start: what was last given to [`Engine::keep_notices`].
+    KeptNotices(String),
     /// New photos, groups or positions, for [`MAIN_VIEW`] or one from
     /// [`Engine::open_view`].
     Scene(ViewId, Arc<Scene>),
@@ -1126,6 +1128,11 @@ impl Engine {
 
     pub fn locate(&self, photo: PhotoId) {
         self.send(Command::Locate(photo));
+    }
+
+    /// Keeps the notices that the user has not dismissed, for the next start.
+    pub fn keep_notices(&self, text: String) {
+        self.send(Command::KeepNotices(text));
     }
 
     pub fn set_preferences(&self, preferences: Preferences) {

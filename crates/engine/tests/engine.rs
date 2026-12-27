@@ -206,7 +206,7 @@ impl Ui {
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
                     // See `prune.rs`.
-                    Event::Review(_) | Event::Removed(_) => {}
+                    Event::Review(_) | Event::Removed(_) | Event::KeptNotices(_) => {}
                 }
             }
             if condition(self) {
@@ -4902,7 +4902,7 @@ fn a_job_that_fails_is_told_and_ends_nothing_else() {
     ui.until("the notice", |ui| !ui.problems.is_empty());
     assert_eq!(
         ui.problems,
-        ["Memories failed to load texts. Everything else goes on"]
+        ["Memories had a failure. It could not load texts. Other tasks continue."]
     );
     write_photo(&photos.join("2.jpg"), 2, 3);
     ui.engine.rescan();

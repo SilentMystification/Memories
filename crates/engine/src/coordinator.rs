@@ -124,6 +124,8 @@ const FACES_NEW: usize = 24;
 const TEXTS_NEW: usize = 200;
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
+/// The notices that are not dismissed, as the window wrote them.
+const NOTICES: &str = "notices";
 
 fn seconds_now() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -249,6 +251,7 @@ pub(crate) enum Command {
     CorrectClock(PhotoId, i64, bool),
     ResetClock(u32),
     SetPreferences(Box<Preferences>),
+    KeepNotices(String),
     /// `true` to undo, `false` to do it again.
     Step(bool),
     Want(Vec<Want>),
@@ -657,6 +660,8 @@ pub(crate) fn run(
     let catalog = Arc::new(catalog);
     let reader = db.reader();
     let preferences = load_preferences(&catalog);
+    let notices = catalog.setting(NOTICES).ok().flatten();
+    events.send(Event::KeptNotices(notices.unwrap_or_default()));
     let habits = catalog.setting(HABITS).ok().flatten();
     let habits = Habits::read(&habits.unwrap_or_default());
     let snapshot = catalog.snapshot();
@@ -1167,7 +1172,7 @@ impl Coordinator {
     fn try_to_handle(&mut self, command: Command) {
         let handle = AssertUnwindSafe(|| self.handle(command));
         if catch_unwind(handle).is_err() {
-            self.problem("Something in Memories failed. Everything else goes on");
+            self.problem("Something in Memories failed. Other tasks continue.");
         }
     }
 
@@ -2394,6 +2399,9 @@ impl Coordinator {
                     self.known_habits(),
                 );
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::KeepNotices(text) => {
+                self.catalog.save_setting(NOTICES.into(), text);
             }
             Command::Searched(_) if !self.preferences.habits => {}
             Command::Searched(text) => {

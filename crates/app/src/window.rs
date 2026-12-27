@@ -1629,6 +1629,20 @@ impl ApplicationHandler<UserEvent> for App {
         let Some(running) = &mut self.running else {
             return;
         };
+        // Also what does nothing shows that the user is there.
+        if matches!(
+            event,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::PinchGesture { .. }
+                | WindowEvent::DroppedFile(_)
+                | WindowEvent::HoveredFile(_)
+        ) {
+            running.shared.used();
+        }
         let Some(open) = running.window(id) else {
             return;
         };

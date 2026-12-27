@@ -55,6 +55,7 @@ pub enum Tone {
     Blue,
     Violet,
     Gold,
+    Crimson,
 }
 
 /// For the values of the field "Color", in their order.
@@ -402,6 +403,7 @@ impl Theme {
             Tone::Blue => 0x67A5F0,
             Tone::Violet => 0xA48AEE,
             Tone::Gold => 0xDDB65C,
+            Tone::Crimson => 0xF0208A,
         })
     }
 

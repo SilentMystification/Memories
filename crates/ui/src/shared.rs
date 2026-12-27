@@ -383,6 +383,16 @@ impl Shared {
         self.notices.problem(text);
     }
 
+    /// Dismisses all notices, also those in the shelf.
+    pub fn dismiss_notices(&mut self) {
+        self.notices.close_all();
+    }
+
+    /// The user has done something with the program, so is there to see notices.
+    pub fn used(&mut self) {
+        self.notices.used();
+    }
+
     /// Whether one of the windows is in front. Notices wait for the user, and are
     /// only passed to the system while this is `false`.
     pub fn set_active(&mut self, active: bool) {
@@ -787,6 +797,7 @@ impl Shared {
                     self.preferences = *preferences;
                     self.watch_space();
                 }
+                Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Scene(id, scene) => {
                     let mut again = self.photos.set_epoch(scene.epoch);
                     if id == MAIN_VIEW {
@@ -1005,6 +1016,7 @@ impl Shared {
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);
+        self.keep_notices();
         // It has its place there as well.
         if let Some(FaceModelNews::Loading(share)) = self.face_model {
             let note = format!("{:.0} %", share * 100.0);
@@ -1012,6 +1024,13 @@ impl Shared {
             self.notices
                 .workers
                 .tell(DOWNLOAD, title, &note, Some(share), true);
+        }
+    }
+
+    /// Writes down the notices, if they have changed.
+    pub(crate) fn keep_notices(&mut self) {
+        if let Some(text) = self.notices.take_to_keep() {
+            self.engine.keep_notices(text);
         }
     }
 
