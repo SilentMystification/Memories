@@ -96,6 +96,8 @@ pub enum Choice {
     Note(usize),
     Status(usize),
     ExportPhoto(usize, ExportFormat),
+    /// Shows its file in the file browser of the system.
+    GoToFile(usize),
     ExportGroup(u32, ExportFormat),
     /// Choose keywords of a photo, or of a group.
     TagPhoto(usize),
@@ -158,6 +160,7 @@ pub const FACES: Id = 1734;
 pub const COPY_TEXT: Id = 1736;
 pub const COPY_FILES: Id = 1737;
 pub const COPY_JPEG: Id = 1738;
+pub const GO_TO_FILE: Id = 1739;
 /// One for each file, after that for all.
 pub const FILES: Id = 1760;
 /// More of them do not fit.
@@ -386,13 +389,8 @@ impl Menu {
                 many => format!("Copy {many} photos"),
             };
             let copy = Part(COPY_FILES, label, Choice::CopyFiles(index));
-            // Everybody can open that.
-            let is_jpeg = || {
-                scene
-                    .kinds(index)
-                    .first()
-                    .is_some_and(|kind| *kind == "JPG")
-            };
+            // Everybody can open that, so only what is nothing else needs no other form.
+            let is_jpeg = || scene.kinds(index) == ["JPG"];
             if many > 1 || !scene.is_absent(index) {
                 entries.push(match many > 1 || !video && !is_jpeg() {
                     true => Entry::Pair([
@@ -407,6 +405,9 @@ impl Menu {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
         if let Some(index) = photo {
+            if HAS_FILES && many < 2 && !scene.is_absent(index) {
+                add(GO_TO_FILE, "Go to file", Choice::GoToFile(index));
+            }
             let choice = Choice::AssignPhoto(index);
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
             let label = format!("Keywords of {what}…");

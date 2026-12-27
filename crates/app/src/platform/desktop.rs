@@ -192,6 +192,34 @@ pub fn open_file(path: &std::path::Path) {
     }
 }
 
+/// Opens the folder of a file, with the file marked where the system can do that.
+pub fn show_file(path: &std::path::Path) {
+    let mut command;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // It reads its own line, in which the quotes belong around the path only. No name of a
+        // file can have one.
+        let path = path.to_string_lossy().replace('/', "\\");
+        command = std::process::Command::new("explorer.exe");
+        command.raw_arg(format!("/select,\"{path}\""));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        command = std::process::Command::new("open");
+        command.arg("-R").arg(path);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        // No way that all file browsers know marks a file.
+        command = std::process::Command::new("xdg-open");
+        command.arg(path.parent().unwrap_or(path));
+    }
+    if let Err(error) = command.spawn() {
+        memories_log::warn!("the folder does not open: {error}");
+    }
+}
+
 /// Tells the user why the app cannot run.
 pub fn explain(message: &str) {
     eprintln!("{message}");

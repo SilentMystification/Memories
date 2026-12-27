@@ -47,6 +47,9 @@ pub fn insets(window: &Window) -> [f32; 4] {
 pub fn open_file(_: &std::path::Path) {}
 
 /// The menu does not offer it here.
+pub fn show_file(_: &std::path::Path) {}
+
+/// The menu does not offer it here.
 pub fn copy(_: String) -> Result<(), String> {
     Err("not on this device".into())
 }

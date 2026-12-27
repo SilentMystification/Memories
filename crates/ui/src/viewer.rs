@@ -136,6 +136,8 @@ pub enum Action {
     PickBackupFolder,
     /// Ask for a backup, then call [`Viewer::ask_to_restore`].
     PickBackup,
+    /// Opens the folder of a file, with the file marked.
+    ShowFile(PathBuf),
     /// Ask for a folder for exports, then call [`Shared::export_picked`]. With photos,
     /// they are exported into it, and otherwise it is kept for all exports.
     PickExportFolder(Option<(Vec<PhotoId>, ExportFormat)>),
@@ -357,6 +359,8 @@ pub struct Viewer {
     /// Files were asked for to copy them: where the menu was, and whether they are of several
     /// photos, which are copied without asking which.
     copying: Option<(Point, bool)>,
+    /// The next file that is found is to be shown in the file browser.
+    showing_file: bool,
     /// Those that a menu asks about.
     to_copy: Vec<(PathBuf, u64)>,
     pointing: Pointing,
@@ -476,6 +480,7 @@ impl Viewer {
             opened_zoom: 0.0,
             stops: Stops::default(),
             copying: None,
+            showing_file: false,
             to_copy: Vec::new(),
             pointing: Pointing::default(),
             setup: false,
@@ -651,6 +656,13 @@ impl Viewer {
 
     /// The files of the photos that the user wants to copy.
     pub(crate) fn files_found(&mut self, files: Vec<(PathBuf, u64)>) {
+        if std::mem::take(&mut self.showing_file) {
+            // The picture comes before a RAW file beside it.
+            return match files.into_iter().next() {
+                Some((path, _)) => self.actions.push(Action::ShowFile(path)),
+                None => self.show_message("The file is not there".into()),
+            };
+        }
         let Some((at, many)) = self.copying.take() else {
             return;
         };
@@ -1101,6 +1113,7 @@ impl Viewer {
 
     /// Fingers are followed exactly, until one of the stops of the photo below them.
     fn pinch(&mut self, at: Point, factor: f32, time: f64) {
+        self.close_menu();
         let zoom = self.camera.target().zoom;
         let lets = match self.gestures.count() > 1 {
             true => self.stops.lets_fingers(factor, zoom, time),
@@ -1130,7 +1143,12 @@ impl Viewer {
 
     /// Zooms in on the photo under the mouse or the closest one, and out around the mouse.
     fn wheel(&mut self, mut at: Point, mut factor: f32, time: f64) {
-        if self.is_covered() || !self.stops.lets(factor, self.camera.target().zoom, time) {
+        if self.is_covered() {
+            return;
+        }
+        // It is about what was under it.
+        self.close_menu();
+        if !self.stops.lets(factor, self.camera.target().zoom, time) {
             return;
         }
         let near = 24.0 * self.scale;
@@ -3364,6 +3382,12 @@ impl Viewer {
                 self.copying = Some((self.cursor, many));
                 shared.engine.files(self.id, photos);
             }
+            Choice::GoToFile(index) => {
+                self.showing_file = true;
+                shared
+                    .engine
+                    .files(self.id, vec![self.scene.photo_id(index)]);
+            }
             Choice::CopyJpeg(index) => {
                 let photos = match self.choosing.len() > 1 {
                     true => self.choosing.photos(),
@@ -3710,9 +3734,13 @@ impl Viewer {
                     self.show_marked();
                 }
             }
-            Key::Plus => self.camera.zoom_to(center, 1.6),
-            Key::Minus => self.camera.zoom_to(center, 1.0 / 1.6),
+            Key::Plus | Key::Minus => {
+                self.close_menu();
+                let by = if key == Key::Plus { 1.6 } else { 1.0 / 1.6 };
+                self.camera.zoom_to(center, by);
+            }
             Key::Fit => {
+                self.close_menu();
                 // What is large counts, then what was chosen, then what the mouse is on.
                 let index = self.looked_at().or(self.subject());
                 let index = index.or(self.motion.hovered()).or_else(|| {
@@ -4087,7 +4115,7 @@ impl Viewer {
         busy |= self.update_screen(shared, seconds, now, moving);
         if self.is_main() {
             shared.notices.update(seconds, &self.interaction);
-            let sight = self.sight_of_workers(shared.notices.workers.rect());
+            let sight = self.sight_of_workers();
             let mouse = self.interaction.hover;
             let turning = shared.preferences.moves();
             let workers = &mut shared.notices.workers;
@@ -4431,20 +4459,13 @@ impl Viewer {
         }
     }
 
-    /// How much may be seen of what is going on: less up close, and nothing where it would
-    /// cover the photo that is looked at.
-    fn sight_of_workers(&self, place: Option<Rect>) -> f32 {
-        let photo = self.looked_at().or(self.focused);
-        let covers = photo.zip(place).is_some_and(|(index, place)| {
-            let quad = self.whole_photo(index);
-            let [x, y] = quad.center;
-            let [w, h] = quad.size;
-            Rect::new(x - w / 2.0, y - h / 2.0, w, h).overlaps(&place)
-        });
-        match covers {
-            true => 0.0,
-            false => workers::sight(self.camera.view.zoom as f32 * 0.83 / self.scale),
-        }
+    /// How much may be seen of what is going on: less as a photo comes to fill the window, and
+    /// nothing closer than that.
+    fn sight_of_workers(&self) -> Option<f32> {
+        let photo = self.focused.or_else(|| self.looked_at());
+        // Without one in the middle, as between photos that are very close, a usual one counts.
+        let [w, h] = photo.map_or([0.83; 2], |index| self.size_of(index));
+        workers::sight((self.camera.view.zoom / self.camera.fit(w, h)) as f32)
     }
 
     /// The photo in the middle, if it is as large as an open one, however the user got there.

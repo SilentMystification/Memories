@@ -1,8 +1,8 @@
 //! The one place that shows what is being worked on, at the bottom left. It is there while there
 //! is something to do, and unfolds upwards to one line for each job.
 //!
-//! Up close it steps back, and it is gone where it would cover the photo that is looked at. The
-//! mouse brings it back.
+//! As a photo comes to fill the window it steps back, and the mouse brings it back. Closer than
+//! that it is gone, and stays gone.
 
 use crate::appear::ease;
 use crate::icons::{self, Icon};
@@ -31,8 +31,10 @@ const BEGINS: f64 = 1.0;
 const LINGERS: f64 = 3.0;
 /// How much of it can be seen up close.
 const FAINT: f32 = 0.15;
-/// It steps back while photos grow between these logical pixels.
-const CLOSE_PX: [f32; 2] = [220.0, 420.0];
+/// It steps back while the photo grows between these shares of the size at which it fills the
+/// window, and is gone above the last.
+const STEPS: [f32; 2] = [0.5, 0.95];
+const BEYOND: f32 = 1.03;
 
 struct Job {
     /// What it is, for as long as it runs.
@@ -77,11 +79,12 @@ fn towards(value: &mut f32, goal: f32, seconds: f64, lasts: f64) {
     *value += (goal - *value).clamp(-step, step);
 }
 
-/// How much can be seen of it while photos have so many logical pixels.
-pub fn sight(px: f32) -> f32 {
-    let [from, to] = CLOSE_PX;
-    let near = ((px - from) / (to - from)).clamp(0.0, 1.0);
-    1.0 - (1.0 - FAINT) * near * near * (3.0 - 2.0 * near)
+/// How much can be seen of it while the photo that is looked at has this share of the size at
+/// which it fills the window. `None` closer than that, where not even the mouse brings it back.
+pub fn sight(of_fit: f32) -> Option<f32> {
+    let [from, to] = STEPS;
+    let near = ((of_fit - from) / (to - from)).clamp(0.0, 1.0);
+    (of_fit <= BEYOND).then_some(1.0 - (1.0 - FAINT) * near * near * (3.0 - 2.0 * near))
 }
 
 impl Workers {
@@ -118,8 +121,14 @@ impl Workers {
         self.jobs.iter().any(Job::is_worth_it)
     }
 
-    /// `sight` is how much may be seen of it. The mouse brings it back.
-    pub fn update(&mut self, seconds: f64, sight: f32, mouse: Option<Point>, turning: bool) {
+    /// `sight` is how much may be seen of it, as [`sight`] says.
+    pub fn update(
+        &mut self,
+        seconds: f64,
+        sight: Option<f32>,
+        mouse: Option<Point>,
+        turning: bool,
+    ) {
         for job in &mut self.jobs {
             job.left -= seconds;
             job.age += seconds;
@@ -143,7 +152,7 @@ impl Workers {
             UNFOLDS,
         );
         let over = self.rect.zip(mouse).is_some_and(|(r, at)| r.contains(at));
-        self.sight = if over { 1.0 } else { sight };
+        self.sight = sight.map_or(0.0, |sight| if over { 1.0 } else { sight });
         towards(&mut self.clear, self.sight, seconds, STEPS_BACK);
         if turning && working {
             // One turn in a little more than a second.
@@ -172,7 +181,7 @@ impl Workers {
         self.jobs.iter().any(|job| job.left > 0.0 && there(job))
     }
 
-    /// Where it was drawn, to compare with the photo.
+    /// Where it was drawn, for tests.
     pub fn rect(&self) -> Option<Rect> {
         self.rect
     }
@@ -302,7 +311,7 @@ mod tests {
 
     fn run(workers: &mut Workers, seconds: f64, sight: f32, mouse: Option<Point>) {
         for _ in 0..(seconds * 50.0) as u32 {
-            workers.update(0.02, sight, mouse, true);
+            workers.update(0.02, Some(sight), mouse, true);
         }
     }
 
@@ -313,7 +322,7 @@ mod tests {
         assert!(workers.opacity() == 0.0 && !workers.is_moving() && !workers.is_waiting(true));
         for _ in 0..100 {
             workers.tell(1, "Looking for faces", "3 of 10 photos", Some(0.3), false);
-            workers.update(0.02, 1.0, None, true);
+            workers.update(0.02, Some(1.0), None, true);
         }
         assert_eq!(workers.opacity(), 1.0);
         assert!(
@@ -333,7 +342,7 @@ mod tests {
         // Something short is not mentioned.
         workers.tell(1, "Work", "", None, true);
         for _ in 0..40 {
-            workers.update(0.02, 1.0, None, true);
+            workers.update(0.02, Some(1.0), None, true);
             assert_eq!(workers.opacity(), 0.0);
         }
         run(&mut workers, 5.0, 1.0, None);
@@ -343,7 +352,7 @@ mod tests {
             if part % 100 < 20 {
                 workers.tell(1, "Work", &format!("{part}"), None, true);
             }
-            workers.update(0.02, 1.0, None, true);
+            workers.update(0.02, Some(1.0), None, true);
             comes += (before == 0.0 && workers.opacity() > 0.0) as u32;
             before = workers.opacity();
             assert!(workers.jobs().len() <= 1);
@@ -354,10 +363,11 @@ mod tests {
 
     #[test]
     fn it_steps_back_and_the_mouse_brings_it_back() {
-        assert!(sight(100.0) == 1.0 && (sight(1000.0) - FAINT).abs() < 1e-6);
-        assert!((FAINT..1.0).contains(&sight(300.0)));
+        assert!(sight(0.2) == Some(1.0) && sight(1.2).is_none());
+        assert!((sight(1.0).unwrap() - FAINT).abs() < 1e-6);
+        assert!((FAINT..1.0).contains(&sight(0.7).unwrap()));
         let mut workers = Workers::default();
-        let mut see = |sight: f32, mouse: Option<Point>| {
+        let mut see = |sight: Option<f32>, mouse: Option<Point>| {
             for _ in 0..100 {
                 workers.tell(1, "Work", "", None, true);
                 workers.rect = Some(Rect::new(10.0, 500.0, 300.0, 48.0));
@@ -365,11 +375,13 @@ mod tests {
             }
             workers.opacity()
         };
-        assert_eq!(see(1.0, None), 1.0);
-        assert!((see(FAINT, None) - FAINT).abs() < 1e-6);
-        assert_eq!(see(0.0, None), 0.0);
-        assert_eq!(see(0.0, Some([20.0, 510.0])), 1.0);
-        assert_eq!(see(0.0, Some([20.0, 100.0])), 0.0);
+        let over = Some([20.0, 510.0]);
+        assert_eq!(see(Some(1.0), None), 1.0);
+        assert!((see(Some(FAINT), None) - FAINT).abs() < 1e-6);
+        assert_eq!(see(Some(FAINT), over), 1.0);
+        assert!((see(Some(FAINT), Some([20.0, 100.0])) - FAINT).abs() < 1e-6);
+        assert_eq!(see(None, None), 0.0);
+        assert_eq!(see(None, over), 0.0);
     }
 
     #[test]
@@ -378,13 +390,13 @@ mod tests {
         for i in 0..100 {
             workers.tell(1, "One", "", Some(i as f32 / 100.0), true);
             workers.tell(2, "Two", "", None, false);
-            workers.update(0.02, 1.0, None, true);
+            workers.update(0.02, Some(1.0), None, true);
         }
         let names: Vec<_> = workers.jobs().iter().map(|job| job.0).collect();
         assert_eq!(names, ["One", "Two"]);
         for _ in 0..200 {
             workers.tell(2, "Two", "", None, false);
-            workers.update(0.02, 1.0, None, true);
+            workers.update(0.02, Some(1.0), None, true);
         }
         assert_eq!(workers.jobs(), [("Two", "", None)]);
     }
