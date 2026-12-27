@@ -347,9 +347,10 @@ fn a_stuck_job_is_replaced_and_answered_for() {
     let mut own = fragile(2);
     // Both workers hang, and all others have to wait for them.
     own.submit(Visible, &[1, 2, 20, 21]);
-    let done: Vec<_> = (0..2)
+    let mut done: Vec<_> = (0..2)
         .map(|_| own.done.recv_timeout(WAIT).unwrap())
         .collect();
+    done.sort_unstable();
     assert_eq!(done, [(20, false), (21, false)]);
     let mut answers: Vec<_> = (0..2)
         .map(|_| own.answers.recv_timeout(WAIT).unwrap())

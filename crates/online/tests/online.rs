@@ -195,14 +195,28 @@ fn a_new_version_takes_the_place_of_the_old_one() {
     }
 }
 
+/// GitHub is not always there. That is no error of ours, unless it stays like that.
+fn patiently<T>(mut ask: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
+    for pause in [5, 20, 60] {
+        match ask() {
+            Err(Error::Unreachable(why)) => eprintln!("{why}, and again in {pause} s"),
+            other => return other,
+        }
+        std::thread::sleep(std::time::Duration::from_secs(pause));
+    }
+    ask()
+}
+
 /// Only when asked for, because every other test works without a connection.
 #[test]
 #[ignore = "asks GitHub"]
 fn github_answers_as_expected() {
     let online = Online::new();
-    let release = online.newer("0.0.1").unwrap().expect("a release");
+    let release = patiently(|| online.newer("0.0.1"))
+        .unwrap()
+        .expect("a release");
     assert!(release.version.split('.').count() == 3, "{release:?}");
-    assert_eq!(online.newer("999.0.0"), Ok(None));
+    assert_eq!(patiently(|| online.newer("999.0.0")), Ok(None));
     // The models for faces are where the program looks for them.
     // Not the largest one, which would be 260 MB for each run of this test.
     let small = |model: &memories_faces::Model| model.bytes < 100_000_000;
@@ -217,9 +231,7 @@ fn github_answers_as_expected() {
             bytes: model.bytes,
         };
         let to = dir.path().join(model.file);
-        online
-            .file(model.address, wanted, &to, &mut |_| true)
-            .unwrap();
+        patiently(|| online.file(model.address, wanted, &to, &mut |_| true)).unwrap();
         memories_faces::Sface::open(&to, &model, &Default::default()).unwrap();
     }
     // The one for text too.
@@ -230,9 +242,7 @@ fn github_answers_as_expected() {
         bytes: model.bytes,
     };
     let to = dir.path().join(model.file);
-    online
-        .file(model.address, wanted, &to, &mut |_| true)
-        .unwrap();
+    patiently(|| online.file(model.address, wanted, &to, &mut |_| true)).unwrap();
     memories_reading::Paddle::open(&to, &Default::default()).unwrap();
 }
 
