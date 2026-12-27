@@ -3,17 +3,98 @@
 
 use super::text;
 use std::sync::{Mutex, PoisonError};
-use windows::core::{implement, IUnknown, Interface, OutRef, Ref, Result, BOOL, BSTR, HSTRING};
+use windows::core::{
+    implement, IUnknown, Interface, OutRef, Ref, Result, BOOL, BSTR, GUID, HRESULT, HSTRING,
+};
 use windows::Win32::Media::MediaFoundation::{
     IMFAsyncCallback, IMFAsyncResult, IMFByteStream, IMFMediaEngineExtension,
-    IMFMediaEngineExtension_Impl, IMFMediaSource, MFCreateAggregateSource, MFCreateAsyncResult,
-    MFCreateCollection, MFCreateSourceResolver, MFInvokeCallback, MF_E_UNSUPPORTED_BYTESTREAM_TYPE,
+    IMFMediaEngineExtension_Impl, IMFMediaEvent, IMFMediaEventGenerator_Impl, IMFMediaSource,
+    IMFMediaSource_Impl, IMFPresentationDescriptor, MFCreateAggregateSource, MFCreateAsyncResult,
+    MFCreateCollection, MFCreateSourceResolver, MFInvokeCallback,
+    MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS, MF_E_UNSUPPORTED_BYTESTREAM_TYPE,
     MF_MEDIA_ENGINE_CANPLAY, MF_MEDIA_ENGINE_CANPLAY_NOT_SUPPORTED, MF_OBJECT_MEDIASOURCE,
     MF_OBJECT_TYPE, MF_RESOLUTION_MEDIASOURCE,
 };
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
 /// What the engine is told to play.
 pub const NAME: &str = "memories-joined:video";
+
+/// The joined source says that none of its streams is selected, and then the engine plays
+/// nothing. This one selects them all, and passes everything else on.
+#[implement(IMFMediaSource)]
+struct Selected(IMFMediaSource);
+
+impl IMFMediaSource_Impl for Selected_Impl {
+    fn GetCharacteristics(&self) -> Result<u32> {
+        // SAFETY: no conditions, as for all that is only passed on.
+        unsafe { self.0.GetCharacteristics() }
+    }
+
+    fn CreatePresentationDescriptor(&self) -> Result<IMFPresentationDescriptor> {
+        // SAFETY: no conditions.
+        unsafe {
+            let about = self.0.CreatePresentationDescriptor()?;
+            for i in 0..about.GetStreamDescriptorCount()? {
+                about.SelectStream(i)?;
+            }
+            Ok(about)
+        }
+    }
+
+    fn Start(
+        &self,
+        about: Ref<IMFPresentationDescriptor>,
+        format: *const GUID,
+        from: *const PROPVARIANT,
+    ) -> Result<()> {
+        // SAFETY: what is given to this is passed on as it is.
+        unsafe { self.0.Start(about.as_ref(), format, from) }
+    }
+
+    fn Stop(&self) -> Result<()> {
+        // SAFETY: no conditions.
+        unsafe { self.0.Stop() }
+    }
+
+    fn Pause(&self) -> Result<()> {
+        // SAFETY: no conditions.
+        unsafe { self.0.Pause() }
+    }
+
+    fn Shutdown(&self) -> Result<()> {
+        // SAFETY: no conditions.
+        unsafe { self.0.Shutdown() }
+    }
+}
+
+impl IMFMediaEventGenerator_Impl for Selected_Impl {
+    fn GetEvent(&self, flags: MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS) -> Result<IMFMediaEvent> {
+        // SAFETY: no conditions.
+        unsafe { self.0.GetEvent(flags) }
+    }
+
+    fn BeginGetEvent(&self, callback: Ref<IMFAsyncCallback>, state: Ref<IUnknown>) -> Result<()> {
+        // SAFETY: no conditions.
+        unsafe { self.0.BeginGetEvent(callback.as_ref(), state.as_ref()) }
+    }
+
+    fn EndGetEvent(&self, result: Ref<IMFAsyncResult>) -> Result<IMFMediaEvent> {
+        // SAFETY: no conditions.
+        unsafe { self.0.EndGetEvent(result.as_ref()) }
+    }
+
+    fn QueueEvent(
+        &self,
+        kind: u32,
+        extended: *const GUID,
+        status: HRESULT,
+        value: *const PROPVARIANT,
+    ) -> Result<()> {
+        // SAFETY: what is given to this is passed on as it is.
+        unsafe { self.0.QueueEvent(kind, extended, status, value) }
+    }
+}
 
 #[implement(IMFMediaEngineExtension)]
 struct Joined {
@@ -65,6 +146,7 @@ impl IMFMediaEngineExtension_Impl for Joined_Impl {
                 collection.AddElement(&source(&stream, &name)?)?;
             }
             let all = MFCreateAggregateSource(&collection)?;
+            let all: IMFMediaSource = Selected(all).into();
             MFCreateAsyncResult(&all, callback.as_ref(), state.as_ref())
         })();
         let made: IMFAsyncResult = made.inspect_err(|error| {
