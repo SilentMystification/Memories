@@ -35,9 +35,16 @@ impl IMFMediaSource_Impl for Selected_Impl {
         // SAFETY: no conditions.
         unsafe {
             let about = self.0.CreatePresentationDescriptor()?;
-            for i in 0..about.GetStreamDescriptorCount()? {
+            let count = about.GetStreamDescriptorCount()?;
+            for i in 0..count {
                 about.SelectStream(i)?;
+                let (mut selected, mut one) = (BOOL(0), None);
+                about.GetStreamDescriptorByIndex(i, &mut selected, &mut one)?;
+                let kind = one.and_then(|one| one.GetMediaTypeHandler().ok());
+                let kind = kind.and_then(|kind| kind.GetMajorType().ok());
+                memories_log::info!("stream {i} of {count}: {kind:?}, {}", selected.as_bool());
             }
+            memories_log::info!("{count} streams");
             Ok(about)
         }
     }
@@ -49,7 +56,9 @@ impl IMFMediaSource_Impl for Selected_Impl {
         from: *const PROPVARIANT,
     ) -> Result<()> {
         // SAFETY: what is given to this is passed on as it is.
-        unsafe { self.0.Start(about.as_ref(), format, from) }
+        let started = unsafe { self.0.Start(about.as_ref(), format, from) };
+        memories_log::info!("the joined source starts: {started:?}");
+        started
     }
 
     fn Stop(&self) -> Result<()> {
