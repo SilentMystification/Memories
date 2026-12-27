@@ -9319,4 +9319,18 @@ fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
     let old = taken(&test);
     correct(&mut test, "+2h");
     test.until("two hours later", |t| taken(t) == old + 7200);
+    // Writing it into the files asks first, and nothing is written by itself.
+    let read = |t: &Test| std::fs::read(t.photos.join("4.jpg")).unwrap();
+    let before = read(&test);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::SelectAll));
+    test.rest();
+    test.menu(Mouse, test.viewer.photo_position(0));
+    test.tap_control(Mouse, 1792);
+    assert!(test.viewer.has_question());
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    assert!(!test.viewer.has_question());
+    assert_eq!(read(&test), before);
 }

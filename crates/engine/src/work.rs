@@ -245,6 +245,8 @@ pub(crate) enum Work {
     },
     /// All of a photo without what the user changed, for changing it.
     Plain(PhotoId, u32),
+    /// Files and the date to write into each, which the user has confirmed.
+    WriteTimes(Vec<(PathBuf, i64)>),
     /// Reads the first of these files that has pictures for both eyes.
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
@@ -305,6 +307,7 @@ impl Work {
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
             Work::Plain(..) => "photo to change",
+            Work::WriteTimes(_) => "write dates into files",
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
             Work::Files(..) => "look for the files of photos",
@@ -1023,6 +1026,10 @@ impl Context {
                 if !cancelled.load(Relaxed) {
                     self.done(Command::OriginalDone(*photo, *px, cancelled.clone()));
                 }
+            }
+            Work::WriteTimes(files) => {
+                let done = crate::write_times::write_all(files);
+                self.done(Command::TimesWritten(done));
             }
             Work::Files(view, photos) => {
                 let of_photo = |photo: &PhotoId| {

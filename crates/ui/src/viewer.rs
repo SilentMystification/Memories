@@ -3023,6 +3023,7 @@ impl Viewer {
             }
             Answer::Nest(value, outer) => shared.engine.nest(value, outer.as_deref()),
             Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
+            Answer::WriteTimes(photos) => shared.engine.write_times(photos),
             Answer::Note(photos, text) => shared.engine.note(photos, text),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
@@ -3240,6 +3241,37 @@ impl Viewer {
         });
         let title = format!("Status of {}", Self::named(&photos));
         self.pick(Purpose::Status(photos, field, given), title, String::new());
+    }
+
+    /// Changing files of the user is asked for each time, and cannot be switched off.
+    fn ask_to_write(&mut self, shared: &mut Shared, index: usize) {
+        let photos: Vec<PhotoId> = self
+            .acted_on(index)
+            .into_iter()
+            .flat_map(|photo| {
+                let files = self.scene.versions.get(&photo).cloned();
+                files.unwrap_or(vec![photo])
+            })
+            .collect();
+        let known = &self.scene.snapshot.photos;
+        let jpeg = memories_engine::Kind::of("a.jpg");
+        let is_jpeg = |photo: &&PhotoId| {
+            let row = known.position(**photo);
+            row.is_some_and(|row| known.kinds[row][0] == jpeg)
+        };
+        let changed = photos.iter().filter(is_jpeg).count();
+        let others = photos.len() - changed;
+        let ask = Ask::new("Write the time into the files?", "Cancel")
+            .text(format!(
+                "JPEG files that are changed: {changed}. The date in them now is lost. \
+                 This cannot be undone."
+            ))
+            .text(format!(
+                "Other files: {others}. They are not changed. Each gets a new .xmp file \
+                 beside it, if it has none."
+            ))
+            .button("Write", Answer::WriteTimes(photos));
+        self.ask(shared, ask);
     }
 
     /// Asks by how much the time of the chosen photos was wrong.
@@ -3506,6 +3538,7 @@ impl Viewer {
             Choice::Status(index) => self.pick_status(index),
             Choice::DeviceName(index) => self.pick_device_name(index),
             Choice::CorrectTime(index) => self.pick_shift(index),
+            Choice::WriteTime(index) => self.ask_to_write(shared, index),
             Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);

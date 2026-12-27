@@ -5044,3 +5044,27 @@ fn the_time_of_several_photos_is_moved_together_and_not_in_their_files() {
     ui.until("and back", |ui| times(ui) == old);
     assert_eq!(fs::read(photos.join("1.jpg")).unwrap(), before);
 }
+
+#[test]
+fn a_date_is_written_into_a_jpeg_and_beside_nothing_that_is_there() {
+    use memories_engine::Telling;
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(1);
+    let photo = ui.scene.photo_id(0);
+    let at = |ui: &Ui| ui.scene.snapshot.photos.taken[0];
+    ui.engine
+        .tell(vec![photo], Telling::Taken(Some(1_000_000_000)));
+    ui.until("told", |ui| at(ui) == 1_000_000_000);
+    let path = photos.join("a.jpg");
+    let before = fs::read(&path).unwrap();
+    ui.engine.write_times(vec![photo]);
+    ui.until("it is written", |_| fs::read(&path).unwrap() != before);
+    ui.until("read again", |ui| ui.progress.is_idle());
+    let now = memories_ingest::read_metadata(&path).unwrap();
+    assert_eq!(now.taken, Some(1_000_000_000));
+    assert_eq!(fs::read(&path).unwrap().len(), before.len());
+}

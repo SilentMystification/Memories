@@ -97,6 +97,8 @@ pub enum Choice {
     Status(usize),
     /// Moves the time of photos, all by the same amount.
     CorrectTime(usize),
+    /// Asks whether the dates go into the files.
+    WriteTime(usize),
     /// Says which of several devices of one model it was.
     DeviceName(usize),
     ExportPhoto(usize, ExportFormat),
@@ -209,6 +211,7 @@ pub const FIND_ORIGINAL: Id = 1728;
 pub const NOTE: Id = 1726;
 pub const STATUS: Id = 1727;
 pub const CORRECT_TIME: Id = 1791;
+pub const WRITE_TIME: Id = 1792;
 pub const DEVICE_NAME: Id = 1790;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
@@ -446,6 +449,20 @@ impl Menu {
             if many > 1 {
                 let label = format!("Correct the time of {what}…");
                 add(CORRECT_TIME, &label, Choice::CorrectTime(index));
+            }
+            // Only once there is something that the files do not say.
+            let photos = &scene.snapshot.photos;
+            let told = photos.fact(scene.photo_id(index)).taken.is_some();
+            let clocked = photos.position(scene.photo_id(index)).is_some_and(|row| {
+                let device = photos.device[row];
+                scene.snapshot.clocks.iter().any(|c| c.device == device)
+            });
+            if told || clocked {
+                add(
+                    WRITE_TIME,
+                    "Write the time into files…",
+                    Choice::WriteTime(index),
+                );
             }
             if !video && index < scene.layout.photos.len() {
                 let chosen = || {

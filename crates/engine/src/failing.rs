@@ -78,6 +78,7 @@ fn deed(work: &Work) -> &'static str {
     match work {
         Work::Thumbnail { .. } => "make a thumbnail",
         Work::Original { .. } | Work::Plain(..) => "open a photo",
+        Work::WriteTimes(_) => "write dates into files",
         Work::Stereo(_) => "open a photo in 3D",
         Work::Layout { .. } => "arrange the photos",
         Work::Lightroom(..) => "read a catalog of Lightroom",
@@ -177,6 +178,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::Duplicates(..) => vec![Tell(Command::DuplicatesFound(None))],
         Work::FindOriginal(_) => vec![Tell(Command::FoldersSearched(None))],
         Work::Lenses(_, true) => Vec::new(),
+        // What was written before it failed is read at the next scan.
+        Work::WriteTimes(_) => vec![Tell(Command::TimesWritten(Default::default()))],
         Work::Lenses(_, false) => vec![Tell(Command::LensesFound(Vec::new()))],
         Work::Merge(photo, _) => vec![Tell(Command::Merged(*photo, Err(why.into())))],
         Work::Review(_) => vec![Show(Event::Review(Arc::default()))],

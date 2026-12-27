@@ -221,6 +221,9 @@ pub(crate) enum Command {
     Merged(PhotoId, Result<(), String>),
     Plain(PhotoId, u32),
     Tell(Vec<PhotoId>, Telling),
+    /// The user has confirmed it.
+    WriteTimes(Vec<PhotoId>),
+    TimesWritten(crate::TimesWritten),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -2485,6 +2488,23 @@ impl Coordinator {
                 }
             }
             Command::Tell(photos, telling) => self.tell(photos, telling),
+            Command::WriteTimes(photos) => {
+                let scene = &self.scene;
+                let known = &scene.snapshot.photos;
+                let file = |photo: PhotoId| {
+                    let row = known.position(photo)?;
+                    let taken = known.taken[row];
+                    let path = self.catalog.photo_path(photo).ok()?;
+                    (taken != memories_catalog::NO_DATE).then_some((path, taken))
+                };
+                let files = photos.into_iter().filter_map(file).collect();
+                let _ = self.submit(Work::WriteTimes(files), Priority::Visible, 0);
+            }
+            Command::TimesWritten(done) => {
+                self.events.send(Event::Warning(done.text()));
+                // The changed files are read again.
+                self.rescan();
+            }
             Command::Plain(photo, px) => {
                 let work = Work::Plain(photo, px);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));

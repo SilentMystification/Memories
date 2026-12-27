@@ -49,6 +49,7 @@ mod unfinished;
 mod video;
 mod volumes;
 mod work;
+mod write_times;
 
 /// The format of catalogs that this version writes.
 pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
@@ -70,8 +71,8 @@ pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
 pub use memories_catalog::TextLine;
 pub use memories_catalog::{
-    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Snapshot, Step, Thing,
-    Union, Value, NO_DATE,
+    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Kind, Snapshot, Step,
+    Thing, Union, Value, NO_DATE,
 };
 pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
 pub use memories_cluster::{
@@ -110,6 +111,7 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
+pub use write_times::TimesWritten;
 
 /// Which of the searches to forget: those of this long, up to now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1028,6 +1030,13 @@ impl Engine {
     /// files stay as they are. `photos` are in the order in which they get their dates.
     pub fn tell(&self, photos: Vec<PhotoId>, telling: Telling) {
         self.send(Command::Tell(photos, telling));
+    }
+
+    /// Writes the date that the program has for these photos into their files: into JPEG files,
+    /// and into a new `.xmp` file beside all others. **Only after the user has confirmed it.**
+    /// Answered with an [`Event::Warning`] that says what was done.
+    pub fn write_times(&self, photos: Vec<PhotoId>) {
+        self.send(Command::WriteTimes(photos));
     }
 
     /// Asks for all of a photo, without what the user changed. Its longest side has about as
