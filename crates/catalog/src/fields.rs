@@ -58,6 +58,9 @@ pub const FLAG: &str = "Flag";
 pub const PICKED: &str = "Picked";
 pub const REJECTED: &str = "Rejected";
 pub const STATUS: &str = "Status";
+/// Which one of several devices of the same model took a photo, such as "Andrew's iPhone 13".
+/// The model stays as the camera. Made when it is first used, and a photo has one at most.
+pub const DEVICE_NAME: &str = "Device name";
 
 /// Fields that every library has.
 pub const GROUP: u32 = 1;
@@ -502,7 +505,9 @@ impl Writer {
         value: String,
     ) -> Result<u32, Error> {
         let db = &self.db;
-        db.execute("INSERT OR IGNORE INTO field (name) VALUES (?1)", [&field])?;
+        let exclusive = field.eq_ignore_ascii_case(DEVICE_NAME);
+        let sql = "INSERT OR IGNORE INTO field (name, exclusive) VALUES (?1, ?2)";
+        db.execute(sql, params![field, exclusive])?;
         let sql = "SELECT id, name, exclusive FROM field WHERE name = ?1";
         let field = db.query_row(sql, [&field], |r| {
             Ok(Field {

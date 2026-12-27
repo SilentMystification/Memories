@@ -9273,3 +9273,24 @@ fn a_search_that_is_chosen_again_counts_again() {
         t.viewer.examples().first().is_some_and(|e| e.times == 3)
     });
 }
+
+#[test]
+fn identical_devices_get_names_and_a_photo_has_one() {
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(0);
+    let named = |t: &Test, name: &str| {
+        let fields = &t.viewer.scene().snapshot.fields;
+        let mut all = fields.values.iter();
+        all.any(|value| value.name == name && value.photos[..] == [photo])
+    };
+    for name in ["Anna's iPhone", "Ben's iPhone"] {
+        test.menu(Mouse, test.viewer.photo_position(0));
+        // The entry "Device that took this photo".
+        test.tap_control(Mouse, 1770);
+        test.input(Input::Text(name.into()));
+        test.input(Input::Key(Key::Enter));
+        test.until("the name", |t| named(t, name));
+        test.rest();
+    }
+    assert!(!named(&test, "Anna's iPhone"), "one name for each photo");
+}

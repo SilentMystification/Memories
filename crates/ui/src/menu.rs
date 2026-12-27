@@ -95,6 +95,8 @@ pub enum Choice {
     Lens(usize),
     Note(usize),
     Status(usize),
+    /// Says which of several devices of one model it was.
+    DeviceName(usize),
     ExportPhoto(usize, ExportFormat),
     /// Shows its file in the file browser of the system.
     GoToFile(usize),
@@ -204,6 +206,7 @@ pub const LENS: Id = 1725;
 pub const FIND_ORIGINAL: Id = 1728;
 pub const NOTE: Id = 1726;
 pub const STATUS: Id = 1727;
+pub const DEVICE_NAME: Id = 1770;
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = 1714;
 const CLOCK: Id = 1700;
@@ -434,6 +437,8 @@ impl Menu {
             }
             add(NOTE, &format!("Note about {what}…"), Choice::Note(index));
             add(STATUS, &format!("Status of {what}…"), Choice::Status(index));
+            let label = format!("Device that took {what}…");
+            add(DEVICE_NAME, &label, Choice::DeviceName(index));
             if !video && index < scene.layout.photos.len() {
                 let chosen = || {
                     let photos = &scene.snapshot.photos;

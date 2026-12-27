@@ -73,6 +73,9 @@ pub enum Purpose {
     /// What the user still wants to do with these photos. With the number of the field, and
     /// whether they have one now.
     Status(Vec<PhotoId>, u32, bool),
+    /// Which of the devices of a model took these photos. As `Status`, but the field may not
+    /// be there yet, and is 0 then.
+    DeviceName(Vec<PhotoId>, u32, bool),
 }
 
 /// A photo of a camera whose clock was wrong.
@@ -459,16 +462,16 @@ fn suggest_lenses(photos: &[PhotoId], names: &[String], told: bool, text: &str) 
 fn suggest_status(
     known: &Fields,
     photos: &[PhotoId],
-    field: u32,
+    (field, name): (u32, &str),
     given: bool,
     text: &str,
 ) -> Vec<Suggestion> {
     let typed = text.trim();
     let small = typed.to_lowercase();
-    let give = |name: &str| Answer::Assign {
+    let give = |value: &str| Answer::Assign {
         photos: photos.to_vec(),
-        field: fields::STATUS.into(),
-        value: name.into(),
+        field: name.into(),
+        value: value.into(),
     };
     let values = known.values_of(field);
     let same = values
@@ -481,11 +484,11 @@ fn suggest_status(
         .map(|value| Suggestion::of(value.name.clone(), "", give(&value.name)))
         .collect();
     if !typed.is_empty() && !same {
-        out.push(Suggestion::of(typed.into(), "New status", give(typed)));
+        out.push(Suggestion::of(typed.into(), "New", give(typed)));
     }
     if given && typed.is_empty() {
         let answer = Answer::Do(photos.to_vec(), Deed::Clear(field));
-        out.push(Suggestion::of("No status".into(), "", answer));
+        out.push(Suggestion::of("None".into(), "", answer));
     }
     out
 }
@@ -849,7 +852,12 @@ impl Picker {
             Purpose::ForgetSearches => suggest_forgetting(),
             Purpose::Lens(photos, names, told) => suggest_lenses(photos, names, *told, &self.text),
             Purpose::Status(photos, field, given) => {
-                suggest_status(known, photos, *field, *given, &self.text)
+                let field = (*field, fields::STATUS);
+                suggest_status(known, photos, field, *given, &self.text)
+            }
+            Purpose::DeviceName(photos, field, given) => {
+                let field = (*field, fields::DEVICE_NAME);
+                suggest_status(known, photos, field, *given, &self.text)
             }
             Purpose::Rename(_) | Purpose::SaveSearch(_) | Purpose::Note(_) => Vec::new(),
         };
@@ -989,6 +997,7 @@ impl Picker {
             | Purpose::Faces(..)
             | Purpose::Lens(..)
             | Purpose::Status(..)
+            | Purpose::DeviceName(..)
             | Purpose::Taken(..) => self.suggestions.get(row)?.answer.clone(),
             // An empty one takes it away.
             Purpose::Note(photos) => Some(Answer::Note(photos.clone(), self.text.clone())),
@@ -1102,6 +1111,7 @@ impl Picker {
                 Purpose::Lens(..) => "Name, or for example canon 50mm",
                 Purpose::Note(_) => "Only in the library, never in the file",
                 Purpose::Status(..) => "Name, also a new one",
+                Purpose::DeviceName(..) => "Such as Anna's iPhone 13",
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);

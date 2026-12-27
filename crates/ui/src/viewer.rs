@@ -3243,6 +3243,23 @@ impl Viewer {
         self.pick(Purpose::Status(photos, field, given), title, String::new());
     }
 
+    fn pick_device_name(&mut self, index: usize) {
+        let photos = self.acted_on(index);
+        let known = &self.scene.snapshot.fields;
+        let named = |field: &&memories_engine::Field| field.name == fields::DEVICE_NAME;
+        let field = known.fields.iter().find(named).map_or(0, |field| field.id);
+        let given = known.values_of(field).into_iter().any(|value| {
+            let has = |photo: &PhotoId| value.photos.binary_search(photo).is_ok();
+            photos.iter().any(has)
+        });
+        let title = format!("Which device took {}?", Self::named(&photos));
+        self.pick(
+            Purpose::DeviceName(photos, field, given),
+            title,
+            String::new(),
+        );
+    }
+
     fn pick_lens(&mut self, index: usize) {
         let photos = self.acted_on(index);
         let known = &self.scene.snapshot.photos;
@@ -3467,6 +3484,7 @@ impl Viewer {
             }
             Choice::Note(index) => self.pick_note(index),
             Choice::Status(index) => self.pick_status(index),
+            Choice::DeviceName(index) => self.pick_device_name(index),
             Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);
