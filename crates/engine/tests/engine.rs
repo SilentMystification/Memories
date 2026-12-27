@@ -2871,6 +2871,23 @@ fn a_drive_that_returns_is_noticed_without_being_asked_for() {
 }
 
 #[test]
+fn nothing_is_copied_into_a_library_whose_drive_is_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    write_photo(&disks.at("drawer/Library/1.jpg"), 1, 1);
+    write_photo(&dir.path().join("desk/2.jpg"), 2, 1);
+    disks.plug("card", "drawer", "E");
+    ui.engine.add_folder(disks.at("E/Library"));
+    ui.until_imported(1);
+    disks.plug("card", "E", "drawer");
+    let desk = vec![dir.path().join("desk")];
+    ui.engine.bring(desk, Bring::Move, disks.at("E/Library"));
+    ui.until("the answer", |ui| !ui.problems.is_empty());
+    assert!(!disks.at("E").exists(), "it was made anew");
+    assert!(dir.path().join("desk/2.jpg").exists());
+}
+
+#[test]
 fn a_thumbnail_that_failed_while_its_drive_was_away_is_made_when_it_returns() {
     let dir = tempfile::tempdir().unwrap();
     let (disks, mut ui) = Disks::start(dir.path());

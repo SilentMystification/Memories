@@ -633,6 +633,18 @@ impl Context {
                     let nothing = Brought::default();
                     self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
                 } else {
+                    let snapshot = self.catalog.snapshot();
+                    let known = snapshot.folders.iter();
+                    let paths = match is_away(into, known.map(|folder| &*folder.path)) {
+                        true => {
+                            self.event(Event::Problem(format!(
+                                "Nothing was added: {} is not there. Is its drive connected?",
+                                into.display()
+                            )));
+                            &[]
+                        }
+                        false => paths,
+                    };
                     let (mut shots, result) = bring::plan(paths, into, *by, &cancelled, &|count| {
                         self.found.fetch_add(count, Relaxed);
                     });
@@ -2912,4 +2924,10 @@ pub(crate) fn store(
     for command in stored {
         let _ = commands.send(command);
     }
+}
+
+/// Whether photos of `into`, or of a folder around it, are known and that folder is gone.
+/// Making it anew would put the files onto another disk than the user means.
+fn is_away<'a>(into: &Path, mut known: impl Iterator<Item = &'a Path>) -> bool {
+    !into.is_dir() && known.any(|folder| into.starts_with(folder) && !folder.is_dir())
 }
