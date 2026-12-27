@@ -54,7 +54,7 @@ const DEEP: f32 = 0.52;
 fn usual(index: usize) -> Lch {
     Lch {
         // With an odd number, the last one is between its neighbors.
-        light: match index + 1 == USUAL.len() && index % 2 == 0 {
+        light: match index + 1 == USUAL.len() && index.is_multiple_of(2) {
             true => (LIGHT[0] + LIGHT[1]) / 2.0,
             false => LIGHT[index % 2],
         },
