@@ -96,6 +96,13 @@ const SMALL: f32 = 320.0;
 
 /// Pixels per logical pixel. The system's, but larger on very large screens that are
 /// not scaled, and smaller where controls would not fit into the window.
+fn faded(opacity: f32) -> Effect {
+    Effect {
+        opacity,
+        ..Effect::NONE
+    }
+}
+
 fn fitting_scale([w, h]: [f32; 2], system: f32) -> f32 {
     let system = if system.is_finite() && system > 0.0 {
         system
@@ -191,6 +198,10 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
 
 /// Chosen photos that get a line around them. More could not be told apart.
 const MOST_OUTLINED: usize = 5000;
+/// Badges on photos fade in while photos grow between these logical pixels.
+const BADGES_PX: [f32; 2] = [58.0, 92.0];
+/// A badge that hardly fits on its photo fades in with so many logical pixels of room.
+const FITTING: f32 = 14.0;
 
 /// When a window has to be drawn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4802,13 +4813,21 @@ impl Viewer {
         [at[0] + dx * cos - dy * sin, at[1] + dx * sin + dy * cos]
     }
 
+    /// How strongly the badges on photos show, from 0 to 1. They fade in where they can be
+    /// read and do not hide the photo.
+    fn badges_shown(&self) -> f32 {
+        let px = self.camera.view.zoom as f32 * 0.83 / self.scale;
+        let [from, to] = BADGES_PX;
+        ease(((px - from) / (to - from)).clamp(0.0, 1.0))
+    }
+
     /// How many files show the same picture, in the corner of a photo.
     fn draw_copies(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let s = self.scale;
         let zoom = self.camera.view.zoom as f32;
-        // Only where the number is readable and does not hide the photo.
-        if zoom * 0.83 < 70.0 * s {
+        let shown = self.badges_shown();
+        if shown == 0.0 {
             return;
         }
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
@@ -4833,6 +4852,7 @@ impl Viewer {
             let [right, top] = self.beside(index, [x, y], w / 2.0 - 5.0 * s, 5.0 * s - h / 2.0);
             let pill = Rect::new(right - width, top, width, 22.0 * s);
             let color = alpha(theme.surface, 0.8);
+            self.shapes.effect(faded(shown));
             self.shapes.rounded(pill, 11.0 * s, color);
             self.note_corner(index, pill);
             let at = pill.x + 7.0 * s;
@@ -4843,6 +4863,7 @@ impl Viewer {
                 .text
                 .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
+        self.shapes.effect(Effect::NONE);
     }
 
     /// Stars and color, in the lower left corner of a photo.
@@ -4850,7 +4871,8 @@ impl Viewer {
         let theme = shared.theme();
         let s = self.scale;
         let zoom = self.camera.view.zoom as f32;
-        if self.scene.marks.is_empty() || zoom * 0.83 < 70.0 * s {
+        let shown = self.badges_shown();
+        if self.scene.marks.is_empty() || shown == 0.0 {
             return;
         }
         let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
@@ -4883,9 +4905,11 @@ impl Viewer {
                 dots + between + stars + 10.0 * s,
                 20.0 * s,
             );
-            if pill.w > photo.width * zoom - 5.0 * s {
+            let fits = (photo.width * zoom - 5.0 * s - pill.w) / (FITTING * s);
+            if fits <= 0.0 {
                 continue;
             }
+            self.shapes.effect(faded(shown * fits.min(1.0)));
             self.shapes
                 .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
             self.note_corner(index, pill);
@@ -4902,6 +4926,7 @@ impl Viewer {
                 .text
                 .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
+        self.shapes.effect(Effect::NONE);
     }
 
     /// Marks the words that were searched for where they are written, as with a pen.
@@ -4962,7 +4987,8 @@ impl Viewer {
         let theme = shared.theme();
         let s = self.scale;
         let zoom = self.camera.view.zoom as f32;
-        if zoom * 0.83 < 70.0 * s {
+        let shown = self.badges_shown();
+        if shown == 0.0 {
             return;
         }
         let (size, gap) = (11.0 * s, 3.0 * s);
@@ -4991,13 +5017,15 @@ impl Viewer {
                 if width > room {
                     break;
                 }
+                let fits = ((room - width) / (FITTING * s)).min(1.0);
                 room -= width + gap;
-                kinds.push((kind, width));
+                kinds.push((kind, width, shown * fits));
             }
-            for (kind, width) in kinds.into_iter().rev() {
+            for (kind, width, shown) in kinds.into_iter().rev() {
                 let pill = Rect::new(right - width, bottom - 20.0 * s, width, 20.0 * s);
                 right = pill.x - gap;
                 let shapes = &mut self.shapes;
+                shapes.effect(faded(shown));
                 shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
                 let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
                 let (at, smooth) = ([left, middle], shared.preferences.smooth);
@@ -5007,6 +5035,7 @@ impl Viewer {
                 self.note_corner(index, pill);
             }
         }
+        self.shapes.effect(Effect::NONE);
     }
 
     fn draw_labels(&mut self, shared: &mut Shared) {
@@ -5876,6 +5905,11 @@ impl Viewer {
     #[doc(hidden)]
     pub fn corner_labels(&self) -> &[Rect] {
         &self.corners
+    }
+
+    /// For tests: how much the badges can be seen, from 0 to 1.
+    pub fn badges(&self) -> f32 {
+        self.badges_shown()
     }
 
     /// For tests: whether there are letters between two pixels.

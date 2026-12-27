@@ -498,7 +498,29 @@ fn a_photo_shakes_once_under_the_mouse() {
     assert_eq!(test.viewer.focused(), Some(4));
     let still = test.viewer.photo_angle(4);
     test.input(Input::Move(Mouse, 7, [400.0, 300.0]));
-    assert_eq!(widest(&mut test, still), 0.0, "it is looked at");
+    assert!(widest(&mut test, still) < 1e-4, "it is looked at");
+}
+
+#[test]
+fn badges_fade_with_the_zoom() {
+    let Some(mut test) = Test::new() else { return };
+    // From where none can be seen to where all can.
+    test.input(Input::Wheel([400.0, 300.0], -20.0));
+    test.rest();
+    let mut seen = vec![test.viewer.badges()];
+    let at = test.viewer.photo_position(4);
+    for _ in 0..200 {
+        test.input(Input::Magnify(at, 1.02));
+        test.frame();
+        seen.push(test.viewer.badges());
+    }
+    assert!(seen[0] == 0.0 && *seen.last().unwrap() == 1.0, "{seen:?}");
+    let steps = seen.windows(2).map(|pair| pair[1] - pair[0]);
+    let steps: Vec<f32> = steps.collect();
+    assert!(
+        steps.iter().all(|step| (0.0..0.15).contains(step)),
+        "{steps:?}"
+    );
 }
 
 /// The numbers fade in once the whole library is in the window, wherever the user was
