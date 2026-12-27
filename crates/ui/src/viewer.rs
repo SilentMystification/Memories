@@ -3277,19 +3277,25 @@ impl Viewer {
     /// Asks by how much the time of the chosen photos was wrong.
     fn pick_shift(&mut self, index: usize) {
         let photos = self.acted_on(index);
+        let pointed = self.scene.photo_id(index);
+        self.ask_shift(photos, Some(pointed));
+    }
+
+    /// The right time of `pointed` says by how much all of `photos` are moved.
+    fn ask_shift(&mut self, photos: Vec<PhotoId>, pointed: Option<PhotoId>) {
         let known = &self.scene.snapshot.photos;
         let told = photos
             .iter()
             .any(|photo| known.fact(*photo).taken.is_some());
-        let pointed = known.position(self.scene.photo_id(index));
-        let taken = pointed.map(|row| known.taken[row]);
+        let row = pointed.and_then(|photo| known.position(photo));
+        let taken = row.map(|row| known.taken[row]);
         let taken = taken.filter(|taken| *taken != memories_engine::NO_DATE);
         let title = match taken {
             Some(taken) => format!(
-                "This photo says {}. When was it?",
+                "One photo says {}. When was it?",
                 memories_engine::time_text(taken)
             ),
-            None => "When was this photo taken?".into(),
+            None => "When were these photos taken?".into(),
         };
         let purpose = Purpose::Time(photos, taken, told);
         self.pick(purpose, title, String::new());
@@ -3539,6 +3545,16 @@ impl Viewer {
             Choice::DeviceName(index) => self.pick_device_name(index),
             Choice::CorrectTime(index) => self.pick_shift(index),
             Choice::WriteTime(index) => self.ask_to_write(shared, index),
+            Choice::CorrectGroupTime(index) => {
+                let photos = self.scene.photos_in(index);
+                let known = &self.scene.snapshot.photos;
+                let dated = |photo: &PhotoId| {
+                    let taken = known.taken[known.position(*photo)?];
+                    (taken != memories_engine::NO_DATE).then_some(*photo)
+                };
+                let first = photos.iter().find_map(dated);
+                self.ask_shift(photos, first);
+            }
             Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);

@@ -97,6 +97,8 @@ pub enum Choice {
     Status(usize),
     /// Moves the time of photos, all by the same amount.
     CorrectTime(usize),
+    /// As `CorrectTime`, for all photos of a group.
+    CorrectGroupTime(u32),
     /// Asks whether the dates go into the files.
     WriteTime(usize),
     /// Says which of several devices of one model it was.
@@ -211,6 +213,7 @@ pub const FIND_ORIGINAL: Id = 1728;
 pub const NOTE: Id = 1726;
 pub const STATUS: Id = 1727;
 pub const CORRECT_TIME: Id = 1791;
+pub const GROUP_TIME: Id = 1793;
 pub const WRITE_TIME: Id = 1792;
 pub const DEVICE_NAME: Id = 1790;
 /// Turn left and right, flip sideways and over.
@@ -555,6 +558,11 @@ impl Menu {
             }
             let choice = Choice::AssignGroup(index);
             add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            // A camera has its clock to correct, further down.
+            if photo.is_none() && scene.of_device(index).is_none() {
+                let label = format!("Correct the time of {name}…");
+                add(GROUP_TIME, label, Choice::CorrectGroupTime(index));
+            }
             // Beside a photo, the menu is long enough without it.
             if CAN_EXPORT && photo.is_none() {
                 for (id, format) in (EXPORT..).zip(FORMATS) {
