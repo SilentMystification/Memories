@@ -56,6 +56,7 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
     };
     photos.notes = read("note", photos)?;
     photos.captions = read("caption", photos)?;
+    photos.origins = crate::origins::load(db)?;
     Ok(())
 }
 

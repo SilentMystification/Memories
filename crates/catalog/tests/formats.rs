@@ -20,12 +20,13 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 5] = [
+const RELEASED: [(i64, u64); 6] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
     (27, 0x36341a4a81414e04),
     (28, 0x508ef615bef54c15),
+    (29, 0x77af43642f846d43),
 ];
 
 /// FNV-1a.
@@ -171,6 +172,9 @@ fn fill(path: &Path) {
     .wait()
     .unwrap();
     c.change_merges(vec![Step::Merge(annie, anna)])
+        .wait()
+        .unwrap();
+    c.came_from(vec![("/photos/e.jpg".into(), "/card/DCIM".into())])
         .wait()
         .unwrap();
 }
@@ -359,6 +363,10 @@ fn check(catalog: &Catalog, format: i64) {
             [Some(person("Anna").id), None, Some(person("Anna").id)]
         );
         assert!(people.is_not(faces[1], person("Bob").id));
+    }
+    if format >= 30 {
+        let origin = snapshot.photos.origins.get(&PhotoId(5));
+        assert_eq!(origin.map(|path| &**path), Some("/card/DCIM"));
     }
     if format >= 29 {
         assert_eq!(snapshot.imports[0].ended, Some(1_700_000_900));

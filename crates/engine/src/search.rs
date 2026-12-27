@@ -483,7 +483,7 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 44] = [
+const FILTERS: [&str; 45] = [
     "text",
     "says",
     "stars",
@@ -518,6 +518,7 @@ const FILTERS: [&str; 44] = [
     "caption",
     "title",
     "folder",
+    "origin",
     "file",
     "path",
     "place",
@@ -1303,6 +1304,7 @@ impl Search<'_> {
         for (texts, names) in [
             (&photos.notes, ["note", "notes"]),
             (&photos.captions, ["caption", "title"]),
+            (&photos.origins, ["origin", "origin"]),
         ] {
             if any || names.contains(&scope) {
                 let found = texts.iter().filter(|(_, text)| word.fits(text, nearly));
@@ -1503,6 +1505,17 @@ impl Search<'_> {
             let found = counts.into_iter().filter(|(name, _)| fits(name));
             kinds.push(found.map(|(n, c)| Hint::new("folder", n, c)).collect());
         }
+        if asked(&["origin"]) {
+            let mut counts: HashMap<&str, u32> = HashMap::new();
+            for (photo, path) in photos.origins.iter() {
+                let name = path.trim_end_matches('/').rsplit('/').next();
+                if let Some(name) = name.filter(|_| photos.position(*photo).is_some()) {
+                    *counts.entry(name).or_default() += 1;
+                }
+            }
+            let found = counts.into_iter().filter(|(name, _)| fits(name));
+            kinds.push(found.map(|(n, c)| Hint::new("origin", n, c)).collect());
+        }
         let digits = word.text.bytes().all(|b| b.is_ascii_digit());
         if asked(&["year", "date", "taken"]) && digits && (!any || word.text.len() <= 4) {
             let mut years: HashMap<i64, u32> = HashMap::new();
@@ -1679,6 +1692,7 @@ mod tests {
                 notes: Default::default(),
                 faces: Default::default(),
                 captions: Default::default(),
+                origins: Default::default(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![

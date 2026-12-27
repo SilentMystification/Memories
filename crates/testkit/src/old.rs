@@ -3,6 +3,8 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TABLE origin;
+DROP TABLE arrival;
 DROP TABLE face_seen;
 DROP TABLE face_not;
 DROP TABLE face;

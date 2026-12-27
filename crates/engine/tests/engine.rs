@@ -403,6 +403,11 @@ fn photos_are_copied_and_moved_into_the_library() {
     assert_eq!(ui.brought[0].0, Bring::Copy);
     assert_eq!(ui.brought[0].1.photos, 30);
     assert_eq!(listing(&from), before);
+    // Where they came from is remembered.
+    let origins = &ui.scene.snapshot.photos.origins;
+    let from_card = from.to_string_lossy().replace('\\', "/");
+    assert_eq!(origins.len(), 30);
+    assert!(origins.values().all(|origin| **origin == *from_card));
     let bytes = |files: Vec<(std::path::PathBuf, Vec<u8>)>| -> Vec<Vec<u8>> {
         files.into_iter().map(|(_, bytes)| bytes).collect()
     };

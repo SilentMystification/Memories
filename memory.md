@@ -16,6 +16,8 @@ All wanted, in any order:
 
 The rule for writing (all features, the latest word of the user): "any modification of files that are not program specific, even xmp should still require an explicit confirm". Only the program's own data is written without asking. No preselected "yes", no "do not ask again", an earlier "yes" does not count. If it cannot be undone, the question says so.
 
+12. The original directory of each photo (asked by the user). DONE: kept for what the program copies or moves (format 30), searchable as `origin:`. For other photos it is where they are. Also done: folder suggestions include subfolders.
+
 No signing for now (iOS cannot go on a real phone). Phone sync is one way, phone to computer.
 
 **Tests** (user: "we're still over-testing"): during a feature only those of the changed code; all of them once before a push to `main`; do not watch a run, wait for its notice.

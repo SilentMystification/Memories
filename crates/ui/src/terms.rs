@@ -29,7 +29,7 @@ pub enum Piece {
 }
 
 /// Filters to suggest, and what they are for. Others can be typed as well.
-pub const MEANINGS: [(&str, &str); 20] = [
+pub const MEANINGS: [(&str, &str); 21] = [
     ("camera", "Filter: which camera"),
     ("lens", "Filter: which lens"),
     ("near", "Filter: around a place, such as near:paris,50km"),
@@ -38,6 +38,7 @@ pub const MEANINGS: [(&str, &str); 20] = [
     ("country", "Filter: which country"),
     ("keyword", "Filter: only keywords"),
     ("group", "Filter: only groups"),
+    ("origin", "The folder that a photo was copied from"),
     ("folder", "Filter: which folder"),
     ("file", "Filter: name of the file"),
     ("text", "Filter: words that are written in photos"),

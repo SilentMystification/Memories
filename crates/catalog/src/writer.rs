@@ -4,8 +4,8 @@ use crate::columns::{
 };
 use crate::imports::Batch;
 use crate::{
-    clocks, edits, faces, facts, fields, graph, imports, pairs, shots, sources, texts, unions,
-    Error,
+    clocks, edits, faces, facts, fields, graph, imports, origins, pairs, shots, sources, texts,
+    unions, Error,
 };
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 29;
+pub(crate) const FORMAT: i64 = 30;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -298,6 +298,7 @@ impl Catalog {
                 faces::upgrade(&db)?;
                 edits::colored_edges(&db)?;
                 imports::add_ends(&db)?;
+                origins::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -329,6 +330,7 @@ impl Catalog {
                     faces::upgrade,
                     edits::colored_edges,
                     imports::add_ends,
+                    origins::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -608,6 +610,15 @@ impl Catalog {
                     set_raw(&w.db, known.id, link.folder, link.raw.as_ref())?;
                 }
                 done.push(changed > 0);
+            }
+            let folders = w.state.folders.clone();
+            let mut origins = w.state.photos.origins.clone();
+            for (link, _) in links.iter().zip(&done).filter(|(_, done)| **done) {
+                let id = link.known.id;
+                origins::arrived(&w.db, &mut origins, &folders, id, link.folder, &link.path)?;
+            }
+            if !Arc::ptr_eq(&origins, &w.state.photos.origins) {
+                Arc::make_mut(&mut w.state.photos).origins = origins;
             }
             let columns = Arc::make_mut(&mut w.state.photos);
             for (link, _) in links.iter().zip(&done).filter(|(_, done)| **done) {
@@ -1328,6 +1339,7 @@ impl Writer {
         let mut new_devices = Vec::new();
         let mut lenses = shots::Lenses::new(&self.state.lenses);
         let mut captions = self.state.photos.captions.clone();
+        let mut origins = self.state.photos.origins.clone();
         let mut rows = Vec::with_capacity(photos.len());
         let mut insert_device = self
             .db
@@ -1387,6 +1399,14 @@ impl Writer {
             shots::set(&self.db, PhotoId(id as u64), photo.shot, lens)?;
             let caption = photo.caption.as_deref();
             texts::set_caption(&self.db, &mut captions, PhotoId(id as u64), caption)?;
+            origins::arrived(
+                &self.db,
+                &mut origins,
+                &self.state.folders,
+                PhotoId(id as u64),
+                folder,
+                &photo.path,
+            )?;
             // Kept until the new contents are known: if they turn out to be
             // damaged, the copies can still take their place.
             let old = &self.state.photos;
@@ -1446,6 +1466,9 @@ impl Writer {
         lenses.publish(&mut self.state.lenses);
         if !Arc::ptr_eq(&captions, &self.state.photos.captions) {
             Arc::make_mut(&mut self.state.photos).captions = captions;
+        }
+        if !Arc::ptr_eq(&origins, &self.state.photos.origins) {
+            Arc::make_mut(&mut self.state.photos).origins = origins;
         }
         if !new_devices.is_empty() {
             Arc::make_mut(&mut self.state.devices).extend(new_devices);

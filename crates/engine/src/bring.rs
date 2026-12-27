@@ -473,7 +473,13 @@ pub(crate) fn plan(
 
 /// Copies or moves the files of one shot. `known` are photos of the library folder
 /// that may be the same as one of them.
-pub(crate) fn bring(shot: &Shot, how: Bring, known: &[PathBuf]) -> Brought {
+/// `from` gets where each copied file is now and the directory that it was in.
+pub(crate) fn bring(
+    shot: &Shot,
+    how: Bring,
+    known: &[PathBuf],
+    from: &mut Vec<(PathBuf, PathBuf)>,
+) -> Brought {
     let mut out = Brought::default();
     let remove = how.removes();
     let every = how == Bring::Gather;
@@ -485,7 +491,14 @@ pub(crate) fn bring(shot: &Shot, how: Bring, known: &[PathBuf]) -> Brought {
     let there = there.into_iter().find_map(|known| known_shot(shot, known));
     let brought = match there {
         Some(targets) => finish(shot, &targets, remove).map(|()| (false, targets)),
-        None => bring_files(shot, remove, every),
+        None => bring_files(shot, remove, every).inspect(|(new, targets)| {
+            if *new {
+                for (file, target) in shot.files.iter().zip(targets) {
+                    let directory = file.parent().map(Path::to_path_buf);
+                    from.extend(directory.map(|directory| (target.clone(), directory)));
+                }
+            }
+        }),
     };
     match brought {
         Ok((new, targets)) => {
@@ -495,7 +508,7 @@ pub(crate) fn bring(shot: &Shot, how: Bring, known: &[PathBuf]) -> Brought {
                 if !every && is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
                     out.known += twin.photos();
                 } else {
-                    out.add(bring(twin, how, known));
+                    out.add(bring(twin, how, known, from));
                 }
             }
         }
@@ -742,7 +755,7 @@ mod tests {
         let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {});
         shots
             .iter()
-            .for_each(|shot| result.add(bring(shot, how, &[])));
+            .for_each(|shot| result.add(bring(shot, how, &[], &mut Vec::new())));
         result
     }
 
@@ -815,7 +828,7 @@ mod tests {
             let (shots, _) = plan(&paths, &into, by, &|| false, &|_| {});
             let mut result = Brought::default();
             for shot in &shots {
-                result.add(bring(&shot.placed(), Bring::Copy, &[]));
+                result.add(bring(&shot.placed(), Bring::Copy, &[], &mut Vec::new()));
             }
             assert_eq!((result.photos, result.failed), (5, 0), "{folders:?}");
             let all: Vec<String> = tree(&into).into_iter().map(|(name, _)| name).collect();
@@ -886,7 +899,12 @@ mod tests {
         let (shots, _) = plan(std::slice::from_ref(&card), &into, by, &|| false, &|_| {});
         let mut result = Brought::default();
         for shot in &shots {
-            result.add(bring(shot, Bring::Move, std::slice::from_ref(&old)));
+            result.add(bring(
+                shot,
+                Bring::Move,
+                std::slice::from_ref(&old),
+                &mut Vec::new(),
+            ));
         }
         // The second has a RAW file that is not in the library.
         assert_eq!((result.known, result.photos, result.failed), (2, 2, 0));
@@ -1056,7 +1074,7 @@ mod tests {
             let by = (Bring::Move, ImportFolders::Same);
             let (shots, mut result) = plan(paths, &into, by, &|| false, &|_| {});
             let all = shots.iter();
-            all.for_each(|shot| result.add(bring(shot, Bring::Gather, known)));
+            all.for_each(|shot| result.add(bring(shot, Bring::Gather, known, &mut Vec::new())));
             result
         };
         let known = [into.join("desk/a.jpg")];

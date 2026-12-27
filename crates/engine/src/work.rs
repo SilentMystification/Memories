@@ -673,7 +673,12 @@ impl Context {
                         if matches!(how, Bring::Move | Bring::Gather) {
                             self.note_contents(shot, &snapshot);
                         }
-                        let brought = bring::bring(&shot.placed(), *how, &known);
+                        let mut from = Vec::new();
+                        let brought = bring::bring(&shot.placed(), *how, &known, &mut from);
+                        // Before the folder is looked at again.
+                        if let Err(error) = self.catalog.came_from(from).wait() {
+                            self.event(Event::Problem(error.to_string()));
+                        }
                         if *how == Bring::Camera && brought.failed == 0 {
                             self.note_copied(shot);
                         }

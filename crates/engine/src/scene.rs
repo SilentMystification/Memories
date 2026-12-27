@@ -1609,6 +1609,7 @@ mod tests {
             notes: Default::default(),
             faces: Default::default(),
             captions: Default::default(),
+            origins: Default::default(),
         };
         Snapshot {
             photos: Arc::new(photos),
