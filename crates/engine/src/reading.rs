@@ -1,6 +1,7 @@
 //! Reads the text in photos, if the user has turned that on, and finds photos by it.
 //! Everything happens on this computer.
 
+use crate::looking::Looks;
 use crate::people::MODELS_FOLDER;
 use crate::FaceModelNews;
 use memories_catalog::{Pages, TextLine};
@@ -106,6 +107,8 @@ pub struct Words {
     pub pages: HashMap<PhotoId, Arc<Page>>,
     /// Photos that were read, also those without text.
     pub read: usize,
+    /// What photos show, which is searched the same way.
+    pub looks: Arc<Looks>,
 }
 
 /// Shared by everyone who reads, and who shows what was read.
@@ -219,8 +222,11 @@ impl Desk {
     }
 
     /// Everything until now.
-    pub fn words(&self) -> Arc<Words> {
+    pub fn words(&self, looks: Arc<Looks>) -> Arc<Words> {
         let mut inner = self.inner();
+        if !Arc::ptr_eq(&inner.words.looks, &looks) {
+            Arc::make_mut(&mut inner.words).looks = looks;
+        }
         if !inner.new.is_empty() {
             let new = std::mem::take(&mut inner.new);
             let read = inner.seen.len();

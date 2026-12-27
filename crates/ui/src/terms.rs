@@ -63,7 +63,7 @@ fn icon(filter: &str) -> Icon {
         "camera" | "device" => Icon::Camera,
         "lens" => Icon::Lens,
         "folder" | "origin" | "file" | "path" | "import" | "imported" | "imports" => Icon::Folder,
-        "note" | "notes" | "caption" | "title" | "text" | "says" => Icon::Note,
+        "note" | "notes" | "caption" | "title" | "text" | "says" | "shows" => Icon::Note,
         "stars" | "star" | "rating" => Icon::Star,
         "is" | "flag" | "status" => Icon::Check,
         "mp" | "megapixels" | "mb" | "size" | "width" | "height" => Icon::ShowAll,

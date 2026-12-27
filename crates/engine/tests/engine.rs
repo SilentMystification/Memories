@@ -95,6 +95,7 @@ struct Ui {
     face_model: Vec<memories_engine::FaceModelNews>,
     people: Option<Arc<memories_engine::PeopleGuess>>,
     text_model: Vec<memories_engine::FaceModelNews>,
+    look_model: Vec<memories_engine::FaceModelNews>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
     old_dates: [usize; 2],
 }
@@ -142,6 +143,7 @@ impl Ui {
             face_model: Vec::new(),
             people: None,
             text_model: Vec::new(),
+            look_model: Vec::new(),
             examples: Vec::new(),
             resumed: Vec::new(),
             importer: Vec::new(),
@@ -172,6 +174,7 @@ impl Ui {
                     Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                     Event::FaceModel(news) => self.face_model.push(news),
                     Event::TextModel(news) => self.text_model.push(news),
+                    Event::LookModel(news) => self.look_model.push(news),
                     Event::People(people) => self.people = Some(people),
                     Event::LensesCorrected {
                         corrected,
@@ -4959,6 +4962,99 @@ fn text_in_photos_is_read_and_found() {
     ui.engine.forget_texts();
     ui.until("nothing", |ui| ui.scene.words.read == 0);
     find(&mut ui, "text:invoice", 0);
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+/// Sees only how much of a photo is red or blue.
+struct Colored;
+
+impl memories_engine::Looker for Colored {
+    fn id(&self) -> &str {
+        "colored"
+    }
+
+    fn picture(&self, _: usize, _: usize, rgb: &[u8]) -> Result<Vec<f32>, memories_looking::Error> {
+        let pixels = rgb.as_chunks::<3>().0.iter();
+        let part = |strong: usize, weak: usize| {
+            let is = |p: &&[u8; 3]| p[strong] > 150 && p[weak] < 80;
+            let count = pixels.clone().filter(is).count();
+            count as f32 * 100.0 / (rgb.len() / 3) as f32
+        };
+        Ok(vec![part(0, 2), part(2, 0), 1.0])
+    }
+
+    fn words(&self, text: &str) -> Result<Vec<f32>, memories_looking::Error> {
+        Ok(match text {
+            "red" => vec![1.0, 0.0, 0.0],
+            "blue" => vec![0.0, 1.0, 0.0],
+            _ => vec![0.0, 0.0, 1.0],
+        })
+    }
+
+    fn margin(&self) -> f32 {
+        0.0
+    }
+}
+
+#[test]
+fn photos_are_found_by_what_they_show() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    let (red, blue, gray) = ([220, 0, 0], [0, 0, 220], [90, 90, 90]);
+    write_people(&photos.join("0.png"), &[red]);
+    write_people(&photos.join("1.png"), &[gray]);
+    write_people(&photos.join("2.png"), &[blue, red]);
+    let data = dir.path().join("data");
+    let start = || {
+        let looker: memories_engine::OpenLooker = Arc::new(|_, _| Ok(Box::new(Colored)));
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        Ui::with_engine(Engine::with_looker(data.clone(), looker, waker), woken)
+    };
+    let mut ui = start();
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(3);
+    let mut new = ui.preferences.clone().unwrap();
+    assert!(!new.looks, "only if the user wants it");
+    new.looks = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("no model yet", |ui| {
+        ui.look_model.last() == Some(&memories_engine::FaceModelNews::Missing)
+    });
+    assert!(!data.join("sights.db").exists());
+    // Its files only have to be there for a model of a test.
+    for part in memories_engine::LOOK_MODELS[0].parts {
+        let folder = data.join("models");
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join(part.file), "").unwrap();
+    }
+    new.looks = false;
+    ui.engine.set_preferences(new.clone());
+    new.looks = true;
+    ui.engine.set_preferences(new.clone());
+    ui.until("everything", |ui| ui.scene.words.looks.seen() == 3);
+
+    let find = |ui: &mut Ui, text: &str, count: usize| {
+        ui.engine.search(text);
+        let text = text.to_owned();
+        ui.until(&text.clone(), move |ui| {
+            ui.scene.search == text && ui.scene.base.len() == count
+        });
+    };
+    find(&mut ui, "shows:red", 2);
+    find(&mut ui, "shows:blue", 1);
+    find(&mut ui, "shows:red -shows:blue", 1);
+
+    // It is there after a start, and can be thrown away.
+    drop(ui);
+    let mut ui = start();
+    ui.until("what was seen", |ui| ui.scene.words.looks.seen() == 3);
+    find(&mut ui, "shows:red", 2);
+    ui.engine.forget_looks();
+    ui.until("nothing", |ui| ui.scene.words.looks.seen() == 0);
+    find(&mut ui, "shows:red", 0);
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 

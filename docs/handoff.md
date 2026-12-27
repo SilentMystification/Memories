@@ -10,13 +10,13 @@ The session on the laptop has ended. Everything it finished is in `main`, also v
 **Unfinished, to go on with:**
 - **Sound of MTS videos**: where Windows cannot decode Dolby Digital, a second, sound-only media engine plays what our decoder (`video/src/ac3/`) makes, beside the pictures (`OurSound` in `video/src/windows/player.rs`). **Never heard:** the machines of GitHub have no sound device. To try on a computer: a long camera file, pause, jumping, the volume, and whether sound and picture stay together.
 - **Photos from a phone over USB** (`crates/phone`, `engine/src/phones.rs`): Windows only, tried with a pretend phone only. To try with an iPhone and an Android phone: whether it is offered, how long the count takes, whether all photos arrive with the right dates, and a locked phone. The photos get the name of the phone as device name.
+- **Search by content** (`shows:cat`, off by default): `crates/looking` runs a model behind the trait `Looker`, on the processor (about 40 ms a photo on 4 cores, not on the graphics card yet). Results are in `sights.db`, 512 bytes a photo, all in memory. **To try on a real library:** whether the threshold finds too much or too little (`MARGIN` in `looking/src/clip.rs`, set with 10 sample photos only), and the speed of the first pass. Another model needs a line in `MODELS`, and code if it is not of the kind of CLIP.
 - **Lag while zooming into videos.** Videos that Windows plays no longer go through the processor. Whether that ends the lag was not tried by the user. The user says videos of JPEGs (our own decoder, `engine/src/video.rs`) must not lag either, wherever they are decoded. Nothing was measured: time the frames of a zoom (decoding, upload, mipmaps, the new sizes asked for at each step) before changing anything.
 
 **After that:**
 - RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
 - Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
-- Searching by what a photo shows.
 
 **To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
 

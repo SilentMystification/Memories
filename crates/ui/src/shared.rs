@@ -112,6 +112,7 @@ pub struct Shared {
     pub(crate) face_model: Option<FaceModelNews>,
     /// The same for the one that reads text.
     pub(crate) text_model: Option<FaceModelNews>,
+    pub(crate) look_model: Option<FaceModelNews>,
     /// Who faces probably are.
     pub(crate) people: Arc<PeopleGuess>,
     originals_sent: HashSet<(PhotoId, Source)>,
@@ -212,6 +213,7 @@ impl Shared {
             face_model: None,
             old_dates: [0; 2],
             text_model: None,
+            look_model: None,
             people: Arc::default(),
             originals_sent: HashSet::new(),
             last_view: MAIN_VIEW,
@@ -963,6 +965,13 @@ impl Shared {
                     }
                     self.text_model = Some(news);
                 }
+                Event::LookModel(news) => {
+                    if let FaceModelNews::Failed(why) = &news {
+                        let text = format!("The model for searching cannot be used, because {why}");
+                        self.notices.problem(&text);
+                    }
+                    self.look_model = Some(news);
+                }
                 Event::People(people) => {
                     for window in windows.iter_mut() {
                         window.people_guessed(&people);
@@ -1117,6 +1126,18 @@ impl Shared {
             _ => self.engine.look_for_update(),
         }
         false
+    }
+
+    /// What the button about the model for searching does.
+    pub(crate) fn go_on_with_look_model(&mut self) {
+        match &self.look_model {
+            Some(FaceModelNews::Loading(_)) => self.engine.stop_look_model(),
+            Some(FaceModelNews::Ready) => {}
+            _ => {
+                self.engine.fetch_look_model();
+                self.look_model = Some(FaceModelNews::Loading(0.0));
+            }
+        }
     }
 
     /// What the button about the model for faces does.

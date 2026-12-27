@@ -292,3 +292,4 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Search by what a photo shows:** the user wants a model proposed first. No code yet.
 - Never tried on real devices: phone import, restart after a lost card, writing and putting back dates on real camera files (use copies first).
 - To delete by hand on GitHub (the proxy refuses): `claude/drive-thumbnails`, `claude/serial-names`. The `dev/` branches hold temporary probes and are not merged.
+- **Search by content** (2026-12-27): the user chose CLIP B/32 ("B32"), "put it behind an [abstraction] so we could use the other ones perhaps an option to choose is best". Built: off by default, downloaded from inside the program, `shows:`.

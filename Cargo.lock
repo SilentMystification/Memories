@@ -1136,6 +1136,7 @@ dependencies = [
  "memories-lenses",
  "memories-lightroom",
  "memories-log",
+ "memories-looking",
  "memories-nets",
  "memories-online",
  "memories-phone",
@@ -1208,6 +1209,14 @@ dependencies = [
  "log",
  "tempfile",
  "windows",
+]
+
+[[package]]
+name = "memories-looking"
+version = "0.2.0"
+dependencies = [
+ "rten",
+ "rten-tensor",
 ]
 
 [[package]]

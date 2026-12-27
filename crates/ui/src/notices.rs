@@ -1516,6 +1516,7 @@ fn quietly(quiet: &Quiet) -> (&'static str, String) {
         Background::Duplicates => "Comparing photos to find duplicates",
         Background::Faces => "Facial recognition",
         Background::Texts => "Text recognition",
+        Background::Looks => "Seeing what photos show",
         Background::RawFiles => "Reading RAW files, to know them if they are moved",
         Background::Locations => "Reading where photos were taken",
         Background::Damage => "Checking photos for damage",

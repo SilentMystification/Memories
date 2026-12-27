@@ -16,6 +16,7 @@ memories-reading.workspace = true
 memories-nets.workspace = true
 memories-gpu.workspace = true
 memories-ingest.workspace = true
+memories-looking = { workspace = true }
 memories-lenses.workspace = true
 memories-lightroom.workspace = true
 memories-log.workspace = true
@@ -58,6 +59,7 @@ libc.workspace = true
 objc2-foundation.workspace = true
 
 [dev-dependencies]
+memories-looking.workspace = true
 png.workspace = true
 rusqlite.workspace = true
 memories-testkit.workspace = true

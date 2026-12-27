@@ -25,6 +25,7 @@ mod heic;
 mod history;
 mod lenses;
 mod lightroom;
+mod looking;
 mod memory;
 mod merged;
 mod nest;
@@ -70,6 +71,7 @@ pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
 pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
+pub use looking::{Looks, OpenLooker};
 pub use memories_catalog::TextLine;
 pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Kind, Snapshot, Step,
@@ -89,6 +91,7 @@ pub use memories_faces::{model as face_model, Model as FaceModel, MODELS as FACE
 pub use memories_gpu::Card;
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
+pub use memories_looking::{Looker, Model as LookModel, MODELS as LOOK_MODELS};
 pub use memories_online::update::{clear_up as clear_up_after_update, Release};
 pub use memories_phone::{Item as PhoneItem, Phone, Phones};
 pub use memories_places::map as world;
@@ -209,6 +212,11 @@ pub struct Preferences {
     pub people: bool,
     /// Reads the text in all photos, on this computer. Off until the user wants it.
     pub texts: bool,
+    /// Looks at what all photos show, to search for it, on this computer. Off until the user
+    /// wants it.
+    pub looks: bool,
+    /// The ID of one of [`LOOK_MODELS`].
+    pub look_model: String,
     /// The ID of one of [`FACE_MODELS`].
     pub face_model: String,
     /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
@@ -326,6 +334,8 @@ impl Default for Preferences {
             updates: false,
             people: false,
             texts: false,
+            looks: false,
+            look_model: LOOK_MODELS[0].id.into(),
             face_model: FACE_MODELS[0].id.into(),
             still: false,
             motion: true,
@@ -364,6 +374,8 @@ pub enum Background {
     Faces,
     /// Reads text in photos.
     Texts,
+    /// Looks at what photos show.
+    Looks,
     /// Looks for damaged files.
     Damage,
 }
@@ -543,6 +555,8 @@ pub enum Event {
     FaceModel(FaceModelNews),
     /// News about the model that reads text.
     TextModel(TextModelNews),
+    /// News about the model for searching by what photos show.
+    LookModel(FaceModelNews),
     /// Who faces probably are. Comes while photos are looked through, and after answers.
     People(Arc<PeopleGuess>),
     /// Changes of merged groups were not saved, and why.
@@ -685,6 +699,7 @@ impl Engine {
             bin: prune::of_this_computer(),
             faces: people::real_models(),
             reader: reading::real_reader(),
+            looker: looking::real_looker(),
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -702,6 +717,7 @@ impl Engine {
             bin,
             faces: people::real_models(),
             reader: reading::real_reader(),
+            looker: looking::real_looker(),
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -718,8 +734,27 @@ impl Engine {
             bin: prune::of_this_computer(),
             faces,
             reader: reading::real_reader(),
+            looker: looking::real_looker(),
         };
         Self::with(data_dir, gpus, outside, waker)
+    }
+
+    /// For tests: with another model that says what photos show. Its files only have to be
+    /// there.
+    #[doc(hidden)]
+    pub fn with_looker(data_dir: PathBuf, looker: OpenLooker, waker: Waker) -> Self {
+        let outside = coordinator::Outside {
+            album: None,
+            volumes: volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
+            watch: false,
+            bin: prune::of_this_computer(),
+            faces: people::real_models(),
+            reader: reading::real_reader(),
+            looker,
+        };
+        Self::with(data_dir, GpuImport::Off, outside, waker)
     }
 
     /// For tests: with another model that reads text.
@@ -734,6 +769,7 @@ impl Engine {
             bin: prune::of_this_computer(),
             faces: people::real_models(),
             reader,
+            looker: looking::real_looker(),
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -757,6 +793,7 @@ impl Engine {
             bin: prune::of_this_computer(),
             faces: people::real_models(),
             reader: reading::real_reader(),
+            looker: looking::real_looker(),
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -876,6 +913,18 @@ impl Engine {
     }
 
     /// Deletes everything that was read in photos, and reads no more.
+    pub fn fetch_look_model(&self) {
+        self.send(Command::FetchLookModel);
+    }
+
+    pub fn stop_look_model(&self) {
+        self.send(Command::StopLookModel);
+    }
+
+    pub fn forget_looks(&self) {
+        self.send(Command::ForgetLooks);
+    }
+
     pub fn forget_texts(&self) {
         self.send(Command::ForgetTexts);
     }

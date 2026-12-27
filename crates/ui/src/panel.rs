@@ -70,6 +70,9 @@ pub enum Change {
     /// Asks whether the old dates go back into the files.
     RestoreDates,
     ForgetTexts,
+    /// Download the model that sees what photos show, or stop that.
+    LookModel,
+    ForgetLooks,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -218,6 +221,10 @@ const DRAWING: Id = 1 << 24;
 const COMPUTING: Id = DRAWING + 1000;
 const TEXTS: Id = 1665;
 const FORGET_TEXTS: Id = 1667;
+const LOOKS: Id = 1672;
+const LOOK_MODEL: Id = 1673;
+const FORGET_LOOKS: Id = 1674;
+const CHOOSE_LOOK_MODEL: Id = 4360;
 
 /// For downloads, rounded up.
 fn megabytes(bytes: u64) -> u64 {
@@ -262,6 +269,9 @@ pub struct Shown<'a> {
     pub text_model: Option<&'a FaceModelNews>,
     /// Photos that were read, and those of them with text.
     pub texts: [usize; 2],
+    pub look_model: Option<&'a FaceModelNews>,
+    /// Photos whose content was seen.
+    pub looks: usize,
     /// Some were found.
     pub faces: bool,
     /// The latest first.
@@ -974,6 +984,69 @@ impl Panel {
                         false,
                     ) {
                         change = Some(Change::ForgetTexts);
+                    }
+                    y += target + gap;
+                }
+                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
+                let name = "Search by content";
+                let note = "Type shows:beach to find beaches. NEVER sends anything to the internet";
+                if ui.toggle(LOOKS, toggle, name, note, preferences.looks) {
+                    let mut new = preferences.clone();
+                    new.looks = !new.looks;
+                    change = Some(Change::Preferences(new.into()));
+                }
+                y += toggle.h + gap;
+                if preferences.looks {
+                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
+                    y += 20.0 * s;
+                    let own = memories_engine::LOOK_MODELS
+                        .iter()
+                        .find(|model| model.id == preferences.look_model)
+                        .unwrap_or(&memories_engine::LOOK_MODELS[0]);
+                    for (i, model) in memories_engine::LOOK_MODELS.iter().enumerate() {
+                        let rect = Rect::new(left, y, width, 56.0 * s);
+                        let megabytes = megabytes(model.bytes());
+                        let label = format!("{}  ·  {megabytes} MB", model.name);
+                        let id = CHOOSE_LOOK_MODEL + i as Id;
+                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
+                            && model.id != own.id
+                        {
+                            let mut new = preferences.clone();
+                            new.look_model = model.id.into();
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += rect.h + gap;
+                    }
+                    let rect = Rect::new(left, y, width, target);
+                    match shared.look_model {
+                        Some(FaceModelNews::Ready) => {
+                            let line = format!("{} photos seen", shared.looks);
+                            ui.label(&line, left, y + 10.0 * s, width, 12.0, 0.7);
+                        }
+                        None => ui.blocked_button(rect, "Loading the model…"),
+                        Some(news) => {
+                            let label = match news {
+                                FaceModelNews::Loading(share) => {
+                                    format!("Downloading: {:.0} %. Stop", share * 100.0)
+                                }
+                                FaceModelNews::Failed(_) => {
+                                    "It was not possible. Download again".into()
+                                }
+                                _ => format!("Download {} from huggingface.co", own.name),
+                            };
+                            let main = !matches!(news, FaceModelNews::Loading(_));
+                            if ui.button(LOOK_MODEL, rect, None, &label, main) {
+                                change = Some(Change::LookModel);
+                            }
+                        }
+                    }
+                    y += target + gap;
+                }
+                if shared.looks > 0 {
+                    let rect = Rect::new(left, y, width, target);
+                    let label = "Delete what was seen in photos…";
+                    if ui.button(FORGET_LOOKS, rect, None, label, false) {
+                        change = Some(Change::ForgetLooks);
                     }
                     y += target + gap;
                 }

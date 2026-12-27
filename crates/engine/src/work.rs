@@ -14,6 +14,7 @@ use crate::habits::Habits;
 use crate::heic;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
+use crate::looking::{self, Gallery, OpenLooker};
 use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
 use crate::phones;
 use crate::possible::{self, Compared};
@@ -185,6 +186,12 @@ pub(crate) enum Work {
     FindUnread(PhotoId, Arc<Scene>),
     ReadText(Unseen),
     ForgetTexts,
+    FetchLookModel(String, Arc<AtomicBool>),
+    /// With the ID of the model, if photos are to be looked at.
+    OpenLooks(Option<String>),
+    FindUnsighted(PhotoId, Arc<Scene>),
+    LookAt(Unseen),
+    ForgetLooks,
     /// Looks for faces in the next photos after this one, except in files that are not shown.
     FindUnseen(PhotoId, Arc<Scene>),
     /// One photo for each job, so that several processors can look at once.
@@ -282,6 +289,11 @@ impl Work {
             Work::FindUnread(..) => "look for photos to read",
             Work::ReadText(_) => "read text",
             Work::ForgetTexts => "forget texts",
+            Work::FetchLookModel(..) => "fetch a model",
+            Work::OpenLooks(_) => "load the search model",
+            Work::FindUnsighted(..) => "look for photos to see",
+            Work::LookAt(_) => "see what a photo shows",
+            Work::ForgetLooks => "forget what photos show",
             Work::FindUnseen(..) => "look for photos with faces to find",
             Work::Faces(..) => "look for faces",
             Work::GuessPeople => "guess people",
@@ -381,6 +393,8 @@ pub(crate) struct Context {
     pub bin: OpenBin,
     pub desk: Arc<Desk>,
     pub open_reader: OpenReader,
+    pub gallery: Arc<Gallery>,
+    pub open_looker: OpenLooker,
     pub open_faces: OpenFaces,
     /// The models for faces, while the user wants them to be used.
     pub eyes: Mutex<Option<Arc<Eyes>>>,
@@ -506,7 +520,9 @@ impl Context {
             }
             Work::OpenTexts(more) => self.done(Command::TextsOpened(self.open_texts(*more))),
             Work::FindUnread(after, scene) => {
-                let (found, after) = self.find_unread(*after, scene, &cancelled);
+                let desk = self.desk.clone();
+                let has = move |photo: PhotoId, key| desk.has_read(photo, key);
+                let (found, after) = self.find_new(*after, scene, &cancelled, &has);
                 self.done(Command::UnreadFound(found, after));
             }
             Work::ReadText(photo) => {
@@ -516,6 +532,28 @@ impl Context {
             Work::ForgetTexts => {
                 let result = self.desk.forget(&self.library);
                 self.done(Command::TextsForgotten(result));
+            }
+            Work::FetchLookModel(id, stop) => {
+                let news = self.fetch_look_model(id, stop);
+                self.done(Command::LookModelFetched(news));
+            }
+            Work::OpenLooks(model) => {
+                let result = self.open_looks(model.as_deref());
+                self.done(Command::LooksOpened(result));
+            }
+            Work::FindUnsighted(after, scene) => {
+                let gallery = self.gallery.clone();
+                let has = move |photo: PhotoId, key| gallery.has_seen(photo, key);
+                let (found, after) = self.find_new(*after, scene, &cancelled, &has);
+                self.done(Command::UnsightedFound(found, after));
+            }
+            Work::LookAt(photo) => {
+                self.guarded(|| self.look_at(photo));
+                self.done(Command::PhotoSeen);
+            }
+            Work::ForgetLooks => {
+                let result = self.gallery.forget(&self.library);
+                self.done(Command::LooksForgotten(result));
             }
             Work::ForgetFaces => {
                 let result = self.forget_faces();
@@ -834,7 +872,7 @@ impl Context {
             Work::Examples(snapshot, today, habits) => {
                 let files = || self.catalog.shared_paths().unwrap_or_default();
                 let spots = spots(snapshot);
-                let words = self.desk.words();
+                let words = self.desk.words(self.gallery.looks());
                 let facts = Facts {
                     snapshot,
                     words: &words,
@@ -1293,11 +1331,13 @@ impl Context {
         failed.map_or(Ok(()), Err)
     }
 
-    fn find_unread(
+    /// Photos after this one that `has` does not know yet, and where to go on.
+    fn find_new(
         &self,
         mut after: PhotoId,
         scene: &Scene,
         cancelled: &dyn Fn() -> bool,
+        has: &dyn Fn(PhotoId, u64) -> bool,
     ) -> (Vec<Unseen>, Option<PhotoId>) {
         // Most of them were read when a folder is looked at again.
         const BATCH: u32 = 512;
@@ -1316,7 +1356,7 @@ impl Context {
             after = last.photo;
             // The file that is shown stands for the others.
             let unread = photos.into_iter().filter(|photo| {
-                !copies.contains(&photo.photo) && !self.desk.has_read(photo.photo, photo.source_key)
+                !copies.contains(&photo.photo) && !has(photo.photo, photo.source_key)
             });
             out.extend(unread);
         }
@@ -1335,6 +1375,64 @@ impl Context {
         let kept = self.desk.put(&reader, photo.photo, photo.source_key, lines);
         if let Err(error) = kept {
             self.event(Event::Problem(error.to_string()));
+        }
+        Some(())
+    }
+
+    fn fetch_look_model(&self, id: &str, stop: &AtomicBool) -> FaceModelNews {
+        let model = memories_looking::model(id);
+        let folder = looking::folder(&self.library);
+        let all = model.bytes() as f32;
+        let mut before = 0;
+        for part in model.parts {
+            let from = (part.address, part.hash, part.bytes);
+            let start = before as f32;
+            let share = |news| match news {
+                FaceModelNews::Loading(share) => Event::LookModel(FaceModelNews::Loading(
+                    (start + share * part.bytes as f32) / all,
+                )),
+                other => Event::LookModel(other),
+            };
+            match self.fetch(from, &folder.join(part.file), stop, &share) {
+                FaceModelNews::Ready => before += part.bytes,
+                other => return other,
+            }
+        }
+        FaceModelNews::Ready
+    }
+
+    /// Loads the model, and what it has seen before.
+    fn open_looks(&self, model: Option<&str>) -> Result<(), FaceModelNews> {
+        let folder = looking::folder(&self.library);
+        let looker = match model.map(memories_looking::model) {
+            Some(model) if !looking::there(&folder, model) => {
+                self.gallery.close();
+                return Err(FaceModelNews::Missing);
+            }
+            Some(model) => Some((self.open_looker)(model, &folder).map_err(FaceModelNews::Failed)?),
+            None => None,
+        };
+        let photos = self.catalog.snapshot().photos;
+        let is_there = |photo| photos.position(photo).is_some();
+        let opened = self.gallery.open(&self.library, looker, &is_there);
+        opened.map_err(FaceModelNews::Failed)
+    }
+
+    fn look_at(&self, photo: &Unseen) -> Option<()> {
+        let looker = self.gallery.looker()?;
+        // One that cannot be read now is tried again after the next scan.
+        let image = decode(&read_once(&photo.path)?, looking::LONGEST)?.image;
+        let image = smaller(image, looking::LONGEST);
+        let kept = self
+            .gallery
+            .put(&looker, photo.photo, photo.source_key, Some(&image))
+            .or_else(|error| {
+                warn!("photo {} cannot be seen: {error}", photo.photo.0);
+                self.gallery
+                    .put(&looker, photo.photo, photo.source_key, None)
+            });
+        if let Err(error) = kept {
+            self.event(Event::Problem(error));
         }
         Some(())
     }

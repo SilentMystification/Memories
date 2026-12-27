@@ -2967,6 +2967,7 @@ impl Viewer {
                 self.actions.push(Action::EraseFaces(what, backups));
             }
             Answer::ForgetTexts => shared.engine.forget_texts(),
+            Answer::ForgetLooks => shared.engine.forget_looks(),
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),
@@ -5934,6 +5935,8 @@ impl Viewer {
                 face_model: shared.face_model.as_ref(),
                 text_model: shared.text_model.as_ref(),
                 texts: [self.scene.words.read, self.scene.words.pages.len()],
+                look_model: shared.look_model.as_ref(),
+                looks: self.scene.words.looks.seen(),
                 faces: !self.scene.snapshot.photos.faces.is_empty(),
                 backups: &shared.backups,
             };
@@ -6130,6 +6133,14 @@ impl Viewer {
                     .text("What was read in them is deleted. The photos stay as they are")
                     .text("It can be read again")
                     .button("Delete", Answer::ForgetTexts);
+                self.ask(shared, ask);
+            }
+            Some(Change::LookModel) => shared.go_on_with_look_model(),
+            Some(Change::ForgetLooks) => {
+                let ask = Ask::new("Delete what was seen in photos?", "Keep")
+                    .text("Search by content is turned off. The photos stay as they are")
+                    .text("They can be looked at again")
+                    .button("Delete", Answer::ForgetLooks);
                 self.ask(shared, ask);
             }
             Some(Change::ForgetFaces) => self.ask_about_faces(shared),

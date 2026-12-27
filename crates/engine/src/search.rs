@@ -78,6 +78,8 @@ enum Term {
     Near(String, f64),
     Is(&'static str),
     Import(Imported),
+    /// What the photo shows, according to a model.
+    Shows(String),
 }
 
 /// Which photos came into the library.
@@ -471,6 +473,7 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
                 return Term::Import(found);
             }
         }
+        "shows" => return Term::Shows(value.to_lowercase()),
         "is" => {
             if let Some(known) = IS.into_iter().find(|known| *known == value) {
                 return Term::Is(known);
@@ -483,7 +486,8 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 45] = [
+const FILTERS: [&str; 46] = [
+    "shows",
     "text",
     "says",
     "stars",
@@ -1134,6 +1138,14 @@ impl Search<'_> {
                 self.rows(|row| near(photos.location[row]))
             }
             Term::Is(kind) => self.is(kind),
+            Term::Shows(words) => {
+                let photos = &self.facts.snapshot.photos;
+                let mut out = vec![false; self.count()];
+                let found = self.facts.words.looks.showing(words);
+                let rows = found.into_iter().filter_map(|photo| photos.position(photo));
+                rows.for_each(|row| out[row] = true);
+                out
+            }
             Term::Import(which) => {
                 let import = &photos.import;
                 let all = &self.facts.snapshot.imports;

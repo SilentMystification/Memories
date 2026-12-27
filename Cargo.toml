@@ -29,6 +29,7 @@ memories-phone = { path = "crates/phone" }
 memories-places = { path = "crates/places" }
 memories-log = { path = "crates/log" }
 memories-lightroom = { path = "crates/lightroom" }
+memories-looking = { path = "crates/looking" }
 memories-nets = { path = "crates/nets" }
 memories-online = { path = "crates/online" }
 memories-profile = { path = "crates/profile" }

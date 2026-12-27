@@ -170,6 +170,7 @@ pub enum Answer {
     Erase(EraseFaces, bool),
     /// Deletes everything that was read in photos.
     ForgetTexts,
+    ForgetLooks,
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),

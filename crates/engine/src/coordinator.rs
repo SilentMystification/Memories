@@ -15,6 +15,7 @@ use crate::habits::Habits;
 use crate::history::{Change, History, Noted};
 use crate::lenses::NoLens;
 use crate::lightroom::{Found, Lightroom, Outcome};
+use crate::looking::{Gallery, OpenLooker};
 use crate::memory::Shortage;
 use crate::nest;
 use crate::overview::{self, Telling};
@@ -205,6 +206,14 @@ pub(crate) enum Command {
     UnreadFound(Vec<Unseen>, Option<PhotoId>),
     TextRead,
     ForgetTexts,
+    LooksForgotten(Result<(), memories_catalog::Error>),
+    FetchLookModel,
+    StopLookModel,
+    LookModelFetched(FaceModelNews),
+    LooksOpened(Result<(), FaceModelNews>),
+    UnsightedFound(Vec<Unseen>, Option<PhotoId>),
+    PhotoSeen,
+    ForgetLooks,
     TextsForgotten(Result<(), memories_catalog::Error>),
     ForgetFaces,
     FacesForgotten(Result<(), memories_catalog::Error>),
@@ -567,6 +576,17 @@ struct Coordinator {
     people_due: bool,
     guessing_people: bool,
     desk: Arc<Desk>,
+    gallery: Arc<Gallery>,
+    looks_open: bool,
+    opening_looks: bool,
+    /// The wish changed while it was opened.
+    looks_wish: bool,
+    looks_after: Option<PhotoId>,
+    to_see: VecDeque<Unseen>,
+    finding_unsighted: bool,
+    seeing: usize,
+    seen_new: usize,
+    fetching_look: Option<Arc<AtomicBool>>,
     /// The model that reads is ready, and the user wants it to be used.
     texts_open: bool,
     opening_texts: bool,
@@ -648,6 +668,7 @@ pub(crate) struct Outside {
     pub bin: OpenBin,
     pub faces: OpenFaces,
     pub reader: OpenReader,
+    pub looker: OpenLooker,
 }
 
 pub(crate) fn run(
@@ -781,9 +802,12 @@ pub(crate) fn run(
     let found = Arc::new(AtomicUsize::new(0));
     let file = Arc::new(Mutex::new(String::new()));
     let desk = Arc::new(Desk::default());
+    let gallery = Arc::new(Gallery::default());
     let context = Arc::new(Context {
         desk: desk.clone(),
         open_reader: outside.reader,
+        gallery: gallery.clone(),
+        open_looker: outside.looker,
         library: data_dir.clone(),
         last_original: last_original.clone(),
         hands: hands.clone(),
@@ -930,6 +954,16 @@ pub(crate) fn run(
         people_due: false,
         guessing_people: false,
         desk,
+        gallery,
+        looks_open: false,
+        opening_looks: false,
+        looks_wish: false,
+        looks_after: Some(PhotoId(0)),
+        to_see: VecDeque::new(),
+        finding_unsighted: false,
+        seeing: 0,
+        seen_new: 0,
+        fetching_look: None,
         texts_open: false,
         opening_texts: false,
         texts_wish: false,
@@ -1077,6 +1111,12 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     if let Some(on) = get("read_text").and_then(|value| value.parse().ok()) {
         out.texts = on;
     }
+    if let Some(on) = get("search_content").and_then(|value| value.parse().ok()) {
+        out.looks = on;
+    }
+    if let Some(id) = get("look_model") {
+        out.look_model = memories_looking::model(&id).id.into();
+    }
     if let Some(id) = get("face_model") {
         out.face_model = memories_faces::model(&id).id.into();
     }
@@ -1178,6 +1218,7 @@ impl Coordinator {
         }
         // What was read before can be searched, also if no more is read.
         self.open_texts();
+        self.open_looks();
         loop {
             self.schedule();
             let command = match self.next_deadline() {
@@ -1357,7 +1398,7 @@ impl Coordinator {
             true => Trips::find(photos),
             false => Trips::default(),
         };
-        let words = self.desk.words();
+        let words = self.desk.words(self.gallery.looks());
         let facts = Facts {
             snapshot: &snapshot,
             words: &words,
@@ -1937,6 +1978,21 @@ impl Coordinator {
         );
     }
 
+    fn open_looks(&mut self) {
+        self.looks_open = false;
+        self.to_see.clear();
+        self.looks_wish = self.opening_looks;
+        if self.opening_looks {
+            return;
+        }
+        self.opening_looks = true;
+        let wanted = self
+            .preferences
+            .looks
+            .then(|| self.preferences.look_model.clone());
+        let _ = self.submit(Work::OpenLooks(wanted), Priority::Visible, 0);
+    }
+
     fn tell_faces(&mut self, faces: &[u32], about: &AboutFaces) {
         let before = self.catalog.snapshot();
         let result = self.tell_faces_with(&before, faces, about);
@@ -2395,6 +2451,72 @@ impl Coordinator {
                 let _ = self.submit(Work::ForgetTexts, Priority::Visible, 0);
             }
             Command::TextsForgotten(result) => self.after(result),
+            Command::FetchLookModel => {
+                if self.fetching_look.is_none() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let id = self.preferences.look_model.clone();
+                    let work = Work::FetchLookModel(id, stop.clone());
+                    if self.submit(work, Priority::Visible, 0).is_some() {
+                        self.fetching_look = Some(stop);
+                    }
+                }
+            }
+            Command::StopLookModel => {
+                if let Some(stop) = &self.fetching_look {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::LookModelFetched(news) => {
+                self.fetching_look = None;
+                if news == FaceModelNews::Ready && self.preferences.looks {
+                    // Told once it can be used.
+                    self.open_looks();
+                } else {
+                    self.events.send(Event::LookModel(news));
+                }
+            }
+            Command::LooksOpened(result) => {
+                self.opening_looks = false;
+                if self.looks_wish {
+                    return self.open_looks();
+                }
+                self.looks_open = result.is_ok() && self.preferences.looks;
+                self.looks_after = Some(PhotoId(0));
+                self.layout_needed = true;
+                self.events.send(Event::LookModel(match result {
+                    Ok(()) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::UnsightedFound(photos, after) => {
+                self.finding_unsighted = false;
+                if self.looks_open {
+                    self.to_see.extend(photos);
+                    self.looks_after = after;
+                }
+            }
+            Command::PhotoSeen => {
+                self.seeing -= 1;
+                self.seen_new += 1;
+                let done = self.seeing == 0 && self.to_see.is_empty();
+                if self.seen_new >= TEXTS_NEW || done && self.looks_after.is_none() {
+                    self.seen_new = 0;
+                    self.layout_needed = true;
+                }
+            }
+            Command::ForgetLooks => {
+                // Or they would be looked at again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.looks) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(Box::new(new)));
+                }
+                let _ = self.submit(Work::ForgetLooks, Priority::Visible, 0);
+            }
+            Command::LooksForgotten(result) => {
+                self.layout_needed = true;
+                self.after(result)
+            }
             Command::ForgetFaces => {
                 // Or they would be found again at once.
                 let mut new = self.preferences.clone();
@@ -2829,6 +2951,8 @@ impl Coordinator {
                 self.faces_after = Some(PhotoId(0));
                 self.to_look.clear();
                 self.texts_after = Some(PhotoId(0));
+                self.looks_after = Some(PhotoId(0));
+                self.to_see.clear();
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
                 }
@@ -3287,6 +3411,7 @@ impl Coordinator {
         let now = &self.preferences;
         let faces = (old.people, &old.face_model) != (now.people, &now.face_model);
         let texts = old.texts != now.texts;
+        let looks = (old.looks, &old.look_model) != (now.looks, &now.look_model);
         let cards = old.spared_gpus != now.spared_gpus;
         let (people, reads) = (now.people, now.texts);
         memories_nets::limit_cards(now.card_limit);
@@ -3300,6 +3425,9 @@ impl Coordinator {
         }
         if texts || cards && reads {
             self.open_texts();
+        }
+        if looks {
+            self.open_looks();
         }
         let new = &self.preferences;
         let text = |path: &Option<PathBuf>| {
@@ -3330,6 +3458,8 @@ impl Coordinator {
             ("recognize_people", new.people.to_string()),
             ("face_model", new.face_model.clone()),
             ("read_text", new.texts.to_string()),
+            ("search_content", new.looks.to_string()),
+            ("look_model", new.look_model.clone()),
             ("still", new.still.to_string()),
             ("motion", new.motion.to_string()),
             ("breathing", new.breathing.to_string()),
@@ -3620,6 +3750,25 @@ impl Coordinator {
                 self.reading += submitted.is_some() as usize;
             }
         }
+        if self.looks_open && idle && self.missing.is_empty() {
+            // Each takes one processor for a moment, and the model much memory.
+            let most = (self.most_reading / 2).max(1);
+            if let Some(after) = self
+                .looks_after
+                .filter(|_| self.to_see.len() < most && !self.finding_unsighted)
+            {
+                let work = Work::FindUnsighted(after, self.scene.clone());
+                let submitted = self.submit(work, Priority::Maintenance, 2);
+                self.finding_unsighted = submitted.is_some();
+            }
+            while self.seeing < most {
+                let Some(photo) = self.to_see.pop_front() else {
+                    break;
+                };
+                let submitted = self.submit(Work::LookAt(photo), Priority::Maintenance, 2);
+                self.seeing += submitted.is_some() as usize;
+            }
+        }
         if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
             self.locating = submitted.is_some();
@@ -3747,6 +3896,14 @@ impl Coordinator {
                 [until(self.faces_after), all],
             ),
             (self.reading > 0, Background::Texts, [read, all]),
+            (
+                self.seeing > 0,
+                Background::Looks,
+                [
+                    until(self.looks_after).saturating_sub(self.to_see.len() + self.seeing),
+                    all,
+                ],
+            ),
         ]
         .into_iter()
         .filter(|(running, ..)| *running)
@@ -4015,7 +4172,7 @@ impl Coordinator {
             today: self.today,
             bursts: self.preferences.bursts,
             last: self.last_arranged.clone(),
-            words: self.desk.words(),
+            words: self.desk.words(self.gallery.looks()),
         };
         let work = Work::Layout {
             request,
