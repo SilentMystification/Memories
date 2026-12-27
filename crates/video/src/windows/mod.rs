@@ -9,15 +9,30 @@ pub use picture::picture;
 pub use player::play;
 pub use still::still;
 
+/// Of the device that plays. It may be used by any thread, because its device is protected.
+#[derive(Clone, Debug)]
+pub(crate) struct Texture(pub ID3D11Texture2D);
+// SAFETY: textures have no thread of their own, and the device was told that several threads
+// use it.
+unsafe impl Send for Texture {}
+// SAFETY: as above.
+unsafe impl Sync for Texture {}
+
+/// Gives back a handle of a shared texture.
+pub(crate) fn close(handle: isize) {
+    // SAFETY: it belongs to whoever calls this.
+    let _ = unsafe { CloseHandle(HANDLE(handle as *mut _)) };
+}
+
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use windows::core::{Interface, HSTRING, PCWSTR};
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
 };
 use windows::Win32::Media::MediaFoundation::{
     IMFByteStream, IMFDXGIDeviceManager, MFCreateDXGIDeviceManager, MFCreateFile, MFStartup,

@@ -2,10 +2,11 @@
 //! keeps both together. Pictures are decoded by the GPU where it can.
 
 use super::stream::stream;
-use super::{open, start, text};
+use super::{open, start, text, Texture};
+use crate::card::{that_draws, Card, OnCard, Shared};
 use crate::jumps::{Jumps, Now, Step};
 use crate::mts::{Hidden, Without};
-use crate::player::{Ask, Next, Stage};
+use crate::player::{Ask, Frame, Next, Stage};
 use crate::source::Source;
 use crate::{Picture, WITHOUT_DOLBY};
 use memories_log::warn;
@@ -13,19 +14,26 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::core::{implement, Interface, Result, BSTR};
-use windows::Win32::Foundation::{HMODULE, RECT};
+use windows::core::{implement, Interface, Result, BSTR, PCWSTR};
+use windows::Win32::Foundation::{E_FAIL, HMODULE, RECT};
 use windows::Win32::Graphics::Direct3D::{
-    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+    D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN, D3D_DRIVER_TYPE_WARP,
 };
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Texture2D,
-    D3D11_BIND_RENDER_TARGET, D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-    D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE, D3D11_MAP_READ, D3D11_SDK_VERSION,
-    D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
+    D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Multithread, ID3D11Query,
+    ID3D11Texture2D, D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_READ,
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_MAPPED_SUBRESOURCE,
+    D3D11_MAP_READ, D3D11_QUERY_DESC, D3D11_QUERY_EVENT, D3D11_RESOURCE_MISC_SHARED,
+    D3D11_RESOURCE_MISC_SHARED_NTHANDLE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
+use windows::Win32::Graphics::Dxgi::{
+    CreateDXGIFactory1, IDXGIAdapter, IDXGIFactory1, IDXGIResource1, DXGI_SHARED_RESOURCE_READ,
+    DXGI_SHARED_RESOURCE_WRITE,
+};
 use windows::Win32::Media::MediaFoundation::{
     CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFDXGIDeviceManager, IMFMediaEngine,
     IMFMediaEngineClassFactory, IMFMediaEngineEx, IMFMediaEngineNotify, IMFMediaEngineNotify_Impl,
@@ -61,18 +69,24 @@ struct Device {
 }
 
 impl Device {
-    fn new(kind: D3D_DRIVER_TYPE) -> Result<Self> {
+    fn new(kind: D3D_DRIVER_TYPE, card: Option<Card>) -> Result<Self> {
+        let adapter = card.map(adapter).transpose()?;
+        let kind = if adapter.is_some() {
+            D3D_DRIVER_TYPE_UNKNOWN
+        } else {
+            kind
+        };
         let (mut device, mut context) = (None, None);
         // The one that only uses the processor has no decoder, and on many systems it cannot be
         // made at all if one is asked for. Media Foundation decodes without it then.
-        let flags = match kind == D3D_DRIVER_TYPE_WARP {
+        let flags = match kind == D3D_DRIVER_TYPE_WARP || card == Some(SOFTWARE) {
             true => D3D11_CREATE_DEVICE_BGRA_SUPPORT,
             false => D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
         };
         // SAFETY: all pointers are valid for the calls.
         unsafe {
             D3D11CreateDevice(
-                None,
+                adapter.as_ref(),
                 kind,
                 HMODULE::default(),
                 flags,
@@ -100,7 +114,21 @@ impl Device {
         }
     }
 
-    fn texture(&self, [width, height]: [u32; 2], staging: bool) -> Result<ID3D11Texture2D> {
+    /// A texture that other systems can open on the same card.
+    fn shared(&self, size: [u32; 2]) -> Result<Arc<Shared>> {
+        let texture = self.texture(size, Kind::Shared)?;
+        let access = DXGI_SHARED_RESOURCE_READ.0 | DXGI_SHARED_RESOURCE_WRITE.0;
+        // SAFETY: no conditions. Whoever gets the handle closes it.
+        let handle = unsafe {
+            texture
+                .cast::<IDXGIResource1>()?
+                .CreateSharedHandle(None, access, PCWSTR::null())
+        }?;
+        Ok(Shared::new(size, handle.0 as isize, Texture(texture)))
+    }
+
+    fn texture(&self, [width, height]: [u32; 2], kind: Kind) -> Result<ID3D11Texture2D> {
+        let staging = kind == Kind::Read;
         let about = D3D11_TEXTURE2D_DESC {
             Width: width,
             Height: height,
@@ -117,13 +145,18 @@ impl Device {
             },
             BindFlags: match staging {
                 true => 0,
-                false => D3D11_BIND_RENDER_TARGET.0 as u32,
+                false => (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
             },
             CPUAccessFlags: match staging {
                 true => D3D11_CPU_ACCESS_READ.0 as u32,
                 false => 0,
             },
-            MiscFlags: 0,
+            MiscFlags: match kind {
+                Kind::Shared => {
+                    (D3D11_RESOURCE_MISC_SHARED.0 | D3D11_RESOURCE_MISC_SHARED_NTHANDLE.0) as u32
+                }
+                _ => 0,
+            },
         };
         let mut out = None;
         // SAFETY: all pointers are valid for the call.
@@ -132,40 +165,135 @@ impl Device {
     }
 }
 
-/// Where pictures are copied to, and from there to the processor.
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Drawn,
+    /// By the processor.
+    Read,
+    /// Others can open it.
+    Shared,
+}
+
+/// Where pictures are copied to, and from there to whoever shows them.
 struct Target {
     size: [u32; 2],
     drawn: ID3D11Texture2D,
-    read: ID3D11Texture2D,
+    way: Way,
 }
 
+enum Way {
+    /// To the memory of the processor.
+    Pixels(ID3D11Texture2D),
+    /// Stays on the card. In turn, because the last ones are still drawn.
+    OnCard(Vec<Arc<Shared>>, ID3D11Query),
+}
+
+/// Textures that are in use at the same time: one is drawn, one is about to be, and one is
+/// written. One more, because the card is late sometimes.
+const IN_TURN: usize = 4;
+/// Longer than the card ever needs for a copy.
+const COPYING: Duration = Duration::from_millis(200);
+
 impl Target {
-    fn new(device: &Device, size: [u32; 2]) -> Result<Self> {
+    fn new(device: &Device, size: [u32; 2], on_card: bool) -> Result<Self> {
+        let way = match on_card {
+            true => {
+                let about = D3D11_QUERY_DESC {
+                    Query: D3D11_QUERY_EVENT,
+                    MiscFlags: 0,
+                };
+                let mut query = None;
+                // SAFETY: all pointers are valid for the call.
+                unsafe { device.device.CreateQuery(&about, Some(&mut query)) }?;
+                let query = query.ok_or_else(windows::core::Error::empty)?;
+                let shared = (0..IN_TURN).map(|_| device.shared(size));
+                Way::OnCard(shared.collect::<Result<_>>()?, query)
+            }
+            false => Way::Pixels(device.texture(size, Kind::Read)?),
+        };
         Ok(Self {
             size,
-            drawn: device.texture(size, false)?,
-            read: device.texture(size, true)?,
+            drawn: device.texture(size, Kind::Drawn)?,
+            way,
         })
     }
 
-    fn take(&self, device: &Device, engine: &IMFMediaEngine) -> Result<Picture> {
-        let [width, height] = self.size;
-        let all = RECT {
+    /// `None` if all textures are still in use. The next picture will do.
+    fn take(&self, device: &Device, engine: &IMFMediaEngine) -> Result<Option<Frame>> {
+        match &self.way {
+            Way::Pixels(read) => Ok(Some(Frame::Pixels(self.read(device, engine, read)?))),
+            Way::OnCard(shared, query) => {
+                let Some(free) = shared.iter().find_map(OnCard::take) else {
+                    return Ok(None);
+                };
+                self.keep(device, engine, &free, query)?;
+                Ok(Some(Frame::OnCard(free)))
+            }
+        }
+    }
+
+    fn all(&self) -> RECT {
+        RECT {
             left: 0,
             top: 0,
-            right: width as i32,
-            bottom: height as i32,
-        };
+            right: self.size[0] as i32,
+            bottom: self.size[1] as i32,
+        }
+    }
+
+    /// Copies the picture on the card, and waits until it is there.
+    fn keep(
+        &self,
+        device: &Device,
+        engine: &IMFMediaEngine,
+        to: &Shared,
+        query: &ID3D11Query,
+    ) -> Result<()> {
+        // SAFETY: the textures have the same size, and nobody else uses `to` now.
+        unsafe {
+            engine.TransferVideoFrame(&self.drawn, None, &self.all(), None)?;
+            device.context.CopyResource(&to.texture.0, &self.drawn);
+            device.context.End(query);
+            device.context.Flush();
+            let start = Instant::now();
+            let mut done = windows::core::BOOL(0);
+            let size = size_of_val(&done) as u32;
+            while !done.as_bool() {
+                // Says nothing about it as long as it is not done.
+                let at = (&raw mut done).cast();
+                device.context.GetData(query, Some(at), size, 0)?;
+                if start.elapsed() > COPYING {
+                    return Err(windows::core::Error::new(
+                        E_FAIL,
+                        "the graphics card is stuck",
+                    ));
+                }
+                if !done.as_bool() {
+                    std::thread::sleep(Duration::from_micros(300));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read(
+        &self,
+        device: &Device,
+        engine: &IMFMediaEngine,
+        read: &ID3D11Texture2D,
+    ) -> Result<Picture> {
+        let [width, height] = self.size;
+        let all = self.all();
         let mut rgba = Vec::with_capacity(width as usize * height as usize * 4);
         // SAFETY: the textures have this size, and the memory is only read while it is
         // mapped, row by row with the distance that the system tells.
         unsafe {
             engine.TransferVideoFrame(&self.drawn, None, &all, None)?;
-            device.context.CopyResource(&self.read, &self.drawn);
+            device.context.CopyResource(read, &self.drawn);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             device
                 .context
-                .Map(&self.read, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+                .Map(read, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
             for y in 0..height as usize {
                 let row = mapped
                     .pData
@@ -176,7 +304,7 @@ impl Target {
                 let pixels = row.as_chunks::<4>().0.iter();
                 rgba.extend(pixels.flat_map(|&[b, g, r, _]| [r, g, b, 255]));
             }
-            device.context.Unmap(&self.read, 0);
+            device.context.Unmap(read, 0);
         }
         Ok(Picture {
             width,
@@ -246,6 +374,29 @@ impl Engine {
     }
 }
 
+/// What Windows draws with where there is no card.
+const SOFTWARE: Card = Card {
+    vendor: 0x1414,
+    device: 0x8C,
+};
+
+/// The card that draws, as Direct3D knows it.
+fn adapter(card: Card) -> Result<IDXGIAdapter> {
+    // SAFETY: no conditions.
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        for i in 0.. {
+            // An error once there is no other.
+            let adapter = factory.EnumAdapters1(i)?;
+            let about = adapter.GetDesc1()?;
+            if [about.VendorId, about.DeviceId] == [card.vendor, card.device] {
+                return adapter.cast();
+            }
+        }
+    }
+    Err(windows::core::Error::empty())
+}
+
 /// What the user has chosen, for when another device has to begin anew.
 struct Wishes {
     playing: bool,
@@ -253,6 +404,8 @@ struct Wishes {
     longest: u32,
     /// Milliseconds.
     at: u32,
+    /// Pictures stay on the card.
+    on_card: bool,
 }
 
 enum Outcome {
@@ -269,11 +422,27 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
         volume: 1.0,
         longest: USUAL,
         at: 0,
+        on_card: false,
     };
+    let draws = that_draws();
     let kinds = [
-        (D3D_DRIVER_TYPE_HARDWARE, "Media Foundation on the GPU"),
-        (D3D_DRIVER_TYPE_WARP, "Media Foundation on the processor"),
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            draws,
+            "Media Foundation, and pictures stay on the graphics card",
+        ),
+        (
+            D3D_DRIVER_TYPE_HARDWARE,
+            None,
+            "Media Foundation on the GPU",
+        ),
+        (
+            D3D_DRIVER_TYPE_WARP,
+            None,
+            "Media Foundation on the processor",
+        ),
     ];
+    let kinds = kinds.into_iter().skip(draws.is_none() as usize);
     // The first reason counts. Those of the others are about what they are.
     let mut why: Option<String> = None;
     let file = File::open(path).ok();
@@ -282,8 +451,9 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
         warn!("a video does not play with {name}: {error}");
         why.get_or_insert(error);
     };
-    for (kind, name) in kinds {
-        let device = match Device::new(kind) {
+    for (kind, card, name) in kinds {
+        wishes.on_card = card.is_some();
+        let device = match Device::new(kind, card) {
             Ok(device) => device,
             Err(error) => {
                 failed(name, text(error));
@@ -366,6 +536,11 @@ fn play_on(
                     wishes.volume = volume.clamp(0.0, 1.0);
                     let _ = player.SetVolume(wishes.volume.into());
                 }
+                // Begins anew, with pixels.
+                Next::Ask(Ask::Pixels) if wishes.on_card => {
+                    return Outcome::Failed("its textures cannot be drawn".into());
+                }
+                Next::Ask(Ask::Pixels) => {}
                 Next::Ask(Ask::Longest(longest)) => {
                     let longest = longest.clamp(16, MOST_SIDE);
                     if longest != wishes.longest {
@@ -451,14 +626,16 @@ fn play_on(
             }
             last = new.or(last);
             if target.is_none() {
-                target = match Target::new(device, fitted(native, wishes.longest)) {
+                target = match Target::new(device, fitted(native, wishes.longest), wishes.on_card) {
                     Ok(target) => Some(target),
                     Err(error) => return failed(error),
                 };
             }
             if let Some(target) = &target {
                 match target.take(device, player) {
-                    Ok(picture) => stage.show(picture),
+                    Ok(Some(picture)) => stage.show_frame(picture),
+                    // The same one is tried again.
+                    Ok(None) => again = true,
                     Err(error) => return failed(error),
                 }
             }

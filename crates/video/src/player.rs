@@ -1,7 +1,7 @@
 //! Playing a video. Each one that is open has a thread of its own, which decodes and keeps
 //! the time. Whoever shows it only takes the latest picture, and never waits.
 
-use crate::Picture;
+use crate::{OnCard, Picture};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
@@ -37,11 +37,22 @@ pub enum Ask {
     Volume(f32),
     /// The longest side that is shown, in pixels. More would be decoded for nothing.
     Longest(u32),
+    /// The card that draws cannot open the textures. Pictures come as pixels from now on.
+    Pixels,
+}
+
+/// What there is to see.
+#[derive(Debug)]
+pub enum Frame {
+    /// In the memory of the processor.
+    Pixels(Picture),
+    /// It never left the graphics card.
+    OnCard(OnCard),
 }
 
 struct Common {
     state: Mutex<State>,
-    picture: Mutex<Option<Picture>>,
+    picture: Mutex<Option<Frame>>,
     /// Nobody wants it any more.
     closed: AtomicBool,
     /// Called for each new picture and state.
@@ -102,7 +113,7 @@ impl Player {
     }
 
     /// The latest picture, if there is a new one.
-    pub fn picture(&self) -> Option<Picture> {
+    pub fn picture(&self) -> Option<Frame> {
         self.common.picture.try_lock().ok()?.take()
     }
 }
@@ -149,13 +160,19 @@ impl Stage {
     }
 
     pub fn show(&self, picture: Picture) {
+        self.show_frame(Frame::Pixels(picture));
+    }
+
+    pub fn show_frame(&self, picture: Frame) {
         let mut latest = self
             .common
             .picture
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        *latest = Some(picture);
+        // The one before is given back after the lock.
+        let before = latest.replace(picture);
         drop(latest);
+        drop(before);
         (self.common.wake)();
     }
 
@@ -221,8 +238,9 @@ mod tests {
         player.ask(Ask::Seek(7));
         let at = |ms| player.state().is_some_and(|state| state.position == ms);
         until("the position", || at(7));
-        assert_eq!(player.picture().unwrap().width, 7);
-        assert_eq!(player.picture(), None, "only once");
+        let latest = player.picture();
+        assert!(matches!(latest, Some(Frame::Pixels(picture)) if picture.width == 7));
+        assert!(player.picture().is_none(), "only once");
         player.ask(Ask::Play(true));
         until("the error", || {
             player.state().is_some_and(|state| state.error.is_some())

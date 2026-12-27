@@ -9,5 +9,10 @@ memories-log.workspace = true
 pollster.workspace = true
 wgpu.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Both are already part of the build through `wgpu`. For textures of Direct3D 11.
+ash.workspace = true
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12"] }
+
 [lints]
 workspace = true

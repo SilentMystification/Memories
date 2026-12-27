@@ -1,12 +1,14 @@
 //! What is particular about videos: how long they are, and playing the one that is open.
 
 use crate::icons::Icon;
-use crate::renderer::{original_texture, PhotoQuad, Renderer, Shrinker};
+use crate::renderer::{video_texture, PhotoQuad, Renderer, Shrinker};
 use crate::shape::Effect;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use memories_engine::{Opened, PhotoId, VideoAsk, VideoPlayer, VideoState};
+use memories_engine::{
+    Opened, PhotoId, VideoAsk, VideoFrame, VideoOnCard, VideoPlayer, VideoState,
+};
 use memories_gpu::{wgpu, Gpu};
 use memories_log::info;
 use std::path::PathBuf;
@@ -95,6 +97,8 @@ pub struct Screen {
     /// that counts more than what it says.
     told_to_play: Option<(bool, f64)>,
     frame: Option<Frame>,
+    /// Textures of the decoder that were opened, by their number.
+    opened: Vec<(u64, wgpu::Texture)>,
     /// Its longest side on the screen, as the player knows it.
     longest: u32,
     /// Where the system can open it, if it cannot be played here.
@@ -346,29 +350,66 @@ impl Screen {
             }
             self.state = state;
         }
-        if let Some(picture) = player.picture() {
-            let size = |t: &wgpu::Texture| (t.width(), t.height());
-            let (width, height) = (picture.width.max(1), picture.height.max(1));
-            let limit = gpu.device.limits().max_texture_dimension_2d;
-            let whole = picture.rgba.len() == width as usize * height as usize * 4;
-            if whole && width.max(height) <= limit {
-                if self.frame.as_ref().map(|frame| size(&frame.texture)) != Some((width, height)) {
-                    self.frame = Some(Frame {
-                        texture: original_texture(gpu, width, height, 1),
-                        images: None,
-                    });
-                }
-                if let Some(frame) = &self.frame {
-                    write(gpu, &frame.texture, &picture.rgba);
-                    shrinker.run(gpu, &frame.texture);
+        match player.picture() {
+            Some(VideoFrame::Pixels(picture)) => {
+                let (width, height) = (picture.width.max(1), picture.height.max(1));
+                let whole = picture.rgba.len() == width as usize * height as usize * 4;
+                if let Some(texture) = self.texture(gpu, [width, height]).filter(|_| whole) {
+                    write(gpu, &texture, &picture.rgba);
+                    shrinker.run(gpu, &texture);
                 }
             }
+            Some(VideoFrame::OnCard(picture)) => self.bring(gpu, shrinker, picture),
+            None => {}
         }
         let wanted = !self.state.playing || self.idle < PATIENCE || self.dragged.is_some();
         let goal = wanted as u32 as f32;
         let step = (seconds / FADING) as f32;
         self.shown += (goal - self.shown).clamp(-step, step);
         self.shown != goal || self.state.playing
+    }
+
+    /// For pictures of this size. The last one is used again if it can be.
+    fn texture(&mut self, gpu: &Gpu, [width, height]: [u32; 2]) -> Option<wgpu::Texture> {
+        if width.max(height) > gpu.device.limits().max_texture_dimension_2d {
+            return None;
+        }
+        let size = |t: &wgpu::Texture| [t.width(), t.height()];
+        if self.frame.as_ref().map(|frame| size(&frame.texture)) != Some([width, height]) {
+            self.frame = Some(Frame {
+                texture: video_texture(gpu, width, height),
+                images: None,
+            });
+        }
+        self.frame.as_ref().map(|frame| frame.texture.clone())
+    }
+
+    /// Takes a picture that is on the card already, where it stays.
+    fn bring(&mut self, gpu: &Gpu, shrinker: &Shrinker, picture: VideoOnCard) {
+        let size = [picture.width, picture.height];
+        let known = self.opened.iter().find(|(id, _)| *id == picture.id);
+        let from = match known {
+            Some((_, texture)) => texture.clone(),
+            None => {
+                // SAFETY: it is one of this size, whose decoder waits until it is written, and
+                // until `picture` is dropped before it is written again.
+                let Some(new) = (unsafe { gpu.open_shared(picture.handle, size) }) else {
+                    if let Some(player) = &self.player {
+                        player.ask(VideoAsk::Pixels);
+                    }
+                    return;
+                };
+                // Those of another size are not used any more.
+                self.opened
+                    .retain(|(_, old)| [old.width(), old.height()] == size);
+                self.opened.push((picture.id, new.clone()));
+                new
+            }
+        };
+        if let Some(texture) = self.texture(gpu, size) {
+            shrinker.bring(gpu, &from, &texture, move || drop(picture));
+            shrinker.run(gpu, &texture);
+        }
     }
 
     /// The picture, given how the photo in its place would be drawn in full.
@@ -585,6 +626,106 @@ mod tests {
         });
         let sizes: Vec<u32> = sizes.collect();
         assert_eq!(sizes, [384, 576, 864, 1296, 1944, 2916, 4374, 1296]);
+    }
+
+    /// On other systems, nothing plays such a file yet.
+    #[cfg(windows)]
+    #[test]
+    fn pictures_on_the_card_are_the_same_as_those_of_the_processor() {
+        let Some(gpu) = Gpu::for_test() else { return };
+        assert!(gpu.opens_shared(), "{:?}", gpu.info);
+        memories_log::init(None);
+        let path = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/data/small.mp4"));
+        let shrinker = Shrinker::new(&gpu);
+        let first = |card: Option<memories_video::Card>| {
+            memories_video::draw_with(card);
+            let own = path.clone();
+            let player = VideoPlayer::start(|| {}, move |stage| memories_video::play(&own, stage));
+            let mut screen = Screen {
+                subject: Some((0, PhotoId(1))),
+                asked: true,
+                player: Some(player.unwrap()),
+                ..Default::default()
+            };
+            let start = std::time::Instant::now();
+            // The first and the last picture, so that all textures had their turn.
+            let mut out = Vec::new();
+            for at in [None, Some(900)] {
+                if let Some(at) = at {
+                    screen.ask(VideoAsk::Play(true));
+                    while screen.state.position < at {
+                        screen.update(&gpu, &shrinker, 160.0, 0.01, true);
+                        let _ = gpu.device.poll(wgpu::PollType::Poll);
+                        assert!(start.elapsed().as_secs() < 60, "{:?}", screen.state);
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                while screen.frame.is_none() {
+                    screen.update(&gpu, &shrinker, 160.0, 0.01, true);
+                    assert!(start.elapsed().as_secs() < 60, "{:?}", screen.state);
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let frame = screen.frame.as_ref().unwrap();
+                out.push((read(&gpu, &frame.texture), screen.opened.len()));
+            }
+            (out, screen.state.decoder)
+        };
+        let (pixels, name) = first(None);
+        assert!(pixels.iter().all(|(_, opened)| *opened == 0), "{name}");
+        let card = memories_video::Card {
+            vendor: gpu.info.vendor,
+            device: gpu.info.device,
+        };
+        let (on_card, name) = first(Some(card));
+        assert!(on_card[1].1 > 1, "{name}: {}", on_card[1].1);
+        let apart = |a: &[u8], b: &[u8]| {
+            let colors = a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3);
+            colors.map(|(_, (a, b))| a.abs_diff(*b) as f32).sum::<f32>() / a.len() as f32
+        };
+        let same = apart(&pixels[0].0, &on_card[0].0);
+        assert!(same < 2.0, "{same} apart");
+        let other = apart(&on_card[1].0, &on_card[0].0);
+        assert!(other > 2.0, "it stands still: {other}");
+    }
+
+    #[cfg(windows)]
+    fn read(gpu: &Gpu, texture: &wgpu::Texture) -> Vec<u8> {
+        let (width, height) = (texture.width(), texture.height());
+        let row = (width * 4).next_multiple_of(256);
+        let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: (row * height) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit([encoder.finish()]);
+        buffer
+            .slice(..)
+            .map_async(wgpu::MapMode::Read, |result| result.unwrap());
+        gpu.device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
+        let mapped = buffer.slice(..).get_mapped_range().unwrap();
+        let rows = mapped.chunks(row as usize);
+        rows.flat_map(|line| line[..width as usize * 4].to_vec())
+            .collect()
     }
 
     #[test]

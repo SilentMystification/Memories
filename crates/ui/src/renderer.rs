@@ -867,10 +867,26 @@ fn pipelines(
 }
 
 const ORIGINAL: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+/// Its numbers as they are.
+const AS_STORED: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// An empty texture for a decoded photo, with room for smaller versions of it. `layers` is how
 /// many pictures it has.
 pub fn original_texture(gpu: &Gpu, width: u32, height: u32, layers: u32) -> wgpu::Texture {
+    texture_of(gpu, [width, height], layers, &[])
+}
+
+/// The same for videos. See [`Shrinker::bring`].
+pub fn video_texture(gpu: &Gpu, width: u32, height: u32) -> wgpu::Texture {
+    texture_of(gpu, [width, height], 1, &[AS_STORED])
+}
+
+fn texture_of(
+    gpu: &Gpu,
+    [width, height]: [u32; 2],
+    layers: u32,
+    view_formats: &[wgpu::TextureFormat],
+) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("original"),
         size: wgpu::Extent3d {
@@ -884,20 +900,49 @@ pub fn original_texture(gpu: &Gpu, width: u32, height: u32, layers: u32) -> wgpu
         format: ORIGINAL,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_DST
+            // To compare pictures.
+            | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
+        view_formats,
         texture_binding_view_dimension: None,
     })
 }
 
 /// Makes the smaller versions, without which a large photo would flicker when it
 /// is shown small.
-pub struct Shrinker(wgpu::util::TextureBlitter);
+pub struct Shrinker {
+    smaller: wgpu::util::TextureBlitter,
+    same: wgpu::util::TextureBlitter,
+}
 
 impl Shrinker {
     pub fn new(gpu: &Gpu) -> Self {
         let builder = wgpu::util::TextureBlitterBuilder::new(&gpu.device, ORIGINAL);
-        Self(builder.sample_type(wgpu::FilterMode::Linear).build())
+        Self {
+            smaller: builder.sample_type(wgpu::FilterMode::Linear).build(),
+            same: wgpu::util::TextureBlitter::new(&gpu.device, AS_STORED),
+        }
+    }
+
+    /// Copies a texture whose colors are in another order to a [`video_texture`] of the same
+    /// size. `done` is called once the card has read it.
+    pub fn bring(
+        &self,
+        gpu: &Gpu,
+        from: &wgpu::Texture,
+        to: &wgpu::Texture,
+        done: impl FnOnce() + Send + 'static,
+    ) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let to = to.create_view(&wgpu::TextureViewDescriptor {
+            format: Some(AS_STORED),
+            mip_level_count: Some(1),
+            ..Default::default()
+        });
+        let from = from.create_view(&Default::default());
+        self.same.copy(&gpu.device, &mut encoder, &from, &to);
+        encoder.on_submitted_work_done(done);
+        gpu.queue.submit([encoder.finish()]);
     }
 
     pub fn run(&self, gpu: &Gpu, texture: &wgpu::Texture) {
@@ -915,7 +960,7 @@ impl Shrinker {
         for layer in 0..texture.depth_or_array_layers() {
             for n in 1..texture.mip_level_count() {
                 let (from, to) = (level(n - 1, layer), level(n, layer));
-                self.0.copy(&gpu.device, &mut encoder, &from, &to);
+                self.smaller.copy(&gpu.device, &mut encoder, &from, &to);
             }
         }
         gpu.queue.submit([encoder.finish()]);

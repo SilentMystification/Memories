@@ -1,6 +1,7 @@
 //! GPU discovery and small helpers shared by compute code.
 
 mod compute;
+mod shared;
 
 pub use compute::{storage_buffer, Compute, Scan};
 use memories_log::warn;

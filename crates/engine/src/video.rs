@@ -94,7 +94,7 @@ fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(
                 stage.tell(|state| state.ended = false);
             }
             Next::Ask(Ask::Longest(new)) => longest = new.max(16),
-            Next::Ask(Ask::Volume(_)) => {}
+            Next::Ask(Ask::Volume(_) | Ask::Pixels) => {}
         }
     }
 }
@@ -221,6 +221,7 @@ mod tests {
     use super::*;
     use memories_testkit::photo::{jpeg, JpegSpec};
     use memories_testkit::video::avi;
+    use memories_video::Frame;
 
     /// Leaves out the segments with this name.
     fn without(jpeg: &[u8], name: u8) -> Vec<u8> {
@@ -324,6 +325,9 @@ mod tests {
             loop {
                 let picture = player.picture();
                 let same = picture.is_some_and(|picture| {
+                    let Frame::Pixels(picture) = picture else {
+                        panic!("nobody has asked for that");
+                    };
                     let pairs = picture.rgba.iter().zip(&expected.pixels);
                     let apart: u64 = pairs.map(|(a, b)| a.abs_diff(*b) as u64).sum();
                     picture.width == longest && apart < 3 * expected.pixels.len() as u64

@@ -16,6 +16,7 @@ unicode-bidi.workspace = true
 unicode-segmentation.workspace = true
 
 [dev-dependencies]
+memories-video.workspace = true
 memories-reading.workspace = true
 memories-faces.workspace = true
 memories-core.workspace = true

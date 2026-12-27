@@ -1168,9 +1168,11 @@ dependencies = [
 name = "memories-gpu"
 version = "0.2.0"
 dependencies = [
+ "ash",
  "memories-log",
  "pollster",
  "wgpu",
+ "windows",
 ]
 
 [[package]]
@@ -1296,6 +1298,7 @@ dependencies = [
  "memories-reading",
  "memories-testkit",
  "memories-thumbdb",
+ "memories-video",
  "png",
  "swash",
  "tempfile",

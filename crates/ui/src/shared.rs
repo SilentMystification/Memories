@@ -156,6 +156,12 @@ fn lightroom_news(news: &Lightroom) -> (String, String) {
 impl Shared {
     /// `format` is the format of the textures passed to [`Viewer::frame`].
     pub fn new(gpu: Gpu, engine: Engine, format: wgpu::TextureFormat) -> Self {
+        // Pictures of videos stay on this card if it can open them there.
+        let card = memories_engine::VideoCard {
+            vendor: gpu.info.vendor,
+            device: gpu.info.device,
+        };
+        memories_engine::draw_videos_with(gpu.opens_shared().then_some(card));
         // A phone has not enough memory for the largest photos.
         if !cfg!(any(target_os = "android", target_os = "ios")) {
             engine.set_largest_original(gpu.device.limits().max_texture_dimension_2d);
