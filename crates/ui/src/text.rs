@@ -1085,10 +1085,11 @@ pub fn erase_last(text: &mut String) {
 /// Takes the last word away, and the spaces after it.
 pub fn erase_word(text: &mut String) {
     let word = text.trim_end();
-    let start = word.rfind(char::is_whitespace);
-    let start = start.map_or(0, |at| {
-        at + word[at..].chars().next().map_or(0, char::len_utf8)
-    });
+    let after = |at: usize| at + word[at..].chars().next().map_or(0, char::len_utf8);
+    let start = word.rfind(char::is_whitespace).map_or(0, after);
+    // In `camera:sony`, first what is looked for, and then where.
+    let filter = word[start..].find(':').map(|at| start + at + 1);
+    let start = filter.filter(|at| *at < word.len()).unwrap_or(start);
     text.truncate(start);
 }
 
@@ -1098,16 +1099,40 @@ mod tests {
 
     #[test]
     fn a_word_goes_at_once() {
-        let mut text = "near:rome,50km  sommer \u{3000}日本 ".to_owned();
-        for expected in [
-            "near:rome,50km  sommer \u{3000}",
-            "near:rome,50km  ",
-            "",
-            "",
-        ] {
-            erase_word(&mut text);
-            assert_eq!(text, expected);
-        }
+        let after = |text: &str| {
+            let mut text = text.to_owned();
+            let mut all = Vec::new();
+            while !text.is_empty() {
+                erase_word(&mut text);
+                all.push(text.clone());
+            }
+            all
+        };
+        assert_eq!(
+            after("near:rome,50km  sommer \u{3000}日本 "),
+            [
+                "near:rome,50km  sommer \u{3000}",
+                "near:rome,50km  ",
+                "near:",
+                "",
+            ]
+        );
+        // What is looked for, and where, one after the other.
+        assert_eq!(after("text:ramen"), ["text:", ""]);
+        // In quotes as well.
+        assert_eq!(
+            after("camera:\"Sony A7 IV\" ramen"),
+            [
+                "camera:\"Sony A7 IV\" ",
+                "camera:\"Sony A7 ",
+                "camera:\"Sony ",
+                "camera:",
+                "",
+            ]
+        );
+        let mut none = String::new();
+        erase_word(&mut none);
+        assert_eq!(none, "");
     }
 
     /// With everything that the texts need, as far as this computer has it.

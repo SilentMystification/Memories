@@ -530,6 +530,25 @@ fn a_photo_fills_the_window_with_one_key() {
     assert!((filled(&test, 4) - side).abs() < 1.0);
 }
 
+/// Control can stay held down meanwhile.
+#[test]
+fn control_and_delete_take_one_word_of_the_search_at_a_time() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    test.input(Input::Text("camera:nobody text:ramen".into()));
+    let control = |control| Input::Modifiers {
+        shift: false,
+        control,
+    };
+    test.input(control(true));
+    for left in ["camera:nobody text:", "camera:nobody ", "camera:", ""] {
+        test.input(Input::Key(Key::EraseWord));
+        test.until(left, |t| t.viewer.scene().search.trim() == left.trim());
+    }
+    test.input(control(false));
+}
+
 #[test]
 fn badges_fade_with_the_zoom() {
     let Some(mut test) = Test::new() else { return };
