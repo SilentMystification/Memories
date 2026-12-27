@@ -9,8 +9,8 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS, TEXT_MODEL};
 use memories_engine::{
-    Backup, Card, Criterion, ExportChoices, FolderId, Preferences, Progress, Reason, Settings,
-    Snapshot, Spread, ThumbSize,
+    Backup, Card, Criterion, ExportChoices, FolderId, ImportFolders, Preferences, Progress, Reason,
+    Settings, Snapshot, Spread, ThumbSize,
 };
 use memories_log::{LevelFilter, Levels};
 use std::path::{Path, PathBuf};
@@ -190,6 +190,8 @@ const ASK_CAMERAS: Id = 4106;
 const CAMERAS: Id = 1 << 22;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
+/// One for each of [`ImportFolders::ALL`].
+const IMPORT_FOLDERS: Id = 4110;
 const CONSOLIDATE: Id = 1660;
 const RESOLVE: Id = 1661;
 const MERGES: Id = 1763;
@@ -1144,6 +1146,24 @@ impl Panel {
                         change = Some(Change::PickImports);
                     }
                     y += target + gap;
+                    let text = "Folders in it for photos of cameras, and for single files";
+                    ui.label(text, left, y + 8.0 * s, width, 13.0, 0.85);
+                    y += 22.0 * s;
+                    for (i, folders) in ImportFolders::ALL.into_iter().enumerate() {
+                        let rect = Rect::new(left, y, width, 52.0 * s);
+                        let ([name, example], on) =
+                            (folders.texts(), preferences.folders == folders);
+                        let id = IMPORT_FOLDERS + i as Id;
+                        if ui.checkbox_with_note(id, rect, name, example, on) && !on {
+                            let mut new = preferences.clone();
+                            new.folders = folders;
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += rect.h + 2.0 * s;
+                    }
+                    let text = "Folders that you import keep their names. Files keep theirs too";
+                    ui.label(text, left, y + 8.0 * s, width, 12.0, 0.7);
+                    y += 28.0 * s;
                     let rect = Rect::new(left, y, width, target);
                     let label = "Consolidate Library";
                     let (note, possible) = outside_text(shared);

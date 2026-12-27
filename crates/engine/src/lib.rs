@@ -51,7 +51,7 @@ mod work;
 pub const CATALOG_FORMAT: i64 = memories_catalog::Catalog::FORMAT;
 
 pub use album::{Album, AlbumPhoto};
-pub use bring::{Bring, Brought};
+pub use bring::{Bring, Brought, ImportFolders};
 pub use cameras::{Camera, CameraRule};
 pub use clock::{parse_time, shift_text, time_text};
 pub use drives::Search as OriginalSearch;
@@ -216,6 +216,8 @@ pub struct Preferences {
     pub skipped: Vec<String>,
     /// Where photos are copied or moved to, if the user has chosen a place.
     pub library: Option<PathBuf>,
+    /// Folders in it for what comes from cameras.
+    pub folders: ImportFolders,
     /// Another folder that gets each backup too, best on another disk.
     pub backup: Option<PathBuf>,
     pub export: ExportChoices,
@@ -303,6 +305,7 @@ impl Default for Preferences {
             spared_gpus: Vec::new(),
             skipped: Vec::new(),
             library: None,
+            folders: ImportFolders::default(),
             backup: None,
             export: ExportChoices::default(),
             log: Levels::OFF,

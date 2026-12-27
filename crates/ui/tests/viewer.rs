@@ -7097,6 +7097,17 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
     let mut new = test.shared.preferences().clone();
     new.library = Some(library.clone());
     test.shared.change_preferences(new);
+    // The last of the choices leaves the folders as they are.
+    const SAME: u64 = 4113;
+    test.tap_control(Touch, SETTINGS);
+    test.rest();
+    test.tap_control(Mouse, 82);
+    test.tap_control(Touch, SAME - 1);
+    test.tap_control(Mouse, SAME);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    let same = memories_engine::ImportFolders::Same;
+    assert_eq!(test.shared.preferences().folders, same);
     let card = test.photos.parent().unwrap().join("card/DCIM");
     let camera = |id: &str| memories_engine::Camera {
         id: id.into(),

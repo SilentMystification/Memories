@@ -147,7 +147,11 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
 | Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
-| Choose many photos: draw around them, or tap them | button, then a finger | button, then the mouse | L |
+| Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it and a finger; they add | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
+| Choose single photos, or a range | tap them while the button is on | Ctrl+click; Shift+click from the last one | |
+| Take photos away; choose all; the others instead | buttons below the one for choosing | the same | Ctrl+A, Ctrl+I |
+| What a button does | hold a finger on it | rest on it | |
+| Copy the text in a photo | "Copy the text in it" in its menu | the same | |
 | Pick, reject; the same again undoes it | menu | menu | P, X. With an open photo it goes on to the next |
 | Turn or flip photos | menu | menu | R, Shift+R |
 | Crop, straighten, light and colors of a photo | "Crop, turn and colors…" in the menu | the same | C; then Tab, left and right; R turns, Space compares, Enter is done, Escape cancels |
@@ -163,8 +167,8 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | A |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
-| Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | S, then Tab |
-| What came with an import; set a camera or date | "What came with each import" in the settings; it opens by itself in large windows | the same | S, then Tab |
+| Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | the comma key, then Tab |
+| What came with an import; set a camera or date | "What came with each import" in the settings; it opens by itself in large windows | the same | the comma key, then Tab |
 | Rename a group that the user made | menu | menu | F2, for the one under the mouse or that of the selected photo |
 | A color for the title of a group; the same again takes it away | dots in its menu | the same | |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
@@ -175,12 +179,12 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Add the selected or open photo to a group | menu | menu | G |
 | Undo, do it again | top of the settings | top of the settings | Ctrl+Z, Ctrl+Y or Ctrl+Shift+Z |
 | Next tab, close tab | the bar | the bar | Ctrl+Tab, Ctrl+W |
-| Back up, go back to a backup | "Backup" in the settings | the same | S, then Tab |
-| Import from Lightroom, once or linked | button in the settings, or drop the catalog | the same | S, then Tab |
-| Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | S, then Tab |
+| Back up, go back to a backup | "Backup" in the settings | the same | the comma key, then Tab |
+| Import from Lightroom, once or linked | button in the settings, or drop the catalog | the same | the comma key, then Tab |
+| Add files and folders: show, copy or move them | "Import photos" in the settings | drop them onto the window | the comma key, then Tab |
 | Show everything | button | button | Home |
 | Export as JPEG or PNG | long press | right click | M |
-| Settings, add folder, rescan, find duplicates | buttons | buttons | S, O, F5, D |
+| Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O, F5, D |
 | Full screen | | | F11 or F |
 | Debug overlay | "System" in the settings | the same | F3 |
 | Record the speed; the same again saves it | "System" in the settings | the same | F4 |

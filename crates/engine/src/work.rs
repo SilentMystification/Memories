@@ -1,7 +1,7 @@
 //! Jobs that run on scheduler workers.
 
 use crate::album::{self, Album, AlbumPhoto};
-use crate::bring::{self, Bring, Brought, Shot};
+use crate::bring::{self, Bring, Brought, ImportFolders, Shot};
 use crate::cameras::{self, Camera, Copied};
 use crate::coordinator::Command;
 use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
@@ -143,7 +143,8 @@ pub(crate) enum Work {
     Metadata(FolderId, Vec<FoundFile>, Batch),
     /// Lists what has to be done to add these files and folders.
     /// With the process that has begun it, if that was an earlier one.
-    Plan(Vec<PathBuf>, Bring, PathBuf, Option<u32>),
+    /// The last one is a process that has not finished it.
+    Plan(Vec<PathBuf>, (Bring, ImportFolders), PathBuf, Option<u32>),
     /// Removes what a process has left incomplete in this folder.
     ClearUp(PathBuf, u32),
     /// Copies these photos, or moves them.
@@ -561,7 +562,8 @@ impl Context {
                 self.done(Command::MetadataRead(files.len(), result));
             }
             Work::ClearUp(folder, process) => unfinished::clear(folder, *process),
-            Work::Plan(paths, how, into, before) => {
+            Work::Plan(paths, by, into, before) => {
+                let how = &by.0;
                 let mut paths = paths.clone();
                 if before.is_some() {
                     if how.removes() {
@@ -595,7 +597,7 @@ impl Context {
                     let nothing = Brought::default();
                     self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
                 } else {
-                    let (mut shots, result) = bring::plan(paths, into, &cancelled, &|count| {
+                    let (mut shots, result) = bring::plan(paths, into, *by, &cancelled, &|count| {
                         self.found.fetch_add(count, Relaxed);
                     });
                     if *how == Bring::Camera {
@@ -605,6 +607,9 @@ impl Context {
                         let folders: HashSet<&Path> = shots.iter().map(Shot::directory).collect();
                         for folder in folders {
                             unfinished::clear(folder, *process);
+                        }
+                        for folder in bring::dated_folders(into) {
+                            unfinished::clear(&folder, *process);
                         }
                     }
                     self.done(Command::Planned(*how, into.clone(), shots, result));
@@ -641,7 +646,7 @@ impl Context {
                         if matches!(how, Bring::Move | Bring::Gather) {
                             self.note_contents(shot, &snapshot);
                         }
-                        let brought = bring::bring(shot, *how, &known);
+                        let brought = bring::bring(&shot.placed(), *how, &known);
                         if *how == Bring::Camera && brought.failed == 0 {
                             self.note_copied(shot);
                         }

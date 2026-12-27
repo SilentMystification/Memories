@@ -101,7 +101,7 @@ fn use_all(c: &Catalog) {
         came: crate::Came::Added,
     };
     c.import_photos(a, vec![photo("4")], batch).wait().unwrap();
-    c.finish_imports().wait().unwrap();
+    c.finish_imports(0).wait().unwrap();
     let fact = crate::Fact {
         device: Some(c.device("New".into()).wait().unwrap()),
         taken: Some(1),

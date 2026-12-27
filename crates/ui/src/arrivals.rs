@@ -120,6 +120,14 @@ impl Arrivals {
             Came::Found => "found in folders of the library",
         });
         self.about = format!("{} {how}", counted(count, "photo"));
+        // Its beginning is in the title already.
+        let ended = import.and_then(|import| Some((import.at, import.ended?)));
+        if let Some((from, to)) = ended.filter(|(from, to)| from / 60 != to / 60) {
+            let (from, to) = (time_text(from), time_text(to));
+            let same_day = from.split(' ').next() == to.split(' ').next();
+            let to = to.split(' ').nth(1).filter(|_| same_day).unwrap_or(&to);
+            self.about += &format!(", until {to}");
+        }
     }
 
     pub fn groups(&self) -> &[ImportGroup] {

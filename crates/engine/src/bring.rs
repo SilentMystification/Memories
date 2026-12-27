@@ -4,7 +4,7 @@
 //! of Memories that can take a photo away from where it was. It does so only if the user
 //! has just asked for exactly that, and by these rules:
 //!
-//! - Nothing is ever replaced. A name that is taken gets a number.
+//! - Nothing is ever replaced. If a name is taken, the camera is added to it, or a number.
 //! - An original is removed only after its copy was read back and is the same, or
 //!   if both names lead to the same file on the disk.
 //! - A photo that is in the library folder already, under whatever name, is not put
@@ -13,6 +13,7 @@
 //!   programs keep beside a photo under the same name.
 
 use crate::gather::is_one_file;
+use crate::onthisday::civil;
 use memories_ingest::is_photo;
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -42,6 +43,73 @@ impl Bring {
     /// The originals go once their copies were compared.
     pub(crate) fn removes(self) -> bool {
         matches!(self, Self::Move | Self::Gather)
+    }
+}
+
+/// Folders for what comes from cameras, and for single files. Folders that the user adds keep
+/// their names and everything inside its place, because these say more than a date.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImportFolders {
+    /// 2026/2026-12-27
+    #[default]
+    Date,
+    /// 2026/2026-12-27/Canon-EOS-R5
+    DateCamera,
+    /// Canon-EOS-R5/2026/2026-12-27
+    CameraDate,
+    /// Those of the camera, and none for single files.
+    Same,
+}
+
+impl ImportFolders {
+    pub const ALL: [Self; 4] = [Self::Date, Self::DateCamera, Self::CameraDate, Self::Same];
+
+    /// What it is and an example, for the user.
+    pub fn texts(self) -> [&'static str; 2] {
+        match self {
+            Self::Date => ["By date", "2026/2026-12-27"],
+            Self::DateCamera => ["By date and camera", "2026/2026-12-27/Canon-EOS-R5"],
+            Self::CameraDate => ["By camera and date", "Canon-EOS-R5/2026/2026-12-27"],
+            Self::Same => ["As they are on the camera", "DCIM/100CANON"],
+        }
+    }
+
+    /// For the catalog.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Date => "date",
+            Self::DateCamera => "date-camera",
+            Self::CameraDate => "camera-date",
+            Self::Same => "same",
+        }
+    }
+
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|own| own.name() == name)
+    }
+
+    /// The folders for a photo that was taken on this day since 1970, inside of the library.
+    fn path(self, day: i64, camera: Option<&str>) -> PathBuf {
+        let (year, month, day) = civil(day);
+        let date = PathBuf::from(format!("{year:04}/{year:04}-{month:02}-{day:02}"));
+        let camera = || folder_name(camera.unwrap_or_default());
+        match self {
+            Self::Same => PathBuf::new(),
+            Self::Date => date,
+            Self::DateCamera => date.join(camera()),
+            Self::CameraDate => Path::new(&camera()).join(date),
+        }
+    }
+}
+
+/// A name without spaces that every system allows for a file or a folder. What a file says about its camera can be
+/// anything.
+fn folder_name(camera: &str) -> String {
+    let allowed = |c: char| !c.is_control() && !"/\\:*?\"<>|".contains(c);
+    let name: String = camera.chars().filter(|c| allowed(*c)).take(60).collect();
+    match name.trim_matches(|c: char| c == '.' || c.is_whitespace()) {
+        "" => "Unknown-camera".into(),
+        name => name.split_whitespace().collect::<Vec<_>>().join("-"),
     }
 }
 
@@ -77,6 +145,8 @@ pub(crate) struct Shot {
     files: Vec<PathBuf>,
     /// Where they go.
     directory: PathBuf,
+    /// Instead of that, they get folders of this kind in this one.
+    sorted: Option<(ImportFolders, PathBuf)>,
     /// Common beginning of the names.
     stem: String,
     /// Files that seem to be the same shot once more, from another folder.
@@ -86,6 +156,41 @@ pub(crate) struct Shot {
 impl Shot {
     pub fn directory(&self) -> &Path {
         &self.directory
+    }
+
+    /// The same with the folder where it goes. That is known only once its files were read.
+    pub fn placed(&self) -> Self {
+        let mut out = self.clone();
+        if let Some((folders, into)) = out.sorted.take() {
+            out.directory = into.join(out.folders(folders));
+        }
+        out.twins = out.twins.iter().map(Self::placed).collect();
+        out
+    }
+
+    /// What took it, as a part of a name.
+    fn camera(&self) -> Option<String> {
+        let read = |file| memories_ingest::read_metadata(file).ok()?.device;
+        Some(folder_name(&self.photo_files().find_map(read)?))
+    }
+
+    fn folders(&self, folders: ImportFolders) -> PathBuf {
+        let (mut taken, mut camera) = (None, None);
+        for file in self.photo_files() {
+            if let Ok(found) = memories_ingest::read_metadata(file) {
+                taken = taken.or(found.taken);
+                camera = camera.or(found.device);
+            }
+        }
+        // The first years of photography, and what nobody means.
+        let real = |time: &i64| (-4_000_000_000..10_000_000_000).contains(time);
+        let written = || {
+            let times = self.files.iter().filter_map(|file| file.metadata().ok());
+            let first = times.map(|info| memories_ingest::modified(&info)).min();
+            memories_video::time::here(first.unwrap_or(0) / 1_000_000_000)
+        };
+        let taken = taken.filter(real).unwrap_or_else(written);
+        folders.path(taken.div_euclid(86_400), camera.as_deref())
     }
 
     pub fn photos(&self) -> usize {
@@ -220,12 +325,37 @@ fn different(paths: &[PathBuf]) -> Vec<&PathBuf> {
     listed.map(|(path, _)| path).collect()
 }
 
-/// Lists what has to be copied into `into`. Folders keep their names and
-/// everything inside them its place. `counted` hears how many photos were found, a folder
-/// at a time.
+/// Whether cameras make folders below this one, whose names say nothing to people.
+fn is_of_camera(folder: &Path) -> bool {
+    let mut parts = folder.components();
+    parts.any(|part| part.as_os_str().eq_ignore_ascii_case("DCIM"))
+}
+
+/// The folders in the library that hold photos by date, at whatever place in `folders`.
+pub(crate) fn dated_folders(into: &Path) -> Vec<PathBuf> {
+    /// A camera, a year, a day, a camera.
+    const DEEPEST: usize = 3;
+    let inside = |folder: &Path| {
+        let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+        let folders = entries.filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()));
+        folders.map(|entry| entry.path()).collect::<Vec<_>>()
+    };
+    let mut out = Vec::new();
+    let mut open = inside(into);
+    for _ in 0..DEEPEST {
+        open = open.iter().flat_map(|folder| inside(folder)).collect();
+        out.extend(open.iter().cloned());
+    }
+    out
+}
+
+/// Lists what has to be copied into `into`. Folders keep their names and everything inside
+/// them its place, except those of cameras, for which `folders` says it. `counted` hears how
+/// many photos were found, a folder at a time.
 pub(crate) fn plan(
     paths: &[PathBuf],
     into: &Path,
+    (how, folders): (Bring, ImportFolders),
     cancelled: &dyn Fn() -> bool,
     counted: &dyn Fn(usize),
 ) -> (Vec<Shot>, Brought) {
@@ -250,7 +380,9 @@ pub(crate) fn plan(
             single.entry(parent.into()).or_default().push(path.clone());
         }
     }
-    let mut take = |files: Vec<PathBuf>, directory: &Path, result: &mut Brought| {
+    let by_date =
+        !matches!(how, Bring::Gather | Bring::Reference) && folders != ImportFolders::Same;
+    let mut take = |files: Vec<PathBuf>, directory: &Path, sorted: bool, result: &mut Brought| {
         let mut shots: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
         let mut companions = Vec::new();
         for file in files {
@@ -287,6 +419,7 @@ pub(crate) fn plan(
             out.push(Shot {
                 stem: stem(first.unwrap_or_default()).to_owned(),
                 directory: directory.to_owned(),
+                sorted: (sorted && by_date).then(|| (folders, into.to_owned())),
                 files,
                 twins: Vec::new(),
             });
@@ -298,7 +431,7 @@ pub(crate) fn plan(
             result.known += files.len();
             continue;
         }
-        take(files, into, &mut result);
+        take(files, into, true, &mut result);
     }
     while let Some((from, to)) = pending.pop() {
         if cancelled() {
@@ -332,7 +465,8 @@ pub(crate) fn plan(
                 _ => {}
             }
         }
-        take(files, &to, &mut result);
+        let sorted = how == Bring::Camera || to.strip_prefix(into).is_ok_and(is_of_camera);
+        take(files, &to, sorted, &mut result);
     }
     (find_twins(out, cancelled), result)
 }
@@ -425,14 +559,21 @@ fn bring_files(shot: &Shot, remove: bool, every: bool) -> io::Result<(bool, Vec<
     fs::create_dir_all(&shot.directory)?;
     let mut made: HashSet<PathBuf> = HashSet::new();
     let (mut number, mut new) = (1, false);
+    // Only read if it is needed.
+    let mut camera: Option<Option<String>> = None;
     let targets = 'free: loop {
         let mut targets = Vec::new();
+        let stem = match number {
+            1 => shot.stem.clone(),
+            n => match camera.get_or_insert_with(|| shot.camera()) {
+                Some(camera) if n == 2 => format!("{}_{camera}", shot.stem),
+                Some(camera) => format!("{}_{camera}_{}", shot.stem, n - 1),
+                None => format!("{}_{n}", shot.stem),
+            },
+        };
         for file in &shot.files {
             let end = shot.end(file)?;
-            let name = match number {
-                1 => format!("{}{end}", shot.stem),
-                n => format!("{} ({n}){end}", shot.stem),
-            };
+            let name = format!("{stem}{end}");
             let target = shot.directory.join(name);
             let there = match target.symlink_metadata() {
                 Ok(info)
@@ -580,7 +721,7 @@ mod tests {
                     pending.push(path);
                 } else {
                     let name = path.strip_prefix(root).unwrap().to_str().unwrap();
-                    let text = fs::read_to_string(&path).unwrap();
+                    let text = String::from_utf8_lossy(&fs::read(&path).unwrap()).into_owned();
                     out.push((name.replace('\\', "/"), text));
                 }
             }
@@ -596,11 +737,107 @@ mod tests {
 
     fn run(paths: &[PathBuf], into: &Path, remove: bool) -> Brought {
         let how = if remove { Bring::Move } else { Bring::Copy };
-        let (shots, mut result) = plan(paths, into, &|| false, &|_| {});
+        let by = (how, ImportFolders::Same);
+        let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {});
         shots
             .iter()
             .for_each(|shot| result.add(bring(shot, how, &[])));
         result
+    }
+
+    #[test]
+    fn photos_of_cameras_get_folders_by_date() {
+        use memories_testkit::exif::Exif;
+        use memories_testkit::photo::{jpeg, JpegSpec};
+        let dir = tempfile::tempdir().unwrap();
+        let (desk, into) = (dir.path().join("desk"), dir.path().join("Library"));
+        let photo = |taken: &str, model: &str| {
+            jpeg(&JpegSpec {
+                width: 16,
+                height: 16,
+                exif: Some(Exif {
+                    make: "",
+                    model,
+                    taken,
+                    orientation: 1,
+                    gps: None,
+                    shot: None,
+                }),
+                ..Default::default()
+            })
+        };
+        let put = |path: &str, bytes: Vec<u8>| {
+            let path = desk.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        };
+        put("DCIM/100/a.jpg", photo("2024:06:03 23:59:59", "R5"));
+        put("DCIM/100/a.xmp", b"stars".to_vec());
+        // Another one with its name, on the same day.
+        put("DCIM/101/a.jpg", photo("2024:06:03 08:00:00", "R5"));
+        put("DCIM/101/b.jpg", photo("2023:12:31 08:00:00", "../X: 1"));
+        put("Beach/c.jpg", photo("2020:01:01 08:00:00", "R5"));
+        put("d.jpg", photo("2020:01:01 08:00:00", ""));
+        let paths = ["DCIM", "Beach", "d.jpg"].map(|name| desk.join(name));
+        let expected = [
+            (
+                ImportFolders::Date,
+                [
+                    "2020/2020-01-01/d.jpg",
+                    "2023/2023-12-31/b.jpg",
+                    "2024/2024-06-03/a.jpg",
+                ],
+            ),
+            (
+                ImportFolders::DateCamera,
+                [
+                    "2020/2020-01-01/Unknown-camera/d.jpg",
+                    "2023/2023-12-31/X-1/b.jpg",
+                    "2024/2024-06-03/R5/a.jpg",
+                ],
+            ),
+            (
+                ImportFolders::CameraDate,
+                [
+                    "R5/2024/2024-06-03/a.jpg",
+                    "Unknown-camera/2020/2020-01-01/d.jpg",
+                    "X-1/2023/2023-12-31/b.jpg",
+                ],
+            ),
+            (
+                ImportFolders::Same,
+                ["DCIM/100/a.jpg", "DCIM/101/b.jpg", "d.jpg"],
+            ),
+        ];
+        for (folders, names) in expected {
+            let by = (Bring::Copy, folders);
+            let (shots, _) = plan(&paths, &into, by, &|| false, &|_| {});
+            let mut result = Brought::default();
+            for shot in &shots {
+                result.add(bring(&shot.placed(), Bring::Copy, &[]));
+            }
+            assert_eq!((result.photos, result.failed), (5, 0), "{folders:?}");
+            let all: Vec<String> = tree(&into).into_iter().map(|(name, _)| name).collect();
+            assert_eq!(all.len(), 6);
+            // The camera tells two with the same name apart.
+            let second = |name: &&String| name.ends_with("/a_R5.jpg");
+            let count = all.iter().filter(second).count();
+            assert_eq!(count, (folders != ImportFolders::Same) as usize, "{all:?}");
+            for name in names {
+                assert!(all.iter().any(|other| other == name), "{name} in {all:?}");
+                // Where something unfinished is looked for after a crash.
+                let folder = into.join(name);
+                let folder = folder.parent().unwrap().to_owned();
+                if folders != ImportFolders::Same {
+                    assert!(dated_folders(&into).contains(&folder));
+                }
+            }
+            assert!(all.contains(&"Beach/c.jpg".into()), "{all:?}");
+            // Its settings stay beside it, under the same name.
+            let stars = all.iter().find(|name| name.ends_with(".xmp")).unwrap();
+            assert!(all.contains(&stars.replace(".xmp", ".jpg")));
+            fs::remove_dir_all(&into).unwrap();
+        }
     }
 
     #[test]
@@ -644,7 +881,8 @@ mod tests {
         write(&card.join("1.arw"), "raw sand");
         write(&card.join("2.jpg"), "sand");
         write(&card.join("2.arw"), "wet sand");
-        let (shots, _) = plan(std::slice::from_ref(&card), &into, &|| false, &|_| {});
+        let by = (Bring::Move, ImportFolders::Same);
+        let (shots, _) = plan(std::slice::from_ref(&card), &into, by, &|| false, &|_| {});
         let mut result = Brought::default();
         for shot in &shots {
             result.add(bring(shot, Bring::Move, std::slice::from_ref(&old)));
@@ -664,6 +902,7 @@ mod tests {
         let shot = Shot {
             files: vec![old.clone()],
             directory: into.join("2019"),
+            sorted: None,
             stem: "Beach".into(),
             twins: Vec::new(),
         };
@@ -727,7 +966,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let into = dir.path().join("Library");
         write(&into.join("a.jpg"), "old");
-        write(&into.join("a (2).jpg"), "older");
+        write(&into.join("a_2.jpg"), "older");
         let from = dir.path().join("a.jpg");
         write(&from, "new");
         write(&dir.path().join("a.arw"), "raw");
@@ -736,10 +975,10 @@ mod tests {
         assert_eq!((result.photos, result.failed), (2, 0));
         let all = [
             // The files of one shot keep a common name.
-            ("a (2).jpg", "older"),
-            ("a (3).arw", "raw"),
-            ("a (3).jpg", "new"),
             ("a.jpg", "old"),
+            ("a_2.jpg", "older"),
+            ("a_3.arw", "raw"),
+            ("a_3.jpg", "new"),
         ];
         assert_eq!(tree(&into), files(&all));
         assert!(!from.exists());
@@ -813,7 +1052,8 @@ mod tests {
         // The same picture is there already, under the same name.
         write(&into.join("desk/a.jpg"), "same");
         let gather = |paths: &[PathBuf], known: &[PathBuf]| {
-            let (shots, mut result) = plan(paths, &into, &|| false, &|_| {});
+            let by = (Bring::Move, ImportFolders::Same);
+            let (shots, mut result) = plan(paths, &into, by, &|| false, &|_| {});
             let all = shots.iter();
             all.for_each(|shot| result.add(bring(shot, Bring::Gather, known)));
             result
@@ -823,16 +1063,16 @@ mod tests {
         assert_eq!((result.photos, result.known, result.failed), (4, 0, 0));
         assert!(tree(&desk).is_empty());
         let expected = [
-            ("desk/a (2).arw", "raw"),
-            ("desk/a (2).jpg", "same"),
             ("desk/a.jpg", "same"),
+            ("desk/a_2.arw", "raw"),
+            ("desk/a_2.jpg", "same"),
             ("desk/again/a.jpg", "same"),
             ("desk/again/b.jpg", "same"),
         ];
         assert_eq!(tree(&into), files(&expected));
         // Interrupted between the new name and the end of the old one.
         std::fs::create_dir_all(&desk).unwrap();
-        std::fs::hard_link(into.join("desk/a (2).arw"), desk.join("a (2).arw")).unwrap();
+        std::fs::hard_link(into.join("desk/a_2.arw"), desk.join("a_2.arw")).unwrap();
         gather(std::slice::from_ref(&desk), &[]);
         assert_eq!(tree(&into), files(&expected), "no second copy");
         assert!(tree(&desk).is_empty());
@@ -854,6 +1094,6 @@ mod tests {
         write(&original, "b");
         std::os::unix::fs::symlink(&original, into.join("b.jpg")).unwrap();
         run(std::slice::from_ref(&original), &into, true);
-        assert_eq!(fs::read_to_string(into.join("b (2).jpg")).unwrap(), "b");
+        assert_eq!(fs::read_to_string(into.join("b_2.jpg")).unwrap(), "b");
     }
 }

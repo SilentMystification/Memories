@@ -1386,7 +1386,15 @@ fn photos_that_came_together_are_one_import() {
     put(&catalog, a, &["1", "2"], 1);
     put(&catalog, b, &["3"], 1);
     assert_eq!(imports(&catalog), (vec![0, 1, 1, 1], vec![1001]));
-    catalog.finish_imports().wait().unwrap();
+    let ended = |catalog: &Catalog| {
+        let snapshot = catalog.snapshot();
+        let times = snapshot.imports.iter().map(|import| import.ended);
+        times.collect::<Vec<_>>()
+    };
+    assert_eq!(ended(&catalog), [None], "it goes on");
+    catalog.finish_imports(1002).wait().unwrap();
+    catalog.finish_imports(5000).wait().unwrap();
+    assert_eq!(ended(&catalog), [Some(1002)]);
     // A changed file stays in its import, and alone makes no new one.
     put(&catalog, a, &["1"], 2);
     assert_eq!(imports(&catalog).1, [1001]);
@@ -1394,6 +1402,7 @@ fn photos_that_came_together_are_one_import() {
     let expected = (vec![0, 1, 1, 1, 2], vec![1001, 1003]);
     assert_eq!(imports(&catalog), expected);
     drop(catalog);
+    assert_eq!(ended(&Catalog::open(&path).unwrap()), [Some(1002), None]);
 
     // It was interrupted, and goes on for the same folder.
     let catalog = Catalog::open(&path).unwrap();

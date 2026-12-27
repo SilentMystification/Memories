@@ -4318,6 +4318,9 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     ui.until("the question", |ui| ui.cameras.len() == 1);
     let (camera, count) = ui.cameras[0].clone();
     assert_eq!((camera.name.as_str(), count), ("Disk card", 3));
+    let mut as_there = ui.preferences.clone().unwrap();
+    as_there.folders = memories_engine::ImportFolders::Same;
+    ui.engine.set_preferences(as_there.clone());
     let before = listing(&disks.at("e/DCIM/100MSDCF"));
     ui.engine
         .bring(camera.folders.clone(), Bring::Camera, library.clone());
@@ -4340,7 +4343,7 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     let copy = library.join("DCIM/100MSDCF/DSC00001.jpg");
     fs::remove_file(&copy).unwrap();
     write_photo(&card(9), 9, 1);
-    let mut preferences = ui.preferences.clone().unwrap();
+    let mut preferences = as_there;
     preferences.cameras = vec![memories_engine::CameraRule {
         id: "card".into(),
         name: "Mine".into(),
@@ -4353,6 +4356,25 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     assert!(!copy.exists() && library.join("DCIM/100MSDCF/DSC00009.jpg").exists());
     assert!(ui.cameras.is_empty());
 
+    // By date, as usual.
+    preferences.folders = Default::default();
+    ui.engine.set_preferences(preferences.clone());
+    disks.plug("card", "g", "drawer");
+    write_photo(&card(10), 10, 1);
+    // Until it is noticed that it is gone.
+    let start = Instant::now();
+    ui.until("a while", |_| start.elapsed() > Duration::from_secs(4));
+    disks.plug("card", "drawer", "g");
+    ui.until("copied by itself again", |ui| ui.brought.len() == 3);
+    let names: Vec<String> = listing(&library)
+        .into_iter()
+        .map(|(path, _)| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let new = names.iter().find(|name| name.ends_with("DSC00010.jpg"));
+    let folders: Vec<&str> = new.unwrap().rsplit('/').skip(1).take(2).collect();
+    assert!(folders[0].starts_with(folders[1]), "{names:?}");
+    assert_eq!((folders[0].len(), folders[1].len()), (10, 4));
+
     // Another one is ignored.
     write_photo(&disks.at("drawer2/DCIM/a.jpg"), 20, 1);
     preferences.cameras[0].id = "phone".into();
@@ -4361,7 +4383,7 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     disks.plug("phone", "drawer2", "h");
     let start = Instant::now();
     ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
-    assert!(ui.cameras.is_empty() && ui.brought.len() == 2);
+    assert!(ui.cameras.is_empty() && ui.brought.len() == 3);
 }
 
 #[test]

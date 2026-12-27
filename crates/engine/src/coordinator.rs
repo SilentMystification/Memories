@@ -1,6 +1,6 @@
 //! The thread that owns the engine's state and decides what to do next.
 
-use crate::bring::{Bring, Brought, Shot};
+use crate::bring::{Bring, Brought, ImportFolders, Shot};
 use crate::cameras::{self, Camera};
 use crate::disk::real_path;
 use crate::drives::{Search as OriginalSearch, Seen};
@@ -1023,6 +1023,9 @@ fn load_preferences(catalog: &Catalog) -> Preferences {
     };
     (out.silenced, out.skipped) = (list("silenced"), list("skipped"));
     out.screens = list("screens");
+    let folders = get("import_folders");
+    let folders = folders.and_then(|name| ImportFolders::from_name(&name));
+    out.folders = folders.unwrap_or_default();
     out.spared_gpus = list("spared_gpus");
     out.drawing_gpu = get("drawing_gpu").unwrap_or_default();
     if let Some(path) = get("library").filter(|path| !path.is_empty()) {
@@ -3161,6 +3164,7 @@ impl Coordinator {
             ("skipped", new.skipped.join("\n")),
             ("library", text(&new.library)),
             ("backup", text(&new.backup)),
+            ("import_folders", new.folders.name().into()),
             ("drawing_gpu", new.drawing_gpu.clone()),
             ("spared_gpus", new.spared_gpus.join("\n")),
         ];
@@ -3620,7 +3624,8 @@ impl Coordinator {
         }
         self.open_batches.clear();
         self.batches.clear();
-        self.catalog.finish_imports();
+        let now = backup::now().unwrap_or(self.today * 24 * 60 * 60);
+        self.catalog.finish_imports(now);
     }
 
     /// The same place in the words of a folder that is known, because it can have
@@ -3648,7 +3653,7 @@ impl Coordinator {
             let Some((paths, how, into, request)) = self.to_bring.pop_front() else {
                 return;
             };
-            let work = Work::Plan(paths, how, into, request.before);
+            let work = Work::Plan(paths, (how, self.preferences.folders), into, request.before);
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_ok() {
                 self.planning = Some(request);
