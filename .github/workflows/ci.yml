@@ -58,13 +58,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - os: ubuntu-latest
+          # Drawing without a GPU is slow there, so several computers share the tests.
+          - { os: windows-latest, part: 0 }
+          - { os: windows-latest, part: 1 }
+          - { os: windows-latest, part: 2 }
+          - { os: windows-latest, part: 3 }
+          - { os: windows-latest, part: 4 }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
         shell: bash
       - uses: Swatinem/rust-cache@v2
+        with:
+          # All of them compile the same.
+          shared-key: test
       # A software Vulkan driver, so that shaders are tested on at least one system.
       - if: runner.os == 'Linux'
         run: |
@@ -76,9 +86,14 @@ jobs:
           sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /mnt/small
           echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
       # Report every failure on a system at once.
-      - run: cargo test --workspace --no-fail-fast
+      - if: runner.os == 'Linux'
+        run: cargo test --workspace --no-fail-fast
+      - if: runner.os == 'Windows'
+        run: packaging/test.sh ${{ matrix.part }} 4
+        shell: bash
       # Whether GitHub still answers as the updater expects.
-      - run: cargo test -p memories-online -- --ignored
+      - if: runner.os == 'Linux' || matrix.part == 0
+        run: cargo test -p memories-online -- --ignored
 
   build:
     needs: version
