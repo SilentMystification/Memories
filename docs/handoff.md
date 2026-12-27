@@ -2,6 +2,22 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Who works on what: 2026-12-27
+Two sessions may work at the same time. Begin from `main`, push small commits, and rebase on `main` before each push.
+
+**Taken by the session in the cloud** (do not begin these elsewhere):
+- **Videos stay on the graphics card**, branch `dev/video-on-card`. It runs on Windows with Direct3D 12 in software and all tests of playing pass, but the pictures are not the same as those that go through the processor (81 of 255 apart, `pictures_on_the_card_are_the_same_as_those_of_the_processor` in `ui/src/video.rs`). Do not merge it before that test passes. Until then, videos of all formats are decoded by the card, but each picture goes to the processor and back, which is why 4K and MTS are slow.
+- **Sound of MTS videos**: an own decoder for Dolby Digital (AC-3), and giving it to Media Foundation as a second source beside the pictures. Not begun in code. The sound is hidden until then (`Hidden` in `video/src/mts.rs`).
+
+**Free to take:**
+- RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
+- The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
+- Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
+- A graphics card that is lost while the program runs: nothing makes a new device yet.
+- Searching by what a photo shows.
+
+**To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
+
 ## Start here: 2026-12-26, from the laptop to the cloud
 `main` has everything that is finished; a push to it publishes a release if all tests pass (the first with a new name is v0.2.0). Start from `main`. Read `CLAUDE.md`, `memory.md` and this section first.
 
