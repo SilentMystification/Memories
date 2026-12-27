@@ -2,14 +2,14 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
-## Who works on what: 2026-12-27
-Two sessions may work at the same time. Begin from `main`, push small commits, and rebase on `main` before each push.
+## Next: 2026-12-27
+The session in the cloud has ended its work. Begin from `main`; everything that is finished is there.
 
-**Taken by the session in the cloud** (do not begin these elsewhere):
-- **Videos stay on the graphics card**, branch `dev/video-on-card`. It runs on Windows with Direct3D 12 in software and all tests of playing pass, but the pictures are not the same as those that go through the processor (81 of 255 apart, `pictures_on_the_card_are_the_same_as_those_of_the_processor` in `ui/src/video.rs`). Do not merge it before that test passes. Until then, videos of all formats are decoded by the card, but each picture goes to the processor and back, which is why 4K and MTS are slow.
-- **Sound of MTS videos**: an own decoder for Dolby Digital (AC-3), and giving it to Media Foundation as a second source beside the pictures. Not begun in code. The sound is hidden until then (`Hidden` in `video/src/mts.rs`).
+**Begun, to go on with first:**
+- **Videos stay on the graphics card**, branch `dev/video-on-card`. It runs on Windows with Direct3D 12 in software and all tests of playing pass, but the pictures are not the same as those that go through the processor (81 of 255 apart, `pictures_on_the_card_are_the_same_as_those_of_the_processor` in `ui/src/video.rs`). Do not merge it before that test passes. The last commit there prints the colors of both; its run on GitHub is "Probe" 52074999167. Remove `.github/workflows/probe.yml` before merging. Until then, videos of all formats are decoded by the card, but each picture goes to the processor and back, which is why 4K and MTS are slow.
+- **Sound of MTS videos**: an own decoder for Dolby Digital (AC-3), and giving it to Media Foundation as a second source beside the pictures. Not begun in code. Idea: Media Foundation gets the pictures as now, and the decoded sound as a WAV stream that is made while it is read, both as one source (`MFCreateAggregateSource`, through `IMFMediaEngineExtension`), so that it keeps them in time. The decoder can be compared with ffmpeg. Its tables are in the standard ATSC A/52, which the cloud could not download. The sound is hidden until then (`Hidden` in `video/src/mts.rs`).
 
-**Free to take:**
+**After that:**
 - RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
 - Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
