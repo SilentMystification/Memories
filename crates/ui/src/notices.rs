@@ -199,6 +199,10 @@ enum Topic {
     Folders,
     /// By a number for its text.
     Problem(u64),
+    /// The same, of what stays in view until it is dismissed.
+    Critical(u64),
+    /// Photos are damaged.
+    Damage,
     /// Photos of this day in earlier years.
     OnThisDay,
     /// A camera or memory card, by a number for its identifier.
@@ -501,6 +505,38 @@ impl Notices {
         self.show(topic, kind, title, note, &names);
     }
 
+    /// Something that the user has to look at. It stays until it is dismissed.
+    pub fn critical(&mut self, text: &str) {
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if self.off || self.seen.contains(&text) {
+            return;
+        }
+        let title = "Your attention is necessary";
+        self.tell_system(title, &text);
+        let topic = Topic::Critical(number_of(&text));
+        self.show(topic, Kind::Critical, title, text, &[]);
+    }
+
+    /// Photos were found to be damaged.
+    pub fn damaged(&mut self, count: usize) {
+        let be = if count == 1 { "is" } else { "are" };
+        let title = format!("{} {be} damaged", counted(count, "photo"));
+        let note = "Restore them from a backup, if you have one.";
+        if self.off {
+            return;
+        }
+        // Once, not for each photo that a check finds.
+        let open = |card: &Card| card.topic == Topic::Damage && !card.closing;
+        if !self.cards.iter().any(open) {
+            self.tell_system(&title, note);
+        }
+        self.show(Topic::Damage, Kind::Critical, &title, note.into(), &[]);
+        let mut cards = self.cards.iter_mut();
+        if let Some(card) = cards.find(|card| card.topic == Topic::Damage && !card.closing) {
+            card.more = Some(Offer::Search("is:damaged"));
+        }
+    }
+
     /// Each problem has a card.
     pub fn problem(&mut self, text: &str) {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -716,6 +752,9 @@ impl Notices {
         if let Some(card) = self.cards.iter_mut().find(|card| card.id == id) {
             card.closing = true;
             self.changed = true;
+            if matches!(card.topic, Topic::Critical(_)) {
+                self.seen.insert(card.notice.note.clone());
+            }
             if matches!(card.topic, Topic::Problem(_)) {
                 self.seen.extend(card.names.iter().cloned());
             }
@@ -1184,6 +1223,7 @@ fn title_of(card: &Card, count: usize) -> String {
     let stacked = count > 1;
     match card.topic {
         Topic::Problem(_) if stacked => format!("{count} things went wrong"),
+        Topic::Critical(_) if stacked => format!("{count} things need your attention"),
         Topic::Camera(_) if stacked => format!("{count} cameras and cards"),
         _ => card.notice.title.clone(),
     }
@@ -1368,7 +1408,8 @@ fn draw_card(
 }
 
 /// Topics whose notices are kept. The others are told again by the program while they hold.
-const KEPT: [(Topic, &str); 12] = [
+const KEPT: [(Topic, &str); 13] = [
+    (Topic::Damage, "damage"),
     (Topic::Update, "update"),
     (Topic::Import, "import"),
     (Topic::Bring, "bring"),
@@ -1391,6 +1432,7 @@ fn write_card(card: &Card) -> Option<String> {
     }
     let topic = match card.topic {
         Topic::Problem(number) => format!("problem {number}"),
+        Topic::Critical(number) => format!("critical {number}"),
         topic => KEPT.iter().find(|(kept, _)| *kept == topic)?.1.to_owned(),
     };
     let kind = Kind::ALL
@@ -1430,9 +1472,10 @@ fn read_card(line: &str) -> Option<Card> {
     let mut parts = line.split('\t');
     let kind = *Kind::ALL.get(parts.next()?.parse::<usize>().ok()?)?;
     let topic = parts.next()?;
-    let topic = match topic.strip_prefix("problem ") {
-        Some(number) => Topic::Problem(number.parse().ok()?),
-        None => KEPT.iter().find(|(_, name)| *name == topic)?.0,
+    let topic = match topic.split_once(' ') {
+        Some(("problem", number)) => Topic::Problem(number.parse().ok()?),
+        Some(("critical", number)) => Topic::Critical(number.parse().ok()?),
+        _ => KEPT.iter().find(|(_, name)| *name == topic)?.0,
     };
     let seen = parts.next()? == "1";
     let title = read(parts.next()?)?;
@@ -1441,6 +1484,9 @@ fn read_card(line: &str) -> Option<Card> {
     let names = names.lines().map(str::to_owned).collect();
     let mut card = Card::new(0, topic, Notice { kind, title, note }, names);
     card.seen = seen;
+    if topic == Topic::Damage {
+        card.more = Some(Offer::Search("is:damaged"));
+    }
     if topic == Topic::OnThisDay {
         card.more = Some(Offer::Search("is:onthisday"));
     }
@@ -1584,7 +1630,8 @@ impl Activity {
         let what = counted(result.failed, "photo");
         let failed = format!("{what} could not be {done}");
         // An import of which nothing came in needs the user. One photo among many does not.
-        if result.failed > 0 && result.photos == 0 {
+        // So does a consolidation that has not copied everything.
+        if result.failed > 0 && (result.photos == 0 || how == Bring::Gather) {
             let note = error.to_owned();
             let title = &failed;
             return notices.done(Topic::Bring, Kind::Critical, title, note, true, None);
@@ -1670,7 +1717,7 @@ impl Activity {
     pub fn removed(&mut self, result: &Removed, notices: &mut Notices) {
         self.removing = false;
         if let Some(error) = &result.error {
-            notices.problem(&format!("Removing duplicates stopped: {error}"));
+            notices.critical(&format!("Removing duplicates stopped: {error}"));
         }
         let moved = format!("{} moved to the {BIN}", counted(result.files, "file"));
         let mut notes = Vec::new();
@@ -2563,6 +2610,38 @@ mod tests {
             .map(|card| card.notice.kind)
             .collect();
         assert_eq!(left, [Kind::Critical]);
+    }
+
+    #[test]
+    fn critical_ones_stay_until_dismissed_and_after_a_restart() {
+        let (mut activity, mut notices) = started();
+        notices.restore("");
+        notices.critical("The backup has failed: the disk is full");
+        notices.damaged(2);
+        let stopped = Removed {
+            error: Some("no access".into()),
+            ..Default::default()
+        };
+        activity.removed(&stopped, &mut notices);
+        let partly = Brought {
+            photos: 5,
+            failed: 1,
+            ..Default::default()
+        };
+        activity.brought(Bring::Gather, &partly, &mut notices);
+        pass(&mut notices, 60.0, true);
+        let critical = |notices: &Notices| {
+            let cards = notices.cards.iter().filter(|card| !card.shelved);
+            cards.filter(|c| c.notice.kind == Kind::Critical).count()
+        };
+        assert_eq!(critical(&notices), 4);
+        let text = notices.take_to_keep().unwrap();
+        let mut again = Notices::default();
+        again.restore(&text);
+        assert_eq!(critical(&again), 4);
+        again.close_all();
+        again.critical("The backup has failed: the disk is full");
+        assert!(titles(&again).is_empty(), "it was read");
     }
 
     #[test]

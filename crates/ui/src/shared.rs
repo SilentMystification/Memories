@@ -804,6 +804,8 @@ impl Shared {
                     self.watch_space();
                 }
                 Event::KeptNotices(text) => self.notices.restore(&text),
+                Event::Critical(text) => self.notices.critical(&text),
+                Event::Damaged(count) => self.notices.damaged(count),
                 Event::Scene(id, scene) => {
                     let mut again = self.photos.set_epoch(scene.epoch);
                     if id == MAIN_VIEW {

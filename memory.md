@@ -2,7 +2,7 @@
 
 ## 2026-12-27: work list of the cloud session
 All wanted, in any order:
-1. Critical notifications, allowed by the user: a folder not connected, an import where nothing came in, a change that cannot be saved, a removal of duplicates that stops with an error, damaged photos found by the check, a failed backup, a consolidation that does not copy everything. A nearly full disk is a warning.
+1. DONE (not yet on `main`): critical notifications, allowed by the user: a folder not connected, an import where nothing came in, a change that cannot be saved, a removal of duplicates that stops with an error, damaged photos found by the check, a failed backup, a consolidation that does not copy everything. A nearly full disk is a warning.
 2. HEIC sharpening is too slow on both paths. Time it with a large test file.
 3. Search: typing "SON" offers the text and every kind of value that matches (camera, lens, person, group, keyword, place, folder, text, year, month, own fields), one of each kind first; accepting writes the whole filter.
 4. Tests without waits: jobs on the test thread and a clock the test sets; real threads only for the tests of failures.

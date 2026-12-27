@@ -463,6 +463,11 @@ pub struct Original {
 pub enum Event {
     /// Sent once at the start.
     Preferences(Box<Preferences>),
+    /// Something that the user has to look at, such as a backup that failed. Not for usual
+    /// errors, which are [`Event::Problem`].
+    Critical(String),
+    /// Photos were newly found to be damaged. So many are now.
+    Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
     KeptNotices(String),
     /// New photos, groups or positions, for [`MAIN_VIEW`] or one from

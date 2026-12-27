@@ -72,6 +72,8 @@ struct Ui {
     with_raw: Vec<PhotoId>,
     located: HashMap<PhotoId, std::path::PathBuf>,
     problems: Vec<String>,
+    critical: Vec<String>,
+    damaged: Vec<usize>,
     duplicates_found: Vec<usize>,
     brought: Vec<(Bring, Brought)>,
     exported: Vec<memories_engine::Exported>,
@@ -125,6 +127,8 @@ impl Ui {
             with_raw: Vec::new(),
             located: HashMap::new(),
             problems: Vec::new(),
+            critical: Vec::new(),
+            damaged: Vec::new(),
             duplicates_found: Vec::new(),
             brought: Vec::new(),
             exported: Vec::new(),
@@ -205,6 +209,8 @@ impl Ui {
                     Event::Profiled(result) => assert!(result.is_ok(), "{result:?}"),
                     Event::Progress(progress) => self.progress = progress,
                     Event::Problem(message) | Event::Fatal(message) => self.problems.push(message),
+                    Event::Critical(message) => self.critical.push(message),
+                    Event::Damaged(count) => self.damaged.push(count),
                     // See `prune.rs`.
                     Event::Review(_) | Event::Removed(_) | Event::KeptNotices(_) => {}
                 }
@@ -783,6 +789,19 @@ fn there_is_a_backup_each_day_and_one_can_go_back() {
     let mut ui = Ui::start(&data);
     ui.until("the group again", rome);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+
+    // A second place for backups that cannot be written to is told of so that it is seen.
+    assert!(ui.critical.is_empty(), "{:?}", ui.critical);
+    ui.until("the preferences", |ui| ui.preferences.is_some());
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.backup = Some(copy.clone());
+    ui.engine.set_preferences(preferences);
+    ui.engine.back_up();
+    ui.until("the failure", |ui| {
+        ui.critical
+            .iter()
+            .any(|text| text.contains("backup has failed"))
+    });
 }
 
 #[test]
@@ -1903,7 +1922,7 @@ fn damage_that_decoders_ignore_is_found_among_copies() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(photos.clone());
     ui.until("the good one", |ui| {
-        ui.scene.base.len() == 1 && trouble(ui) == Some(Trouble::OtherDamaged)
+        ui.scene.base.len() == 1 && trouble(ui) == Some(Trouble::OtherDamaged) && ui.damaged == [1]
     });
     let shown = ui.scene.photo_id(0);
     ui.engine.locate(shown);

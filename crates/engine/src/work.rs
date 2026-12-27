@@ -86,7 +86,7 @@ impl Events {
 fn note(event: &Event) {
     match event {
         Event::Fatal(text) => error!("{text}"),
-        Event::Problem(text) => warn!("{text}"),
+        Event::Problem(text) | Event::Critical(text) => warn!("{text}"),
         Event::Importer(text) => info!("{text}"),
         Event::Unreadable(photo) => warn!("photo {} cannot be opened", photo.0),
         Event::Lightroom(news) => info!("Lightroom: {news:?}"),
@@ -565,7 +565,7 @@ impl Context {
                 let made = self.back_up(second.as_deref());
                 if let Err(error) = &made {
                     let text = format!("The backup has failed: {error}");
-                    self.event(Event::Problem(text));
+                    self.event(Event::Critical(text));
                 } else {
                     let all = backup::backups(&self.library.join(BACKUPS));
                     self.event(Event::Backups(all, *asked));
@@ -2178,6 +2178,9 @@ impl Context {
         if found.is_empty() {
             return false;
         }
+        let new = found
+            .iter()
+            .any(|found| found.condition.is_bad() && !found.before.is_bad());
         // Good and unknown ones are treated alike.
         let matters = found
             .iter()
@@ -2185,6 +2188,11 @@ impl Context {
         if let Err(error) = self.catalog.set_conditions(found).wait() {
             self.event(Event::Problem(error.to_string()));
             return false;
+        }
+        if new {
+            let photos = self.catalog.snapshot().photos;
+            let bad = photos.condition.iter().filter(|c| c.is_bad()).count();
+            self.event(Event::Damaged(bad));
         }
         matters
     }

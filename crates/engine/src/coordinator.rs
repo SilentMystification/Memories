@@ -39,7 +39,7 @@ use crate::{
 };
 use memories_catalog::Unseen;
 use memories_catalog::{
-    backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Fields, FileRecord,
+    backup, fields, with_clock, Batch, Came, Catalog, Clock, Condition, Error, Fields, FileRecord,
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
 use memories_catalog::{Snapshot, PERSON};
@@ -1244,7 +1244,7 @@ impl Coordinator {
         }
         // Everything before this is in the catalog then.
         if let Err(error) = self.catalog.hand_over(Vec::new()).wait() {
-            self.problem(error);
+            self.unsaved(error);
         }
         result
     }
@@ -1393,7 +1393,7 @@ impl Coordinator {
     fn give(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
         if !photos.is_empty() {
             if let Err(error) = self.catalog.assign(photos, field, value).wait() {
-                self.problem(error);
+                self.unsaved(error);
             }
         }
     }
@@ -1427,7 +1427,7 @@ impl Coordinator {
         if let Some((steps, id)) = removing.steps {
             // Everything before this is in the catalog then.
             if let Err(error) = self.catalog.hand_over(Vec::new()).wait() {
-                self.problem(error);
+                self.unsaved(error);
             }
             self.unfinished.done(id);
             for step in steps.iter() {
@@ -1818,7 +1818,7 @@ impl Coordinator {
                 };
                 match number.wait() {
                     Ok(id) => Some(id),
-                    Err(error) => return self.problem(error),
+                    Err(error) => return self.unsaved(error),
                 }
             }
             _ => None,
@@ -2142,7 +2142,7 @@ impl Coordinator {
                         self.sources_changed();
                         self.sources_due = true;
                     }
-                    Err(error) => self.problem(error),
+                    Err(error) => self.unsaved(error),
                 }
             }
             Command::Unlink(source) => {
@@ -2618,7 +2618,8 @@ impl Coordinator {
             Command::GatherPlanned(sources, into, fits) => {
                 self.consolidating = None;
                 if !fits {
-                    self.problem("There is not enough free space to consolidate the library");
+                    let text = "There is not enough free space to consolidate the library";
+                    self.events.send(Event::Critical(text.into()));
                 } else if sources.is_empty() {
                     // Whoever asked for it is told that it is done.
                     let nothing = Brought::default();
@@ -2969,6 +2970,18 @@ impl Coordinator {
         self.changed_by_user();
     }
 
+    /// A change that could not be saved. Whether the library itself failed, or the change
+    /// cannot be made, such as a name that is taken.
+    fn unsaved(&self, error: Error) {
+        match error {
+            Error::Database(_) | Error::Closed => {
+                let text = format!("Memories could not save a change. {error}");
+                self.events.send(Event::Critical(text));
+            }
+            _ => self.problem(error),
+        }
+    }
+
     fn problem(&self, error: impl std::fmt::Display) {
         self.events.send(Event::Problem(error.to_string()));
     }
@@ -3167,7 +3180,7 @@ impl Coordinator {
     fn after(&mut self, result: Result<(), memories_catalog::Error>) {
         match result {
             Ok(()) => self.changed_by_user(),
-            Err(error) => self.problem(error),
+            Err(error) => self.unsaved(error),
         }
     }
 
@@ -3707,7 +3720,7 @@ impl Coordinator {
                 self.absorb_inner_folders();
                 self.changed_by_user();
             }
-            Err(error) => self.problem(error),
+            Err(error) => self.unsaved(error),
         }
     }
 
