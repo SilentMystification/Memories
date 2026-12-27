@@ -19,6 +19,8 @@ pub struct State {
     pub ended: bool,
     /// Without it, there is nothing to turn up or down.
     pub has_sound: bool,
+    /// The kind of sound that is left out, because this computer cannot decode it.
+    pub unheard: Option<&'static str>,
     /// What decodes, for the log.
     pub decoder: &'static str,
     /// Why it cannot go on, for people.

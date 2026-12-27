@@ -3,6 +3,7 @@
 mod picture;
 mod player;
 mod still;
+mod stream;
 
 pub use picture::picture;
 pub use player::play;

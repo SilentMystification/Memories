@@ -113,6 +113,10 @@ pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<heif::Planes, Fai
 /// Whether the operating system can be asked to play videos, by [`play`].
 pub const CAN_PLAY: bool = cfg!(windows);
 
+/// For tests: as if this computer could not decode sound in Dolby Digital.
+#[doc(hidden)]
+pub static WITHOUT_DOLBY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Plays a video until nobody watches any more. For [`Player::start`].
 pub fn play(path: &std::path::Path, stage: &mut Stage) -> Result<(), String> {
     #[cfg(windows)]

@@ -1,12 +1,17 @@
 //! Plays a video with the media engine of Media Foundation, which also plays the sound and
 //! keeps both together. Pictures are decoded by the GPU where it can.
 
+use super::stream::stream;
 use super::{open, start, text};
 use crate::jumps::{Jumps, Now, Step};
+use crate::mts::{Hidden, Without};
 use crate::player::{Ask, Next, Stage};
-use crate::Picture;
+use crate::source::Source;
+use crate::{Picture, WITHOUT_DOLBY};
 use memories_log::warn;
+use std::fs::File;
 use std::path::Path;
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 use windows::core::{implement, Interface, Result, BSTR};
@@ -192,9 +197,21 @@ impl Drop for Engine {
 }
 
 impl Engine {
-    fn new(device: &Device, path: &Path) -> std::result::Result<(Self, Receiver<u32>), String> {
+    /// `hidden` is left out of the file.
+    fn new(
+        device: &Device,
+        path: &Path,
+        hidden: Option<&Hidden>,
+    ) -> std::result::Result<(Self, Receiver<u32>), String> {
         let (news, events) = channel();
-        let file = open(path)?;
+        let file = match hidden {
+            None => open(path)?,
+            Some(hidden) => {
+                let file = File::open(path).map_err(|error| error.to_string())?;
+                let length = file.metadata().map_err(|error| error.to_string())?.len();
+                stream(Without::new(file, hidden.clone()), length)?
+            }
+        };
         // SAFETY: all calls get valid values, which the engine keeps by itself.
         let made = || unsafe {
             let factory: IMFMediaEngineClassFactory =
@@ -241,6 +258,8 @@ struct Wishes {
 enum Outcome {
     End,
     Failed(String),
+    /// It could not even begin.
+    Refused(String),
 }
 
 pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
@@ -257,6 +276,8 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
     ];
     // The first reason counts. Those of the others are about what they are.
     let mut why: Option<String> = None;
+    let file = File::open(path).ok();
+    let sound = file.and_then(|file| Hidden::find(&mut Source::new(file)?));
     let mut failed = |name: &str, error: String| {
         warn!("a video does not play with {name}: {error}");
         why.get_or_insert(error);
@@ -270,19 +291,41 @@ pub fn play(path: &Path, stage: &mut Stage) -> std::result::Result<(), String> {
             }
         };
         stage.tell(|state| state.decoder = name);
-        match play_on(&device, path, stage, &mut wishes) {
-            Outcome::End => return Ok(()),
-            // Whatever the GPU cannot do, the processor may.
-            Outcome::Failed(error) => failed(name, error),
+        // One track that Windows cannot decode makes it refuse the whole video. Then it is
+        // better to see it without sound.
+        let mut ways = vec![None];
+        ways.extend(sound.as_ref().map(Some));
+        if sound.is_some() && WITHOUT_DOLBY.load(Relaxed) {
+            ways.remove(0);
+        }
+        for hidden in ways {
+            let unheard = hidden.map(|_| Hidden::NAME);
+            stage.tell(|state| state.unheard = unheard);
+            match play_on(&device, path, hidden, stage, &mut wishes) {
+                Outcome::End => return Ok(()),
+                Outcome::Refused(error) => failed(name, error),
+                // Whatever the GPU cannot do, the processor may.
+                Outcome::Failed(error) => {
+                    failed(name, error);
+                    break;
+                }
+            }
         }
     }
+    stage.tell(|state| state.unheard = None);
     Err(why.unwrap_or_default())
 }
 
-fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes) -> Outcome {
-    let (engine, events) = match Engine::new(device, path) {
+fn play_on(
+    device: &Device,
+    path: &Path,
+    hidden: Option<&Hidden>,
+    stage: &mut Stage,
+    wishes: &mut Wishes,
+) -> Outcome {
+    let (engine, events) = match Engine::new(device, path, hidden) {
         Ok(made) => made,
-        Err(error) => return Outcome::Failed(error),
+        Err(error) => return Outcome::Refused(error),
     };
     let player = &engine.0;
     let failed = |error: windows::core::Error| Outcome::Failed(text(error));
@@ -334,7 +377,10 @@ fn play_on(device: &Device, path: &Path, stage: &mut Stage, wishes: &mut Wishes)
             }
             while let Ok(event) = events.try_recv() {
                 if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 {
-                    return Outcome::Failed(engine.error());
+                    return match native.contains(&0) || last.is_none() {
+                        true => Outcome::Refused(engine.error()),
+                        false => Outcome::Failed(engine.error()),
+                    };
                 }
                 if event == MF_MEDIA_ENGINE_EVENT_LOADEDMETADATA.0 as u32 {
                     let [width, height] = &mut native;

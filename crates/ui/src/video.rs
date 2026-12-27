@@ -85,6 +85,8 @@ pub struct Screen {
     begins: bool,
     /// The user was told why it cannot be played.
     told: bool,
+    /// The user was told why it cannot be heard.
+    told_unheard: bool,
     /// Another one is heard.
     quiet: bool,
     player: Option<VideoPlayer>,
@@ -227,6 +229,12 @@ impl Screen {
         }
         self.told = self.error.is_some();
         self.error.clone()
+    }
+
+    /// The kind of sound that this computer cannot decode, once, when it plays.
+    pub fn unheard(&mut self) -> Option<&'static str> {
+        let name = self.state.unheard.filter(|_| self.plays())?;
+        (!std::mem::replace(&mut self.told_unheard, true)).then_some(name)
     }
 
     /// For tests.
@@ -619,6 +627,20 @@ mod tests {
             screen.update(&gpu, &shrinker, 100.0, 0.9, true);
         }
         assert!(screen.plays(), "it goes on playing");
+    }
+
+    #[test]
+    fn it_says_once_why_a_video_is_silent() {
+        let player = VideoPlayer::start(|| {}, |_| Ok(()));
+        let mut screen = Screen {
+            player: Some(player.unwrap()),
+            ..Default::default()
+        };
+        screen.state.unheard = Some("Dolby Digital");
+        assert_eq!(screen.unheard(), None, "not before it plays");
+        screen.state.playing = true;
+        assert_eq!(screen.unheard(), Some("Dolby Digital"));
+        assert_eq!(screen.unheard(), None);
     }
 
     #[test]

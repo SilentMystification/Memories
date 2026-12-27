@@ -4542,6 +4542,11 @@ impl Viewer {
             .screen
             .update(&shared.gpu, shrinker, sharp, seconds, !moving);
         let busy = self.update_others(shared, seconds, !moving) || busy;
+        if let Some(kind) = self.screen.unheard() {
+            self.show_message(format!(
+                "No sound: this computer has no decoder for {kind}. The file itself is fine"
+            ));
+        }
         if let Some(error) = self.screen.news() {
             self.show_error(format!("This video cannot be played: {error}"));
         }
