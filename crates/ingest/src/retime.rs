@@ -25,6 +25,35 @@ pub fn retimed(file: &[u8], taken: i64) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The dates in the file as they are, with where they are, to put them back later.
+pub fn dates(file: &[u8]) -> Option<Vec<(usize, Vec<u8>)>> {
+    let (start, tiff) = exif(file)?;
+    let found = places(tiff)?.into_iter().map(|at| {
+        let at = start + at;
+        Some((at, file.get(at..at + LENGTH - 1)?.to_vec()))
+    });
+    found.collect()
+}
+
+/// The file with the `old` dates of [`dates`] again. Only if `time`, which [`retimed`] has
+/// written, is still at all their places.
+pub fn put_back(file: &[u8], old: &[(usize, Vec<u8>)], time: i64) -> Option<Vec<u8>> {
+    let written = date(time)?;
+    let now = dates(file)?;
+    let same = now.len() == old.len()
+        && now.iter().zip(old).all(|((at, now), (was_at, was))| {
+            at == was_at && now == written.as_bytes() && was.len() == written.len()
+        });
+    if !same {
+        return None;
+    }
+    let mut out = file.to_vec();
+    for (at, was) in old {
+        out[*at..*at + was.len()].copy_from_slice(was);
+    }
+    Some(out)
+}
+
 /// An `.xmp` file that says this time, for files that are not changed themselves.
 pub fn time_beside(taken: i64) -> Option<String> {
     let text = date(taken)?;
@@ -156,6 +185,10 @@ mod tests {
         let changed = file.iter().zip(&new).filter(|(a, b)| a != b).count();
         assert!((1..=3 * 19).contains(&changed), "{changed}");
         assert_eq!(retimed(&new, old).unwrap(), file);
+        let before = dates(&file).unwrap();
+        assert_eq!(put_back(&new, &before, old + 3661).unwrap(), file);
+        // Changed by somebody else since.
+        assert_eq!(put_back(&new, &before, old + 1), None);
     }
 
     #[test]

@@ -67,6 +67,8 @@ pub enum Change {
     /// Download the model for faces, or stop that.
     FaceModel,
     ForgetFaces,
+    /// Asks whether the old dates go back into the files.
+    RestoreDates,
     ForgetTexts,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
@@ -202,6 +204,7 @@ const UPDATES: Id = 1766;
 const UPDATE: Id = 1767;
 const PEOPLE: Id = 1768;
 const LIMIT: Id = 4340;
+const OLD_DATES: Id = 4345;
 const FACE_MODEL: Id = 1769;
 const FORGET_FACES: Id = 1662;
 /// One for each of [`FACE_MODELS`].
@@ -228,6 +231,8 @@ pub struct Shown<'a> {
     pub spread: Option<&'a Spread>,
     /// What can be undone, and done again.
     pub history: &'a [Option<String>; 2],
+    /// JPEG files and `.xmp` files with old dates that can be put back.
+    pub old_dates: [usize; 2],
     pub gpu: &'a str,
     /// Empty until they are known.
     pub cards: &'a [Card],
@@ -926,6 +931,13 @@ impl Panel {
                     let rect = Rect::new(left, y, width, target);
                     if ui.button(FORGET_FACES, rect, None, "Delete facial data…", false) {
                         change = Some(Change::ForgetFaces);
+                    }
+                    y += target + gap;
+                }
+                if shared.old_dates != [0, 0] {
+                    let rect = Rect::new(left, y, width, target);
+                    if ui.button(OLD_DATES, rect, None, "Put old dates back…", false) {
+                        change = Some(Change::RestoreDates);
                     }
                     y += target + gap;
                 }

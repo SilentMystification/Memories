@@ -111,7 +111,7 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
-pub use write_times::TimesWritten;
+pub use write_times::{TimesRestored, TimesWritten};
 
 /// Which of the searches to forget: those of this long, up to now.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -478,6 +478,12 @@ pub enum Event {
     Critical(String),
     /// Something to know of before it goes wrong, such as too little free space.
     Warning(String),
+    /// How many JPEG files can get their old date back, and how many `.xmp` files that were
+    /// made for dates can be removed. See [`Engine::restore_times`].
+    OldDates {
+        jpeg: usize,
+        beside: usize,
+    },
     /// Photos were newly found to be damaged. So many are now.
     Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
@@ -1045,6 +1051,12 @@ impl Engine {
     /// Answered with an [`Event::Warning`] that says what was done.
     pub fn write_times(&self, photos: Vec<PhotoId>) {
         self.send(Command::WriteTimes(photos));
+    }
+
+    /// Puts back what was in the files before [`Self::write_times`]. Only after the user has
+    /// confirmed it.
+    pub fn restore_times(&self) {
+        self.send(Command::RestoreTimes);
     }
 
     /// Asks for all of a photo, without what the user changed. Its longest side has about as

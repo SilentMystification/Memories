@@ -224,6 +224,9 @@ pub(crate) enum Command {
     /// The user has confirmed it.
     WriteTimes(Vec<PhotoId>),
     TimesWritten(crate::TimesWritten),
+    /// The user has confirmed it.
+    RestoreTimes,
+    TimesRestored(crate::TimesRestored),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -675,6 +678,8 @@ pub(crate) fn run(
     let preferences = load_preferences(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
     events.send(Event::KeptNotices(notices.unwrap_or_default()));
+    let [jpeg, beside] = crate::write_times::kept(&data_dir);
+    events.send(Event::OldDates { jpeg, beside });
     let habits = catalog.setting(HABITS).ok().flatten();
     let habits = Habits::read(&habits.unwrap_or_default());
     let snapshot = catalog.snapshot();
@@ -2512,6 +2517,13 @@ impl Coordinator {
             Command::TimesWritten(done) => {
                 self.events.send(Event::Warning(done.text()));
                 // The changed files are read again.
+                self.rescan();
+            }
+            Command::RestoreTimes => {
+                let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
+            }
+            Command::TimesRestored(done) => {
+                self.events.send(Event::Warning(done.text()));
                 self.rescan();
             }
             Command::Plain(photo, px) => {

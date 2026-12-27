@@ -136,12 +136,12 @@ fn read(path: &Path) -> std::io::Result<String> {
 }
 
 /// A path in one line. `None` if it is not Unicode, which the catalog cannot store either.
-fn line(path: &Path) -> Option<String> {
+pub(crate) fn line(path: &Path) -> Option<String> {
     let text = path.to_str()?.replace('%', "%25");
     Some(text.replace('\n', "%0A").replace('\r', "%0D"))
 }
 
-fn path(line: &str) -> PathBuf {
+pub(crate) fn path(line: &str) -> PathBuf {
     let text = line.replace("%0A", "\n").replace("%0D", "\r");
     text.replace("%25", "%").into()
 }

@@ -46,6 +46,8 @@ pub enum Absence {
 }
 
 pub struct Shared {
+    /// See [`memories_engine::Event::OldDates`].
+    pub old_dates: [usize; 2],
     pub(crate) gpu: Gpu,
     pub(crate) engine: Engine,
     pub(crate) renderer: Renderer,
@@ -208,6 +210,7 @@ impl Shared {
             preferences_known: false,
             of_bursts: HashSet::new(),
             face_model: None,
+            old_dates: [0; 2],
             text_model: None,
             people: Arc::default(),
             originals_sent: HashSet::new(),
@@ -806,6 +809,7 @@ impl Shared {
                 Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
                 Event::Warning(text) => self.notices.warning(&text),
+                Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                 Event::Damaged(count) => self.notices.damaged(count),
                 Event::Scene(id, scene) => {
                     let mut again = self.photos.set_epoch(scene.epoch);

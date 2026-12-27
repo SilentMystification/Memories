@@ -3024,6 +3024,7 @@ impl Viewer {
             Answer::Nest(value, outer) => shared.engine.nest(value, outer.as_deref()),
             Answer::Tell(photos, telling) => shared.engine.tell(photos, telling),
             Answer::WriteTimes(photos) => shared.engine.write_times(photos),
+            Answer::RestoreTimes => shared.engine.restore_times(),
             Answer::Note(photos, text) => shared.engine.note(photos, text),
             Answer::ResetClock(device) => shared.engine.reset_clock(device),
             Answer::Rename(value, name, merge) => {
@@ -3263,8 +3264,8 @@ impl Viewer {
         let others = photos.len() - changed;
         let ask = Ask::new("Write the time into the files?", "Cancel")
             .text(format!(
-                "JPEG files that are changed: {changed}. The date in them now is lost. \
-                 This cannot be undone."
+                "JPEG files that are changed: {changed}. Memories keeps the old date, and \
+                 you can put it back in the library settings."
             ))
             .text(format!(
                 "Other files: {others}. They are not changed. Each gets a new .xmp file \
@@ -5916,6 +5917,7 @@ impl Viewer {
                 spread: shared.spread.as_ref(),
                 imports_none: self.scene.snapshot.imports.is_empty(),
                 history: &shared.history,
+                old_dates: shared.old_dates,
                 gpu: &shared.gpu.info.name,
                 cards: &shared.cards,
                 importer: shared.importer.as_deref(),
@@ -6131,6 +6133,18 @@ impl Viewer {
                 self.ask(shared, ask);
             }
             Some(Change::ForgetFaces) => self.ask_about_faces(shared),
+            Some(Change::RestoreDates) => {
+                let [jpeg, beside] = shared.old_dates;
+                self.panel.drawer.open = false;
+                let ask = Ask::new("Put the old dates back?", "Cancel")
+                    .text(format!(
+                        "JPEG files that get the date that they had before: {jpeg}. \
+                         .xmp files that Memories made and that are deleted: {beside}."
+                    ))
+                    .text("Files that were changed since stay as they are.".to_owned())
+                    .button("Put back", Answer::RestoreTimes);
+                self.ask(shared, ask);
+            }
             Some(Change::Update) => self.go_on_with_update(shared),
             Some(Change::ForgetSearches) => {
                 self.panel.drawer.open = false;

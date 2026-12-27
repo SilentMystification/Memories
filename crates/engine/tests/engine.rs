@@ -96,6 +96,7 @@ struct Ui {
     people: Option<Arc<memories_engine::PeopleGuess>>,
     text_model: Vec<memories_engine::FaceModelNews>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
+    old_dates: [usize; 2],
 }
 
 impl Ui {
@@ -151,6 +152,7 @@ impl Ui {
             shortage: Shortage::None,
             backups: Vec::new(),
             on_this_day: Vec::new(),
+            old_dates: [0; 2],
         }
     }
 
@@ -167,6 +169,7 @@ impl Ui {
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),
                     Event::Update(_) => {}
+                    Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],
                     Event::FaceModel(news) => self.face_model.push(news),
                     Event::TextModel(news) => self.text_model.push(news),
                     Event::People(people) => self.people = Some(people),
@@ -5084,4 +5087,9 @@ fn a_date_is_written_into_a_jpeg_and_beside_nothing_that_is_there() {
     let now = memories_ingest::read_metadata(&path).unwrap();
     assert_eq!(now.taken, Some(1_000_000_000));
     assert_eq!(fs::read(&path).unwrap().len(), before.len());
+    ui.until("noted", |ui| ui.old_dates == [1, 0]);
+    ui.engine.restore_times();
+    ui.until("put back", |ui| {
+        ui.old_dates == [0, 0] && fs::read(&path).unwrap() == before
+    });
 }

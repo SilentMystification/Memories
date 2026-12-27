@@ -156,6 +156,7 @@ pub enum Answer {
     Tell(Vec<PhotoId>, Telling),
     /// The user has confirmed that their files are written.
     WriteTimes(Vec<PhotoId>),
+    RestoreTimes,
     Note(Vec<PhotoId>, String),
     /// Puts a group into the one with this name, or takes it out.
     Nest(u32, Option<String>),
