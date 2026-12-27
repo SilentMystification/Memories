@@ -144,12 +144,6 @@ impl Interaction {
         id.is_some_and(|id| self.sliders.contains(&id))
     }
 
-    /// The panels at this place, for tests.
-    pub fn panels_at(&self, at: Point) -> Vec<Rect> {
-        let here = self.blockers.iter().filter(|r| r.contains(at));
-        here.copied().collect()
-    }
-
     /// The pointer is on the interface rather than the canvas.
     pub fn covers(&self, at: Point) -> bool {
         self.target_at(at).is_some() || self.blockers.iter().any(|r| r.contains(at))

@@ -2525,13 +2525,11 @@ impl Viewer {
         self.wants_examples = true;
     }
 
-    /// What of the interface is at this place, to say why a test failed.
-    pub fn in_the_way(&self, at: Point) -> String {
-        let target = self.interaction.target_at(at);
-        let covered = self.interaction.covers(at);
-        let question = self.has_question();
-        let panels = self.interaction.panels_at(at);
-        format!("covered: {covered}, control: {target:?}, question: {question}, panels: {panels:?}")
+    /// For tests: whether a control or a panel is at this place, so that a click does not
+    /// reach the photos.
+    #[doc(hidden)]
+    pub fn is_over_interface(&self, at: Point) -> bool {
+        self.interaction.covers(at)
     }
 
     /// Returns whether a menu was open.

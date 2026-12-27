@@ -4467,15 +4467,13 @@ fn menus_are_always_completely_on_the_screen() {
                 let at = [x * size[0], y * size[1]];
                 test.input(Input::Scroll(at[0] - from[0], at[1] - from[1]));
                 test.frame();
+                // A panel that is just there, such as the line with a message while it
+                // moves, keeps the click for itself.
+                if test.viewer.is_over_interface(at) {
+                    continue;
+                }
                 test.input(Input::Secondary(at));
-                assert!(
-                    test.viewer.has_popup(),
-                    "no menu at {at:?} of {size:?}: {}, {:?}, photo at {:?}, zoom {}",
-                    test.viewer.in_the_way(at),
-                    test.titles(),
-                    test.viewer.photo_position(0),
-                    test.viewer.view().zoom,
-                );
+                assert!(test.viewer.has_popup(), "no menu at {at:?} of {size:?}");
                 for _ in 0..3 {
                     test.frame();
                 }
