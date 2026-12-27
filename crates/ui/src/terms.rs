@@ -62,7 +62,7 @@ fn icon(filter: &str) -> Icon {
         | "time" => Icon::Clock,
         "camera" | "device" => Icon::Camera,
         "lens" => Icon::Lens,
-        "folder" | "file" | "path" | "import" | "imported" | "imports" => Icon::Folder,
+        "folder" | "origin" | "file" | "path" | "import" | "imported" | "imports" => Icon::Folder,
         "note" | "notes" | "caption" | "title" | "text" | "says" => Icon::Note,
         "stars" | "star" | "rating" => Icon::Star,
         "is" | "flag" | "status" => Icon::Check,
