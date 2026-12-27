@@ -18,6 +18,10 @@ The rule for writing (all features, the latest word of the user): "any modificat
 
 12. The original directory of each photo (asked by the user). DONE: kept for what the program copies or moves (format 30), searchable as `origin:`. For other photos it is where they are. Also done: folder suggestions include subfolders.
 
+Pushing: on 2026-12-27 the user said "You can push as you see fit." Push `main` only after the tests of the changed code pass.
+
+Open: a stash holds a fix for thumbnails after a drive returns, without a working test. Identical device names, time correction for a selection and into files, HEIC speed, MTP, Android sync, tests without waits, video zoom lag, parallel face recognition. Lightroom looks wait for a test catalog.
+
 No signing for now (iOS cannot go on a real phone). Phone sync is one way, phone to computer.
 
 **Tests** (user: "we're still over-testing"): during a feature only those of the changed code; all of them once before a push to `main`; do not watch a run, wait for its notice.
