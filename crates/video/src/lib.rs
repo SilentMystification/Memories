@@ -4,6 +4,7 @@
 //! and MTS. Pictures are decoded by the operating system, later.
 //! Files are untrusted. All that is read of one is limited, whatever it says.
 
+pub mod ac3;
 mod avi;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod dxva;
@@ -18,7 +19,9 @@ mod mts;
 mod patient;
 mod picture;
 mod player;
+mod sound;
 mod source;
+pub use sound::Wav;
 pub mod time;
 #[cfg(windows)]
 mod windows;
