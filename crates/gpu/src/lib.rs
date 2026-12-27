@@ -76,6 +76,17 @@ impl Gpu {
         })
     }
 
+    /// Calls `lost` if the card stops working, for example because its driver was reset.
+    /// Not when the program itself lets it go.
+    pub fn on_lost(&self, lost: impl Fn(String) + Send + 'static) {
+        self.device
+            .set_device_lost_callback(move |reason, message| {
+                if reason != wgpu::DeviceLostReason::Destroyed {
+                    lost(message);
+                }
+            });
+    }
+
     /// Access to the graphics drivers.
     ///
     /// Development builds of wgpu give the driver a name for every object. The

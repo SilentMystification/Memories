@@ -69,6 +69,8 @@ enum UserEvent {
     Problem(String),
     /// The user has decided whether this app may see the photos.
     Answered,
+    /// The graphics card that draws has stopped working, with what the driver says.
+    CardLost(String),
 }
 
 /// Where the library is.
@@ -386,6 +388,14 @@ fn end_in_any_case(again: bool) -> Arc<AtomicBool> {
     ended
 }
 
+/// Set in the program that was started because the graphics card was lost.
+const AFTER_LOSS: &str = "MEMORIES_AFTER_LOSS";
+
+/// A card that is lost again at once would let the program start for ever.
+fn may_start_again(after_loss: bool, ran: Duration) -> bool {
+    !after_loss || ran > Duration::from_secs(120)
+}
+
 fn start_again() -> Result<(), String> {
     let Some(program) = crate::program() else {
         return Ok(());
@@ -496,6 +506,10 @@ impl App {
             gpu_refused = true;
             open("")
         })?;
+        let proxy = self.proxy.clone();
+        gpu.on_lost(move |why| {
+            let _ = proxy.send_event(UserEvent::CardLost(why));
+        });
         memories_log::fact(format!(
             "window {:?} in {:?}, scale {}, surface {}x{} {:?}, {} ({:?})",
             window.inner_size(),
@@ -1543,6 +1557,17 @@ impl ApplicationHandler<UserEvent> for App {
     fn user_event(&mut self, event_loop: &ActiveEventLoop, event: UserEvent) {
         let now = self.start.elapsed().as_secs_f64();
         let event = match (event, &mut self.opening) {
+            (UserEvent::CardLost(why), _) => {
+                warn!("the graphics card was lost: {why}");
+                // Only the program as a whole can be made anew with another device.
+                if may_start_again(std::env::var_os(AFTER_LOSS).is_some(), self.start.elapsed()) {
+                    std::env::set_var(AFTER_LOSS, "1");
+                    self.again = true;
+                    return event_loop.exit();
+                }
+                let error = "the graphics card stopped working again. Please restart the computer";
+                return self.fail(event_loop, error.into());
+            }
             (UserEvent::Ready(Some(shared)), _) => return self.finish(*shared),
             (UserEvent::Ready(None), _) => {
                 return self.fail(event_loop, "the window cannot be made ready".into());
@@ -1615,7 +1640,7 @@ impl ApplicationHandler<UserEvent> for App {
             UserEvent::Answered if running.phone == Phone::Asked => {
                 running.find_phone_photos(false);
             }
-            UserEvent::Answered | UserEvent::Ready(_) => {}
+            UserEvent::Answered | UserEvent::Ready(_) | UserEvent::CardLost(_) => {}
         }
         // News can concern any window. Drawing one that has none is cheap.
         running.redraw_all();
@@ -1974,5 +1999,18 @@ mod tests {
             assert_eq!(found, Some(wanted), "{name}: {text}");
             assert!(seen.insert(text), "{text} is used twice");
         }
+    }
+}
+
+#[cfg(test)]
+mod lost_card {
+    use super::*;
+
+    #[test]
+    fn it_starts_again_but_not_for_ever() {
+        let (soon, late) = (Duration::from_secs(5), Duration::from_secs(600));
+        assert!(may_start_again(false, soon));
+        assert!(!may_start_again(true, soon));
+        assert!(may_start_again(true, late));
     }
 }
