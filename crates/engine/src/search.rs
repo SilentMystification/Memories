@@ -747,15 +747,71 @@ pub struct Example {
     pub note: String,
     /// How often the user has searched for it. 0 if it only comes from the library.
     pub times: u32,
+    /// Higher for one that was searched for later. 0 if it only comes from the library.
+    pub last: u64,
 }
 
 /// Most of those that the user has searched for, and of those from the library.
 const MOST_HABITS: usize = 12;
-const MOST_EXAMPLES: usize = 6;
+const MOST_EXAMPLES: usize = 24;
+/// Ideas that are tried until there are enough, and how long that may take. Each is a search
+/// through all photos.
+const MOST_TRIED: usize = 120;
+const LONGEST_TRY: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// What an idea can be made of: a text, and what it is.
+type Part = (String, String);
+
+/// Numbers that look random, which is all that ideas need.
+struct Dice(u64);
+
+impl Dice {
+    fn roll(&mut self, sides: usize) -> usize {
+        // Xorshift, which must not start at 0.
+        self.0 |= 1 << 63;
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % sides.max(1) as u64) as usize
+    }
+
+    fn of<'a>(&mut self, parts: &'a [Part]) -> Option<&'a Part> {
+        parts.get(self.roll(parts.len()))
+    }
+}
+
+/// Filters that stand by themselves.
+const IDEA_FILTERS: [(&str, &str); 14] = [
+    ("stars>=3", "Three stars or more"),
+    ("5 stars", "Five stars"),
+    ("is:picked", "Everything that you have picked"),
+    ("is:rejected", "Everything that you have rejected"),
+    ("is:untagged", "No keyword yet"),
+    ("is:ungrouped", "In no group yet"),
+    ("is:portrait", "Upright photos"),
+    ("is:landscape", "Photos that are wider than high"),
+    ("is:panorama", "Panoramas"),
+    ("is:video", "Videos"),
+    ("is:edited", "What you have changed"),
+    ("weekend hour:18..21", "Evenings on Saturdays and Sundays"),
+    ("hour:5..8", "Early in the morning"),
+    ("hour:22..4", "At night"),
+];
+
+/// Filters that narrow down something else.
+const NARROWER: [(&str, &str); 6] = [
+    ("is:portrait", "upright"),
+    ("is:landscape", "wide"),
+    ("is:video", "only videos"),
+    ("is:picked", "only picked ones"),
+    ("stars>=3", "with three stars or more"),
+    ("weekend", "on a weekend"),
+];
 
 /// What can be searched for: what the user has searched for before, then what there is much
-/// of in the library. Each of them finds something.
-pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits) -> Vec<Example> {
+/// of in the library, and combinations of it, chosen anew by `seed`. Each of them finds
+/// something.
+pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -> Vec<Example> {
     let snapshot = facts.snapshot;
     let photos = &snapshot.photos;
     let shown = snapshot.shown();
@@ -770,96 +826,126 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits) -> Vec<Examp
         let found = search.run(&parse(text));
         shown.iter().any(|row| found[*row as usize])
     };
-    for habit in &habits.0 {
-        if out.len() == MOST_HABITS {
-            break;
+    // The most frequent ones, and then the latest, in the order of `habits`.
+    let mut latest: Vec<usize> = (0..habits.0.len()).collect();
+    latest.sort_by_key(|i| std::cmp::Reverse(habits.0[*i].last));
+    let mut chosen: Vec<usize> = Vec::new();
+    for (order, most) in [((0..habits.0.len()).collect(), 3), (latest, MOST_HABITS)] {
+        let order: Vec<usize> = order;
+        for i in order {
+            if chosen.len() >= most {
+                break;
+            }
+            if !chosen.contains(&i) && finds(&mut search, &habits.0[i].text) {
+                chosen.push(i);
+            }
         }
-        if finds(&mut search, &habit.text) {
-            out.push(Example {
-                text: habit.text.clone(),
-                note: match habit.times {
-                    1 => "Searched once".into(),
-                    times => format!("Searched {times} times"),
-                },
-                times: habit.times,
-            });
-        }
+    }
+    chosen.sort_unstable();
+    for habit in chosen.into_iter().map(|i| &habits.0[i]) {
+        out.push(Example {
+            text: habit.text.clone(),
+            note: match habit.times {
+                1 => "Searched once".into(),
+                times => format!("Searched {times} times"),
+            },
+            times: habit.times,
+            last: habit.last,
+        });
     }
     let known = out.len();
 
-    let most = |keys: &mut dyn Iterator<Item = i64>| -> Option<i64> {
-        let mut counts: HashMap<i64, u32> = HashMap::new();
-        keys.for_each(|key| *counts.entry(key).or_default() += 1);
-        let best = counts.into_iter().max_by_key(|(key, count)| (*count, *key));
-        best.map(|(key, _)| key)
-    };
     let name = |name: &str| complete("", name).trim().to_owned();
-    let year = |row: u32| {
-        let taken = photos.taken[row as usize];
-        (taken != NO_DATE).then(|| crate::onthisday::civil(taken.div_euclid(DAY)).0)
-    };
-    let mut ideas: Vec<(String, String)> = Vec::new();
-    let mut idea = |text: String, note: &str| ideas.push((text, note.to_owned()));
+    let part = |text: String, note: &str| (text, note.to_owned());
+    // Everything that photos can be looked for by.
+    let mut subjects: Vec<Part> = Vec::new();
     let level = Level::ALL.iter().position(|level| *level == Level::City);
     let cities = search.place_keys();
     let cities = level.and_then(|level| cities.get(level)).cloned();
     let cities = cities.unwrap_or_default();
-    let place = most(&mut shown.iter().filter_map(|row| cities[*row as usize]));
-    let named = place.and_then(|key| Some((key, memories_places::name(key)?)));
-    if let Some((key, place)) = named {
-        let there = shown
-            .iter()
-            .filter(|row| cities[**row as usize] == Some(key));
-        match most(&mut there.filter_map(|row| year(*row))) {
-            Some(year) => idea(format!("{} {year}", name(place)), "A place and a year"),
-            None => idea(name(place), "A place"),
-        }
-    }
-    for field in snapshot
-        .fields
-        .fields
+    let mut places: Vec<i64> = shown
         .iter()
-        .filter(|field| !field.exclusive)
-    {
+        .filter_map(|row| cities[*row as usize])
+        .collect();
+    places.sort_unstable();
+    places.dedup();
+    let places = places.into_iter().filter_map(memories_places::name);
+    subjects.extend(places.map(|place| part(name(place), "A place")));
+    let fields = snapshot.fields.fields.iter();
+    for field in fields.filter(|field| !field.exclusive) {
         let values = snapshot.fields.values_of(field.id).into_iter();
-        if let Some(value) = values.max_by_key(|value| value.photos.len()) {
-            idea(name(&value.name), &field.name);
-        }
+        subjects.extend(values.map(|value| part(name(&value.name), &field.name)));
     }
     let devices = shown.iter().map(|row| photos.device[*row as usize]);
-    let device = most(
-        &mut devices
-            .filter(|device| *device != memories_catalog::NO_DEVICE)
-            .map(i64::from),
-    );
-    if let Some(device) = device.and_then(|id| snapshot.device_name(id as u32)) {
-        idea(name(device), "A camera");
-    }
-    idea("4 stars".into(), "Four stars or more");
-    idea("is:picked".into(), "Everything that you have picked");
-    idea(
-        "weekend hour:18..21".into(),
-        "Evenings on Saturdays and Sundays",
-    );
-    if let Some(year) = most(&mut shown.iter().filter_map(|row| year(*row))) {
-        idea(year.to_string(), "A year");
-    }
-    idea(
-        "is:untagged mp>20".into(),
-        "No keyword yet, and more than 20 megapixels",
-    );
-    idea("is:portrait".into(), "Upright photos");
-    idea("is:landscape".into(), "Photos that are wider than high");
-    for (text, note) in ideas {
-        if out.len() >= known + MOST_EXAMPLES {
+    let mut devices: Vec<u32> = devices
+        .filter(|device| *device != memories_catalog::NO_DEVICE)
+        .collect();
+    devices.sort_unstable();
+    devices.dedup();
+    let devices = devices
+        .into_iter()
+        .filter_map(|id| snapshot.device_name(id));
+    subjects.extend(devices.map(|device| part(name(device), "A camera")));
+    let taken = shown.iter().map(|row| photos.taken[*row as usize]);
+    let mut years: Vec<_> = taken
+        .filter(|taken| *taken != NO_DATE)
+        .map(|taken| crate::onthisday::civil(taken.div_euclid(DAY)).0)
+        .collect();
+    years.sort_unstable();
+    years.dedup();
+    let years: Vec<Part> = years
+        .into_iter()
+        .map(|y| part(y.to_string(), "A year"))
+        .collect();
+
+    let mut dice = Dice(seed);
+    let started = std::time::Instant::now();
+    let mut tried: std::collections::HashSet<String> =
+        out.iter().map(|other| other.text.to_lowercase()).collect();
+    for attempt in 0..MOST_TRIED {
+        if out.len() >= known + MOST_EXAMPLES || started.elapsed() > LONGEST_TRY {
             break;
         }
-        let small = text.to_lowercase();
-        if out.iter().all(|other| other.text.to_lowercase() != small) && finds(&mut search, &text) {
+        // In turn words, and something with a filter.
+        let idea = if attempt % 2 == 0 {
+            match dice.roll(4) {
+                0 => dice.of(&subjects).cloned(),
+                1 => dice.of(&years).cloned(),
+                2 => dice
+                    .of(&subjects)
+                    .zip(dice.of(&years))
+                    .map(|(a, b)| part(format!("{} {}", a.0, b.0), &format!("{} and a year", a.1))),
+                _ => dice
+                    .of(&subjects)
+                    .zip(dice.of(&subjects))
+                    .and_then(|(a, b)| {
+                        let both = format!("{} {}", a.0, b.0);
+                        (a.0 != b.0).then(|| part(both, "Both together"))
+                    }),
+            }
+        } else {
+            match dice.roll(3) {
+                0 => {
+                    let (text, note) = IDEA_FILTERS[dice.roll(IDEA_FILTERS.len())];
+                    Some(part(text.into(), note))
+                }
+                which => {
+                    let (filter, note) = NARROWER[dice.roll(NARROWER.len())];
+                    let from = if which == 1 { &subjects } else { &years };
+                    dice.of(from).map(|a| {
+                        let note = format!("{}, {note}", a.1);
+                        part(format!("{} {filter}", a.0), &note)
+                    })
+                }
+            }
+        };
+        let Some((text, note)) = idea else { continue };
+        if tried.insert(text.to_lowercase()) && finds(&mut search, &text) {
             out.push(Example {
                 text,
                 note,
                 times: 0,
+                last: 0,
             });
         }
     }
@@ -1491,18 +1577,30 @@ mod tests {
         };
         let mut habits = Habits::default();
         for text in ["anna", "tokyo", "tokyo", "berlin 2022", "berlin 2022"] {
-            habits.add(text);
+            habits.add(text, 0);
         }
-        let found = examples(facts, &Vec::new, &habits);
+        let found = examples(facts, &Vec::new, &habits, 1);
         let texts: Vec<&str> = found.iter().map(|example| &*example.text).collect();
         // Nothing in Tokyo, however often one looks for it.
         assert_eq!(texts[..2], ["berlin 2022", "anna"]);
-        assert!(texts[2].starts_with("Berlin 202"), "{texts:?}");
-        assert!(
-            texts.contains(&"Holiday") && texts.contains(&"\"Canon EOS R5\""),
-            "{texts:?}"
-        );
         assert!(texts.len() <= 2 + MOST_EXAMPLES);
+        // Over some openings, everything that there is gets its turn, also in combination.
+        let mut all = std::collections::HashSet::new();
+        for seed in 0..40 {
+            let found = examples(facts, &Vec::new, &habits, seed * 7919);
+            all.extend(found.into_iter().map(|example| example.text));
+        }
+        for text in ["Holiday", "\"Canon EOS R5\"", "is:portrait"] {
+            assert!(all.contains(text), "{text}: {all:?}");
+        }
+        assert!(
+            all.iter()
+                .any(|text| text.contains(' ') && text.contains("is:")),
+            "{all:?}"
+        );
+        for text in &all {
+            assert!(!rows(text).is_empty(), "{text}");
+        }
         for example in &found {
             assert!(!rows(&example.text).is_empty(), "{example:?}");
         }
@@ -1512,7 +1610,7 @@ mod tests {
             snapshot: &empty,
             ..facts
         };
-        assert_eq!(examples(facts, &Vec::new, &habits), []);
+        assert_eq!(examples(facts, &Vec::new, &habits, 1), []);
     }
 
     fn rows(text: &str) -> Vec<usize> {

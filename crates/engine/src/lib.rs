@@ -110,6 +110,18 @@ pub use review::{Picture, RawCopy, Removal, Review, Version};
 pub use scene::import_label;
 pub use scene::{BasePhoto, Mark, Scene, Trouble, View};
 pub use search::Example;
+
+/// Which of the searches to forget: those of this long, up to now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Forget {
+    /// Since the program started.
+    Session,
+    Hour,
+    Day,
+    Month,
+    Year,
+    All,
+}
 pub use search::{complete as complete_search, filters as search_filters, IS as SEARCH_IS};
 pub use stats::{GpuLoad, Memory, Stats, Transfer};
 pub use stereo::Stereo;
@@ -363,10 +375,16 @@ pub struct Progress {
     pub found: usize,
     /// What the user is adding is looked through before it is copied or moved.
     pub planning: bool,
+    /// The library is being consolidated, from the first look to the last move.
+    pub consolidating: bool,
     /// Photos left to copy or move, and all of the running ones.
     pub bringing: [usize; 2],
     /// Photos left to export, and all of the running ones.
     pub exporting: [usize; 2],
+    /// Photos left to make JPEG files of, to be copied elsewhere, and all of them.
+    pub converting: [usize; 2],
+    /// A backup of the catalog is being made.
+    pub backing_up: bool,
     /// Pictures that are merged from several exposures.
     pub merging: usize,
     /// Duplicates left to move to the recycle bin, and all of them.
@@ -395,6 +413,7 @@ impl Progress {
         self.folders_scanning
             + self.bringing[0]
             + self.exporting[0]
+            + self.converting[0]
             + self.merging
             + self.removing[0]
             + self.files_left
@@ -848,8 +867,8 @@ impl Engine {
     }
 
     /// Forgets what the user has searched for.
-    pub fn forget_searches(&self) {
-        self.send(Command::ForgetSearches);
+    pub fn forget_searches(&self, what: Forget) {
+        self.send(Command::ForgetSearches(what));
     }
 
     /// Looks for the file of a photo that is missing: at its place, on other drives and in

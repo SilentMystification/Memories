@@ -148,6 +148,13 @@ fn fitted(image: Image, longest: u32) -> Image {
     image.shrunk(side(image.width), side(image.height))
 }
 
+/// Gives a JPEG file back as it is: compressing its picture again would only lose some of it.
+/// Not if less quality is asked for than it has.
+/// What the file says about the camera and the place stays in it.
+pub(crate) fn write_unchanged(file: &[u8], photo: &Path, how: &Export) -> Result<(), String> {
+    save(file, photo, how).map_err(|error| error.to_string())
+}
+
 /// Writes one picture. `photo` is the file it comes from, for its name, and `taken` when
 /// that was, as the library knows it.
 pub(crate) fn write(

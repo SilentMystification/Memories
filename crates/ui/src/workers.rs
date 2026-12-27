@@ -50,11 +50,13 @@ struct Job {
     /// Seconds since it began, and until it counts as over.
     age: f64,
     left: f64,
+    /// How old it was at the last news: how long it really ran, without what it lingers.
+    ran: f64,
 }
 
 impl Job {
     fn is_worth_it(&self) -> bool {
-        self.left > 0.0 && self.age >= BEGINS
+        self.left > 0.0 && self.ran >= BEGINS
     }
 }
 
@@ -101,6 +103,7 @@ impl Workers {
                 lively,
                 age: 0.0,
                 left: 0.0,
+                ran: 0.0,
             });
             // Always in the same order.
             self.jobs.sort_by_key(|job| job.key);
@@ -115,6 +118,7 @@ impl Workers {
             job.note = note.to_owned();
         }
         (job.done, job.lively, job.left) = (done, lively, LINGERS);
+        job.ran = job.age;
     }
 
     fn is_working(&self) -> bool {
@@ -176,7 +180,7 @@ impl Workers {
     /// Frames are needed for slow movement, or to see that a job has ended.
     pub fn is_waiting(&self, turning: bool) -> bool {
         // It is about to appear, or to go.
-        let changes = |job: &Job| job.age < BEGINS || job.left < LINGERS - 0.5;
+        let changes = |job: &Job| job.ran < BEGINS || job.left < LINGERS - 0.5;
         let there = |job: &Job| changes(job) || job.lively && turning;
         self.jobs.iter().any(|job| job.left > 0.0 && there(job))
     }
@@ -227,7 +231,7 @@ impl Workers {
             return None;
         }
         let most = ((room[1] - head) / row).floor().max(0.0) as usize;
-        let jobs: Vec<&Job> = self.jobs.iter().filter(|job| job.age >= BEGINS).collect();
+        let jobs: Vec<&Job> = self.jobs.iter().filter(|job| job.ran >= BEGINS).collect();
         let count = jobs.len().min(most);
         let lifted = ease(self.lifted) * (count as f32 * row + padding);
         let rect = Rect::new(corner[0], corner[1] - head - lifted, width, head + lifted);
@@ -316,6 +320,19 @@ mod tests {
     }
 
     #[test]
+    fn a_job_that_is_soon_over_never_shows() {
+        let mut workers = Workers::default();
+        for _ in 0..10 {
+            workers.tell(1, "Making a backup", "", None, true);
+            workers.update(0.02, Some(1.0), None, true);
+        }
+        for _ in 0..300 {
+            workers.update(0.02, Some(1.0), None, true);
+            assert!(workers.opacity() == 0.0 && workers.jobs().is_empty());
+        }
+    }
+
+    #[test]
     fn it_comes_with_work_and_goes_after_it() {
         let mut workers = Workers::default();
         run(&mut workers, 1.0, 1.0, None);
@@ -356,7 +373,7 @@ mod tests {
             comes += (before == 0.0 && workers.opacity() > 0.0) as u32;
             before = workers.opacity();
             assert!(workers.jobs().len() <= 1);
-            assert!(part < 100 || before == 1.0, "{part}: {before}");
+            assert!(part < 150 || before == 1.0, "{part}: {before}");
         }
         assert_eq!(comes, 1);
     }

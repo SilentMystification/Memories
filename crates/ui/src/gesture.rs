@@ -78,8 +78,11 @@ pub enum Key {
     Sort,
     /// Opens the editor.
     Edit,
-    /// Copies what was changed about a photo, for others.
-    CopyEdit,
+    /// Copies the files of photos, to paste them elsewhere.
+    CopyFile,
+    /// Copies them as JPEG files.
+    CopyJpeg,
+    /// Gives other photos the changes that were copied in the menu.
     PasteEdit,
     /// Picks a photo, or rejects it.
     Flag(bool),

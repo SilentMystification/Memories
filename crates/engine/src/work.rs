@@ -7,7 +7,7 @@ use crate::coordinator::Command;
 use crate::disk::{content_hash, hash_file, read_cached, read_once, real_path};
 use crate::drives;
 use crate::duplicates::{self, DuplicateSet};
-use crate::export::{self, Export};
+use crate::export::{self, Export, ExportFormat};
 use crate::gather;
 use crate::gpu_import::{self, Hands, Prepared};
 use crate::habits::Habits;
@@ -40,6 +40,7 @@ use memories_cluster::{layout_name, Criterion, Places, Slot};
 use memories_codec::color::Profile;
 use memories_codec::develop::{self, Sensor};
 use memories_codec::edit;
+use memories_codec::encode::quality_of_jpeg;
 use memories_codec::image::{self, Health, Rgba};
 use memories_codec::jpeg::{cpu, entropy, Header};
 use memories_codec::{mpo, raw};
@@ -776,7 +777,9 @@ impl Context {
                     spots: &spots,
                     today: *today,
                 };
-                let found = self.guarded(|| Some(search::examples(facts, &files, habits)));
+                let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+                let seed = now.map_or(0, |now| now.as_nanos() as u64);
+                let found = self.guarded(|| Some(search::examples(facts, &files, habits, seed)));
                 self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
             }
             Work::Drives => {
@@ -2213,6 +2216,15 @@ impl Context {
             false => snapshot.photos.edit(photo),
         };
         let whole = row.map_or((0, 0), |row| snapshot.photos.whole(row));
+        let taken = taken.filter(|at| *at != NO_DATE);
+        // A JPEG that stays as it is must not lose quality by being compressed again. Only
+        // less quality than it has, to make it smaller, is a reason to.
+        let fits = longest == u32::MAX || whole != (0, 0) && whole.0.max(whole.1) <= longest;
+        let jpeg = file.starts_with(&[0xFF, 0xD8]);
+        let smaller = quality_of_jpeg(&file).is_some_and(|has| how.quality < has);
+        if how.format == ExportFormat::Jpeg && jpeg && edit.is_none() && fits && !smaller {
+            return export::write_unchanged(&file, &path, how).map_err(named);
+        }
         let longest = longest_for(&edit, whole, longest);
         let merged = edit.merged.then(|| self.merged(photo)).flatten();
         let decoded = merged.and_then(|merged| decode(&merged, longest));
@@ -2225,7 +2237,7 @@ impl Context {
         if !edit.is_none() {
             decoded.image = edited(&decoded.image, &edit);
         }
-        export::write(decoded.image, &path, taken.filter(|at| *at != NO_DATE), how).map_err(named)
+        export::write(decoded.image, &path, taken, how).map_err(named)
     }
 
     /// Files to paste elsewhere, with their sizes.
@@ -2238,10 +2250,11 @@ impl Context {
         let mut problem = export::prepare(&how.folder).err().map(|e| e.to_string());
         let known = self.catalog.snapshot().photos;
         let mut own = Vec::new();
-        for &photo in photos {
+        for (done, &photo) in photos.iter().enumerate() {
             if cancelled() || problem.is_some() {
                 break;
             }
+            self.done(Command::Converting([photos.len() - done, photos.len()]));
             let Ok(path) = self.catalog.photo_path(photo) else {
                 continue;
             };
@@ -2256,6 +2269,7 @@ impl Context {
                 .unwrap_or_else(|| Err("it cannot be read".into()))
                 .err();
         }
+        self.done(Command::Converting([0; 2]));
         if let Some(why) = problem {
             self.event(Event::Problem(format!("Not everything was copied: {why}")));
         }

@@ -3208,7 +3208,9 @@ fn photos_are_exported_outside_the_library_only() {
         .collect();
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.export.longest = 1024;
-    ui.engine.set_preferences(preferences);
+    // No less than the photos have.
+    preferences.export.quality = 100;
+    ui.engine.set_preferences(preferences.clone());
     let export = |ui: &mut Ui, format, folder: &Path| -> Exported {
         ui.engine.export(good.clone(), format, folder.into());
         let start = Instant::now();
@@ -3236,20 +3238,22 @@ fn photos_are_exported_outside_the_library_only() {
     ];
     assert_eq!(listing(&out), expected);
     assert_eq!(fs::read(out.join("1.jpg")).unwrap(), b"mine");
-    // Upright, and nothing about the camera.
+    // A JPEG that nothing was changed about is given as it is.
+    let original = fs::read(photos.join("2.jpg")).unwrap();
+    assert_eq!(fs::read(out.join("2.jpg")).unwrap(), original);
+    // Less quality than it has compresses it again.
+    let small = dir.path().join("small");
+    fs::create_dir(&small).unwrap();
+    preferences.export.quality = 70;
+    ui.engine.set_preferences(preferences);
+    let done = export(&mut ui, ExportFormat::Jpeg, &small);
+    assert_eq!((done.done, done.failed), (3, 0), "{:?}", done.error);
+    assert!(fs::metadata(small.join("2.jpg")).unwrap().len() < original.len() as u64);
+    // What has to be made from the pixels is upright, with nothing about the camera.
     let file = fs::read(out.join("0.png")).unwrap();
     let decoder = png::Decoder::new(std::io::Cursor::new(&file));
     let reader = decoder.read_info().unwrap();
     assert_eq!((reader.info().width, reader.info().height), (200, 300));
-    let file = fs::read(out.join("0.jpg")).unwrap();
-    let known = memories_ingest::read_metadata(&out.join("0.jpg")).unwrap();
-    assert!(
-        known.taken.is_some(),
-        "when it was taken is all that is kept"
-    );
-    assert_eq!((known.device, known.location), (None, None));
-    assert!(!file.windows(4).any(|part| part == b"Test"), "the camera");
-
     // Copies among the photos would be taken for new ones.
     let refused = export(&mut ui, ExportFormat::Png, &photos);
     assert_eq!((refused.done, refused.failed), (0, 3));
@@ -3540,9 +3544,19 @@ fn a_wrong_clock_is_corrected_undone_and_exported() {
     ];
     ui.until("only one day", |ui| times(ui) == day);
 
+    // Turned, so that the copy has to be made and is not the file as it is.
+    ui.engine
+        .edit(vec![photo], memories_engine::EditChange::Turn(true));
+    ui.until("turned", |ui| {
+        !ui.scene.snapshot.photos.edit(photo).is_none()
+    });
     ui.engine
         .export(vec![photo], ExportFormat::Jpeg, out.clone());
     ui.until("the export", |ui| !ui.exported.is_empty());
+    ui.engine.undo();
+    ui.until("not turned", |ui| {
+        ui.scene.snapshot.photos.edit(photo).is_none()
+    });
     let copy = memories_ingest::read_metadata(&out.join("1.jpg")).unwrap();
     let taken = copy
         .taken
@@ -4492,7 +4506,7 @@ fn frequent_searches_are_suggested_and_can_be_forgotten() {
     new.habits = true;
     ui.engine.set_preferences(new);
     assert_eq!(suggested(&mut ui)[..2], expected);
-    ui.engine.forget_searches();
+    ui.engine.forget_searches(memories_engine::Forget::All);
     assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
 }
 

@@ -32,6 +32,7 @@ use crate::volumes::ListVolumes;
 use crate::work::{
     self, Context, Events, GpuLane, Kept, LastOriginal, Searched, Slots, Watched, Work,
 };
+use crate::Forget;
 use crate::{
     Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace, Source, ViewId,
     Want, BACKUPS, MAIN_VIEW,
@@ -123,6 +124,11 @@ const FACES_NEW: usize = 24;
 const TEXTS_NEW: usize = 200;
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
+
+fn seconds_now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.map_or(0, |since| since.as_secs())
+}
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 /// After one that has failed.
@@ -200,7 +206,7 @@ pub(crate) enum Command {
     FacesForgotten(Result<(), memories_catalog::Error>),
     SuggestSearches,
     Searched(String),
-    ForgetSearches,
+    ForgetSearches(Forget),
     DrivesSeen(Seen),
     /// Looks what is known about the lens of a photo, for the editor.
     Lens(PhotoId),
@@ -270,6 +276,8 @@ pub(crate) enum Command {
     Brought(Brought),
     /// One photo is written, or why not.
     Exported(PhotoId, Result<(), String>),
+    /// Photos left to make JPEG files of, and all of them.
+    Converting([usize; 2]),
     /// Which duplicates go, and why others stay.
     RemovalPlanned(Vec<Step>, Vec<String>),
     /// What was moved to the recycle bin for one of them.
@@ -475,6 +483,7 @@ struct Coordinator {
     to_bring: VecDeque<(Vec<PathBuf>, Bring, PathBuf, Asking)>,
     /// The first one is running.
     exporting: VecDeque<Exporting>,
+    converting: [usize; 2],
     planning: Option<Asking>,
     removing: Option<Removing>,
     /// Photos have got the positions of others in the catalog.
@@ -530,6 +539,8 @@ struct Coordinator {
     greeted: bool,
     /// What the user has searched for.
     habits: Habits,
+    /// Seconds since 1970 when the program started.
+    began: u64,
     /// The models for faces are ready, and the user wants them to be used.
     faces_open: bool,
     /// Photos up to this one were looked at. `None` if there are no more.
@@ -837,6 +848,7 @@ pub(crate) fn run(
         bringing: None,
         to_bring: VecDeque::new(),
         exporting: VecDeque::new(),
+        converting: [0; 2],
         planning: None,
         removing: None,
         slots_changed: false,
@@ -883,6 +895,7 @@ pub(crate) fn run(
         day_at: Instant::now(),
         greeted: false,
         habits,
+        began: seconds_now(),
         faces_open: false,
         faces_after: Some(PhotoId(0)),
         looking_for_faces: false,
@@ -2083,6 +2096,7 @@ impl Coordinator {
                     .add(Asked::Export(photos.clone(), how.clone()));
                 self.export(photos, how, id);
             }
+            Command::Converting(left) => self.converting = left,
             Command::Exported(photo, result) => {
                 if let Some(running) = self.exporting.front_mut() {
                     if let Some(at) = running.running.iter().position(|p| *p == photo) {
@@ -2388,12 +2402,21 @@ impl Coordinator {
             }
             Command::Searched(_) if !self.preferences.habits => {}
             Command::Searched(text) => {
-                self.habits.add(&text);
+                self.habits.add(&text, seconds_now());
                 self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
-            Command::ForgetSearches => {
-                self.habits = Habits::default();
-                self.catalog.save_setting(HABITS.into(), String::new());
+            Command::ForgetSearches(what) => {
+                let now = seconds_now();
+                let since = match what {
+                    Forget::Session => self.began,
+                    Forget::Hour => now.saturating_sub(60 * 60),
+                    Forget::Day => now.saturating_sub(24 * 60 * 60),
+                    Forget::Month => now.saturating_sub(30 * 24 * 60 * 60),
+                    Forget::Year => now.saturating_sub(365 * 24 * 60 * 60),
+                    Forget::All => 0,
+                };
+                self.habits.forget(since);
+                self.catalog.save_setting(HABITS.into(), self.habits.text());
             }
             Command::DrivesSeen(seen) => {
                 self.looking_for_drives = false;
@@ -3524,6 +3547,15 @@ impl Coordinator {
             scanning: self.scanning.iter().min_by_key(|folder| folder.0).copied(),
             found: self.found.load(Relaxed),
             planning: self.planning.is_some(),
+            consolidating: self.consolidating.is_some()
+                || self
+                    .bringing
+                    .as_ref()
+                    .is_some_and(|b| b.how == Bring::Gather)
+                || self
+                    .to_bring
+                    .iter()
+                    .any(|(_, how, ..)| *how == Bring::Gather),
             reading: self.files.front().map(|(folder, _)| *folder),
             bringing: match &self.bringing {
                 None => [self.planning.is_some() as usize + self.to_bring.len(); 2],
@@ -3532,6 +3564,8 @@ impl Coordinator {
                     [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
                 }
             },
+            converting: self.converting,
+            backing_up: self.backing_up,
             exporting: self.exporting.iter().fold([0; 2], |[left, all], next| {
                 let done = next.result.done + next.result.failed;
                 [left + next.all - done, all + next.all]
