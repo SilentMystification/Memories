@@ -8,7 +8,7 @@ use memories_engine::{
     PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
-use memories_log::{debug, info};
+use memories_log::{debug, info, warn};
 use memories_profile::scope;
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, More, Next, Point, PointerKind, Shared, Stage, StartScreen,
@@ -16,6 +16,7 @@ use memories_ui::{
 };
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 use winit::application::ApplicationHandler;
@@ -341,16 +342,60 @@ pub fn run(
         .map_err(|error| error.to_string())?;
     let again = app.again;
     let result = app.error.take().map_or(Ok(()), Err);
-    // Closes the library, which the next one opens.
-    drop(app);
-    if again {
-        if let Some(program) = crate::program() {
-            let arguments = std::env::args_os().skip(1);
-            let started = std::process::Command::new(program).args(arguments).spawn();
-            started.map_err(|error| format!("please start Memories again: {error}"))?;
+    // From here on, nobody answers the system. It calls a window that is still there frozen.
+    if let Some(running) = &app.running {
+        for open in &running.windows {
+            open.window.set_visible(false);
         }
     }
+    let ended = end_in_any_case(again);
+    // Closes the library, which the next one opens.
+    drop(app);
+    if ended.swap(true, Relaxed) {
+        // The other thread is ending the program right now.
+        loop {
+            std::thread::park();
+        }
+    }
+    if again {
+        start_again()?;
+    }
     result
+}
+
+/// Running jobs end soon after they were told to. But a driver or a drive can be stuck, and
+/// the program would stay for ever, without a window. Everything is saved long before this.
+const LAST_WAIT: Duration = Duration::from_secs(30);
+
+/// Ends the program after a while, unless the returned value was set before.
+fn end_in_any_case(again: bool) -> Arc<AtomicBool> {
+    let ended = Arc::new(AtomicBool::new(false));
+    let theirs = ended.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(LAST_WAIT);
+        if theirs.swap(true, Relaxed) {
+            return;
+        }
+        warn!("something does not end, so the program ends without it");
+        if again {
+            if let Err(error) = start_again() {
+                warn!("{error}");
+            }
+        }
+        memories_log::flush();
+        platform::end(0);
+    });
+    ended
+}
+
+fn start_again() -> Result<(), String> {
+    let Some(program) = crate::program() else {
+        return Ok(());
+    };
+    let arguments = std::env::args_os().skip(1);
+    let started = std::process::Command::new(program).args(arguments).spawn();
+    started.map_err(|error| format!("please start Memories again: {error}"))?;
+    Ok(())
 }
 
 /// Newest change among the shader sources, in development builds.

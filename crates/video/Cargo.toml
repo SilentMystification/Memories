@@ -4,8 +4,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-# Already part of the build through `wgpu`.
 [target.'cfg(windows)'.dependencies]
+memories-log.workspace = true
+# Already part of the build through `wgpu`.
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Graphics_Direct3D",

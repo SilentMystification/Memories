@@ -52,6 +52,7 @@ use memories_online::Online;
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
 use memories_thumbdb::{stored_sizes, Reader, ThumbDb};
+use memories_video::Failure;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -903,7 +904,7 @@ impl Context {
                         return Some(Made::Finished(store));
                     }
                     if is_video_file(&path) {
-                        let store = self.video_thumbnail(target, &path)?;
+                        let store = self.video_thumbnail(target, &path, &cancelled)?;
                         return Some(Made::Finished(store));
                     }
                     let file = read_once(&path)?;
@@ -1603,18 +1604,35 @@ impl Context {
     }
 
     /// If there is no picture of it, a sign stands for it.
-    fn video_thumbnail(&self, target: Target, path: &Path) -> Option<Store> {
+    fn video_thumbnail(
+        &self,
+        target: Target,
+        path: &Path,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Store> {
         let photos = self.catalog.snapshot().photos;
         let row = photos.position(target.photo)?;
-        let hash = hash_file(path)?;
         let whole = (photos.width[row], photos.height[row]);
         let longest = target.max.px();
-        let poster = self.guarded(|| Some(video::poster(path, longest)));
-        let poster = poster.unwrap_or_else(|| Err("it is damaged".into()));
-        let image = poster.unwrap_or_else(|reason| {
-            info!("no picture of {}: {reason}", path.display());
-            video::placeholder(whole, longest)
-        });
+        let started = Instant::now();
+        let poster = self.guarded(|| Some(video::poster(path, longest, stop)));
+        let poster = poster.unwrap_or_else(|| Err(Failure::Cannot("it is damaged".into())));
+        let image = match poster {
+            Ok(image) => image,
+            Err(Failure::Cannot(reason)) => {
+                info!("no picture of {}: {reason}", path.display());
+                video::placeholder(whole, longest)
+            }
+            // Asked for again after the next start.
+            Err(Failure::NotNow(reason)) => {
+                info!("no picture of {} yet: {reason}", path.display());
+                return None;
+            }
+        };
+        let decoded = started.elapsed();
+        let hash = hash_file(path)?;
+        let all = started.elapsed();
+        debug!("picture of a video in {decoded:?}, and {all:?} with its hash");
         let mut size = whole;
         let largest = sizes(size, target.max).last().copied()?;
         if image.width < largest.0 || image.height < largest.1 {
@@ -1630,9 +1648,15 @@ impl Context {
     }
 
     /// The same picture as in its thumbnail, as sharp as it is.
-    fn video_original(&self, photo: PhotoId, path: &Path, px: u32) -> Option<Original> {
+    fn video_original(
+        &self,
+        photo: PhotoId,
+        path: &Path,
+        px: u32,
+        stop: &dyn Fn() -> bool,
+    ) -> Option<Original> {
         let most = self.max_original.load(Relaxed);
-        let image = self.guarded(|| video::poster(path, px.min(most)).ok())?;
+        let image = self.guarded(|| video::poster(path, px.min(most), stop).ok())?;
         Some(Original {
             photo,
             key: 0,
@@ -2006,7 +2030,7 @@ impl Context {
                 }
             }
             if let Some(path) = path.as_deref().filter(|path| is_video_file(path)) {
-                match self.video_original(photo, path, px) {
+                match self.video_original(photo, path, px, stop) {
                     Some(original) => {
                         return Some(Original {
                             substitute: candidate != photo,

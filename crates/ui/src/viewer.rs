@@ -17,11 +17,12 @@ use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::notices::Offer;
+use crate::originals;
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::people::{self, PeopleView};
 use crate::photos::{
-    absent, group_at, nearest_photo, photo_at, visible_leaves, visit_groups, Base, Layer, Look,
-    Place, Plan,
+    absent, group_at, nearest_photo, photo_at, stored_size, visible_leaves, visit_groups, Base,
+    Layer, Look, Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
 use crate::promise;
@@ -69,6 +70,8 @@ const LONGEST_STEP: f64 = 0.25;
 /// A canvas dragged by more than this share of the window's shortest side in a
 /// second is passing photos, not looking at them.
 const DRAGGED_FAST: f64 = 0.5;
+/// Seconds until a photo below a resting mouse is loaded.
+const POINTED: f64 = 0.25;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 /// The processor should need far less for a frame. Then it is in the log.
@@ -324,6 +327,8 @@ pub struct Viewer {
     promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
+    /// Seconds for which the mouse has rested on a photo.
+    pointed: f64,
     message: Option<(String, f64)>,
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
@@ -428,6 +433,7 @@ impl Viewer {
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
+            pointed: 0.0,
             setup: false,
             promised: false,
             promise_page: 0,
@@ -577,9 +583,6 @@ impl Viewer {
 
     pub(crate) fn video_opened(&mut self, video: PhotoId, opened: Opened) {
         self.screen.opened(video, opened);
-        if let Some(error) = self.screen.error.clone() {
-            self.show_message(format!("This video cannot be played: {error}"));
-        }
     }
 
     /// The window or tab is not in front any more. Nobody should hear a video then.
@@ -3829,6 +3832,12 @@ impl Viewer {
         let moved = self.interaction.hover != self.hovered_at;
         self.hovered_at = self.interaction.hover;
         self.motion.hover(hovered, moved);
+        if moved || moving || hovered.is_none() {
+            self.pointed = 0.0;
+        } else if self.pointed < POINTED {
+            self.pointed += seconds;
+            busy = true;
+        }
         busy |= self.motion.update_shakes(seconds);
         if shared.preferences.moves() {
             self.clock += seconds;
@@ -3898,6 +3907,7 @@ impl Viewer {
             whole: self.is_single(),
             goal: &goal,
             movement,
+            hovered: self.motion.hovered().filter(|_| self.pointed >= POINTED),
             asked: &self.loading,
             focused: self.focused,
             selected: self.selected,
@@ -4222,11 +4232,13 @@ impl Viewer {
     /// Opens the video that is open in the window, and takes what is new of it.
     fn update_screen(&mut self, shared: &Shared, seconds: f64, now: f64, moving: bool) -> bool {
         let single = || self.is_single().then_some(0);
-        let index = self.focused.or_else(single);
-        let index = index.filter(|index| {
+        let opened = self.focused.or_else(single);
+        let is_film = |index: &usize| {
             *index < self.scene.base.len() && self.scene.is_video(*index) && !self.is_covered()
-        });
-        let index = index.or_else(|| self.film_of_show());
+        };
+        let opened = opened.filter(is_film).or_else(|| self.film_of_show());
+        let max = shared.preferences.settings.max_thumb;
+        let index = opened.or_else(|| self.film_ahead(max).filter(is_film));
         let subject = index.map(|index| (index, self.scene.photo_id(index)));
         if let Some(video) = self.screen.look_at(subject, now) {
             shared.engine.open_video(video);
@@ -4239,15 +4251,65 @@ impl Viewer {
             let photo = &self.scene.base[index];
             photo.width.max(photo.height) * self.camera.view.zoom as f32
         });
-        let before = self.screen.error.is_some();
+        if let Some(index) = index.filter(|_| !in_show) {
+            let share = longest / self.film_begins(index, max);
+            self.screen.grow(opened.is_some(), share);
+        } else {
+            self.screen.grow(in_show, 0.0);
+        }
         let shrinker = &shared.photos.shrinker;
         let busy = self
             .screen
             .update(&shared.gpu, shrinker, longest, seconds, !moving);
-        if let Some(error) = self.screen.error.clone().filter(|_| !before) {
+        if let Some(error) = self.screen.news() {
             self.show_message(format!("This video cannot be played: {error}"));
         }
         busy
+    }
+
+    /// Pixels on the longest side from which on a video plays: more than its thumbnail has,
+    /// or nearly as much as there is room for.
+    fn film_begins(&self, index: usize, max: memories_engine::ThumbSize) -> f32 {
+        let base = &self.scene.base[index];
+        let pixels = self.scene.photo_size(index);
+        let pixels = pixels.0.max(pixels.1);
+        // A small one has no more than its thumbnail.
+        let stored = stored_size(max, pixels).px().min(pixels) as f32;
+        let fits = (self.size[0] / base.width).min(self.size[1] / base.height);
+        let fits = fits * base.width.max(base.height);
+        // One that is enlarged by a double tap is as large as the thumbnail.
+        0.95 * stored.min(0.9 * fits)
+    }
+
+    /// The photo that the user zooms in on, before it is large, or looks at without having
+    /// opened it. If it is a video, it is ready by the time it plays.
+    fn film_ahead(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        let large = |index: &usize, share: f32, zoom: f64| {
+            let base = &self.scene.base[*index];
+            let longest = base.width.max(base.height) * zoom as f32;
+            longest >= share * self.film_begins(*index, max)
+        };
+        let under = |point: [f64; 2]| photo_at(&self.scene, &self.motion, point);
+        let goal = self.camera.goal();
+        let zoom = goal.view.zoom;
+        if self.camera.movement() == Movement::ZoomingIn {
+            let soon = zoom * self.camera.foreseen();
+            let ahead = under(self.camera.zoom_point());
+            if let Some(index) = ahead.filter(|index| large(index, originals::LEAD, soon)) {
+                return Some(index);
+            }
+        }
+        // It goes on as long as at least about half of it can be seen.
+        let last = self.screen.index().filter(|index| {
+            let [w, h] = self.size;
+            *index < self.scene.base.len() && large(index, originals::LEAD, zoom) && {
+                let [x, y] = self.photo_position(*index);
+                (0.0..w).contains(&x) && (0.0..h).contains(&y)
+                    || under([self.camera.view.x, self.camera.view.y]) == Some(*index)
+            }
+        });
+        let middle = || under([goal.view.x, goal.view.y]).filter(|index| large(index, 1.0, zoom));
+        last.or_else(middle)
     }
 
     /// How the open photo would be drawn in full.
@@ -5494,6 +5556,12 @@ impl Viewer {
     pub fn photo_position(&self, index: usize) -> Point {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.to_window(x, y)
+    }
+
+    /// For tests: whether the original of this photo was asked for.
+    #[doc(hidden)]
+    pub fn is_loading(&self, photo: PhotoId) -> bool {
+        self.loading.contains_key(&photo)
     }
 
     /// For tests: how the open video goes.

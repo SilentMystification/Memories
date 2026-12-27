@@ -1,14 +1,11 @@
 //! Pictures that stand for videos, and playing them.
 
 use memories_codec::image::{self, Image};
-use memories_video::{Ask, Frames, Next, Picture, Player, Stage};
+use memories_video::{Ask, Failure, Frames, Next, Picture, Player, Stage};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-
-/// Many begin with something black, or with a hand in front of the camera.
-const INTO: u32 = 1000;
 
 /// How a video can be watched.
 #[derive(Debug)]
@@ -116,14 +113,24 @@ fn read(file: &mut File, (at, length): (u64, u32), longest: u32) -> Option<Pictu
 
 /// A picture out of a video, upright. Its longest side has about `longest` pixels, or as
 /// many as there are. The error says why there is none.
-pub(crate) fn poster(path: &Path, longest: u32) -> Result<Image, String> {
+/// See [`memories_video::picture`] for `stop`.
+pub(crate) fn poster(path: &Path, longest: u32, stop: &dyn Fn() -> bool) -> Result<Image, Failure> {
     let file = memories_ingest::open(path).map_err(|error| error.to_string())?;
-    if let Some(jpeg) = memories_video::jpeg_frame(file, INTO) {
+    let jpeg = |after| {
+        let jpeg = memories_video::jpeg_frame(&file, after)?;
         // Cameras may leave out what all of their pictures have in common.
-        let jpeg = with_tables(jpeg);
-        return image::decode_reduced(&jpeg, longest).map_err(|error| error.to_string());
+        let image = image::decode_reduced(&with_tables(jpeg), longest);
+        Some(image.map_err(|error| Failure::Cannot(error.to_string())))
+    };
+    if let Some(first) = jpeg(0) {
+        let dark = |image: &Image| memories_video::is_dark(image.rgb.as_chunks::<3>().0);
+        if !first.as_ref().map_or(true, dark) {
+            return first;
+        }
+        let later = jpeg(memories_video::LATER).and_then(Result::ok);
+        return later.filter(|image| !dark(image)).map_or(first, Ok);
     }
-    let picture = memories_video::picture(path, longest)?;
+    let picture = memories_video::picture(path, longest, stop)?;
     let pixels = picture.rgba.as_chunks::<4>().0.iter();
     let mut image = Image::new(picture.width, picture.height);
     image.rgb = pixels.flat_map(|&[r, g, b, _]| [r, g, b]).collect();
@@ -246,7 +253,7 @@ mod tests {
     }
 
     #[test]
-    fn a_picture_from_a_little_into_the_video() {
+    fn the_first_picture_stands_for_a_video_unless_it_is_black() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.avi");
         let picture = |seed| {
@@ -259,9 +266,20 @@ mod tests {
         };
         let pictures = [1, 2, 3, 4].map(picture);
         std::fs::write(&path, avi(&pictures, [160, 120], 500)).unwrap();
-        let expected = image::decode(&pictures[2]).unwrap();
-        assert_eq!(poster(&path, 160).unwrap(), expected);
-        assert!(poster(&dir.path().join("none.avi"), 160).is_err());
+        let poster_is = |jpeg: &[u8]| {
+            let expected = image::decode(jpeg).unwrap();
+            assert_eq!(poster(&path, 160, &|| false).unwrap(), expected);
+        };
+        poster_is(&pictures[0]);
+        // Half a second each, so the one after a second is the third.
+        let black = memories_codec::encode::jpeg(&Image::new(160, 120), 90, None).unwrap();
+        let begins_black = [&black, &black, &pictures[2], &pictures[3]].map(Vec::clone);
+        std::fs::write(&path, avi(&begins_black, [160, 120], 500)).unwrap();
+        poster_is(&pictures[2]);
+        let all_black = [&black; 4].map(Vec::clone);
+        std::fs::write(&path, avi(&all_black, [160, 120], 500)).unwrap();
+        poster_is(&black);
+        assert!(poster(&dir.path().join("none.avi"), 160, &|| false).is_err());
     }
 
     #[test]

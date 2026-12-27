@@ -42,6 +42,8 @@ objc2-ui-kit.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification.workspace = true
+# Already part of the build through `wgpu`.
+windows = { workspace = true, features = ["Win32_System_Threading"] }
 
 [dev-dependencies]
 tempfile.workspace = true

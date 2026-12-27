@@ -451,6 +451,8 @@ pub struct Look<'a> {
     /// Where the camera is heading, and how.
     pub goal: &'a Camera,
     pub movement: Movement,
+    /// The mouse has stayed on this photo for a moment, so it may be opened next.
+    pub hovered: Option<usize>,
     /// Originals asked for in the last frame, with their sizes.
     pub asked: &'a HashMap<PhotoId, u32>,
     /// The photo that was opened, as an index into the scene.
@@ -982,6 +984,10 @@ impl Photos {
             return;
         }
         let heading = matches!(movement, Movement::ZoomingIn | Movement::Flying);
+        let foreseen = match movement {
+            Movement::ZoomingIn => camera.foreseen() as f32,
+            _ => 1.0,
+        };
         let focus = if heading {
             camera.zoom_point()
         } else {
@@ -1006,7 +1012,7 @@ impl Photos {
                 // thumbnail may be ready before.
                 stored = 0;
             }
-            if !whole && longest <= stored as f32 * originals::LEAD {
+            if !whole && longest * foreseen <= stored as f32 * originals::LEAD {
                 continue;
             }
             let [x, y] = motion.photo(scene, index);
@@ -1025,6 +1031,7 @@ impl Photos {
             candidates.push(Candidate {
                 photo,
                 longest,
+                foreseen,
                 off: (off * zoom) as f32,
                 pixels,
                 stored,
@@ -1046,12 +1053,15 @@ impl Photos {
         }
     }
 
-    /// The photo that was opened or only clicked, however small it still is. It is there
-    /// by the time it fills the window.
+    /// The photo that was opened, or only clicked or pointed at, however small it still is.
+    /// It is there by the time it fills the window.
     fn want_opened(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
         let [w, h] = look.size;
         let clicked = look.selected.filter(|_| look.focused.is_none());
-        for (index, opened) in [(look.focused, true), (clicked, false)] {
+        let resting = look.movement == Movement::Rest && !look.importing;
+        let hovered = look.hovered.filter(|_| resting && look.focused.is_none());
+        let all = [(look.focused, true), (clicked, false), (hovered, false)];
+        for (index, opened) in all {
             let Some(index) = index.filter(|&i| i < scene.base.len()) else {
                 continue;
             };
@@ -1726,7 +1736,7 @@ fn fade(loaded: f64, now: f64) -> f32 {
 
 /// The largest thumbnail that is stored for a photo of this longest side.
 /// Photos are not enlarged, so sizes beyond it are not.
-fn stored_size(max: ThumbSize, photo: u32) -> ThumbSize {
+pub(crate) fn stored_size(max: ThumbSize, photo: u32) -> ThumbSize {
     max.ladder().find(|size| size.px() >= photo).unwrap_or(max)
 }
 

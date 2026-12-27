@@ -33,7 +33,9 @@ const FADING: f64 = 0.2;
 const STEP: i64 = 5000;
 const LOUDER: f32 = 0.1;
 /// A video is only opened once the user stays with it for so many seconds.
-const STAYING: f64 = 0.15;
+const STAYING: f64 = 0.1;
+/// Once a video has shrunk to this share of where it began to play, it stops.
+const LEFT: f32 = 0.8;
 
 /// Milliseconds as people write lengths: `0:07`, `12:30` or `1:02:03`.
 pub(crate) fn length(milliseconds: u32) -> String {
@@ -58,6 +60,14 @@ pub struct Screen {
     subject: Option<(usize, PhotoId)>,
     since: f64,
     asked: bool,
+    /// The user looks at it. Until then, it is only made ready.
+    open: bool,
+    /// It has grown beyond its thumbnail, so it plays unless the user says something else.
+    grown: bool,
+    /// It begins to play as soon as it can.
+    begins: bool,
+    /// The user was told why it cannot be played.
+    told: bool,
     player: Option<VideoPlayer>,
     state: VideoState,
     frame: Option<Frame>,
@@ -65,7 +75,7 @@ pub struct Screen {
     longest: u32,
     /// Where the system can open it, if it cannot be played here.
     elsewhere: Option<PathBuf>,
-    pub error: Option<String>,
+    error: Option<String>,
     /// Stay for the next video.
     volume: Option<f32>,
     muted: bool,
@@ -108,7 +118,37 @@ impl Screen {
 
     /// Something can be done with it.
     pub fn is_ready(&self) -> bool {
-        self.player.is_some() && self.state.error.is_none()
+        self.open && self.player.is_some() && self.state.error.is_none()
+    }
+
+    /// `opened` if the user chose it, and how large it is, as a share of the size from which
+    /// on a thumbnail is not enough. It plays from there on, and stops when it is left.
+    pub fn grow(&mut self, opened: bool, share: f32) {
+        if self.subject.is_none() {
+            return;
+        }
+        if !self.grown && share >= 1.0 {
+            (self.grown, self.begins, self.idle) = (true, true, 0.0);
+        } else if self.grown && share < LEFT {
+            (self.grown, self.begins) = (false, false);
+            self.pause();
+        }
+        self.open = opened || self.grown;
+        if self.begins && self.is_ready() {
+            self.begins = false;
+            if !self.state.playing {
+                self.toggle();
+            }
+        }
+    }
+
+    /// Why it cannot be played, once, and not before the user looks at it.
+    pub fn news(&mut self) -> Option<String> {
+        if !self.open || self.told {
+            return None;
+        }
+        self.told = self.error.is_some();
+        self.error.clone()
     }
 
     /// For tests.
@@ -161,6 +201,7 @@ impl Screen {
     }
 
     pub fn pause(&mut self) {
+        self.begins = false;
         if self.state.playing {
             self.toggle();
         }
@@ -228,7 +269,7 @@ impl Screen {
 
     /// The picture, given how the photo in its place would be drawn in full.
     pub fn quad(&self, photo: &PhotoQuad) -> Option<PhotoQuad> {
-        self.frame.as_ref()?;
+        self.frame.as_ref().filter(|_| self.open)?;
         Some(PhotoQuad {
             uv: [0.0, 0.0, 1.0, 1.0],
             layer: 0,
@@ -256,7 +297,7 @@ impl Screen {
 
     /// The controls, in the middle of the bottom of `area` and above `below`.
     pub fn draw(&mut self, ui: &mut Widgets, area: Rect, below: &[Rect]) -> Option<Wish> {
-        self.subject?;
+        self.subject.filter(|_| self.open)?;
         let s = ui.scale;
         let (padding, gap, target) = (PADDING * s, GAP * s, TARGET * s);
         let elsewhere = self.elsewhere.clone();

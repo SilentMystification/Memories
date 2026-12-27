@@ -1,96 +1,148 @@
 //! One picture out of a video.
 
 use super::{open, start, text, Decoder};
-use crate::picture::{is_dark, places, Picture};
+use crate::patient::{GaveUp, Places};
+use crate::picture::{is_dark, Failure, Picture, LATER};
+use memories_log::warn;
 use std::path::Path;
-use std::sync::{Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::OnceLock;
+use std::time::Duration;
 use windows::core::GUID;
 use windows::Win32::Media::MediaFoundation::{
     IMFAttributes, IMFMediaType, IMFSample, IMFSourceReader, MFCreateAttributes, MFCreateMediaType,
-    MFCreateSourceReaderFromByteStream, MFMediaType_Video, MFVideoFormat_RGB32,
+    MFCreateSourceReaderFromByteStream, MFMediaType_Video, MFVideoFormat_RGB32, MF_LOW_LATENCY,
     MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_PIXEL_ASPECT_RATIO,
-    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
     MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
-/// Most pictures that are decoded to get to one. Some videos can only be entered at their
-/// beginning.
-const MOST_FRAMES: u32 = 150;
+/// A reader can answer without a picture, but not for ever.
+const MOST_ANSWERS: u32 = 64;
 /// Larger pictures are refused.
 const MOST_SIDE: u32 = 16_384;
 
+/// Nothing takes that long, except on a drive that has to wake up. After that, the graphics
+/// driver is taken to be stuck, which happens.
+const MOST_TIME: Duration = Duration::from_secs(20);
+/// Then only the processor is asked until the program starts again.
+const MOST_TROUBLES: u32 = 3;
+
+const ON_GPU: usize = 0;
+const ON_PROCESSOR: usize = 1;
+
+/// How often the GPU was stuck or had no decoder.
+static TROUBLES: AtomicU32 = AtomicU32::new(0);
+
 /// Decoders of the GPU need much memory for large videos, and there are only one or two of
-/// them, so more at a time would not be faster.
-struct Places(Mutex<u32>, Condvar);
-
-static PLACES: Places = Places(Mutex::new(3), Condvar::new());
-
-struct Place;
-
-impl Place {
-    fn wait() -> Self {
-        let free = PLACES.0.lock().unwrap_or_else(PoisonError::into_inner);
-        let free = PLACES.1.wait_while(free, |free| *free == 0);
-        *free.unwrap_or_else(PoisonError::into_inner) -= 1;
-        Self
-    }
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        *PLACES.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        PLACES.1.notify_one();
-    }
+/// them, so more at a time would not be faster. The processor helps with the others: nobody
+/// waits for a GPU while there is something else that can do it.
+fn places() -> &'static Places<2> {
+    static PLACES: OnceLock<Places<2>> = OnceLock::new();
+    PLACES.get_or_init(|| {
+        let processors = std::thread::available_parallelism().map_or(2, |n| n.get());
+        // Each decoder of the processor keeps many whole pictures as well.
+        Places::new([3, (processors / 2).clamp(2, 8)])
+    })
 }
 
 /// See [`crate::picture`].
-pub fn picture(path: &Path, longest: u32) -> Result<Picture, String> {
-    start()?;
-    let _place = Place::wait();
-    if let Some(decoder) = Decoder::shared() {
-        // Whatever the GPU cannot do, the processor may.
-        if let Ok(picture) = with(path, longest, Some(decoder)) {
-            return Ok(picture);
+pub fn picture(path: &Path, longest: u32, stop: &dyn Fn() -> bool) -> Result<Picture, Failure> {
+    let ask = |kinds: &[usize], at_once: bool| {
+        let own = path.to_owned();
+        // All that Windows is asked for happens in there, because any of it can take forever.
+        places().run(kinds, MOST_TIME, stop, move |kind| {
+            start()?;
+            let decoder = match kind {
+                ON_GPU => Some(Decoder::shared().inspect_err(|_| {
+                    TROUBLES.fetch_add(1, Relaxed);
+                })?),
+                _ => None,
+            };
+            with(&own, longest, decoder.as_ref(), at_once)
+        })
+    };
+    let gpu = TROUBLES.load(Relaxed) < MOST_TROUBLES;
+    let kinds: &[usize] = match gpu {
+        true => &[ON_GPU, ON_PROCESSOR],
+        false => &[ON_PROCESSOR],
+    };
+    let (kind, first) = match ask(kinds, true) {
+        Ok((_, Ok(picture))) => return Ok(picture),
+        Ok((kind, Err(error))) => (kind, Failure::Cannot(error)),
+        Err((_, GaveUp::Stopped)) => return Err(Failure::NotNow("it is not wanted any more")),
+        Err((Some(ON_GPU), GaveUp::Stuck)) => {
+            TROUBLES.fetch_add(1, Relaxed);
+            // The next one gets a new one, which may work again.
+            Decoder::forget();
+            warn!("the GPU is stuck with a picture of {}", path.display());
+            (ON_GPU, Failure::NotNow(STUCK))
         }
+        Err((kind, _)) => (kind.unwrap_or(ON_PROCESSOR), Failure::NotNow(STUCK)),
+    };
+    // Whatever one of them cannot do, the other may.
+    let other = match kind {
+        ON_GPU => ON_PROCESSOR,
+        _ if gpu => ON_GPU,
+        _ => ON_PROCESSOR,
+    };
+    match ask(&[other], false) {
+        Ok((_, Ok(picture))) => Ok(picture),
+        // That is about the file, and says more than that something was stuck.
+        Ok((_, Err(error))) if other == ON_PROCESSOR => Err(Failure::Cannot(error)),
+        Ok(_) => Err(first),
+        Err(_) => Err(Failure::NotNow(STUCK)),
     }
-    with(path, longest, None)
 }
 
-fn with(path: &Path, longest: u32, decoder: Option<&Decoder>) -> Result<Picture, String> {
+const STUCK: &str = "Windows does not answer";
+
+/// With `at_once`, the decoder is told not to collect pictures before it gives out the
+/// first, which it does to put them into their order. The first one is right without it.
+fn with(
+    path: &Path,
+    longest: u32,
+    decoder: Option<&Decoder>,
+    at_once: bool,
+) -> Result<Picture, String> {
     let file = open(path)?;
     // SAFETY: all calls get valid values, and memory is only read while it is locked.
     unsafe {
-        let attributes = attributes(decoder).map_err(text)?;
+        let attributes = attributes(decoder, at_once).map_err(text)?;
         let reader = MFCreateSourceReaderFromByteStream(&file, &attributes).map_err(text)?;
         let mut video = Video::open(reader, longest).map_err(text)?;
-        let mut best = None;
-        for at in places(video.duration) {
-            match video.picture(at) {
-                Ok(Some(picture)) if !is_dark(&picture) => {
-                    best = Some(picture);
-                    break;
-                }
-                // Something dark is better than nothing.
-                Ok(picture) => best = best.or(picture),
-                Err(error) if best.is_none() => return Err(text(error)),
-                Err(_) => break,
-            }
+        let first = video.next().map_err(text)?;
+        let first = first.ok_or("there are no pictures in it")?;
+        if !is_dark(first.rgba.as_chunks::<4>().0) {
+            return Ok(first);
         }
-        best.ok_or_else(|| "there are no pictures in it".into())
+        // Whatever comes first after a jump. Something dark is better than nothing.
+        let later = video.jump(LATER).and_then(|()| video.next());
+        let later = later
+            .ok()
+            .flatten()
+            .filter(|picture| !is_dark(picture.rgba.as_chunks::<4>().0));
+        Ok(later.unwrap_or(first))
     }
 }
 
-unsafe fn attributes(decoder: Option<&Decoder>) -> windows::core::Result<IMFAttributes> {
+unsafe fn attributes(
+    decoder: Option<&Decoder>,
+    at_once: bool,
+) -> windows::core::Result<IMFAttributes> {
     let mut attributes = None;
     // SAFETY: as the function that calls this.
     unsafe {
-        MFCreateAttributes(&mut attributes, 3)?;
+        MFCreateAttributes(&mut attributes, 4)?;
         let attributes: IMFAttributes = attributes.ok_or_else(windows::core::Error::empty)?;
         attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+        if at_once {
+            attributes.SetUINT32(&MF_LOW_LATENCY, 1)?;
+        }
         if let Some(decoder) = decoder {
             attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, &decoder.manager)?;
             attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
@@ -102,8 +154,6 @@ unsafe fn attributes(decoder: Option<&Decoder>) -> windows::core::Result<IMFAttr
 struct Video {
     reader: IMFSourceReader,
     size: [u32; 2],
-    /// Milliseconds.
-    duration: u32,
 }
 
 fn pair(value: u64) -> [u32; 2] {
@@ -146,57 +196,40 @@ impl Video {
             wanted.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, 1 << 32 | 1)?;
             reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
 
-            let source = MF_SOURCE_READER_MEDIASOURCE.0 as u32;
-            let length = reader.GetPresentationAttribute(source, &MF_PD_DURATION);
-            let length = length.ok().and_then(|value| u64::try_from(&value).ok());
-            let ms = length.unwrap_or(0) / 10_000;
-            Ok(Self {
-                reader,
-                size,
-                duration: ms.min(u32::MAX as u64) as u32,
-            })
+            Ok(Self { reader, size })
         }
     }
 
-    /// The picture at so many milliseconds, or a light one shortly before it.
-    unsafe fn picture(&mut self, at: u32) -> windows::core::Result<Option<Picture>> {
-        let goal = at as i64 * 10_000;
-        let mut last = None;
+    unsafe fn jump(&mut self, at: u32) -> windows::core::Result<()> {
+        let position = PROPVARIANT::from(at as i64 * 10_000);
         // SAFETY: as the function that calls this.
-        unsafe {
-            if at > 0 {
-                let position = PROPVARIANT::from(goal);
-                // One that cannot be entered there is read from where it is.
-                let _ = self.reader.SetCurrentPosition(&GUID::zeroed(), &position);
-            }
-            for i in 0..MOST_FRAMES {
-                let (mut flags, mut time, mut sample) = (0, 0, None);
+        unsafe { self.reader.SetCurrentPosition(&GUID::zeroed(), &position) }
+    }
+
+    /// The next picture that can be had, and `None` at the end.
+    unsafe fn next(&mut self) -> windows::core::Result<Option<Picture>> {
+        for _ in 0..MOST_ANSWERS {
+            let (mut flags, mut sample) = (0, None);
+            // SAFETY: as the function that calls this.
+            unsafe {
                 self.reader.ReadSample(
                     VIDEO,
                     0,
                     None,
                     Some(&mut flags),
-                    Some(&mut time),
+                    None,
                     Some(&mut sample),
                 )?;
                 if let Some(sample) = sample {
-                    // The first after a jump comes at once, those up to the goal take long.
-                    let first = i == 0 && (at == 0 || time > 0);
-                    if first || time >= goal {
-                        let picture = self.pixels(&sample)?;
-                        if time >= goal || !is_dark(&picture) {
-                            return Ok(Some(picture));
-                        }
-                    }
-                    last = Some(sample);
-                }
-                let over = MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0;
-                if flags & over as u32 != 0 {
-                    break;
+                    return self.pixels(&sample).map(Some);
                 }
             }
-            last.map(|sample| self.pixels(&sample)).transpose()
+            let over = MF_SOURCE_READERF_ENDOFSTREAM.0 | MF_SOURCE_READERF_ERROR.0;
+            if flags & over as u32 != 0 {
+                break;
+            }
         }
+        Ok(None)
     }
 
     unsafe fn pixels(&self, sample: &IMFSample) -> windows::core::Result<Picture> {

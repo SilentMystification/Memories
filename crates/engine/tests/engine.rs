@@ -1623,7 +1623,7 @@ fn videos_are_shown_among_photos() {
     };
     assert_eq!((row(film), row(old)), ([360, 640], [300, 200]));
 
-    // The one with pictures shows the last of them, and the other a sign.
+    // The one with pictures shows the first of them, and the other a sign.
     let small = Source::Thumb(ThumbSize::new(64).unwrap());
     let [film, old] = [film, old].map(|index| scene.photo_id(index));
     let wants = vec![
@@ -1640,7 +1640,7 @@ fn videos_are_shown_among_photos() {
         (original.photo, original.width, original.height),
         (old, 300, 200)
     );
-    let expected = memories_codec::image::decode(&pictures[2]).unwrap();
+    let expected = memories_codec::image::decode(&pictures[0]).unwrap();
     assert_eq!(
         original.rgba.as_chunks::<4>().0[777][..3],
         expected.rgb[777 * 3..][..3]

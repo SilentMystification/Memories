@@ -1067,6 +1067,7 @@ dependencies = [
  "rfd",
  "tauri-winrt-notification",
  "tempfile",
+ "windows",
  "winit",
 ]
 
@@ -1306,6 +1307,7 @@ dependencies = [
 name = "memories-video"
 version = "0.2.0"
 dependencies = [
+ "memories-log",
  "memories-testkit",
  "windows",
  "windows-core",

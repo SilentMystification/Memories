@@ -22,6 +22,8 @@ pub struct Candidate {
     pub photo: PhotoId,
     /// Pixels its longest side will cover.
     pub longest: f32,
+    /// By how much more it will grow if the user goes on zooming like this.
+    pub foreseen: f32,
     /// Pixels from what is zoomed in on to the photo, zero inside it.
     pub off: f32,
     /// Longest side of the photo itself.
@@ -73,7 +75,8 @@ pub fn choose(
     for (i, c) in candidates.iter().enumerate() {
         let more = c.pixels > c.stored;
         let needed = whole || more && c.longest > c.stored as f32;
-        let ahead = !needed && more && c.longest > c.stored as f32 * LEAD;
+        let soon = c.longest * c.foreseen;
+        let ahead = !needed && more && soon > c.stored as f32 * LEAD;
         if !(needed || ahead) {
             continue;
         }
@@ -129,6 +132,7 @@ mod tests {
         Candidate {
             photo: PhotoId(id),
             longest,
+            foreseen: 1.0,
             off,
             pixels: 6000,
             stored: 512,
@@ -156,6 +160,11 @@ mod tests {
         assert_eq!(choose_from(small(320.0), Rest, &[]), []);
         assert_eq!(choose_from(small(320.0), Flying, &[]), []);
         assert_eq!(choose_from(small(3000.0), Flying, &[]), [(1, 3000)]);
+        // The faster the user zooms, the sooner.
+        let mut quick = photo(1, 60.0, 0.0);
+        quick.foreseen = 3.0;
+        assert_eq!(choose_from(vec![quick], ZoomingIn, &[]), [(1, 3000)]);
+        assert_eq!(choose_from(vec![quick], Rest, &[]), []);
         // More than a half of its pixels, so all of them.
         assert_eq!(choose_from(small(3100.0), Flying, &[]), [(1, 6000)]);
     }

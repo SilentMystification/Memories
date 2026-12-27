@@ -230,8 +230,9 @@ pub fn main() {
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         platform::explain(&message);
         memories_log::last_words(&message);
-        std::process::exit(1);
+        platform::end(1);
     }
+    platform::end(0)
 }
 
 #[cfg(test)]

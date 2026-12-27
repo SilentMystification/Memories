@@ -1114,7 +1114,9 @@ impl Engine {
 }
 
 impl Drop for Engine {
-    /// Waits for running jobs, at most about as long as decoding one photo.
+    /// Waits for running jobs. That usually takes about as long as decoding one photo, but
+    /// longer if a drive or a driver does not answer. So do not drop it on the UI thread
+    /// while there is a window.
     fn drop(&mut self) {
         self.send(Command::Quit);
         if let Some(thread) = self.thread.take() {

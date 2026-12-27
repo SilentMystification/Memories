@@ -8,7 +8,7 @@ fn main() {
     let folder = names.next().expect("a folder");
     for (i, name) in names.enumerate() {
         let started = std::time::Instant::now();
-        let picture = memories_video::picture(Path::new(&name), 512);
+        let picture = memories_video::picture(Path::new(&name), 512, &|| false);
         let took = started.elapsed().as_millis();
         match picture {
             Err(error) => println!("{i}: {error} [{took} ms]"),

@@ -8,7 +8,7 @@ pub use player::play;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
@@ -55,6 +55,7 @@ fn start() -> Result<(), String> {
 /// for locks of the other.
 #[derive(Clone)]
 struct Decoder {
+    device: ID3D11Device,
     manager: IMFDXGIDeviceManager,
 }
 
@@ -87,16 +88,34 @@ impl Decoder {
             MFCreateDXGIDeviceManager(&mut token, &mut manager)?;
             let manager: IMFDXGIDeviceManager = manager.ok_or_else(windows::core::Error::empty)?;
             manager.ResetDevice(&device, token)?;
-            Ok(Self { manager })
+            Ok(Self { device, manager })
         }
     }
 
-    /// One for all pictures. `None` if there is no such GPU. Then the processor decodes.
-    fn shared() -> Option<&'static Self> {
-        static SHARED: OnceLock<Option<Decoder>> = OnceLock::new();
-        SHARED.get_or_init(|| Self::new().ok()).as_ref()
+    /// One for all pictures. After the driver has started again, or if it was forgotten, a new
+    /// one.
+    fn shared() -> Result<Self, String> {
+        let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+        // SAFETY: no conditions.
+        let works = |own: &&Self| unsafe { own.device.GetDeviceRemovedReason() }.is_ok();
+        if let Some(own) = shared.as_ref().filter(works) {
+            return Ok(own.clone());
+        }
+        let new = Self::new().map_err(text)?;
+        Ok(shared.insert(new).clone())
+    }
+
+    /// It does not answer any more. Those who use it still have it.
+    fn forget() {
+        // Whoever makes a new one can be stuck as well. Then there is nothing to forget.
+        if let Ok(mut shared) = SHARED.try_lock() {
+            // Giving it back would ask the same driver.
+            std::mem::forget(shared.take());
+        }
     }
 }
+
+static SHARED: Mutex<Option<Decoder>> = Mutex::new(None);
 
 /// Opens a file, only to read it.
 fn open(path: &Path) -> Result<IMFByteStream, String> {

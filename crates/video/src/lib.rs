@@ -10,6 +10,8 @@ mod h264;
 mod jumps;
 mod mp4;
 mod mts;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod patient;
 mod picture;
 mod player;
 mod source;
@@ -18,7 +20,7 @@ pub mod time;
 mod windows;
 
 pub use avi::Frames;
-pub use picture::Picture;
+pub use picture::{is_dark, Failure, Picture, LATER};
 pub use player::{Ask, Next, Player, Stage, State};
 
 use source::Source;
@@ -67,17 +69,24 @@ pub fn read<R: Read + Seek>(file: R) -> Option<Info> {
     (info.width > 0 && info.height > 0).then_some(info)
 }
 
-/// One picture that stands for the video, upright, from a little into it. Its longest side
+/// The picture that stands for the video, upright: its first, because that is found at once.
+/// If it is black, one from a little later. Its longest side
 /// has `longest` pixels, or as many as there are. The operating system decodes it, and may
-/// not know its kind; the error is for people. Takes a while.
-pub fn picture(path: &std::path::Path, longest: u32) -> Result<Picture, String> {
+/// not know its kind. Takes a while, but not forever, whatever the system does, and ends early
+/// once `stop` says so.
+pub fn picture(
+    path: &std::path::Path,
+    longest: u32,
+    stop: &dyn Fn() -> bool,
+) -> Result<Picture, Failure> {
     #[cfg(windows)]
-    return windows::picture(path, longest);
+    return windows::picture(path, longest, stop);
     #[cfg(not(windows))]
     {
-        let _ = (path, longest);
+        let _ = (path, longest, stop);
         // macOS, iOS and Android have decoders as well, which are not used yet.
-        Err("this system is not asked for pictures of videos yet".into())
+        let error = "this system is not asked for pictures of videos yet";
+        Err(Failure::Cannot(error.into()))
     }
 }
 

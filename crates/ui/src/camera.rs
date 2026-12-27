@@ -26,6 +26,12 @@ pub enum Movement {
 
 /// How long a pinch still counts as going on after its last change.
 const PINCH_LASTS: f64 = 0.25;
+/// Seconds over which the speed of zooming is taken, and for how long it is expected to go on.
+/// Loading a photo takes about as long.
+const PACE: f64 = 0.3;
+const FORESEEN: f64 = 0.4;
+/// Nobody knows more than that about the future.
+const MOST_FORESEEN: f64 = 4.0;
 
 #[derive(Clone, Debug)]
 pub struct Camera {
@@ -49,6 +55,10 @@ pub struct Camera {
     pinching: f64,
     /// The target was set by [`Camera::fly_to`].
     flying: bool,
+    /// How fast the user zooms, as the logarithm of the factor for each second.
+    pace: f64,
+    /// The zoom that was wanted at the last update.
+    wanted: f64,
 }
 
 /// The middle of the window never leaves this rectangle. So at least half of
@@ -101,6 +111,8 @@ impl Camera {
             zoom_point: [0.0; 2],
             pinching: 0.0,
             flying: false,
+            pace: 0.0,
+            wanted: 1.0,
         }
     }
 
@@ -377,8 +389,27 @@ impl Camera {
         }
     }
 
+    /// By how much more the user will have zoomed in a moment from now, if they go on as they
+    /// do. At least 1.
+    pub fn foreseen(&self) -> f64 {
+        (self.pace * FORESEEN).exp().clamp(1.0, MOST_FORESEEN)
+    }
+
+    /// Turns of a wheel come one by one, so they are spread over a moment. A flight says
+    /// nothing about what comes after it.
+    fn update_pace(&mut self, seconds: f64) {
+        let wanted = std::mem::replace(&mut self.wanted, self.target.zoom);
+        self.pace *= (-seconds / PACE).exp();
+        if self.flying || self.fling != [0.0; 2] {
+            self.pace = 0.0;
+        } else {
+            self.pace += (self.target.zoom / wanted).ln() / PACE;
+        }
+    }
+
     /// Advances time. Returns whether the view is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
+        self.update_pace(seconds);
         let before = self.view;
         self.pinching = (self.pinching.abs() - seconds)
             .max(0.0)
@@ -815,5 +846,34 @@ mod tests {
         assert!(camera.view.zoom <= 4000.0);
         camera.fling(5000.0, 100.0);
         finish(&mut camera);
+    }
+
+    #[test]
+    fn foresees_how_far_the_user_zooms() {
+        let mut camera = Camera::new([800.0, 600.0]);
+        camera.extent = 1e4;
+        camera.jump();
+        camera.fly_to(0.0, 0.0, 100.0, 100.0);
+        for _ in 0..200 {
+            camera.update(0.01);
+        }
+        assert_eq!(camera.foreseen(), 1.0, "a flight ends where it ends");
+        let turns = |camera: &mut Camera, factor: f32| {
+            for i in 0..40 {
+                if i % 10 == 0 {
+                    camera.zoom_to([400.0, 300.0], factor);
+                }
+                camera.update(0.01);
+            }
+            camera.foreseen()
+        };
+        let slowly = turns(&mut camera.clone(), 1.05);
+        let quickly = turns(&mut camera, 1.2);
+        assert!(slowly > 1.05 && slowly < quickly && quickly <= 4.0);
+        assert_eq!(turns(&mut camera.clone(), 0.8), 1.0);
+        for _ in 0..300 {
+            camera.update(0.01);
+        }
+        assert!(camera.foreseen() < 1.01, "it is over");
     }
 }
