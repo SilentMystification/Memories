@@ -62,6 +62,7 @@ pub use duplicates::DuplicateSet;
 pub use edits::EditChange;
 pub use erase::{erase_faces, EraseFaces};
 pub use export::{ExportChoices, ExportFormat, Exported};
+pub use failing::is_failure;
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
@@ -342,6 +343,15 @@ pub enum Background {
     Damage,
 }
 
+/// Something of [`Background`] that is running.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Quiet {
+    pub what: Background,
+    /// Photos that are done, and all of them. Both are 0 if that is not known.
+    pub done: usize,
+    pub all: usize,
+}
+
 /// Background work, for display.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Progress {
@@ -375,8 +385,8 @@ pub struct Progress {
     pub lightroom: bool,
     /// Name of the file that was begun last by any of this, or empty.
     pub file: String,
-    /// Not part of [`Self::is_idle`].
-    pub background: Option<Background>,
+    /// What goes on while nothing else has to be done. Not part of [`Self::is_idle`].
+    pub background: Vec<Quiet>,
 }
 
 impl Progress {

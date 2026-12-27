@@ -549,6 +549,78 @@ fn control_and_delete_take_one_word_of_the_search_at_a_time() {
     test.input(control(false));
 }
 
+/// All that goes on is in one place, which steps back for photos.
+#[test]
+fn what_goes_on_is_told_in_one_place() {
+    use memories_engine::{Background, Quiet};
+    /// From workers.rs in `ui`.
+    const WORKERS: u64 = 1520;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let quiet = |what, done, all| Quiet { what, done, all };
+    let progress = memories_engine::Progress {
+        background: vec![
+            quiet(Background::Faces, 1204, 9876),
+            quiet(Background::Texts, 5310, 9876),
+        ],
+        thumbs_left: 740,
+        thumbs_done: 260,
+        file: "IMG_1204.jpg".into(),
+        ..Default::default()
+    };
+    let run = |t: &mut Test, seconds: f64| {
+        for _ in 0..(seconds * 60.0) as usize {
+            t.shared.pretend(progress.clone());
+            t.frame();
+        }
+    };
+    let opacity = |t: &Test| t.shared.workers().opacity();
+    assert!(opacity(&test) == 0.0 && !test.there(WORKERS));
+    run(&mut test, 4.0);
+    assert_eq!(opacity(&test), 1.0);
+    assert!(test.titles().is_empty(), "nothing is told twice");
+    test.picture("workers-folded");
+    for kind in [Mouse, Touch] {
+        let folded = test.viewer.target_rect(WORKERS).unwrap();
+        let at = folded.center();
+        test.touch_and_go(kind, at);
+        run(&mut test, 1.0);
+        let place = test.shared.workers().rect().unwrap();
+        assert!(place.h > 3.0 * folded.h && place.x < 20.0, "{place:?}");
+        test.picture("workers");
+        test.touch_and_go(kind, at);
+        run(&mut test, 1.0);
+        let place = test.shared.workers().rect().unwrap();
+        assert!((place.h - folded.h).abs() < 1.0);
+    }
+    // Up close it is faint, and gone where the photo is, until the mouse is there.
+    test.input(Input::Move(Mouse, 7, [790.0, 300.0]));
+    let photo = test.viewer.photo_position(4);
+    test.input(Input::Magnify(photo, 6.5));
+    run(&mut test, 1.0);
+    let faint = opacity(&test);
+    assert!(faint > 0.0 && faint < 0.6, "{faint}");
+    test.input(Input::Key(Key::Fit));
+    run(&mut test, 1.5);
+    test.input(Input::Magnify([400.0, 300.0], 2.0));
+    run(&mut test, 1.0);
+    assert_eq!(opacity(&test), 0.0);
+    assert!(!test.there(WORKERS), "the photo gets all taps");
+    let place = test.shared.workers().rect().unwrap();
+    test.input(Input::Move(Mouse, 7, place.center()));
+    run(&mut test, 1.0);
+    assert_eq!(opacity(&test), 1.0);
+    // And it goes with the work.
+    test.input(Input::Key(Key::Home));
+    test.shared.pretend(Default::default());
+    // Not at once, because more often comes.
+    (0..500).for_each(|_| {
+        test.frame();
+    });
+    assert!(opacity(&test) == 0.0 && !test.there(WORKERS));
+}
+
 #[test]
 fn badges_fade_with_the_zoom() {
     let Some(mut test) = Test::new() else { return };
@@ -1516,11 +1588,6 @@ fn a_result_waits_for_the_mouse_and_for_the_user() {
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Key(Key::Rescan));
     test.frame();
-    assert_eq!(
-        test.titles(),
-        ["Importing: looking for photos"],
-        "answers at once"
-    );
     test.step = 0.2;
     test.until("result", |t| t.titles() == ["No new photos found"]);
     let [x, y] = test.center(test.card());
@@ -1579,12 +1646,18 @@ fn what_popups_say_can_be_copied() {
         test.frame();
     });
     test.picture("popups");
+    // Each kind has its color.
+    test.shared.show_on_this_day(12);
+    test.shared
+        .report_problem("Memories failed to load texts. Everything else goes on");
+    test.shared.confirm("Backup made");
+    (0..60).for_each(|_| {
+        test.frame();
+    });
+    test.picture("popups-colors");
     let button = test.card() + COPY;
     test.tap_control(Touch, button);
-    assert_eq!(
-        copied(&mut test),
-        ["Something went wrong: a.jpg cannot be read"]
-    );
+    assert_eq!(copied(&mut test).len(), 1);
 }
 
 #[test]

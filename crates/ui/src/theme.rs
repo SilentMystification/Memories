@@ -44,6 +44,19 @@ pub struct Theme {
     pub caution: Color,
 }
 
+/// Colors that say what kind of news something is. See [`Theme::tone`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Tone {
+    Gray,
+    Green,
+    Orange,
+    Red,
+    DeepRed,
+    Blue,
+    Violet,
+    Gold,
+}
+
 /// For the values of the field "Color", in their order.
 pub const LABELS: [Color; 5] = [
     rgb(0xE5484D),
@@ -375,7 +388,21 @@ impl Theme {
 
     /// Around what tells that something went wrong.
     pub fn alarm(&self) -> Color {
-        self.readable(LABELS[0])
+        self.tone(Tone::Red)
+    }
+
+    /// Of notices. Soft ones, which can be seen on dark and on light backgrounds.
+    pub fn tone(&self, tone: Tone) -> Color {
+        rgb(match tone {
+            Tone::Gray => 0x8E96A8,
+            Tone::Green => 0x57B894,
+            Tone::Orange => 0xEBA05A,
+            Tone::Red => 0xEC8079,
+            Tone::DeepRed => 0xD13B55,
+            Tone::Blue => 0x67A5F0,
+            Tone::Violet => 0xA48AEE,
+            Tone::Gold => 0xDDB65C,
+        })
     }
 
     /// The same color, as light as it has to be to read text in it on the background.
