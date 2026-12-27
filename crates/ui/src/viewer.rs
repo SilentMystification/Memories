@@ -2623,6 +2623,7 @@ impl Viewer {
                 self.pick(Purpose::SaveSearch(text), title, String::new());
             }
             Answer::Nothing => {}
+            Answer::StartAgain => self.actions.push(Action::StartAgain),
             Answer::Discard => {
                 if let Some(editor) = &mut self.editor {
                     editor.close();
@@ -5532,6 +5533,17 @@ impl Viewer {
             Some(Change::Step(false)) => shared.engine.redo(),
             Some(Change::Preferences(new)) => {
                 shared.set_preferences(*new);
+            }
+            Some(Change::DrawWith(key)) => {
+                let name = shared.cards.iter().find(|card| card.key == key);
+                let name = name.map_or("The fastest graphics card", |card| &card.name);
+                let ask = Ask::new("Start again now?", "Later")
+                    .text(format!("{name} draws Memories from the next start on."))
+                    .button("Start again", Answer::StartAgain);
+                let mut new = shared.preferences.clone();
+                new.drawing_gpu = key;
+                shared.set_preferences(new);
+                self.ask(shared, ask);
             }
             Some(Change::AddFolder) => pick = true,
             Some(Change::Import) => self.actions.push(Action::PickImport),

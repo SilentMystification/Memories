@@ -190,15 +190,6 @@ pub fn draw_absence(
             ],
             Vec::new(),
         ),
-        Absence::Switching => (
-            "Changing the graphics card",
-            [
-                "This takes a moment.".into(),
-                "What was going on goes on afterwards.".into(),
-                String::new(),
-            ],
-            Vec::new(),
-        ),
         Absence::Missing(path) => (
             "Where is your library?",
             [

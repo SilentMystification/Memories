@@ -163,6 +163,8 @@ pub enum Answer {
     Consolidate(bool),
     /// Closes the editor, or the view of merged groups, without what was changed in it.
     Discard,
+    /// Ends the program and starts it again.
+    StartAgain,
     /// Saves what was changed in the view of merged groups.
     SaveMerges,
     /// Everything stays as it is.

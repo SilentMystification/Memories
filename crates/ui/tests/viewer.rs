@@ -8321,6 +8321,7 @@ fn words_in_photos_are_marked_and_copied() {
 fn graphics_cards_are_chosen_in_the_settings() {
     const DRAWING: u64 = 1 << 24;
     const COMPUTING: u64 = DRAWING + 1000;
+    const DIALOG_BUTTONS: u64 = 3010;
     let Some(mut test) = Test::with_pixels() else {
         return;
     };
@@ -8345,6 +8346,12 @@ fn graphics_cards_are_chosen_in_the_settings() {
         // Automatic, and those that are real.
         assert!(!test.there(DRAWING + 5));
         test.tap_control(kind, DRAWING + 3);
+        test.rest();
+        // The present one draws until then.
+        assert!(test.viewer.take_actions().is_empty());
+        test.tap_control(kind, DIALOG_BUTTONS);
+        assert!(test.viewer.take_actions().is_empty(), "later");
+        test.rest();
         assert_eq!(test.shared.drawing_gpu(), Some("1:1 #2"));
         assert!(!test.there(DRAWING + 1), "the list is closed again");
         test.tap_control(kind, COMPUTING);
@@ -8360,6 +8367,10 @@ fn graphics_cards_are_chosen_in_the_settings() {
         assert!(test.shared.preferences().spared_gpus.is_empty());
         test.tap_control(kind, DRAWING);
         test.tap_control(kind, DRAWING + 1);
+        test.rest();
+        test.tap_control(kind, DIALOG_BUTTONS + 1);
+        assert_eq!(test.viewer.take_actions(), [Action::StartAgain]);
+        test.rest();
         test.input(Input::Key(Key::Escape));
         test.rest();
     }

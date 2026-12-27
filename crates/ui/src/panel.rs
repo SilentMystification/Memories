@@ -26,6 +26,8 @@ pub enum Change {
     /// `true` to undo, `false` to do it again.
     Step(bool),
     Close,
+    /// The key of a graphics card, see [`Preferences::drawing_gpu`].
+    DrawWith(String),
     Preferences(Box<Preferences>),
     AddFolder,
     /// Copy or move photos into the library.
@@ -675,11 +677,11 @@ impl Panel {
                             if ui.button(id, row, None, name, chosen) {
                                 self.cards = false;
                                 if !chosen {
-                                    set(&|new| new.drawing_gpu = key.to_owned());
+                                    step = Some(Change::DrawWith((*key).to_owned()));
                                 }
                             }
                         }
-                        let note = "Another one opens the library again, which takes a moment";
+                        let note = "Another one is used after Memories has started again";
                         ui.label(note, left, y + 6.0 * s, width, 12.0, 0.7);
                         y += 24.0 * s;
                     }
