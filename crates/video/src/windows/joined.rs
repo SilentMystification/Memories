@@ -152,7 +152,9 @@ impl IMFMediaEngineExtension_Impl for Joined_Impl {
         let made = (|| unsafe {
             let collection = MFCreateCollection()?;
             for (stream, name) in parts.drain(..) {
-                collection.AddElement(&source(&stream, &name)?)?;
+                // Also inside, where the joined one asks each of them what is selected.
+                let one: IMFMediaSource = Selected(source(&stream, &name)?).into();
+                collection.AddElement(&one)?;
             }
             let all = MFCreateAggregateSource(&collection)?;
             let all: IMFMediaSource = Selected(all).into();
