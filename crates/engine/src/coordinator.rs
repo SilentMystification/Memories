@@ -264,6 +264,8 @@ pub(crate) enum Command {
     Failed(Failed),
     /// The next change begins another one.
     LayoutFailed,
+    /// A photo that shows which decoder is the best one here.
+    TryHeic(PhotoId),
     /// What has to be copied or moved into this folder, and what is not a photo.
     Planned(Bring, PathBuf, Vec<Shot>, Brought),
     /// Some of it is done.
@@ -2736,6 +2738,9 @@ impl Coordinator {
                 self.problem(failed.text(name.as_deref()));
             }
             Command::LayoutFailed => self.layout_running = false,
+            Command::TryHeic(photo) => {
+                let _ = self.submit(Work::TryHeic(photo), Priority::Maintenance, 0);
+            }
             Command::Scanned { folder, files } => {
                 debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);

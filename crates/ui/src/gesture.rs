@@ -42,6 +42,8 @@ pub enum Key {
     Profile,
     /// Removes the last letter.
     Backspace,
+    /// Removes the last word.
+    EraseWord,
     /// Adds the open photo to a group.
     AddToGroup,
     /// Shows the keywords of the open photo.

@@ -2,9 +2,11 @@
 
 mod picture;
 mod player;
+mod still;
 
 pub use picture::picture;
 pub use player::play;
+pub use still::still;
 
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;

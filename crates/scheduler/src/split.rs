@@ -30,6 +30,10 @@ impl Crew {
         })
     }
 
+    pub fn threads(&self) -> usize {
+        self.threads
+    }
+
     /// See [`split`].
     pub fn split(&self, count: usize, run: &(dyn Fn(usize) + Sync)) {
         split(self.threads, count, run);

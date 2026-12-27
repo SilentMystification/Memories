@@ -1082,9 +1082,33 @@ pub fn erase_last(text: &mut String) {
     }
 }
 
+/// Takes the last word away, and the spaces after it.
+pub fn erase_word(text: &mut String) {
+    let word = text.trim_end();
+    let start = word.rfind(char::is_whitespace);
+    let start = start.map_or(0, |at| {
+        at + word[at..].chars().next().map_or(0, char::len_utf8)
+    });
+    text.truncate(start);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_word_goes_at_once() {
+        let mut text = "near:rome,50km  sommer \u{3000}日本 ".to_owned();
+        for expected in [
+            "near:rome,50km  sommer \u{3000}",
+            "near:rome,50km  ",
+            "",
+            "",
+        ] {
+            erase_word(&mut text);
+            assert_eq!(text, expected);
+        }
+    }
 
     /// With everything that the texts need, as far as this computer has it.
     fn text(samples: &[&str]) -> Text {

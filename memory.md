@@ -172,3 +172,5 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Another graphics card for drawing** (2026-12-27) needs a new start, which is offered at once. Changing it while the program runs broke the window of the user.
 - **Zooming in** (2026-12-27): "zoom towards the photo that is closest to the pointer". A quick zoom stops when the photo nearly fills the window, clear of the controls, "unless there is a second deliberate zoom in". "Second stopping point should be at the max resolution of the file if its larger than the resolution viewport", and after that "significantly further".
 - **Search menu** (2026-12-27): "Show only" is below the suggestions on the left, "Group by" on the right. Stars are golden everywhere.
+- **Decoding** (2026-12-27): "All decoding should be multithreaded or offloaded to the GPU." For HEVC, "use the built in codecs if theyre available", and "if we can roll our own decoder that'd be great to eliminate that dependency", for "the GPU heic decode". RAW on the graphics card as well.
+- **Typing** (2026-12-27): Ctrl+Delete, and Ctrl+Backspace, removes a word at a time.

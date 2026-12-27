@@ -6,6 +6,21 @@ use memories_codec::image::{Error, Image};
 use memories_testkit::raw::{sony, Stored, SONY_LENS};
 use memories_testkit::Rng;
 use std::io::Cursor;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// As the program does it, with more parts at once than processors.
+fn four_threads(count: usize, run: &(dyn Fn(usize) + Sync)) {
+    let next = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|i| *i < count) {
+                    run(i);
+                }
+            });
+        }
+    });
+}
 
 const SIZE: (u32, u32) = (640, 416);
 
@@ -154,7 +169,7 @@ fn both_kinds_of_pixels_are_the_same() {
     let file = file(Stored::Blocks);
     let sensor = read(&file);
     let three = develop(&sensor, &file, None, 320, &|| false).unwrap();
-    let four = develop_rgba(&sensor, &file, None, 320, &|| false).unwrap();
+    let four = develop_rgba(&sensor, &file, None, 320, &|| false, &four_threads).unwrap();
     assert_eq!((three.width, three.height), (four.width, four.height));
     let same = three.rgb.chunks(3).zip(four.pixels.chunks(4));
     assert!(same.into_iter().all(|(a, b)| a == &b[..3] && b[3] == 255));
@@ -165,14 +180,12 @@ fn it_ends_soon_when_it_is_not_needed_any_more() {
     let file = file(Stored::Blocks);
     let sensor = read(&file);
     for after in [0, 1, 3] {
-        let asked = std::cell::Cell::new(0);
-        let stop = || {
-            asked.set(asked.get() + 1);
-            asked.get() > after
-        };
+        let asked = AtomicUsize::new(0);
+        let stop = || asked.fetch_add(1, Relaxed) >= after;
         let made = develop(&sensor, &file, None, u32::MAX, &stop);
         assert!(matches!(made, Err(Error::Stopped)));
-        assert!(asked.get() <= after + 2);
+        // Each of the others is only asked.
+        assert!(asked.load(Relaxed) <= after + 40);
     }
 }
 

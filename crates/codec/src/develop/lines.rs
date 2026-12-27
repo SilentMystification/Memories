@@ -255,6 +255,17 @@ impl<'a> Lines<'a> {
         ]
     }
 
+    /// Begins with these rows of green, and of red and blue, instead of the first ones. Before
+    /// anything was made.
+    pub fn start_at(&mut self, green: usize, others: usize) {
+        let step = if self.pairs == 0 { 2 } else { 1 };
+        // Red and blue look at green around them, which looks at the sensor around it. The
+        // colors of the sensor alternate from row to row.
+        let first = green.min(others * step).saturating_sub(APART as usize + 2) & !1;
+        (self.next_raw, self.next_green) = (first, first);
+        self.next_others = [others; 2];
+    }
+
     /// Makes all rows before these that are not there yet.
     pub fn make(&mut self, green: usize, others: usize, field: &Field) {
         let (green, others) = (

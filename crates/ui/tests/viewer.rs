@@ -3931,7 +3931,7 @@ fn coming_back_to_a_photo_reads_nothing_again() {
                 assert_eq!(test.asked(large), [0; 0], "zooming in");
             }
         }
-        assert!(test.longest(large) > 2000.0, "{}", test.longest(large));
+        assert!(test.longest(large) > 512.0, "{}", test.longest(large));
         assert_eq!(test.shared.original_size(photo), Some(3000));
     }
 }

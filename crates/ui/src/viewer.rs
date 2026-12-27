@@ -2669,6 +2669,7 @@ impl Viewer {
             Key::Escape => picker.close(),
             Key::Search if picker.is_search() => picker.close(),
             Key::Backspace => picker.erase(known),
+            Key::EraseWord => picker.erase_word(known),
             Key::Up | Key::Down => picker.select(key == Key::Down),
             // To the other controls, unless there is a word to complete.
             Key::Tab(backwards)
@@ -3745,7 +3746,8 @@ impl Viewer {
                 self.actions.push(Action::SelectTab(next));
             }
             Key::CloseTab if !self.is_main() => self.actions.push(Action::CloseWindow),
-            Key::Digit(1..) | Key::Backspace | Key::NextTab(_) | Key::CloseTab => {}
+            Key::Digit(1..) | Key::Backspace | Key::EraseWord => {}
+            Key::NextTab(_) | Key::CloseTab => {}
             Key::Home | Key::Digit(0) => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();

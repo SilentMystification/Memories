@@ -5,8 +5,8 @@
 //! lens is corrected here as well (`lens.rs`), so that both show the same place at the
 //! same spot.
 //!
-//! Everything goes row by row, on one thread, because the caller works on several photos
-//! at once.
+//! Everything goes row by row. For a photo that the user waits for, bands of rows are worked
+//! out beside each other, with the same result.
 
 mod lens;
 mod lines;
@@ -17,16 +17,20 @@ pub use sensor::Sensor;
 
 use crate::color::Profile;
 use crate::image::{self, Error, Image, Rgba};
+use crate::jpeg::cpu::Split;
 use lens::Field;
 use lines::{Lines, Mosaic, Plane, PAD, PART};
 use look::Look;
 use std::array::from_fn;
 use std::io::{Read, Seek};
+use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
 /// More than any real lens needs. For damaged files.
 const MAX_KEPT: usize = 256 << 20;
-/// How often it is asked whether the picture is still needed.
-const ROWS_AT_ONCE: usize = 32;
+
+/// Whether the picture is not needed any more. Asked from several threads.
+pub type Stop<'a> = &'a (dyn Fn() -> bool + Sync);
 
 /// Whether the sensor data shows clearly more than the preview, by the longest sides.
 pub fn is_worth(sensor: (u32, u32), preview: (u32, u32)) -> bool {
@@ -49,9 +53,9 @@ pub fn develop(
     file: &[u8],
     preview: Option<(&[u8], Option<&Profile>)>,
     longest: u32,
-    stop: &dyn Fn() -> bool,
+    stop: Stop,
 ) -> Result<Image, Error> {
-    let (width, height, rgb) = pixels::<3>(sensor, file, preview, longest, stop)?;
+    let (width, height, rgb) = pixels::<3>(sensor, file, preview, longest, stop, &one_by_one)?;
     Ok(Image { width, height, rgb })
 }
 
@@ -61,9 +65,10 @@ pub fn develop_rgba(
     file: &[u8],
     preview: Option<(&[u8], Option<&Profile>)>,
     longest: u32,
-    stop: &dyn Fn() -> bool,
+    stop: Stop,
+    split: Split,
 ) -> Result<Rgba, Error> {
-    let (width, height, pixels) = pixels::<4>(sensor, file, preview, longest, stop)?;
+    let (width, height, pixels) = pixels::<4>(sensor, file, preview, longest, stop, split)?;
     Ok(Rgba {
         width,
         height,
@@ -76,9 +81,11 @@ fn pixels<const N: usize>(
     file: &[u8],
     preview: Option<(&[u8], Option<&Profile>)>,
     longest: u32,
-    stop: &dyn Fn() -> bool,
+    stop: Stop,
+    split: Split,
 ) -> Result<(u32, u32, Vec<u8>), Error> {
-    let look = preview.and_then(|(jpeg, profile)| look_of(sensor, file, jpeg, profile, stop));
+    let look =
+        preview.and_then(|(jpeg, profile)| look_of(sensor, file, jpeg, profile, stop, split));
     if stop() {
         return Err(Error::Stopped);
     }
@@ -90,13 +97,20 @@ fn pixels<const N: usize>(
     let size = (width.div_ceil(divisor), height.div_ceil(divisor));
     let pairs = divisor as usize / 2;
     let mut out = vec![255; size.0 as usize * size.1 as usize * N];
-    let mut rows = out.chunks_exact_mut(size.0 as usize * N);
-    let whole = render(sensor, file, (pairs, pairs), size, stop, |colors| {
-        if let Some(row) = rows.next() {
-            look.apply::<N>(colors, row);
-        }
+    let row = size.0 as usize * N;
+    let rows = band(size.1 as usize);
+    let parts: Vec<Mutex<&mut [u8]>> = out.chunks_mut(row * rows).map(Mutex::new).collect();
+    let whole = in_bands(size.1 as usize, rows, stop, split, |number, range| {
+        let mut part = parts[number].lock().unwrap_or_else(PoisonError::into_inner);
+        let mut rows = part.chunks_exact_mut(row);
+        render(sensor, file, (pairs, pairs), size, range, |colors| {
+            if let Some(row) = rows.next() {
+                look.apply::<N>(colors, row);
+            }
+        })
     });
     whole.ok_or(Error::Stopped)?;
+    drop(parts);
     Ok((size.0, size.1, out))
 }
 
@@ -106,7 +120,8 @@ fn look_of(
     file: &[u8],
     preview: &[u8],
     profile: Option<&Profile>,
-    stop: &dyn Fn() -> bool,
+    stop: Stop,
+    split: Split,
 ) -> Option<Look> {
     const LONGEST: u32 = 200;
     let mut preview = image::decode_reduced(preview, LONGEST).ok()?;
@@ -126,35 +141,69 @@ fn look_of(
         return None;
     }
     let pairs = (width.max(height) / size.0.max(size.1) / 2).max(1) as usize;
-    let mut cells: [Vec<f32>; 3] = Default::default();
+    let (used, height) = (pairs.div_ceil(4), size.1 as usize);
     // A quarter of the rows is enough for this.
-    render(
-        sensor,
-        file,
-        (pairs, pairs.div_ceil(4)),
-        size,
-        stop,
-        |colors| {
+    let parts = in_bands(height, band(height), stop, split, |_, range| {
+        let mut cells: [Vec<f32>; 3] = Default::default();
+        render(sensor, file, (pairs, used), size, range, |colors| {
             for (cells, row) in cells.iter_mut().zip(colors) {
                 cells.extend(row);
             }
-        },
-    )?;
+        })?;
+        Some(cells)
+    })?;
+    let cells: [Vec<f32>; 3] =
+        from_fn(|n| parts.iter().flat_map(|part| &part[n]).copied().collect());
     Look::fit(&cells, &preview, sensor.matrix)
 }
 
 /// Where green, red and blue of a pixel are in their rows.
 type Places = [[f32; 2]; 3];
 
-/// Gives all rows of the photo to `sink`, corrected and in linear light, at this size.
+/// Does everything on this thread.
+fn one_by_one(count: usize, run: &(dyn Fn(usize) + Sync)) {
+    (0..count).for_each(run);
+}
+
+/// Rows in one band: enough that what each has to work out beforehand does not count, and
+/// that there are some for each processor.
+fn band(height: usize) -> usize {
+    height.div_ceil(48).max(32)
+}
+
+/// Divides a photo into bands of so many rows, which are worked out beside each other. `None`
+/// if it was stopped, or if one of them is not possible.
+fn in_bands<T: Send>(
+    height: usize,
+    rows: usize,
+    stop: Stop,
+    split: Split,
+    work: impl Fn(usize, Range<usize>) -> Option<T> + Sync,
+) -> Option<Vec<T>> {
+    let made: Vec<Mutex<Option<T>>> = (0..height.div_ceil(rows))
+        .map(|_| Mutex::new(None))
+        .collect();
+    split(made.len(), &|number| {
+        if !stop() {
+            let range = number * rows..((number + 1) * rows).min(height);
+            let done = work(number, range);
+            *made[number].lock().unwrap_or_else(PoisonError::into_inner) = done;
+        }
+    });
+    let made = made.into_iter();
+    made.map(|one| one.into_inner().unwrap_or_else(PoisonError::into_inner))
+        .collect()
+}
+
+/// Gives these rows of the photo to `sink`, corrected and in linear light, at this size.
 /// `pairs` is how many pairs of sensor pixels become one before, and how many rows of
-/// them are used. `None` if it was stopped or the data is not there.
+/// them are used. `None` if the data is not there.
 fn render(
     sensor: &Sensor,
     file: &[u8],
     (pairs, used): (usize, usize),
     (width, height): (u32, u32),
-    stop: &dyn Fn() -> bool,
+    range: Range<usize>,
     mut sink: impl FnMut([&[f32]; 3]),
 ) -> Option<()> {
     let (width, height) = (width as usize, height as usize);
@@ -181,7 +230,7 @@ fn render(
         (low, high + 1)
     };
     let (mut kept, mut made) = (0, 0);
-    for y in 0..height {
+    for y in range.clone() {
         let (low, end) = rows_of(y, 0);
         made = made.max(end);
         kept = kept.max(made - low);
@@ -190,6 +239,13 @@ fn render(
         return None;
     }
     let mut lines = Lines::new(Mosaic::new(sensor, file)?, pairs, used, kept);
+    let first = range.start;
+    if first > 0 {
+        // Those between two of red or blue begin with the one before.
+        let before = first.saturating_sub(1);
+        let others = rows_of(before, 1).0.min(rows_of(before, 2).0);
+        lines.start_at(rows_of(first, 0).0, others);
+    }
 
     let mut out: [Vec<f32>; 3] = from_fn(|_| vec![0.0; width]);
     let mut known = vec![Places::default(); width.div_ceil(PART) + 1];
@@ -201,14 +257,11 @@ fn render(
         coarse,
         known: vec![Places::default(); width.div_ceil(PART * coarse) + 1],
         rows: from_fn(|_| from_fn(|_| vec![0.0; width.div_ceil(coarse) + 1])),
-        next: 0,
+        next: first / coarse,
     };
     // Pixels that are exactly at those of the sensor are only copied.
     let exact = flat && pairs == 0 && steps == [1.0; 2];
-    for y in 0..height {
-        if y.is_multiple_of(ROWS_AT_ONCE) && stop() {
-            return None;
-        }
+    for y in range {
         let others_end = rows_of(y + coarse - 1, 1)
             .1
             .max(rows_of(y + coarse - 1, 2).1);
@@ -389,6 +442,61 @@ fn along<const N: usize>(line: &[f32], width: usize, known: &[Places], n: usize,
                 sum += pixels[k] * weights[k];
             }
             *out = sum;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memories_testkit::raw::{sony, Stored, SONY_LENS};
+
+    /// Bands of rows that are worked out beside each other must not be seen, neither where
+    /// they meet nor in their colors: each number is the same as if all was done at once.
+    #[test]
+    fn bands_give_exactly_the_same() {
+        let size = (640, 416);
+        let scene = |x: u32, y: u32| -> [f32; 3] {
+            // Fine lines in all directions, and colors.
+            let wave = |v: u32| (v as f32 * 0.7).sin() * 0.2 + 0.4;
+            [wave(x + y), wave(3 * x), wave(x + 5 * y)]
+        };
+        for (stored, bent) in [
+            (Stored::Blocks, 0),
+            (Stored::Plain, 0),
+            (Stored::Blocks, 900),
+        ] {
+            let mut file = sony(size, stored, &[], 1, scene);
+            for i in 0..16 {
+                let value = (bent * i as i16 / 16).to_le_bytes();
+                file[SONY_LENS + 2 * i..][..2].copy_from_slice(&value);
+            }
+            let sensor = Sensor::read(&mut std::io::Cursor::new(&file)).unwrap();
+            let (width, height) = sensor.size();
+            for divisor in [1, 2, 4, 8] {
+                let size = (width.div_ceil(divisor), height.div_ceil(divisor));
+                let pairs = divisor as usize / 2;
+                let rows = |range: Range<usize>| {
+                    let mut out: Vec<u32> = Vec::new();
+                    render(&sensor, &file, (pairs, pairs), size, range, |colors| {
+                        out.extend(
+                            colors
+                                .iter()
+                                .flat_map(|row| row.iter().map(|v| v.to_bits())),
+                        );
+                    })
+                    .unwrap();
+                    out
+                };
+                let whole = rows(0..size.1 as usize);
+                for band in [1, 7, 32] {
+                    let starts = (0..size.1 as usize).step_by(band);
+                    let parts: Vec<u32> = starts
+                        .flat_map(|from| rows(from..(from + band).min(size.1 as usize)))
+                        .collect();
+                    assert!(parts == whole, "{divisor} {band} {bent}");
+                }
+            }
         }
     }
 }

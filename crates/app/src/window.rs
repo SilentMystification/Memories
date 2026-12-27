@@ -1819,6 +1819,7 @@ impl ApplicationHandler<UserEvent> for App {
 fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
     match key {
         WinitKey::Named(NamedKey::Tab) => Some(Key::NextTab(shift)),
+        WinitKey::Named(NamedKey::Delete | NamedKey::Backspace) => Some(Key::EraseWord),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("w") => Some(Key::CloseTab),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("f") => Some(Key::Search),
         WinitKey::Character(text) if text.eq_ignore_ascii_case("z") => {

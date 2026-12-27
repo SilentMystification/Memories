@@ -11,6 +11,7 @@ use crate::export::{self, Export};
 use crate::gather;
 use crate::gpu_import::{self, Hands, Prepared};
 use crate::habits::Habits;
+use crate::heic;
 use crate::lenses::NoLens;
 use crate::lightroom::{self, Outcome};
 use crate::people::{self, guess_people, Eyes, FaceModelNews, OpenFaces, PeopleGuess};
@@ -172,6 +173,8 @@ pub(crate) enum Work {
     OpenFaces(Option<String>),
     /// See which graphics cards there are.
     FindCards,
+    /// See [`crate::heic`].
+    TryHeic(PhotoId),
     /// Of all photos, also what the user said about them.
     ForgetFaces,
     /// Downloads the model that reads, unless it is stopped.
@@ -266,6 +269,7 @@ impl Work {
             Work::FetchFaceModel(..) => "fetch a model",
             Work::OpenFaces(_) => "load models",
             Work::FindCards => "look for graphics cards",
+            Work::TryHeic(_) => "compare decoders",
             Work::ForgetFaces => "forget faces",
             Work::FetchTextModel(_) => "fetch a model",
             Work::OpenTexts(_) => "load texts",
@@ -479,6 +483,15 @@ impl Context {
             Work::FindCards => {
                 let cards = self.guarded(|| Some(memories_gpu::Gpu::cards()));
                 self.event(Event::Cards(cards.unwrap_or_default()));
+            }
+            Work::TryHeic(photo) => {
+                let file = self.catalog.photo_path(*photo).ok();
+                let file = file.and_then(|path| read_cached(&path).ok());
+                if let Some(file) = file.filter(|file| image::is_heic(file)) {
+                    let crew = memories_scheduler::Crew::take(2);
+                    let threads = crew.as_ref().map_or(1, |crew| crew.threads());
+                    heic::compare(&file, threads, &cancelled);
+                }
             }
             Work::FetchTextModel(stop) => {
                 let model = memories_reading::MODEL;
@@ -1645,7 +1658,7 @@ impl Context {
         &self,
         target: Target,
         path: &Path,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Store> {
         let photos = self.catalog.snapshot().photos;
         let row = photos.position(target.photo)?;
@@ -1697,7 +1710,7 @@ impl Context {
         photo: PhotoId,
         path: &Path,
         px: u32,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let most = self.max_original.load(Relaxed);
         let image = self.guarded(|| video::poster(path, px.min(most), stop).ok())?;
@@ -2024,7 +2037,7 @@ impl Context {
         photo: PhotoId,
         others: &[PhotoId],
         px: u32,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let photos = self.catalog.snapshot().photos;
         let key = photos
@@ -2041,7 +2054,7 @@ impl Context {
         (photo, edit): (PhotoId, &Edit),
         others: &[PhotoId],
         px: u32,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let read = |path: &Path| read_cached(path).ok();
         if let Some(merged) = edit.merged.then(|| self.merged(photo)).flatten() {
@@ -2263,7 +2276,7 @@ impl Context {
         (photo, changes): (PhotoId, &Edit),
         file: &[u8],
         px: u32,
-        stop: &dyn Fn() -> bool,
+        stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let metadata = Metadata::parse(file)?;
         let px = longest_for(changes, (metadata.width, metadata.height), px);
@@ -2281,7 +2294,13 @@ impl Context {
             let _scope = scope("develop");
             let profile = profile(file, &metadata);
             let preview = Some((picture, profile.as_ref()));
-            develop::develop_rgba(&sensor, file, preview, px.min(fitting), stop)
+            let crew = memories_scheduler::Crew::take(2);
+            let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+            let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
+            let split = |count: usize, run: &(dyn Fn(usize) + Sync)| {
+                memories_scheduler::split(threads, count, run);
+            };
+            develop::develop_rgba(&sensor, file, preview, px.min(fitting), stop, &split)
         });
         // If that is not possible, there is nothing better than the preview.
         let failed = matches!(developed, Some(Err(_)));
@@ -2294,7 +2313,19 @@ impl Context {
         let mut image = match developed {
             Some(image) => image,
             None => quickly(picture, px.min(fitting))
+                .or_else(|| heic::by_system(picture, stop))
+                .or_else(|| tiled(picture))
                 .or_else(|| image::decode_rgba(picture, px.min(fitting)).ok())?,
+        };
+        if image::is_heic(picture) && heic::wants_trial() {
+            self.done(Command::TryHeic(photo));
+        }
+        // Everything was decoded in any case. To give less of it would only mean to do the same
+        // again as soon as the user zooms in further.
+        let small = image.width as u64 * image.height as u64 <= WHOLE_AT_ONCE;
+        let px = match !ready && !image::reduces(picture) && small {
+            true => px.max(whole),
+            false => px,
         };
         if stop() {
             return None;
@@ -2313,7 +2344,7 @@ impl Context {
             image = Rgba::from(&reduced);
         }
         if let Some(profile) = profile(file, &metadata).filter(|_| !ready) {
-            profile.apply_rgba(&mut image);
+            recolor(&profile, &mut image);
         }
         // Drawing turns it, which costs nothing.
         let mut orientation = metadata.orientation.clamp(1, 8);
@@ -2617,6 +2648,36 @@ fn quickly(picture: &[u8], longest: u32) -> Option<Rgba> {
         height,
         pixels,
     })
+}
+
+/// Pixels of an original that are given to the window at once, although fewer were asked for.
+const WHOLE_AT_ONCE: u64 = 26_000_000;
+
+/// A HEIC file of usual size, decoded by as many processors as there are to be had. `None` for
+/// others.
+fn tiled(picture: &[u8]) -> Option<Rgba> {
+    if !image::is_heic(picture) {
+        return None;
+    }
+    let crew = memories_scheduler::Crew::take(2);
+    // If another photo has them all, half as many still help.
+    let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
+    let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
+    let decoded = image::decode_heic_with(picture, threads).ok()?;
+    Some(Rgba::from(&decoded))
+}
+
+/// Converts the colors of a large picture on all processors, if they are free.
+fn recolor(profile: &Profile, image: &mut Rgba) {
+    /// Pixels in one part.
+    const PART: usize = 1 << 18;
+    let Some(crew) = memories_scheduler::Crew::take(2) else {
+        return profile.apply_rgba(image);
+    };
+    let parts: Vec<Mutex<&mut [u8]>> = image.pixels.chunks_mut(PART * 4).map(Mutex::new).collect();
+    crew.split(parts.len(), &|i| {
+        profile.apply_part(&mut parts[i].lock().unwrap_or_else(PoisonError::into_inner));
+    });
 }
 
 /// What can be shown of a file: itself, or the preview in a RAW file.

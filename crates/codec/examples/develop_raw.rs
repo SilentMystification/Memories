@@ -18,6 +18,21 @@ fn part(image: &Image, x: u32, y: u32, width: u32, height: u32) -> Image {
     out
 }
 
+fn all_threads(count: usize, run: &(dyn Fn(usize) + Sync)) {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let next = || next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                while let Some(i) = Some(next()).filter(|i| *i < count) {
+                    run(i);
+                }
+            });
+        }
+    });
+}
+
 fn main() {
     let folder = std::env::var_os("MEMORIES_OUT");
     for path in std::env::args().skip(1) {
@@ -37,11 +52,13 @@ fn main() {
         let mut times = Vec::new();
         for longest in [size.0, size.0 / 2, size.0 / 4] {
             let start = Instant::now();
-            develop_rgba(&sensor, &file, given, longest, &|| false).unwrap();
+            develop_rgba(&sensor, &file, given, longest, &|| false, &all_threads).unwrap();
             times.push(start.elapsed().as_millis());
         }
         let whole = develop(&sensor, &file, given, size.0, &|| false).unwrap();
-        let shown = decode(preview.unwrap()).unwrap();
+        println!("{name}: {size:?}, {times:?} ms for all, half and quarter");
+        let Some(preview) = preview else { continue };
+        let shown = decode(preview).unwrap();
         let small = whole.shrunk(shown.width, shown.height);
         let (a, b) = (small.shrunk(400, 268), shown.shrunk(400, 268));
         let mut mean = [0f64; 3];
@@ -61,7 +78,7 @@ fn main() {
         }
         let count = a.rgb.len() as f64 / 3.0;
         println!(
-            "{name}: {size:?}, {times:?} ms for all, half and quarter; shift {:.1?}, apart {:.1}",
+            "{name}: shift {:.1?}, apart {:.1}",
             mean.map(|v| v / count),
             apart / count / 3.0
         );

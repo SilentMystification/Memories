@@ -4,7 +4,7 @@ use crate::appear::Fade;
 use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::terms::{Terms, MEANINGS};
-use crate::text::erase_last;
+use crate::text::{erase_last, erase_word};
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
@@ -739,6 +739,11 @@ impl Picker {
 
     pub fn erase(&mut self, known: &Fields) {
         erase_last(&mut self.text);
+        self.edited(known);
+    }
+
+    pub fn erase_word(&mut self, known: &Fields) {
+        erase_word(&mut self.text);
         self.edited(known);
     }
 

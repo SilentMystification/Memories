@@ -99,10 +99,17 @@ pub fn is_heic(head: &[u8]) -> bool {
 /// which it then reads only the necessary parts.
 pub fn heic_decoder<T: ZByteReaderTrait>(file: T) -> Result<HeifDecoder<T>, Error> {
     // One thread, because the caller works on several photos at once.
+    heic_decoder_with(file, 1)
+}
+
+fn heic_decoder_with<T: ZByteReaderTrait>(
+    file: T,
+    threads: usize,
+) -> Result<HeifDecoder<T>, Error> {
     let options = DecoderOptions::default()
         .set_max_width(1 << 16)
         .set_max_height(1 << 16)
-        .set_num_threads(1)
+        .set_num_threads(threads.clamp(1, 255) as u8)
         // On by default on macOS, where it gave a visibly different picture for
         // the file in tests/data. The decoder in Rust was checked with libheif.
         .hvec_set_use_videotoolbox(false)
@@ -199,6 +206,11 @@ pub fn decode(file: &[u8]) -> Result<Image, Error> {
     decode_reduced(file, u32::MAX)
 }
 
+/// Whether [`decode_reduced`] is faster if fewer pixels are wanted.
+pub fn reduces(file: &[u8]) -> bool {
+    file.starts_with(JPEG)
+}
+
 /// Like [`decode`], but a JPEG may come out smaller, which is much faster. Its
 /// longest side has at least `longest` pixels, or all there are.
 pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
@@ -206,7 +218,7 @@ pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
     let image = if file.starts_with(PNG) {
         decode_png(file)?
     } else if is_heic(file) {
-        decode_heic(file)?
+        decode_heic(file, 1)?
     } else {
         let (width, height, rgb) = decode_jpeg(file, size, longest, ColorSpace::RGB)?;
         Image { width, height, rgb }
@@ -275,8 +287,15 @@ fn decode_jpeg(
     Ok((width as u32, height as u32, pixels))
 }
 
-fn decode_heic(file: &[u8]) -> Result<Image, Error> {
-    let mut decoder = heic_decoder(ZCursor::new(file))?;
+/// Decodes a HEIC file with so many threads, for one that the user waits for. Photos of
+/// iPhones consist of tiles, which are decoded beside each other.
+pub fn decode_heic_with(file: &[u8], threads: usize) -> Result<Image, Error> {
+    checked_size(file)?;
+    decode_heic(file, threads)
+}
+
+fn decode_heic(file: &[u8], threads: usize) -> Result<Image, Error> {
+    let mut decoder = heic_decoder_with(ZCursor::new(file), threads)?;
     let pixels = decoder
         .decode()
         .map_err(|e| Error::Decode(format!("{e:?}")))?;

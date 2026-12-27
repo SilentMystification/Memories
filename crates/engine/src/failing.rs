@@ -91,6 +91,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::SaveProfile
         | Work::ClearUp(..)
         | Work::FindCards
+        | Work::TryHeic(_)
         | Work::Examples(..)
         | Work::Compare(_)
         | Work::World

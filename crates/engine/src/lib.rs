@@ -21,6 +21,7 @@ mod first_look;
 mod gather;
 mod gpu_import;
 mod habits;
+mod heic;
 mod history;
 mod lenses;
 mod lightroom;

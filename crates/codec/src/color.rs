@@ -122,6 +122,11 @@ impl Profile {
         self.convert::<4>(&mut image.pixels);
     }
 
+    /// A part of an image with four bytes for each pixel. So that several threads can share one.
+    pub fn apply_part(&self, pixels: &mut [u8]) {
+        self.convert::<4>(pixels);
+    }
+
     /// Converts the first three of every `N` bytes.
     fn convert<const N: usize>(&self, bytes: &mut [u8]) {
         for pixel in bytes.as_chunks_mut::<N>().0 {

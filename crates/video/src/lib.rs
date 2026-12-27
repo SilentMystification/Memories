@@ -90,6 +90,22 @@ pub fn picture(
     }
 }
 
+/// Whether the operating system can be asked for photos in the format of its videos, by
+/// [`still`].
+pub const HAS_STILLS: bool = cfg!(windows);
+
+/// The picture in a HEIC file, upright and in its own colors, as the operating system decodes
+/// it. Not every computer has something for that. Takes a while, but not forever.
+pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<Picture, Failure> {
+    #[cfg(windows)]
+    return windows::still(file, stop);
+    #[cfg(not(windows))]
+    {
+        let _ = (file, stop);
+        Err(Failure::Cannot("this system is not asked for HEIC".into()))
+    }
+}
+
 /// Whether the operating system can be asked to play videos, by [`play`].
 pub const CAN_PLAY: bool = cfg!(windows);
 
