@@ -594,15 +594,19 @@ fn what_goes_on_is_told_in_one_place() {
         let place = test.shared.workers().rect().unwrap();
         assert!((place.h - folded.h).abs() < 1.0);
     }
-    // Up close it is faint, and gone where the photo is, until the mouse is there.
+    // As a photo fills the window it is faint, until the mouse is there. Closer it is gone.
     test.input(Input::Move(Mouse, 7, [790.0, 300.0]));
     let photo = test.viewer.photo_position(4);
     test.input(Input::Magnify(photo, 6.5));
-    run(&mut test, 1.0);
-    let faint = opacity(&test);
-    assert!(faint > 0.0 && faint < 0.6, "{faint}");
     test.input(Input::Key(Key::Fit));
     run(&mut test, 1.5);
+    let faint = opacity(&test);
+    assert!(faint > 0.0 && faint < 0.3, "{faint}");
+    let place = test.shared.workers().rect().unwrap();
+    test.input(Input::Move(Mouse, 7, place.center()));
+    run(&mut test, 1.0);
+    assert_eq!(opacity(&test), 1.0);
+    test.input(Input::Move(Mouse, 7, [790.0, 300.0]));
     test.input(Input::Magnify([400.0, 300.0], 2.0));
     run(&mut test, 1.0);
     assert_eq!(opacity(&test), 0.0);
@@ -610,7 +614,7 @@ fn what_goes_on_is_told_in_one_place() {
     let place = test.shared.workers().rect().unwrap();
     test.input(Input::Move(Mouse, 7, place.center()));
     run(&mut test, 1.0);
-    assert_eq!(opacity(&test), 1.0);
+    assert_eq!(opacity(&test), 0.0, "the mouse does not bring it back");
     // And it goes with the work.
     test.input(Input::Key(Key::Home));
     test.shared.pretend(Default::default());
@@ -9077,5 +9081,43 @@ fn the_button_for_people_offers_the_model() {
         test.input(Input::Key(Key::Escape));
         test.rest();
         assert!(!test.there(FETCH));
+    }
+}
+
+#[test]
+fn a_file_can_be_gone_to_and_zooming_closes_the_menu() {
+    /// From menu.rs in `ui`.
+    const GO_TO_FILE: u64 = 1739;
+    let Some(mut test) = Test::new() else { return };
+    let at = test.viewer.photo_position(4);
+    test.input(Input::Secondary(at));
+    test.rest();
+    test.tap_control(Mouse, GO_TO_FILE);
+    let start = Instant::now();
+    let shown = loop {
+        match test.viewer.take_actions().pop() {
+            Some(Action::ShowFile(path)) => break path,
+            Some(other) => panic!("{other:?}"),
+            None => test.frame(),
+        };
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(shown.is_file(), "{shown:?}");
+    let zooms = [
+        Input::Wheel(at, 1.0),
+        Input::Magnify(at, 1.2),
+        Input::Key(Key::Plus),
+        Input::Key(Key::Minus),
+    ];
+    for zoom in zooms {
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        test.input(Input::Secondary(test.viewer.photo_position(4)));
+        test.rest();
+        assert!(test.there(GO_TO_FILE));
+        test.input(zoom);
+        test.rest();
+        assert!(!test.there(GO_TO_FILE), "it is closed");
     }
 }

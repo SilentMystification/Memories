@@ -1556,7 +1556,7 @@ mod tests {
             activity.update(10.0 + time as f64, &progress, &mut notices);
             notices.update(1.0, &Interaction::default());
             let workers = &mut notices.workers;
-            workers.update(1.0, 1.0, None, false);
+            workers.update(1.0, Some(1.0), None, false);
         }
         let jobs = notices.workers.jobs();
         assert_eq!(jobs.len(), 4);

@@ -620,6 +620,7 @@ impl App {
             match action {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
+                Action::ShowFile(path) => platform::show_file(&path),
                 Action::Copy(text) => {
                     if let Err(error) = platform::copy(text) {
                         let text = format!("The text cannot be copied: {error}");

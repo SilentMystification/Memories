@@ -2,6 +2,9 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-27: what is going on, up close
+- "When we hit the fullscreen zoom, the lower left progress indicator should fade mostly. When we zoom in past that point then it can fully disappear. At this point mousing over it should also not bring it back." `STEPS` and `BEYOND` in `ui/src/workers.rs`. This replaces hiding it where it would cover the photo.
+
 ## 2026-12-26: export, settings, imports
 - Menu of a photo: "export as jpeg and export as png". The settings have a tab for it.
 - Grouping belongs with the search, not in the settings: "something that slides out from the top", opened by a caret or a key, with "whatever else we can use to narrow down our photo library like colors and stars".
