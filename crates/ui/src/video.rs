@@ -648,7 +648,7 @@ mod tests {
                 ..Default::default()
             };
             let start = std::time::Instant::now();
-            // The first and the last picture, so that all textures had their turn.
+            // The first picture, and a later one.
             let mut out = Vec::new();
             for at in [None, Some(900)] {
                 if let Some(at) = at {
@@ -677,7 +677,8 @@ mod tests {
             device: gpu.info.device,
         };
         let (on_card, name) = first(Some(card));
-        assert!(on_card[1].1 > 1, "{name}: {}", on_card[1].1);
+        // The first one again if it is free, so one can be enough.
+        assert!(on_card[1].1 > 0, "{name}");
         let apart = |a: &[u8], b: &[u8]| {
             let colors = a.iter().zip(b).enumerate().filter(|(i, _)| i % 4 != 3);
             colors.map(|(_, (a, b))| a.abs_diff(*b) as f32).sum::<f32>() / a.len() as f32
