@@ -90,7 +90,9 @@ pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_reading::MODEL as TEXT_MODEL;
 pub use memories_thumbdb::Thumb;
-pub use memories_video::{Ask as VideoAsk, Player as VideoPlayer, State as VideoState};
+pub use memories_video::{
+    Ask as VideoAsk, Next as VideoNext, Player as VideoPlayer, State as VideoState,
+};
 pub use memory::Shortage;
 pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;

@@ -29,6 +29,7 @@ mod panel;
 mod people;
 mod photos;
 mod picker;
+mod pointing;
 mod promise;
 mod prompts;
 mod renderer;

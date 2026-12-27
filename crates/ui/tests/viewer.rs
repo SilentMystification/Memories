@@ -5774,11 +5774,17 @@ fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
     test.input(Input::Key(Key::Space));
     test.until("it plays again", |t| t.viewer.video().playing);
 
-    while longest(&test) > 200.0 {
-        wheel(&mut test, -1.0);
+    // It goes on as long as it is in the window.
+    test.input(Input::Key(Key::Home));
+    for _ in 0..60 {
+        test.frame();
     }
-    test.until("it stopped", |t| !t.viewer.video().playing);
-    assert!(!test.there(VIDEO_PLAY));
+    assert!(longest(&test) < 290.0 && test.viewer.videos() == 1);
+    test.input(Input::Magnify([1.0, 1.0], 40.0));
+    for _ in 0..3 {
+        test.frame();
+    }
+    assert_eq!(test.viewer.videos(), 0, "nothing of it can be seen");
     test.input(Input::Key(Key::Home));
     test.rest();
     assert_eq!(test.viewer.video(), &Default::default());
@@ -5793,13 +5799,28 @@ fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
 #[test]
 fn a_photo_below_a_resting_mouse_is_loaded_before_it_is_opened() {
     let Some(mut test) = Test::new() else { return };
-    let photo = test.viewer.scene().photo_id(4);
+    // In a view of many, nobody looks at a single one.
     let at = test.viewer.photo_position(4);
-    let loaded = |t: &Test| t.viewer.is_loading(photo);
+    test.input(Input::Move(Mouse, 7, at));
+    for _ in 0..60 {
+        test.frame();
+        assert!(!test.viewer.is_loading(test.viewer.scene().photo_id(4)));
+    }
+    // Closer, but not towards a photo, which would be loaded for that.
+    test.input(Input::Move(Mouse, 7, [1.0, 599.0]));
+    test.input(Input::Magnify([1.0, 1.0], 1.8));
+    test.rest();
+    let inside = |t: &Test, i: usize| {
+        let [x, y] = t.viewer.photo_position(i);
+        (100.0..700.0).contains(&x) && (150.0..450.0).contains(&y)
+    };
+    let index = (0..9).find(|i| inside(&test, *i)).unwrap();
+    let photo = test.viewer.scene().photo_id(index);
+    let at = test.viewer.photo_position(index);
     test.input(Input::Move(Mouse, 7, at));
     test.frame();
-    assert!(!loaded(&test), "the mouse may only pass");
-    test.until("the original", loaded);
+    assert!(!test.viewer.is_loading(photo), "the mouse may only pass");
+    test.until("the original", |t| t.viewer.is_loading(photo));
     assert_eq!(
         (test.viewer.focused(), test.viewer.selected()),
         (None, None)
@@ -5817,10 +5838,87 @@ fn a_video_ends_when_it_is_left() {
     test.until("it stands", |t| !t.viewer.video().playing);
     test.input(Input::Key(Key::Space));
     test.until("it plays", |t| t.viewer.video().playing);
+    // Out of the window.
+    test.input(Input::Key(Key::Home));
+    for _ in 0..60 {
+        test.frame();
+    }
+    test.input(Input::Magnify([1.0, 1.0], 60.0));
+    for _ in 0..3 {
+        test.frame();
+    }
+    assert_eq!(test.viewer.videos(), 0);
     test.input(Input::Key(Key::Home));
     test.rest();
-    assert_eq!(test.viewer.video(), &Default::default());
-    assert!(!test.there(VIDEO_PLAY));
+    assert!(!test.viewer.video().playing);
+}
+
+#[test]
+fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let gray = |i: u8| {
+        let mut image = memories_codec::image::Image::new(320, 240);
+        image.rgb.fill(20 + i * 2);
+        memories_codec::encode::jpeg(&image, 90, None).unwrap()
+    };
+    let pictures: Vec<Vec<u8>> = (0..100).map(gray).collect();
+    // Long enough for a slow computer, and different.
+    for (i, name) in ["one.avi", "two.avi"].iter().enumerate() {
+        let file = memories_testkit::video::avi(&pictures[i..], [320, 240], 300);
+        std::fs::write(test.photos.join(name), file).unwrap();
+    }
+    test.input(Input::Key(Key::Rescan));
+    test.until("the videos", |t| {
+        t.viewer.scene().base.len() == 11 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    test.rest();
+    let scene = test.viewer.scene();
+    let all = 0..scene.base.len();
+    let films: Vec<usize> = all.filter(|i| scene.kinds(*i) == ["AVI"]).collect();
+    let frames = |t: &mut Test, count: usize| {
+        for _ in 0..count {
+            t.frame();
+        }
+    };
+    // The first is opened by two clicks.
+    let at = test.viewer.photo_position(films[0]);
+    test.touch_and_go(Mouse, at);
+    test.touch_and_go(Mouse, at);
+    test.until("the first plays", |t| t.viewer.videos() == 1);
+    // Out again, until both are in the window, and in on the other one.
+    let seen = |t: &Test| {
+        let [x, y] = t.viewer.photo_position(films[1]);
+        (60.0..740.0).contains(&x) && (100.0..500.0).contains(&y)
+    };
+    while !seen(&test) {
+        test.input(Input::Wheel([400.0, 300.0], -1.0));
+        frames(&mut test, 30);
+    }
+    assert_eq!(test.viewer.videos(), 1, "it goes on");
+    let longest = |t: &Test, i: usize| {
+        let base = &t.viewer.scene().base[films[i]];
+        base.width.max(base.height) as f64 * t.viewer.view().zoom
+    };
+    while longest(&test, 1) < 310.0 {
+        let at = test.viewer.photo_position(films[1]);
+        test.input(Input::Wheel(at, 1.0));
+        frames(&mut test, 30);
+    }
+    let [x, y] = test.viewer.photo_position(films[0]);
+    let away = longest(&test, 0) as f32 * 0.7;
+    let out = x < -away || y < -away || x > 800.0 + away || y > 600.0 + away;
+    let count = if out { 1 } else { 2 };
+    test.until("the second plays", |t| {
+        t.viewer.video().playing && t.viewer.videos() == count
+    });
+    test.picture("videos");
+    // Both are out of the window.
+    test.input(Input::Magnify([1.0, 1.0], 60.0));
+    frames(&mut test, 3);
+    assert_eq!(test.viewer.videos(), 0);
 }
 
 #[test]

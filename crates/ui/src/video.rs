@@ -32,10 +32,25 @@ const FADING: f64 = 0.2;
 /// What the arrow keys do: milliseconds, and share of the volume.
 const STEP: i64 = 5000;
 const LOUDER: f32 = 0.1;
+/// Most that go on playing beside the one that the user looks at.
+const MOST_OTHERS: usize = 3;
 /// A video is only opened once the user stays with it for so many seconds.
 const STAYING: f64 = 0.1;
-/// Once a video has shrunk to this share of where it began to play, it stops.
+/// Once a video has shrunk to this share of where it began to play, it begins again if it
+/// grows.
 const LEFT: f32 = 0.8;
+/// Logical pixels on the longest side of a playing video from which on it can be seen.
+pub const SEEN: f32 = 32.0;
+
+/// Sizes at which players give pictures, each larger by a half than the one before, so that a
+/// long zoom needs few of them.
+fn step_above(longest: f32) -> u32 {
+    let mut step = 256.0f32;
+    while step < longest.min(16_384.0) {
+        step *= 1.5;
+    }
+    step as u32
+}
 
 /// Milliseconds as people write lengths: `0:07`, `12:30` or `1:02:03`.
 pub(crate) fn length(milliseconds: u32) -> String {
@@ -53,7 +68,7 @@ struct Frame {
     images: Option<(u32, wgpu::BindGroup)>,
 }
 
-/// The video that is open in a window.
+/// A video in a window. There is one that the user looks at, and others can still play.
 #[derive(Default)]
 pub struct Screen {
     /// By its place in the scene.
@@ -68,6 +83,8 @@ pub struct Screen {
     begins: bool,
     /// The user was told why it cannot be played.
     told: bool,
+    /// Another one is heard.
+    quiet: bool,
     player: Option<VideoPlayer>,
     state: VideoState,
     frame: Option<Frame>,
@@ -92,17 +109,70 @@ pub enum Wish {
 }
 
 impl Screen {
-    /// The video that is open now, if any. Another one ends the one before. Returns
-    /// whether to ask the engine for it.
-    pub fn look_at(&mut self, subject: Option<(usize, PhotoId)>, now: f64) -> Option<PhotoId> {
-        if subject.map(|(_, photo)| photo) != self.subject.map(|(_, photo)| photo) {
-            *self = Self {
+    pub fn photo(&self) -> Option<PhotoId> {
+        self.subject.map(|(_, photo)| photo)
+    }
+
+    /// The user looks at another video, or at none. One that plays goes on in `others`, and
+    /// comes back from there.
+    pub fn turn_to(&mut self, photo: Option<PhotoId>, others: &mut Vec<Self>, now: f64) {
+        if photo == self.photo() {
+            return;
+        }
+        let new = Self {
+            volume: self.volume,
+            muted: self.muted,
+            since: now,
+            ..Self::default()
+        };
+        let known = others.iter().position(|own| own.photo() == photo);
+        let new = match known {
+            Some(at) => Self {
                 volume: self.volume,
                 muted: self.muted,
-                since: now,
-                ..Self::default()
-            };
+                ..others.remove(at)
+            },
+            None => new,
+        };
+        let old = std::mem::replace(self, new);
+        if old.plays() {
+            others.push(old);
         }
+        // Decoders need much memory.
+        let many = others.len().saturating_sub(MOST_OTHERS);
+        others.drain(..many);
+    }
+
+    pub fn plays(&self) -> bool {
+        self.player.is_some() && self.state.playing && !self.state.ended
+    }
+
+    /// Several at once cannot be understood, so only one is heard.
+    pub fn hush(&mut self, quiet: bool) {
+        if self.quiet != quiet {
+            self.quiet = quiet;
+            let loudness = self.loudness();
+            if let Some(player) = &self.player {
+                player.ask(VideoAsk::Volume(loudness));
+            }
+        }
+    }
+
+    /// Where it is among other photos. Returns whether it is still there.
+    pub fn follow(&mut self, find: impl Fn(PhotoId) -> Option<usize>) -> bool {
+        let Some((index, photo)) = &mut self.subject else {
+            return true;
+        };
+        match find(*photo) {
+            Some(new) => *index = new,
+            None => *self = Self::default(),
+        }
+        self.subject.is_some()
+    }
+
+    /// The video that is open now, if any, after [`Screen::turn_to`]. Returns whether to ask
+    /// the engine for it.
+    pub fn look_at(&mut self, subject: Option<(usize, PhotoId)>, now: f64) -> Option<PhotoId> {
         self.subject = subject;
         let (_, photo) = subject?;
         if self.asked || now - self.since < STAYING {
@@ -121,19 +191,22 @@ impl Screen {
         self.open && self.player.is_some() && self.state.error.is_none()
     }
 
-    /// `opened` if the user chose it, and how large it is, as a share of the size from which
-    /// on a thumbnail is not enough. It plays from there on, and stops when it is left.
-    pub fn grow(&mut self, opened: bool, share: f32) {
+    /// `opened` if the user chose it, `seen` if any of it is in the window, and how large it is,
+    /// as a share of the size from which on a thumbnail is not enough. It plays from there on,
+    /// until nothing of it can be seen.
+    pub fn grow(&mut self, opened: bool, seen: bool, share: f32) {
         if self.subject.is_none() {
             return;
         }
-        if !self.grown && share >= 1.0 {
+        if !seen {
+            self.grown = false;
+            self.pause();
+        } else if !self.grown && share >= 1.0 {
             (self.grown, self.begins, self.idle) = (true, true, 0.0);
         } else if self.grown && share < LEFT {
             (self.grown, self.begins) = (false, false);
-            self.pause();
         }
-        self.open = opened || self.grown;
+        self.open = opened || self.grown || self.plays();
         if self.begins && self.is_ready() {
             self.begins = false;
             if !self.state.playing {
@@ -172,7 +245,7 @@ impl Screen {
     }
 
     fn loudness(&self) -> f32 {
-        if self.muted {
+        if self.muted || self.quiet {
             0.0
         } else {
             self.volume.unwrap_or(1.0)
@@ -212,6 +285,18 @@ impl Screen {
         self.idle = 0.0;
     }
 
+    /// Pictures with that many pixels on the longest side are needed.
+    fn sharpen(&mut self, longest: f32, steady: bool) {
+        let Some(player) = &self.player else { return };
+        // A sharper one at once, but in few steps, because each takes a moment. A smaller one
+        // only saves work, so it waits for the camera.
+        let longest = step_above(longest);
+        if longest > self.longest || steady && longest < self.longest {
+            self.longest = longest;
+            player.ask(VideoAsk::Longest(longest));
+        }
+    }
+
     /// Takes what is new. `longest` is the longest side on the screen, in pixels. Returns
     /// whether something changes by itself.
     pub fn update(
@@ -223,16 +308,14 @@ impl Screen {
         steady: bool,
     ) -> bool {
         self.idle += seconds;
-        let Some(player) = &self.player else {
+        if self.player.is_none() {
             self.shown = 1.0;
             return self.subject.is_some() && !self.asked;
-        };
-        // Not while the camera moves: a new size takes a moment.
-        let longest = (longest.max(16.0) as u32).next_multiple_of(64);
-        if steady && self.longest != longest {
-            self.longest = longest;
-            player.ask(VideoAsk::Longest(longest));
         }
+        self.sharpen(longest, steady);
+        let Some(player) = &self.player else {
+            return false;
+        };
         if let Some(state) = player.state() {
             if !state.decoder.is_empty() && state.decoder != self.state.decoder {
                 info!("a video is decoded by {}", state.decoder);
@@ -448,6 +531,40 @@ pub(crate) fn write(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pictures_get_sharper_while_the_camera_moves() {
+        let (send, asked) = std::sync::mpsc::channel();
+        let player = memories_engine::VideoPlayer::start(
+            || {},
+            move |stage| loop {
+                match stage.next(std::time::Duration::from_secs(1)) {
+                    memories_engine::VideoNext::End => return Ok(()),
+                    memories_engine::VideoNext::Ask(ask) => send.send(ask).unwrap_or(()),
+                    memories_engine::VideoNext::Time => {}
+                }
+            },
+        );
+        let mut screen = Screen {
+            player: Some(player.unwrap()),
+            ..Default::default()
+        };
+        // A slow zoom to ten times the size.
+        for i in 0..200 {
+            screen.sharpen(300.0 * 1.0116f32.powi(i), false);
+        }
+        screen.sharpen(1000.0, false);
+        screen.sharpen(1000.0, true);
+        let sizes = (0..8).map(|_| {
+            let ask = asked.recv_timeout(std::time::Duration::from_secs(20));
+            match ask.expect("another size") {
+                VideoAsk::Longest(size) => size,
+                other => panic!("{other:?}"),
+            }
+        });
+        let sizes: Vec<u32> = sizes.collect();
+        assert_eq!(sizes, [384, 576, 864, 1296, 1944, 2916, 4374, 1296]);
+    }
 
     #[test]
     fn lengths_are_easy_to_read() {

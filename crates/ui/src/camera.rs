@@ -363,6 +363,11 @@ impl Camera {
         self.zoom_point
     }
 
+    /// On its way to something that was opened, and not zoomed by hand.
+    pub fn is_flying(&self) -> bool {
+        self.flying
+    }
+
     /// A pinch arrives at once, but is taken to go on for a moment.
     pub fn is_pinching(&self) -> bool {
         self.pinching != 0.0

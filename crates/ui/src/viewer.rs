@@ -25,6 +25,7 @@ use crate::photos::{
     Layer, Look, Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
+use crate::pointing::Pointing;
 use crate::promise;
 use crate::prompts::{Prompt, Skip};
 use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
@@ -70,8 +71,6 @@ const LONGEST_STEP: f64 = 0.25;
 /// A canvas dragged by more than this share of the window's shortest side in a
 /// second is passing photos, not looking at them.
 const DRAGGED_FAST: f64 = 0.5;
-/// Seconds until a photo below a resting mouse is loaded.
-const POINTED: f64 = 0.25;
 /// Seconds a message stays visible.
 const MESSAGE_TIME: f64 = 8.0;
 /// The processor should need far less for a frame. Then it is in the log.
@@ -302,7 +301,12 @@ pub struct Viewer {
     /// Of the open photo, if it is for 3D.
     eyes: Eyes,
     /// The open video.
+    /// The video that the user looks at.
     screen: Screen,
+    /// Those that play as well, because they are still in the window.
+    others: Vec<Screen>,
+    /// The video that was opened at the last frame.
+    film_opened: Option<PhotoId>,
     /// Labels in the corners of that photo.
     corners: Vec<Rect>,
     cursor: Point,
@@ -327,8 +331,7 @@ pub struct Viewer {
     promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
-    /// Seconds for which the mouse has rested on a photo.
-    pointed: f64,
+    pointing: Pointing,
     message: Option<(String, f64)>,
     /// Photo whose details are shown and whose path is on its way.
     asked: Option<PhotoId>,
@@ -423,6 +426,8 @@ impl Viewer {
             finder: Finder::default(),
             eyes: Eyes::default(),
             screen: Screen::default(),
+            others: Vec::new(),
+            film_opened: None,
             corners: Vec::new(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
@@ -433,7 +438,7 @@ impl Viewer {
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
-            pointed: 0.0,
+            pointing: Pointing::default(),
             setup: false,
             promised: false,
             promise_page: 0,
@@ -587,6 +592,7 @@ impl Viewer {
 
     /// The window or tab is not in front any more. Nobody should hear a video then.
     pub fn leave(&mut self) {
+        self.others.clear();
         self.screen.pause();
     }
 
@@ -684,6 +690,9 @@ impl Viewer {
                 places(*set.0)
             })
         };
+        let place = |photo: PhotoId| find((photo, None));
+        self.screen.follow(place);
+        self.others.retain_mut(|own| own.follow(place));
         self.focused = focused.and_then(find);
         self.selected = selected.and_then(find);
         let old = &self.scene;
@@ -3832,11 +3841,15 @@ impl Viewer {
         let moved = self.interaction.hover != self.hovered_at;
         self.hovered_at = self.interaction.hover;
         self.motion.hover(hovered, moved);
-        if moved || moving || hovered.is_none() {
-            self.pointed = 0.0;
-        } else if self.pointed < POINTED {
-            self.pointed += seconds;
-            busy = true;
+        let large = |index: usize| {
+            let base = &self.scene.base[index];
+            let side = base.width.max(base.height) * self.camera.view.zoom as f32;
+            (index, side / self.camera.shortest_side() as f32)
+        };
+        let aimed = hovered.filter(|_| self.focused.is_none()).map(large);
+        busy |= self.pointing.update(aimed, moved || moving, seconds);
+        if self.focused.is_some() {
+            self.pointing.opened();
         }
         busy |= self.motion.update_shakes(seconds);
         if shared.preferences.moves() {
@@ -3907,7 +3920,7 @@ impl Viewer {
             whole: self.is_single(),
             goal: &goal,
             movement,
-            hovered: self.motion.hovered().filter(|_| self.pointed >= POINTED),
+            hovered: self.pointing.guess(),
             asked: &self.loading,
             focused: self.focused,
             selected: self.selected,
@@ -4081,6 +4094,12 @@ impl Viewer {
                 })
             }
         });
+        // Those that also play are below it.
+        let others = self.others.iter().filter(|_| !reviewing);
+        let others = others.map(|own| own.quad(&self.whole_photo(own.index()?)));
+        let others: Vec<Option<PhotoQuad>> = others.collect();
+        let others_at = plan.quads.len() as u32;
+        plan.quads.extend(others.iter().flatten());
         let film_at = plan.quads.len() as u32;
         plan.quads.extend(film);
         let edited_at = plan.quads.len() as u32;
@@ -4099,6 +4118,9 @@ impl Viewer {
         if film.is_some() {
             self.screen.bind(&shared.gpu, &shared.renderer);
         }
+        for own in &mut self.others {
+            own.bind(&shared.gpu, &shared.renderer);
+        }
         let mut draws = shared
             .photos
             .draws(&shared.gpu, &shared.renderer, &plan, &mut self.base);
@@ -4113,6 +4135,16 @@ impl Viewer {
                     quads: i..i + 1,
                 }));
             }
+        }
+        let shown = self.others.iter().zip(&others);
+        let shown = shown.filter(|(_, quad)| quad.is_some());
+        for (i, (own, _)) in (others_at..).zip(shown) {
+            draws.photos.extend(own.images().map(|images| Draw {
+                images,
+                pair: None,
+                edited: false,
+                quads: i..i + 1,
+            }));
         }
         if let Some(images) = film.and_then(|_| self.screen.images()) {
             draws.photos.push(Draw {
@@ -4233,13 +4265,24 @@ impl Viewer {
     fn update_screen(&mut self, shared: &Shared, seconds: f64, now: f64, moving: bool) -> bool {
         let single = || self.is_single().then_some(0);
         let opened = self.focused.or_else(single);
-        let is_film = |index: &usize| {
-            *index < self.scene.base.len() && self.scene.is_video(*index) && !self.is_covered()
-        };
+        let (scene, covered) = (self.scene.clone(), self.is_covered());
+        let is_film =
+            |index: &usize| *index < scene.base.len() && scene.is_video(*index) && !covered;
         let opened = opened.filter(is_film).or_else(|| self.film_of_show());
         let max = shared.preferences.settings.max_thumb;
-        let index = opened.or_else(|| self.film_ahead(max).filter(is_film));
+        // The latest counts: what was just opened, what the user zooms in on, and then what
+        // it was before.
+        let photo = opened.map(|index| self.scene.photo_id(index));
+        let anew = std::mem::replace(&mut self.film_opened, photo) != photo;
+        let index = opened.filter(|_| anew);
+        let index = index.or_else(|| self.film_aimed_at(max).filter(is_film));
+        let index = index.or_else(|| self.film_before(max).filter(is_film));
+        let index = index.or(opened);
+        let index = index.or_else(|| self.film_in_the_middle(max).filter(is_film));
+        let opened = opened.filter(|opened| Some(*opened) == index);
         let subject = index.map(|index| (index, self.scene.photo_id(index)));
+        let photo = subject.map(|(_, photo)| photo);
+        self.screen.turn_to(photo, &mut self.others, now);
         if let Some(video) = self.screen.look_at(subject, now) {
             shared.engine.open_video(video);
         }
@@ -4251,20 +4294,64 @@ impl Viewer {
             let photo = &self.scene.base[index];
             photo.width.max(photo.height) * self.camera.view.zoom as f32
         });
+        // As sharp as it will be needed, before it is: where the zoom leads, and at least
+        // for the whole window. A smaller one is made from it on the GPU at every size.
+        let goal = longest * (self.camera.target().zoom / self.camera.view.zoom) as f32;
+        let goal = goal.max(longest);
+        let sharp = match self.camera.movement() {
+            Movement::ZoomingOut => goal,
+            _ => goal.max(self.size[0].min(goal * 8.0)),
+        };
         if let Some(index) = index.filter(|_| !in_show) {
             let share = longest / self.film_begins(index, max);
-            self.screen.grow(opened.is_some(), share);
+            let seen = self.sees(index);
+            self.screen.grow(opened.is_some(), seen, share);
         } else {
-            self.screen.grow(in_show, 0.0);
+            self.screen.grow(in_show, true, 0.0);
         }
         let shrinker = &shared.photos.shrinker;
         let busy = self
             .screen
-            .update(&shared.gpu, shrinker, longest, seconds, !moving);
+            .update(&shared.gpu, shrinker, sharp, seconds, !moving);
+        let busy = self.update_others(shared, seconds, !moving) || busy;
         if let Some(error) = self.screen.news() {
             self.show_message(format!("This video cannot be played: {error}"));
         }
         busy
+    }
+
+    /// Any of a photo is in the window, and large enough to be seen.
+    fn sees(&self, index: usize) -> bool {
+        let photo = self.whole_photo(index);
+        let [w, h] = photo.size;
+        // It can be turned a little.
+        let (half, large) = (w.hypot(h) / 2.0, w.max(h) >= video::SEEN * self.scale);
+        let inside = |i: usize| {
+            let side = [w, h][i] / 2.0;
+            let side = if photo.angle == 0.0 { side } else { half };
+            photo.center[i] + side > 0.0 && photo.center[i] - side < self.size[i]
+        };
+        large && inside(0) && inside(1)
+    }
+
+    /// Videos that play although the user looks at something else. They stop as soon as they
+    /// are out of the window.
+    fn update_others(&mut self, shared: &Shared, seconds: f64, steady: bool) -> bool {
+        if self.is_covered() {
+            self.others.clear();
+        }
+        let mut others = std::mem::take(&mut self.others);
+        others.retain(|own| own.plays() && own.index().is_some_and(|index| self.sees(index)));
+        let mut quiet = self.screen.plays();
+        self.screen.hush(false);
+        for own in others.iter_mut().rev() {
+            own.hush(std::mem::replace(&mut quiet, true));
+            let side = own.index().map_or([0.0; 2], |i| self.whole_photo(i).size);
+            let shrinker = &shared.photos.shrinker;
+            own.update(&shared.gpu, shrinker, side[0].max(side[1]), seconds, steady);
+        }
+        self.others = others;
+        !self.others.is_empty()
     }
 
     /// Pixels on the longest side from which on a video plays: more than its thumbnail has,
@@ -4281,35 +4368,46 @@ impl Viewer {
         0.95 * stored.min(0.9 * fits)
     }
 
-    /// The photo that the user zooms in on, before it is large, or looks at without having
-    /// opened it. If it is a video, it is ready by the time it plays.
-    fn film_ahead(&self, max: memories_engine::ThumbSize) -> Option<usize> {
-        let large = |index: &usize, share: f32, zoom: f64| {
-            let base = &self.scene.base[*index];
-            let longest = base.width.max(base.height) * zoom as f32;
-            longest >= share * self.film_begins(*index, max)
-        };
-        let under = |point: [f64; 2]| photo_at(&self.scene, &self.motion, point);
-        let goal = self.camera.goal();
-        let zoom = goal.view.zoom;
-        if self.camera.movement() == Movement::ZoomingIn {
-            let soon = zoom * self.camera.foreseen();
-            let ahead = under(self.camera.zoom_point());
-            if let Some(index) = ahead.filter(|index| large(index, originals::LEAD, soon)) {
-                return Some(index);
-            }
+    /// A photo would cover this share of where a video begins to play, or more.
+    fn covers(&self, index: usize, share: f32, zoom: f64, max: memories_engine::ThumbSize) -> bool {
+        let base = &self.scene.base[index];
+        let longest = base.width.max(base.height) * zoom as f32;
+        longest >= share * self.film_begins(index, max)
+    }
+
+    /// The photo that the user zooms in on, before it is large. If it is a video, it is ready
+    /// by the time it plays.
+    fn film_aimed_at(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        // To something that was opened, the camera flies by itself.
+        if self.camera.movement() != Movement::ZoomingIn || self.camera.is_flying() {
+            return None;
         }
-        // It goes on as long as at least about half of it can be seen.
-        let last = self.screen.index().filter(|index| {
-            let [w, h] = self.size;
-            *index < self.scene.base.len() && large(index, originals::LEAD, zoom) && {
-                let [x, y] = self.photo_position(*index);
-                (0.0..w).contains(&x) && (0.0..h).contains(&y)
-                    || under([self.camera.view.x, self.camera.view.y]) == Some(*index)
+        let soon = self.camera.target().zoom * self.camera.foreseen();
+        let point = self.camera.zoom_point();
+        let aimed = photo_at(&self.scene, &self.motion, point);
+        aimed.filter(|index| self.covers(*index, originals::LEAD, soon, max))
+    }
+
+    /// The last one, as long as it stays in front of the user.
+    fn film_before(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        let goal = self.camera.goal();
+        self.screen.index().filter(|index| {
+            let there = *index < self.scene.base.len();
+            there && self.covers(*index, originals::LEAD, goal.view.zoom, max) && {
+                let [x, y] = self.motion.photo(&self.scene, *index);
+                let [x, y] = goal.to_window(x, y);
+                let middle = [goal.view.x, goal.view.y];
+                (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y)
+                    || photo_at(&self.scene, &self.motion, middle) == Some(*index)
             }
-        });
-        let middle = || under([goal.view.x, goal.view.y]).filter(|index| large(index, 1.0, zoom));
-        last.or_else(middle)
+        })
+    }
+
+    /// One that is large, although nobody has opened it or zoomed in on it.
+    fn film_in_the_middle(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        let goal = self.camera.goal().view;
+        let middle = photo_at(&self.scene, &self.motion, [goal.x, goal.y]);
+        middle.filter(|index| self.covers(*index, 1.0, goal.zoom, max))
     }
 
     /// How the open photo would be drawn in full.
@@ -5556,6 +5654,12 @@ impl Viewer {
     pub fn photo_position(&self, index: usize) -> Point {
         let [x, y] = self.motion.photo(&self.scene, index);
         self.camera.to_window(x, y)
+    }
+
+    /// For tests: how many videos play at once.
+    #[doc(hidden)]
+    pub fn videos(&self) -> usize {
+        self.others.len() + self.screen.plays() as usize
     }
 
     /// For tests: whether the original of this photo was asked for.
