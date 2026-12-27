@@ -3305,7 +3305,7 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
                 t.frame();
             });
         };
-        for _ in 0..40 {
+        for _ in 0..16 {
             turn(&mut test, 2);
         }
         if kind == "fingers" {
@@ -3334,8 +3334,8 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
         }
         assert!(edges[1] > 59.0 && edges[3] > 59.0, "clear of the buttons");
         // After a moment, to its own 900 pixels, and then far beyond.
-        for expected in [900.0, 900.0 * 8.0] {
-            for _ in 0..40 {
+        for (expected, turns) in [(900.0, 9), (900.0 * 8.0, 14)] {
+            for _ in 0..turns {
                 turn(&mut test, 2);
             }
             (0..60).for_each(|_| {
@@ -3344,6 +3344,24 @@ fn a_quick_zoom_ends_when_the_photo_fills_the_window() {
             let [w, _] = sides(&test);
             assert!((w - expected).abs() < 2.0, "{kind}: {w} and not {expected}");
         }
+        // Whoever does not pause gets there as well, also with a trembling hand.
+        test.input(Input::Key(Key::Home));
+        test.rest();
+        for i in 0..150 {
+            match kind {
+                _ if i % 5 != 4 => turn(&mut test, 1),
+                "wheel" => test.input(Input::Wheel(at, -0.2)),
+                _ => test.input(Input::Magnify(at, 0.97)),
+            }
+        }
+        (0..60).for_each(|_| {
+            test.frame();
+        });
+        assert!(
+            sides(&test)[0] > 5000.0,
+            "{kind}: stuck at {:?}",
+            sides(&test)
+        );
     }
 }
 

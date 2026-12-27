@@ -36,6 +36,7 @@ use crate::shared::Shared;
 use crate::slideshow::{self, Show};
 use crate::sorting::{self, Sorter};
 use crate::stereo::{Eyes, Mode};
+use crate::stops::Stops;
 use crate::terms::Terms;
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
@@ -71,9 +72,6 @@ const LONGEST_STEP: f64 = 0.25;
 /// A canvas dragged by more than this share of the window's shortest side in a
 /// second is passing photos, not looking at them.
 const DRAGGED_FAST: f64 = 0.5;
-/// After so many seconds without a turn of the wheel or a movement of the fingers, another
-/// zoom begins.
-const SAME_ZOOM: f64 = 0.3;
 /// Kept free by an opened photo beside it, and above and below, where the controls are.
 const MARGIN: [f32; 2] = [24.0, 70.0];
 /// Seconds a message stays visible.
@@ -338,9 +336,7 @@ pub struct Viewer {
     promise_page: usize,
     /// The zoom at which `focused` was opened.
     opened_zoom: f64,
-    /// A zoom has ended because a photo fills the window, and when the user last went on with
-    /// it.
-    zoom_stopped: Option<f64>,
+    stops: Stops,
     /// Files were asked for to copy them: where the menu was, and whether they are of several
     /// photos, which are copied without asking which.
     copying: Option<(Point, bool)>,
@@ -457,7 +453,7 @@ impl Viewer {
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
-            zoom_stopped: None,
+            stops: Stops::default(),
             copying: None,
             to_copy: Vec::new(),
             pointing: Pointing::default(),
@@ -1031,7 +1027,7 @@ impl Viewer {
             Input::Key(key) => {
                 trace!("key {key:?}");
                 self.zooming_on = None;
-                self.zoom_stopped = None;
+                self.stops = Stops::default();
                 self.key(shared, key);
             }
             Input::Text(text) => {
@@ -1042,16 +1038,6 @@ impl Viewer {
                 self.search_as_typed(shared);
             }
         }
-    }
-
-    /// Whether a zoom goes on. It stops where the photo fills the window, and once more where
-    /// each of its pixels has one of the window, until the user zooms in anew: a quick zoom
-    /// should lead to the photo and not into it.
-    fn zooms_on(&mut self, factor: f32, time: f64) -> bool {
-        let stopped = self.zoom_stopped.filter(|_| factor > 1.0);
-        // As long as it is still the same zoom.
-        self.zoom_stopped = stopped.filter(|last| time - last < SAME_ZOOM).map(|_| time);
-        self.zoom_stopped.is_none()
     }
 
     fn size_of(&self, index: usize) -> [f64; 2] {
@@ -1065,18 +1051,20 @@ impl Viewer {
         width.max(height) as f64 / self.size_of(index)[0].max(self.size_of(index)[1])
     }
 
-    /// The next zoom at which one that comes from here stops.
+    /// The next zoom at which one that comes from here stops: where the photo fills the window,
+    /// and once more where each of its pixels has one of the window.
     fn stop_after(&self, index: usize, zoom: f64) -> Option<f64> {
         let [w, h] = self.size_of(index);
         let (fit, exact) = (self.camera.fit(w, h), self.exact_zoom(index));
         let exact = (exact > fit * 1.1).then_some(exact);
         let stops = [Some(fit), exact].into_iter().flatten();
-        stops.into_iter().find(|stop| zoom < stop * 0.999)
+        let mut stops = stops.filter(|stop| self.stops.holds_at(*stop));
+        stops.find(|stop| zoom < stop * 0.999)
     }
 
     /// Fingers are followed exactly, until one of the stops of the photo below them.
     fn pinch(&mut self, at: Point, factor: f32, time: f64) {
-        if !self.zooms_on(factor, time) {
+        if !self.stops.lets(factor, self.camera.target().zoom, time) {
             return;
         }
         let photo = self.photo_under(at).filter(|_| factor > 1.0);
@@ -1095,12 +1083,12 @@ impl Viewer {
             let [x, y] = self.motion.photo(&self.scene, index);
             self.camera.fly_to(x, y, w, h);
         }
-        self.zoom_stopped = Some(time);
+        self.stops.reached(stop);
     }
 
     /// Zooms in on the photo under the mouse or the closest one, and out around the mouse.
     fn wheel(&mut self, mut at: Point, mut factor: f32, time: f64) {
-        if self.is_covered() || !self.zooms_on(factor, time) {
+        if self.is_covered() || !self.stops.lets(factor, self.camera.target().zoom, time) {
             return;
         }
         let near = 24.0 * self.scale;
@@ -1119,15 +1107,17 @@ impl Viewer {
             let center = self.motion.photo(&self.scene, index);
             self.camera.set_exact(self.exact_zoom(index));
             if !self.is_single() && self.camera.zoom_on(at, center, size, factor) {
-                let filled = self.camera.target().zoom >= self.camera.fit(size[0], size[1]) * 0.999;
-                self.zoom_stopped = filled.then_some(time);
+                let fit = self.camera.fit(size[0], size[1]);
+                if self.camera.target().zoom >= fit * 0.999 && self.stops.holds_at(fit) {
+                    self.stops.reached(fit);
+                }
                 return;
             }
             let zoom = self.camera.target().zoom;
             let stop = self.stop_after(index, zoom);
             if let Some(stop) = stop.filter(|stop| zoom * factor as f64 >= stop * 0.999) {
                 factor = (stop / zoom) as f32;
-                self.zoom_stopped = Some(time);
+                self.stops.reached(stop);
             }
             // It fills the window. Beside it, its edge is what is looked at.
             let (middle, zoom) = (
@@ -2154,7 +2144,7 @@ impl Viewer {
             Gesture::Fling(..) if self.eyes.is_held() => {}
             // Fingers that spread also move their middle. The photo stays where it has just
             // come to rest.
-            Gesture::Pan(..) if self.zoom_stopped.is_some_and(|last| now - last < SAME_ZOOM) => {}
+            Gesture::Pan(..) if self.stops.holds(now) => {}
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.pinch(at, factor, now),

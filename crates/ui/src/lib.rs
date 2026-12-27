@@ -42,6 +42,7 @@ mod slideshow;
 mod sorting;
 mod start;
 mod stereo;
+mod stops;
 mod terms;
 mod text;
 pub mod theme;
