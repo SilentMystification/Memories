@@ -2871,6 +2871,31 @@ fn a_drive_that_returns_is_noticed_without_being_asked_for() {
 }
 
 #[test]
+fn a_thumbnail_that_failed_while_its_drive_was_away_is_made_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    write_photo(&disks.at("drawer/DCIM/1.jpg"), 1, 1);
+    disks.plug("card", "drawer", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(1);
+    let photo = ui.scene.photo_id(0);
+    // Pulled out, and the program has not seen it yet when the photo is turned.
+    disks.plug("card", "E", "drawer");
+    ui.engine.edit(vec![photo], memories_engine::EditChange::Turn(true));
+    ui.until("it cannot be made", |ui| ui.progress.failed == 1);
+    // Looking at it finds that the file is gone. A rescan would give all another chance.
+    ui.engine.want(vec![want(photo, Source::Original(100))]);
+    let offline = |ui: &Ui| ui.scene.snapshot.folders[0].offline;
+    ui.until("it is away", |ui| offline(ui) && ui.progress.is_idle());
+    let done = ui.progress.thumbs_done;
+    disks.plug("card", "drawer", "E");
+    ui.until("it is made", |ui| {
+        !offline(ui) && ui.progress.thumbs_done > done && ui.progress.is_idle()
+    });
+    assert_eq!(ui.progress.failed, 0);
+}
+
+#[test]
 fn a_missing_original_is_looked_for_in_moved_folders() {
     use memories_engine::OriginalSearch;
     let dir = tempfile::tempdir().unwrap();

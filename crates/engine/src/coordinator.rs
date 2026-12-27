@@ -2451,6 +2451,8 @@ impl Coordinator {
                     let reachable = now.0 || now.1.is_some();
                     if reachable && self.drives.get(folder) != Some(now) {
                         self.scan_at.insert(*folder, Instant::now());
+                        // What could not be made while it was away can be made now.
+                        self.try_again(*folder);
                     }
                 }
                 self.drives = seen;
@@ -2966,6 +2968,21 @@ impl Coordinator {
         let others: Vec<PhotoId> = others.flatten().copied().collect();
         photos.extend(others);
         photos
+    }
+
+    /// Gives the photos of a folder that failed another chance.
+    fn try_again(&mut self, folder: FolderId) {
+        let photos = &self.scene.snapshot.photos;
+        let of_folder = |photo: &PhotoId| {
+            let row = photos.position(*photo);
+            row.is_some_and(|row| photos.folder[row] == folder)
+        };
+        let before = self.failed.len();
+        self.failed.retain(|photo| !of_folder(photo));
+        let again = before - self.failed.len();
+        self.progress.failed = self.progress.failed.saturating_sub(again);
+        self.gone.retain(|photo| !of_folder(photo));
+        self.layout_needed |= again > 0;
     }
 
     fn folder_moved(&mut self, from: &Path, to: &Path) {

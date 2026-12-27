@@ -1,5 +1,11 @@
 # Memory
 
+## 2026-12-27: resumed (branch `claude/drive-thumbnails`, not pushed)
+- CI of `main` failed in each finished run since at least 08:35, so no release was made. Look at the run after a push.
+- Fixed here: thumbnails that failed while a drive was away are made when it returns. Two tests that were out of date (the full disk warns now; a damaged photo has a notice).
+- The stash of the earlier session is gone with its container.
+- The newest preferences of the user: never push without explicit approval, and no attribution to an assistant in commits or pull requests. They replace the older lines below that say otherwise.
+
 ## 2026-12-27: work list of the cloud session
 All wanted, in any order:
 1. DONE (not yet on `main`): critical notifications, allowed by the user: a folder not connected, an import where nothing came in, a change that cannot be saved, a removal of duplicates that stops with an error, damaged photos found by the check, a failed backup, a consolidation that does not copy everything. A nearly full disk is a warning.

@@ -138,7 +138,9 @@ impl Ui {
             match event {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                 Event::Progress(progress) => self.progress = progress,
-                Event::Problem(text) | Event::Fatal(text) => self.problems.push(text),
+                Event::Problem(text) | Event::Warning(text) | Event::Fatal(text) => {
+                    self.problems.push(text)
+                }
                 Event::Brought(_, result) => self.brought.push(result),
                 Event::Exported(_, result) => self.exported.push(result),
                 Event::LowSpace(disk) => self.low.push(disk),

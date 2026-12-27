@@ -1861,8 +1861,8 @@ fn an_open_photo_that_breaks_is_replaced_and_marked() {
         (x - 400.0).abs() < 1.0 && (y - 300.0).abs() < 1.0,
         "{x} {y}"
     );
-    // A line around the photo says so, and no message.
-    assert!(test.titles().is_empty(), "{:?}", test.titles());
+    // A line around the photo says so, and the notice for damaged photos.
+    assert_eq!(test.titles(), ["1 photo is damaged"]);
 }
 
 #[test]
