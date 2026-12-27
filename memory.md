@@ -2,6 +2,9 @@
 
 Short notes to find older decisions again. Newest first. Details are in the documents named here.
 
+## 2026-12-27: HEIC is still slow to sharpen
+- The user: "It still feels like HEIC photos take a second to load when zooming in quickly. This is too long and there is visible snapping from thumbnail to full resolution." Not changed yet. Wanted first: "Last original" in F3, and the log line "HEIC photos are decoded by …".
+
 ## 2026-12-27: sound of MTS videos begun
 - The user: "begin implementation on the mts ac3 sound". Branch `dev/ac3`, not pushed. State: `docs/handoff.md`. The tables of the decoder come from `filmcraft-ac3` (MIT OR Apache-2.0), as `atsc.org` cannot be reached from the cloud.
 
