@@ -3332,6 +3332,15 @@ impl Viewer {
                 self.copying = Some((self.cursor, many));
                 shared.engine.files(self.id, photos);
             }
+            Choice::CopyJpeg(index) => {
+                let photos = match self.choosing.len() > 1 {
+                    true => self.choosing.photos(),
+                    false => vec![self.scene.photo_id(index)],
+                };
+                self.copying = Some((self.cursor, true));
+                self.show_message("Converting to JPEG…".into());
+                shared.engine.as_jpeg(self.id, photos);
+            }
             Choice::CopyFile(which) => {
                 let files = std::mem::take(&mut self.to_copy).into_iter();
                 let files = files.map(|(path, _)| path).enumerate();

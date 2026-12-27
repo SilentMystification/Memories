@@ -249,6 +249,8 @@ pub(crate) enum Work {
     OpenVideo(PhotoId),
     /// Where the files of these photos are.
     Files(ViewId, Vec<PhotoId>),
+    /// The same, but as JPEG.
+    AsJpeg(ViewId, Vec<PhotoId>, Export),
 }
 
 impl Work {
@@ -305,6 +307,7 @@ impl Work {
             Work::Stereo(_) => "3D",
             Work::OpenVideo(_) => "open a video",
             Work::Files(..) => "look for the files of photos",
+            Work::AsJpeg(..) => "make JPEG files",
         }
     }
 }
@@ -1033,6 +1036,10 @@ impl Context {
                     }
                 }
                 self.event(Event::Files(*view, files));
+            }
+            Work::AsJpeg(view, photos, how) => {
+                let made = self.as_jpeg(photos, how, &cancelled);
+                self.event(Event::Files(*view, made));
             }
             Work::OpenVideo(video) => {
                 let events = self.events.lock();
@@ -2234,6 +2241,48 @@ impl Context {
             decoded.image = edited(&decoded.image, &edit);
         }
         export::write(decoded.image, &path, taken.filter(|at| *at != NO_DATE), how).map_err(named)
+    }
+
+    /// Files to paste elsewhere, with their sizes.
+    fn as_jpeg(
+        &self,
+        photos: &[PhotoId],
+        how: &Export,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Vec<(PathBuf, u64)> {
+        let mut problem = export::prepare(&how.folder).err().map(|e| e.to_string());
+        let known = self.catalog.snapshot().photos;
+        let mut own = Vec::new();
+        for &photo in photos {
+            if cancelled() || problem.is_some() {
+                break;
+            }
+            let Ok(path) = self.catalog.photo_path(photo) else {
+                continue;
+            };
+            self.begins(&path);
+            let ending = path.extension().unwrap_or_default().to_ascii_lowercase();
+            if (ending == "jpg" || ending == "jpeg") && known.edit(photo).is_none() {
+                own.push(path);
+                continue;
+            }
+            let made = self.guarded(|| Some(self.export(photo, how)));
+            problem = made
+                .unwrap_or_else(|| Err("it cannot be read".into()))
+                .err();
+        }
+        if let Some(why) = problem {
+            self.event(Event::Problem(format!("Not everything was copied: {why}")));
+        }
+        let made = std::fs::read_dir(&how.folder)
+            .into_iter()
+            .flatten()
+            .flatten();
+        let mut made: Vec<PathBuf> = made.map(|file| file.path()).collect();
+        made.sort();
+        let all = own.into_iter().chain(made);
+        all.filter_map(|path| Some((path.clone(), std::fs::metadata(path).ok()?.len())))
+            .collect()
     }
 
     fn check(&self, photos: &[PhotoId], cancelled: &dyn Fn() -> bool) -> bool {

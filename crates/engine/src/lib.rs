@@ -1102,6 +1102,12 @@ impl Engine {
         self.send(Command::Files(view, photos));
     }
 
+    /// The same as JPEG files: copies in a folder for temporary files, with what the user has
+    /// changed. Those that are JPEGs already are given as they are.
+    pub fn as_jpeg(&self, view: ViewId, photos: Vec<PhotoId>) {
+        self.send(Command::AsJpeg(view, photos));
+    }
+
     /// Asks for a player of a video.
     pub fn open_video(&self, video: PhotoId) {
         self.send(Command::OpenVideo(video));

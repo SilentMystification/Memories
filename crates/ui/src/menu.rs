@@ -32,8 +32,13 @@ pub struct Menu {
 }
 
 /// A line of the menu.
+/// One half of an entry.
+struct Part(Id, String, Choice);
+
 enum Entry {
     Button(Id, String, Choice),
+    /// Two that belong together, beside each other.
+    Pair([Part; 2]),
     /// Of a photo, and how many it has.
     Stars(usize, u8),
     Colors(usize, Option<u8>),
@@ -107,6 +112,8 @@ pub enum Choice {
     /// Puts the files of this photo, or of all chosen ones, where other programs can paste
     /// them. If there are several, a second menu asks which.
     CopyFiles(usize),
+    /// The same as JPEG.
+    CopyJpeg(usize),
     /// One of those in the second menu, or all of them.
     CopyFile(Option<usize>),
     /// Copies what is written in this photo.
@@ -150,6 +157,7 @@ pub const MERGES: Id = 1733;
 pub const FACES: Id = 1734;
 pub const COPY_TEXT: Id = 1736;
 pub const COPY_FILES: Id = 1737;
+pub const COPY_JPEG: Id = 1738;
 /// One for each file, after that for all.
 pub const FILES: Id = 1760;
 /// More of them do not fit.
@@ -375,12 +383,29 @@ impl Menu {
             let label = match many {
                 0 | 1 if files_of(scene, index) > 1 => "Copy to clipboard…".to_owned(),
                 0 | 1 => "Copy to clipboard".to_owned(),
-                many => format!("Copy {many} photos to clipboard"),
+                many => format!("Copy {many} photos"),
+            };
+            let copy = Part(COPY_FILES, label, Choice::CopyFiles(index));
+            // Everybody can open that.
+            let is_jpeg = || {
+                scene
+                    .kinds(index)
+                    .first()
+                    .is_some_and(|kind| *kind == "JPG")
             };
             if many > 1 || !scene.is_absent(index) {
-                add(COPY_FILES, &label, Choice::CopyFiles(index));
+                entries.push(match many > 1 || !video && !is_jpeg() {
+                    true => Entry::Pair([
+                        copy,
+                        Part(COPY_JPEG, "As JPEG".into(), Choice::CopyJpeg(index)),
+                    ]),
+                    false => Entry::Button(copy.0, copy.1, copy.2),
+                });
             }
         }
+        let mut add = |id, label: &str, choice| {
+            entries.push(Entry::Button(id, label.to_owned(), choice));
+        };
         if let Some(index) = photo {
             let choice = Choice::AssignPhoto(index);
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
@@ -621,6 +646,20 @@ impl Menu {
                         match choice {
                             Choice::More => turn = true,
                             choice => chosen = Some(*choice),
+                        }
+                    }
+                }
+                Entry::Pair([first, second]) => {
+                    // The first is what is used more often.
+                    let narrow = ((rect.w - gap) * 0.36).max(row);
+                    let wide = (rect.w - gap - narrow).max(row);
+                    let last = area.x + area.w - narrow;
+                    let left = Rect::new(rect.x, rect.y, wide, rect.h);
+                    let right = (rect.x + wide + gap).min(last);
+                    let right = Rect::new(right, rect.y, narrow, rect.h);
+                    for (Part(id, label, choice), place) in [(first, left), (second, right)] {
+                        if ui.button(*id, place, None, label, false) {
+                            chosen = Some(*choice);
                         }
                     }
                 }

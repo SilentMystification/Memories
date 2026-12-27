@@ -3372,6 +3372,7 @@ fn what_to_show_is_below_the_search_and_the_groups_are_beside_it() {
 
 /// From menu.rs in `ui`.
 const COPY_FILES: u64 = 1737;
+const COPY_JPEG: u64 = 1738;
 const FILES: u64 = 1760;
 
 #[test]
@@ -3398,6 +3399,40 @@ fn files_are_copied_to_the_clipboard() {
     test.tap_control(Mouse, COPY_FILES);
     let one = copied(&mut test);
     assert!(one.len() == 1 && one[0].is_file(), "{one:?}");
+
+    // Others can be converted, in the same line of the menu.
+    test.input(Input::Secondary(at));
+    test.rest();
+    assert!(!test.there(COPY_JPEG), "it is one");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    let mut image = memories_codec::image::Image::new(300, 200);
+    image.rgb.fill(90);
+    let png = memories_codec::encode::png(&image).unwrap();
+    std::fs::write(test.photos.join("other.png"), png).unwrap();
+    test.input(Input::Key(Key::Rescan));
+    test.until("the PNG", |t| {
+        t.viewer.scene().base.len() == 10 && t.shared.progress().is_idle()
+    });
+    test.quiet();
+    test.rest();
+    let scene = test.viewer.scene();
+    let index = (0..10).find(|i| scene.kinds(*i) == ["PNG"]).unwrap();
+    for (kind, id, name) in [
+        (Touch, COPY_JPEG, "other.jpg"),
+        (Mouse, COPY_FILES, "other.png"),
+    ] {
+        test.input(Input::Secondary(test.viewer.photo_position(index)));
+        test.rest();
+        test.picture("pair");
+        let [left, right] = [COPY_FILES, COPY_JPEG].map(|id| test.viewer.target_rect(id).unwrap());
+        assert!(left.y == right.y && left.x + left.w < right.x);
+        assert!([left, right].iter().all(|r| r.w >= 47.9 && r.h >= 47.9));
+        test.tap_control(kind, id);
+        let files = copied(&mut test);
+        assert!(files.len() == 1 && files[0].ends_with(name), "{files:?}");
+        test.rest();
+    }
 
     // A copy of it in another folder, so another menu asks which.
     std::fs::create_dir(test.photos.join("Backup")).unwrap();

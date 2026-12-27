@@ -6,7 +6,7 @@ use crate::disk::real_path;
 use crate::drives::{Search as OriginalSearch, Seen};
 use crate::duplicates::DuplicateSet;
 use crate::edits::{self, EditChange};
-use crate::export::{Export, ExportChoices, ExportFormat, Exported};
+use crate::export::{self, Export, ExportChoices, ExportFormat, Exported};
 use crate::failing::{self, Failed};
 use crate::first_look::FirstLook;
 use crate::gather::LowSpace;
@@ -164,6 +164,7 @@ pub(crate) enum Command {
     Stereo(Vec<PhotoId>),
     OpenVideo(PhotoId),
     Files(ViewId, Vec<PhotoId>),
+    AsJpeg(ViewId, Vec<PhotoId>),
     Assign(Vec<PhotoId>, String, String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
@@ -2635,6 +2636,17 @@ impl Coordinator {
             Command::Files(view, photos) => {
                 let work = Work::Files(view, photos);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::AsJpeg(view, photos) => {
+                let how = Export {
+                    format: ExportFormat::Jpeg,
+                    folder: export::for_clipboard(),
+                    quality: self.preferences.export.quality,
+                    longest: 0,
+                    plain: false,
+                    again: false,
+                };
+                let _ = self.submit(Work::AsJpeg(view, photos, how), Priority::Visible, 0);
             }
             Command::OpenVideo(video) => {
                 self.submit(Work::OpenVideo(video), Priority::Visible, 0);

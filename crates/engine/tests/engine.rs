@@ -12,7 +12,7 @@ use memories_testkit::raw;
 use memories_testkit::video::{avi, mp4, Mp4};
 use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Arc, Mutex};
@@ -89,6 +89,7 @@ struct Ui {
     compared: Vec<Arc<memories_engine::Compared>>,
     lenses: Vec<[usize; 3]>,
     searched: Vec<memories_engine::OriginalSearch>,
+    files: Vec<Vec<(PathBuf, u64)>>,
     face_model: Vec<memories_engine::FaceModelNews>,
     people: Option<Arc<memories_engine::PeopleGuess>>,
     text_model: Vec<memories_engine::FaceModelNews>,
@@ -132,6 +133,7 @@ impl Ui {
             compared: Vec::new(),
             lenses: Vec::new(),
             searched: Vec::new(),
+            files: Vec::new(),
             face_model: Vec::new(),
             people: None,
             text_model: Vec::new(),
@@ -155,7 +157,8 @@ impl Ui {
                 match event {
                     Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
-                    Event::Lens(..) | Event::Files(..) => {}
+                    Event::Lens(..) => {}
+                    Event::Files(_, files) => self.files.push(files),
                     Event::OriginalSearched(found) => self.searched.push(found),
                     Event::Examples(found) => self.examples.push(found),
                     Event::MergesRefused(why) => self.problems.push(why),
@@ -4903,4 +4906,47 @@ fn a_job_that_fails_is_told_and_ends_nothing_else() {
     write_photo(&photos.join("2.jpg"), 2, 3);
     ui.engine.rescan();
     ui.until_imported(2);
+}
+
+#[test]
+fn photos_are_given_as_jpeg_without_touching_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("1.jpg"), 1, 3);
+    let mut image = memories_codec::image::Image::new(300, 200);
+    image.rgb.fill(90);
+    image.rgb[..300 * 100 * 3].fill(200);
+    let png = memories_codec::encode::png(&image).unwrap();
+    fs::write(photos.join("2.png"), png).unwrap();
+    let before = listing(&photos);
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(2);
+    let find = |ui: &Ui, kind| (0..2).find(|&i| ui.scene.kinds(i) == [kind]).unwrap();
+    let [jpg, png] = ["JPG", "PNG"].map(|kind| ui.scene.photo_id(find(&ui, kind)));
+
+    ui.engine.as_jpeg(memories_engine::MAIN_VIEW, vec![png]);
+    ui.until("the copy", |ui| ui.files.len() == 1);
+    let [(made, size)] = &ui.files[0][..] else {
+        panic!("{:?}", ui.files);
+    };
+    let made = made.clone();
+    assert!(made.file_name().unwrap() == "2.jpg" && !made.starts_with(dir.path()));
+    let file = fs::read(&made).unwrap();
+    assert_eq!(file.len() as u64, *size);
+    let same = memories_codec::image::decode(&file).unwrap();
+    assert_eq!((same.width, same.height), (300, 200));
+    assert!(same.rgb[0].abs_diff(200) < 4 && same.rgb[300 * 199 * 3].abs_diff(90) < 4);
+
+    // One that is a JPEG already stays what it is, unless it was changed.
+    ui.engine
+        .as_jpeg(memories_engine::MAIN_VIEW, vec![jpg, png]);
+    ui.until("both", |ui| ui.files.len() == 2);
+    let names: Vec<&PathBuf> = ui.files[1].iter().map(|(path, _)| path).collect();
+    assert_eq!(names.len(), 2);
+    assert_eq!(*names[0], photos.join("1.jpg"));
+    assert!(names[1].is_file() && !made.exists(), "the last one is gone");
+    assert_eq!(ui.problems, Vec::<String>::new());
+    drop(ui);
+    assert_eq!(listing(&photos), before, "the photos must not change");
 }

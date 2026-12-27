@@ -97,6 +97,27 @@ impl Exported {
     }
 }
 
+/// A new folder for copies that are only made for the clipboard. The ones before are gone: they
+/// were pasted already, or something else was copied since.
+pub(crate) fn for_clipboard() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let number = NEXT.fetch_add(1, Relaxed);
+    std::env::temp_dir()
+        .join("memories-clipboard")
+        .join(format!("{}-{number}", std::process::id()))
+}
+
+/// Makes the folder of [`for_clipboard`] and removes all others beside it.
+pub(crate) fn prepare(folder: &Path) -> io::Result<()> {
+    if let Some(all) = folder.parent() {
+        // Links in it are removed and not followed.
+        for old in fs::read_dir(all).into_iter().flatten().flatten() {
+            let _ = fs::remove_dir_all(old.path());
+        }
+    }
+    fs::create_dir_all(folder)
+}
+
 /// Why nothing may be written there, if so. `folders` are those of the library.
 pub(crate) fn refusal<'a>(
     target: &Path,
