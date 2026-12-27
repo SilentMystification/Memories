@@ -24,6 +24,7 @@ windows = { workspace = true, features = [
 windows-core.workspace = true
 
 [dev-dependencies]
+memories-log.workspace = true
 memories-testkit.workspace = true
 
 [lints]

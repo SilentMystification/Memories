@@ -33,7 +33,14 @@ fn watch(name: &str) -> (usize, State) {
 #[test]
 fn a_sound_that_windows_cannot_decode_is_decoded_by_us() {
     WITHOUT_DOLBY.store(true, Relaxed);
+    // So that a failure says why Windows did not take what it was given.
+    memories_log::init(None);
+    memories_log::set_levels(memories_log::Levels {
+        console: memories_log::LevelFilter::Info,
+        file: memories_log::LevelFilter::Off,
+    });
     let (pictures, state) = watch("camera.mts");
+    memories_log::flush();
     assert_eq!(state.error, None);
     assert_eq!(state.unheard, None);
     assert!(state.has_sound && state.duration > 1000, "{state:?}");

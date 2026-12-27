@@ -53,6 +53,7 @@ impl IMFMediaEngineExtension_Impl for Joined_Impl {
         callback: Ref<IMFAsyncCallback>,
         state: Ref<IUnknown>,
     ) -> Result<()> {
+        memories_log::info!("Windows asks for {url}, as kind {}", kind.0);
         if kind != MF_OBJECT_MEDIASOURCE || *url != NAME {
             return Err(MF_E_UNSUPPORTED_BYTESTREAM_TYPE.into());
         }
