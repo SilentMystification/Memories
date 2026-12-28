@@ -1,0 +1,758 @@
+//! Draws the photos and what is on them.
+
+use super::*;
+
+impl Viewer {
+    /// How much may be seen of what is going on: less as a photo comes to fill the window, and
+    /// nothing closer than that.
+    pub(super) fn sight_of_workers(&self) -> Option<f32> {
+        let photo = self.focused.or_else(|| self.looked_at());
+        // Without one in the middle, as between photos that are very close, a usual one counts.
+        let [w, h] = photo.map_or([0.83; 2], |index| self.size_of(index));
+        workers::sight((self.camera.view.zoom / self.camera.fit(w, h)) as f32)
+    }
+
+    /// The photo in the middle, if it is as large as an open one, however the user got there.
+    pub(super) fn fills(&self) -> Option<usize> {
+        let index = self.looked_at()?;
+        let [w, h] = self.size_of(index);
+        (self.camera.view.zoom >= 0.95 * self.camera.fit(w, h)).then_some(index)
+    }
+
+    /// The photo in the middle, if it is as large as most of the window.
+    pub(super) fn looked_at(&self) -> Option<usize> {
+        let index = self.photo_under([self.size[0] / 2.0, self.size[1] / 2.0])?;
+        let [w, h] = self.size_of(index);
+        (w.max(h) * self.camera.view.zoom >= 0.7 * self.camera.shortest_side()).then_some(index)
+    }
+
+    /// The photo that is open or fills most of the window, and its file for 3D.
+    pub(super) fn find_eyes(&self) -> Option<(usize, PhotoId)> {
+        let middle = [self.size[0] / 2.0, self.size[1] / 2.0];
+        let single = || self.is_single().then_some(0);
+        let index = self.focused.or_else(single);
+        let index = index.or_else(|| self.photo_under(middle))?;
+        let photo = self.scene.base.get(index)?;
+        // Both eyes would be shown as they are in the file.
+        let edited = &self.scene.snapshot.photos.edited;
+        if edited.contains_key(&self.scene.photo_id(index)) {
+            return None;
+        }
+        // Large enough to look at, and for the control below it.
+        let longest = photo.width.max(photo.height) * self.camera.view.zoom as f32;
+        let shortest = self.size[0].min(self.size[1]);
+        if longest < (0.6 * shortest).min(400.0 * self.scale) {
+            return None;
+        }
+        let [x, y] = self.photo_position(index);
+        let half = longest / 2.0;
+        let beside = |at: f32, side: f32| at < -half || at > side + half;
+        if beside(x, self.size[0]) || beside(y, self.size[1]) {
+            return None;
+        }
+        Some((index, *self.scene.stereo_files(index).first()?))
+    }
+
+    /// Returns whether something changes, and whether the picture only sways.
+    pub(super) fn update_eyes(
+        &mut self,
+        shared: &mut Shared,
+        seconds: f64,
+        now: f64,
+    ) -> (bool, bool) {
+        let subject = self.find_eyes();
+        self.eyes.look_at(subject, now);
+        let photos = &shared.photos;
+        let mut busy = shared
+            .pairs
+            .upload(&shared.gpu, &shared.renderer, &photos.shrinker, now);
+        let Some((index, file)) = subject else {
+            self.eyes.update(seconds, false, false);
+            return (busy, false);
+        };
+        if shared.pairs.is_new(file) {
+            // Not for all that the user passes.
+            if now - self.eyes.since < 0.15 {
+                busy = true;
+            } else if shared.pairs.wants(file) {
+                shared.engine.stereo(self.scene.stereo_files(index));
+            }
+        }
+        let ready = shared.pairs.is_ready(file);
+        let (changes, swaying) = self.eyes.update(seconds, ready, shared.preferences.moves());
+        (busy | changes, swaying)
+    }
+
+    /// Opens the video that is open in the window, and takes what is new of it.
+    pub(super) fn update_screen(
+        &mut self,
+        shared: &Shared,
+        seconds: f64,
+        now: f64,
+        moving: bool,
+    ) -> bool {
+        let single = || self.is_single().then_some(0);
+        let opened = self.focused.or_else(single);
+        let (scene, covered) = (self.scene.clone(), self.is_covered());
+        let is_film =
+            |index: &usize| *index < scene.base.len() && scene.is_video(*index) && !covered;
+        let opened = opened.filter(is_film).or_else(|| self.film_of_show());
+        let max = shared.preferences.settings.max_thumb;
+        // The latest counts: what was just opened, what the user zooms in on, and then what
+        // it was before.
+        let photo = opened.map(|index| self.scene.photo_id(index));
+        let anew = std::mem::replace(&mut self.film_opened, photo) != photo;
+        let index = opened.filter(|_| anew);
+        let index = index.or_else(|| self.film_aimed_at(max).filter(is_film));
+        let index = index.or_else(|| self.film_before(max).filter(is_film));
+        let index = index.or(opened);
+        let index = index.or_else(|| self.film_in_the_middle(max).filter(is_film));
+        let opened = opened.filter(|opened| Some(*opened) == index);
+        let subject = index.map(|index| (index, self.scene.photo_id(index)));
+        let photo = subject.map(|(_, photo)| photo);
+        self.screen.turn_to(photo, &mut self.others, now);
+        if let Some(video) = self.screen.look_at(subject, now) {
+            shared.engine.open_video(video);
+        }
+        let in_show = self.show.is_some();
+        let longest = index.map_or(0.0, |index| {
+            if in_show {
+                return self.size[0].max(self.size[1]);
+            }
+            let photo = &self.scene.base[index];
+            photo.width.max(photo.height) * self.camera.view.zoom as f32
+        });
+        // As sharp as it will be needed, before it is: where the zoom leads, and at least
+        // for the whole window. A smaller one is made from it on the GPU at every size.
+        let goal = longest * (self.camera.target().zoom / self.camera.view.zoom) as f32;
+        let goal = goal.max(longest);
+        let sharp = match self.camera.movement() {
+            Movement::ZoomingOut => goal,
+            _ => goal.max(self.size[0].min(goal * 8.0)),
+        };
+        if let Some(index) = index.filter(|_| !in_show) {
+            let share = longest / self.film_begins(index, max);
+            let seen = self.sees(index);
+            self.screen.grow(opened.is_some(), seen, share);
+        } else {
+            self.screen.grow(in_show, true, 0.0);
+        }
+        let shrinker = &shared.photos.shrinker;
+        let busy = self
+            .screen
+            .update(&shared.gpu, shrinker, sharp, seconds, !moving);
+        let busy = self.update_others(shared, seconds, !moving) || busy;
+        if let Some(kind) = self.screen.unheard() {
+            self.show_message(format!(
+                "No sound: this computer has no decoder for {kind}. The file itself is fine"
+            ));
+        }
+        if let Some(error) = self.screen.news() {
+            self.show_error(format!("This video cannot be played: {error}"));
+        }
+        busy
+    }
+
+    /// Any of a photo is in the window, and large enough to be seen.
+    pub(super) fn sees(&self, index: usize) -> bool {
+        let photo = self.whole_photo(index);
+        let [w, h] = photo.size;
+        // It can be turned a little.
+        let (half, large) = (w.hypot(h) / 2.0, w.max(h) >= video::SEEN * self.scale);
+        let inside = |i: usize| {
+            let side = [w, h][i] / 2.0;
+            let side = if photo.angle == 0.0 { side } else { half };
+            photo.center[i] + side > 0.0 && photo.center[i] - side < self.size[i]
+        };
+        large && inside(0) && inside(1)
+    }
+
+    /// Videos that play although the user looks at something else. They stop as soon as they
+    /// are out of the window.
+    pub(super) fn update_others(&mut self, shared: &Shared, seconds: f64, steady: bool) -> bool {
+        if self.is_covered() {
+            self.others.clear();
+        }
+        let mut others = std::mem::take(&mut self.others);
+        others.retain(|own| own.plays() && own.index().is_some_and(|index| self.sees(index)));
+        let mut quiet = self.screen.plays();
+        self.screen.hush(false);
+        for own in others.iter_mut().rev() {
+            own.hush(std::mem::replace(&mut quiet, true));
+            let side = own.index().map_or([0.0; 2], |i| self.whole_photo(i).size);
+            let shrinker = &shared.photos.shrinker;
+            own.update(&shared.gpu, shrinker, side[0].max(side[1]), seconds, steady);
+        }
+        self.others = others;
+        !self.others.is_empty()
+    }
+
+    /// Pixels on the longest side from which on a video plays: more than its thumbnail has,
+    /// or nearly as much as there is room for.
+    pub(super) fn film_begins(&self, index: usize, max: memories_engine::ThumbSize) -> f32 {
+        let base = &self.scene.base[index];
+        let pixels = self.scene.photo_size(index);
+        let pixels = pixels.0.max(pixels.1);
+        // A small one has no more than its thumbnail.
+        let stored = stored_size(max, pixels).px().min(pixels) as f32;
+        let fits = self.camera.fit(base.width as f64, base.height as f64) as f32;
+        let fits = fits * base.width.max(base.height);
+        // One that is enlarged by a double tap is as large as the thumbnail.
+        0.95 * stored.min(fits)
+    }
+
+    /// A photo would cover this share of where a video begins to play, or more.
+    pub(super) fn covers(
+        &self,
+        index: usize,
+        share: f32,
+        zoom: f64,
+        max: memories_engine::ThumbSize,
+    ) -> bool {
+        let base = &self.scene.base[index];
+        let longest = base.width.max(base.height) * zoom as f32;
+        longest >= share * self.film_begins(index, max)
+    }
+
+    /// The photo that the user zooms in on, before it is large. If it is a video, it is ready
+    /// by the time it plays.
+    pub(super) fn film_aimed_at(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        // To something that was opened, the camera flies by itself.
+        if self.camera.movement() != Movement::ZoomingIn || self.camera.is_flying() {
+            return None;
+        }
+        let soon = self.camera.target().zoom * self.camera.foreseen();
+        let point = self.camera.zoom_point();
+        let aimed = photo_at(&self.scene, &self.motion, point);
+        aimed.filter(|index| self.covers(*index, originals::LEAD, soon, max))
+    }
+
+    /// The last one, as long as it stays in front of the user.
+    pub(super) fn film_before(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        let goal = self.camera.goal();
+        self.screen.index().filter(|index| {
+            let there = *index < self.scene.base.len();
+            there && self.covers(*index, originals::LEAD, goal.view.zoom, max) && {
+                let [x, y] = self.motion.photo(&self.scene, *index);
+                let [x, y] = goal.to_window(x, y);
+                let middle = [goal.view.x, goal.view.y];
+                (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y)
+                    || photo_at(&self.scene, &self.motion, middle) == Some(*index)
+            }
+        })
+    }
+
+    /// One that is large, although nobody has opened it or zoomed in on it.
+    pub(super) fn film_in_the_middle(&self, max: memories_engine::ThumbSize) -> Option<usize> {
+        let goal = self.camera.goal().view;
+        let middle = photo_at(&self.scene, &self.motion, [goal.x, goal.y]);
+        middle.filter(|index| self.covers(*index, 1.0, goal.zoom, max))
+    }
+
+    /// How the open photo would be drawn in full.
+    pub(super) fn whole_photo(&self, index: usize) -> PhotoQuad {
+        let base = &self.scene.base[index];
+        let side = self.camera.view.zoom as f32 * self.motion.swell(&self.scene, index) as f32;
+        PhotoQuad {
+            center: self.photo_position(index),
+            size: [base.width * side, base.height * side],
+            alpha: 1.0,
+            // The color label.
+            turn: (base.tiny_size >> 16 & 7) << 8,
+            angle: self.motion.angle(&self.scene, index) as f32,
+            ..Default::default()
+        }
+    }
+
+    /// What is drawn above the open photo. `true` for 3D.
+    pub(super) fn eye_quads(&self, shared: &mut Shared, now: f64) -> Vec<(bool, PhotoQuad)> {
+        let pair = self.eyes.subject;
+        let pair = pair.and_then(|(i, file)| Some((i, shared.pairs.get(file, now)?)));
+        let Some((index, pair)) = pair else {
+            return Vec::new();
+        };
+        let photo = self.whole_photo(index);
+        self.eyes.quads(pair, &photo)
+    }
+
+    /// The camera's movement, or that the canvas is dragged across many photos,
+    /// which the camera follows without moving on its own.
+    pub(super) fn movement(&mut self, seconds: f64, now: f64) -> Movement {
+        let (view, seen) = (self.camera.view, self.seen);
+        self.seen = view;
+        let movement = self.camera.movement();
+        if movement != Movement::Rest {
+            return movement;
+        }
+        let moved = (view.x - seen.x).hypot(view.y - seen.y) * view.zoom;
+        if moved > DRAGGED_FAST * self.camera.shortest_side() * seconds && moved > 1.0 {
+            self.dragged_until = now + 0.1;
+        }
+        if now < self.dragged_until {
+            Movement::Panning
+        } else {
+            Movement::Rest
+        }
+    }
+
+    /// How strongly the outlines and glows of marked photos show. They would only be
+    /// in the way of a photo that is looked at, so they are gone when the original
+    /// takes the place of the largest thumbnail.
+    pub(super) fn marks_strength(&self, largest: u32) -> f32 {
+        let share = self.camera.view.zoom as f32 * 0.83 / largest as f32;
+        let t = ((share - 0.25) / 0.6).clamp(0.0, 1.0);
+        1.0 - t * t * (3.0 - 2.0 * t)
+    }
+
+    /// 0 with many photos in view, 1 when one of them fills the window.
+    pub(super) fn neutral(&self) -> f32 {
+        let shortest = self.size[0].min(self.size[1]).max(1.0);
+        let share = self.camera.view.zoom as f32 * 0.83 / shortest;
+        let t = ((share - 0.35) / 0.4).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Soft discs behind each group.
+    pub(super) fn draw_groups(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let ink = theme.ink;
+        // The eye sees less of the same difference on a bright background.
+        let more = if theme.is_light() { 2.2 } else { 1.0 };
+        let (scale, shapes) = (self.scale, &mut self.shapes);
+        let largest = 2.0 * self.size[0].max(self.size[1]);
+        visit_groups(
+            &self.scene,
+            &self.motion,
+            &self.camera,
+            self.size,
+            0.0,
+            |index, at, radius| {
+                let line = scale.max(1.0);
+                let Some((drawn, strength)) = far_ring(radius, line) else {
+                    return false;
+                };
+                // Rings much larger than the window are not recognizable as such.
+                let visible = (1.0 - radius / largest).clamp(0.0, 1.0) * strength;
+                let alone = self.scene.layout.groups[index as usize].alone;
+                if index > 0 && !alone && visible > 0.0 {
+                    let fill = alpha(ink, 0.012 * more * visible);
+                    let ring = alpha(ink, 0.1 * more * visible);
+                    shapes.circle(at, drawn, fill, line, ring);
+                }
+                true
+            },
+        );
+    }
+
+    /// A thin line around photos that are not shown as they should be. The text
+    /// of an open photo tells why. There are no messages about it, because one
+    /// broken disk can concern thousands of photos.
+    pub(super) fn draw_troubles(&mut self, shared: &mut Shared) {
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        if self.scene.troubles.is_empty() || zoom * 0.83 < 24.0 * s {
+            return;
+        }
+        let color = alpha(shared.theme().caution, 0.8);
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let open = self.focused == Some(index);
+            match self.scene.troubles.get(&self.scene.photo_id(index)) {
+                None => continue,
+                // A card tells about the drive, and thumbnails are as good as ever.
+                Some(Trouble::NotConnected) if !open => continue,
+                Some(_) => {}
+            }
+            self.outline(index, 0.0, 2.0 * s, color);
+        }
+    }
+
+    /// A line around a photo, some pixels away and turned like it.
+    pub(super) fn outline(&mut self, index: usize, away: f32, line: f32, color: Color) {
+        let zoom = self.camera.view.zoom as f32;
+        let at = self.photo_position(index);
+        let photo = &self.scene.base[index];
+        let swell = self.motion.swell(&self.scene, index) as f32;
+        let around = |size: f32| size * zoom * swell + 2.0 * away + line;
+        let (w, h) = (around(photo.width), around(photo.height));
+        let corners = [[-w, -h], [w, -h], [w, h], [-w, h]];
+        let corners = corners.map(|[dx, dy]| self.beside(index, at, dx / 2.0, dy / 2.0));
+        for i in 0..4 {
+            let (from, to) = (corners[i], corners[(i + 1) % 4]);
+            self.shapes.line(from, to, line, color);
+        }
+    }
+
+    /// Shows which photo the keys act on, however small it is. An open photo
+    /// needs no line.
+    pub(super) fn draw_selection(&mut self, shared: &Shared) {
+        self.draw_chosen(shared);
+        let hovered = self.motion.hovered();
+        if let Some(index) = hovered.filter(|i| Some(*i) != self.subject()) {
+            let ink = shared.theme().ink;
+            self.outline(index, 1.0 * self.scale, 2.0 * self.scale, alpha(ink, 0.85));
+        }
+        let Some(index) = self.selected.filter(|_| self.focused.is_none()) else {
+            return;
+        };
+        let (s, theme) = (self.scale, shared.theme());
+        // Visible on any photo and any background.
+        self.outline(index, 1.0 * s, 5.0 * s, alpha(theme.surface, 0.9));
+        self.outline(index, 2.0 * s, 3.0 * s, theme.accent);
+    }
+
+    /// Lines around the chosen photos, as far as they can be told apart, and the line
+    /// that is being drawn.
+    pub(super) fn draw_chosen(&mut self, shared: &Shared) {
+        let (s, accent) = (self.scale, shared.theme().accent);
+        let small = self.camera.view.zoom * 0.83 < 10.0 * s as f64;
+        let away = self.camera.view.zoom as f32;
+        let visible = |index: &usize| {
+            let [x, y] = self.photo_position(*index);
+            x > -away && y > -away && x < self.size[0] + away && y < self.size[1] + away
+        };
+        let places = self.choosing.places().iter().copied();
+        let shown: Vec<usize> = places.filter(visible).take(MOST_OUTLINED).collect();
+        for index in shown {
+            if small {
+                let at = self.photo_position(index);
+                self.shapes.circle(at, 2.5 * s, accent, 0.0, accent);
+            } else {
+                self.outline(index, 1.0 * s, 3.0 * s, accent);
+            }
+        }
+        let way = self.drawing_way();
+        let minus = self.choosing.minus || self.held[1] && !self.touch;
+        let accent = if minus { LABELS[0] } else { accent };
+        if let (Some(Way::Brush), true, false) = (way, self.choosing.active, self.touch) {
+            // What the mouse will paint over.
+            let at = self
+                .interaction
+                .hover
+                .filter(|at| !self.interaction.covers(*at));
+            if let Some(at) = at {
+                let (r, clear) = (choosing::BRUSH * s, alpha(accent, 0.12));
+                self.shapes.circle(at, r, clear, 1.5 * s, accent);
+            }
+        }
+        if let (Some(line), Some(Way::Brush)) = (&self.choosing.line, way) {
+            for pair in line.windows(2) {
+                let width = 2.0 * choosing::BRUSH * s;
+                self.shapes
+                    .line(pair[0], pair[1], width, alpha(accent, 0.12));
+            }
+        } else if let (Some(line), Some(Way::Rectangle)) = (&self.choosing.line, way) {
+            if let [a, .., b] = line[..] {
+                let (x, y) = (a[0].min(b[0]), a[1].min(b[1]));
+                let rect = Rect::new(x, y, (a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+                let clear = alpha(accent, 0.12);
+                self.shapes.bordered(rect, 2.0 * s, clear, 1.5 * s, accent);
+            }
+        } else if let Some(line) = &self.choosing.line {
+            for pair in line.windows(2) {
+                self.shapes.line(pair[0], pair[1], 2.5 * s, accent);
+            }
+            if let [first, .., last] = line[..] {
+                self.shapes.line(last, first, 1.0 * s, alpha(accent, 0.5));
+            }
+        }
+    }
+
+    /// A point on a photo, which may be tilted. `dx` and `dy` are pixels from its
+    /// center `at` if it was upright.
+    pub(super) fn beside(&self, index: usize, at: Point, dx: f32, dy: f32) -> Point {
+        let (sin, cos) = (self.motion.angle(&self.scene, index) as f32).sin_cos();
+        [at[0] + dx * cos - dy * sin, at[1] + dx * sin + dy * cos]
+    }
+
+    /// How strongly the badges on photos show, from 0 to 1. They fade in where they can be
+    /// read and do not hide the photo.
+    pub(super) fn badges_shown(&self) -> f32 {
+        let side = self.camera.view.zoom as f32 * 0.83 / (BADGE * self.scale);
+        let [from, to] = BADGES_ON;
+        let part = ((side - from) / (to - from)).clamp(0.0, 1.0);
+        part * part * (3.0 - 2.0 * part)
+    }
+
+    /// How many files show the same picture, in the corner of a photo.
+    pub(super) fn draw_copies(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        let shown = self.badges_shown();
+        if shown == 0.0 {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let copies = self.scene.copies[index];
+            let photo = self.scene.photo_id(index);
+            let burst = self.scene.bursts.get(&photo);
+            let bracket = self.scene.brackets.get(&photo);
+            if copies < 2 && burst.is_none() && bracket.is_none() {
+                continue;
+            }
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let text = match (burst, bracket) {
+                (Some(shots), _) => format!("{} shots", shots.len()),
+                (None, Some(shots)) => format!("{} exposures", shots.len()),
+                (None, None) => format!("×{copies}"),
+            };
+            let size = 13.0 * s;
+            let width = shared.text.width(&text, size) + 14.0 * s;
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let [right, top] = self.beside(index, [x, y], w / 2.0 - 5.0 * s, 5.0 * s - h / 2.0);
+            let pill = Rect::new(right - width, top, width, 22.0 * s);
+            let color = alpha(theme.surface, 0.8);
+            self.shapes.effect(faded(shown));
+            self.shapes.rounded(pill, 11.0 * s, color);
+            self.note_corner(index, pill);
+            let at = pill.x + 7.0 * s;
+            let middle = pill.center()[1];
+            let smooth = shared.preferences.smooth;
+            let (shapes, at) = (&mut self.shapes, [at, middle]);
+            shared
+                .text
+                .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
+        }
+        self.shapes.effect(Effect::NONE);
+    }
+
+    /// Stars and color, in the lower left corner of a photo.
+    pub(super) fn draw_marks(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        let shown = self.badges_shown();
+        if self.scene.marks.is_empty() || shown == 0.0 {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
+                continue;
+            };
+            let [x, y] = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let (size, dot) = (11.0 * s, 14.0 * s);
+            let flag = match mark.picked {
+                None => "",
+                Some(true) => "✓",
+                Some(false) => "✕",
+            };
+            let text = format!("{flag}{}", "★".repeat(mark.stars.into()));
+            let stars = shared.text.width(&text, size);
+            let color = mark.color.and_then(|n| LABELS.get(n as usize));
+            let dots = if color.is_some() { dot } else { 0.0 };
+            let between = if color.is_some() && !text.is_empty() {
+                3.0 * s
+            } else {
+                0.0
+            };
+            let (w, h) = (photo.width * zoom, photo.height * zoom);
+            let [left, bottom] = self.beside(index, [x, y], 5.0 * s - w / 2.0, h / 2.0 - 5.0 * s);
+            let pill = Rect::new(
+                left,
+                bottom - 20.0 * s,
+                dots + between + stars + 10.0 * s,
+                20.0 * s,
+            );
+            let fits = (photo.width * zoom - 5.0 * s - pill.w) / (FITTING * s);
+            if fits <= 0.0 {
+                continue;
+            }
+            self.shapes.effect(faded(shown * fits.min(1.0)));
+            self.shapes
+                .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+            self.note_corner(index, pill);
+            let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+            if let Some(color) = color {
+                let at = [left + dot / 2.0, middle];
+                self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
+            }
+            let left = left + dots + between;
+            // It moves with its photo, also between two pixels.
+            let smooth = shared.preferences.smooth;
+            let (shapes, at) = (&mut self.shapes, [left, middle]);
+            shared
+                .text
+                .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
+        }
+        self.shapes.effect(Effect::NONE);
+    }
+
+    /// Marks the words that were searched for where they are written, as with a pen.
+    pub(super) fn draw_written(&mut self) {
+        let (s, zoom) = (self.scale, self.camera.view.zoom as f32);
+        if self.scene.search.is_empty() || self.scene.words.pages.is_empty() || zoom < 100.0 * s {
+            return;
+        }
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let photo = self.scene.photo_id(index);
+            let scene = &self.scene;
+            let known = self.written.entry(photo);
+            let lines = known.or_insert_with(|| scene.written_at(photo)).clone();
+            if lines.is_empty() {
+                continue;
+            }
+            let quad = self.whole_photo(index);
+            let (sin, cos) = quad.angle.sin_cos();
+            let place = |[u, v]: [f32; 2]| {
+                let (x, y) = ((u - 0.5) * quad.size[0], (v - 0.5) * quad.size[1]);
+                [
+                    quad.center[0] + x * cos - y * sin,
+                    quad.center[1] + x * sin + y * cos,
+                ]
+            };
+            for line in lines {
+                // What was cut off cannot be marked.
+                let inside = |at: &[f32; 2]| at.iter().all(|side| (-0.02..=1.02).contains(side));
+                if !line.iter().all(inside) {
+                    continue;
+                }
+                let [a, b, c, d] = line.map(place);
+                let middle = |a: Point, b: Point| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+                let high = (d[0] - a[0]).hypot(d[1] - a[1]);
+                let (from, to) = (middle(a, d), middle(b, c));
+                self.shapes.line(from, to, high, alpha(WRITTEN, 0.3));
+                for (from, to) in [(a, b), (b, c), (c, d), (d, a)] {
+                    self.shapes.line(from, to, 2.0 * s, WRITTEN);
+                }
+            }
+        }
+    }
+
+    /// The control for 3D keeps clear of the labels of its photo.
+    pub(super) fn note_corner(&mut self, index: usize, pill: Rect) {
+        if self
+            .eyes
+            .subject
+            .is_some_and(|(subject, _)| subject == index)
+        {
+            self.corners.push(pill);
+        }
+    }
+
+    /// Types of the files of a photo, and how long a video is, in its lower right corner.
+    pub(super) fn draw_kinds(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let s = self.scale;
+        let zoom = self.camera.view.zoom as f32;
+        let shown = self.badges_shown();
+        if shown == 0.0 {
+            return;
+        }
+        let (size, gap) = (11.0 * s, 3.0 * s);
+        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+            let at = self.photo_position(index);
+            let photo = &self.scene.base[index];
+            let swell = zoom * self.motion.swell(&self.scene, index) as f32;
+            let (w, h) = (photo.width * swell, photo.height * swell);
+            // The stars and the color have the other half.
+            let marked = self.scene.marks.contains_key(&self.scene.photo_id(index));
+            let mut room = w * if marked { 0.5 } else { 1.0 } - 8.0 * s;
+            let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
+            // From the right, so that the type of the file shown ends up at the left.
+            let mut kinds = Vec::new();
+            let length = self.scene.duration(index);
+            let length = (length > 0).then(|| video::length(length).into());
+            let names = self.scene.kinds(index).into_iter().map(Cow::Borrowed);
+            let photos = &self.scene.snapshot.photos;
+            let changed = photos.edited.contains_key(&self.scene.photo_id(index));
+            let length = length
+                .into_iter()
+                .chain(changed.then_some(Cow::Borrowed("Edited")));
+            for kind in names.chain(length) {
+                let width = shared.text.width(&kind, size) + 10.0 * s;
+                if width > room {
+                    break;
+                }
+                let fits = ((room - width) / (FITTING * s)).min(1.0);
+                room -= width + gap;
+                kinds.push((kind, width, shown * fits));
+            }
+            for (kind, width, shown) in kinds.into_iter().rev() {
+                let pill = Rect::new(right - width, bottom - 20.0 * s, width, 20.0 * s);
+                right = pill.x - gap;
+                let shapes = &mut self.shapes;
+                shapes.effect(faded(shown));
+                shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
+                let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
+                let (at, smooth) = ([left, middle], shared.preferences.smooth);
+                shared
+                    .text
+                    .draw_styled(shapes, &kind, at, size, theme.ink, Style::Regular, smooth);
+                self.note_corner(index, pill);
+            }
+        }
+        self.shapes.effect(Effect::NONE);
+    }
+
+    pub(super) fn draw_labels(&mut self, shared: &mut Shared) {
+        let theme = shared.theme();
+        let (s, size) = (self.scale, self.size);
+        let mut labels = Vec::new();
+        visit_groups(
+            &self.scene,
+            &self.motion,
+            &self.camera,
+            size,
+            0.0,
+            |index, at, radius| {
+                if radius < 34.0 * s {
+                    return false;
+                }
+                if index > 0 && !self.scene.layout.groups[index as usize].alone {
+                    labels.push((index, at, radius));
+                }
+                true
+            },
+        );
+        // Large groups first: they win where labels would overlap.
+        labels.sort_by(|a, b| b.2.total_cmp(&a.2));
+        let mut occupied: Vec<Rect> = Vec::new();
+        for (index, at, radius) in labels {
+            let group = &self.scene.layout.groups[index as usize];
+            let height = (radius * 0.16).clamp(12.0 * s, 26.0 * s);
+            let y = at[1] - radius - height * 0.8;
+            if y < 0.0 || y > size[1] {
+                continue;
+            }
+            let count = group.count;
+            let name = &self.scene.labels[index as usize];
+            let count = count.to_string();
+            let wide = shared.text.styled_width(name, height, Style::Bold) + height * 0.5;
+            let width = wide + shared.text.styled_width(&count, height, Style::Italic);
+            let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
+            if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
+                continue;
+            }
+            // One of the user's own color has a thin outline, to be read on everything.
+            let own = color_of(&self.scene, index).map(|color| theme.readable(color));
+            let color = own.unwrap_or(alpha(theme.ink, 0.88));
+            let moving = shared.preferences.smooth;
+            let pieces = [
+                (name.as_str(), rect.x, Style::Bold),
+                (&count, rect.x + wide, Style::Italic),
+            ];
+            for (text, x, style) in pieces {
+                let shapes = &mut self.shapes;
+                let (width, line) = ((0.045 * height).max(1.0), theme.text_outline());
+                for step in (0..8).filter(|_| own.is_some()) {
+                    let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                    let at = [x + width * cos, y + width * sin];
+                    shared
+                        .text
+                        .draw_styled(shapes, text, at, height, line, style, true);
+                }
+                shared
+                    .text
+                    .draw_styled(shapes, text, [x, y], height, color, style, moving);
+            }
+            occupied.push(rect);
+        }
+    }
+}

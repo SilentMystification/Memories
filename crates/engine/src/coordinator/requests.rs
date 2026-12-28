@@ -1,0 +1,950 @@
+//! Does what a command asks for.
+
+use super::*;
+
+impl Coordinator {
+    pub(super) fn act(&mut self, command: Command) {
+        match command {
+            Command::AddFolder(path) => self.add(path, None, Came::Added),
+            Command::AddFiles(folder, names) => self.add(folder, Some(names), Came::Added),
+            Command::Bring(paths, how, into) => {
+                let task = Asked::Bring(paths.clone(), how, into.clone());
+                let id = self.unfinished.add(task);
+                let request = Asking { id, before: None };
+                self.to_bring.push_back((paths, how, into, request));
+            }
+            Command::Planned(how, into, shots, result) => {
+                let Some(request) = self.planning.take() else {
+                    return;
+                };
+                self.bringing = Some(Bringing {
+                    how,
+                    into,
+                    jobs: 0,
+                    photos: shots.iter().map(Shot::photos).sum(),
+                    waiting: shots.into(),
+                    result,
+                    request,
+                });
+            }
+            Command::Brought(result) => {
+                if let Some(bringing) = &mut self.bringing {
+                    bringing.jobs -= 1;
+                    bringing.result.add(result);
+                }
+            }
+            Command::Export(photos, format, folder) => {
+                let ExportChoices {
+                    quality,
+                    longest,
+                    plain,
+                    ..
+                } = self.preferences.export;
+                let how = Export {
+                    format,
+                    folder,
+                    quality,
+                    longest,
+                    plain,
+                    again: false,
+                };
+                let id = self
+                    .unfinished
+                    .add(Asked::Export(photos.clone(), how.clone()));
+                self.export(photos, how, id);
+            }
+            Command::Converting(left) => self.converting = left,
+            Command::Exported(photo, result) => {
+                if let Some(running) = self.exporting.front_mut() {
+                    if let Some(at) = running.running.iter().position(|p| *p == photo) {
+                        running.running.swap_remove(at);
+                    }
+                    running.result.add(result);
+                }
+            }
+            Command::MoveFolder(folder, path) => {
+                self.stop_watching(folder);
+                let result = self.catalog.move_folder(folder, path).wait();
+                self.failed.clear();
+                self.scan_at.insert(folder, Instant::now());
+                self.after(result);
+            }
+            Command::RemoveFolder(folder) => {
+                self.stop_working_on(folder);
+                let result = self.catalog.remove_folder(folder).wait();
+                self.after(result);
+            }
+            Command::EnableFolder(folder, enabled) => {
+                let before = self.catalog.snapshot().folder(folder).map(|f| f.enabled);
+                let result = self.catalog.set_folder_enabled(folder, enabled).wait();
+                if let (true, Some(before)) = (result.is_ok(), before.filter(|b| *b != enabled)) {
+                    let name = if enabled {
+                        "Folder shown"
+                    } else {
+                        "Folder hidden"
+                    };
+                    self.remember(name.into(), Change::Folder(folder, [before, enabled]));
+                }
+                self.after(result);
+            }
+            Command::Lightroom(path, linked) => {
+                match self.catalog.add_source(path, linked).wait() {
+                    Ok(id) => {
+                        self.told.remove(&id);
+                        self.sources_changed();
+                        self.sources_due = true;
+                    }
+                    Err(error) => self.unsaved(error),
+                }
+            }
+            Command::Unlink(source) => {
+                let _ = self.catalog.remove_source(source).wait();
+                self.sources_changed();
+            }
+            Command::LightroomRead(all) => self.lightroom_read(all),
+            Command::Rescan => self.rescan(),
+            Command::FindDuplicates => {
+                (self.show_found, self.search_wide) = (true, true);
+                // One that runs already may have missed the latest photos.
+                self.search_due |= self.searching;
+                if !self.searching {
+                    self.search(Priority::Import);
+                }
+                self.progress.comparing = 1;
+            }
+            Command::Comparing(left) => {
+                if self.show_found {
+                    self.progress.comparing = left.max(1);
+                }
+            }
+            Command::DuplicatesFound(found) => {
+                self.searching = false;
+                let consolidating = matches!(self.consolidating, Some((_, Stage::Search)));
+                if (self.show_found || consolidating) && self.search_due {
+                    return self.search(Priority::Import);
+                }
+                self.progress.comparing = 0;
+                self.layout_needed = true;
+                if consolidating {
+                    let work = Work::ChooseRemovals;
+                    if self
+                        .headers
+                        .submit(Task::new(Priority::Import, work))
+                        .is_err()
+                    {
+                        self.consolidating = None;
+                    }
+                }
+                if !std::mem::take(&mut self.show_found) {
+                    return;
+                }
+                if let Some(sets) = &found {
+                    let pairs = self.catalog.snapshot().photos.pairs.clone();
+                    let open = pairs.values().filter(|pair| pair.same.is_none()).count();
+                    self.events.send(Event::DuplicatesFound(sets.len(), open));
+                }
+                match found {
+                    Some(sets) if sets.is_empty() => {}
+                    Some(sets) => {
+                        self.duplicates = Some(Arc::new(sets));
+                        self.changed_by_user();
+                    }
+                    None => {}
+                }
+            }
+            Command::Compare(photos) => {
+                let work = Work::Compare(photos);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::TellSame([a, b], same) => {
+                let before = self.catalog.snapshot().photos.told_same(a, b);
+                if let Err(error) = self.catalog.tell_same(a, b, same).wait() {
+                    self.events.send(Event::Problem(error.to_string()));
+                }
+                self.layout_needed = true;
+                if before != same && (before == Some(true) || same == Some(true)) {
+                    // Which photos are copies follows from it.
+                    (self.search_due, self.last_search) = (true, None);
+                }
+            }
+            Command::Review(only) => {
+                let work = Work::Review(only);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::CamerasFound(found) => {
+                self.looking_for_cameras = false;
+                self.cameras_found(found);
+            }
+            Command::World => {
+                let _ = self
+                    .headers
+                    .submit(Task::new(Priority::Visible, Work::World));
+            }
+            Command::Pins(view, scene) => {
+                let work = Work::Pins(view, scene);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::RemoveDuplicates(files, identical) => self.remove(files, identical),
+            Command::StopRemoving => {
+                if let Some(removing) = &mut self.removing {
+                    removing.result.stopped = true;
+                    // One that has not begun never will.
+                    if removing.ticket.cancel() {
+                        self.finish_removing(None);
+                    }
+                }
+            }
+            Command::RemovalPlanned(steps, refused) => self.removal_planned(steps, refused),
+            Command::Removed(index, moved) => self.removed(index, moved),
+            Command::RemovalDone(error) => self.finish_removing(error),
+            Command::ShowAllPhotos => {
+                self.duplicates = None;
+                self.changed_by_user();
+            }
+            Command::OpenView(id, view) => {
+                self.views.push((id, Arc::new(view)));
+                self.changed_by_user();
+            }
+            Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::Edit(photos, change) => self.edit(photos, change),
+            Command::Note(photos, text) => self.note(photos, &text),
+            Command::FindOriginal(photo) => {
+                let work = Work::FindOriginal(photo);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::FoldersSearched(found) => self.folders_searched(found),
+            Command::Program(version, file) => {
+                self.program = Some((version, file));
+                self.update_at = Instant::now() + UPDATE_FIRST;
+            }
+            Command::FetchFaceModel(id) => {
+                if self.fetching_model.is_none() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let work = Work::FetchFaceModel(id, stop.clone());
+                    if self.submit(work, Priority::Visible, 0).is_some() {
+                        self.fetching_model = Some(stop);
+                    }
+                }
+            }
+            Command::StopFaceModel => {
+                if let Some(stop) = &self.fetching_model {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::FaceModelFetched(id, news) => {
+                self.fetching_model = None;
+                let ready = news == FaceModelNews::Ready;
+                if ready && self.preferences.people && self.preferences.face_model == id {
+                    // Told once it can be used.
+                    self.open_faces();
+                } else {
+                    self.events.send(Event::FaceModel(news));
+                }
+            }
+            Command::FacesOpened(result) => {
+                self.faces_open = result.is_ok() && self.preferences.people;
+                self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
+                self.people_due = true;
+                self.events.send(Event::FaceModel(match result {
+                    Ok(_) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::UnseenFound(photos, after) => {
+                self.finding_unseen = false;
+                if self.faces_open {
+                    self.to_look.extend(photos);
+                    self.faces_after = after;
+                }
+            }
+            Command::FacesLooked(new) => {
+                self.looking = self.looking.saturating_sub(1);
+                self.faces_new += new as usize;
+                let done =
+                    self.looking == 0 && self.to_look.is_empty() && self.faces_after.is_none();
+                // Now and then while it goes on, and at the end.
+                if self.faces_new >= FACES_NEW || done && self.faces_new > 0 {
+                    self.faces_new = 0;
+                    self.people_due = true;
+                    // Windows get the faces with the next scene.
+                    self.layout_needed = true;
+                }
+            }
+            Command::TellFaces(faces, about) => self.tell_faces(&faces, &about),
+            Command::GuessPeople => self.people_due = true,
+            Command::PeopleGuessed(found) => {
+                self.guessing_people = false;
+                if let Some(found) = found {
+                    self.events.send(Event::People(found));
+                }
+            }
+            Command::TextsOpened(result) => {
+                self.opening_texts = false;
+                if self.texts_wish {
+                    return self.open_texts();
+                }
+                self.texts_open = result.is_ok() && self.preferences.texts;
+                self.texts_after = Some(PhotoId(0));
+                self.layout_needed = true;
+                self.events.send(Event::TextModel(match result {
+                    Ok(()) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::UnreadFound(photos, after) => {
+                self.finding_unread = false;
+                if self.texts_open {
+                    self.to_read.extend(photos);
+                    self.texts_after = after;
+                }
+            }
+            Command::TextRead => {
+                self.reading -= 1;
+                self.texts_new += 1;
+                let done = self.reading == 0 && self.to_read.is_empty();
+                // Now and then while it goes on, and at the end.
+                if self.texts_new >= TEXTS_NEW || done && self.texts_after.is_none() {
+                    self.texts_new = 0;
+                    self.layout_needed = true;
+                }
+            }
+            Command::ForgetTexts => {
+                // Or they would be read again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.texts) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(Box::new(new)));
+                }
+                let _ = self.submit(Work::ForgetTexts, Priority::Visible, 0);
+            }
+            Command::TextsForgotten(result) => self.after(result),
+            Command::FetchLookModel => {
+                if self.fetching_look.is_none() {
+                    let stop = Arc::new(AtomicBool::new(false));
+                    let id = self.preferences.look_model.clone();
+                    let work = Work::FetchLookModel(id, stop.clone());
+                    if self.submit(work, Priority::Visible, 0).is_some() {
+                        self.fetching_look = Some(stop);
+                    }
+                }
+            }
+            Command::StopLookModel => {
+                if let Some(stop) = &self.fetching_look {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::LookModelFetched(news) => {
+                self.fetching_look = None;
+                if news == FaceModelNews::Ready && self.preferences.looks {
+                    // Told once it can be used.
+                    self.open_looks();
+                } else {
+                    self.events.send(Event::LookModel(news));
+                }
+            }
+            Command::LooksOpened(result) => {
+                self.opening_looks = false;
+                if self.looks_wish {
+                    return self.open_looks();
+                }
+                self.looks_open = result.is_ok() && self.preferences.looks;
+                self.looks_after = Some(PhotoId(0));
+                self.layout_needed = true;
+                self.events.send(Event::LookModel(match result {
+                    Ok(()) => FaceModelNews::Ready,
+                    Err(news) => news,
+                }));
+            }
+            Command::UnsightedFound(photos, after) => {
+                self.finding_unsighted = false;
+                if self.looks_open {
+                    self.to_see.extend(photos);
+                    self.looks_after = after;
+                }
+            }
+            Command::PhotoSeen => {
+                self.seeing -= 1;
+                self.seen_new += 1;
+                let done = self.seeing == 0 && self.to_see.is_empty();
+                if self.seen_new >= TEXTS_NEW || done && self.looks_after.is_none() {
+                    self.seen_new = 0;
+                    self.layout_needed = true;
+                }
+            }
+            Command::ForgetLooks => {
+                // Or they would be looked at again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.looks) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(Box::new(new)));
+                }
+                let _ = self.submit(Work::ForgetLooks, Priority::Visible, 0);
+            }
+            Command::LooksForgotten(result) => {
+                self.layout_needed = true;
+                self.after(result)
+            }
+            Command::ForgetFaces => {
+                // Or they would be found again at once.
+                let mut new = self.preferences.clone();
+                if std::mem::take(&mut new.people) {
+                    self.set_preferences(new.clone());
+                    self.events.send(Event::Preferences(Box::new(new)));
+                }
+                let _ = self.submit(Work::ForgetFaces, Priority::Visible, 0);
+            }
+            Command::FacesForgotten(result) => {
+                self.events.send(Event::People(Arc::default()));
+                self.after(result);
+            }
+            Command::LookForUpdate => self.look_for_update(true),
+            Command::LookedForUpdate(answered) => {
+                let wait = if answered {
+                    UPDATE_INTERVAL
+                } else {
+                    UPDATE_AGAIN
+                };
+                self.update_at = Instant::now() + wait;
+            }
+            Command::InstallUpdate(release) => {
+                let Some((_, file)) = self.program.clone().filter(|_| self.updating.is_none())
+                else {
+                    return;
+                };
+                let stop = Arc::new(AtomicBool::new(false));
+                let work = Work::InstallUpdate(release, file, stop.clone());
+                if self.submit(work, Priority::Visible, 0).is_some() {
+                    self.updating = Some(stop);
+                }
+            }
+            Command::StopUpdate => {
+                if let Some(stop) = &self.updating {
+                    stop.store(true, Relaxed);
+                }
+            }
+            Command::UpdateDone => self.updating = None,
+            Command::SuggestSearches => {
+                let work = Work::Examples(
+                    Box::new(self.catalog.snapshot()),
+                    self.today,
+                    self.known_habits(),
+                );
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::KeepNotices(text) => {
+                self.catalog.save_setting(NOTICES.into(), text);
+            }
+            Command::Searched(_) if !self.preferences.habits => {}
+            Command::Searched(text) => {
+                self.habits.add(&text, seconds_now());
+                self.catalog.save_setting(HABITS.into(), self.habits.text());
+            }
+            Command::ForgetSearches(what) => {
+                let now = seconds_now();
+                let since = match what {
+                    Forget::Session => self.began,
+                    Forget::Hour => now.saturating_sub(60 * 60),
+                    Forget::Day => now.saturating_sub(24 * 60 * 60),
+                    Forget::Month => now.saturating_sub(30 * 24 * 60 * 60),
+                    Forget::Year => now.saturating_sub(365 * 24 * 60 * 60),
+                    Forget::All => 0,
+                };
+                self.habits.forget(since);
+                self.catalog.save_setting(HABITS.into(), self.habits.text());
+            }
+            Command::DrivesSeen(seen) => {
+                self.looking_for_drives = false;
+                for (folder, now) in &seen {
+                    // Scanned once for each change, because something else can be at its place.
+                    let reachable = now.0 || now.1.is_some();
+                    if reachable && self.drives.get(folder) != Some(now) {
+                        self.scan_at.insert(*folder, Instant::now());
+                        // What could not be made while it was away can be made now.
+                        self.try_again(*folder);
+                    }
+                }
+                self.drives = seen;
+            }
+            Command::Lens(photo) => {
+                let work = Work::Lenses(vec![photo], true);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::CorrectLenses(photos) => {
+                let work = Work::Lenses(photos, false);
+                let _ = self.headers.submit(Task::new(Priority::Import, work));
+            }
+            Command::LensesFound(found) => self.correct_lenses(&found),
+            Command::Merge(photos) => {
+                for photo in photos {
+                    let Some(series) = self.scene.brackets.get(&photo).cloned() else {
+                        continue;
+                    };
+                    let work = Work::Merge(photo, series);
+                    if self.submit(work, Priority::Import, 0).is_some() {
+                        self.merging += 1;
+                    }
+                }
+            }
+            Command::Merged(photo, result) => {
+                self.merging = self.merging.saturating_sub(1);
+                match result {
+                    Ok(()) => self.edit(vec![photo], EditChange::Merged(true)),
+                    Err(why) => self.problem(format!("The exposures were not merged: {why}")),
+                }
+            }
+            Command::Tell(photos, telling) => self.tell(photos, telling),
+            Command::WriteTimes(photos) => {
+                let scene = &self.scene;
+                let known = &scene.snapshot.photos;
+                let file = |photo: PhotoId| {
+                    let row = known.position(photo)?;
+                    let taken = known.taken[row];
+                    let path = self.catalog.photo_path(photo).ok()?;
+                    (taken != memories_catalog::NO_DATE).then_some((path, taken))
+                };
+                let files = photos.into_iter().filter_map(file).collect();
+                let _ = self.submit(Work::WriteTimes(files), Priority::Visible, 0);
+            }
+            Command::TimesWritten(done) => {
+                self.events.send(Event::Warning(done.text()));
+                // The changed files are read again.
+                self.rescan();
+            }
+            Command::RestoreTimes => {
+                let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
+            }
+            Command::TimesRestored(done) => {
+                self.events.send(Event::Warning(done.text()));
+                self.rescan();
+            }
+            Command::Plain(photo, px) => {
+                let work = Work::Plain(photo, px);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::Assign(photos, field, value) => {
+                let photos = self.all_versions(photos);
+                // Such as "Conventions/Magfest".
+                let names: Vec<&str> = value.split('/').map(str::trim).collect();
+                let fields = self.catalog.snapshot().fields;
+                let whole = fields.with_name(fields::GROUP, &value).is_some();
+                let nested = field == "Group"
+                    && !whole
+                    && (2..=crate::nest::DEEPEST).contains(&names.len())
+                    && names.iter().all(|name| !name.is_empty());
+                let name = if nested {
+                    names[names.len() - 1]
+                } else {
+                    &value
+                };
+                let result = self.catalog.assign(photos, &field, name).wait();
+                if let (true, Ok(mut inner)) = (nested, &result) {
+                    for outer in names.iter().rev().skip(1) {
+                        self.nest(inner, Some(outer));
+                        let fields = self.catalog.snapshot().fields;
+                        match fields.with_name(fields::GROUP, outer) {
+                            Some(value) => inner = value.id,
+                            None => break,
+                        }
+                    }
+                }
+                self.after(result.map(drop));
+            }
+            Command::Tag(thing, keyword) => {
+                let result = self.catalog.tag(thing, fields::KEYWORD, &keyword).wait();
+                self.after(result.map(drop));
+            }
+            Command::Search(text) => {
+                if self.search_text != text {
+                    self.search_text = text;
+                    self.changed_by_user();
+                }
+            }
+            Command::SaveSearch(text, group) => {
+                let thing = Thing::Search(text.trim().to_owned());
+                let result = self.catalog.tag(thing, "Group", &group).wait();
+                self.after(result.map(drop));
+            }
+            Command::Untag(thing, value) => {
+                let result = self.catalog.untag(thing, value).wait();
+                self.after(result);
+            }
+            Command::Unassign(photos, value) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.unassign(photos, value).wait();
+                self.after(result);
+            }
+            Command::Clear(photos, field) => {
+                let photos = self.all_versions(photos);
+                let result = self.catalog.clear(photos, field).wait();
+                self.after(result);
+            }
+            Command::RenameValue(value, name, merge) => {
+                let result = self.catalog.rename_value(value, &name, merge).wait();
+                self.after(result);
+            }
+            Command::SaveMerges(steps) => {
+                let _ = self.submit(Work::BackUpForMerges(steps), Priority::Visible, 0);
+            }
+            Command::ChangeMerges(steps) => {
+                use memories_catalog::Step as MergeStep;
+                let whole = steps.into_iter().map(|step| match step {
+                    MergeStep::Attribute(value, photos, from) => {
+                        MergeStep::Attribute(value, self.all_versions(photos), from)
+                    }
+                    MergeStep::Take(value, photos) => {
+                        MergeStep::Take(value, self.all_versions(photos))
+                    }
+                    step => step,
+                });
+                match self.catalog.change_merges(whole.collect()).wait() {
+                    Ok(()) => self.changed_by_user(),
+                    Err(error) => self.events.send(Event::MergesRefused(error.to_string())),
+                }
+            }
+            Command::ColorValue(value, color) => {
+                let result = self.catalog.color_value(value, color).wait();
+                self.after(result);
+            }
+            Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
+            Command::RemoveValue(value) => {
+                // Groups inside of it go one step out.
+                let fields = self.catalog.snapshot().fields;
+                if let Some(field) = fields.value(value).map(|value| value.field) {
+                    let around = nest::around(&fields, field);
+                    let outer = around.get(&value).and_then(|outer| fields.value(*outer));
+                    for (inner, _) in around.iter().filter(|(_, outer)| **outer == value) {
+                        self.nest(*inner, outer.map(|outer| outer.name.as_str()));
+                    }
+                }
+                let result = self.catalog.remove_value(value).wait();
+                self.after(result);
+            }
+            Command::WatchSpace(library) => {
+                self.imports = Some(library);
+                self.space_at = Instant::now();
+            }
+            Command::SpaceFound(low) => {
+                self.looking_at_space = false;
+                for disk in &low {
+                    if !self.low.iter().any(|known| known.total == disk.total) {
+                        self.events.send(Event::LowSpace(disk.clone()));
+                    }
+                }
+                self.low = low;
+            }
+            Command::LookOutside(into) => {
+                let work = Work::Spread(into, false);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::Consolidate(into, unique) => {
+                if self.consolidating.is_some() {
+                    return;
+                }
+                self.consolidating = Some((into, Stage::Search));
+                if unique && CAN_REMOVE {
+                    // The latest photos may not have been compared yet.
+                    self.search_due |= self.searching;
+                    if !self.searching {
+                        self.search(Priority::Import);
+                    }
+                    self.progress.comparing = 1;
+                } else {
+                    self.gather();
+                }
+            }
+            Command::RemovalsChosen(files) => {
+                if !matches!(self.consolidating, Some((_, Stage::Search))) {
+                    return;
+                }
+                if files.is_empty() || self.removing.is_some() {
+                    return self.gather();
+                }
+                if let Some((_, step)) = &mut self.consolidating {
+                    *step = Stage::Remove;
+                }
+                self.remove(files, false);
+                if self.removing.is_none() {
+                    self.gather();
+                }
+            }
+            Command::GatherPlanned(sources, into, fits) => {
+                self.consolidating = None;
+                if !fits {
+                    let text = "There is not enough free space to consolidate the library";
+                    self.events.send(Event::Warning(text.into()));
+                } else if sources.is_empty() {
+                    // Whoever asked for it is told that it is done.
+                    let nothing = Brought::default();
+                    self.events.send(Event::Brought(Bring::Gather, nothing));
+                } else {
+                    self.act(Command::Bring(sources, Bring::Gather, into));
+                }
+            }
+            Command::CorrectClock(photo, taken, only_day) => {
+                self.correct_clock(photo, taken, only_day);
+            }
+            Command::ResetClock(device) => self.set_clock(Clock::always(device, 0)),
+            Command::Locate(photo) => {
+                if let Ok(path) = self.catalog.photo_path(photo) {
+                    let has_raw = self.catalog.has_raw(photo).unwrap_or(false);
+                    self.events.send(Event::Located(photo, path, has_raw));
+                }
+            }
+            Command::Files(view, photos) => {
+                let work = Work::Files(view, photos);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
+            Command::AsJpeg(view, photos) => {
+                let how = Export {
+                    format: ExportFormat::Jpeg,
+                    folder: export::for_clipboard(),
+                    quality: self.preferences.export.quality,
+                    longest: 0,
+                    plain: false,
+                    again: false,
+                };
+                let _ = self.submit(Work::AsJpeg(view, photos, how), Priority::Visible, 0);
+            }
+            Command::OpenVideo(video) => {
+                self.submit(Work::OpenVideo(video), Priority::Visible, 0);
+            }
+            Command::Stereo(files) => {
+                self.submit(Work::Stereo(files), Priority::Visible, 0);
+            }
+            Command::SetPreferences(new) => {
+                let (old, new) = (self.preferences.clone(), *new);
+                if old != new {
+                    let name = name_of_change(&old, &new).to_owned();
+                    self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                }
+                self.set_preferences(new);
+            }
+            Command::Step(undo) => self.step(undo),
+            Command::Want(wants) => self.set_wanted(wants),
+            Command::SaveProfile => {
+                memories_profile::stop();
+                self.submit(Work::SaveProfile, Priority::Visible, 0);
+            }
+            Command::TakeBack(scene) => drop(scene),
+            Command::PretendMemory(memory) => {
+                self.pretended = Some(memory);
+                self.memory_at = None;
+            }
+            Command::BackUp => {
+                if !self.backing_up {
+                    self.back_up(true);
+                }
+            }
+            Command::BackedUp(done) => {
+                self.backing_up = false;
+                let wait = if done { BACKUP_INTERVAL } else { BACKUP_AGAIN };
+                self.back_up_at = Instant::now() + wait;
+            }
+            Command::WatchStats(false) => self.watch = None,
+            Command::WatchStats(true) => {
+                self.watch.get_or_insert_with(|| Watch {
+                    sampler: Default::default(),
+                    next: Instant::now(),
+                    busy: false,
+                });
+            }
+            Command::Sampled(mut stats) => {
+                // Nobody looks any more if it is off.
+                let Some(watch) = &mut self.watch else {
+                    return;
+                };
+                for lane in [self.work.stats(), self.headers.stats(), self.reads.stats()] {
+                    stats.jobs_running += lane.running;
+                    stats.jobs_waiting += lane.queued.iter().sum::<usize>();
+                }
+                // The job that measured may still count as running.
+                stats.jobs_running = stats.jobs_running.saturating_sub(1);
+                let last = self.last_original.lock();
+                stats.last_original = *last.unwrap_or_else(PoisonError::into_inner);
+                watch.next = Instant::now() + STATS_INTERVAL;
+                watch.busy = false;
+                self.events.send(Event::Stats(stats));
+            }
+            Command::Quit => unreachable!("handled by the loop"),
+            Command::Checked(changed) => {
+                self.checking = false;
+                self.layout_needed |= changed;
+                if changed {
+                    // Damage explains why a photo differs from its copies.
+                    (self.search_due, self.last_search) = (true, None);
+                }
+            }
+            Command::Suspects(photos) => {
+                let new = photos.into_iter().filter(|p| !self.checked.contains(p));
+                self.to_check.extend(new);
+            }
+            Command::DamageFound => self.layout_needed = true,
+            Command::FileGone(photo) => {
+                let snapshot = &self.scene.snapshot;
+                let row = snapshot.photos.position(photo);
+                let folder = row.and_then(|row| snapshot.folder(snapshot.photos.folder[row]));
+                let folder = folder.filter(|folder| !folder.offline).map(|f| f.id);
+                // Once only: the scan may find it where it cannot be read.
+                if let Some(folder) = folder.filter(|_| self.gone.insert(photo)) {
+                    self.scan_at.insert(folder, Instant::now());
+                }
+            }
+            Command::FolderMoved(from, to) => self.folder_moved(&from, &to),
+            Command::RawHashed(last) => {
+                self.hashing_raw = false;
+                self.raw_after = last;
+            }
+            Command::LocationsRead(last, found) => {
+                self.locating = false;
+                self.locate_after = last;
+                // Shown together with the next hashes, not after every few photos.
+                self.hashes_new |= found;
+            }
+            Command::Failed(failed) => {
+                let path = failed.photo.and_then(|p| self.catalog.photo_path(p).ok());
+                let name = path.as_ref().and_then(|path| path.file_name());
+                let name = name.map(|name| name.to_string_lossy());
+                self.problem(failed.text(name.as_deref()));
+            }
+            Command::LayoutFailed => self.layout_running = false,
+            Command::TryHeic(photo) => {
+                let _ = self.submit(Work::TryHeic(photo), Priority::Maintenance, 0);
+            }
+            Command::Scanned { folder, files } => {
+                debug!("folder {}: {} new or changed files", folder.0, files.len());
+                self.scanning.remove(&folder);
+                self.raw_after = Some(PhotoId(0));
+                self.locate_after = Some(PhotoId(0));
+                self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
+                self.texts_after = Some(PhotoId(0));
+                self.looks_after = Some(PhotoId(0));
+                self.to_see.clear();
+                for chunk in files.chunks(METADATA_BATCH) {
+                    self.files.push_back((folder, chunk.to_vec()));
+                }
+                // The scan may have marked photos as missing or returned.
+                self.layout_needed = true;
+            }
+            Command::MetadataRead(files, failed) => {
+                self.file_jobs -= 1;
+                self.files_in_jobs -= files;
+                self.progress.failed += failed;
+                self.layout_needed = true;
+                // They may be in a linked catalog that has not changed.
+                self.sources_due |= files > failed && !self.sources.is_empty();
+            }
+            Command::LayoutReady {
+                scene,
+                views,
+                kept,
+                missing,
+                unchecked,
+            } => {
+                self.layout_ready(scene, kept, missing);
+                // Photos the user has opened may be waiting as well.
+                let known: HashSet<PhotoId> = unchecked.iter().copied().collect();
+                self.to_check.retain(|photo| !known.contains(photo));
+                let new = unchecked.into_iter();
+                let new = new.filter(|photo| !self.checked.contains(photo));
+                self.to_check.extend(new);
+                for (id, scene) in views {
+                    self.events.send(Event::Scene(id, scene));
+                }
+                self.send_tiny();
+            }
+            Command::ThumbStored(photo) => {
+                self.making.remove(&photo);
+                self.again.remove(&photo);
+                self.leave_line(photo);
+                if self.layout_running {
+                    self.made.insert(photo);
+                }
+                self.progress.thumbs_done += 1;
+                self.hashes_new = true;
+                self.search_due = true;
+                let photos = &self.scene.snapshot.photos;
+                if let Some(slot) = photos.position(photo) {
+                    self.tiny.renew(slot);
+                    self.tiny_changed = true;
+                }
+                let waiting: Vec<Want> = self
+                    .wanted
+                    .values()
+                    .filter(|want| want.photo == photo)
+                    .copied()
+                    .collect();
+                waiting.into_iter().for_each(|want| self.load(want));
+            }
+            Command::Renewed(photos) => {
+                for photo in photos {
+                    self.gone.remove(&photo);
+                    if self.failed.remove(&photo) {
+                        self.progress.failed = self.progress.failed.saturating_sub(1);
+                    }
+                    if self.making.contains_key(&photo) {
+                        self.again.insert(photo);
+                    }
+                }
+                self.layout_needed = true;
+            }
+            Command::ThumbFailed(photo) => {
+                self.making.remove(&photo);
+                if self.again.remove(&photo) {
+                    // The next layout finds that it is missing.
+                    self.layout_needed = true;
+                    return;
+                }
+                self.failed.insert(photo);
+                self.progress.failed += 1;
+                // The old ones have to do.
+                let waiting = self.wanted.values().filter(|want| want.photo == photo);
+                let waiting: Vec<Want> = waiting.copied().collect();
+                waiting.into_iter().for_each(|want| self.load(want));
+            }
+            Command::GpuDeclined(photo, priority) => {
+                debug!("the processor has to do photo {}", photo.0);
+                self.making.remove(&photo);
+                self.make_with(photo, priority, 0, true);
+            }
+            Command::ThumbRead(photo, size, found) => {
+                let key = (photo, Source::Thumb(size));
+                self.loading.remove(&key);
+                if found {
+                    self.wanted.remove(&key);
+                } else if let Some(want) = self.wanted.get(&key).copied() {
+                    // Damaged or not made yet. Make it, ahead of the import.
+                    self.bump(photo, &want);
+                }
+            }
+            Command::OriginalDone(photo, px, of) => {
+                let key = (photo, Source::Original(px));
+                let own = self.loading.get(&key).and_then(|own| own.stop.as_ref());
+                if !own.is_some_and(|own| Arc::ptr_eq(own, &of)) {
+                    // It was cancelled too late. If it was asked for again since, the new one is
+                    // still on its way, and if it will be, it has to come again.
+                    return;
+                }
+                self.loading.remove(&key);
+                self.wanted.remove(&key);
+                self.answered.insert(key);
+                // The user looks at it, so it is worth knowing.
+                let photos = &self.scene.snapshot.photos;
+                let row = photos.position(photo);
+                let unknown = row.is_some_and(|i| photos.condition[i] == Condition::Unknown);
+                if unknown && !self.checked.contains(&photo) {
+                    self.to_check.push_front(photo);
+                }
+            }
+            Command::DiskChanged(paths) => {
+                let snapshot = self.catalog.snapshot();
+                for folder in snapshot.folders.iter() {
+                    if paths.iter().any(|path| path.starts_with(&folder.path)) {
+                        self.scan_at.insert(folder.id, Instant::now() + WATCH_DELAY);
+                    }
+                }
+            }
+        }
+    }
+}
