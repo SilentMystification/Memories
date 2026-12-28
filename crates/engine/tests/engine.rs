@@ -788,6 +788,8 @@ fn there_is_a_backup_each_day_and_one_can_go_back() {
     let (with, without) = (with.path.clone(), without.path.clone());
     let copy = second.join(with.file_name().unwrap());
     assert_eq!(fs::read(&copy).unwrap(), fs::read(&with).unwrap());
+    // Not while the library is open.
+    assert!(restore_backup(&data, &without).is_err());
     drop(ui);
 
     restore_backup(&data, &without).unwrap();

@@ -161,6 +161,11 @@ pub const BACKUPS: &str = "backups";
 /// Goes back to a backup. The library must not be open, and nobody may wait for this in
 /// the user interface. The present state is backed up first.
 pub fn restore_backup(library: &Path, backup: &Path) -> Result<(), String> {
+    // Nobody may have the files open while they are replaced, such as another window of the
+    // program, or a job that hangs.
+    let thumbs = library.join("thumbs");
+    let _alone = memories_thumbdb::ThumbDb::open(&thumbs, Default::default());
+    let _alone = _alone.map_err(|error| error.to_string())?;
     let folder = library.join(BACKUPS);
     let done = memories_catalog::backup::restore(library, &folder, backup);
     memories_catalog::backup::tidy(&folder);
@@ -641,6 +646,12 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// Nothing is downloaded or looked for on the internet any more, for tests.
+    #[doc(hidden)]
+    pub fn stay_offline() {
+        memories_online::forbid();
+    }
+
     /// One without a library. It does nothing and has no news.
     pub fn idle() -> Self {
         Self {

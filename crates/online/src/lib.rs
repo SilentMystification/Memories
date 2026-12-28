@@ -10,6 +10,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -79,6 +80,14 @@ pub struct Online {
     scheme: &'static str,
 }
 
+static FORBIDDEN: AtomicBool = AtomicBool::new(false);
+
+/// From now on nothing is asked of any server, for tests that press every button there is.
+#[doc(hidden)]
+pub fn forbid() {
+    FORBIDDEN.store(true, Ordering::Relaxed);
+}
+
 impl Default for Online {
     fn default() -> Self {
         Self::new()
@@ -144,6 +153,9 @@ impl Online {
     }
 
     fn ask(&self, address: &str) -> Result<ureq::http::Response<ureq::Body>, Error> {
+        if FORBIDDEN.load(Ordering::Relaxed) {
+            return Err(Error::Refused("no server may be asked".into()));
+        }
         if !self.is_allowed(address) {
             return Err(Error::Refused("it is at another address".into()));
         }

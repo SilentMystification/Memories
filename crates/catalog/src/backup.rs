@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OpenFlags};
 use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::{Duration, SystemTime};
 
 /// Name of the catalog in the folder of a library.
@@ -157,7 +158,9 @@ pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf,
     let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime')";
     let stamp: String = db.query_row(sql, [], |r| r.get(0))?;
     let path = folder.join(format!("memories-{stamp}{}.db", reason.ending()));
-    let part = path.with_extension("part");
+    // Two backups can begin in the same second.
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    let part = path.with_extension(format!("{}.part", NUMBER.fetch_add(1, Relaxed)));
     let made = || -> Result<(), Error> {
         match fs::remove_file(&part) {
             Err(error) if error.kind() != ErrorKind::NotFound => return Err(file_error(error)),

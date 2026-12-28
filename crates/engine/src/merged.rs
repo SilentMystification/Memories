@@ -9,6 +9,7 @@ use memories_core::PhotoId;
 use memories_log::info;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Instant;
 
 /// Inside the folder of the library.
@@ -83,7 +84,9 @@ impl Context {
         })?;
         let file = encode::jpeg(&merged, QUALITY, None)?;
         let folder = self.library.join(FOLDER);
-        let part = to.with_extension("part");
+        // Another one can make the same at the same time.
+        static NUMBER: AtomicU64 = AtomicU64::new(0);
+        let part = to.with_extension(format!("{}.part", NUMBER.fetch_add(1, Relaxed)));
         let written = fs::create_dir_all(&folder)
             .and_then(|()| fs::write(&part, file))
             .and_then(|()| fs::rename(&part, &to));
