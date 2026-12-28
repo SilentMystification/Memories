@@ -1,6 +1,7 @@
 //! The buttons that float above the photos, and lines that say what is shown.
 
 use crate::choosing::Way;
+use crate::commands;
 use crate::icons;
 use crate::icons::Icon;
 use crate::shape::Effect;
@@ -35,28 +36,29 @@ const ALL: Id = crate::widgets::Id(4325);
 const INVERT: Id = crate::widgets::Id(4326);
 const PEOPLE: Id = crate::widgets::Id(4327);
 
-/// What each button is called, and the key that does the same. The app knows the keys, and a
-/// test there compares them with this.
-pub const SHORTCUTS: [(Id, &str, &str, Key); 11] = [
-    (ADD_FOLDER, "Import", "Ctrl + I", Key::Import),
-    (SHOW_ALL, "Show all photos", "Home", Key::Home),
-    (CHOOSE, "Choose photos", "S", Key::Select),
-    (TIMELINE, "Timeline", "T", Key::Timeline),
-    (SLIDES, "Slideshow", "F5", Key::Slides),
-    (MAP, "Photos on the map", "F6", Key::Map),
-    (PEOPLE, "People", "F7", Key::People),
-    (SORT, "Sort photos quickly", "F8", Key::Sort),
-    (SEARCH, "Search and group", "Ctrl + F", Key::Search),
-    (HELP, "Help", "F1", Key::Help),
-    (SETTINGS, "Settings", ",", Key::Settings),
+/// What each button is called, and what the key does that does the same. At the left, those
+/// with function keys come after the others, in the order of their keys.
+pub const BUTTONS: [(Id, &str, Key); 11] = [
+    (ADD_FOLDER, "Import", Key::Import),
+    (SHOW_ALL, "Show all photos", Key::Home),
+    (CHOOSE, "Choose photos", Key::Select),
+    (TIMELINE, "Timeline", Key::Timeline),
+    (SLIDES, "Slideshow", Key::Slides),
+    (MAP, "Photos on the map", Key::Map),
+    (PEOPLE, "People", Key::People),
+    (SORT, "Sort photos quickly", Key::Sort),
+    (SEARCH, "Search and group", Key::Search),
+    (HELP, "Help", Key::Help),
+    (SETTINGS, "Settings", Key::Settings),
 ];
 
 /// Such as "Timeline (T)".
 fn named(id: Id) -> String {
-    let known = SHORTCUTS.iter().find(|(own, ..)| *own == id);
-    let Some((_, name, key, _)) = known else {
+    let known = BUTTONS.iter().find(|(own, ..)| *own == id);
+    let Some((_, name, key)) = known else {
         return String::new();
     };
+    let key = commands::written(*key);
     match cfg!(any(target_os = "android", target_os = "ios")) {
         true => (*name).to_owned(),
         false if cfg!(target_os = "macos") => format!("{name} ({})", key.replace("Ctrl", "Cmd")),

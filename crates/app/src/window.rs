@@ -1855,92 +1855,44 @@ impl ApplicationHandler<UserEvent> for App {
     }
 }
 
-/// Together with Control or Command. The user sees them in `help.rs`, like the others.
+/// Together with Control or Command.
 fn tab_key(key: &WinitKey, shift: bool) -> Option<Key> {
-    match key {
-        WinitKey::Named(NamedKey::Tab) => Some(Key::NextTab(shift)),
-        WinitKey::Named(NamedKey::Delete | NamedKey::Backspace) => Some(Key::EraseWord),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("w") => Some(Key::CloseTab),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("f") => Some(Key::Search),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("z") => {
-            Some(if shift { Key::Redo } else { Key::Undo })
-        }
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("a") => Some(Key::SelectAll),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("i") => {
-            Some(if shift { Key::Invert } else { Key::Import })
-        }
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("r") => Some(Key::Rescan),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("y") => Some(Key::Redo),
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("c") => {
-            Some(if shift { Key::CopyJpeg } else { Key::CopyFile })
-        }
-        WinitKey::Character(text) if text.eq_ignore_ascii_case("v") => Some(Key::PasteEdit),
-        // As in browsers. Plus needs shift on some keyboards.
-        WinitKey::Character(text) if matches!(text.as_str(), "+" | "=") => Some(Key::Plus),
-        WinitKey::Character(text) if matches!(text.as_str(), "-" | "_") => Some(Key::Minus),
-        WinitKey::Character(text) if matches!(text.as_str(), "0" | ")") => Some(Key::Fit),
-        _ => None,
-    }
+    memories_ui::key_for(stroke(key)?, shift, true)
 }
 
-/// The user sees them in `memories_ui`, `help.rs`, which has to say the same.
+/// Without Control and Command.
 fn key(key: &WinitKey, shift: bool) -> Option<Key> {
+    memories_ui::key_for(stroke(key)?, shift, false)
+}
+
+/// The name that the table of `memories_ui` has for a key: its character, or a word.
+fn stroke(key: &WinitKey) -> Option<&str> {
     Some(match key {
+        WinitKey::Character(text) => text,
         WinitKey::Named(named) => match named {
-            NamedKey::ArrowLeft if shift => Key::Tilt(false),
-            NamedKey::ArrowRight if shift => Key::Tilt(true),
-            NamedKey::ArrowLeft => Key::Left,
-            NamedKey::ArrowRight => Key::Right,
-            NamedKey::ArrowUp => Key::Up,
-            NamedKey::ArrowDown => Key::Down,
-            NamedKey::Home => Key::Home,
-            NamedKey::Escape | NamedKey::BrowserBack => Key::Escape,
-            NamedKey::Enter => Key::Enter,
-            NamedKey::Space => Key::Space,
-            NamedKey::Tab => Key::Tab(shift),
-            NamedKey::ContextMenu => Key::Menu,
-            NamedKey::F10 if shift => Key::Menu,
-            NamedKey::Backspace => Key::Backspace,
-            NamedKey::Delete => Key::Remove,
-            NamedKey::F1 => Key::Help,
-            NamedKey::F2 => Key::Rename,
-            NamedKey::F3 => Key::Debug,
-            NamedKey::F4 => Key::Profile,
-            NamedKey::F5 => Key::Slides,
-            NamedKey::F6 => Key::Map,
-            NamedKey::F7 => Key::People,
-            NamedKey::F8 => Key::Sort,
-            NamedKey::F11 => Key::Fullscreen,
-            _ => return None,
-        },
-        WinitKey::Character(text) => match text.as_str() {
-            "+" | "=" => Key::Plus,
-            "-" => Key::Minus,
-            "g" | "G" => Key::AddToGroup,
-            "e" | "E" => Key::Eyes,
-            "k" | "K" => Key::Keywords,
-            // The key with the tilde, with or without shift. On some keyboards it waits
-            // for another letter, so there are others.
-            "`" | "~" | "/" => Key::Search,
-            "s" | "S" | "l" | "L" => Key::Select,
-            "t" | "T" => Key::Timeline,
-            "r" => Key::Turn(true),
-            "R" => Key::Turn(false),
-            "c" | "C" => Key::Edit,
-            "b" | "B" => Key::Original,
-            "a" | "A" => Key::Slides,
-            "w" | "W" => Key::Map,
-            "q" | "Q" => Key::Sort,
-            "p" | "P" => Key::Flag(true),
-            "x" | "X" => Key::Flag(false),
-            digit if digit.len() == 1 && digit.as_bytes()[0].is_ascii_digit() => {
-                Key::Digit(digit.as_bytes()[0] - b'0')
-            }
-            "," => Key::Settings,
-            "o" | "O" => Key::AddFolder,
-            "d" | "D" => Key::FindDuplicates,
-            "m" | "M" => Key::Menu,
-            "f" | "F" => Key::Fullscreen,
+            NamedKey::ArrowLeft => "Left",
+            NamedKey::ArrowRight => "Right",
+            NamedKey::ArrowUp => "Up",
+            NamedKey::ArrowDown => "Down",
+            NamedKey::Home => "Home",
+            NamedKey::Escape => "Esc",
+            NamedKey::BrowserBack => "Back",
+            NamedKey::Enter => "Enter",
+            NamedKey::Space => "Space",
+            NamedKey::Tab => "Tab",
+            NamedKey::ContextMenu => "Menu",
+            NamedKey::Backspace => "Backspace",
+            NamedKey::Delete => "Delete",
+            NamedKey::F1 => "F1",
+            NamedKey::F2 => "F2",
+            NamedKey::F3 => "F3",
+            NamedKey::F4 => "F4",
+            NamedKey::F5 => "F5",
+            NamedKey::F6 => "F6",
+            NamedKey::F7 => "F7",
+            NamedKey::F8 => "F8",
+            NamedKey::F10 => "F10",
+            NamedKey::F11 => "F11",
             _ => return None,
         },
         _ => return None,
@@ -1975,30 +1927,21 @@ mod tests {
         );
     }
 
-    /// What the buttons say about their keys is true, and no key does two things.
     #[test]
-    fn the_keys_of_the_buttons_do_what_they_say() {
-        let letter = |text: &str| WinitKey::Character(text.to_lowercase().into());
-        let mut seen = std::collections::HashSet::new();
-        for (_, name, text, wanted) in memories_ui::TOOLBAR {
-            let found = match text.strip_prefix("Ctrl + ") {
-                Some(text) => tab_key(&letter(text), false),
-                None => key(
-                    &match text {
-                        "Home" => WinitKey::Named(NamedKey::Home),
-                        "F1" => WinitKey::Named(NamedKey::F1),
-                        "F5" => WinitKey::Named(NamedKey::F5),
-                        "F6" => WinitKey::Named(NamedKey::F6),
-                        "F7" => WinitKey::Named(NamedKey::F7),
-                        "F8" => WinitKey::Named(NamedKey::F8),
-                        other => letter(other),
-                    },
-                    false,
-                ),
-            };
-            assert_eq!(found, Some(wanted), "{name}: {text}");
-            assert!(seen.insert(text), "{text} is used twice");
-        }
+    fn keys_of_the_window_are_found_by_their_names() {
+        let named = |named| WinitKey::Named(named);
+        assert_eq!(key(&named(NamedKey::F1), false), Some(Key::Help));
+        assert_eq!(key(&named(NamedKey::F10), true), Some(Key::Menu));
+        assert_eq!(key(&named(NamedKey::F10), false), None);
+        assert_eq!(key(&named(NamedKey::Tab), true), Some(Key::Tab(true)));
+        assert_eq!(
+            tab_key(&named(NamedKey::Tab), true),
+            Some(Key::NextTab(true))
+        );
+        assert_eq!(
+            key(&named(NamedKey::ArrowRight), true),
+            Some(Key::Tilt(true))
+        );
     }
 }
 

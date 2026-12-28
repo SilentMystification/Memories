@@ -171,7 +171,7 @@ fn a_button_tells_its_name() {
     test.rest();
     assert_eq!(test.viewer.shown_name(), None);
     // Each button above the photos has a key, which does the same.
-    for (id, name, _, key) in memories_ui::TOOLBAR {
+    for (id, name, key) in memories_ui::TOOLBAR {
         let Some(rect) = test.viewer.target_rect(id.0) else {
             continue;
         };

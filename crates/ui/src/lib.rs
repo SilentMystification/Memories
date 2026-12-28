@@ -12,6 +12,7 @@ mod badges;
 mod bring;
 pub mod camera;
 mod choosing;
+mod commands;
 mod dialog;
 mod editor;
 mod finder;
@@ -57,6 +58,8 @@ mod welcome;
 pub mod widgets;
 pub mod workers;
 
+#[doc(hidden)]
+pub use commands::key_for;
 pub use gesture::{Input, Key, PointerKind};
 pub use notices::{Kind, Notice, SystemNotice};
 #[doc(hidden)]
@@ -66,8 +69,7 @@ pub use shared::{Absence, Shared};
 pub use start::{Stage, StartScreen};
 pub use stereo::Mode as StereoMode;
 pub use text::{Fonts, Missing, More};
-#[doc(hidden)]
-pub use toolbar::SHORTCUTS as TOOLBAR;
+pub use toolbar::BUTTONS as TOOLBAR;
 pub use viewer::{Action, Next, Viewer};
 
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
