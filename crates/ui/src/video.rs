@@ -13,11 +13,11 @@ use memories_gpu::{wgpu, Gpu};
 use memories_log::info;
 use std::path::PathBuf;
 
-const PLAY: Id = 1500;
-const TIME: Id = 1501;
-const MUTE: Id = 1502;
-const VOLUME: Id = 1503;
-const ELSEWHERE: Id = 1504;
+const PLAY: Id = crate::widgets::Id(1500);
+const TIME: Id = crate::widgets::Id(1501);
+const MUTE: Id = crate::widgets::Id(1502);
+const VOLUME: Id = crate::widgets::Id(1503);
+const ELSEWHERE: Id = crate::widgets::Id(1504);
 
 /// Logical pixels.
 const PADDING: f32 = 8.0;

@@ -17,9 +17,9 @@ const ROW: f32 = 60.0;
 const OPENING: f64 = 0.2;
 
 /// Identifiers of the controls.
-const CLOSE: Id = 3200;
-const CHOICES: Id = 3201;
-const PLACE: Id = 3204;
+const CLOSE: Id = crate::widgets::Id(3200);
+const CHOICES: Id = crate::widgets::Id(3201);
+const PLACE: Id = crate::widgets::Id(3204);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Way {
@@ -181,7 +181,7 @@ impl Arrival {
         let mut answer = None;
         for (i, (way, label, note)) in ways.iter().enumerate() {
             let rect = Rect::new(left, y, inner, row);
-            if ui.choice(CHOICES + i as Id, rect, label, note) {
+            if ui.choice(CHOICES + i as u64, rect, label, note) {
                 answer = Some(match way {
                     Way::Bring(how) => Answer::Bring(self.paths.clone(), *how),
                     Way::Lightroom(linked) => Answer::Lightroom(self.paths[0].clone(), *linked),

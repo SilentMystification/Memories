@@ -12,7 +12,7 @@ use memories_gpu::{wgpu, Gpu};
 use std::collections::HashMap;
 
 /// The first of three buttons.
-const EYES: Id = 1120;
+const EYES: Id = crate::widgets::Id(1120);
 /// Logical pixels: of each button, and around them.
 const WIDTH: f32 = 72.0;
 const PADDING: f32 = 5.0;

@@ -7,11 +7,11 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{month_start, Criterion, Scene, Timeline};
 
-pub const BAR: Id = 1600;
-const EARLIER: Id = 1601;
-const LATER: Id = 1602;
-const ONLY: Id = 1603;
-const CLEAR: Id = 1604;
+pub const BAR: Id = crate::widgets::Id(1600);
+const EARLIER: Id = crate::widgets::Id(1601);
+const LATER: Id = crate::widgets::Id(1602);
+const ONLY: Id = crate::widgets::Id(1603);
+const CLEAR: Id = crate::widgets::Id(1604);
 
 /// Logical pixels. The columns are above the years, and what is marked above both.
 const COLUMNS: f32 = 38.0;

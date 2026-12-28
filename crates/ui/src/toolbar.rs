@@ -10,30 +10,30 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Key, Point, Rect};
 use memories_engine::CAN_REMOVE;
 
-const SETTINGS: Id = 900;
-const ADD_FOLDER: Id = 901;
-const SHOW_ALL: Id = 902;
-const LEAVE_DUPLICATES: Id = 904;
-const REVIEW: Id = 1412;
-const RESOLVE: Id = 1445;
+const SETTINGS: Id = crate::widgets::Id(900);
+const ADD_FOLDER: Id = crate::widgets::Id(901);
+const SHOW_ALL: Id = crate::widgets::Id(902);
+const LEAVE_DUPLICATES: Id = crate::widgets::Id(904);
+const REVIEW: Id = crate::widgets::Id(1412);
+const RESOLVE: Id = crate::widgets::Id(1445);
 /// One for each term of the search.
-pub const TERMS: Id = 1900;
+pub const TERMS: Id = crate::widgets::Id(1900);
 const MOST_TERMS: usize = 20;
-const SEARCH: Id = 1100;
-const CHOOSE: Id = 1101;
-const CHOSEN: Id = 1102;
-const LEAVE_SEARCH: Id = 1103;
-const HELP: Id = 1110;
-pub const TIMELINE: Id = 1609;
-pub const SLIDES: Id = 4310;
-pub const MAP: Id = 4311;
-pub const SORT: Id = 4312;
+const SEARCH: Id = crate::widgets::Id(1100);
+const CHOOSE: Id = crate::widgets::Id(1101);
+const CHOSEN: Id = crate::widgets::Id(1102);
+const LEAVE_SEARCH: Id = crate::widgets::Id(1103);
+const HELP: Id = crate::widgets::Id(1110);
+pub const TIMELINE: Id = crate::widgets::Id(1609);
+pub const SLIDES: Id = crate::widgets::Id(4310);
+pub const MAP: Id = crate::widgets::Id(4311);
+pub const SORT: Id = crate::widgets::Id(4312);
 /// One for each of [`Way::ALL`], and then what else there is below the button.
-const WAYS: Id = 4320;
-const MINUS: Id = 4324;
-const ALL: Id = 4325;
-const INVERT: Id = 4326;
-const PEOPLE: Id = 4327;
+const WAYS: Id = crate::widgets::Id(4320);
+const MINUS: Id = crate::widgets::Id(4324);
+const ALL: Id = crate::widgets::Id(4325);
+const INVERT: Id = crate::widgets::Id(4326);
+const PEOPLE: Id = crate::widgets::Id(4327);
 
 /// What each button is called, and the key that does the same. The app knows the keys, and a
 /// test there compares them with this.
@@ -373,7 +373,7 @@ impl Toolbar<'_> {
         let ways = Way::ALL.into_iter().zip(icons).enumerate();
         let ways = ways.map(|(i, (way, icon))| {
             (
-                WAYS + i as Id,
+                WAYS + i as u64,
                 icon,
                 "",
                 self.way == Some(way),
@@ -499,7 +499,7 @@ impl Toolbar<'_> {
             }
             let wide = wide.min(most);
             let rect = Rect::new(x, line.y, wide, line.h);
-            let (clicked, reaction) = ui.target(TERMS + i as Id, rect);
+            let (clicked, reaction) = ui.target(TERMS + i as u64, rect);
             let chip = Rect::new(x, line.y + 6.0 * s, wide, line.h - 12.0 * s);
             let fill = mix(ui.theme.surface, ui.theme.ink, 0.10 * reaction.max(0.0));
             ui.shapes.rounded(chip, 9.0 * s, fill);

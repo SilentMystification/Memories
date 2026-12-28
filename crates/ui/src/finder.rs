@@ -26,16 +26,16 @@ const GAP: f32 = 8.0;
 const HIGHEST: f32 = 0.85;
 
 /// The button. The slider has the next number.
-const LOCATION: Id = 15;
-const TRIP: Id = 17;
-const IMPORT: Id = 18;
-const BURSTS: Id = 43;
-const STARS: Id = 1130;
-const COLORS: Id = 1140;
-const FLAGS: Id = 1150;
-const ON_THIS_DAY: Id = 1650;
-const CLOSE: Id = 1155;
-const CLEAR: Id = 1156;
+const LOCATION: Id = crate::widgets::Id(15);
+const TRIP: Id = crate::widgets::Id(17);
+const IMPORT: Id = crate::widgets::Id(18);
+const BURSTS: Id = crate::widgets::Id(43);
+const STARS: Id = crate::widgets::Id(1130);
+const COLORS: Id = crate::widgets::Id(1140);
+const FLAGS: Id = crate::widgets::Id(1150);
+const ON_THIS_DAY: Id = crate::widgets::Id(1650);
+const CLOSE: Id = crate::widgets::Id(1155);
+const CLEAR: Id = crate::widgets::Id(1156);
 
 /// Words that say whether a photo was picked or rejected, or has no stars.
 const FLAG_WORDS: [(&str, &str); 3] = [
@@ -308,7 +308,7 @@ fn filters(ui: &mut Widgets, column: &mut Column, text: &str, snapshot: &Snapsho
         let x = column.left + i as f32 * (cell + gap);
         let on = has(text, word);
         let rect = Rect::new(x, column.y, cell, target);
-        if ui.button(FLAGS + i as Id, rect, None, name, on) {
+        if ui.button(FLAGS + i as u64, rect, None, name, on) {
             // A photo cannot be picked and rejected.
             let old = |other: &str| match i {
                 2 => other.eq_ignore_ascii_case(word),
@@ -357,7 +357,7 @@ fn grouping(
     let cell = (width - gap * (columns - 1) as f32) / columns as f32;
     // Groups and tags of the user work like all others.
     let fields = snapshot.fields.fields.iter();
-    let own = fields.map(|field| (100 + field.id as Id, Criterion::Field(field.id)));
+    let own = fields.map(|field| (Id(100) + field.id as u64, Criterion::Field(field.id)));
     // One button for location. The slider below says how fine it is.
     let is_place = |criterion: &Criterion| matches!(criterion, Criterion::Location(_));
     let place = preferences.criteria.iter().find(|c| is_place(c)).copied();
@@ -367,7 +367,10 @@ fn grouping(
     );
     let trip = (TRIP, Criterion::Trip);
     let import = (IMPORT, Criterion::Import);
-    let usual = (10..).zip(Criterion::ALL).chain([location, trip, import]);
+    let usual = (10..)
+        .map(Id)
+        .zip(Criterion::ALL)
+        .chain([location, trip, import]);
     let all: Vec<(Id, Criterion)> = usual.chain(own).collect();
     for (i, &(id, criterion)) in all.iter().enumerate() {
         let rect = Rect::new(

@@ -10,12 +10,12 @@ use memories_engine::{
     import_label, next_import, overview, time_text, Came, ImportGroup, PhotoId, Snapshot,
 };
 
-pub const CLOSE: Id = 4200;
+pub const CLOSE: Id = crate::widgets::Id(4200);
 /// The import before, and the next one.
-pub const OTHER: Id = 4201;
-pub const ALONE: Id = 4203;
+pub const OTHER: Id = crate::widgets::Id(4201);
+pub const ALONE: Id = crate::widgets::Id(4203);
 /// For each card: show, camera, date.
-pub const CARDS: Id = 4210;
+pub const CARDS: Id = crate::widgets::Id(4210);
 
 /// Logical pixels.
 const WIDTH: f32 = 400.0;
@@ -155,7 +155,7 @@ impl Arrivals {
                 right -= target + gap;
                 let rect = Rect::new(right, top, target, target);
                 let name = ["Earlier import", "Later import"][i];
-                if self.others[i] && ui.called(name).icon_button(OTHER + i as Id, rect, icon) {
+                if self.others[i] && ui.called(name).icon_button(OTHER + i as u64, rect, icon) {
                     wish = Some(Wish::Other(i == 1));
                 }
             }
@@ -194,7 +194,7 @@ impl Arrivals {
             }
             let row = Rect::new(x, y + height - gap - target, inner, target);
             let each = (inner - 2.0 * gap) / 3.0;
-            let id = CARDS + 3 * i as Id;
+            let id = CARDS + 3 * i as u64;
             let part = |n: usize| Rect::new(x + n as f32 * (each + gap), row.y, each, target);
             if ui.button(id, part(0), None, "Show", false) {
                 wish = Some(Wish::Show(name.to_owned(), group.photos.clone()));

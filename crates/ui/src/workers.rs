@@ -12,7 +12,7 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 
 /// Unfolds it, or folds it up.
-pub const WORKERS: Id = 1520;
+pub const WORKERS: Id = crate::widgets::Id(1520);
 
 /// Logical pixels.
 pub const WIDTH: f32 = 340.0;

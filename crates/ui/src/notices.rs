@@ -54,22 +54,22 @@ const EDGE: f32 = 6.0;
 const EDGES: usize = 2;
 /// With so many cards, one button closes all.
 const MANY: usize = 2;
-const DISMISS_ALL: Id = FIRST - 1;
+const DISMISS_ALL: Id = Id(FIRST.0 - 1);
 /// The button that opens the shelf.
-const SHELF: Id = FIRST - 2;
+const SHELF: Id = Id(FIRST.0 - 2);
 /// Below that: one button for each kind, which dismisses all of it.
-const OF_KIND: Id = FIRST - 3;
+const OF_KIND: Id = Id(FIRST.0 - 3);
 /// Identifier of the first close button.
-const FIRST: Id = 1 << 40;
+const FIRST: Id = crate::widgets::Id(1 << 40);
 /// Added to that for the switch that silences a notice.
-const SILENCE: Id = 1 << 32;
+const SILENCE: u64 = 1 << 32;
 /// Added to that for the button that shows what a notice is about.
-const SHOW: Id = 1 << 33;
+const SHOW: u64 = 1 << 33;
 /// Added to that for the answers about a camera.
-const ALWAYS: Id = 1 << 34;
-const IGNORE: Id = 1 << 35;
+const ALWAYS: u64 = 1 << 34;
+const IGNORE: u64 = 1 << 35;
 /// Added to that for the button that copies the text.
-const COPY: Id = 1 << 36;
+const COPY: u64 = 1 << 36;
 /// Seconds for which that button says that it is done.
 pub(crate) const COPIED: f64 = 1.5;
 
@@ -1171,7 +1171,7 @@ impl Notices {
             let x = view.x + gap + (i % 2) as f32 * (half + gap);
             let rect = Rect::new(x, y + (i / 2) as f32 * (target + gap), half, target);
             let label = format!("Dismiss {}", kind.plural());
-            if ui.button(OF_KIND - i as Id, rect, None, &label, false) {
+            if ui.button(OF_KIND - i as u64, rect, None, &label, false) {
                 out.kind = Some(*kind);
             }
         }
@@ -1495,7 +1495,7 @@ fn read_card(line: &str) -> Option<Card> {
     let note = read(parts.next()?)?;
     let names = read(parts.next()?)?;
     let names = names.lines().map(str::to_owned).collect();
-    let mut card = Card::new(0, topic, Notice { kind, title, note }, names);
+    let mut card = Card::new(Id(0), topic, Notice { kind, title, note }, names);
     card.seen = seen;
     if topic == Topic::Damage {
         card.more = Some(Offer::Search("is:damaged"));

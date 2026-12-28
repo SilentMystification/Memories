@@ -11,7 +11,7 @@ const WIDTH: f32 = 400.0;
 const PADDING: f32 = 20.0;
 const GAP: f32 = 8.0;
 const ROW: f32 = 34.0;
-const CLOSE: Id = 1111;
+const CLOSE: Id = crate::widgets::Id(1111);
 
 type Rows = &'static [(&'static [&'static str], &'static str)];
 

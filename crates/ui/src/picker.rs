@@ -32,10 +32,10 @@ const MOST_LENSES: usize = 50;
 const OPENING: f64 = 0.2;
 
 /// Identifiers of the controls.
-const CLOSE: Id = 3000;
-const FIELD: Id = 3001;
-const ROWS: Id = 3010;
-const KEYS: Id = 3100;
+const CLOSE: Id = crate::widgets::Id(3000);
+const FIELD: Id = crate::widgets::Id(3001);
+const ROWS: Id = crate::widgets::Id(3010);
+const KEYS: Id = crate::widgets::Id(3100);
 /// Longest text that can be typed, in characters.
 const LONGEST: usize = 80;
 
@@ -1241,7 +1241,7 @@ impl Picker {
                 y += DIVIDER * s;
             }
             let rect = Rect::new(left, y, inner, row);
-            let id = ROWS + i as Id;
+            let id = ROWS + i as u64;
             let clicked = if rename {
                 let saving = !matches!(self.purpose, Purpose::Rename(_));
                 let label = if saving { "Save" } else { "Rename" };
@@ -1323,16 +1323,16 @@ impl Picker {
                 letter
             };
             let label = letter.to_string();
-            if ui.button(KEYS + i as Id, place(i), None, &label, false) {
+            if ui.button(KEYS + i as u64, place(i), None, &label, false) {
                 typed = Some(label);
             }
         }
         let count = letters.chars().count();
-        if ui.button(KEYS + count as Id, place(count), None, "␣", false) {
+        if ui.button(KEYS + count as u64, place(count), None, "␣", false) {
             typed = Some(" ".into());
         }
         let erase = place(count + 1);
-        if ui.icon_button(KEYS + count as Id + 1, erase, Icon::Erase) {
+        if ui.icon_button(KEYS + count as u64 + 1, erase, Icon::Erase) {
             self.erase(known);
         }
         if let Some(text) = typed {

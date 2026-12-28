@@ -12,20 +12,20 @@ use crate::{Point, Rect};
 use memories_engine::{fields, PhotoId, Scene};
 use std::collections::HashSet;
 
-pub const CLOSE: Id = 4500;
-const BACK: Id = 4501;
-const NEXT: Id = 4502;
-const PICK: Id = 4503;
-const REJECT: Id = 4504;
+pub const CLOSE: Id = crate::widgets::Id(4500);
+const BACK: Id = crate::widgets::Id(4501);
+const NEXT: Id = crate::widgets::Id(4502);
+const PICK: Id = crate::widgets::Id(4503);
+const REJECT: Id = crate::widgets::Id(4504);
 /// Between stars and groups.
-const NUMBERS: Id = 4505;
-const NEW_GROUP: Id = 4506;
-const SKIP: Id = 4507;
-const SHOW_PICKED: Id = 4508;
-const SHOW_REJECTED: Id = 4509;
-const AGAIN: Id = 4510;
+const NUMBERS: Id = crate::widgets::Id(4505);
+const NEW_GROUP: Id = crate::widgets::Id(4506);
+const SKIP: Id = crate::widgets::Id(4507);
+const SHOW_PICKED: Id = crate::widgets::Id(4508);
+const SHOW_REJECTED: Id = crate::widgets::Id(4509);
+const AGAIN: Id = crate::widgets::Id(4510);
 /// One for each number.
-const TARGETS: Id = 4520;
+const TARGETS: Id = crate::widgets::Id(4520);
 
 const OPENING: f64 = 0.2;
 /// Seconds for a photo to go away.
@@ -540,7 +540,7 @@ impl Sorter {
                     .iter()
                     .any(|value| value.name == *name && value.photos.binary_search(&photo).is_ok());
                 ui.surface(rect, 12.0);
-                if ui.button(TARGETS + n as Id, rect, None, &text, inside) {
+                if ui.button(TARGETS + n as u64, rect, None, &text, inside) {
                     act = self.number(n as u8 + 1);
                 }
                 x += each + gap;
@@ -562,7 +562,7 @@ impl Sorter {
                 let rect = Rect::new(x, row(1.0), target, target);
                 ui.surface(rect, 12.0);
                 let given = mark.stars as usize > n;
-                if ui.button(TARGETS + n as Id, rect, None, "★", given) {
+                if ui.button(TARGETS + n as u64, rect, None, "★", given) {
                     act = self.number(n as u8 + 1);
                 }
                 x += target + gap;

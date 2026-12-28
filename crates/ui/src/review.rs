@@ -15,22 +15,22 @@ use std::sync::Arc;
 const OPENING: f64 = 0.2;
 const PICTURES: f64 = 0.15;
 
-const CLOSE: Id = 1400;
-const BACK: Id = 1401;
-const NEXT: Id = 1402;
-const SKIP: Id = 1403;
+const CLOSE: Id = crate::widgets::Id(1400);
+const BACK: Id = crate::widgets::Id(1401);
+const NEXT: Id = crate::widgets::Id(1402);
+const SKIP: Id = crate::widgets::Id(1403);
 /// The files of this picture should go.
-const MARK: Id = 1404;
-const MOVE: Id = 1405;
-const IDENTICAL: Id = 1406;
-const STOP: Id = 1407;
+const MARK: Id = crate::widgets::Id(1404);
+const MOVE: Id = crate::widgets::Id(1405);
+const IDENTICAL: Id = crate::widgets::Id(1406);
+const STOP: Id = crate::widgets::Id(1407);
 /// Other files of the picture.
-const PAGE_BACK: Id = 1408;
-const PAGE_NEXT: Id = 1409;
-const LOOK: Id = 1410;
-const GO_ON: Id = 1411;
+const PAGE_BACK: Id = crate::widgets::Id(1408);
+const PAGE_NEXT: Id = crate::widgets::Id(1409);
+const LOOK: Id = crate::widgets::Id(1410);
+const GO_ON: Id = crate::widgets::Id(1411);
 /// One for each file that is visible.
-const FILES: Id = 1420;
+const FILES: Id = crate::widgets::Id(1420);
 const MOST_FILES: usize = 60;
 
 /// Logical pixels.
@@ -611,7 +611,7 @@ impl Reviewing {
                 color: version_color(ranks[file], ui.theme),
                 reason: picture.reason(file, &keep),
             };
-            if about.draw(ui, FILES + i as Id, card, beside, &mut self.places) {
+            if about.draw(ui, FILES + i as u64, card, beside, &mut self.places) {
                 act = Some(Act::Toggle(file));
             }
         }

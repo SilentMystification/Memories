@@ -154,73 +154,73 @@ pub enum Choice {
 }
 
 /// Identifiers of the entries.
-const PHOTO: Id = 910;
-const PHOTO_WINDOW: Id = 911;
-const DETAILS: Id = 912;
-const GROUP: Id = 913;
-const GROUP_WINDOW: Id = 914;
-const COPIES: Id = 915;
-const REVIEW: Id = 1413;
-const ASSIGN_PHOTO: Id = 916;
-const ASSIGN_GROUP: Id = 917;
-const RENAME: Id = 918;
-pub const NEST: Id = 1720;
-pub const MERGE_GROUP: Id = 1729;
-pub const MERGES: Id = 1733;
-pub const FACES: Id = 1734;
-pub const COPY_TEXT: Id = 1736;
-pub const COPY_FILES: Id = 1737;
-pub const COPY_JPEG: Id = 1738;
-pub const GO_TO_FILE: Id = 1739;
-pub const COPY_PATH: Id = 1718;
-pub const COPY_FOLDER: Id = 1719;
+const PHOTO: Id = crate::widgets::Id(910);
+const PHOTO_WINDOW: Id = crate::widgets::Id(911);
+const DETAILS: Id = crate::widgets::Id(912);
+const GROUP: Id = crate::widgets::Id(913);
+const GROUP_WINDOW: Id = crate::widgets::Id(914);
+const COPIES: Id = crate::widgets::Id(915);
+const REVIEW: Id = crate::widgets::Id(1413);
+const ASSIGN_PHOTO: Id = crate::widgets::Id(916);
+const ASSIGN_GROUP: Id = crate::widgets::Id(917);
+const RENAME: Id = crate::widgets::Id(918);
+pub const NEST: Id = crate::widgets::Id(1720);
+pub const MERGE_GROUP: Id = crate::widgets::Id(1729);
+pub const MERGES: Id = crate::widgets::Id(1733);
+pub const FACES: Id = crate::widgets::Id(1734);
+pub const COPY_TEXT: Id = crate::widgets::Id(1736);
+pub const COPY_FILES: Id = crate::widgets::Id(1737);
+pub const COPY_JPEG: Id = crate::widgets::Id(1738);
+pub const GO_TO_FILE: Id = crate::widgets::Id(1739);
+pub const COPY_PATH: Id = crate::widgets::Id(1718);
+pub const COPY_FOLDER: Id = crate::widgets::Id(1719);
 /// One for each file, after that for all.
-pub const FILES: Id = 1760;
+pub const FILES: Id = crate::widgets::Id(1760);
 /// More of them do not fit.
 const MOST_FILES: usize = 12;
-const MORE: Id = 1724;
-pub const BRACKET: Id = 1721;
-pub const MERGE: Id = 1722;
-const DELETE: Id = 919;
-const PHOTO_TAB: Id = 908;
-const GROUP_TAB: Id = 909;
+const MORE: Id = crate::widgets::Id(1724);
+pub const BRACKET: Id = crate::widgets::Id(1721);
+pub const MERGE: Id = crate::widgets::Id(1722);
+const DELETE: Id = crate::widgets::Id(919);
+const PHOTO_TAB: Id = crate::widgets::Id(908);
+const GROUP_TAB: Id = crate::widgets::Id(909);
 /// One for each level of groups.
-const UNASSIGN: Id = 920;
-const STARS: Id = 930;
-const COLORS: Id = 940;
-const TAG_PHOTO: Id = 950;
-const TAG_GROUP: Id = 951;
-const PICK: Id = 952;
-const REJECT: Id = 953;
-const BURST: Id = 954;
-pub const BURST_TOP: Id = 1735;
+const UNASSIGN: Id = crate::widgets::Id(920);
+const STARS: Id = crate::widgets::Id(930);
+const COLORS: Id = crate::widgets::Id(940);
+const TAG_PHOTO: Id = crate::widgets::Id(950);
+const TAG_GROUP: Id = crate::widgets::Id(951);
+const PICK: Id = crate::widgets::Id(952);
+const REJECT: Id = crate::widgets::Id(953);
+const BURST: Id = crate::widgets::Id(954);
+pub const BURST_TOP: Id = crate::widgets::Id(1735);
 /// One for each format.
-const EXPORT: Id = 956;
+const EXPORT: Id = crate::widgets::Id(956);
 /// One for each keyword of the photo, then of the group.
-const KEYWORDS: Id = 960;
-pub const SLIDES: Id = 1730;
-pub const ON_MAP: Id = 1731;
-pub const SORT: Id = 1732;
+const KEYWORDS: Id = crate::widgets::Id(960);
+pub const SLIDES: Id = crate::widgets::Id(1730);
+pub const ON_MAP: Id = crate::widgets::Id(1731);
+pub const SORT: Id = crate::widgets::Id(1732);
 /// One for each color of a title.
-const GROUP_COLOR: Id = 1740;
-pub const EDIT: Id = 1710;
-pub const COPY_EDIT: Id = 1711;
-pub const PASTE_EDIT: Id = 1712;
-pub const RESET_EDIT: Id = 1713;
-pub const CORRECT_LENS: Id = 1723;
-pub const LENS: Id = 1725;
-pub const FIND_ORIGINAL: Id = 1728;
-pub const NOTE: Id = 1726;
-pub const STATUS: Id = 1727;
-pub const CORRECT_TIME: Id = 1791;
-pub const GROUP_TIME: Id = 1793;
-pub const WRITE_TIME: Id = 1792;
-pub const DEVICE_NAME: Id = 1790;
+const GROUP_COLOR: Id = crate::widgets::Id(1740);
+pub const EDIT: Id = crate::widgets::Id(1710);
+pub const COPY_EDIT: Id = crate::widgets::Id(1711);
+pub const PASTE_EDIT: Id = crate::widgets::Id(1712);
+pub const RESET_EDIT: Id = crate::widgets::Id(1713);
+pub const CORRECT_LENS: Id = crate::widgets::Id(1723);
+pub const LENS: Id = crate::widgets::Id(1725);
+pub const FIND_ORIGINAL: Id = crate::widgets::Id(1728);
+pub const NOTE: Id = crate::widgets::Id(1726);
+pub const STATUS: Id = crate::widgets::Id(1727);
+pub const CORRECT_TIME: Id = crate::widgets::Id(1791);
+pub const GROUP_TIME: Id = crate::widgets::Id(1793);
+pub const WRITE_TIME: Id = crate::widgets::Id(1792);
+pub const DEVICE_NAME: Id = crate::widgets::Id(1790);
 /// Turn left and right, flip sideways and over.
-pub const TURNS: Id = 1714;
-const CLOCK: Id = 1700;
-const GROUP_CLOCK: Id = 1701;
-const GROUP_KEYWORDS: Id = 970;
+pub const TURNS: Id = crate::widgets::Id(1714);
+const CLOCK: Id = crate::widgets::Id(1700);
+const GROUP_CLOCK: Id = crate::widgets::Id(1701);
+const GROUP_KEYWORDS: Id = crate::widgets::Id(970);
 /// More of them are only in the details, or the menu would fill the window.
 const MOST_KEYWORDS: usize = 4;
 const FORMATS: [ExportFormat; 2] = [ExportFormat::Jpeg, ExportFormat::Png];
@@ -290,7 +290,7 @@ impl Menu {
                 Some(folder) => format!("{folder} / {own}, {}", bytes(*size)),
                 None => format!("{own}, {}", bytes(*size)),
             };
-            let id = FILES + 1 + i as Id;
+            let id = FILES + 1 + i as u64;
             entries.push(Entry::Button(id, label, Choice::CopyFile(Some(i))));
         }
         Self {
@@ -503,7 +503,7 @@ impl Menu {
                 }
             }
             if CAN_EXPORT && !video {
-                for (id, format) in (EXPORT..).zip(FORMATS) {
+                for (id, format) in (0..).map(|i| EXPORT + i).zip(FORMATS) {
                     let label = format!("Export {what} as {}", format.name());
                     add(id, &label, Choice::ExportPhoto(index, format));
                 }
@@ -519,12 +519,15 @@ impl Menu {
             for (level, value) in around.filter(|_| many < 2).enumerate() {
                 let name = scene.snapshot.fields.value(value).map(|v| v.name.as_str());
                 let label = format!("Remove from {}", name.unwrap_or_default());
-                let id = UNASSIGN + level as Id;
+                let id = UNASSIGN + level as u64;
                 add(id, &label, Choice::Unassign(index, value));
             }
             if index < scene.layout.photos.len() {
                 let keywords = scene.keywords(index).into_iter().filter(|_| many < 2);
-                for (id, value) in (KEYWORDS..).zip(keywords.take(MOST_KEYWORDS)) {
+                for (id, value) in (0..)
+                    .map(|i| KEYWORDS + i)
+                    .zip(keywords.take(MOST_KEYWORDS))
+                {
                     let label = format!("# {}", value.name);
                     entries.push(Entry::Button(id, label, Choice::Keyword(value.id)));
                 }
@@ -565,7 +568,7 @@ impl Menu {
             }
             // Beside a photo, the menu is long enough without it.
             if CAN_EXPORT && photo.is_none() {
-                for (id, format) in (EXPORT..).zip(FORMATS) {
+                for (id, format) in (0..).map(|i| EXPORT + i).zip(FORMATS) {
                     let label = format!("Export {name} as {}", format.name());
                     add(id, label, Choice::ExportGroup(index, format));
                 }
@@ -574,7 +577,7 @@ impl Menu {
                 let label = format!("Keywords of {name}…");
                 add(TAG_GROUP, label, Choice::TagGroup(index));
                 let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
-                for (id, value) in (GROUP_KEYWORDS..).zip(keywords) {
+                for (id, value) in (0..).map(|i| GROUP_KEYWORDS + i).zip(keywords) {
                     add(id, format!("# {}", value.name), Choice::Keyword(value.id));
                 }
             }
@@ -746,7 +749,7 @@ impl Menu {
                     for (n, (icon, choice)) in all.into_iter().enumerate() {
                         let x = (rect.x + n as f32 * step).min(last);
                         let part = Rect::new(x, rect.y, wide, rect.h);
-                        if ui.icon_field(TURNS + n as Id, part, icon) {
+                        if ui.icon_field(TURNS + n as u64, part, icon) {
                             chosen = Some(choice);
                         }
                     }
@@ -771,7 +774,7 @@ impl Menu {
                     }
                 }
                 Entry::Title(value, color, first) => {
-                    let found = marks(ui, GROUP_COLOR + *first as Id, rect, area, |ui, n, at| {
+                    let found = marks(ui, GROUP_COLOR + *first as u64, rect, area, |ui, n, at| {
                         let n = *first as usize + n;
                         let line = if *color as usize == n + 1 {
                             3.0 * s
@@ -824,7 +827,7 @@ pub fn marks(
         // In a narrow column they reach into each other, but not out of the menu.
         let x = (left + n as f32 * step).min(inside.x + inside.w - wide);
         let place = Rect::new(x, rect.y, wide, side);
-        let (clicked, reaction) = ui.target(first + n as Id, place);
+        let (clicked, reaction) = ui.target(first + n as u64, place);
         let (moved, highlight) = ui.alive(place, reaction);
         let ink = alpha(ui.theme.ink, highlight);
         let back = Rect::new(

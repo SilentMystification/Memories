@@ -16,24 +16,24 @@ use std::sync::Arc;
 const OPENING: f64 = 0.2;
 const PICTURES: f64 = 0.15;
 
-pub const CLOSE: Id = 1750;
-pub const BACK: Id = 1751;
-pub const NEXT: Id = 1752;
-pub const SEPARATE: Id = 1753;
-pub const LEAD: Id = 1754;
-pub const UNDO: Id = 1755;
-pub const REMOVE: Id = 1757;
-pub const SAVE: Id = 1756;
-const PAGE_BACK: Id = 1758;
-const PAGE_NEXT: Id = 1759;
-const NONE: Id = 1760;
-const BRANCH_BACK: Id = 1761;
-const BRANCH_NEXT: Id = 1762;
+pub const CLOSE: Id = crate::widgets::Id(1750);
+pub const BACK: Id = crate::widgets::Id(1751);
+pub const NEXT: Id = crate::widgets::Id(1752);
+pub const SEPARATE: Id = crate::widgets::Id(1753);
+pub const LEAD: Id = crate::widgets::Id(1754);
+pub const UNDO: Id = crate::widgets::Id(1755);
+pub const REMOVE: Id = crate::widgets::Id(1757);
+pub const SAVE: Id = crate::widgets::Id(1756);
+const PAGE_BACK: Id = crate::widgets::Id(1758);
+const PAGE_NEXT: Id = crate::widgets::Id(1759);
+const NONE: Id = crate::widgets::Id(1760);
+const BRANCH_BACK: Id = crate::widgets::Id(1761);
+const BRANCH_NEXT: Id = crate::widgets::Id(1762);
 /// One for each group in the tree that is visible.
-pub const BRANCHES: Id = 1770;
+pub const BRANCHES: Id = crate::widgets::Id(1770);
 const MOST_BRANCHES: usize = 29;
 /// One for each photo that is visible.
-pub const PHOTOS: Id = 1800;
+pub const PHOTOS: Id = crate::widgets::Id(1800);
 const MOST_PHOTOS: usize = 90;
 
 /// Logical pixels.
@@ -549,7 +549,7 @@ impl Merges {
             // While photos are chosen, this is where they can go.
             let putting = !self.chosen.is_empty() && i != self.at && branch.depth < 2;
 
-            let (clicked, reaction) = ui.target(BRANCHES + (i - shown.start) as Id, rect);
+            let (clicked, reaction) = ui.target(BRANCHES + (i - shown.start) as u64, rect);
             let theme = ui.theme;
             ui.shapes.rounded(rect, 10.0 * s, theme.surface);
             let fill = alpha(theme.ink, 0.06 + 0.06 * reaction.max(0.0));
@@ -611,7 +611,7 @@ impl Merges {
                 size,
                 tall,
             );
-            let (clicked, reaction) = ui.target(PHOTOS + i as Id, card);
+            let (clicked, reaction) = ui.target(PHOTOS + i as u64, card);
             let chosen = self.chosen.contains(&photo);
             let theme = ui.theme;
             let fill = alpha(theme.ink, 0.05 + 0.06 * reaction.max(0.0));

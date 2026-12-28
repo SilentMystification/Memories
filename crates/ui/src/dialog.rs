@@ -25,11 +25,11 @@ pub const HOLD: f64 = 5.0;
 /// How dark it gets behind it.
 const VEIL: f32 = 0.35;
 
-const CLOSE: Id = 3000;
+const CLOSE: Id = crate::widgets::Id(3000);
 /// Two boxes below the buttons.
-const SKIP: Id = 3005;
-const BUTTONS: Id = 3010;
-const SWITCHES: Id = 3030;
+const SKIP: Id = crate::widgets::Id(3005);
+const BUTTONS: Id = crate::widgets::Id(3010);
+const SWITCHES: Id = crate::widgets::Id(3030);
 
 /// One of the ways to go on.
 #[derive(Clone, Debug, PartialEq)]
@@ -202,7 +202,7 @@ impl Dialog {
 
     /// The same for the button that has the focus.
     pub fn select_focused(&mut self, id: Option<Id>) {
-        let index = id.and_then(|id| id.checked_sub(BUTTONS));
+        let index = id.and_then(|id| id.0.checked_sub(BUTTONS.0));
         let index = index.map(|index| index as usize);
         if let Some(index) = index.filter(|index| *index < self.ask.buttons.len()) {
             self.selected = index;
@@ -307,7 +307,7 @@ impl Dialog {
         for (i, switch) in self.ask.switches.iter_mut().enumerate() {
             let rect = Rect::new(left, y, inner, row);
             if ui.toggle(
-                SWITCHES + i as Id,
+                SWITCHES + i as u64,
                 rect,
                 &switch.label,
                 &switch.note,
@@ -322,7 +322,7 @@ impl Dialog {
         for (i, button) in self.ask.buttons.iter().enumerate() {
             let rect = Rect::new(left, y, inner, row);
             if button.held {
-                let id = BUTTONS + i as Id;
+                let id = BUTTONS + i as u64;
                 self.holding = ui.interaction.pressed == Some(id);
                 let share = (self.held / HOLD).min(1.0);
                 let label = match share > 0.0 {
@@ -336,7 +336,7 @@ impl Dialog {
             } else if button.blocked {
                 ui.blocked_button(rect, &button.label);
             } else if ui.button(
-                BUTTONS + i as Id,
+                BUTTONS + i as u64,
                 rect,
                 None,
                 &button.label,
@@ -351,7 +351,7 @@ impl Dialog {
             for (i, skip) in [Skip::Session, Skip::Ever].into_iter().enumerate() {
                 let rect = Rect::new(left, y, inner, row);
                 let on = self.skip == Some(skip);
-                if ui.checkbox(SKIP + i as Id, rect, texts[i], on) {
+                if ui.checkbox(SKIP + i as u64, rect, texts[i], on) {
                     self.skip = (!on).then_some(skip);
                 }
                 y += row;

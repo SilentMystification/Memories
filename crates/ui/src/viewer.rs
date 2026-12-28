@@ -20,7 +20,7 @@ mod tools;
 mod touch;
 
 /// Below the open photo, if it was changed.
-pub const SHOW_ORIGINAL: crate::widgets::Id = 4065;
+pub const SHOW_ORIGINAL: crate::widgets::Id = crate::widgets::Id(4065);
 use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
@@ -91,14 +91,14 @@ const MARGIN: [f32; 2] = [24.0, 70.0];
 const MESSAGE_TIME: f64 = 8.0;
 /// An error is read more than once, and copied.
 const ERROR_TIME: f64 = 25.0;
-const COPY_MESSAGE: u64 = 1510;
+const COPY_MESSAGE: crate::widgets::Id = crate::widgets::Id(1510);
 /// The processor should need far less for a frame. Then it is in the log.
 const SLOW: Duration = Duration::from_millis(30);
 
 /// Identifiers of the floating buttons. The panel uses its own.
 /// Tabs count up from here.
-const TABS: u64 = 4000;
-const CLOSE_TAB: u64 = 3999;
+const TABS: crate::widgets::Id = crate::widgets::Id(4000);
+const CLOSE_TAB: crate::widgets::Id = crate::widgets::Id(3999);
 /// Height of the bar with the tabs, and least width of one, in logical pixels.
 const TAB_BAR: f32 = 60.0;
 const TAB_WIDTH: f32 = 120.0;

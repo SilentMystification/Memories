@@ -17,26 +17,26 @@ use std::sync::Arc;
 const OPENING: f64 = 0.2;
 const PICTURES: f64 = 0.15;
 
-pub const CLOSE: Id = 1900;
-pub const BACK: Id = 1901;
+pub const CLOSE: Id = crate::widgets::Id(1900);
+pub const BACK: Id = crate::widgets::Id(1901);
 /// The two lists between which one can change.
-pub const FIRST_TAB: Id = 1902;
-pub const SECOND_TAB: Id = 1903;
-const PAGE_BACK: Id = 1904;
-const PAGE_NEXT: Id = 1905;
-pub const NAME: Id = 1906;
-pub const YES: Id = 1907;
-pub const NO: Id = 1908;
-pub const IGNORE: Id = 1909;
-pub const LEAVE_OUT: Id = 1910;
-pub const NONE: Id = 1911;
-pub const PHOTOS: Id = 1912;
-pub const RENAME: Id = 1913;
-pub const SAME: Id = 1914;
-pub const MERGES: Id = 1915;
-pub const FETCH: Id = 1916;
+pub const FIRST_TAB: Id = crate::widgets::Id(1902);
+pub const SECOND_TAB: Id = crate::widgets::Id(1903);
+const PAGE_BACK: Id = crate::widgets::Id(1904);
+const PAGE_NEXT: Id = crate::widgets::Id(1905);
+pub const NAME: Id = crate::widgets::Id(1906);
+pub const YES: Id = crate::widgets::Id(1907);
+pub const NO: Id = crate::widgets::Id(1908);
+pub const IGNORE: Id = crate::widgets::Id(1909);
+pub const LEAVE_OUT: Id = crate::widgets::Id(1910);
+pub const NONE: Id = crate::widgets::Id(1911);
+pub const PHOTOS: Id = crate::widgets::Id(1912);
+pub const RENAME: Id = crate::widgets::Id(1913);
+pub const SAME: Id = crate::widgets::Id(1914);
+pub const MERGES: Id = crate::widgets::Id(1915);
+pub const FETCH: Id = crate::widgets::Id(1916);
 /// One for each picture that is visible.
-pub const TILES: Id = 2000;
+pub const TILES: Id = crate::widgets::Id(2000);
 const MOST_TILES: usize = 60;
 
 /// Logical pixels.
@@ -797,7 +797,7 @@ impl PeopleView {
                 }
                 Some(_) => (Some(self.shown()[index]), String::new(), String::new()),
             };
-            let (clicked, reaction) = ui.target(TILES + i as Id, tile);
+            let (clicked, reaction) = ui.target(TILES + i as u64, tile);
             let theme = ui.theme;
             let chosen = self.who.is_some() && face.is_some_and(|id| self.chosen.contains(&id));
             let fill = alpha(theme.ink, 0.05 + 0.06 * reaction.max(0.0));

@@ -15,7 +15,47 @@ pub const TARGET: f32 = 48.0;
 pub const LONG_NOTE: f32 = 72.0;
 
 /// Identifies a control between frames.
-pub type Id = u64;
+/// The number of a control, by which it is told apart from all others. Parts that have a
+/// control for each of several things count up from one number.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Id(pub u64);
+
+impl std::ops::Add<u64> for Id {
+    type Output = Id;
+
+    fn add(self, more: u64) -> Id {
+        Id(self.0 + more)
+    }
+}
+
+impl std::ops::Sub<u64> for Id {
+    type Output = Id;
+
+    fn sub(self, less: u64) -> Id {
+        Id(self.0 - less)
+    }
+}
+
+impl std::ops::AddAssign<u64> for Id {
+    fn add_assign(&mut self, more: u64) {
+        self.0 += more;
+    }
+}
+
+impl std::fmt::Display for Id {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// How far a control is from the first of its kind.
+impl std::ops::Sub for Id {
+    type Output = u64;
+
+    fn sub(self, first: Id) -> u64 {
+        self.0 - first.0
+    }
+}
 
 /// What the pointer and keyboard do to controls.
 #[derive(Default)]
@@ -697,7 +737,7 @@ impl<'a> Widgets<'a> {
             opacity: 0.4,
             ..Effect::NONE
         });
-        self.toggle(0, rect, label, note, on);
+        self.toggle(Id(0), rect, label, note, on);
         self.shapes.effect(Effect::NONE);
         self.inert = before;
     }

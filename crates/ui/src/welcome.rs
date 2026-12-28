@@ -19,13 +19,13 @@ const SIZE: f32 = 16.0;
 const LAST: f32 = 14.0;
 const LINE: f32 = 1.45;
 
-pub const FOLDER: Id = 903;
-pub const IMPORT: Id = 905;
-pub const DONE: Id = 906;
-pub const LIGHTROOM: Id = 907;
-pub const PLACE: Id = 1120;
-pub const AGAIN: Id = 1121;
-pub const NEW: Id = 1122;
+pub const FOLDER: Id = crate::widgets::Id(903);
+pub const IMPORT: Id = crate::widgets::Id(905);
+pub const DONE: Id = crate::widgets::Id(906);
+pub const LIGHTROOM: Id = crate::widgets::Id(907);
+pub const PLACE: Id = crate::widgets::Id(1120);
+pub const AGAIN: Id = crate::widgets::Id(1121);
+pub const NEW: Id = crate::widgets::Id(1122);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {

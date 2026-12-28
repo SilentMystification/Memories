@@ -18,11 +18,11 @@ use std::sync::Arc;
 const OPENING: f64 = 0.2;
 const PICTURES: f64 = 0.15;
 
-const CLOSE: Id = 1440;
-const BACK: Id = 1441;
-const NEXT: Id = 1442;
-const SAME: Id = 1443;
-const DIFFERENT: Id = 1444;
+const CLOSE: Id = crate::widgets::Id(1440);
+const BACK: Id = crate::widgets::Id(1441);
+const NEXT: Id = crate::widgets::Id(1442);
+const SAME: Id = crate::widgets::Id(1443);
+const DIFFERENT: Id = crate::widgets::Id(1444);
 
 /// Logical pixels.
 const PADDING: f32 = 12.0;

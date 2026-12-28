@@ -161,70 +161,90 @@ pub struct Panel {
 }
 
 /// Identifiers. Folders count up from here, three per folder.
-const FOLDERS: Id = 1 << 21;
+const FOLDERS: Id = crate::widgets::Id(1 << 21);
 /// The background that the user mixes, two buttons and three sliders.
-const OWN: Id = 36;
+const OWN: Id = crate::widgets::Id(36);
 /// Two buttons.
-const UNDO: Id = 44;
-const PROMPTS: Id = 60;
-const PLACE: Id = 46;
-const RECORD: Id = 48;
-const NOTICES: Id = 49;
+const UNDO: Id = crate::widgets::Id(44);
+const PROMPTS: Id = crate::widgets::Id(60);
+const PLACE: Id = crate::widgets::Id(46);
+const RECORD: Id = crate::widgets::Id(48);
+const NOTICES: Id = crate::widgets::Id(49);
 /// Two sliders.
-const LOG: Id = 56;
+const CLOSE: Id = Id(1);
+/// One for each theme, from here.
+const FIRST_THEME: Id = Id(20);
+const MOTION: Id = Id(25);
+const SYSTEM_NOTICES: Id = Id(26);
+const SHOW_HIDDEN: Id = Id(27);
+const DEBUG_OVERLAY: Id = Id(28);
+const SPACING: Id = Id(29);
+const SMALLER: Id = Id(30);
+const LARGER: Id = Id(31);
+const FONT: Id = Id(32);
+const FIRST_SETUP: Id = Id(33);
+const STILL: Id = Id(34);
+const BREATHING: Id = Id(35);
+const SMOOTH: Id = Id(42);
+const ADD_FOLDER: Id = Id(50);
+const RESCAN: Id = Id(51);
+const FIND_DUPLICATES: Id = Id(52);
+const IMPORT_PHOTOS: Id = Id(53);
+const IMPORT_LIGHTROOM: Id = Id(54);
+const LOG: Id = crate::widgets::Id(56);
 /// Fonts count up from here. The first stands for the usual one.
-const FONTS: Id = 1 << 20;
+const FONTS: Id = crate::widgets::Id(1 << 20);
 /// Catalogs of Lightroom count up from here.
-const LINKED: Id = 1 << 22;
+const LINKED: Id = crate::widgets::Id(1 << 22);
 /// So do backups.
-const BACKUPS: Id = 1 << 23;
+const BACKUPS: Id = crate::widgets::Id(1 << 23);
 /// More of them would only be in the way.
 const MOST_BACKUPS: usize = 6;
 /// Four buttons.
-const BACKUP: Id = 70;
+const BACKUP: Id = crate::widgets::Id(70);
 /// One for each of [`Tab::ALL`].
-const TABS: Id = 80;
+const TABS: Id = crate::widgets::Id(80);
 /// Two buttons and two sliders.
-const EXPORT: Id = 84;
-const EXPORT_CHANGES: Id = 4100;
-const ARRIVALS: Id = 4101;
-const SLIDES: Id = 4102;
-const MAP: Id = 4104;
-const SORT: Id = 4105;
-const ASK_CAMERAS: Id = 4106;
+const EXPORT: Id = crate::widgets::Id(84);
+const EXPORT_CHANGES: Id = crate::widgets::Id(4100);
+const ARRIVALS: Id = crate::widgets::Id(4101);
+const SLIDES: Id = crate::widgets::Id(4102);
+const MAP: Id = crate::widgets::Id(4104);
+const SORT: Id = crate::widgets::Id(4105);
+const ASK_CAMERAS: Id = crate::widgets::Id(4106);
 /// One for each device that is known.
-const CAMERAS: Id = 1 << 25;
-const MEMORY: Id = 88;
-const IMPORTS: Id = 89;
+const CAMERAS: Id = crate::widgets::Id(1 << 25);
+const MEMORY: Id = crate::widgets::Id(88);
+const IMPORTS: Id = crate::widgets::Id(89);
 /// One for each of [`ImportFolders::ALL`].
-const IMPORT_FOLDERS: Id = 4110;
-const CONSOLIDATE: Id = 1660;
-const RESOLVE: Id = 1661;
-const MERGES: Id = 1763;
-const FORGET: Id = 1764;
-const REMEMBER: Id = 1765;
-const UPDATES: Id = 1766;
-const UPDATE: Id = 1767;
-const PEOPLE: Id = 1768;
-const LIMIT: Id = 4340;
-const OLD_DATES: Id = 4345;
-const FACE_MODEL: Id = 1769;
-const FORGET_FACES: Id = 1662;
+const IMPORT_FOLDERS: Id = crate::widgets::Id(4110);
+const CONSOLIDATE: Id = crate::widgets::Id(1660);
+const RESOLVE: Id = crate::widgets::Id(1661);
+const MERGES: Id = crate::widgets::Id(1763);
+const FORGET: Id = crate::widgets::Id(1764);
+const REMEMBER: Id = crate::widgets::Id(1765);
+const UPDATES: Id = crate::widgets::Id(1766);
+const UPDATE: Id = crate::widgets::Id(1767);
+const PEOPLE: Id = crate::widgets::Id(1768);
+const LIMIT: Id = crate::widgets::Id(4340);
+const OLD_DATES: Id = crate::widgets::Id(4345);
+const FACE_MODEL: Id = crate::widgets::Id(1769);
+const FORGET_FACES: Id = crate::widgets::Id(1662);
 /// One for each of [`FACE_MODELS`].
-const CHOOSE_MODEL: Id = 4330;
-const TIMELINE: Id = 1610;
+const CHOOSE_MODEL: Id = crate::widgets::Id(4330);
+const TIMELINE: Id = crate::widgets::Id(1610);
 /// One for each screen.
-const SCREENS: Id = 1670;
+const SCREENS: Id = crate::widgets::Id(1670);
 /// The list, and one for each card in it.
-const DRAWING: Id = 1 << 24;
+const DRAWING: Id = crate::widgets::Id(1 << 24);
 /// One for each card.
-const COMPUTING: Id = DRAWING + 1000;
-const TEXTS: Id = 1665;
-const FORGET_TEXTS: Id = 1667;
-const LOOKS: Id = 1672;
-const LOOK_MODEL: Id = 1673;
-const FORGET_LOOKS: Id = 1674;
-const CHOOSE_LOOK_MODEL: Id = 4360;
+const COMPUTING: Id = Id(DRAWING.0 + 1000);
+const TEXTS: Id = crate::widgets::Id(1665);
+const FORGET_TEXTS: Id = crate::widgets::Id(1667);
+const LOOKS: Id = crate::widgets::Id(1672);
+const LOOK_MODEL: Id = crate::widgets::Id(1673);
+const FORGET_LOOKS: Id = crate::widgets::Id(1674);
+const CHOOSE_LOOK_MODEL: Id = crate::widgets::Id(4360);
 
 /// For downloads, rounded up.
 fn megabytes(bytes: u64) -> u64 {
@@ -328,7 +348,7 @@ impl Panel {
         let close = Rect::new(left + width - target, above + gap, target, target);
         if ui
             .called("Close the settings")
-            .icon_button(1, close, Icon::Close)
+            .icon_button(CLOSE, close, Icon::Close)
         {
             change = Some(Change::Close);
         }
@@ -339,7 +359,7 @@ impl Panel {
         for (i, tab) in Tab::ALL.into_iter().enumerate() {
             let x = left + i as f32 * (wide + gap);
             let rect = Rect::new(x, above + target + 2.0 * gap, wide, target);
-            if tab_button(ui, TABS + i as Id, rect, tab, self.tab == tab) {
+            if tab_button(ui, TABS + i as u64, rect, tab, self.tab == tab) {
                 self.tab = tab;
                 self.drawer.scroll_by(f32::MIN);
             }
@@ -382,7 +402,7 @@ impl Panel {
             let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
             match what {
                 Some(what) => {
-                    if ui.choice(UNDO + i as Id, rect, name, what) {
+                    if ui.choice(UNDO + i as u64, rect, name, what) {
                         step = Some(Change::Step(i == 0));
                     }
                 }
@@ -411,7 +431,7 @@ impl Panel {
                     ui.label(ends[1], at, middle, width, 13.0, 0.85);
                 }
                 let slider = Rect::new(left + room[0], y, width - room[0] - room[1], target);
-                let chosen = ui.slider(29, slider, steps.len(), now);
+                let chosen = ui.slider(SPACING, slider, steps.len(), now);
                 if chosen != now {
                     set(&|new| new.spacing = steps[chosen]);
                 }
@@ -435,7 +455,11 @@ impl Panel {
                         target,
                     );
                     let known = THEMES.get(i);
-                    let id = if known.is_some() { 20 + i as Id } else { OWN };
+                    let id = if known.is_some() {
+                        FIRST_THEME + i as u64
+                    } else {
+                        OWN
+                    };
                     let (clicked, reaction) = ui.target(id, rect);
                     let (rect, _) = ui.alive(rect, reaction);
                     let theme = known.copied().unwrap_or_else(|| ready.theme());
@@ -470,7 +494,7 @@ impl Panel {
                     let half = (width - gap) / 2.0;
                     for (i, name) in ["Middle", "Edge"].into_iter().enumerate() {
                         let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
-                        if ui.button(OWN + 1 + i as Id, rect, None, name, self.edge == (i == 1)) {
+                        if ui.button(OWN + 1 + i as u64, rect, None, name, self.edge == (i == 1)) {
                             self.edge = i == 1;
                         }
                     }
@@ -497,7 +521,7 @@ impl Panel {
                         let now = own.0[which].parts[part] as usize;
                         let steps = Hsv::STEPS[part] as usize + 1;
                         let chosen =
-                            ui.color_slider(OWN + 3 + part as Id, slider, steps, now, shown);
+                            ui.color_slider(OWN + 3 + part as u64, slider, steps, now, shown);
                         if chosen != now {
                             set(&|new| new.theme = with(chosen).name());
                         }
@@ -509,28 +533,28 @@ impl Panel {
                 let still = preferences.still;
                 let switches: [(Id, &str, &str, bool, Switch); 4] = [
                     (
-                        34,
+                        STILL,
                         "Disable All Movement",
                         "Photos, groups and clouds stay in place",
                         still,
                         |new| &mut new.still,
                     ),
                     (
-                        25,
+                        MOTION,
                         "Animated Movement",
                         "Photos, groups and clouds drift",
                         preferences.moves(),
                         |new| &mut new.motion,
                     ),
                     (
-                        35,
+                        BREATHING,
                         "Animated Breathing",
                         "Everything slowly grows and shrinks a little",
                         preferences.breathes(),
                         |new| &mut new.breathing,
                     ),
                     (
-                        42,
+                        SMOOTH,
                         "Smooth Animation",
                         "Softer edges and more frames. Uses more power",
                         preferences.smooth,
@@ -558,7 +582,7 @@ impl Panel {
                 let font = &preferences.font;
                 let shown = if font.is_empty() { usual } else { font };
                 let button = Rect::new(left, y, width, target);
-                if ui.button(32, button, None, shown, self.fonts) {
+                if ui.button(FONT, button, None, shown, self.fonts) {
                     self.fonts = !self.fonts;
                 }
                 y += target + gap;
@@ -569,7 +593,7 @@ impl Panel {
                         let row = Rect::new(left, y, width, target);
                         y += target + 2.0 * s;
                         let label = if name.is_empty() { usual } else { name };
-                        if ui.button(FONTS + i as Id, row, None, label, name == font) {
+                        if ui.button(FONTS + i as u64, row, None, label, name == font) {
                             set(&|new| new.font = name.to_owned());
                         }
                     }
@@ -591,7 +615,7 @@ impl Panel {
                     let on = preferences.system_notices;
                     if !notices {
                         ui.disabled_toggle(toggle, "System notifications", note, false);
-                    } else if ui.toggle(26, toggle, "System notifications", note, on) {
+                    } else if ui.toggle(SYSTEM_NOTICES, toggle, "System notifications", note, on) {
                         set(&|new| new.system_notices = !on);
                     }
                     y += toggle.h + gap;
@@ -600,7 +624,7 @@ impl Panel {
                 for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
                     let toggle = Rect::new(left, y, width, 56.0 * s);
                     let ([name, note], on) = (prompt.texts(), shared.asked[i]);
-                    if ui.toggle(PROMPTS + i as Id, toggle, name, note, on) {
+                    if ui.toggle(PROMPTS + i as u64, toggle, name, note, on) {
                         step = Some(Change::Ask(prompt, !on));
                     }
                     y += toggle.h + gap;
@@ -613,7 +637,7 @@ impl Panel {
                         1 => "Show hidden notification again",
                         _ => &label,
                     };
-                    if ui.button(27, show, None, label, false) {
+                    if ui.button(SHOW_HIDDEN, show, None, label, false) {
                         set(&|new| new.silenced.clear());
                     }
                     y += target + gap;
@@ -628,10 +652,14 @@ impl Panel {
                 let text = format!("{} px", max.px());
                 let middle = left + (width - ui.text.width(&text, 16.0 * s)) / 2.0;
                 ui.label(&text, middle, y + target / 2.0, width, 16.0, 1.0);
-                if ui.called("Smaller").icon_button(30, minus, Icon::Minus) && current > 0 {
+                if ui
+                    .called("Smaller")
+                    .icon_button(SMALLER, minus, Icon::Minus)
+                    && current > 0
+                {
                     set(&|new| new.settings.max_thumb = sizes[current - 1]);
                 }
-                if ui.called("Larger").icon_button(31, plus, Icon::Plus)
+                if ui.called("Larger").icon_button(LARGER, plus, Icon::Plus)
                     && current + 1 < sizes.len()
                 {
                     set(&|new| new.settings.max_thumb = sizes[current + 1]);
@@ -686,7 +714,7 @@ impl Panel {
                             let row = Rect::new(left, y, width, target);
                             y += target + 2.0 * s;
                             let chosen = *key == preferences.drawing_gpu;
-                            let id = DRAWING + 1 + i as Id;
+                            let id = DRAWING + 1 + i as u64;
                             if ui.button(id, row, None, name, chosen) {
                                 self.cards = false;
                                 if !chosen {
@@ -705,7 +733,7 @@ impl Panel {
                         y += toggle.h + gap;
                         let on = !preferences.spared_gpus.contains(&card.key);
                         let note = "Thumbnails, faces and text, where it is faster";
-                        if ui.toggle(COMPUTING + i as Id, toggle, &card.name, note, on) {
+                        if ui.toggle(COMPUTING + i as u64, toggle, &card.name, note, on) {
                             set(&|new| match on {
                                 true => new.spared_gpus.push(card.key.clone()),
                                 false => new.spared_gpus.retain(|key| *key != card.key),
@@ -770,7 +798,7 @@ impl Panel {
                         let toggle = Rect::new(left, y, width, 56.0 * s);
                         let on = preferences.screens.contains(&screen.name);
                         let name = format!("Screen {}", i + 1);
-                        if ui.toggle(SCREENS + i as Id, toggle, &name, &screen.label, on) {
+                        if ui.toggle(SCREENS + i as u64, toggle, &name, &screen.label, on) {
                             let mut new = preferences.clone();
                             match on {
                                 true => new.screens.retain(|other| *other != screen.name),
@@ -803,13 +831,13 @@ impl Panel {
                 }
                 heading(ui, &mut y, "Debug");
                 let setup = Rect::new(left, y, width, target);
-                if ui.button(33, setup, None, "Show first-time setup", false) {
+                if ui.button(FIRST_SETUP, setup, None, "Show first-time setup", false) {
                     change = Some(Change::Setup);
                 }
                 y += target + gap;
                 let toggle = Rect::new(left, y, width, 56.0 * s);
                 let note = "Memory, threads, GPUs and disks";
-                if ui.toggle(28, toggle, "Debug overlay", note, self.overlay) {
+                if ui.toggle(DEBUG_OVERLAY, toggle, "Debug overlay", note, self.overlay) {
                     change = Some(Change::Overlay(!self.overlay));
                 }
                 y += toggle.h + gap;
@@ -831,7 +859,7 @@ impl Panel {
                     let slider = Rect::new(left + room, y, (width - room).max(target), target);
                     let now = memories_log::ALL.iter().position(|other| other == level);
                     let now = now.unwrap_or(0);
-                    let step = ui.slider(LOG + i as Id, slider, memories_log::ALL.len(), now);
+                    let step = ui.slider(LOG + i as u64, slider, memories_log::ALL.len(), now);
                     *level = memories_log::ALL[step];
                     y += target + gap;
                 }
@@ -876,7 +904,7 @@ impl Panel {
                         };
                         let at = steps.iter().position(|step| *step == now).unwrap_or(0);
                         let place = [left, y, width];
-                        let id = LIMIT + i as Id;
+                        let id = LIMIT + i as u64;
                         let chosen = labeled_slider(ui, id, place, &text, steps.len(), at);
                         if chosen != at {
                             let mut new = preferences.clone();
@@ -894,7 +922,7 @@ impl Panel {
                     for (i, model) in FACE_MODELS.iter().enumerate() {
                         let rect = Rect::new(left, y, width, 56.0 * s);
                         let label = format!("{}  ·  {} MB", model.name, megabytes(model.bytes));
-                        let id = CHOOSE_MODEL + i as Id;
+                        let id = CHOOSE_MODEL + i as u64;
                         if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
                             && model.id != own.id
                         {
@@ -1007,7 +1035,7 @@ impl Panel {
                         let rect = Rect::new(left, y, width, 56.0 * s);
                         let megabytes = megabytes(model.bytes());
                         let label = format!("{}  ·  {megabytes} MB", model.name);
-                        let id = CHOOSE_LOOK_MODEL + i as Id;
+                        let id = CHOOSE_LOOK_MODEL + i as u64;
                         if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
                             && model.id != own.id
                         {
@@ -1074,7 +1102,7 @@ impl Panel {
                 }
                 heading(ui, &mut y, "Folders");
                 for (i, folder) in snapshot.folders.iter().enumerate() {
-                    let id = FOLDERS + 3 * i as Id;
+                    let id = FOLDERS + 3 * i as u64;
                     let row = 56.0 * s;
                     let toggle = Rect::new(left, y, width - target - gap, row);
                     let name = folder.path.file_name();
@@ -1113,18 +1141,24 @@ impl Panel {
                 }
                 let half = (width - gap) / 2.0;
                 let add = Rect::new(left, y, half, target);
-                if ui.button(50, add, Some(Icon::AddFolder), "Add folder", false) {
+                if ui.button(ADD_FOLDER, add, Some(Icon::AddFolder), "Add folder", false) {
                     change = Some(Change::AddFolder);
                 }
                 let rescan = Rect::new(left + half + gap, y, half, target);
-                if ui.button(51, rescan, Some(Icon::Rescan), "Rescan", false) {
+                if ui.button(RESCAN, rescan, Some(Icon::Rescan), "Rescan", false) {
                     change = Some(Change::Rescan);
                 }
                 y += target + gap;
                 // Phones keep all photos in one place already.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let import = Rect::new(left, y, width, target);
-                    if ui.button(53, import, None, "Import photos into the library", false) {
+                    if ui.button(
+                        IMPORT_PHOTOS,
+                        import,
+                        None,
+                        "Import photos into the library",
+                        false,
+                    ) {
                         change = Some(Change::Import);
                     }
                     y += target + gap;
@@ -1146,7 +1180,13 @@ impl Panel {
                         y += target + gap;
                     }
                     let import = Rect::new(left, y, width, target);
-                    if ui.button(54, import, None, "Import from Lightroom", false) {
+                    if ui.button(
+                        IMPORT_LIGHTROOM,
+                        import,
+                        None,
+                        "Import from Lightroom",
+                        false,
+                    ) {
                         change = Some(Change::Lightroom);
                     }
                     y += target + gap;
@@ -1187,7 +1227,7 @@ impl Panel {
                             true => "New photos are always imported",
                             false => "Ignored",
                         };
-                        let (id, at) = (CAMERAS + i as Id, [left, y, width]);
+                        let (id, at) = (CAMERAS + i as u64, [left, y, width]);
                         if row_button(ui, id, at, [&rule.name, what], "Forget") {
                             let mut new = preferences.clone();
                             new.cameras.remove(i);
@@ -1203,7 +1243,7 @@ impl Panel {
                     let (middle, room) = (y + target / 2.0, width - button - gap);
                     ui.two_lines(left, middle, room, &label, &path.display().to_string());
                     let rect = Rect::new(left + width - button, y, button, target);
-                    if ui.button(LINKED + i as Id, rect, None, "Unlink", false) {
+                    if ui.button(LINKED + i as u64, rect, None, "Unlink", false) {
                         change = Some(Change::Unlink(*catalog));
                     }
                     y += target + gap;
@@ -1227,7 +1267,7 @@ impl Panel {
                     y += target + gap;
                 }
                 let find = Rect::new(left, y, width, target);
-                if ui.button(52, find, None, "Find duplicates", false) {
+                if ui.button(FIND_DUPLICATES, find, None, "Find duplicates", false) {
                     change = Some(Change::FindDuplicates);
                 }
                 y += target + gap;
@@ -1262,7 +1302,7 @@ impl Panel {
                         let rect = Rect::new(left, y, width, 52.0 * s);
                         let ([name, example], on) =
                             (folders.texts(), preferences.folders == folders);
-                        let id = IMPORT_FOLDERS + i as Id;
+                        let id = IMPORT_FOLDERS + i as u64;
                         if ui.checkbox_with_note(id, rect, name, example, on) && !on {
                             let mut new = preferences.clone();
                             new.folders = folders;
@@ -1333,7 +1373,7 @@ impl Panel {
                     let (middle, room) = (y + target / 2.0, width - button - gap);
                     ui.two_lines(left, middle, room, &backup.date, note);
                     let rect = Rect::new(left + width - button, y, button, target);
-                    if ui.button(BACKUPS + i as Id, rect, None, "Restore", false) {
+                    if ui.button(BACKUPS + i as u64, rect, None, "Restore", false) {
                         change = Some(Change::Restore(i));
                     }
                     y += target + gap;

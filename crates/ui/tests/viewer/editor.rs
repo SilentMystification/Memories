@@ -468,7 +468,7 @@ fn the_editor_asks_before_changes_are_lost() {
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(test.viewer.has_question());
-    let discard = test.viewer.targets().iter().map(|(id, _)| *id);
+    let discard = test.viewer.targets().into_iter().map(|(id, _)| id);
     let discard = discard
         .filter(|id| (3010..3020).contains(id))
         .max()
@@ -550,9 +550,9 @@ fn the_editor_fits_into_small_windows() {
             let mut found = std::collections::HashSet::new();
             for _ in 0..8 {
                 for (id, rect) in test.viewer.targets() {
-                    found.insert(*id);
+                    found.insert(id);
                     assert!(rect.w >= 47.4 && rect.h >= 47.4, "{size:?} {id}: {rect:?}");
-                    let handle = (EDIT_CORNER..EDIT_CORNER + 9).contains(id);
+                    let handle = (EDIT_CORNER..EDIT_CORNER + 9).contains(&id);
                     let inside = rect.x >= -3.0 && rect.x + rect.w <= size[0] + 3.0;
                     let inside = inside && rect.y >= -3.0 && rect.y + rect.h <= size[1] + 3.0;
                     assert!(inside || handle, "{size:?} {id}: {rect:?}");

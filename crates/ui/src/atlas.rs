@@ -15,13 +15,13 @@ use memories_gpu::{wgpu, Gpu};
 use std::ops::Range;
 use std::sync::Arc;
 
-const CLOSE: Id = 4400;
-const ALL: Id = 4401;
-const CLOSER: Id = 4402;
-const AWAY: Id = 4403;
-const SHOW: Id = 4404;
-const SLIDES: Id = 4405;
-const APPROACH: Id = 4406;
+const CLOSE: Id = crate::widgets::Id(4400);
+const ALL: Id = crate::widgets::Id(4401);
+const CLOSER: Id = crate::widgets::Id(4402);
+const AWAY: Id = crate::widgets::Id(4403);
+const SHOW: Id = crate::widgets::Id(4404);
+const SLIDES: Id = crate::widgets::Id(4405);
+const APPROACH: Id = crate::widgets::Id(4406);
 
 /// Seconds to appear, first in front of everything, then the map.
 const OPENING: f64 = 0.2;

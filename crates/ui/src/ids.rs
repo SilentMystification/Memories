@@ -46,9 +46,12 @@ fn declared(line: &str) -> Option<(u64, &str)> {
     let line = line.strip_prefix("pub(crate) ").unwrap_or(line);
     let (name, rest) = line.strip_prefix("const ")?.split_once(": ")?;
     let (kind, value) = rest.strip_suffix(';')?.split_once(" = ")?;
-    if !["Id", "u64", "crate::widgets::Id"].contains(&kind) {
+    if !["Id", "crate::widgets::Id"].contains(&kind) {
         return None;
     }
+    let value = value
+        .rsplit_once('(')
+        .map_or(value, |(_, rest)| rest.trim_end_matches(')'));
     let value = value.replace('_', "");
     let number = match value.strip_prefix("1 << ") {
         Some(shift) => 1u64.checked_shl(shift.parse().ok()?)?,

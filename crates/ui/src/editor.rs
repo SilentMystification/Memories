@@ -15,31 +15,31 @@ use crate::{Point, Rect};
 use memories_engine::{Edit, Flip, KnownLens, Lens, Light, NoLens, Original, PhotoId};
 use memories_gpu::{wgpu, Gpu};
 
-pub const TABS: Id = 4000;
+pub const TABS: Id = crate::widgets::Id(4000);
 /// Turn left, turn right, flip sideways, flip over.
-pub const TURNS: Id = 4010;
-pub const ANGLE: Id = 4020;
-pub const SHAPES: Id = 4030;
+pub const TURNS: Id = crate::widgets::Id(4010);
+pub const ANGLE: Id = crate::widgets::Id(4020);
+pub const SHAPES: Id = crate::widgets::Id(4030);
 /// In the order of the sliders for colors.
-pub const COLORS: Id = 4040;
-pub const GRAY: Id = 4050;
+pub const COLORS: Id = crate::widgets::Id(4040);
+pub const GRAY: Id = crate::widgets::Id(4050);
 /// The sliders for the lens.
-pub const GLASS: Id = 4052;
-pub const KNOWN: Id = 4054;
-pub const MORE: Id = 4051;
-pub const RESET: Id = 4060;
-pub const COMPARE: Id = 4061;
-pub const CANCEL: Id = 4062;
-pub const DONE: Id = 4063;
+pub const GLASS: Id = crate::widgets::Id(4052);
+pub const KNOWN: Id = crate::widgets::Id(4054);
+pub const MORE: Id = crate::widgets::Id(4051);
+pub const RESET: Id = crate::widgets::Id(4060);
+pub const COMPARE: Id = crate::widgets::Id(4061);
+pub const CANCEL: Id = crate::widgets::Id(4062);
+pub const DONE: Id = crate::widgets::Id(4063);
 /// Below a changed photo that is shown as it is in its file.
-pub const SHOW_EDITED: Id = 4064;
+pub const SHOW_EDITED: Id = crate::widgets::Id(4064);
 /// Corners from the top left, clockwise, then the sides from the top, then the inside.
-pub const HANDLES: Id = 4070;
+pub const HANDLES: Id = crate::widgets::Id(4070);
 const INSIDE: usize = 8;
 
 /// Controls that are dragged in any direction.
 pub fn is_free(id: Id) -> bool {
-    (HANDLES..=HANDLES + INSIDE as Id).contains(&id)
+    (HANDLES..=HANDLES + INSIDE as u64).contains(&id)
 }
 
 /// Logical pixels.
@@ -681,7 +681,7 @@ impl Editor {
         let place = line();
         for (i, (tab, label)) in tabs.into_iter().enumerate() {
             let rect = part(place, i, 3, s);
-            if ui.button(TABS + i as Id, rect, None, label, self.tab == tab) {
+            if ui.button(TABS + i as u64, rect, None, label, self.tab == tab) {
                 (self.tab, self.page) = (tab, 0);
             }
         }
@@ -735,7 +735,7 @@ impl Editor {
                     Icon::FlipOver,
                 ];
                 for (i, icon) in icons.into_iter().enumerate() {
-                    let id = TURNS + i as Id;
+                    let id = TURNS + i as u64;
                     if ui.icon_field(id, part(rect, i, 4, s), icon) {
                         match i {
                             0 | 1 => self.turn(i == 1),
@@ -769,7 +769,7 @@ impl Editor {
                 let equal = (rect.w - gaps) / 5.0;
                 let mut x = rect.x;
                 for (i, (shape, label)) in Shape::ALL.into_iter().enumerate() {
-                    let id = SHAPES + i as Id;
+                    let id = SHAPES + i as u64;
                     let wide = match least[i] > 0.0 {
                         true => least[i].max(equal - 14.0 * s),
                         false => long.min(equal + 21.0 * s),
@@ -814,7 +814,7 @@ impl Editor {
             Row::Lens(i) => {
                 let value = *lens_number(&mut self.edit.lens, i);
                 let shown = format!("{value:+}").replace("+0", "0");
-                let id = GLASS + i as Id;
+                let id = GLASS + i as u64;
                 let labels = (LENS[i], shown.as_str());
                 if let Some(new) = slider(ui, id, rect, labels, value as f32 / 100.0, 0.01) {
                     *lens_number(&mut self.edit.lens, i) = (new * 100.0).round() as i8;
@@ -823,7 +823,7 @@ impl Editor {
             Row::Number(i) => {
                 let value = *number(&mut self.edit.light, i);
                 let shown = format!("{value:+}").replace("+0", "0");
-                let id = COLORS + i as Id;
+                let id = COLORS + i as u64;
                 let labels = (NAMES[i], shown.as_str());
                 if let Some(new) = slider(ui, id, rect, labels, value as f32 / 100.0, 0.01) {
                     *number(&mut self.edit.light, i) = (new * 100.0).round() as i8;
@@ -971,7 +971,7 @@ impl Editor {
 
     /// How far a handle was moved from where it was, as a part of the photo.
     fn handle(&self, ui: &mut Widgets, index: usize, rect: Rect) -> Option<(usize, [f32; 2])> {
-        let held: Held = ui.track(HANDLES + index as Id, rect);
+        let held: Held = ui.track(HANDLES + index as u64, rect);
         let (w, h) = self.edit.frame(self.whole);
         let scale = self.view.unwrap_or(self.goal)[0].max(1e-6);
         if held.nudge != 0 {

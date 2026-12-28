@@ -10,14 +10,14 @@ use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{PhotoId, Scene};
 
-pub const BACK: Id = 4300;
-pub const PAUSE: Id = 4301;
-pub const NEXT: Id = 4302;
-pub const SHUFFLE: Id = 4303;
-pub const SLOWER: Id = 4304;
-pub const FASTER: Id = 4305;
-pub const CLOSE: Id = 4306;
-pub const FULL: Id = 4307;
+pub const BACK: Id = crate::widgets::Id(4300);
+pub const PAUSE: Id = crate::widgets::Id(4301);
+pub const NEXT: Id = crate::widgets::Id(4302);
+pub const SHUFFLE: Id = crate::widgets::Id(4303);
+pub const SLOWER: Id = crate::widgets::Id(4304);
+pub const FASTER: Id = crate::widgets::Id(4305);
+pub const CLOSE: Id = crate::widgets::Id(4306);
+pub const FULL: Id = crate::widgets::Id(4307);
 
 /// Seconds for each photo that can be chosen.
 pub const SECONDS: [u16; 10] = [2, 3, 5, 7, 10, 15, 20, 30, 60, 300];

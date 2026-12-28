@@ -122,8 +122,9 @@ impl Viewer {
 
     /// For tests: everything that can be tapped.
     #[doc(hidden)]
-    pub fn targets(&self) -> &[(u64, Rect)] {
-        self.interaction.targets()
+    pub fn targets(&self) -> Vec<(u64, Rect)> {
+        let targets = self.interaction.targets().iter();
+        targets.map(|&(id, rect)| (id.0, rect)).collect()
     }
 
     /// For tests: pixels per logical pixel.
@@ -162,7 +163,7 @@ impl Viewer {
     /// For tests: the control chosen with the Tab key.
     #[doc(hidden)]
     pub fn focused_control(&self) -> Option<u64> {
-        self.interaction.focus
+        self.interaction.focus.map(|id| id.0)
     }
 
     /// For tests: sorted.
@@ -186,6 +187,6 @@ impl Viewer {
     /// For tests: every tappable area of the last frame.
     #[doc(hidden)]
     pub fn target_rect(&self, id: u64) -> Option<Rect> {
-        self.interaction.rect_of(id)
+        self.interaction.rect_of(crate::widgets::Id(id))
     }
 }
