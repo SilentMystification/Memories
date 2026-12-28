@@ -193,7 +193,7 @@ const MAP: Id = 4104;
 const SORT: Id = 4105;
 const ASK_CAMERAS: Id = 4106;
 /// One for each device that is known.
-const CAMERAS: Id = 1 << 22;
+const CAMERAS: Id = 1 << 25;
 const MEMORY: Id = 88;
 const IMPORTS: Id = 89;
 /// One for each of [`ImportFolders::ALL`].

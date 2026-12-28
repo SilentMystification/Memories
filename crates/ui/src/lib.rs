@@ -18,6 +18,8 @@ mod finder;
 pub mod gesture;
 mod help;
 mod icons;
+#[cfg(test)]
+mod ids;
 mod library;
 mod menu;
 mod merges;
