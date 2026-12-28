@@ -1,0 +1,382 @@
+//! Drives the whole interface without a window, as fingers, mouse and keys do.
+
+mod choosing;
+mod duplicates;
+mod editor;
+mod groups;
+mod library;
+mod look;
+mod map;
+mod menus;
+mod merging;
+mod originals;
+mod people;
+mod pictures;
+mod search;
+mod slideshow;
+mod sorting;
+mod timeline;
+mod videos;
+
+use editor::*;
+use groups::*;
+use library::*;
+use menus::*;
+use people::*;
+use search::*;
+use sorting::*;
+use timeline::*;
+
+use memories_engine::{
+    fields, Criterion, Engine, GpuImport, GpuLoad, Level, Memory, Original, Stats, Transfer,
+};
+use memories_gpu::{wgpu, Gpu};
+use memories_lightroom::sample::Sample;
+use memories_testkit::exif::Exif;
+use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
+use memories_ui::Rect;
+use memories_ui::{
+    Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, StereoMode,
+    Viewer,
+};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use PointerKind::{Mouse, Touch};
+
+/// Identifiers from viewer.rs and panel.rs.
+const SETTINGS: u64 = 900;
+const CLOSE: u64 = 1;
+const SETTINGS_TABS: u64 = 80;
+const GROUP_BY_DEVICE: u64 = 10;
+const THEME_PAPER: u64 = 24;
+/// Three for each folder.
+const FOLDERS: u64 = 1 << 21;
+const MOTION: u64 = 25;
+const STILL: u64 = 34;
+const BREATHING: u64 = 35;
+const OWN: u64 = 36;
+const SMOOTH: u64 = 42;
+const SYSTEM_NOTICES: u64 = 26;
+const SHOW_HIDDEN: u64 = 27;
+const OVERLAY: u64 = 28;
+const SPACING: u64 = 29;
+const FONT: u64 = 32;
+const FONTS: u64 = 1 << 20;
+/// The first card had the number after this one.
+const NOTICES: u64 = 1 << 40;
+const SILENCE: u64 = 1 << 32;
+
+struct Test {
+    /// Half the distance of two fingers.
+    apart: f32,
+    photos: std::path::PathBuf,
+    shared: Shared,
+    viewer: Viewer,
+    /// Opened from the menu.
+    windows: Vec<Viewer>,
+    gpu: Gpu,
+    texture: wgpu::Texture,
+    now: f64,
+    /// Seconds between frames.
+    step: f64,
+    _dir: tempfile::TempDir,
+}
+
+const SIZE: [u32; 2] = [800, 600];
+/// Drawing in software takes nearly all of the time. Everything is still drawn, but
+/// into few pixels, unless a test looks at them.
+const UNSEEN: [u32; 2] = [8, 6];
+
+/// Takes files in place of the recycle bin, and refuses those with "stuck" in their name.
+struct Folder(std::path::PathBuf);
+
+impl memories_engine::Bin for Folder {
+    fn takes(&mut self, _: &std::path::Path, _: u64) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn put(&mut self, file: &std::path::Path) -> Result<(), memories_engine::Refusal> {
+        let name = file.file_name().unwrap();
+        if name.to_string_lossy().contains("stuck") {
+            return Err(memories_engine::Refusal::Skip("it is in use".into()));
+        }
+        std::fs::rename(file, self.0.join(name)).unwrap();
+        Ok(())
+    }
+}
+
+impl Test {
+    /// For tests that do not look at the pixels.
+    fn new() -> Option<Self> {
+        Self::drawing(UNSEEN)
+    }
+
+    /// For tests that call [`Test::pixels`].
+    fn with_pixels() -> Option<Self> {
+        Self::drawing(SIZE)
+    }
+
+    fn drawing(pixels: [u32; 2]) -> Option<Self> {
+        Self::with(pixels, false)
+    }
+
+    fn with(pixels: [u32; 2], binned: bool) -> Option<Self> {
+        let write = |photos: &Path| {
+            for seed in 0..9 {
+                let file = jpeg(&JpegSpec {
+                    width: 900,
+                    height: 600,
+                    seed,
+                    ..Default::default()
+                });
+                std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
+            }
+        };
+        Self::with_photos(pixels, 9, write, move |dir| {
+            let data = dir.join("data");
+            if !binned {
+                return Engine::start(data, GpuImport::Off, Arc::new(|| {}));
+            }
+            // Never the one of this computer.
+            let bin = dir.join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
+            Engine::with_bin(data, GpuImport::Off, bin, Arc::new(|| {}))
+        })
+    }
+
+    /// `write` makes so many photos in a folder.
+    fn with_photos(
+        pixels: [u32; 2],
+        count: usize,
+        write: impl Fn(&Path),
+        start: impl Fn(&Path) -> Engine,
+    ) -> Option<Self> {
+        Self::with_shown(pixels, [count; 2], write, start)
+    }
+
+    /// The same if some of them are shown as one.
+    fn with_shown(
+        pixels: [u32; 2],
+        [count, shown]: [usize; 2],
+        write: impl Fn(&Path),
+        start: impl Fn(&Path) -> Engine,
+    ) -> Option<Self> {
+        let gpu = Gpu::for_test()?;
+        let dir = tempfile::tempdir().unwrap();
+        let photos = dir.path().join("photos");
+        std::fs::create_dir(&photos).unwrap();
+        write(&photos);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: pixels[0],
+                height: pixels[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let engine = start(dir.path());
+        engine.add_folder(photos.clone());
+        let size = SIZE.map(|side| side as f32);
+        let mut shared = Shared::new(gpu.clone(), engine, texture.format());
+        shared.set_fonts(Fonts::load(""));
+        shared.any_space = true;
+        let viewer = Viewer::new(&shared, size, 1.0);
+        let mut test = Self {
+            apart: 0.0,
+            photos,
+            shared,
+            viewer,
+            windows: Vec::new(),
+            gpu,
+            texture,
+            now: 0.0,
+            // Slower than the real time. Otherwise a break of a busy computer looks like the
+            // end of the import, and the notice comes with fewer photos.
+            step: 1.0 / 1000.0,
+            _dir: dir,
+        };
+        test.until("import", |t| {
+            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == shown
+        });
+        // The notice about the result comes, and is not needed.
+        test.step = 0.2;
+        let title = format!("{count} photos added");
+        test.until("notice", |t| t.titles() == [title.as_str()]);
+        test.shared.dismiss_notices();
+        test.step = 1.0 / 60.0;
+        // New photos still move for some seconds, which pass here in few frames.
+        test.step = 0.2;
+        (0..50).for_each(|_| {
+            test.frame();
+        });
+        test.step = 1.0 / 60.0;
+        // The thumbnails come from the threads of the engine.
+        test.until("thumbnails", |t| {
+            t.shared.progress().is_idle()
+                && (0..shown).all(|i| !matches!(t.viewer.layers(i)[..], [(Layer::Tiny, _)]))
+        });
+        test.rest();
+        Some(test)
+    }
+
+    /// Saves what is drawn, for somebody who wants to see it.
+    fn picture(&mut self, name: &str) {
+        if let Some(folder) = std::env::var_os("MEMORIES_PICTURES") {
+            let file = Path::new(&folder).join(format!("{name}-{}x{}.rgba", SIZE[0], SIZE[1]));
+            std::fs::write(file, self.bytes()).unwrap();
+        }
+    }
+
+    fn titles(&self) -> Vec<&str> {
+        self.shared.notices().map(|n| n.title.as_str()).collect()
+    }
+
+    fn input(&mut self, input: Input) {
+        self.viewer.input(&mut self.shared, input);
+    }
+
+    fn frame(&mut self) -> bool {
+        self.now += self.step;
+        let view = self.texture.create_view(&Default::default());
+        let mut all: Vec<&mut Viewer> = self.windows.iter_mut().collect();
+        all.push(&mut self.viewer);
+        self.shared.poll(self.now, &mut all);
+        let mut busy = false;
+        for viewer in all {
+            busy |= viewer.frame(&mut self.shared, &view, self.now) == Next::Now;
+        }
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        if let Some(missing) = self.shared.take_missing() {
+            // On another thread in the program.
+            self.shared.add_fonts(More::find(missing));
+            busy = true;
+        }
+        busy
+    }
+
+    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        // Shorter while one works on a test.
+        let most = std::env::var("MEMORIES_WAIT").ok();
+        let most = most.and_then(|most| most.parse().ok()).unwrap_or(120);
+        while !done(self) {
+            let frame = Instant::now();
+            assert!(
+                start.elapsed() < Duration::from_secs(most),
+                "timed out: {what}, with {} photos, {:?}, {:?}, {:?}",
+                self.viewer.scene().base.len(),
+                self.shared.notices().collect::<Vec<_>>(),
+                self.viewer.video(),
+                self.shared.progress()
+            );
+            self.frame();
+            // Drawing in software takes all processors. Leave half of the time to
+            // the engine, which this waits for.
+            std::thread::sleep(frame.elapsed().max(Duration::from_millis(2)));
+        }
+    }
+
+    /// Until nothing moves or loads any more.
+    fn rest(&mut self) {
+        let mut quiet = 0;
+        for _ in 0..2000 {
+            quiet = if self.frame() { 0 } else { quiet + 1 };
+            if quiet == 10 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.picture("restless");
+        panic!(
+            "never came to rest: {:?}, {:?}, {:?}",
+            self.titles(),
+            self.shared.progress(),
+            self.viewer.shown_name(),
+        );
+    }
+
+    fn tap(&mut self, kind: PointerKind, at: Point) {
+        self.input(Input::Down(kind, 7, at));
+        self.frame();
+        self.input(Input::Up(kind, 7, at));
+        self.frame();
+        // Long enough that the next tap is not a double tap.
+        self.now += 0.5;
+        self.rest();
+    }
+
+    fn double_tap(&mut self, kind: PointerKind, at: Point) {
+        for _ in 0..2 {
+            self.input(Input::Down(kind, 7, at));
+            self.frame();
+            self.input(Input::Up(kind, 7, at));
+            self.frame();
+        }
+        self.now += 0.5;
+        self.rest();
+    }
+
+    /// The notice on the screen, by the button that closes it. Its number depends on
+    /// how many there were before, which differs between slow and fast machines.
+    fn card(&self) -> u64 {
+        let mut ids = (NOTICES..NOTICES + 20).rev();
+        let found = ids.find(|id| self.viewer.target_rect(*id).is_some());
+        found.unwrap_or_else(|| panic!("no notice is visible: {:?}", self.titles()))
+    }
+
+    fn forget(&mut self, folder: memories_engine::FolderId) {
+        self.shared.forget_folder(folder);
+    }
+
+    fn center(&self, id: u64) -> Point {
+        let rect = self.viewer.target_rect(id);
+        rect.unwrap_or_else(|| panic!("control {id} is not there"))
+            .center()
+    }
+
+    /// Opens the tab of the settings that has a control.
+    fn turn_to(&mut self, id: u64) {
+        for tab in SETTINGS_TABS..SETTINGS_TABS + 4 {
+            if self.viewer.target_rect(id).is_some() {
+                return;
+            }
+            if self.viewer.target_rect(tab).is_some() {
+                let at = self.center(tab);
+                self.tap(Mouse, at);
+            }
+        }
+    }
+
+    /// Scrolls the settings, as the user would, until all of a control is visible.
+    fn reveal(&mut self, id: u64) {
+        self.turn_to(id);
+        for _ in 0..40 {
+            let rect = self.viewer.target_rect(id);
+            let Some(rect) = rect.filter(|rect| rect.h < 47.0) else {
+                return;
+            };
+            let below = rect.y - SIZE[1] as f32 / 2.0;
+            // Quickly while it is far away.
+            let notches = if below.abs() > 600.0 { 2.0 } else { 0.5 };
+            let notches = if below < 0.0 { notches } else { -notches };
+            self.input(Input::Wheel([700.0, 300.0], notches));
+            self.rest();
+        }
+        panic!("control {id} cannot be reached");
+    }
+
+    fn tap_control(&mut self, kind: PointerKind, id: u64) {
+        self.reveal(id);
+        let at = self.center(id);
+        self.tap(kind, at);
+    }
+}
