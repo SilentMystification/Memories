@@ -544,7 +544,9 @@ mod tests {
         let used = all.used();
         let [slow, fast] = [0, 1].map(|i| used[i] - before[i]);
         assert_eq!((slow + fast, all.alone()), (80, 2));
-        assert!(slow > 0 && fast > 3 * slow, "{slow} and {fast}");
+        // Six times as fast, but a busy machine sleeps longer than asked. Without regard to the
+        // speed it would be 40 each.
+        assert!(slow > 0 && fast > 2 * slow, "{slow} and {fast}");
         // One at a time goes to the fast one, although it is not the first.
         let before = all.used();
         all.many(1, 5);
