@@ -1142,7 +1142,7 @@ impl Search<'_> {
                 let photos = &self.facts.snapshot.photos;
                 let mut out = vec![false; self.count()];
                 let found = self.facts.words.looks.showing(words);
-                let rows = found.into_iter().filter_map(|photo| photos.position(photo));
+                let rows = found.iter().filter_map(|photo| photos.position(*photo));
                 rows.for_each(|row| out[row] = true);
                 out
             }
