@@ -845,6 +845,11 @@ impl Shared {
                 }
                 Event::Camera(camera, count) => self.offer_camera(camera, count),
                 Event::CameraGone(id) => self.camera_gone(&id),
+                Event::Devices(devices) => {
+                    for window in windows.iter_mut() {
+                        window.devices_found(&devices);
+                    }
+                }
                 Event::World(map) => {
                     let world = World::new(&self.gpu, &self.renderer, map);
                     memories_log::info!("the map takes {} KB on the GPU", world.size() / 1024);

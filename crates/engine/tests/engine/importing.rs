@@ -1031,4 +1031,13 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
     let start = Instant::now();
     ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
     assert!(ui.cameras.is_empty(), "{:?}", ui.cameras);
+    // Looked for by hand, it is there with nothing new on it.
+    ui.engine.find_devices();
+    ui.until("the devices", |ui| ui.devices.is_some());
+    let found: Vec<_> = ui.devices.iter().flatten().collect();
+    let found: Vec<_> = found
+        .iter()
+        .map(|(c, new)| (c.name.as_str(), *new))
+        .collect();
+    assert_eq!(found, [("A phone", 0)]);
 }

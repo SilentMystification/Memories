@@ -22,6 +22,10 @@ fn stage(data: &Path, id: &str) -> PathBuf {
     data.join(STAGE).join(&name[..24])
 }
 
+pub(crate) fn is_phone(camera: &Camera) -> bool {
+    camera.id.starts_with(PREFIX)
+}
+
 pub(crate) fn camera(data: &Path, phone: &Phone) -> Camera {
     Camera {
         id: format!("{PREFIX}{}", phone.id),

@@ -160,6 +160,8 @@ pub(crate) enum Command {
     Review(Option<PhotoId>),
     /// All that are connected, and for those that are new how many photos are.
     CamerasFound(Vec<(Camera, Option<usize>)>),
+    /// The user looks at what can be imported from.
+    FindDevices,
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.

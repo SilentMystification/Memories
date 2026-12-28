@@ -97,6 +97,8 @@ pub fn usual_library() -> PathBuf {
 
 pub fn pick_folder(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
+pub fn pick_files(_: &Window, _: impl Fn(PathBuf) + Send + 'static) {}
+
 pub fn pick_lightroom(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 pub fn pick_backup(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}

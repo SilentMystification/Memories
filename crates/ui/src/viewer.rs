@@ -26,6 +26,7 @@ use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
+use crate::importing;
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
@@ -154,6 +155,8 @@ pub enum Action {
     PickFolder(Option<FolderId>),
     /// Ask for a folder and pass it to [`Viewer::dropped`].
     PickImport,
+    /// The same for single photos and videos.
+    PickFiles,
     /// Ask for a catalog of Lightroom, then pass it to [`Viewer::dropped`].
     PickLightroom,
     /// Ask for a folder, then call [`Shared::backup_picked`].
@@ -316,6 +319,8 @@ pub struct Viewer {
     dialog: Option<Dialog>,
     /// Everything that can be said about photos, with pickers on top of it.
     metadata: Option<metadata::Metadata>,
+    /// Asks where new photos come from.
+    importing: Option<importing::Importing>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
@@ -474,6 +479,7 @@ impl Viewer {
             timeline: Bar::default(),
             dialog: None,
             metadata: None,
+            importing: None,
             review: None,
             opened: 0.0,
             resolving: None,
@@ -580,6 +586,7 @@ impl Viewer {
             || self.picker.is_some()
             || self.dialog.is_some()
             || self.metadata.is_some()
+            || self.importing.is_some()
             || self.arrival.is_some()
     }
 
@@ -1124,6 +1131,9 @@ impl Viewer {
             Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
                 self.search_as_typed(shared);
             }
+            Input::Key(key) if self.importing.as_ref().is_some_and(|own| own.is_open()) => {
+                self.importing_key(shared, key);
+            }
             Input::Key(key) if self.metadata.as_ref().is_some_and(|own| own.is_open()) => {
                 self.metadata_key(shared, key);
             }
@@ -1324,6 +1334,10 @@ impl Viewer {
             busy |= own.update(seconds);
         }
         self.metadata.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.importing {
+            busy |= own.update(seconds);
+        }
+        self.importing.take_if(|own| own.is_gone());
         if std::mem::take(&mut self.wants_examples) {
             shared.engine.suggest_searches();
         }

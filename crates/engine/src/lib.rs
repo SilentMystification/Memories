@@ -585,6 +585,8 @@ pub enum Event {
     Camera(Camera, usize),
     /// It was taken away again.
     CameraGone(String),
+    /// Answer to [`Engine::find_devices`].
+    Devices(Vec<(Camera, usize)>),
     /// Answer to [`Engine::world`].
     World(Arc<world::Map>),
     /// Answer to [`Engine::pins`].
@@ -1001,6 +1003,12 @@ impl Engine {
 
     pub fn set_folder_enabled(&self, folder: FolderId, enabled: bool) {
         self.send(Command::EnableFolder(folder, enabled));
+    }
+
+    /// Looks for connected phones, cameras and memory cards, also those that the user
+    /// was asked about before.
+    pub fn find_devices(&self) {
+        self.send(Command::FindDevices);
     }
 
     /// Looks for new, changed and deleted files in all folders.

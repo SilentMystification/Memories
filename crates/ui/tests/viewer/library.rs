@@ -434,6 +434,9 @@ fn dropped_files_are_shown_copied_or_moved() {
     test.input(Input::Wheel([700.0, 300.0], -20.0));
     test.rest();
     test.tap_control(Touch, IMPORT);
+    test.rest();
+    // A folder, in the window that asks where they come from.
+    test.tap_control(Touch, 3321);
     assert_eq!(test.viewer.take_actions(), [Action::PickImport]);
 }
 
@@ -549,4 +552,23 @@ fn any_photo_fills_the_window_with_f4_and_with_the_die() {
         before = now;
     }
     assert!(seen.len() > 2, "{seen:?}");
+}
+
+#[test]
+fn import_asks_where_the_photos_come_from() {
+    /// From importing.rs.
+    const WAYS: [u64; 3] = [3321, 3322, 3323];
+    let Some(mut test) = Test::new() else { return };
+    let actions = [Action::PickImport, Action::PickFiles, Action::PickLightroom];
+    for kind in [Mouse, Touch] {
+        for (way, action) in WAYS.into_iter().zip(actions.clone()) {
+            test.input(Input::Key(Key::Import));
+            test.rest();
+            test.viewer.take_actions();
+            test.tap_control(kind, way);
+            assert_eq!(test.viewer.take_actions(), [action]);
+            test.rest();
+            assert!(!test.viewer.has_popup());
+        }
+    }
 }

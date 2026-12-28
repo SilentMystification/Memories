@@ -1,7 +1,9 @@
 //! Search, choosing many photos, pickers and questions.
 
 use super::*;
+use crate::importing::{Importing, Source};
 use crate::metadata::{Line, Metadata};
+use memories_engine::{Bring, Camera};
 
 impl Viewer {
     /// Letters go to [`Input::Text`] now instead of being shortcuts.
@@ -699,6 +701,62 @@ impl Viewer {
         match photos.len() {
             1 => "this photo".into(),
             count => format!("{count} photos"),
+        }
+    }
+
+    /// Asks where new photos come from, and looks for devices meanwhile.
+    pub(super) fn open_importing(&mut self, shared: &Shared) {
+        // Phones have no folders and no devices to choose from.
+        if cfg!(any(target_os = "android", target_os = "ios")) {
+            self.actions.push(Action::PickFolder(None));
+            return;
+        }
+        self.close_panels();
+        self.close_menu();
+        self.importing = Some(Importing::new());
+        shared.engine.find_devices();
+    }
+
+    pub(crate) fn devices_found(&mut self, devices: &[(Camera, usize)]) {
+        if let Some(own) = &mut self.importing {
+            own.found(devices);
+        }
+    }
+
+    pub(super) fn importing_key(&mut self, shared: &mut Shared, key: Key) {
+        match key {
+            Key::Escape => {
+                if let Some(own) = &mut self.importing {
+                    own.close();
+                }
+            }
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+            }
+            Key::Fullscreen => self.key(shared, key),
+            _ => {}
+        }
+    }
+
+    pub(super) fn import_from(&mut self, shared: &mut Shared, source: Source) {
+        let action = match source {
+            Source::LookAgain => {
+                self.importing = Some(Importing::new());
+                return shared.engine.find_devices();
+            }
+            Source::Folder => Some(Action::PickImport),
+            Source::Files => Some(Action::PickFiles),
+            Source::Lightroom => Some(Action::PickLightroom),
+            Source::Device(camera) => {
+                shared.bring(camera.folders, Bring::Camera);
+                None
+            }
+        };
+        self.actions.extend(action);
+        if let Some(own) = &mut self.importing {
+            own.close();
         }
     }
 

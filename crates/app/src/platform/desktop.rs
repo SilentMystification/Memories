@@ -90,6 +90,18 @@ pub fn pick_folder(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static)
     pass_on(dialog.pick_folder(), done);
 }
 
+/// The same for single photos and videos. `done` is called for each of them.
+pub fn pick_files(window: &Window, done: impl Fn(PathBuf) + Send + 'static) {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Choose photos and videos")
+        .set_parent(window);
+    let chosen = dialog.pick_files();
+    std::thread::spawn(move || {
+        let chosen = block_on(chosen).unwrap_or_default();
+        chosen.iter().for_each(|file| done(file.path().to_owned()));
+    });
+}
+
 /// The same for a catalog of Lightroom.
 pub fn pick_lightroom(window: &Window, done: impl FnOnce(PathBuf) + Send + 'static) {
     let dialog = rfd::AsyncFileDialog::new()

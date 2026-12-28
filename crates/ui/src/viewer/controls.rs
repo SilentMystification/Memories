@@ -9,7 +9,7 @@ impl Viewer {
             Tool::AddFolder if cfg!(any(target_os = "android", target_os = "ios")) => {
                 self.actions.push(Action::PickFolder(None));
             }
-            Tool::AddFolder => self.actions.push(Action::PickImport),
+            Tool::AddFolder => self.open_importing(shared),
             Tool::Slides => self.start_usual_show(shared),
             Tool::Random => self.open_random(None),
             Tool::Map => self.open_map_at_photo(shared),
@@ -582,6 +582,11 @@ impl Viewer {
             let window = Rect::new(0.0, 0.0, w, h);
             line = own.draw(&mut ui, window, inside, &self.scene.snapshot);
         }
+        let mut source = None;
+        if let Some(own) = &mut self.importing {
+            let window = Rect::new(0.0, 0.0, w, h);
+            source = own.draw(&mut ui, window, inside);
+        }
         if let Some(picker) = questions {
             answer = picker.draw(&mut ui, inside, known);
         }
@@ -622,12 +627,15 @@ impl Viewer {
         }
         if let Some(answer) = answer {
             self.answer(shared, answer);
-        }
-        if let Some(line) = line {
-            self.edit_line(line);
         } else {
             // Something was typed with the keys on the screen.
             self.search_as_typed(shared);
+        }
+        if let Some(line) = line {
+            self.edit_line(line);
+        }
+        if let Some(source) = source {
+            self.import_from(shared, source);
         }
         if let Some(mode) = chosen {
             self.eyes.choose(mode);
@@ -700,7 +708,7 @@ impl Viewer {
                 self.ask(shared, ask);
             }
             Some(Change::AddFolder) => pick = true,
-            Some(Change::Import) => self.actions.push(Action::PickImport),
+            Some(Change::Import) => self.open_importing(shared),
             Some(Change::Map) => self.open_map(shared, None),
             Some(Change::Sort) => self.open_usual_sorter(),
             Some(Change::KeepSlides) => self.actions.push(Action::KeepSlides),

@@ -203,6 +203,8 @@ pub(crate) enum Work {
     Review(Option<PhotoId>),
     /// Looks for cameras. With the ones that are known to be connected.
     Cameras(Vec<String>),
+    /// All that are connected, each with the number of its new photos.
+    Devices,
     World,
     Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
@@ -280,6 +282,7 @@ impl Work {
             Work::Duplicates(..) => "find duplicates",
             Work::Review(_) => "review duplicates",
             Work::Cameras(_) => "look for cameras",
+            Work::Devices => "look for devices",
             Work::World => "read the map",
             Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
@@ -879,6 +882,23 @@ impl Context {
                     }
                 }
                 self.done(Command::CamerasFound(found));
+            }
+            Work::Devices => {
+                let go_on = || {
+                    memories_scheduler::alive();
+                    !cancelled()
+                };
+                let with_count = |camera: Camera| {
+                    let count = match phones::is_phone(&camera) {
+                        // Nothing while it is locked.
+                        true => phones::count_new(&self.library, &*self.phones, &camera, &go_on),
+                        false => Some(cameras::count_new(&self.library, &camera, &cancelled)),
+                    };
+                    (camera, count.unwrap_or(0))
+                };
+                let found = self.connected_cameras().into_iter().map(with_count);
+                let found = found.collect();
+                self.event(Event::Devices(found));
             }
             Work::World => {
                 let map = guarded(|| Some(memories_places::map::Map::load()));

@@ -251,7 +251,7 @@ impl Viewer {
             Key::Settings => self.toggle_settings(),
             Key::Timeline => self.toggle_timeline(shared),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
-            Key::Import => self.actions.push(Action::PickImport),
+            Key::Import => self.open_importing(shared),
             Key::People if shared.preferences.people => self.open_people(shared, None),
             Key::People => {}
             Key::Rescan => shared.rescan(),

@@ -666,6 +666,12 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Import(id, path));
                     });
                 }
+                Action::PickFiles => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_files(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::Import(id, path));
+                    });
+                }
                 Action::PickLightroom => {
                     let proxy = self.proxy.clone();
                     platform::pick_lightroom(&window, move |path| {

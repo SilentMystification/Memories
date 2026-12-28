@@ -181,10 +181,19 @@ fn a_button_tells_its_name() {
         assert!(shown.starts_with(name) && shown.ends_with(')'), "{shown}");
         if key == Key::Import {
             test.viewer.take_actions();
-            test.tap(Mouse, rect.center());
-            test.input(Input::Key(key));
-            let both = [Action::PickImport, Action::PickImport];
-            assert_eq!(test.viewer.take_actions(), both);
+            // Both ask where the photos come from, and nothing else yet.
+            for press in [true, false] {
+                match press {
+                    true => test.tap(Mouse, rect.center()),
+                    false => test.input(Input::Key(key)),
+                }
+                test.rest();
+                assert!(test.viewer.has_popup());
+                assert!(test.viewer.take_actions().is_empty());
+                test.input(Input::Key(Key::Escape));
+                test.rest();
+                assert!(!test.viewer.has_popup());
+            }
         }
     }
     test.input(Input::Move(Mouse, 0, [400.0, 590.0]));

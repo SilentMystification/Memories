@@ -22,6 +22,7 @@ mod help;
 mod icons;
 #[cfg(test)]
 mod ids;
+mod importing;
 mod library;
 mod menu;
 mod merges;
