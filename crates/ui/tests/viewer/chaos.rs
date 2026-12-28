@@ -236,7 +236,13 @@ impl Hand {
                 std::fs::rename(&beside, &file).unwrap();
             }
             // Only those that came here. The others must never be lost.
-            1 => drop(std::fs::remove_file(&file)),
+            // Never the last one: all others may have been moved away, and an empty folder
+            // that had photos is rightly said to be not connected.
+            1 => {
+                if std::fs::read_dir(&test.photos).unwrap().count() > 1 {
+                    drop(std::fs::remove_file(&file));
+                }
+            }
             _ => {
                 let size = [
                     200.0 + self.below(1400) as f32,

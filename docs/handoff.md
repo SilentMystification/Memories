@@ -7,11 +7,7 @@ What the cloud cannot do. Do these first, when the program runs on a real machin
 
 The cloud session of 2026-12-28 ended here (random interface test and thread check, all in `main`). The open faults are under "Next" below, the ones that begin with "Open".
 
-**Delete old branches** (the user agreed; GitHub refuses it from the cloud). All were fully in `main`, except `dev/mts`, `dev/mts-sound` and `dev/windows-video`, which held temporary probes. Look again that nothing new is on them, then:
-
-```
-git push origin --delete claude/clean-up claude/consolidate-progress claude/debug-overlay claude/drive-thumbnails claude/finish-branches claude/heic-on-the-card claude/indicator-fade claude/mts-sound claude/no-stuck-threads claude/read-text claude/repair-android-and-borders claude/search-history claude/serial-names cloud/faster-originals cloud/location-grouping cloud/m1-engine dev/debug-overlay dev/mts dev/mts-sound dev/no-freeze dev/notice-shelf dev/video-on-card dev/windows-video m0-foundation raw-reader remove-duplicates stereo-photos timeline video-on-card videos
-```
+**Old branches:** deleted on 2026-12-28. Only `main` is on GitHub.
 
 **Never tried on real devices:**
 - Sound of an `.mts` video with Dolby Digital: heard at all, together with the picture after pause and jumps, volume.
@@ -38,6 +34,7 @@ The session on the laptop has ended. Everything it finished is in `main`, also v
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior. Done on 2026-12-28: `Viewer` and `Coordinator` are split into `viewer/` and `coordinator/`, and the UI tests into `tests/viewer/`. Also the settings are one table (`coordinator/settings.rs`), and a test (`ui/src/ids.rs`) finds equal control numbers. Then (same day): numbers of controls are a type (`Id` in `widgets.rs`), and all key strokes are one table (`ui/src/commands.rs`). The cleanup is done, and the version is 0.3.
 - "timed out: the faces" in `chaos.rs` (seen 2026-12-28) is very likely fixed: faces, texts and looks were not shown if "no more photos" was answered after the last photo was done (`show_faces` and others in `coordinator/scheduling.rs`).
 - **Open: the screen can go on to draw without end** (`never came to rest`, about 1 run in 30 of the random test with `MEMORIES_CHAOS=30`, seeds 60, 100, 140). At the failure the camera is at rest and no large scene is on its way. The source of "busy" is not found. To find it, print `busy` after each line of `Viewer::frame` that sets it, and run `a_wild_hand_breaks_nothing` many times.
+- On a laptop with Windows and an RTX 3050 (2026-12-28), about 80 runs of the random tests with `MEMORIES_CHAOS=30` did not show the endless redraw. They did show a fault of the test itself, now corrected: it could delete the last file of its folder, which the program rightly calls "not connected".
 - Open: `a_camera_is_offered_and_the_answer_is_remembered` failed twice in the whole set of interface tests (a button of the notice was not there), and passed alone. The test now says what is on the screen when it fails.
 - The random test of the interface is `crates/ui/tests/viewer/chaos.rs`. `MEMORIES_CHAOS=30` runs it 30 times as long, `MEMORIES_SEED` chooses other actions. It does not press the key that records the speed: a recording is one for the whole test program.
 - Speed with 1M photos (2026-12-28, 4 cores): the first layout takes 1.5 s, about 1 s of it to place the photos, and sorting 0.18 s. A layout after a change of keywords takes 70 ms (before: 280 ms), because copies and series are kept while no file changes. Commands for 10,000 photos take 45 to 65 ms (measured again, the older 0.3 s does not happen here).
