@@ -316,6 +316,8 @@ pub(crate) enum Command {
     /// The last photo of which the location was looked for, `None` after all, and
     /// whether any was found.
     LocationsRead(Option<PhotoId>, bool),
+    /// The last photo that was asked, or `None` if there are no more.
+    CreatedRead(Option<PhotoId>),
     /// Files in the job, and how many of them failed.
     MetadataRead(usize, usize),
     LayoutReady {
@@ -496,6 +498,8 @@ struct Coordinator {
     /// The same for photos of which the location was never looked for.
     locate_after: Option<PhotoId>,
     locating: bool,
+    created_after: Option<PhotoId>,
+    dating: bool,
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
@@ -900,6 +904,8 @@ pub(crate) fn run(
         search_text: String::new(),
         locate_after: None,
         locating: false,
+        created_after: Some(PhotoId(0)),
+        dating: false,
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,

@@ -282,8 +282,8 @@ impl Viewer {
     pub(super) fn photos_where(&self, inside: impl Fn(Point) -> bool) -> Vec<PhotoId> {
         // Smaller ones do not visibly leave their places.
         let exact = self.camera.view.zoom * 0.83 > 12.0 * self.scale as f64;
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        let all = ranges.into_iter().flatten().map(|i| i as usize);
+        let shown = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        let all = shown.into_iter();
         let found = all.filter(|&index| {
             let photo = &self.scene.base[index];
             let [x, y] = if exact {

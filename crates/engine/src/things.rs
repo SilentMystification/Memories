@@ -101,6 +101,10 @@ impl Facts<'_> {
                 let value = u32::try_from(key).ok().and_then(|id| fields.value(id));
                 value.is_some_and(|value| self.has_value(value, row, depth + 1))
             }
+            _ if criterion.is_created() => {
+                let at = photos.created[row];
+                criterion.key(at, photos.device[row], photos.folder[row]) == key
+            }
             Criterion::Device => {
                 let device = device_of(self.snapshot, row);
                 criterion.key(photos.taken[row], device, photos.folder[row]) == key

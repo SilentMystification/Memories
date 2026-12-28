@@ -37,7 +37,7 @@ use crate::originals;
 use crate::panel::{amount_of, criterion_name, Change, Panel, Shown};
 use crate::people::{self, PeopleView};
 use crate::photos::{
-    absent, group_at, nearest_photo, photo_at, stored_size, visible_leaves, visit_groups, Base,
+    absent, group_at, nearest_photo, photo_at, stored_size, visible_photos, visit_groups, Base,
     Layer, Look, Place, Plan,
 };
 use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
@@ -232,8 +232,6 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
     }
 }
 
-/// Chosen photos that get a line around them. More could not be told apart.
-const MOST_OUTLINED: usize = 5000;
 /// Height of a badge on a photo, which grows with the scale of the interface like all else.
 const BADGE: f32 = 20.0;
 /// Badges fade in while the longer side of photos grows from the first to the second, as

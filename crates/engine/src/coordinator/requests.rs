@@ -800,6 +800,11 @@ impl Coordinator {
                 self.hashing_raw = false;
                 self.raw_after = last;
             }
+            Command::CreatedRead(last) => {
+                self.dating = false;
+                self.created_after = last;
+                self.layout_needed |= last.is_none();
+            }
             Command::LocationsRead(last, found) => {
                 self.locating = false;
                 self.locate_after = last;
@@ -821,6 +826,7 @@ impl Coordinator {
                 self.scanning.remove(&folder);
                 self.raw_after = Some(PhotoId(0));
                 self.locate_after = Some(PhotoId(0));
+                self.created_after = Some(PhotoId(0));
                 self.faces_after = Some(PhotoId(0));
                 self.to_look.clear();
                 self.texts_after = Some(PhotoId(0));

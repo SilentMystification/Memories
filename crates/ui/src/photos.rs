@@ -1008,11 +1008,7 @@ impl Photos {
         };
         let mut candidates = Vec::new();
         let [w, h] = size;
-        for index in visible_leaves(scene, motion, goal, size, 0.0)
-            .into_iter()
-            .flatten()
-        {
-            let index = index as usize;
+        for index in visible_photos(scene, motion, goal, size, 0.0) {
             let base = &scene.base[index];
             let longest = base.width.max(base.height) * zoom as f32;
             // Too small for anything to do, which most are when far out.
@@ -1278,8 +1274,7 @@ impl Photos {
         let mut below: Vec<(Images, PhotoQuad)> = Vec::new();
         let mut above: Vec<(Images, PhotoQuad)> = Vec::new();
         let [w, h] = size;
-        for index in ranges.into_iter().flatten() {
-            let index = index as usize;
+        for index in visible_photos(scene, motion, camera, size, margin) {
             let base = &scene.base[index];
             let [x, y] = motion.photo(scene, index);
             let center = camera.to_window(x, y);
@@ -1845,6 +1840,41 @@ pub fn visible_leaves(
     ranges
 }
 
+/// How far a photo can reach from its place in the layout, in photo units: it drifts, it is
+/// half as long as its diagonal of 1, and it grows a little when it shakes.
+const REACH: f64 = FARTHEST + 1.0;
+
+/// The photos that can be seen, and some around them, in order. Of a crowded group only
+/// those near the window, so that what a frame costs does not grow with the group.
+pub fn visible_photos(
+    scene: &Scene,
+    motion: &Motion,
+    camera: &Camera,
+    size: [f32; 2],
+    margin: f64,
+) -> Vec<usize> {
+    let [w, h] = size.map(|side| side * margin as f32);
+    let low = camera.to_canvas([-w, -h]);
+    let high = camera.to_canvas([size[0] + w, size[1] + h]);
+    let mut found = Vec::new();
+    visit_groups(scene, motion, camera, size, margin, |index, _, _| {
+        if scene.layout.is_leaf(index) {
+            let group = motion.group(index as usize);
+            let scale = motion.scale(index as usize);
+            let low = [0, 1].map(|i| ((low[i] - group[i]) / scale - REACH) as f32);
+            let high = [0, 1].map(|i| ((high[i] - group[i]) / scale + REACH) as f32);
+            let near = |photo: u32| found.push(photo as usize);
+            if !scene.near.within(index, low, high, near) {
+                let photos = &scene.layout.groups[index as usize].photos;
+                found.extend(photos.start as usize..photos.end as usize);
+            }
+        }
+        true
+    });
+    found.sort_unstable();
+    found
+}
+
 /// The photo at a canvas position.
 pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
     let groups = &scene.layout.groups;
@@ -1854,8 +1884,7 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
         let scale = motion.scale(index);
         let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
         if inside && scene.layout.is_leaf(index as u32) {
-            let photos = group.photos.start as usize..group.photos.end as usize;
-            return photos.into_iter().find(|&i| {
+            let there = |i: usize| {
                 // Most are far away, and there can be a million.
                 let anchor = &scene.base[i];
                 let far = |to: f64, at: f32| (to - at as f64 * scale).abs() > 0.5 + FARTHEST;
@@ -1868,7 +1897,22 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
                 let (dx, dy) = (x - px, y - py);
                 (dx * cos + dy * sin).abs() <= p.width as f64 / 2.0 * scale
                     && (dy * cos - dx * sin).abs() <= p.height as f64 / 2.0 * scale
+            };
+            let at = [(x - group_x) / scale, (y - group_y) / scale];
+            let low = at.map(|v| (v - REACH) as f32);
+            let high = at.map(|v| (v + REACH) as f32);
+            let mut first: Option<usize> = None;
+            let crowded = scene.near.within(index as u32, low, high, |i| {
+                let i = i as usize;
+                if first.is_none_or(|first| i < first) && there(i) {
+                    first = Some(i);
+                }
             });
+            let photos = group.photos.start as usize..group.photos.end as usize;
+            return match crowded {
+                true => first,
+                false => photos.into_iter().find(|&i| there(i)),
+            };
         }
         index = if inside {
             index + 1

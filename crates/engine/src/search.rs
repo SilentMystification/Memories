@@ -1664,6 +1664,7 @@ mod tests {
                 },
             ]),
             photos: Arc::new(Columns {
+                created: Default::default(),
                 id: (1..=4).map(PhotoId).collect(),
                 folder: vec![FolderId(1); 4].into(),
                 taken: vec![

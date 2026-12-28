@@ -1,4 +1,5 @@
 use crate::brackets::{self, without_brackets, Brackets};
+use crate::near::Near;
 use crate::nest;
 use crate::reading::{self, Words};
 use crate::things::{named_devices, NAMED};
@@ -95,6 +96,8 @@ pub struct Scene {
     pub labels: Vec<String>,
     /// Same order as `layout.photos`.
     pub base: Arc<Vec<BasePhoto>>,
+    /// Where the photos of crowded groups are.
+    pub near: Arc<Near>,
     /// Those of them that have stars.
     pub glowing: Arc<Vec<BasePhoto>>,
     /// Same order as `layout.photos`: how many files show the same picture and are for the
@@ -594,6 +597,9 @@ impl Sum {
         if criteria.contains(&Criterion::Import) {
             sum.all(photos.import.iter().map(|&id| id.into()));
         }
+        if criteria.iter().any(|criterion| criterion.is_created()) {
+            sum.all(photos.created.iter().map(|&at| at as u64));
+        }
         for (level, keys) in places {
             if criteria.contains(&Criterion::Location(*level)) {
                 sum.all(keys.iter().map(|&key| key as u64));
@@ -626,6 +632,7 @@ struct Whole {
     width: Vec<u32>,
     height: Vec<u32>,
     imports: Vec<u32>,
+    created: Vec<i64>,
 }
 
 impl Whole {
@@ -638,6 +645,7 @@ impl Whole {
             width: photos.width.to_vec(),
             height: photos.height.to_vec(),
             imports: photos.import.to_vec(),
+            created: photos.created.to_vec(),
         }
     }
 
@@ -652,6 +660,7 @@ impl Whole {
             places,
             trips,
             imports: &self.imports,
+            created: &self.created,
             id: &self.id,
             taken: &self.taken,
             device: &self.device,
@@ -852,7 +861,8 @@ pub(crate) fn build(
         let same = |last: &&Arc<Scene>| {
             arranged > 0 && last.arranged == arranged && last.timeline.first == timeline.first
         };
-        let base = last.as_ref().filter(same).map(|last| last.base.clone());
+        let base = last.as_ref().filter(same);
+        let base = base.map(|last| (last.base.clone(), last.near.clone()));
         let title = "All photos";
         let drawing = (epoch, Some(&timeline));
         assemble(facts, criteria, layout, base, duplicates, title, drawing)
@@ -917,6 +927,7 @@ fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>, last: Option
     let same = |last: &&Scene| scene.arranged > 0 && last.arranged == scene.arranged;
     if let Some(last) = last.filter(same).filter(|last| last.marks == marks) {
         (scene.marks, scene.base) = (last.marks.clone(), last.base.clone());
+        scene.near = last.near.clone();
         scene.glowing = last.glowing.clone();
         return;
     }
@@ -1070,6 +1081,7 @@ fn view_scene(
         .collect();
     let trip_keys = trip_keys(&view.criteria, facts.trips, &taken);
     let imports = pick(&photos.import, &rows);
+    let created = pick(&photos.created, &rows);
     let mut fields = used_fields(facts, &view.criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
@@ -1088,6 +1100,7 @@ fn view_scene(
         places: &located,
         trips: &trip_keys,
         imports: &imports,
+        created: &created,
         width: &width,
         height: &height,
         copies: &[],
@@ -1452,7 +1465,7 @@ fn assemble(
     facts: Facts,
     criteria: Vec<Criterion>,
     layout: Arc<Layout>,
-    base: Option<Arc<Vec<BasePhoto>>>,
+    base: Option<(Arc<Vec<BasePhoto>>, Arc<Near>)>,
     duplicates: Option<&[DuplicateSet]>,
     title: &str,
     (epoch, timeline): (u32, Option<&Timeline>),
@@ -1512,7 +1525,11 @@ fn assemble(
             })
             .collect()
     };
-    let base = base.unwrap_or_else(|| Arc::new(new()));
+    let (base, near) = base.unwrap_or_else(|| {
+        let base: Vec<BasePhoto> = new();
+        let near = Near::of(&layout, &base);
+        (Arc::new(base), Arc::new(near))
+    });
 
     let rows = layout.photos.iter().map(|placed| placed.row as usize);
     let damaged = rows.filter(|&row| photos.condition[row].is_bad());
@@ -1530,6 +1547,7 @@ fn assemble(
         arranged: 0,
         labels,
         base,
+        near,
         glowing: Default::default(),
         places: Default::default(),
         words: Default::default(),
@@ -1678,6 +1696,7 @@ mod tests {
             let mut pick = |n: u64| random.below(n);
             let kind = [Kind::of("a.jpg"), Default::default()];
             let photos = Columns {
+                created: Default::default(),
                 id: (1..=count as u64).map(PhotoId).collect(),
                 folder: (0..count).map(|_| FolderId(1 + pick(2) as u32)).collect(),
                 taken: (0..count)
@@ -1774,6 +1793,7 @@ mod tests {
     fn library(count: usize) -> Snapshot {
         let mut rng = Rng(2);
         let photos = Columns {
+            created: Default::default(),
             id: (1..=count as u64).map(PhotoId).collect(),
             folder: vec![FolderId(1); count].into(),
             taken: vec![5; count].into(),

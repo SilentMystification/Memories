@@ -14,6 +14,10 @@ pub enum Criterion {
     Year,
     Month,
     Day,
+    /// The same by when the file was made, which a copy can set anew.
+    CreatedYear,
+    CreatedMonth,
+    CreatedDay,
     /// Days in a row far from home.
     Trip,
     /// Which photos came into the library together.
@@ -29,12 +33,15 @@ pub enum Criterion {
 
 impl Criterion {
     /// Those that every library has, except trips and the levels of location.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 8] = [
         Self::Device,
         Self::Folder,
         Self::Year,
         Self::Month,
         Self::Day,
+        Self::CreatedYear,
+        Self::CreatedMonth,
+        Self::CreatedDay,
     ];
 
     /// Stable name, used in saved data.
@@ -45,6 +52,9 @@ impl Criterion {
             Self::Year => "year",
             Self::Month => "month",
             Self::Day => "day",
+            Self::CreatedYear => "created-year",
+            Self::CreatedMonth => "created-month",
+            Self::CreatedDay => "created-day",
             Self::Trip => "trip",
             Self::Import => "import",
             Self::Location(level) => return format!("location:{}", level.name()).into(),
@@ -82,6 +92,14 @@ impl Criterion {
         }
     }
 
+    /// Reads the date of the file in place of that of the photo.
+    pub fn is_created(self) -> bool {
+        matches!(
+            self,
+            Self::CreatedYear | Self::CreatedMonth | Self::CreatedDay
+        )
+    }
+
     /// The key of a photo, except for fields, which can have several, and locations,
     /// trips and imports, which have to be looked up.
     pub fn key(self, taken: i64, device: u32, folder: FolderId) -> i64 {
@@ -97,8 +115,8 @@ impl Criterion {
                 let day = taken.div_euclid(86_400);
                 let (year, month, _) = civil(day);
                 match self {
-                    Self::Year => year,
-                    Self::Month => year * 12 + month - 1,
+                    Self::Year | Self::CreatedYear => year,
+                    Self::Month | Self::CreatedMonth => year * 12 + month - 1,
                     _ => day,
                 }
             }
@@ -119,13 +137,13 @@ impl Criterion {
             | Self::Import
             | Self::Inner(..)
             | Self::Field(_) => None,
-            Self::Year => Some(format!("{key}")),
-            Self::Month => Some(format!(
+            Self::Year | Self::CreatedYear => Some(format!("{key}")),
+            Self::Month | Self::CreatedMonth => Some(format!(
                 "{}-{:02}",
                 key.div_euclid(12),
                 key.rem_euclid(12) + 1
             )),
-            Self::Day => {
+            Self::Day | Self::CreatedDay => {
                 let (year, month, day) = civil(key);
                 Some(format!("{year}-{month:02}-{day:02}"))
             }

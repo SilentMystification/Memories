@@ -1186,6 +1186,45 @@ fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::
 }
 
 #[test]
+fn when_files_were_made_is_asked_once_and_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let folder = catalog.add_folder("/p".into()).wait().unwrap();
+    let new = vec![photo("a.jpg"), photo("b.jpg"), photo("c.jpg")];
+    let ids = catalog.put_photos(folder, new).wait().unwrap();
+    let waiting = |catalog: &Catalog, after| {
+        let waiting = catalog.uncreated(after, 9).unwrap();
+        waiting.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    assert_eq!(waiting(&catalog, PhotoId(0)), ids[..]);
+    assert_eq!(waiting(&catalog, ids[1]), ids[2..]);
+    assert!(catalog
+        .snapshot()
+        .photos
+        .created
+        .iter()
+        .all(|&at| at == NO_DATE));
+
+    // The second file did not say when it was made.
+    let found = vec![(ids[0], Some(1_700_000_000)), (ids[1], None)];
+    catalog.set_created(found).wait().unwrap();
+    assert_eq!(waiting(&catalog, PhotoId(0)), ids[2..]);
+    // A file that is read again is still the same file.
+    let again = vec![photo("a.jpg")];
+    catalog.put_photos(folder, again).wait().unwrap();
+    let before = catalog.snapshot();
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    let photos = catalog.snapshot().photos;
+    assert_eq!(photos.created, before.photos.created);
+    // Kept as the time of this computer, which is less than a day from UTC.
+    assert!((photos.created[0] - 1_700_000_000).abs() < 86_400);
+    assert_eq!((photos.created[1], photos.created[2]), (NO_DATE, NO_DATE));
+    assert_eq!(waiting(&catalog, PhotoId(0)), ids[2..]);
+}
+
+#[test]
 fn photos_are_looked_at_again_after_an_upgrade() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
@@ -1204,7 +1243,7 @@ fn photos_are_looked_at_again_after_an_upgrade() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
         .unwrap();
-    db.execute_batch("ALTER TABLE photo DROP COLUMN duration; PRAGMA user_version = 14;")
+    db.execute_batch("ALTER TABLE photo DROP COLUMN created; ALTER TABLE photo DROP COLUMN duration; PRAGMA user_version = 14;")
         .unwrap();
     drop(db);
 
@@ -1258,7 +1297,7 @@ fn positions_are_kept_by_an_upgrade_and_take_less_room() {
     let db = rusqlite::Connection::open(&path).unwrap();
     db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
         .unwrap();
-    db.execute_batch("PRAGMA user_version = 16; VACUUM;")
+    db.execute_batch("ALTER TABLE photo DROP COLUMN created; PRAGMA user_version = 16; VACUUM;")
         .unwrap();
     drop(db);
     let before = size();

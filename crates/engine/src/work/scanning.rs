@@ -386,6 +386,34 @@ impl Context {
         Some(last)
     }
 
+    /// Asks files when they were made. Returns the last photo it looked at, or `None` if
+    /// there are no more.
+    pub(super) fn find_created(
+        &self,
+        after: PhotoId,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Option<PhotoId> {
+        const BATCH: u32 = 512;
+        let photos = self.catalog.uncreated(after, BATCH).ok()?;
+        let last = photos.last()?.0;
+        let mut found = Vec::new();
+        for (photo, path) in photos {
+            if cancelled() {
+                break;
+            }
+            memories_scheduler::alive();
+            // One that cannot be read now is asked again after the next scan.
+            let Ok(info) = std::fs::metadata(&path) else {
+                continue;
+            };
+            let at = info.created().ok();
+            let at = at.and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok());
+            found.push((photo, at.map(|at| at.as_secs() as i64)));
+        }
+        self.catalog.set_created(found).wait().ok()?;
+        (!cancelled()).then_some(last)
+    }
+
     /// For photos that were imported before locations were read. Returns the last one
     /// it looked at, or `None` if there are no more.
     pub(super) fn find_locations(

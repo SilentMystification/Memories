@@ -28,6 +28,7 @@ mod lightroom;
 mod looking;
 mod memory;
 mod merged;
+mod near;
 mod nest;
 mod numbers;
 mod onthisday;
@@ -102,6 +103,7 @@ pub use memories_video::{
     Next as VideoNext, OnCard as VideoOnCard, Player as VideoPlayer, State as VideoState,
 };
 pub use memory::Shortage;
+pub use near::{Near, CROWDED};
 pub use nest::{around as groups_around, path as group_path};
 pub use numbers::Numbers;
 pub use overview::{next_import, overview, Batch as ImportGroup, Telling};

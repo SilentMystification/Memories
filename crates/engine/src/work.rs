@@ -225,6 +225,8 @@ pub(crate) enum Work {
     HashRaw(PhotoId),
     /// Looks where some photos after this one were taken.
     Locate(PhotoId),
+    /// The same for when files were made.
+    Created(PhotoId),
     Thumbnail {
         photo: PhotoId,
         source_key: u64,
@@ -294,6 +296,7 @@ impl Work {
             Work::Lightroom(..) => "Lightroom",
             Work::HashRaw(_) => "hash RAW files",
             Work::Locate(_) => "read locations",
+            Work::Created(_) => "read when files were made",
             Work::Thumbnail { .. } => "thumbnail",
             Work::Original { .. } => "original",
             Work::Plain(..) => "photo to change",
@@ -964,6 +967,10 @@ impl Context {
             Work::HashRaw(after) => {
                 let last = guarded(|| self.hash_raw_files(*after, &cancelled));
                 self.done(Command::RawHashed(last));
+            }
+            Work::Created(after) => {
+                let last = guarded(|| self.find_created(*after, &cancelled));
+                self.done(Command::CreatedRead(last));
             }
             Work::Locate(after) => {
                 let mut found = false;

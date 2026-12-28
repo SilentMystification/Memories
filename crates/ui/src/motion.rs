@@ -513,7 +513,8 @@ impl Motion {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_engine::{BasePhoto, Group, Layout};
+    use crate::photos::{photo_at, visible_photos};
+    use memories_engine::{BasePhoto, Group, Layout, Near};
 
     /// Photos in a group whose center is not that of the canvas.
     fn scene() -> Scene {
@@ -574,6 +575,49 @@ mod tests {
 
     fn distance(p: [f64; 2], q: [f64; 2]) -> f64 {
         (p[0] - q[0]).hypot(p[1] - q[1])
+    }
+
+    #[test]
+    fn of_a_crowded_group_only_what_is_near_the_window_is_looked_at() {
+        let mut scene = scene();
+        let side = 100;
+        let count = side * side;
+        let layout = std::sync::Arc::make_mut(&mut scene.layout);
+        (layout.groups[0].photos, layout.groups[0].radius) = (0..count, 100.0);
+        let first = scene.base[0];
+        let photo = |i: u32| BasePhoto {
+            x: (i % side) as f32 * 1.2 - 60.0,
+            y: (i / side) as f32 * 1.2 - 60.0,
+            seed: i.wrapping_mul(0x9E37_79B9),
+            ..first
+        };
+        scene.base = std::sync::Arc::new((0..count).map(photo).collect());
+
+        let motion = placed(&scene);
+        let size = [800.0, 600.0];
+        let mut camera = camera();
+        camera.extent = 100.0;
+        camera.show_all();
+        camera.jump();
+        camera.zoom_now([400.0, 300.0], 20.0);
+        // Without knowing where they are, all of the group are looked at.
+        let all = visible_photos(&scene, &motion, &camera, size, 0.0);
+        assert_eq!(all.len(), count as usize);
+        scene.near = std::sync::Arc::new(Near::of(&scene.layout, &scene.base));
+        let near = visible_photos(&scene, &motion, &camera, size, 0.0);
+        assert!(near.len() < all.len() / 10, "{}", near.len());
+        let mut inside = 0;
+        for i in all {
+            let [x, y] = motion.photo(&scene, i);
+            let [x, y] = camera.to_window(x, y);
+            if (0.0..800.0).contains(&x) && (0.0..600.0).contains(&y) {
+                assert!(near.contains(&i), "{i} is in the window");
+                let at = camera.to_canvas([x, y]);
+                assert_eq!(photo_at(&scene, &motion, at), Some(i));
+                inside += 1;
+            }
+        }
+        assert!(inside > 0);
     }
 
     #[test]

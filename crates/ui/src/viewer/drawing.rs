@@ -354,8 +354,8 @@ impl Viewer {
             return;
         }
         let color = alpha(shared.theme().caution, 0.8);
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             let open = self.focused == Some(index);
             match self.scene.troubles.get(&self.scene.photo_id(index)) {
                 None => continue,
@@ -407,16 +407,30 @@ impl Viewer {
         let (s, accent) = (self.scale, shared.theme().accent);
         let small = self.camera.view.zoom * 0.83 < 10.0 * s as f64;
         let away = self.camera.view.zoom as f32;
-        let visible = |index: &usize| {
-            let [x, y] = self.photo_position(*index);
-            x > -away && y > -away && x < self.size[0] + away && y < self.size[1] + away
+        let places = self.choosing.places();
+        // With many chosen, it is quicker to ask which of those in the window are.
+        let near = match places.len() > 1000 {
+            false => places.to_vec(),
+            true => {
+                let size = self.size;
+                let mut near = visible_photos(&self.scene, &self.motion, &self.camera, size, 0.0);
+                near.retain(|index| places.binary_search(index).is_ok());
+                near
+            }
         };
-        let places = self.choosing.places().iter().copied();
-        let shown: Vec<usize> = places.filter(visible).take(MOST_OUTLINED).collect();
-        for index in shown {
+        // Dots that would cover each other are drawn once, so that there are never more than
+        // the window can tell apart, and none has to be left out.
+        let mut dotted = std::collections::HashSet::new();
+        for index in near {
+            let at = self.photo_position(index);
+            let [x, y] = at;
+            if x <= -away || y <= -away || x >= self.size[0] + away || y >= self.size[1] + away {
+                continue;
+            }
             if small {
-                let at = self.photo_position(index);
-                self.shapes.circle(at, 2.5 * s, accent, 0.0, accent);
+                if dotted.insert(at.map(|v| (v / (3.0 * s)) as i32)) {
+                    self.shapes.circle(at, 2.5 * s, accent, 0.0, accent);
+                }
             } else {
                 self.outline(index, 1.0 * s, 3.0 * s, accent);
             }
@@ -483,8 +497,8 @@ impl Viewer {
         if shown == 0.0 {
             return;
         }
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             let copies = self.scene.copies[index];
             let photo = self.scene.photo_id(index);
             let burst = self.scene.bursts.get(&photo);
@@ -528,8 +542,8 @@ impl Viewer {
         if self.scene.marks.is_empty() || shown == 0.0 {
             return;
         }
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
                 continue;
             };
@@ -588,8 +602,8 @@ impl Viewer {
         if self.scene.search.is_empty() || self.scene.words.pages.is_empty() || zoom < 100.0 * s {
             return;
         }
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             let photo = self.scene.photo_id(index);
             let scene = &self.scene;
             let known = self.written.entry(photo);
@@ -645,8 +659,8 @@ impl Viewer {
             return;
         }
         let (size, gap) = (11.0 * s, 3.0 * s);
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             let at = self.photo_position(index);
             let photo = &self.scene.base[index];
             let swell = zoom * self.motion.swell(&self.scene, index) as f32;

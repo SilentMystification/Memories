@@ -217,6 +217,7 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
     ui.until_imported(5);
     group_by(&mut ui, &[Criterion::Location(Level::Country)]);
+    until_files_are_dated(&mut ui, &photos);
     let known = ui.scene.snapshot.photos.clone();
     drop(ui);
 
@@ -241,6 +242,7 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     let before = listing(&photos);
     let mut ui = Ui::start(&data);
     ui.until("the locations", |ui| sizes(&ui.scene, 1).len() == 4);
+    until_files_are_dated(&mut ui, &photos);
     let expected = [
         ("Australia", 1),
         ("France", 1),
@@ -256,6 +258,38 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     assert!(ui.backups.iter().any(|b| b.reason == Reason::Upgrade));
     assert_eq!(listing(&photos), before);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
+}
+
+/// The files are made now, the pictures in them were taken long before.
+#[test]
+fn photos_are_grouped_by_when_their_files_were_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for i in 0..2 {
+        write_photo(&photos.join(format!("{i}.jpg")), i, 1);
+    }
+    if fs::metadata(&photos).unwrap().created().is_err() {
+        return; // This file system does not say.
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos);
+    ui.until_imported(2);
+    group_by(&mut ui, &[Criterion::CreatedYear]);
+    ui.until("the year of the files", |ui| {
+        let groups = sizes(&ui.scene, 1);
+        let year = |name: &str| name.parse::<i32>().is_ok_and(|year| year > 2024);
+        groups.len() == 1 && year(groups[0].0) && groups[0].1 == 2
+    });
+}
+
+/// When files were made is read after the import.
+fn until_files_are_dated(ui: &mut Ui, photos: &std::path::Path) {
+    if fs::metadata(photos).unwrap().created().is_ok() {
+        ui.until("the dates of the files", |ui| {
+            let created = &ui.scene.snapshot.photos.created;
+            created.iter().all(|&at| at != memories_catalog::NO_DATE)
+        });
+    }
 }
 
 #[test]

@@ -53,6 +53,8 @@ pub struct Photos<'a> {
     pub trips: &'a [i64],
     /// Numbers of the imports, or empty if no criterion is about them.
     pub imports: &'a [u32],
+    /// As `taken`, of the files; or empty if no criterion is about them.
+    pub created: &'a [i64],
     /// Pixels. Only their relation matters.
     pub width: &'a [u32],
     pub height: &'a [u32],
@@ -287,7 +289,13 @@ pub fn layout_with(
                     let import = photos.imports.get(i);
                     Criterion::import_key(import.copied().unwrap_or(0))
                 }
-                None => criterion.key(photos.taken[i], photos.device[i], photos.folder[i]),
+                None => {
+                    let taken = match criterion.is_created() {
+                        true => photos.created.get(i).copied().unwrap_or(i64::MIN),
+                        false => photos.taken[i],
+                    };
+                    criterion.key(taken, photos.device[i], photos.folder[i])
+                }
             };
         }
         if is_copy[i] {

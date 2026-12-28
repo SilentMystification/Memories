@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 7] = [
+const RELEASED: [(i64, u64); 8] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
@@ -28,6 +28,7 @@ const RELEASED: [(i64, u64); 7] = [
     (28, 0x508ef615bef54c15),
     (29, 0x77af43642f846d43),
     (30, 0x20faace7616375b2),
+    (31, 0x45421d8f0b9437a2),
 ];
 
 /// FNV-1a.

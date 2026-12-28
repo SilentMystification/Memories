@@ -84,6 +84,7 @@ DROP TABLE link;
 DROP TABLE condition;
 DROP TABLE thing;
 ALTER TABLE photo DROP COLUMN duration;
+ALTER TABLE photo DROP COLUMN created;
 PRAGMA user_version = 12;
 "
 );

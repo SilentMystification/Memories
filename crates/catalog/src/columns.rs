@@ -178,6 +178,8 @@ pub struct Columns {
     pub missing: Column<bool>,
     /// See [`crate::Import::id`].
     pub import: Column<u32>,
+    /// When the file was made, in the time of this computer, or [`NO_DATE`].
+    pub created: Column<i64>,
     pub shot: Column<Shot>,
     /// The number of a lens in [`crate::Snapshot::lenses`], or 0.
     pub lens: Column<u32>,
@@ -296,6 +298,7 @@ impl Columns {
                 self.condition.push(row.condition);
                 self.missing.push(row.missing);
                 self.import.push(row.import);
+                self.created.push(NO_DATE);
                 self.shot.push(row.shot);
                 self.lens.push(row.lens);
             }
@@ -355,6 +358,7 @@ impl Columns {
         filter(&mut self.condition, &keep);
         filter(&mut self.missing, &keep);
         filter(&mut self.import, &keep);
+        filter(&mut self.created, &keep);
         filter(&mut self.shot, &keep);
         filter(&mut self.lens, &keep);
     }

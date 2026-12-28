@@ -53,6 +53,7 @@ impl Library {
             places: &[],
             trips: &[],
             imports: &[],
+            created: &[],
             width: &self.width[..count],
             height: &self.height[..count],
             fields: &self.fields,

@@ -201,6 +201,10 @@ impl Coordinator {
                 self.seeing += submitted.is_some() as usize;
             }
         }
+        if let Some(after) = self.created_after.filter(|_| idle && !self.dating) {
+            let submitted = self.submit(Work::Created(after), Priority::Maintenance, 0);
+            self.dating = submitted.is_some();
+        }
         if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
             self.locating = submitted.is_some();

@@ -142,8 +142,8 @@ impl Viewer {
         }
         let theme = shared.theme();
         let max = shared.preferences.settings.max_thumb;
-        let ranges = visible_leaves(&self.scene, &self.motion, &self.camera, self.size, 0.0);
-        for index in ranges.into_iter().flatten().map(|i| i as usize) {
+        let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
+        for index in in_view {
             if !self.scene.is_absent(index) {
                 continue;
             }
@@ -153,6 +153,12 @@ impl Viewer {
                 angle,
                 ..
             } = self.whole_photo(index);
+            // Some around the window are looked at too, and writing on each of them is slow.
+            let reach = size[0].hypot(size[1]) / 2.0;
+            let beyond = |i: usize| center[i] + reach < 0.0 || center[i] - reach > self.size[i];
+            if beyond(0) || beyond(1) {
+                continue;
+            }
             let opened = match self.focused == Some(index) || self.is_single() {
                 true => self.opened,
                 false => 0.0,

@@ -367,8 +367,10 @@ fn grouping(
     );
     let trip = (TRIP, Criterion::Trip);
     let import = (IMPORT, Criterion::Import);
-    let usual = (10..)
+    // The numbers after 14 are taken by the others.
+    let usual = [10, 11, 12, 13, 14, 1160, 1161, 1162]
         .map(Id)
+        .into_iter()
         .zip(Criterion::ALL)
         .chain([location, trip, import]);
     let all: Vec<(Id, Criterion)> = usual.chain(own).collect();

@@ -185,6 +185,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         }
         Work::HashRaw(_) => vec![Tell(Command::RawHashed(None))],
         Work::Locate(_) => vec![Tell(Command::LocationsRead(None, false))],
+        Work::Created(_) => vec![Tell(Command::CreatedRead(None))],
         Work::Thumbnail { photo, .. } => vec![Tell(Command::ThumbFailed(*photo))],
         Work::Original {
             photo,

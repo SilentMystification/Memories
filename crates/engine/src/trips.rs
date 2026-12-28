@@ -161,6 +161,7 @@ mod tests {
 
     fn photos(days: &[(i64, Option<[i32; 2]>)]) -> Columns {
         Columns {
+            created: Default::default(),
             taken: days
                 .iter()
                 .map(|(day, _)| (19_500 + day) * DAY + 5)

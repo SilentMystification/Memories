@@ -4,8 +4,8 @@ use crate::columns::{
 };
 use crate::imports::Batch;
 use crate::{
-    clocks, edits, faces, facts, fields, graph, imports, origins, pairs, serials, shots, sources,
-    texts, unions, Error,
+    clocks, created, edits, faces, facts, fields, graph, imports, origins, pairs, serials, shots,
+    sources, texts, unions, Error,
 };
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 31;
+pub(crate) const FORMAT: i64 = 32;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -258,7 +258,7 @@ pub(crate) struct Writer {
     pub state: Snapshot,
     /// Imports that go on, by the numbers of the caller.
     pub batches: HashMap<u64, u32>,
-    changed: bool,
+    pub(crate) changed: bool,
 }
 
 impl Catalog {
@@ -302,6 +302,7 @@ impl Catalog {
                 imports::add_ends(&db)?;
                 origins::upgrade(&db)?;
                 serials::upgrade(&db)?;
+                created::upgrade(&db)?;
             }
             1..FORMAT => {
                 let steps = [
@@ -335,6 +336,7 @@ impl Catalog {
                     imports::add_ends,
                     origins::upgrade,
                     serials::upgrade,
+                    created::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {
@@ -1801,7 +1803,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
         "SELECT id, folder, taken, device, width, height, source_key, hash, missing,
                 file_size, fingerprint, picture, condition, latitude, longitude,
                 raw_size, path, raw_path, duration, import,
-                exposure, aperture, iso, bias, focal, bracket, lens
+                exposure, aperture, iso, bias, focal, bracket, lens, created
          FROM photo ORDER BY id",
     )?;
     let mut rows = select.query([])?;
@@ -1842,6 +1844,9 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .zip(r.get(14)?)
                 .map_or(NO_LOCATION, |(latitude, longitude)| [latitude, longitude]),
         });
+        if let Some(created) = r.get::<_, Option<i64>>(27)? {
+            photos.created.set(photos.len() - 1, created);
+        }
     }
     edits::load(db, &mut photos)?;
     facts::load(db, &mut photos)?;
