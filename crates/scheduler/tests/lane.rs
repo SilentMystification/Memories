@@ -409,3 +409,42 @@ fn a_lane_does_not_get_workers_without_end() {
         .recv_timeout(Duration::from_millis(300))
         .is_err());
 }
+
+#[test]
+fn a_job_that_waits_for_room_is_not_taken_for_stuck() {
+    let mut scheduler = Scheduler::new();
+    let (go, gate) = channel::<()>();
+    let gate = Mutex::new(gate);
+    // The one after, which is slow for as long as the test wants.
+    let after = scheduler.add_lane(LaneConfig::new("after", 1, 1), move |_: Vec<Job<u32>>| {
+        let _ = gate.lock().unwrap().recv();
+    });
+    let (answer, answers) = channel();
+    let (report, done) = channel();
+    let mut config = LaneConfig::new("before", 1, 10);
+    config.patience = Duration::from_millis(600);
+    let next = after.clone();
+    let handler = move |_: Vec<Job<u32>>| {
+        for item in 0..3 {
+            assert!(next.submit_blocking(Task::new(Import, item)).is_ok());
+        }
+        let _ = report.send(memories_scheduler::is_given_up());
+    };
+    let before = scheduler.add_watched_lane(config, handler, move |_: &u32| {
+        let answer = answer.clone();
+        Fallback {
+            give_up: Duration::from_millis(600),
+            answer: Box::new(move |_| {
+                let _ = answer.send(());
+            }),
+        }
+    });
+    assert!(before.submit(Task::new(Visible, 0)).is_ok());
+    // Longer than the patience.
+    std::thread::sleep(Duration::from_millis(1500));
+    for _ in 0..3 {
+        go.send(()).unwrap();
+    }
+    assert!(!done.recv_timeout(WAIT).unwrap(), "nobody gave up on it");
+    assert!(answers.try_recv().is_err());
+}

@@ -26,6 +26,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// Batches in progress, so that one is prepared while another runs.
+/// A batch takes some seconds on a slow card.
+const HUNG: Duration = Duration::from_secs(60);
+
 pub const PARALLEL_BATCHES: usize = 2;
 pub const BATCH_PHOTOS: usize = 16;
 /// Compressed bytes per batch, to limit memory and the length of a batch.
@@ -82,6 +85,8 @@ pub(crate) struct Importers {
     opened: OnceLock<Vec<Importer>>,
     /// Indices of GPUs free to take a batch.
     free: Mutex<Vec<usize>>,
+    /// Without any turn coming back for this long, no card is waited for any more.
+    hung: Duration,
     returned: Condvar,
     /// No GPU is left to use.
     off: AtomicBool,
@@ -157,6 +162,7 @@ impl Importers {
             opened: OnceLock::new(),
             free: Mutex::new(Vec::new()),
             returned: Condvar::new(),
+            hung: HUNG,
             off: AtomicBool::new(mode == GpuImport::Off),
             fast: AtomicBool::new(mode == GpuImport::Any),
             taken: Arc::default(),
@@ -313,15 +319,26 @@ impl Importers {
     fn take_turn(&self, importers: &[Importer]) -> Option<usize> {
         let _scope = scope("wait for a free GPU");
         let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        let began = Instant::now();
         let index = loop {
-            if !self.usable() {
+            if !self.usable() || memories_scheduler::is_given_up() {
                 return None;
             }
             match free.pop() {
                 Some(index) => break index,
+                // A driver that hangs never gives its turn back. Without an end here, all
+                // who come after would wait for it, and the import with them.
+                None if began.elapsed() >= self.hung => {
+                    self.off.store(true, Relaxed);
+                    self.returned.notify_all();
+                    return None;
+                }
                 None => {
-                    let waited = self.returned.wait(free);
-                    free = waited.unwrap_or_else(PoisonError::into_inner);
+                    // Waiting for others is no fault of this job.
+                    memories_scheduler::alive();
+                    let look = (self.hung / 8).min(Duration::from_secs(1));
+                    let waited = self.returned.wait_timeout(free, look);
+                    free = waited.unwrap_or_else(PoisonError::into_inner).0;
                 }
             }
         };
@@ -426,6 +443,17 @@ fn similarity(a: &Image, b: &Image) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_card_that_never_answers_is_not_waited_for() {
+        let mut importers = Importers::new(GpuImport::Real, 4, Vec::new());
+        importers.hung = Duration::from_millis(50);
+        // All turns are out, and none comes back.
+        let began = Instant::now();
+        assert_eq!(importers.take_turn(&[]), None);
+        assert!(began.elapsed() >= importers.hung);
+        assert!(!importers.usable(), "and nobody asks again");
+    }
 
     #[test]
     fn a_slow_gpu_gets_only_what_it_has_room_for() {

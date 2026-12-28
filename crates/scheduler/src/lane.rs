@@ -265,10 +265,13 @@ impl<T: Send + 'static> Lane<T> {
             if shared.try_reserve(task.priority) {
                 break;
             }
+            // Waiting for those after this one is no fault of a job that asks.
+            crate::alive();
             lock = shared
                 .room
-                .wait(lock)
-                .unwrap_or_else(PoisonError::into_inner);
+                .wait_timeout(lock, Duration::from_millis(500))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
         }
         drop(lock);
         self.send(task)
