@@ -9,6 +9,8 @@ The cloud session of 2026-12-28 ended here (random interface test and thread che
 
 **Old branches:** deleted on 2026-12-28. Only `main` is on GitHub.
 
+**Open, found on the laptop (2026-12-28):** `a_video_plays_pauses_and_goes_to_any_time` times out waiting for the first picture on an RTX 3050 with Vulkan, where "pictures stay on the graphics card". It did so before that day's work too. Not yet tried in the program. `videos_play_beside_each_other...` failed once in the whole set and passed alone.
+
 **Never tried on real devices:**
 - Sound of an `.mts` video with Dolby Digital: heard at all, together with the picture after pause and jumps, volume.
 - Search by content: download, the speed of the first pass, whether `shows:` finds too much or too little.
