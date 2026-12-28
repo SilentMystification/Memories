@@ -14,6 +14,12 @@ use winit::window::{Window, WindowAttributes};
 
 pub const ONE_WINDOW: bool = true;
 
+pub const HAS_DIALOGS: bool = true;
+
+pub fn storage() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 pub fn window_attributes(_: Option<LogicalSize<f64>>) -> WindowAttributes {
     // Any size given here would be taken literally.
     Window::default_attributes()

@@ -589,6 +589,8 @@ pub enum Event {
     CameraGone(String),
     /// Answer to [`Engine::find_devices`].
     Devices(Vec<(Camera, usize)>),
+    /// Answer to [`Engine::list_folder`]: the names of the folders in it.
+    Folders(PathBuf, Vec<String>),
     /// Answer to [`Engine::world`].
     World(Arc<world::Map>),
     /// Answer to [`Engine::pins`].
@@ -1011,6 +1013,12 @@ impl Engine {
     /// was asked about before.
     pub fn find_devices(&self) {
         self.send(Command::FindDevices);
+    }
+
+    /// Looks which folders are in one, for where the system has no window to
+    /// choose a folder. Hidden ones are left out.
+    pub fn list_folder(&self, folder: PathBuf) {
+        self.send(Command::ListFolder(folder));
     }
 
     /// Looks for new, changed and deleted files in all folders.

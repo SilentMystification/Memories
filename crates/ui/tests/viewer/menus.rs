@@ -724,3 +724,30 @@ fn notifications_are_behind_a_bell() {
     assert!(bell.x + bell.w > 700.0, "in the corner: {bell:?}");
     test.picture("bell");
 }
+
+#[test]
+fn a_folder_is_chosen_without_a_window_of_the_system() {
+    /// From browser.rs in `ui`.
+    const USE: u64 = 3402;
+    const ROWS: u64 = 1 << 35;
+    let Some(mut test) = Test::new() else { return };
+    let top = std::env::temp_dir().join(format!("memories-chooser-{}", std::process::id()));
+    for folder in ["b", "A", ".hidden"] {
+        std::fs::create_dir_all(top.join(folder)).unwrap();
+    }
+    test.viewer
+        .choose_folder(&test.shared, None, vec![top.clone()]);
+    test.until("its folders are listed", |t| t.there(ROWS + 1));
+    test.rest();
+    assert!(!test.there(ROWS + 2), "hidden folders are left out");
+    // Into the first one, "A".
+    test.tap_control(Touch, ROWS);
+    test.until("it is listed", |t| !t.there(ROWS));
+    test.tap_control(Touch, USE);
+    test.until("the folder is added", |t| {
+        let folders = &t.viewer.scene().snapshot.folders;
+        folders.iter().any(|folder| folder.path.ends_with("A"))
+    });
+    test.until("the chooser is gone", |t| !t.there(USE));
+    std::fs::remove_dir_all(&top).unwrap();
+}

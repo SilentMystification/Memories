@@ -10,6 +10,7 @@ mod arrivals;
 mod atlas;
 mod badges;
 mod bring;
+mod browser;
 pub mod camera;
 mod choosing;
 mod commands;

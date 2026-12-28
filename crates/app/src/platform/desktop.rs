@@ -11,6 +11,14 @@ use winit::window::{Window, WindowAttributes};
 /// Whether every view has to share the only window.
 pub const ONE_WINDOW: bool = false;
 
+/// The system has windows to choose folders and files.
+pub const HAS_DIALOGS: bool = true;
+
+/// Only for where there are none.
+pub fn storage() -> Vec<PathBuf> {
+    Vec::new()
+}
+
 /// `screen` is the size of the screen in logical pixels, if it is known.
 pub fn window_attributes(screen: Option<LogicalSize<f64>>) -> WindowAttributes {
     Window::default_attributes()

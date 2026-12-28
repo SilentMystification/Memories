@@ -184,7 +184,7 @@ impl Finder {
             true => (SHARE * inside.w).max(WIDE * s + 2.0 * padding),
             false => inside.w,
         };
-        let width = (WIDTH * s).min(most);
+        let width = (WIDTH * s).min(most).min(inside.w);
         let bar = target + gap;
         let first = 420.0 * s;
         let content = if self.content > 0.0 {

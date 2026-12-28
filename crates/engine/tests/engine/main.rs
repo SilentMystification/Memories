@@ -233,6 +233,8 @@ impl Ui {
                     }
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
+                    // For the folder chooser of the UI.
+                    Event::Folders(..) => {}
                     // See `prune.rs`.
                     Event::Review(_) | Event::Removed(_) | Event::KeptNotices(_) => {}
                 }

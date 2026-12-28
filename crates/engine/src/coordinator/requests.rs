@@ -179,6 +179,10 @@ impl Coordinator {
                 let work = Work::Devices;
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
+            Command::ListFolder(folder) => {
+                let work = Work::ListFolder(folder);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
             Command::World => {
                 let _ = self
                     .headers

@@ -861,6 +861,11 @@ impl Shared {
                         window.devices_found(&devices);
                     }
                 }
+                Event::Folders(folder, names) => {
+                    for window in windows.iter_mut() {
+                        window.folder_listed(&folder, &names);
+                    }
+                }
                 Event::World(map) => {
                     let world = World::new(&self.gpu, &self.renderer, map);
                     memories_log::info!("the map takes {} KB on the GPU", world.size() / 1024);

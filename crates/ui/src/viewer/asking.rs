@@ -692,7 +692,14 @@ impl Viewer {
 
     pub(super) fn pick(&mut self, purpose: Purpose, title: String, text: String) {
         let known = &self.scene.snapshot.fields;
-        self.picker = Some(Picker::new(purpose, title, text, known, self.touch));
+        self.picker = Some(Picker::new(
+            purpose,
+            title,
+            text,
+            known,
+            // No keys on the screen for who has typed on others.
+            self.touch && !self.typed,
+        ));
         self.interaction.focus = None;
     }
 

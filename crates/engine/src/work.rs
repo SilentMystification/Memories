@@ -205,6 +205,8 @@ pub(crate) enum Work {
     Cameras(Vec<String>),
     /// All that are connected, each with the number of its new photos.
     Devices,
+    /// The names of the folders in this one.
+    ListFolder(PathBuf),
     World,
     Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
@@ -285,6 +287,7 @@ impl Work {
             Work::Review(_) => "review duplicates",
             Work::Cameras(_) => "look for cameras",
             Work::Devices => "look for devices",
+            Work::ListFolder(_) => "list a folder",
             Work::World => "read the map",
             Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
@@ -903,6 +906,10 @@ impl Context {
                 let found = found.collect();
                 self.event(Event::Devices(found));
             }
+            Work::ListFolder(folder) => {
+                let names = folders_in(folder, &cancelled);
+                self.event(Event::Folders(folder.clone(), names));
+            }
             Work::World => {
                 let map = guarded(|| Some(memories_places::map::Map::load()));
                 self.event(Event::World(Arc::new(map.unwrap_or_default())));
@@ -1452,4 +1459,26 @@ pub(crate) fn store(
 /// Making it anew would put the files onto another disk than the user means.
 fn is_away<'a>(into: &Path, mut known: impl Iterator<Item = &'a Path>) -> bool {
     !into.is_dir() && known.any(|folder| into.starts_with(folder) && !folder.is_dir())
+}
+
+/// The most folders that are offered of one folder.
+const MOST_LISTED: usize = 2000;
+
+/// The names of the folders in one, sorted, without the hidden ones. Empty if it
+/// cannot be read.
+fn folders_in(folder: &std::path::Path, cancelled: &dyn Fn() -> bool) -> Vec<String> {
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    let mut names = Vec::new();
+    for entry in entries {
+        if cancelled() || names.len() >= MOST_LISTED {
+            break;
+        }
+        memories_scheduler::alive();
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let name = entry.file_name().into_string().ok();
+            names.extend(name.filter(|name| !name.starts_with('.')));
+        }
+    }
+    names.sort_by_key(|name| name.to_lowercase());
+    names
 }

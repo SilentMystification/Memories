@@ -658,6 +658,19 @@ impl App {
                         running.shared.report_problem(&text);
                     }
                 },
+                Action::PickFolder(target) if !platform::HAS_DIALOGS => {
+                    if let Some(open) = running
+                        .windows
+                        .iter_mut()
+                        .find(|open| open.window.id() == id)
+                    {
+                        let top = platform::storage();
+                        open.viewer().choose_folder(&running.shared, target, top);
+                        open.window.request_redraw();
+                    }
+                    running.phone = Phone::New;
+                    running.find_phone_photos(true);
+                }
                 Action::PickFolder(target) => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -678,6 +691,8 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Import(id, path));
                     });
                 }
+                // Also if it was closed while text is still wanted.
+                Action::ShowKeyboard => window.set_ime_allowed(true),
                 Action::PickLightroom => {
                     let proxy = self.proxy.clone();
                     platform::pick_lightroom(&window, move |path| {
@@ -1546,7 +1561,7 @@ impl Running {
             }
         }
         // Lets the system compose letters, and show its keyboard if it has one.
-        let typing = viewer.wants_text() && !platform::ONE_WINDOW;
+        let typing = viewer.wants_text();
         if typing != open.typing {
             open.window.set_ime_allowed(typing);
             let others = open.span.iter().flat_map(Span::windows);

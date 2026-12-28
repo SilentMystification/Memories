@@ -233,6 +233,9 @@ struct Results {
     names: Vec<Hint>,
 }
 
+/// Phones have a keyboard of their own, which is shown while text is typed.
+const SYSTEM_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios"));
+
 pub struct Picker {
     purpose: Purpose,
     title: String,
@@ -241,6 +244,8 @@ pub struct Picker {
     selected: usize,
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
+    /// The keyboard of the system is to be shown again.
+    summon: bool,
     results: Results,
     examples: Arc<Vec<Example>>,
     /// Which of the ideas are shown, for as long as this is open.
@@ -701,7 +706,8 @@ impl Picker {
             text,
             suggestions: Vec::new(),
             selected: 0,
-            keyboard: touch,
+            keyboard: touch && !SYSTEM_KEYBOARD,
+            summon: false,
             results: Results::default(),
             examples: Default::default(),
             seed: seed(),
@@ -1138,13 +1144,27 @@ impl Picker {
         (answer, y + rows as f32 * (row + 4.0 * s))
     }
 
+    /// Whether the keyboard of the system was asked for since the last call.
+    pub fn take_summon(&mut self) -> bool {
+        std::mem::take(&mut self.summon)
+    }
+
+    /// There is a keyboard after all, so none is drawn.
+    pub fn typed_with_keys(&mut self) {
+        self.keyboard = false;
+    }
+
     /// Where text is typed.
     fn draw_field(&mut self, ui: &mut Widgets, field: Rect) {
         let s = ui.scale;
         let (left, inner) = (field.x, field.w);
         if ui.target(FIELD, field).0 {
-            // For those who have no other keyboard.
-            self.keyboard = !self.keyboard;
+            if SYSTEM_KEYBOARD {
+                self.summon = true;
+            } else {
+                // For those who have no other keyboard.
+                self.keyboard = !self.keyboard;
+            }
         }
         let theme = ui.theme;
         ui.shapes.bordered(

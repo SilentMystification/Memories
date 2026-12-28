@@ -4,6 +4,7 @@ use crate::appear::{ease, Scroll};
 use crate::arrivals::{self, Arrivals};
 use crate::atlas::{self, Atlas};
 use crate::bring::{self, Arrival};
+use crate::browser::{Browser, Chosen};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{self, Choosing, Lasso, Way};
 use crate::counted::counted;
@@ -161,6 +162,8 @@ pub enum Action {
     PickFiles,
     /// Ask for a catalog of Lightroom, then pass it to [`Viewer::dropped`].
     PickLightroom,
+    /// Show the keyboard of the system once more, on a phone.
+    ShowKeyboard,
     /// Ask for a folder, then call [`Shared::backup_picked`].
     PickBackupFolder,
     /// Ask for a backup, then call [`Viewer::ask_to_restore`].
@@ -327,6 +330,10 @@ pub struct Viewer {
     metadata: Option<metadata::Metadata>,
     /// Asks where new photos come from.
     importing: Option<importing::Importing>,
+    /// Where the system has no window to choose a folder.
+    browsing: Option<Browser>,
+    /// Letters have come from a keyboard.
+    typed: bool,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
@@ -486,6 +493,8 @@ impl Viewer {
             dialog: None,
             metadata: None,
             importing: None,
+            browsing: None,
+            typed: false,
             review: None,
             opened: 0.0,
             resolving: None,
@@ -593,6 +602,7 @@ impl Viewer {
             || self.dialog.is_some()
             || self.metadata.is_some()
             || self.importing.is_some()
+            || self.browsing.is_some()
             || self.arrival.is_some()
     }
 
@@ -942,11 +952,45 @@ impl Viewer {
         self.input_time = now;
     }
 
+    /// Asks for a folder where the system cannot, for
+    /// [`crate::Action::PickFolder`]. `top` are the places of the device.
+    pub fn choose_folder(&mut self, shared: &Shared, target: Option<FolderId>, top: Vec<PathBuf>) {
+        self.close_panels();
+        self.close_menu();
+        let (browser, first) = Browser::new(target, top);
+        if let Some(folder) = first {
+            shared.engine.list_folder(folder);
+        }
+        self.browsing = Some(browser);
+        self.screen.stir();
+    }
+
+    pub(crate) fn folder_listed(&mut self, folder: &std::path::Path, names: &[String]) {
+        if let Some(own) = &mut self.browsing {
+            own.listed(folder, names);
+        }
+    }
+
+    fn browsed(&mut self, shared: &mut Shared, chosen: Option<Chosen>) {
+        match chosen {
+            Some(Chosen::List(folder)) => shared.engine.list_folder(folder),
+            Some(Chosen::Folder(folder)) => {
+                let target = self.browsing.as_ref().and_then(|own| own.target);
+                shared.folder_picked(target, folder);
+            }
+            None => {}
+        }
+    }
+
     /// The list at a place of the screen that a finger can drag.
     fn list_at<'a>(&'a mut self, shared: &'a mut Shared, at: Point) -> Option<&'a mut Scroll> {
         let (size, scale) = (self.size, self.scale);
         if shared.notices.contains(at) {
             return Some(shared.notices.list());
+        }
+        let browsing = self.browsing.as_mut().filter(|own| own.contains(at));
+        if let Some(own) = browsing {
+            return Some(&mut own.list.scroll);
         }
         let drawer = if self.finder.contains(at) {
             &mut self.finder.drawer
@@ -1098,6 +1142,18 @@ impl Viewer {
                     atlas.zoom_to(at, 1.25f32.powf(notches));
                 }
             }
+            Input::Wheel(at, notches) if self.browsing.is_some() => {
+                let step = -notches * 60.0 * self.scale;
+                if let Some(list) = self.list_at(shared, at) {
+                    list.scroll_by(step);
+                }
+            }
+            Input::Scroll(_, dy) if self.browsing.is_some() => {
+                let at = self.cursor;
+                if let Some(list) = self.list_at(shared, at) {
+                    list.scroll_by(-dy);
+                }
+            }
             Input::Wheel(at, notches) => {
                 if shared.notices.contains(at) {
                     shared.notices.scroll_by(-notches * 60.0 * self.scale);
@@ -1151,6 +1207,22 @@ impl Viewer {
             Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
                 self.search_as_typed(shared);
             }
+            Input::Key(key) if self.browsing.as_ref().is_some_and(Browser::is_open) => {
+                let mut chosen = None;
+                if let Some(own) = &mut self.browsing {
+                    match key {
+                        Key::Escape => own.close(),
+                        Key::Backspace => chosen = own.up(),
+                        Key::Tab(back) => self.interaction.move_focus(back),
+                        Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                            self.interaction.clicked = self.interaction.focus;
+                            self.interaction.pointer = None;
+                        }
+                        _ => {}
+                    }
+                }
+                self.browsed(shared, chosen);
+            }
             Input::Key(key) if self.importing.as_ref().is_some_and(|own| own.is_open()) => {
                 self.importing_key(shared, key);
             }
@@ -1165,7 +1237,9 @@ impl Viewer {
             }
             Input::Text(text) => {
                 let known = &self.scene.snapshot.fields;
+                self.typed = true;
                 if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
+                    picker.typed_with_keys();
                     picker.typed(&text, known);
                 }
                 self.search_as_typed(shared);
@@ -1358,6 +1432,10 @@ impl Viewer {
             busy |= own.update(seconds);
         }
         self.importing.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.browsing {
+            busy |= own.update(seconds);
+        }
+        self.browsing.take_if(|own| own.is_gone());
         if std::mem::take(&mut self.wants_examples) {
             shared.engine.suggest_searches();
         }

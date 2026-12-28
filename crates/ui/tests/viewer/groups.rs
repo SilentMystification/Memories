@@ -8,6 +8,7 @@ pub(crate) const UNASSIGN: u64 = 920;
 pub(crate) const STARS: u64 = 930;
 pub(crate) const COLORS: u64 = 940;
 pub(crate) const PICKER_ROWS: u64 = 3010;
+pub(crate) const PICKER_FIELD: u64 = 3001;
 pub(crate) const PICKER_KEYS: u64 = 3100;
 /// Groups made by the user, in "Group photos by".
 pub(crate) const GROUP_BY_GROUP: u64 = 100 + fields::GROUP as u64;
@@ -73,6 +74,9 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     let other = test.viewer.scene().photo_id(5);
     test.menu(Touch, test.viewer.photo_position(5));
     test.tap_control(Touch, ASSIGN_PHOTO);
+    // Letters have come from a keyboard, so the keys wait to be asked for.
+    assert!(!test.there(PICKER_KEYS));
+    test.tap_control(Touch, PICKER_FIELD);
     for key in ["o", "s", "l", "o"] {
         let n = key.as_bytes()[0] - b'a';
         test.tap_control(Touch, PICKER_KEYS + n as u64);
@@ -82,6 +86,7 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     // The first letters are enough for one that exists.
     test.menu(Touch, test.viewer.photo_position(5));
     test.tap_control(Touch, ASSIGN_PHOTO);
+    test.tap_control(Touch, PICKER_FIELD);
     test.tap_control(Touch, PICKER_KEYS + 17);
     test.tap_control(Touch, PICKER_ROWS);
     test.until("both", |t| t.values(other) == ["Rome", "Oslo"]);

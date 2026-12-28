@@ -287,12 +287,15 @@ impl Menu {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
         let open = |new_window| Choice::OpenLibrary { new_window };
-        add(OPEN_LIBRARY, "Open or create a library…", open(false));
-        add(
-            SECOND_WINDOW,
-            "Open a library in a second window…",
-            open(true),
-        );
+        // A phone keeps the one library that it has.
+        if !cfg!(any(target_os = "android", target_os = "ios")) {
+            add(OPEN_LIBRARY, "Open or create a library…", open(false));
+            add(
+                SECOND_WINDOW,
+                "Open a library in a second window…",
+                open(true),
+            );
+        }
         if usual {
             add(
                 USUAL_LIBRARY,
@@ -489,7 +492,7 @@ impl Menu {
                 add(FACES, "Who is in this photo…", Choice::Faces(index));
             }
             let says = shown.is_some_and(|photo| scene.words.pages.contains_key(&photo));
-            if says && !cfg!(any(target_os = "android", target_os = "ios")) {
+            if says && !cfg!(target_os = "ios") {
                 add(COPY_TEXT, "Copy the text in it", Choice::CopyText(index));
             }
             // Only once there is something that the files do not say.

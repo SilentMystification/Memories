@@ -602,6 +602,11 @@ impl Viewer {
             let window = Rect::new(0.0, 0.0, w, h);
             source = own.draw(&mut ui, window, inside);
         }
+        let mut browsed = None;
+        if let Some(own) = &mut self.browsing {
+            let window = Rect::new(0.0, 0.0, w, h);
+            browsed = own.draw(&mut ui, window, inside);
+        }
         if let Some(picker) = questions {
             answer = picker.draw(&mut ui, inside, known);
         }
@@ -648,6 +653,10 @@ impl Viewer {
         }
         if let Some(line) = line {
             self.edit_line(line);
+        }
+        self.browsed(shared, browsed);
+        if self.picker.as_mut().is_some_and(Picker::take_summon) {
+            self.actions.push(Action::ShowKeyboard);
         }
         if let Some(source) = source {
             self.import_from(shared, source);

@@ -118,6 +118,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::World
         | Work::Pins(..) => Vec::new(),
         Work::Devices => vec![Show(Event::Devices(Vec::new()))],
+        Work::ListFolder(folder) => vec![Show(Event::Folders(folder.clone(), Vec::new()))],
         Work::Recognition(job) => job.answers(why),
         Work::LookForUpdate(_, asked) => {
             let mut out = vec![Tell(Command::LookedForUpdate(false))];

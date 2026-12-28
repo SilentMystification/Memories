@@ -1386,6 +1386,12 @@ impl Panel {
                     y += target + gap;
                 }
             }
+            // Nothing can be exported on phones yet.
+            Tab::Export if cfg!(any(target_os = "android", target_os = "ios")) => {
+                let text = "Not possible on this device yet";
+                ui.label(text, left, y + target / 2.0, width, 15.0, 0.7);
+                y += target + gap;
+            }
             Tab::Export => {
                 heading(ui, &mut y, "Folder");
                 let folder = preferences.export.folder.as_ref();

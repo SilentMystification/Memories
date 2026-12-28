@@ -162,6 +162,7 @@ pub(crate) enum Command {
     CamerasFound(Vec<(Camera, Option<usize>)>),
     /// The user looks at what can be imported from.
     FindDevices,
+    ListFolder(PathBuf),
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.

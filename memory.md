@@ -305,3 +305,7 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Consolidation** (user, 2026-12-28): the user wants functionality that is implemented more than once to be in one place. Shared now: calendar math (`core/src/date.rs`), counted nouns (`ui/src/counted.rs`), the model list of the settings, the table of keys (`ui/src/commands.rs`), the table of settings (`engine/src/coordinator/settings.rs`). Seen and left: writing a file beside and renaming it (their rules differ on purpose), and `lock().unwrap_or_else(PoisonError::into_inner)`.
 - **Version** (user, 2026-12-28): "After we do the code cleanup, the version number should be incremented to 0.3.0."
 - **Random interface test and thread check** (user, 2026-12-28): "add another set of chaos tests to simulate interacting with the ui quickly and randomly" and check all multithreading for deadlocks and corruption. During it: "Empty groups are a part of a class of issues that we should really scrutinize for ahead of time". So: for every list, count and view, think of the case with nothing in it. Done and open items are in `docs/handoff.md`.
+- **Notifications** (2026-12-29): a bell icon in all versions, not a wide bar.
+- **Scrolling** (2026-12-29): "Scrollable things should have momentum."
+- **Search box** (2026-12-29): "too wide in landscape on android. More space on left and right".
+- **On-screen keyboard** (2026-12-29): the system's own on Android; ours "should only exist if there are no other input devices".

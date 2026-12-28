@@ -12,6 +12,24 @@ use winit::window::{Window, WindowAttributes};
 
 pub const ONE_WINDOW: bool = true;
 
+/// Android's own would need Java code. The program draws one instead.
+pub const HAS_DIALOGS: bool = false;
+
+/// The storage of the device, and of memory cards as far as they are visible.
+pub fn storage() -> Vec<PathBuf> {
+    let mut places = vec![PathBuf::from("/storage/emulated/0")];
+    let cards = std::fs::read_dir("/storage")
+        .into_iter()
+        .flatten()
+        .flatten();
+    // Cards are named after their serial number, such as 1A2B-3C4D.
+    places.extend(cards.map(|card| card.path()).filter(|card| {
+        let name = card.file_name().and_then(|name| name.to_str());
+        name.is_some_and(|name| name.len() == 9 && name.as_bytes()[4] == b'-')
+    }));
+    places
+}
+
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
 /// Called by the system on a thread of its own.
@@ -61,6 +79,77 @@ pub fn off_screen(_: &Window) -> [f32; 4] {
 }
 
 pub fn insets(window: &Window) -> [f32; 4] {
+    // The bars of the system and the camera lie over the window, which the
+    // content rectangle does not tell on newer versions.
+    let (bars, content) = (system_bars(), content_insets(window));
+    std::array::from_fn(|side| bars[side].max(content[side]))
+}
+
+fn system_bars() -> [f32; 4] {
+    // `WindowInsets.Type` came with Android 11. Older ones keep the window clear.
+    if AndroidApp::sdk_version() < 30 {
+        return [0.0; 4];
+    }
+    let found = with_activity(|env, activity| {
+        let window = env
+            .call_method(
+                activity,
+                jni_str!("getWindow"),
+                jni_sig!("()Landroid/view/Window;"),
+                &[],
+            )?
+            .l()?;
+        let view = env
+            .call_method(
+                &window,
+                jni_str!("getDecorView"),
+                jni_sig!("()Landroid/view/View;"),
+                &[],
+            )?
+            .l()?;
+        let all = env
+            .call_method(
+                &view,
+                jni_str!("getRootWindowInsets"),
+                jni_sig!("()Landroid/view/WindowInsets;"),
+                &[],
+            )?
+            .l()?;
+        // Not before the window is on the screen.
+        if all.is_null() {
+            return Ok([0.0; 4]);
+        }
+        let types = jni_str!("android/view/WindowInsets$Type");
+        let bars = env
+            .call_static_method(types, jni_str!("systemBars"), jni_sig!("()I"), &[])?
+            .i()?;
+        let cutout = env
+            .call_static_method(types, jni_str!("displayCutout"), jni_sig!("()I"), &[])?
+            .i()?;
+        let insets = env
+            .call_method(
+                &all,
+                jni_str!("getInsets"),
+                jni_sig!("(I)Landroid/graphics/Insets;"),
+                &[JValue::Int(bars | cutout)],
+            )?
+            .l()?;
+        let mut sides = [0.0; 4];
+        let names = [
+            jni_str!("left"),
+            jni_str!("top"),
+            jni_str!("right"),
+            jni_str!("bottom"),
+        ];
+        for (side, name) in sides.iter_mut().zip(names) {
+            *side = env.get_field(&insets, name, jni_sig!("I"))?.i()? as f32;
+        }
+        Ok(sides)
+    });
+    found.unwrap_or_default()
+}
+
+fn content_insets(window: &Window) -> [f32; 4] {
     let Some(app) = app() else { return [0.0; 4] };
     let (all, inside) = (window.inner_size(), app.content_rect());
     if inside.right <= inside.left || inside.bottom <= inside.top {
@@ -81,9 +170,37 @@ pub fn open_file(_: &std::path::Path) {}
 /// The menu does not offer it here.
 pub fn show_file(_: &std::path::Path) {}
 
-/// The menu does not offer it here.
-pub fn copy(_: String) -> Result<(), String> {
-    Err("not on this device".into())
+pub fn copy(text: String) -> Result<(), String> {
+    let copied = with_activity(|env, activity| {
+        let service: JString = env.new_string("clipboard")?;
+        let clipboard = env
+            .call_method(
+                activity,
+                jni_str!("getSystemService"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        let text: JString = env.new_string(&text)?;
+        let clip = env
+            .call_static_method(
+                jni_str!("android/content/ClipData"),
+                jni_str!("newPlainText"),
+                jni_sig!(
+                    "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+                ),
+                &[JValue::Object(&text), JValue::Object(&text)],
+            )?
+            .l()?;
+        env.call_method(
+            &clipboard,
+            jni_str!("setPrimaryClip"),
+            jni_sig!("(Landroid/content/ClipData;)V"),
+            &[JValue::Object(&clip)],
+        )?;
+        Ok(())
+    });
+    copied.ok_or_else(|| "Android refused".into())
 }
 
 pub fn copy_files(_: &[std::path::PathBuf]) -> Result<(), String> {
@@ -114,11 +231,21 @@ pub fn photo_folders() -> Vec<PathBuf> {
 
 pub fn ask_for_photos(_: impl Fn() + Send + 'static) -> bool {
     let allowed = may_read_photos();
-    if !allowed {
+    // Videos have a permission of their own, which is asked for together with it.
+    let videos = AndroidApp::sdk_version() < 33 || granted(VIDEOS);
+    if !allowed || !videos {
         with_activity(|env, activity| {
-            let names = [permission()];
-            let first = env.new_string(names[0])?;
-            let list = env.new_object_array(1, jni_str!("java/lang/String"), &first)?;
+            let first = env.new_string(permission())?;
+            let count = if AndroidApp::sdk_version() >= 33 {
+                2
+            } else {
+                1
+            };
+            let list = env.new_object_array(count, jni_str!("java/lang/String"), &first)?;
+            if count == 2 {
+                let second = env.new_string(VIDEOS)?;
+                list.set_element(env, 1, &second)?;
+            }
             let arguments = [JValue::Object(&list), JValue::Int(1)];
             env.call_method(
                 activity,
@@ -133,8 +260,14 @@ pub fn ask_for_photos(_: impl Fn() + Send + 'static) -> bool {
 }
 
 pub fn may_read_photos() -> bool {
+    granted(permission())
+}
+
+const VIDEOS: &str = "android.permission.READ_MEDIA_VIDEO";
+
+fn granted(permission: &str) -> bool {
     let granted = with_activity(|env, activity| {
-        let name: JString = env.new_string(permission())?;
+        let name: JString = env.new_string(permission)?;
         let result = env.call_method(
             activity,
             jni_str!("checkSelfPermission"),
