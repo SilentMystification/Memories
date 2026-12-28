@@ -154,7 +154,9 @@ impl Interaction {
             busy |= *now != goal;
         }
         // They stay as they are, or they would grow again once nothing is in front of them.
-        for id in &self.behind {
+        // One on top may have the number of one that it covers, and only the one on top counts.
+        let free = |id: &&Id| self.targets.iter().all(|(other, _)| other != *id);
+        for id in self.behind.iter().filter(free) {
             if let Some(now) = reactions.get_mut(id) {
                 *now -= *now * step;
                 if now.abs() < 0.01 {
@@ -909,5 +911,25 @@ impl<'a> Widgets<'a> {
         let text = self.text.fitted(text, size, width);
         let color: Color = alpha(self.theme.ink, opacity);
         self.write(&text, [x, y], size, color);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A control that covers another may take its number, as the tabs of the editor do.
+    #[test]
+    fn a_covered_control_does_not_hold_back_the_one_with_its_number() {
+        let rect = Rect::new(0.0, 0.0, 48.0, 48.0);
+        let mut interaction = Interaction {
+            hover: Some(rect.center()),
+            targets: vec![(Id(1), rect)],
+            behind: vec![Id(1)],
+            ..Default::default()
+        };
+        let settled = (0..600).any(|_| !interaction.animate(1.0 / 60.0));
+        assert!(settled, "it goes on to move");
+        assert_eq!(interaction.reactions[&Id(1)], 1.0);
     }
 }
