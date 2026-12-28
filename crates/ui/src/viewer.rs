@@ -146,6 +146,8 @@ enum Wanted {
 /// What only the window system can do.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Open this library, one that was open lately.
+    OpenRecent(PathBuf),
     /// Put this text where other programs can paste it.
     Copy(String),
     /// The same with files, and what to say then.

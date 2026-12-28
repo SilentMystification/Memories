@@ -1,6 +1,7 @@
 //! What keys do.
 
 use super::*;
+use crate::shared::Absence;
 
 impl Viewer {
     pub(super) fn key(&mut self, shared: &mut Shared, key: Key) {
@@ -8,6 +9,10 @@ impl Viewer {
         let step = 0.25 * self.size[0].min(self.size[1]);
         match key {
             Key::Tab(_) | Key::Enter | Key::Fullscreen => {}
+            // There is nothing more to do about one that another window has.
+            Key::Escape if matches!(shared.absence, Some(Absence::InUse(_))) => {
+                shared.set_absence(Some(Absence::Closed));
+            }
             _ if shared.absence.is_some() => return,
             _ => {}
         }

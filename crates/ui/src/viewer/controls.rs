@@ -1,6 +1,7 @@
 //! Draws the controls and does what they say.
 
 use super::*;
+use crate::shared::Absence;
 
 impl Viewer {
     pub(super) fn use_tool(&mut self, shared: &mut Shared, tool: Tool) {
@@ -41,7 +42,7 @@ impl Viewer {
             Tool::Settings => self.toggle_settings(),
             Tool::More(at) => {
                 self.close_panels();
-                self.menu = Some(Menu::of_program(at, shared.place.is_some()));
+                self.menu = Some(Menu::of_program(at, shared.place.is_some(), &shared.recent));
             }
         }
     }
@@ -91,10 +92,16 @@ impl Viewer {
             let inside = Rect::new(left, top, w - left - right, h - top - below);
             let start = {
                 let news = self.message.as_ref().map(|(text, _)| text.as_str());
-                welcome::draw_absence(&mut ui, inside, absence, news)
+                let usual = shared.place.is_some();
+                welcome::draw_absence(&mut ui, inside, absence, news, usual, &shared.recent)
             };
             ui.finish();
+            if start == Some(Start::Close) {
+                shared.set_absence(Some(Absence::Closed));
+            }
+            let recent = |i: usize| shared.recent.get(i).cloned();
             self.actions.extend(start.and_then(|start| match start {
+                Start::Recent(i) => recent(i).map(Action::OpenRecent),
                 Start::Place => Some(Action::PickPlace),
                 Start::Open => Some(Action::OpenLibrary { new_window: false }),
                 Start::Again => Some(Action::FindPlace),
@@ -385,7 +392,7 @@ impl Viewer {
                 Some(Start::Open) => {
                     self.actions.push(Action::OpenLibrary { new_window: false });
                 }
-                Some(Start::Again | Start::New) => {}
+                Some(Start::Again | Start::New | Start::Close | Start::Recent(_)) => {}
             }
         }
 

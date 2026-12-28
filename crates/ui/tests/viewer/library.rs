@@ -580,6 +580,9 @@ fn another_library_is_opened_from_the_menu_or_when_this_one_is_taken() {
     const OPEN_LIBRARY: u64 = 3340;
     const SECOND_WINDOW: u64 = 3341;
     const OPEN: u64 = 1123;
+    const CLOSE: u64 = 1124;
+    const RECENT_ON_SCREEN: u64 = 3360;
+    const RECENT_IN_MENU: u64 = 3350;
     let Some(mut test) = Test::new() else { return };
     for (kind, entry, new_window) in [(Mouse, OPEN_LIBRARY, false), (Touch, SECOND_WINDOW, true)] {
         test.tap_control(kind, MORE);
@@ -596,4 +599,31 @@ fn another_library_is_opened_from_the_menu_or_when_this_one_is_taken() {
     test.tap_control(Touch, OPEN);
     let open = Action::OpenLibrary { new_window: false };
     assert_eq!(test.viewer.take_actions(), [open]);
+
+    // The screen can be put aside, and then there is no library. Another one is opened
+    // from there, also one that was open lately.
+    test.shared.set_recent_libraries(vec!["lately".into()]);
+    for escape in [true, false] {
+        let taken = memories_ui::Absence::InUse("elsewhere".into());
+        test.shared.set_absence(Some(taken));
+        test.rest();
+        match escape {
+            true => test.input(Input::Key(Key::Escape)),
+            false => test.tap_control(Mouse, CLOSE),
+        }
+        test.rest();
+        let closed = memories_ui::Absence::Closed;
+        assert_eq!(test.shared.absence(), Some(&closed));
+    }
+    test.viewer.take_actions();
+    test.tap_control(Touch, RECENT_ON_SCREEN);
+    let lately = Action::OpenRecent("lately".into());
+    assert_eq!(test.viewer.take_actions(), std::slice::from_ref(&lately));
+
+    test.shared.set_absence(None);
+    test.rest();
+    test.tap_control(Mouse, MORE);
+    test.rest();
+    test.tap_control(Mouse, RECENT_IN_MENU);
+    assert_eq!(test.viewer.take_actions(), [lately]);
 }

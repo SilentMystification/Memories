@@ -10,6 +10,9 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 const NOTE: &str = "library.txt";
+/// The libraries that were opened, the latest first, one in each line.
+const RECENT: &str = "recent-libraries.txt";
+const RECENT_KEPT: usize = 6;
 /// A folder with this file holds a library.
 const CATALOG: &str = "catalog.db";
 const THUMBS: &str = "thumbs";
@@ -155,6 +158,26 @@ pub fn remember(usual: &Path, folder: &Path) -> io::Result<()> {
     fs::rename(new, usual.join(NOTE))
 }
 
+/// The libraries that were opened lately and are still there.
+pub fn recent(usual: &Path) -> Vec<PathBuf> {
+    let all = fs::read_to_string(usual.join(RECENT)).unwrap_or_default();
+    let all = all.lines().take(RECENT_KEPT).map(PathBuf::from);
+    all.filter(|folder| has_library(folder)).collect()
+}
+
+/// Puts a library first among the recent ones.
+pub fn note_recent(usual: &Path, folder: &Path) -> io::Result<()> {
+    let text = folder.to_str().ok_or(io::ErrorKind::InvalidFilename)?;
+    let old = fs::read_to_string(usual.join(RECENT)).unwrap_or_default();
+    let others = old.lines().filter(|line| *line != text);
+    let all: Vec<&str> = std::iter::once(text).chain(others).collect();
+    let all = all[..all.len().min(RECENT_KEPT)].join("\n");
+    fs::create_dir_all(usual)?;
+    let new = usual.join("recent-libraries.new");
+    fs::write(&new, all)?;
+    fs::rename(new, usual.join(RECENT))
+}
+
 /// The folder for the library after the user has picked one: the same if it holds one
 /// or is empty, and otherwise one of its own inside. Never among the user's photos.
 pub fn choose(picked: &Path, photos: &[PathBuf]) -> Result<PathBuf, String> {
@@ -237,6 +260,24 @@ mod tests {
         fs::write(folder.join("thumbs/index"), b"index").unwrap();
         fs::write(folder.join("thumbs/large/1"), vec![7; 100_000]).unwrap();
         fs::write(folder.join("log.txt"), b"not copied").unwrap();
+    }
+
+    #[test]
+    fn libraries_that_were_opened_are_remembered_the_latest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let usual = dir.path().join("usual");
+        let folders = ["a", "b", "c"].map(|name| dir.path().join(name));
+        for folder in &folders {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::write(folder.join(CATALOG), "").unwrap();
+            note_recent(&usual, folder).unwrap();
+        }
+        note_recent(&usual, &folders[0]).unwrap();
+        let expected = [&folders[0], &folders[2], &folders[1]].map(Clone::clone);
+        assert_eq!(recent(&usual), expected);
+        // One that is gone is not offered.
+        std::fs::remove_file(folders[2].join(CATALOG)).unwrap();
+        assert_eq!(recent(&usual).len(), 2);
     }
 
     #[test]

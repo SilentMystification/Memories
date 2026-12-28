@@ -69,6 +69,8 @@ pub enum Choice {
         new_window: bool,
     },
     UsualLibrary,
+    /// One of the recent libraries, by its place among them.
+    Recent(usize),
     BackUp,
     Rescan,
     FindDuplicates,
@@ -206,6 +208,8 @@ pub const USUAL_LIBRARY: Id = crate::widgets::Id(3342);
 pub const BACK_UP: Id = crate::widgets::Id(3343);
 pub const RESCAN: Id = crate::widgets::Id(3344);
 pub const DUPLICATES: Id = crate::widgets::Id(3345);
+/// And the numbers after it, one for each recent library.
+pub const RECENT: u64 = 3350;
 pub const METADATA: Id = crate::widgets::Id(1791);
 pub const ON_MAP: Id = crate::widgets::Id(1731);
 pub const SORT: Id = crate::widgets::Id(1732);
@@ -277,7 +281,7 @@ impl Menu {
 
     /// What concerns the whole program and library. `usual` if there is a usual library
     /// to go back to.
-    pub fn of_program(at: Point, usual: bool) -> Self {
+    pub fn of_program(at: Point, usual: bool, recent: &[PathBuf]) -> Self {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
@@ -295,6 +299,10 @@ impl Menu {
                 "Open the usual library",
                 Choice::UsualLibrary,
             );
+        }
+        for (i, folder) in recent.iter().enumerate() {
+            let label = format!("Open {}", folder.display());
+            add(Id(RECENT + i as u64), &label, Choice::Recent(i));
         }
         add(BACK_UP, "Back up the library now", Choice::BackUp);
         add(RESCAN, "Look for new and changed files", Choice::Rescan);

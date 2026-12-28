@@ -7,7 +7,7 @@ use crate::shared::Absence;
 use crate::text::Text;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const TEXT: &str = include_str!("welcome.txt");
 
@@ -27,6 +27,9 @@ pub const PLACE: Id = crate::widgets::Id(5001);
 pub const AGAIN: Id = crate::widgets::Id(1121);
 pub const NEW: Id = crate::widgets::Id(1122);
 pub const OPEN: Id = crate::widgets::Id(1123);
+pub const CLOSE: Id = crate::widgets::Id(1124);
+/// And the numbers after it, one for each recent library.
+pub const RECENT: u64 = 3360;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -41,6 +44,10 @@ pub enum Start {
     Open,
     /// Look for the missing library again.
     Again,
+    /// Put aside that the library is open elsewhere.
+    Close,
+    /// One of the recent libraries, by its place among them.
+    Recent(usize),
     /// Go on without the missing one.
     New,
 }
@@ -170,6 +177,8 @@ pub fn draw_absence(
     inside: Rect,
     absence: &Absence,
     news: Option<&str>,
+    usual: bool,
+    recent: &[PathBuf],
 ) -> Option<Start> {
     let button = |id, label: &str, main, answer| Button {
         id,
@@ -220,8 +229,23 @@ pub fn draw_absence(
             vec![
                 button(OPEN, "Open or create another library…", true, Start::Open),
                 button(AGAIN, "Try again", false, Start::Again),
+                button(CLOSE, "Close", false, Start::Close),
             ],
         ),
+        Absence::Closed => {
+            let open = button(OPEN, "Open or create a library…", true, Start::Open);
+            let usual = usual.then(|| button(NEW, "Open the usual library", false, Start::New));
+            let recent = recent.iter().enumerate().map(|(i, folder)| {
+                let id = Id(RECENT + i as u64);
+                let label = format!("Open {}", folder.display());
+                button(id, &label, false, Start::Recent(i))
+            });
+            (
+                "No library is open",
+                [String::new(), String::new(), String::new()],
+                std::iter::once(open).chain(usual).chain(recent).collect(),
+            )
+        }
         Absence::Copying(path, share) => (
             "Copying your library",
             [

@@ -720,6 +720,7 @@ impl App {
                         let _ = proxy.send_event(UserEvent::OpenLibrary(path, new_window));
                     });
                 }
+                Action::OpenRecent(path) => running.open_recent(&path),
                 Action::PickPlace => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -787,12 +788,28 @@ fn start_engine(
     engine
 }
 
+/// Only a help to find it again, so a failure is no more than a line in the log.
+fn note_recent(usual: &Path, folder: &Path) {
+    if let Err(error) = place::note_recent(usual, folder) {
+        memories_log::warn!("the recent libraries cannot be saved: {error}");
+    }
+}
+
 fn share(gpu: &Gpu, engine: Engine, format: wgpu::TextureFormat, library: &Library) -> Shared {
     let mut shared = Shared::new(gpu.clone(), engine, format);
     if memories_log::levels() != memories_log::Levels::OFF {
         shared.keep_log_levels();
     }
-    shared.set_usual_library(platform::usual_library());
+    let usual = platform::usual_library();
+    let mut recent = place::recent(&usual);
+    // The usual one has a button of its own.
+    let has_usual = library.usual.is_some();
+    recent.retain(|folder| *folder != library.folder && !(has_usual && *folder == usual));
+    shared.set_recent_libraries(recent);
+    if has_usual && library.held.is_some() {
+        note_recent(&usual, &library.folder);
+    }
+    shared.set_usual_library(usual);
     if library.usual.is_some() {
         shared.set_place(library.folder.clone());
     }
@@ -864,6 +881,14 @@ impl Running {
         self.remember_place();
     }
 
+    /// One that was open lately.
+    fn open_recent(&mut self, folder: &Path) {
+        if !place::has_library(folder) {
+            return self.say("This library is no longer there".into());
+        }
+        self.open_library(folder.to_owned());
+    }
+
     /// The user has picked a library to open, or an empty folder for a new one. Nothing
     /// is taken along from the present one.
     fn library_to_open(&mut self, picked: &Path, new_window: bool) {
@@ -876,6 +901,7 @@ impl Running {
         if folder == self.library.folder && self.library.held.is_some() {
             return self.say("This library is open already".into());
         }
+        note_recent(&platform::usual_library(), &folder);
         if !new_window {
             return self.open_library(folder);
         }

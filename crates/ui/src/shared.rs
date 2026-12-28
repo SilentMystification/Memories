@@ -39,6 +39,8 @@ pub enum Absence {
     Missing(PathBuf),
     /// Another program has it open.
     InUse(PathBuf),
+    /// The user has put that aside.
+    Closed,
     /// It is copied to this folder, and how much of it is done.
     Copying(PathBuf, f64),
     /// It goes back to a backup.
@@ -69,6 +71,8 @@ pub struct Shared {
     pub(crate) place: Option<PathBuf>,
     /// Shown in place of everything else while there is no library.
     pub(crate) absence: Option<Absence>,
+    /// Other libraries that were open lately, the latest first.
+    pub(crate) recent: Vec<PathBuf>,
     /// What can be undone, and done again.
     pub(crate) history: [Option<String>; 2],
     pub(crate) progress: Progress,
@@ -187,6 +191,7 @@ impl Shared {
             skipped: HashSet::new(),
             place: None,
             absence: None,
+            recent: Vec::new(),
             history: Default::default(),
             progress: Progress::default(),
             notices: Notices::default(),
@@ -530,6 +535,10 @@ impl Shared {
     }
 
     /// There is no library now, for this reason. `None` once there is one.
+    pub fn set_recent_libraries(&mut self, recent: Vec<PathBuf>) {
+        self.recent = recent;
+    }
+
     pub fn set_absence(&mut self, absence: Option<Absence>) {
         self.absence = absence;
     }

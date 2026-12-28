@@ -33,6 +33,10 @@ impl Viewer {
                 self.actions.push(Action::OpenLibrary { new_window });
             }
             Choice::UsualLibrary => self.actions.push(Action::NewPlace),
+            Choice::Recent(i) => {
+                let folder = shared.recent.get(i).cloned();
+                self.actions.extend(folder.map(Action::OpenRecent));
+            }
             Choice::BackUp => shared.engine.back_up(),
             Choice::Rescan => shared.rescan(),
             Choice::FindDuplicates => shared.engine.find_duplicates(),
