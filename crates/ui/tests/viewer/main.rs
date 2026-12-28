@@ -390,4 +390,20 @@ impl Test {
         let at = self.center(id);
         self.tap(kind, at);
     }
+
+    /// With a menu open: "Edit metadata", and then one of its lines.
+    fn edit_line(&mut self, kind: PointerKind, line: u64) {
+        self.tap_control(kind, METADATA);
+        self.tap_control(kind, line);
+    }
 }
+
+/// From menu.rs and metadata.rs.
+pub(crate) const METADATA: u64 = 1791;
+pub(crate) const METADATA_CLOSE: u64 = 3300;
+pub(crate) const TAKEN_LINE: u64 = 3301;
+pub(crate) const DEVICE_LINE: u64 = 3302;
+pub(crate) const LENS_LINE: u64 = 3303;
+pub(crate) const STATUS_LINE: u64 = 3304;
+pub(crate) const NOTE_LINE: u64 = 3305;
+pub(crate) const KEYWORDS_LINE: u64 = 3306;

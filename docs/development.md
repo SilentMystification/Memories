@@ -141,7 +141,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Another time or volume of a video | drag | drag | Tab to the line, then left and right |
 | Possible duplicates | "Possible duplicates…" in the settings, or beside the duplicates that were found | the same | in the window: up for the same picture, down for different ones, left and right for another pair |
 | Remove duplicates | "Remove duplicates…" beside the duplicates that were found, or in the menu of a photo with copies | the same | in the review: left and right for the picture, 1 to 9 for its files, Enter to choose, Delete to move, Esc to close |
-| Correct the clock of a camera | "Correct the time…" in the menu of a photo or of a camera | the same | |
+| Correct the clock of a camera | "Edit metadata" in the menu of a photo, then "Date taken"; "Correct the time of …" in the menu of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |
 | Show or hide the timeline | the button with bars; in narrow windows "Timeline" in the settings | the same | T |
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
@@ -174,7 +174,8 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | A color for the title of a group; the same again takes it away | dots in its menu | the same | |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
 | All shortcuts | | button with ? | F1 |
-| Keywords | long press, "Keywords of…" | right click, "Keywords of…" | K |
+| Date, device, lens, status, note and keywords of a photo or of all chosen ones, in one window | long press, "Edit metadata" | right click, the same | |
+| Keywords | long press, "Edit metadata", "Keywords" | right click, the same | K |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |

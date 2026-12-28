@@ -150,6 +150,13 @@ impl Viewer {
     }
 
     #[doc(hidden)]
+    /// What the window to edit metadata shows, line by line. Empty while it is not open.
+    #[doc(hidden)]
+    pub fn metadata_lines(&self) -> Vec<&str> {
+        let open = self.metadata.as_ref().filter(|own| own.is_open());
+        open.map_or(Vec::new(), |own| own.texts())
+    }
+
     pub fn focused(&self) -> Option<usize> {
         self.focused
     }

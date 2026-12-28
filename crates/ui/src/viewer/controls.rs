@@ -577,6 +577,11 @@ impl Viewer {
                 .finder
                 .draw(&mut ui, inside, searches, &text, preferences, snapshot);
         }
+        let mut line = None;
+        if let Some(own) = &mut self.metadata {
+            let window = Rect::new(0.0, 0.0, w, h);
+            line = own.draw(&mut ui, window, inside, &self.scene.snapshot);
+        }
         if let Some(picker) = questions {
             answer = picker.draw(&mut ui, inside, known);
         }
@@ -617,6 +622,9 @@ impl Viewer {
         }
         if let Some(answer) = answer {
             self.answer(shared, answer);
+        }
+        if let Some(line) = line {
+            self.edit_line(line);
         } else {
             // Something was typed with the keys on the screen.
             self.search_as_typed(shared);

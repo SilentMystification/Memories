@@ -384,7 +384,6 @@ fn photos_of_this_day_in_earlier_years_are_offered_once() {
 }
 
 /// From menu.rs and picker.rs.
-pub(crate) const CLOCK: u64 = 1700;
 pub(crate) const PICKER_ROW: u64 = 3010;
 
 #[test]
@@ -406,7 +405,7 @@ fn the_time_of_a_camera_is_corrected_from_the_menu() {
         test.rest();
         let at = test.viewer.photo_position(index);
         test.menu(kind, at);
-        test.tap_control(kind, CLOCK);
+        test.edit_line(kind, TAKEN_LINE);
         // Two hours before what it says now.
         for _ in 0..5 {
             test.input(Input::Key(Key::Backspace));
@@ -424,6 +423,7 @@ fn the_time_of_a_camera_is_corrected_from_the_menu() {
         assert_eq!(changed.count(), 3, "{after:?}");
         test.input(Input::Key(Key::Undo));
         test.until("undone", |t| times(t) == before);
+        test.input(Input::Key(Key::Escape));
         test.rest();
         test.quiet();
     }

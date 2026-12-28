@@ -612,3 +612,48 @@ fn a_window_for_one_photo_shows_all_its_pixels() {
     }
     assert_eq!(place(&test), [400.0, 300.0]);
 }
+
+#[test]
+fn one_window_edits_everything_about_the_chosen_photos() {
+    let Some(mut test) = Test::new() else { return };
+    let [first, second] = [0, 1].map(|i| test.viewer.scene().photo_id(i));
+    // One of them has a note already.
+    test.menu(Mouse, test.viewer.photo_position(0));
+    test.edit_line(Mouse, NOTE_LINE);
+    test.write("Frame it");
+    test.input(Input::Key(Key::Enter));
+    test.until("the note", |t| t.viewer.metadata_lines()[4] == "Frame it");
+    test.rest();
+    assert_eq!(test.viewer.metadata_lines()[3], "None");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.viewer.metadata_lines().is_empty());
+
+    for kind in [Mouse, Touch] {
+        test.input(Input::Key(Key::SelectAll));
+        test.rest();
+        test.menu(kind, test.viewer.photo_position(1));
+        test.tap_control(kind, METADATA);
+        let lines = test.viewer.metadata_lines();
+        assert!(lines[4].starts_with("Varies"), "{lines:?}");
+        assert_eq!(lines[3], "None", "{lines:?}");
+        test.tap_control(kind, METADATA_CLOSE);
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+
+    // What is said for all of them is then the same.
+    test.input(Input::Key(Key::SelectAll));
+    test.rest();
+    test.menu(Mouse, test.viewer.photo_position(1));
+    test.edit_line(Mouse, NOTE_LINE);
+    test.write("All of them");
+    test.input(Input::Key(Key::Enter));
+    test.until("one note", |t| {
+        t.viewer.metadata_lines()[4] == "All of them"
+    });
+    let notes = &test.viewer.scene().snapshot.photos.notes;
+    assert!([first, second]
+        .iter()
+        .all(|photo| notes.contains_key(photo)));
+}

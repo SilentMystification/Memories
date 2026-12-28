@@ -25,6 +25,7 @@ mod ids;
 mod library;
 mod menu;
 mod merges;
+mod metadata;
 mod motion;
 mod notices;
 mod originals;

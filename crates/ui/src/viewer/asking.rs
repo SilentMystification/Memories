@@ -1,6 +1,7 @@
 //! Search, choosing many photos, pickers and questions.
 
 use super::*;
+use crate::metadata::{Line, Metadata};
 
 impl Viewer {
     /// Letters go to [`Input::Text`] now instead of being shortcuts.
@@ -698,6 +699,56 @@ impl Viewer {
         match photos.len() {
             1 => "this photo".into(),
             count => format!("{count} photos"),
+        }
+    }
+
+    pub(super) fn open_metadata(&mut self, index: usize) {
+        self.close_panels();
+        let photos = self.acted_on(index);
+        self.metadata = Some(Metadata::new(self.scene.photo_id(index), photos));
+    }
+
+    /// Keys while that window is open and no picker is in front of it.
+    pub(super) fn metadata_key(&mut self, shared: &mut Shared, key: Key) {
+        match key {
+            Key::Escape => {
+                if let Some(own) = &mut self.metadata {
+                    own.close();
+                }
+            }
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Enter | Key::Space if self.interaction.focus.is_some() => {
+                self.interaction.clicked = self.interaction.focus;
+                self.interaction.pointer = None;
+            }
+            Key::Undo | Key::Redo | Key::Fullscreen => self.key(shared, key),
+            _ => {}
+        }
+    }
+
+    /// A line of the window with everything about photos was pressed.
+    pub(super) fn edit_line(&mut self, line: Line) {
+        let Some(metadata) = &self.metadata else {
+            return;
+        };
+        let (scene, photo) = (&self.scene, metadata.photo);
+        let found = (0..scene.base.len()).find(|index| scene.photo_id(*index) == photo);
+        // It may be gone, after a change that the search does not find.
+        let Some(index) = found else {
+            self.metadata = None;
+            return;
+        };
+        match line {
+            // One photo can also have the clock of its camera corrected.
+            Line::Taken if self.acted_on(index).len() < 2 && self.scene.has_clock(index) => {
+                self.pick_time(index);
+            }
+            Line::Taken => self.pick_shift(index),
+            Line::Device => self.pick_device_name(index),
+            Line::Lens => self.pick_lens(index),
+            Line::Status => self.pick_status(index),
+            Line::Note => self.pick_note(index),
+            Line::Keywords => self.pick_keywords(index),
         }
     }
 

@@ -200,7 +200,6 @@ fn photos_get_stars_and_colors() {
 }
 
 pub(crate) const LOCATION: u64 = 15;
-pub(crate) const TAG_PHOTO: u64 = 950;
 pub(crate) const TAG_GROUP: u64 = 951;
 pub(crate) const KEYWORDS: u64 = 960;
 pub(crate) const GROUP_KEYWORDS: u64 = 970;
@@ -253,13 +252,16 @@ fn photos_and_groups_get_keywords() {
     // Several, one after the other. The same one again is taken away.
     let at = test.viewer.photo_position(2);
     test.menu(Touch, at);
-    test.tap_control(Touch, TAG_PHOTO);
+    test.edit_line(Touch, KEYWORDS_LINE);
     write(&mut test, "Beach: north");
     test.until("the first", |t| words(t, 2) == ["Beach: north"]);
     write(&mut test, "Sun");
     test.until("the second", |t| words(t, 2).len() == 2);
     write(&mut test, "sun");
     test.until("one less", |t| words(t, 2) == ["Beach: north"]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert_eq!(test.viewer.metadata_lines()[5], "Beach: north");
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.viewer.wants_text());

@@ -29,6 +29,7 @@ use crate::icons::Icon;
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
+use crate::metadata;
 use crate::motion::{Motion, CLICKED, OPENED};
 use crate::notices::Offer;
 use crate::originals;
@@ -313,6 +314,8 @@ pub struct Viewer {
     timeline: Bar,
     /// A question in front of everything else.
     dialog: Option<Dialog>,
+    /// Everything that can be said about photos, with pickers on top of it.
+    metadata: Option<metadata::Metadata>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
@@ -470,6 +473,7 @@ impl Viewer {
             library: Library::default(),
             timeline: Bar::default(),
             dialog: None,
+            metadata: None,
             review: None,
             opened: 0.0,
             resolving: None,
@@ -575,6 +579,7 @@ impl Viewer {
         self.menu.is_some()
             || self.picker.is_some()
             || self.dialog.is_some()
+            || self.metadata.is_some()
             || self.arrival.is_some()
     }
 
@@ -1119,6 +1124,9 @@ impl Viewer {
             Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
                 self.search_as_typed(shared);
             }
+            Input::Key(key) if self.metadata.as_ref().is_some_and(|own| own.is_open()) => {
+                self.metadata_key(shared, key);
+            }
             Input::Key(key) => {
                 trace!("key {key:?}");
                 self.zooming_on = None;
@@ -1312,6 +1320,10 @@ impl Viewer {
             busy |= dialog.update(seconds);
         }
         self.dialog.take_if(|dialog| dialog.is_gone());
+        if let Some(own) = &mut self.metadata {
+            busy |= own.update(seconds);
+        }
+        self.metadata.take_if(|own| own.is_gone());
         if std::mem::take(&mut self.wants_examples) {
             shared.engine.suggest_searches();
         }

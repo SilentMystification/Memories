@@ -398,7 +398,7 @@ impl Dialog {
 
 /// Darker behind a dialog, and nothing there can be reached.
 impl Widgets<'_> {
-    fn veil(&mut self, window: Rect, strength: f32) {
+    pub(crate) fn veil(&mut self, window: Rect, strength: f32) {
         self.shapes.rounded(window, 0.0, self.theme.veil(strength));
         self.block(window);
     }

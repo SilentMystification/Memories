@@ -29,6 +29,7 @@ impl Viewer {
             }
             Choice::SlidesChosen(_) => self.start_usual_show(shared),
             Choice::Random(index) => self.open_random(Some(index)),
+            Choice::Metadata(index) => self.open_metadata(index),
             Choice::Slides(index) => {
                 let group = &self.scene.layout.groups[index as usize];
                 let name = group.name;
@@ -73,15 +74,10 @@ impl Viewer {
                 let photos = self.scene.photos_in(index);
                 self.export(shared, photos, format);
             }
-            Choice::TagPhoto(index) => self.pick_keywords(index),
             Choice::FindOriginal(index) => {
                 self.show_message("Looking for the original…".into());
                 shared.engine.find_original(self.scene.photo_id(index));
             }
-            Choice::Note(index) => self.pick_note(index),
-            Choice::Status(index) => self.pick_status(index),
-            Choice::DeviceName(index) => self.pick_device_name(index),
-            Choice::CorrectTime(index) => self.pick_shift(index),
             Choice::WriteTime(index) => self.ask_to_write(shared, index),
             Choice::CorrectGroupTime(index) => {
                 let photos = self.scene.photos_in(index);
@@ -93,7 +89,6 @@ impl Viewer {
                 let first = photos.iter().find_map(dated);
                 self.ask_shift(photos, first);
             }
-            Choice::Lens(index) => self.pick_lens(index),
             Choice::TagGroup(index) => {
                 let title = format!("Keywords of {}", self.scene.labels[index as usize]);
                 if let Some(thing) = self.scene.thing(index) {

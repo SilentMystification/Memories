@@ -128,22 +128,25 @@ fn a_photo_whose_file_is_missing_lets_the_text_behind_it_through() {
 
 #[test]
 fn a_photo_gets_a_note_a_status_and_a_lens() {
-    /// From menu.rs.
-    const LENS: u64 = 1725;
-    const NOTE: u64 = 1726;
-    const STATUS: u64 = 1727;
     let Some(mut test) = Test::new() else { return };
     let photo = test.viewer.scene().photo_id(0);
     let menu = |t: &mut Test, kind, id| {
+        // The window from before is still there.
+        if !t.viewer.metadata_lines().is_empty() {
+            t.input(Input::Key(Key::Escape));
+            t.rest();
+        }
         t.open(0);
         t.input(Input::Secondary(t.viewer.photo_position(0)));
         t.rest();
-        let entry = t.center(id);
-        t.input(Input::Down(kind, 7, entry));
-        t.input(Input::Up(kind, 7, entry));
-        // The line where one types blinks, so it never rests.
-        for _ in 0..20 {
-            t.frame();
+        for id in [METADATA, id] {
+            let entry = t.center(id);
+            t.input(Input::Down(kind, 7, entry));
+            t.input(Input::Up(kind, 7, entry));
+            // The line where one types blinks, so it never rests.
+            for _ in 0..20 {
+                t.frame();
+            }
         }
     };
     let tap = |t: &mut Test, kind, id| {
@@ -154,7 +157,7 @@ fn a_photo_gets_a_note_a_status_and_a_lens() {
         t.frame();
     };
     for kind in [Mouse, Touch] {
-        menu(&mut test, kind, NOTE);
+        menu(&mut test, kind, NOTE_LINE);
         test.input(Input::Text("For Anna: the big frame".into()));
         test.input(Input::Key(Key::Enter));
         test.until("the note", |t| {
@@ -166,7 +169,7 @@ fn a_photo_gets_a_note_a_status_and_a_lens() {
         });
         test.rest();
         // It is there again to be changed.
-        menu(&mut test, kind, NOTE);
+        menu(&mut test, kind, NOTE_LINE);
         for _ in 0.."For Anna: the big frame".len() {
             test.input(Input::Key(Key::Backspace));
         }
@@ -182,23 +185,23 @@ fn a_photo_gets_a_note_a_status_and_a_lens() {
             let given = all.filter(|value| value.photos.contains(&photo));
             given.map(|value| value.name.clone()).collect()
         };
-        menu(&mut test, kind, STATUS);
+        menu(&mut test, kind, STATUS_LINE);
         test.input(Input::Text("done".into()));
         tap(&mut test, kind, ROWS);
         test.until("done", |t| status(t) == ["Done"]);
         test.rest();
-        menu(&mut test, kind, STATUS);
+        menu(&mut test, kind, STATUS_LINE);
         test.input(Input::Text("Framed".into()));
         test.input(Input::Key(Key::Enter));
         test.until("a new one", |t| status(t) == ["Framed"]);
         test.rest();
-        menu(&mut test, kind, STATUS);
+        menu(&mut test, kind, STATUS_LINE);
         test.input(Input::Key(Key::Up));
         test.input(Input::Key(Key::Enter));
         test.until("none", |t| status(t).is_empty());
         test.rest();
 
-        menu(&mut test, kind, LENS);
+        menu(&mut test, kind, LENS_LINE);
         test.input(Input::Text("canon ef 50mm".into()));
         tap(&mut test, kind, ROWS);
         test.until("the lens", |t| {

@@ -65,6 +65,8 @@ pub enum Choice {
     Slides(u32),
     /// Any photo of this group.
     Random(u32),
+    /// Everything that can be said about a photo, or all chosen ones.
+    Metadata(usize),
     /// Where the photo was taken.
     OnMap(usize),
     /// Go through a group, or all chosen photos.
@@ -93,18 +95,10 @@ pub enum Choice {
     CorrectLens(usize),
     /// Its file is missing.
     FindOriginal(usize),
-    /// Says which lens it was.
-    Lens(usize),
-    Note(usize),
-    Status(usize),
-    /// Moves the time of photos, all by the same amount.
-    CorrectTime(usize),
     /// As `CorrectTime`, for all photos of a group.
     CorrectGroupTime(u32),
     /// Asks whether the dates go into the files.
     WriteTime(usize),
-    /// Says which of several devices of one model it was.
-    DeviceName(usize),
     ExportPhoto(usize, ExportFormat),
     /// Shows its file in the file browser of the system.
     GoToFile(usize),
@@ -112,8 +106,6 @@ pub enum Choice {
     CopyPath(usize),
     CopyFolder(usize),
     ExportGroup(u32, ExportFormat),
-    /// Choose keywords of a photo, or of a group.
-    TagPhoto(usize),
     TagGroup(u32),
     /// Everything that has this keyword.
     Keyword(u32),
@@ -190,7 +182,6 @@ const GROUP_TAB: Id = crate::widgets::Id(909);
 const UNASSIGN: Id = crate::widgets::Id(920);
 const STARS: Id = crate::widgets::Id(930);
 const COLORS: Id = crate::widgets::Id(940);
-const TAG_PHOTO: Id = crate::widgets::Id(950);
 const TAG_GROUP: Id = crate::widgets::Id(951);
 const PICK: Id = crate::widgets::Id(952);
 const REJECT: Id = crate::widgets::Id(953);
@@ -201,7 +192,8 @@ const EXPORT: Id = crate::widgets::Id(956);
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = crate::widgets::Id(960);
 pub const SLIDES: Id = crate::widgets::Id(1730);
-pub const RANDOM: Id = crate::widgets::Id(1745);
+pub const RANDOM: Id = crate::widgets::Id(1790);
+pub const METADATA: Id = crate::widgets::Id(1791);
 pub const ON_MAP: Id = crate::widgets::Id(1731);
 pub const SORT: Id = crate::widgets::Id(1732);
 /// One for each color of a title.
@@ -211,17 +203,11 @@ pub const COPY_EDIT: Id = crate::widgets::Id(1711);
 pub const PASTE_EDIT: Id = crate::widgets::Id(1712);
 pub const RESET_EDIT: Id = crate::widgets::Id(1713);
 pub const CORRECT_LENS: Id = crate::widgets::Id(1723);
-pub const LENS: Id = crate::widgets::Id(1725);
 pub const FIND_ORIGINAL: Id = crate::widgets::Id(1728);
-pub const NOTE: Id = crate::widgets::Id(1726);
-pub const STATUS: Id = crate::widgets::Id(1727);
-pub const CORRECT_TIME: Id = crate::widgets::Id(1791);
 pub const GROUP_TIME: Id = crate::widgets::Id(1793);
 pub const WRITE_TIME: Id = crate::widgets::Id(1792);
-pub const DEVICE_NAME: Id = crate::widgets::Id(1790);
 /// Turn left and right, flip sideways and over.
 pub const TURNS: Id = crate::widgets::Id(1714);
-const CLOCK: Id = crate::widgets::Id(1700);
 const GROUP_CLOCK: Id = crate::widgets::Id(1701);
 const GROUP_KEYWORDS: Id = crate::widgets::Id(970);
 /// More of them are only in the details, or the menu would fill the window.
@@ -437,8 +423,8 @@ impl Menu {
             };
             let choice = Choice::AssignPhoto(index);
             add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
-            let label = format!("Keywords of {what}…");
-            add(TAG_PHOTO, &label, Choice::TagPhoto(index));
+            let label = format!("Edit metadata of {what}…");
+            add(METADATA, &label, Choice::Metadata(index));
             let shown = scene.photo_at(index).filter(|_| many < 2);
             if shown.is_some_and(|photo| !faces_in(scene, photo).is_empty()) {
                 add(FACES, "Who is in this photo…", Choice::Faces(index));
@@ -446,15 +432,6 @@ impl Menu {
             let says = shown.is_some_and(|photo| scene.words.pages.contains_key(&photo));
             if says && !cfg!(any(target_os = "android", target_os = "ios")) {
                 add(COPY_TEXT, "Copy the text in it", Choice::CopyText(index));
-            }
-            add(NOTE, &format!("Note about {what}…"), Choice::Note(index));
-            add(STATUS, &format!("Status of {what}…"), Choice::Status(index));
-            let label = format!("Device that took {what}…");
-            add(DEVICE_NAME, &label, Choice::DeviceName(index));
-            // One photo has the clock of its camera to correct, further down.
-            if many > 1 {
-                let label = format!("Correct the time of {what}…");
-                add(CORRECT_TIME, &label, Choice::CorrectTime(index));
             }
             // Only once there is something that the files do not say.
             let photos = &scene.snapshot.photos;
@@ -487,14 +464,6 @@ impl Menu {
                     let label = format!("Paste changes to {what}");
                     add(PASTE_EDIT, &label, Choice::PasteEdit(index));
                 }
-                // A single one whose file names it needs nothing here.
-                let photos = &scene.snapshot.photos;
-                let row = photos.position(scene.photo_id(index));
-                let told = photos.fact(scene.photo_id(index)).lens.is_some();
-                if many > 1 || told || row.is_some_and(|row| photos.lens[row] == 0) {
-                    let label = format!("Choose the lens of {what}…");
-                    add(LENS, &label, Choice::Lens(index));
-                }
                 // For a single one it is in the editor.
                 if many > 1 {
                     let label = format!("Correct the lens of {what}");
@@ -513,9 +482,6 @@ impl Menu {
             }
             if many < 2 && scene.has_location(index) {
                 add(ON_MAP, "Show on the map", Choice::OnMap(index));
-            }
-            if many < 2 && scene.has_clock(index) {
-                add(CLOCK, "Correct the time…", Choice::Clock(index));
             }
             // Only the groups it is in here, which the user sees.
             let around = values_around(scene, index).into_iter();

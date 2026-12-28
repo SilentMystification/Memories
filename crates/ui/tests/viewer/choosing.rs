@@ -439,12 +439,13 @@ fn identical_devices_get_names_and_a_photo_has_one() {
     };
     for name in ["Anna's iPhone", "Ben's iPhone"] {
         test.menu(Mouse, test.viewer.photo_position(0));
-        // The entry "Device that took this photo".
-        test.tap_control(Mouse, 1790);
+        test.edit_line(Mouse, DEVICE_LINE);
         test.input(Input::Text(name.into()));
         test.input(Input::Key(Key::Enter));
         test.until("the name", |t| named(t, name));
         test.rest();
+        assert_eq!(test.viewer.metadata_lines()[1], name);
+        test.tap_control(Mouse, METADATA_CLOSE);
     }
     assert!(!named(&test, "Anna's iPhone"), "one name for each photo");
 }
@@ -461,8 +462,7 @@ fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
         test.input(Input::Key(Key::SelectAll));
         test.rest();
         test.menu(Mouse, test.viewer.photo_position(0));
-        // The entry "Correct the time of these photos".
-        test.tap_control(Mouse, 1791);
+        test.edit_line(Mouse, TAKEN_LINE);
         test.input(Input::Text(text.into()));
         test.input(Input::Key(Key::Enter));
     };
@@ -470,16 +470,21 @@ fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
     correct(&mut test, "2000-01-01 10:00");
     test.until("a date", |t| taken(t) != memories_engine::NO_DATE);
     test.rest();
-    test.input(Input::Key(Key::Escape));
-    test.rest();
+    // The window, then the choosing.
+    for _ in 0..2 {
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
     let old = taken(&test);
     correct(&mut test, "+2h");
     test.until("two hours later", |t| taken(t) == old + 7200);
     // Writing it into the files asks first, and nothing is written by itself.
     let read = |t: &Test| std::fs::read(t.photos.join("4.jpg")).unwrap();
     let before = read(&test);
-    test.input(Input::Key(Key::Escape));
-    test.rest();
+    for _ in 0..2 {
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
     test.input(Input::Key(Key::SelectAll));
     test.rest();
     test.menu(Mouse, test.viewer.photo_position(0));
