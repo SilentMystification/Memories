@@ -18,6 +18,8 @@ use memories_engine::{
 
 /// Logical pixels.
 const WIDTH: f32 = 960.0;
+/// The most of a window that it takes, if that is wider than high.
+const SHARE: f32 = 0.8;
 /// From this width on, there are two columns.
 const WIDE: f32 = 700.0;
 const PADDING: f32 = 16.0;
@@ -176,7 +178,13 @@ impl Finder {
         let veil = ui.theme.veil(0.4 * shown);
         ui.shapes.rounded(window, 0.0, veil);
 
-        let width = (WIDTH * s).min(inside.w);
+        // Lying down, photos stay visible on both sides of it.
+        let most = match inside.w > inside.h {
+            // But not so narrow that it loses its second column.
+            true => (SHARE * inside.w).max(WIDE * s + 2.0 * padding),
+            false => inside.w,
+        };
+        let width = (WIDTH * s).min(most);
         let bar = target + gap;
         let first = 420.0 * s;
         let content = if self.content > 0.0 {

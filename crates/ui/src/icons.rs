@@ -23,6 +23,8 @@ pub enum Icon {
     Help,
     /// A die, for chance.
     Dice,
+    /// What there is to be told.
+    Bell,
     /// Three dots: what else there is.
     More,
     /// Choose several photos.
@@ -85,6 +87,7 @@ impl Icon {
             Self::Search => "Search",
             Self::Help => "Help",
             Self::Dice => "Chance",
+            Self::Bell => "Notifications",
             Self::More => "More",
             Self::Select => "Choose photos",
             Self::Lasso => "Draw around photos",
@@ -403,6 +406,22 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             line.extend([[0.0, 0.12], [0.0, 0.38]]);
             path(&line);
             path(&[[0.0, 0.78], [0.0, 0.84]]);
+        }
+        Icon::Bell => {
+            // The dome, its rim and the clapper below.
+            let mut dome = arc(0.55, -PI, 0.0);
+            dome.iter_mut().for_each(|at| at[1] -= 0.2);
+            dome.insert(0, [-0.8, 0.45]);
+            dome.insert(1, [-0.55, 0.2]);
+            dome.extend([[0.55, 0.2], [0.8, 0.45], [-0.8, 0.45]]);
+            path(&dome);
+            path(&[[0.0, -0.75], [0.0, -0.92]]);
+            path(
+                &arc(0.22, 0.0, PI)
+                    .iter()
+                    .map(|[x, y]| [*x, y + 0.66])
+                    .collect::<Vec<_>>(),
+            );
         }
         Icon::More => {
             for x in [-0.6, 0.0, 0.6] {

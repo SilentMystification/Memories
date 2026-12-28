@@ -657,3 +657,70 @@ fn one_window_edits_everything_about_the_chosen_photos() {
         .iter()
         .all(|photo| notes.contains_key(photo)));
 }
+
+#[test]
+fn a_flicked_list_goes_on_and_a_touch_holds_it() {
+    let Some(mut test) = Test::new() else { return };
+    test.tap_control(Touch, SETTINGS);
+    test.rest();
+    // Some control of the settings, to see where the list is.
+    let mut targets = test.viewer.targets();
+    targets.retain(|(id, rect)| *id != SETTINGS && rect.h >= 47.9 && rect.y > 150.0);
+    let (marker, rect) = targets[0];
+    let x = rect.center()[0];
+    let top = |t: &Test| t.viewer.target_rect(marker).map_or(f32::MIN, |r| r.y);
+    let flick = |t: &mut Test| {
+        t.input(Input::Down(Touch, 7, [x, 400.0]));
+        t.frame();
+        for y in [388.0, 376.0, 364.0] {
+            t.input(Input::Move(Touch, 7, [x, y]));
+            t.frame();
+        }
+        t.input(Input::Up(Touch, 7, [x, 364.0]));
+        t.frame();
+    };
+    let start = top(&test);
+    flick(&mut test);
+    let let_go = top(&test);
+    test.rest();
+    let rested = top(&test);
+    assert!(rested < let_go - 20.0, "{start}, {let_go}, {rested}");
+
+    // A finger put on it while it goes holds it, and presses nothing.
+    test.input(Input::Wheel([x, 300.0], 100.0));
+    test.rest();
+    flick(&mut test);
+    let before = test.viewer.targets().len();
+    test.input(Input::Down(Touch, 7, [x, 300.0]));
+    test.frame();
+    let held = top(&test);
+    test.input(Input::Up(Touch, 7, [x, 300.0]));
+    test.rest();
+    assert_eq!(top(&test), held);
+    assert_eq!(test.viewer.targets().len(), before);
+}
+
+#[test]
+fn notifications_are_behind_a_bell() {
+    /// From notices.rs in `ui`.
+    const SHELF: u64 = NOTICES - 2;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    test.shared.report_problem("One");
+    test.rest();
+    // Long enough for it to go to the shelf, with somebody there.
+    test.step = 0.1;
+    for _ in 0..200 {
+        test.input(Input::Modifiers {
+            shift: false,
+            control: false,
+        });
+        test.frame();
+    }
+    test.rest();
+    let bell = test.viewer.target_rect(SHELF).expect("no bell");
+    assert!(bell.w >= 47.9 && bell.w < 60.0, "{bell:?}");
+    assert!(bell.x + bell.w > 700.0, "in the corner: {bell:?}");
+    test.picture("bell");
+}

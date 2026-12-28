@@ -152,6 +152,24 @@ const FLICK: f64 = 0.08;
 const SLOP_TOUCH: f32 = 12.0;
 const SLOP_MOUSE: f32 = 4.0;
 
+/// Keeps what of a moving pointer is needed to tell how fast it is when let go.
+pub fn follow(trail: &mut Vec<(f64, Point)>, at: Point, now: f64) {
+    trail.push((now, at));
+    trail.retain(|(time, _)| now - time <= FLICK);
+}
+
+/// Pixels per second with which it was let go, if that was a flick.
+pub fn flick(trail: &[(f64, Point)], now: f64) -> Option<[f32; 2]> {
+    let (&(from, a), &(to, b)) = trail.first().zip(trail.last())?;
+    // A finger that rested before lifting did not flick.
+    if to - from < 0.01 || now - to > FLICK {
+        return None;
+    }
+    let seconds = (to - from) as f32;
+    let speed = [(b[0] - a[0]) / seconds, (b[1] - a[1]) / seconds];
+    (speed[0].hypot(speed[1]) > 60.0).then_some(speed)
+}
+
 #[derive(Default)]
 pub struct Recognizer {
     pointers: Vec<Pointer>,
@@ -245,8 +263,7 @@ impl Recognizer {
             return Vec::new();
         }
         let (center, radius) = self.spread();
-        self.trail.push((now, center));
-        self.trail.retain(|(time, _)| now - time <= FLICK);
+        follow(&mut self.trail, center, now);
         let mut out = vec![Gesture::Pan(
             center[0] - old_center[0],
             center[1] - old_center[1],
@@ -279,14 +296,7 @@ impl Recognizer {
             self.last_tap = Some((now, at));
             return Some(Gesture::Tap(at));
         }
-        let (&(from, a), &(to, b)) = trail.first().zip(trail.last())?;
-        // A finger that rested before lifting did not flick.
-        if to - from < 0.01 || now - to > FLICK {
-            return None;
-        }
-        let seconds = (to - from) as f32;
-        let speed = [(b[0] - a[0]) / seconds, (b[1] - a[1]) / seconds];
-        (speed[0].hypot(speed[1]) > 60.0).then_some(Gesture::Fling(speed[0], speed[1]))
+        flick(&trail, now).map(|[x, y]| Gesture::Fling(x, y))
     }
 
     pub fn cancel(&mut self) {

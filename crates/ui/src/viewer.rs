@@ -1,6 +1,6 @@
 //! One window: input in, frames out.
 
-use crate::appear::ease;
+use crate::appear::{ease, Scroll};
 use crate::arrivals::{self, Arrivals};
 use crate::atlas::{self, Atlas};
 use crate::bring::{self, Arrival};
@@ -23,7 +23,7 @@ mod touch;
 /// Below the open photo, if it was changed.
 pub const SHOW_ORIGINAL: crate::widgets::Id = crate::widgets::Id(4065);
 use crate::finder::{with_word, Find, Finder};
-use crate::gesture::{Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
+use crate::gesture::{flick, follow, Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
 use crate::help::Help;
 use crate::icons::Icon;
 use crate::importing;
@@ -260,6 +260,8 @@ struct UiPointer {
     start: Point,
     last: Point,
     dragging: bool,
+    /// Where it was lately, to tell a flick.
+    trail: Vec<(f64, Point)>,
 }
 
 pub struct Viewer {
@@ -940,6 +942,26 @@ impl Viewer {
         self.input_time = now;
     }
 
+    /// The list at a place of the screen that a finger can drag.
+    fn list_at<'a>(&'a mut self, shared: &'a mut Shared, at: Point) -> Option<&'a mut Scroll> {
+        let (size, scale) = (self.size, self.scale);
+        if shared.notices.contains(at) {
+            return Some(shared.notices.list());
+        }
+        let drawer = if self.finder.contains(at) {
+            &mut self.finder.drawer
+        } else if self.panel.rect(size, scale).contains(at) {
+            &mut self.panel.drawer
+        } else if self.help.rect(size, scale).contains(at) {
+            &mut self.help.drawer
+        } else if self.arrivals.rect(size, scale).contains(at) {
+            &mut self.arrivals.drawer
+        } else {
+            return None;
+        };
+        Some(&mut drawer.scroll)
+    }
+
     pub fn input(&mut self, shared: &mut Shared, input: Input) {
         let time = self.now.max(self.input_time);
         if !matches!(input, Input::Down(..) | Input::Move(..) | Input::Up(..)) {
@@ -966,11 +988,17 @@ impl Viewer {
                     self.interaction.pointer = Some(at);
                     self.interaction.began = Some(at);
                     self.interaction.sliding = false;
+                    // A finger on a list that is still going holds it, and presses
+                    // nothing.
+                    if self.list_at(shared, at).is_some_and(Scroll::stop) {
+                        self.interaction.pressed = None;
+                    }
                     self.ui_pointer = Some(UiPointer {
                         id,
                         start: at,
                         last: at,
                         dragging: false,
+                        trail: Vec::new(),
                     });
                     return;
                 }
@@ -1002,30 +1030,12 @@ impl Viewer {
                     }
                     if pointer.dragging {
                         let dy = pointer.last[1] - at[1];
-                        if shared.notices.contains(pointer.start) {
-                            shared.notices.scroll_by(dy);
-                        } else if self.finder.contains(pointer.start) {
-                            self.finder.drawer.scroll_by(dy);
-                        } else if self
-                            .panel
-                            .rect(self.size, self.scale)
-                            .contains(pointer.start)
-                        {
-                            self.panel.drawer.scroll_by(dy);
-                        } else if self
-                            .help
-                            .rect(self.size, self.scale)
-                            .contains(pointer.start)
-                        {
-                            self.help.drawer.scroll_by(dy);
-                        } else if self
-                            .arrivals
-                            .rect(self.size, self.scale)
-                            .contains(pointer.start)
-                        {
-                            self.arrivals.drawer.scroll_by(dy);
-                        }
                         pointer.last = at;
+                        follow(&mut pointer.trail, at, time);
+                        let start = pointer.start;
+                        if let Some(list) = self.list_at(shared, start) {
+                            list.scroll_by(dy);
+                        }
                     }
                     return;
                 }
@@ -1034,7 +1044,13 @@ impl Viewer {
                 }
             }
             Input::Up(kind, id, at) => {
-                if self.ui_pointer.take_if(|p| p.id == id).is_some() {
+                if let Some(pointer) = self.ui_pointer.take_if(|p| p.id == id) {
+                    let flicked = flick(&pointer.trail, time).filter(|_| pointer.dragging);
+                    if let Some([_, speed]) = flicked {
+                        if let Some(list) = self.list_at(shared, pointer.start) {
+                            list.fling(-speed);
+                        }
+                    }
                     let sliding = std::mem::take(&mut self.interaction.sliding);
                     self.interaction.pointer = Some(at);
                     let pressed = self.interaction.pressed.take();

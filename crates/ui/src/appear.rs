@@ -70,9 +70,7 @@ pub struct Drawer {
     pub open: bool,
     /// 0 is hidden, 1 fully visible.
     shown: f32,
-    scroll: f32,
-    /// Highest useful value of `scroll`.
-    overflow: f32,
+    pub scroll: Scroll,
 }
 
 impl Drawer {
@@ -84,7 +82,11 @@ impl Drawer {
         if (goal - self.shown).abs() < 0.003 {
             self.shown = goal;
         }
-        self.shown != goal
+        if !self.open {
+            self.scroll.stop();
+        }
+        let coasting = self.scroll.update(seconds);
+        coasting || self.shown != goal
     }
 
     pub fn shown(&self) -> f32 {
@@ -96,18 +98,88 @@ impl Drawer {
     }
 
     pub fn scroll_by(&mut self, pixels: f32) {
-        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+        self.scroll.scroll_by(pixels);
+    }
+
+    pub fn start(&mut self, top: f32) -> f32 {
+        self.scroll.start(top)
+    }
+
+    pub fn end(&mut self, y: f32, window: f32) {
+        self.scroll.end(y, window);
+    }
+}
+
+/// How long a flicked list takes to lose most of its speed, in seconds.
+const GLIDE: f32 = 0.32;
+/// Below this many pixels per second a list counts as at rest.
+const RESTING: f32 = 30.0;
+
+/// Where a list is scrolled to. It goes on for a while after it is flicked.
+#[derive(Default)]
+pub struct Scroll {
+    at: f32,
+    /// Highest useful value of `at`.
+    overflow: f32,
+    /// Pixels per second.
+    speed: f32,
+}
+
+impl Scroll {
+    pub fn scroll_by(&mut self, pixels: f32) {
+        self.speed = 0.0;
+        self.shift(pixels);
+    }
+
+    fn shift(&mut self, pixels: f32) {
+        self.at = (self.at + pixels).clamp(0.0, self.overflow);
+    }
+
+    /// Goes on at this many pixels per second, slower and slower.
+    pub fn fling(&mut self, speed: f32) {
+        self.speed = speed;
+    }
+
+    /// Holds it, and tells whether it was still going.
+    pub fn stop(&mut self) -> bool {
+        std::mem::take(&mut self.speed).abs() >= RESTING
+    }
+
+    /// Returns whether it is still going.
+    pub fn update(&mut self, seconds: f64) -> bool {
+        if self.speed == 0.0 {
+            return false;
+        }
+        // The exact distance, however many frames it is divided into.
+        let slower = (-seconds as f32 / GLIDE).exp();
+        self.shift(self.speed * GLIDE * (1.0 - slower));
+        self.speed *= slower;
+        let ended =
+            self.speed < 0.0 && self.at <= 0.0 || self.speed > 0.0 && self.at >= self.overflow;
+        if ended || self.speed.abs() < RESTING {
+            self.speed = 0.0;
+        }
+        self.speed != 0.0
+    }
+
+    pub fn is_coasting(&self) -> bool {
+        self.speed != 0.0
+    }
+
+    /// Back to the beginning.
+    pub fn rewind(&mut self) {
+        (self.at, self.speed) = (0.0, 0.0);
     }
 
     /// Where the content begins that would be at `top` if nothing was scrolled.
     pub fn start(&mut self, top: f32) -> f32 {
-        self.scroll = self.scroll.clamp(0.0, self.overflow);
-        top - self.scroll
+        self.at = self.at.clamp(0.0, self.overflow);
+        top - self.at
     }
 
     /// Tells where the content ended, and how high the window is.
     pub fn end(&mut self, y: f32, window: f32) {
-        self.overflow = (y + self.scroll - window).max(0.0);
+        self.overflow = (y + self.at - window).max(0.0);
     }
 }
 
@@ -163,5 +235,27 @@ mod tests {
         // The content got shorter.
         drawer.end(400.0, 600.0);
         assert_eq!(drawer.start(10.0), 10.0);
+    }
+
+    #[test]
+    fn a_flicked_list_goes_on_and_comes_to_rest() {
+        let mut list = Scroll::default();
+        list.end(10_000.0, 500.0);
+        let run = |list: &mut Scroll, step: f64| {
+            while list.update(step) {}
+            -list.start(0.0)
+        };
+        list.fling(1000.0);
+        let far = run(&mut list, 1.0 / 60.0);
+        assert!((250.0..=320.0).contains(&far), "{far}");
+        // As far with fewer frames.
+        list.rewind();
+        list.fling(1000.0);
+        assert!((run(&mut list, 1.0 / 15.0) - far).abs() < 12.0);
+        // It stops at the beginning, and when it is held.
+        list.fling(-1e6);
+        assert_eq!(run(&mut list, 1.0 / 60.0), 0.0);
+        list.fling(1000.0);
+        assert!(list.stop() && !list.update(0.1) && !list.stop());
     }
 }

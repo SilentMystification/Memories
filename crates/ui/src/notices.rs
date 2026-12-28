@@ -2,6 +2,7 @@
 //! the main window, and optionally notifications of the operating system.
 
 use crate::appear::ease;
+use crate::appear::Scroll;
 use crate::counted::counted;
 use crate::icons::{self, Icon};
 use crate::overlay::bytes;
@@ -370,8 +371,7 @@ pub struct Notices {
     open: bool,
     /// Where it was drawn.
     area: Rect,
-    scroll: f32,
-    overflow: f32,
+    scroll: Scroll,
     /// Seconds since the user has last done something.
     idle: f64,
     /// Those of the last run are here.
@@ -438,8 +438,7 @@ impl Default for Notices {
             answered: None,
             open: false,
             area: Rect::default(),
-            scroll: 0.0,
-            overflow: 0.0,
+            scroll: Scroll::default(),
             idle: 0.0,
             restored: false,
             changed: false,
@@ -480,7 +479,12 @@ impl Notices {
     }
 
     pub fn scroll_by(&mut self, pixels: f32) {
-        self.scroll = (self.scroll + pixels).clamp(0.0, self.overflow);
+        self.scroll.scroll_by(pixels);
+    }
+
+    /// The list of the shelf.
+    pub fn list(&mut self) -> &mut Scroll {
+        &mut self.scroll
     }
 
     /// Something goes on, until [`Notices::done`] or [`Notices::dismiss`].
@@ -914,6 +918,7 @@ impl Notices {
                 let used = used.iter().any(|id| own.contains(id));
                 card.visible && (hovered || used)
             });
+        self.scroll.update(seconds);
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
         let mut expired = Vec::new();
         for card in &mut self.cards {
@@ -972,6 +977,7 @@ impl Notices {
     /// The next frame is needed at once.
     pub fn is_moving(&self) -> bool {
         self.all[0] != self.all[1]
+            || self.scroll.is_coasting()
             || self.cards.iter().any(|card| {
                 // What has no room does not move visibly.
                 card.closing
@@ -1006,10 +1012,12 @@ impl Notices {
         let mut y = area.y;
         let mut out = Drawn::default();
         let mut close_all = false;
-        let mut taken = 0.0;
+        // The bell stays in the corner, and "Dismiss all" is beside it.
+        let has_bell = has_shelf || self.cards.iter().any(|card| card.leaving);
         if self.all[0] > 0.0 {
             let wide = ALL_WIDTH * s;
-            let button = Rect::new(area.x + area.w - wide, y, wide, TARGET * s);
+            let beside = if has_bell { (TARGET + GAP) * s } else { 0.0 };
+            let button = Rect::new(area.x + area.w - wide - beside, y, wide, TARGET * s);
             ui.inert = self.all[1] == 0.0;
             ui.shapes.effect(Effect {
                 origin: [button.x + button.w, button.y],
@@ -1021,15 +1029,14 @@ impl Notices {
             close_all = ui.button(DISMISS_ALL, button, None, "Dismiss all", false);
             ui.inert = false;
             ui.shapes.effect(Effect::NONE);
-            taken = (ALL_WIDTH + GAP) * s * self.all[0];
         }
         // The shelf is at the top, and what goes into it moves up to here.
-        let header = Rect::new(left, y, width - taken, TARGET * s);
-        let leaving = self.cards.iter().any(|card| card.leaving);
-        if has_shelf || leaving {
+        let side = TARGET * s;
+        let header = Rect::new(area.x + area.w - side, y, side, side);
+        if has_bell {
             self.draw_header(ui, header);
         }
-        if has_shelf || leaving || self.all[0] > 0.0 {
+        if has_bell || self.all[0] > 0.0 {
             y += (TARGET + GAP) * s;
         }
         if self.open {
@@ -1103,55 +1110,41 @@ impl Notices {
         self.spread.extend(out.spread);
     }
 
-    /// The button that opens the shelf, with how many of each kind are new in it.
+    /// The bell that opens the shelf, with how much is new in it.
     fn draw_header(&mut self, ui: &mut Widgets, rect: Rect) {
         let s = ui.scale;
         ui.surface(rect, 14.0);
         let (clicked, reaction) = ui.target(SHELF, rect);
         let (rect, highlight) = ui.alive(rect, reaction);
         let ink = ui.theme.ink;
-        ui.shapes.rounded(rect, 14.0 * s, alpha(ink, highlight));
-        let middle = rect.center()[1];
-        let icon = if self.open { Icon::Up } else { Icon::Down };
-        icons::draw(
-            ui.shapes,
-            icon,
-            [rect.x + 20.0 * s, middle],
-            7.0 * s,
-            0.0,
-            ink,
-        );
-        let mut right = rect.x + rect.w - 8.0 * s;
-        for kind in Kind::ALL.into_iter().rev() {
-            let count = self.unseen(kind);
-            if count == 0 {
-                continue;
-            }
+        let held = if self.open { 0.12 } else { 0.0 };
+        ui.shapes
+            .rounded(rect, 14.0 * s, alpha(ink, highlight + held));
+        icons::draw(ui.shapes, Icon::Bell, rect.center(), 11.0 * s, 0.0, ink);
+        // One number for all of it, in the color of the most serious.
+        let count: usize = Kind::ALL.into_iter().map(|k| self.unseen(k)).sum();
+        if let Some(worst) = Kind::ALL.into_iter().find(|k| self.unseen(*k) > 0) {
             let text = count.to_string();
-            let wide = ui.text.width(&text, 12.0 * s);
-            let badge = (wide + 10.0 * s).max(20.0 * s);
-            right -= badge;
-            let place = Rect::new(right, middle - 10.0 * s, badge, 20.0 * s);
-            let tone = ui.theme.tone(kind.tone());
-            ui.shapes.rounded(place, 10.0 * s, tone);
+            let wide = ui.text.width(&text, 11.0 * s);
+            let badge = (wide + 8.0 * s).max(18.0 * s);
+            let right = rect.x + rect.w - 3.0 * s;
+            let middle = rect.y + 12.0 * s;
+            let place = Rect::new(right - badge, middle - 9.0 * s, badge, 18.0 * s);
+            ui.shapes
+                .rounded(place, 9.0 * s, ui.theme.tone(worst.tone()));
             let dark = crate::theme::Color::from([0.05, 0.05, 0.08, 1.0]);
             ui.text.draw(
                 ui.shapes,
                 &text,
-                right + (badge - wide) / 2.0,
+                right - (badge + wide) / 2.0,
                 middle,
-                12.0 * s,
+                11.0 * s,
                 dark,
             );
-            right -= 4.0 * s;
-        }
-        let room = right - (rect.x + 36.0 * s);
-        if room >= ui.text.width("Notifications", 14.0 * s) {
-            ui.label("Notifications", rect.x + 36.0 * s, middle, room, 14.0, 0.9);
         }
         if clicked {
             self.open = !self.open;
-            self.scroll = 0.0;
+            self.scroll.rewind();
         }
     }
 
@@ -1168,8 +1161,7 @@ impl Notices {
         self.area = view;
         ui.surface(view, 14.0);
         ui.clip(Some(view));
-        self.scroll = self.scroll.clamp(0.0, self.overflow);
-        let top = view.y - self.scroll;
+        let top = self.scroll.start(view.y);
         let mut y = top + gap;
         let kinds: Vec<Kind> = Kind::ALL
             .into_iter()
@@ -1218,7 +1210,7 @@ impl Notices {
         ui.shapes.effect(Effect::NONE);
         ui.inert = false;
         ui.clip(None);
-        self.overflow = (y - top - view.h).max(0.0);
+        self.scroll.end(y, view.y + view.h);
     }
 }
 
