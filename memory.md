@@ -1,5 +1,11 @@
 # Memory
 
+## 2026-12-28: MCP support (shelved)
+- The user: "add MCP support so the program can be controlled via a well known design pattern via another ai". Then: "Let's shelf the idea. I like the proposed shape but I need to think a little deeper on what I want from that." Do not build it until the user takes it up again.
+- Proposed shape, liked: off until turned on, from this computer only; `memories mcp` passes requests to the running program, so one program writes the library; first search and show, later changes that can be undone; nothing that removes, moves or writes into files without a confirmation in the program.
+- Open: what it may do in the first version, whether it may get pictures or only text, and what leaves the computer if the AI runs elsewhere (never coordinates).
+
+
 ## 2026-12-27: resumed
 - The user: "It is correct but do not waste time over testing", on pushing each finished and tested item to `main` without a new question. "You are requiring too much feedback. Get the work done and don't stop".
 - Item 7, first part: the menu of a photo has "Device that took this photo…", an own field "Device name" with one value for each photo (search finds it). Left: names from serial numbers and from the import source.
