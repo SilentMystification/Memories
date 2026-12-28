@@ -72,6 +72,7 @@ mod recognizing;
 mod scanning;
 
 pub(crate) use pictures::*;
+pub(crate) use recognizing::{Recognition, Recognizer};
 
 /// Longest side of a decoded original, unless the UI can show more. All GPUs
 /// support this texture size.
@@ -177,33 +178,12 @@ pub(crate) enum Work {
     /// Whether the drives of missing folders are back.
     Drives,
     /// Searches the folder of a photo, and all others that are missing.
-    /// Downloads this model for faces, unless it is stopped.
-    FetchFaceModel(String, Arc<AtomicBool>),
-    /// Loads this model, or puts away the one that is loaded.
-    OpenFaces(Option<String>),
+    /// Faces, text in photos, and what photos show.
+    Recognition(Recognition),
     /// See which graphics cards there are.
     FindCards,
     /// See [`crate::heic`].
     TryHeic(PhotoId),
-    /// Of all photos, also what the user said about them.
-    ForgetFaces,
-    /// Loads what was read, and the model if more is to be read.
-    OpenTexts(bool),
-    /// Looks for photos after this one that nobody has read.
-    FindUnread(PhotoId, Arc<Scene>),
-    ReadText(Unseen),
-    ForgetTexts,
-    FetchLookModel(String, Arc<AtomicBool>),
-    /// With the ID of the model, if photos are to be looked at.
-    OpenLooks(Option<String>),
-    FindUnsighted(PhotoId, Arc<Scene>),
-    LookAt(Unseen),
-    ForgetLooks,
-    /// Looks for faces in the next photos after this one, except in files that are not shown.
-    FindUnseen(PhotoId, Arc<Scene>),
-    /// One photo for each job, so that several processors can look at once.
-    Faces(Unseen),
-    GuessPeople,
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
     LookForUpdate(String, bool),
     /// Puts a version in the place of this file, unless it is stopped.
@@ -287,23 +267,9 @@ impl Work {
             Work::Export(..) => "export",
             Work::Layout { .. } => "layout",
             Work::Drives => "look for drives",
-            Work::FetchFaceModel(..) => "fetch a model",
-            Work::OpenFaces(_) => "load models",
+            Work::Recognition(job) => job.name(),
             Work::FindCards => "look for graphics cards",
             Work::TryHeic(_) => "compare decoders",
-            Work::ForgetFaces => "forget faces",
-            Work::OpenTexts(_) => "load texts",
-            Work::FindUnread(..) => "look for photos to read",
-            Work::ReadText(_) => "read text",
-            Work::ForgetTexts => "forget texts",
-            Work::FetchLookModel(..) => "fetch a model",
-            Work::OpenLooks(_) => "load the search model",
-            Work::FindUnsighted(..) => "look for photos to see",
-            Work::LookAt(_) => "see what a photo shows",
-            Work::ForgetLooks => "forget what photos show",
-            Work::FindUnseen(..) => "look for photos with faces to find",
-            Work::Faces(..) => "look for faces",
-            Work::GuessPeople => "guess people",
             Work::LookForUpdate(..) => "look for a new version",
             Work::InstallUpdate(..) => "install a new version",
             Work::Examples(..) => "suggest searches",
@@ -378,6 +344,39 @@ impl Store {
 }
 
 /// What jobs need. Shared by all workers.
+/// Where jobs send what they have found. Nothing is sent for one that was given up.
+pub(crate) struct Outbox {
+    pub commands: Mutex<Sender<Command>>,
+    pub events: Mutex<Events>,
+}
+
+impl Outbox {
+    pub fn done(&self, command: Command) {
+        memories_scheduler::alive();
+        if memories_scheduler::is_given_up() {
+            return;
+        }
+        let commands = self.commands.lock();
+        let _ = commands
+            .unwrap_or_else(PoisonError::into_inner)
+            .send(command);
+    }
+
+    pub fn event(&self, event: Event) {
+        memories_scheduler::alive();
+        if memories_scheduler::is_given_up() {
+            return;
+        }
+        let events = self.events.lock();
+        events.unwrap_or_else(PoisonError::into_inner).send(event);
+    }
+}
+
+/// A panic in what is run counts as nothing found.
+fn guarded<T>(run: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
+}
+
 pub(crate) struct Context {
     /// The folder of the library.
     pub library: PathBuf,
@@ -386,8 +385,6 @@ pub(crate) struct Context {
     pub store: Lane<Store>,
     pub hands: Arc<Hands>,
     pub gpus: Lane<GpuJob>,
-    pub commands: Mutex<Sender<Command>>,
-    pub events: Mutex<Events>,
     pub watcher: Watched,
     /// Longest side of a decoded original.
     pub max_original: Arc<AtomicU32>,
@@ -398,13 +395,8 @@ pub(crate) struct Context {
     pub removable: ListVolumes,
     pub phones: Arc<dyn memories_phone::Phones>,
     pub bin: OpenBin,
-    pub desk: Arc<Desk>,
-    pub open_reader: OpenReader,
-    pub gallery: Arc<Gallery>,
-    pub open_looker: OpenLooker,
-    pub open_faces: OpenFaces,
-    /// The models for faces, while the user wants them to be used.
-    pub eyes: Mutex<Option<Arc<Eyes>>>,
+    pub recognizer: Recognizer,
+    pub out: Arc<Outbox>,
     /// See [`crate::Progress::found`].
     pub found: Arc<AtomicUsize>,
     /// See [`crate::Progress::file`].
@@ -469,23 +461,11 @@ impl Context {
 
     /// Not if somebody else has answered in the meantime, see [`crate::failing`].
     fn done(&self, command: Command) {
-        memories_scheduler::alive();
-        if memories_scheduler::is_given_up() {
-            return;
-        }
-        let commands = self.commands.lock();
-        let _ = commands
-            .unwrap_or_else(PoisonError::into_inner)
-            .send(command);
+        self.out.done(command);
     }
 
     fn event(&self, event: Event) {
-        memories_scheduler::alive();
-        if memories_scheduler::is_given_up() {
-            return;
-        }
-        let events = self.events.lock();
-        events.unwrap_or_else(PoisonError::into_inner).send(event);
+        self.out.event(event);
     }
 
     pub fn run(&self, job: Job<Work>) {
@@ -500,20 +480,9 @@ impl Context {
     fn work(&self, job: &Job<Work>) {
         let cancelled = || job.is_cancelled();
         match &job.item {
-            Work::FetchFaceModel(id, stop) => {
-                let news = self.fetch_face_model(memories_faces::model(id), stop);
-                self.done(Command::FaceModelFetched(id.clone(), news));
-            }
-            Work::OpenFaces(model) => {
-                // The old ones go first, so that not both need memory.
-                *self.eyes.lock().unwrap_or_else(PoisonError::into_inner) = None;
-                if let Some(model) = model {
-                    let model = memories_faces::model(model);
-                    self.done(Command::FacesOpened(self.open_eyes(model)));
-                }
-            }
+            Work::Recognition(job) => self.recognizer.run(job, &cancelled),
             Work::FindCards => {
-                let cards = self.guarded(|| Some(memories_gpu::Gpu::cards()));
+                let cards = guarded(|| Some(memories_gpu::Gpu::cards()));
                 self.event(Event::Cards(cards.unwrap_or_default()));
             }
             Work::TryHeic(photo) => {
@@ -524,67 +493,6 @@ impl Context {
                     let threads = crew.as_ref().map_or(1, |crew| crew.threads());
                     heic::compare(&file, threads, &cancelled);
                 }
-            }
-            Work::OpenTexts(more) => self.done(Command::TextsOpened(self.open_texts(*more))),
-            Work::FindUnread(after, scene) => {
-                let desk = self.desk.clone();
-                let has = move |photo: PhotoId, key| desk.has_read(photo, key);
-                let (found, after) = self.find_new(*after, scene, &cancelled, &has);
-                self.done(Command::UnreadFound(found, after));
-            }
-            Work::ReadText(photo) => {
-                self.guarded(|| self.read_text(photo));
-                self.done(Command::TextRead);
-            }
-            Work::ForgetTexts => {
-                let result = self.desk.forget(&self.library);
-                self.done(Command::TextsForgotten(result));
-            }
-            Work::FetchLookModel(id, stop) => {
-                let news = self.fetch_look_model(id, stop);
-                self.done(Command::LookModelFetched(news));
-            }
-            Work::OpenLooks(model) => {
-                let result = self.open_looks(model.as_deref());
-                self.done(Command::LooksOpened(result));
-            }
-            Work::FindUnsighted(after, scene) => {
-                let gallery = self.gallery.clone();
-                let has = move |photo: PhotoId, key| gallery.has_seen(photo, key);
-                let (found, after) = self.find_new(*after, scene, &cancelled, &has);
-                self.done(Command::UnsightedFound(found, after));
-            }
-            Work::LookAt(photo) => {
-                self.guarded(|| self.look_at(photo));
-                self.done(Command::PhotoSeen);
-            }
-            Work::ForgetLooks => {
-                let result = self.gallery.forget(&self.library);
-                self.done(Command::LooksForgotten(result));
-            }
-            Work::ForgetFaces => {
-                let result = self.forget_faces();
-                self.done(Command::FacesForgotten(result));
-            }
-            Work::FindUnseen(after, scene) => {
-                let found = self.guarded(|| Some(self.find_unseen(*after, scene)));
-                let (photos, after) = found.unwrap_or_default();
-                self.done(Command::UnseenFound(photos, after));
-            }
-            Work::Faces(photo) => {
-                let new = self.guarded(|| self.look_for_faces(photo));
-                self.done(Command::FacesLooked(new.unwrap_or(false)));
-            }
-            Work::GuessPeople => {
-                let found = self.guarded(|| {
-                    let eyes = self.eyes()?;
-                    let snapshot = self.catalog.snapshot();
-                    let faces = &snapshot.photos.faces;
-                    let guesses = guess_people(&eyes, faces, &snapshot.fields, &cancelled)?;
-                    let looked = self.catalog.seen_faces().unwrap_or_default();
-                    Some(Arc::new(PeopleGuess { guesses, looked }))
-                });
-                self.done(Command::PeopleGuessed(found));
             }
             Work::LookForUpdate(this, asked) => {
                 let found = Online::new().newer(this);
@@ -738,7 +646,7 @@ impl Context {
                     Err("it was stopped".into())
                 } else {
                     // Whatever is wrong with one photo, the others follow.
-                    let result = self.guarded(|| Some(self.export(*photo, how)));
+                    let result = guarded(|| Some(self.export(*photo, how)));
                     result.unwrap_or_else(|| Err("it cannot be read".into()))
                 };
                 self.done(Command::Exported(*photo, result));
@@ -843,7 +751,7 @@ impl Context {
             }
             Work::Duplicates(snapshot, wide) => {
                 let progress = |left| self.done(Command::Comparing(left));
-                let plain = |photo| self.guarded(|| self.plain_thumb(photo));
+                let plain = |photo| guarded(|| self.plain_thumb(photo));
                 let name = |photo| {
                     let path = self.catalog.photo_path(photo).ok()?;
                     Some(path.file_stem()?.to_string_lossy().into_owned())
@@ -854,7 +762,7 @@ impl Context {
                         snapshot, *wide, reader, &plain, &name, &progress, &cancelled,
                     )
                 };
-                let found = self.guarded(search).map(|found| {
+                let found = guarded(search).map(|found| {
                     let photos = |set: &DuplicateSet| set.photos.clone();
                     let pictures = found.sets.iter().map(photos).collect();
                     let stored = self.catalog.set_fingerprints(found.prints).wait();
@@ -879,7 +787,7 @@ impl Context {
             Work::Examples(snapshot, today, habits) => {
                 let files = || self.catalog.shared_paths().unwrap_or_default();
                 let spots = spots(snapshot);
-                let words = self.desk.words(self.gallery.looks());
+                let words = self.recognizer.desk.words(self.recognizer.gallery.looks());
                 let facts = Facts {
                     snapshot,
                     words: &words,
@@ -891,7 +799,7 @@ impl Context {
                 };
                 let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
                 let seed = now.map_or(0, |now| now.as_nanos() as u64);
-                let found = self.guarded(|| Some(search::examples(facts, &files, habits, seed)));
+                let found = guarded(|| Some(search::examples(facts, &files, habits, seed)));
                 self.event(Event::Examples(Arc::new(found.unwrap_or_default())));
             }
             Work::Drives => {
@@ -900,19 +808,19 @@ impl Context {
                 self.done(Command::DrivesSeen(seen));
             }
             Work::FindOriginal(photo) => {
-                let found = self.guarded(|| self.find_folders(*photo, &cancelled));
+                let found = guarded(|| self.find_folders(*photo, &cancelled));
                 self.done(Command::FoldersSearched(found));
             }
             Work::Lenses(photos, true) => {
                 for photo in photos {
-                    let found = self.guarded(|| Some(self.lens(*photo)));
+                    let found = guarded(|| Some(self.lens(*photo)));
                     let found = found.unwrap_or((None, Err(NoLens::Unknown)));
                     self.event(Event::Lens(*photo, found.0, found.1));
                 }
             }
             Work::Lenses(photos, false) => {
                 let found = photos.iter().map(|photo| {
-                    let found = self.guarded(|| Some(self.lens(*photo).1));
+                    let found = guarded(|| Some(self.lens(*photo).1));
                     (*photo, found.unwrap_or(Err(NoLens::Unknown)))
                 });
                 self.done(Command::LensesFound(found.collect()));
@@ -928,11 +836,11 @@ impl Context {
                     let path = self.catalog.photo_path(photo).ok()?;
                     Some(path.file_name()?.to_string_lossy().into_owned())
                 });
-                let compared = self.guarded(|| {
+                let compared = guarded(|| {
                     let columns = &self.catalog.snapshot().photos;
                     let row = |photo| columns.position(photo).map(|row| row as u32);
                     let pair = (row(photos[0])?, row(photos[1])?);
-                    let plain = |photo| self.guarded(|| self.plain_thumb(photo));
+                    let plain = |photo| guarded(|| self.plain_thumb(photo));
                     let read = possible::pictures(columns, &self.reader, &plain, &[pair]);
                     let pictures = read.into_iter().next().and_then(|[a, b]| Some([a?, b?]));
                     Some(Compared::new(*photos, names.clone(), pictures))
@@ -941,7 +849,7 @@ impl Context {
                 self.event(Event::Compared(Arc::new(compared)));
             }
             Work::Review(only) => {
-                let found = self.guarded(|| Some(self.review(*only)));
+                let found = guarded(|| Some(self.review(*only)));
                 self.event(Event::Review(Arc::new(found.unwrap_or_default())));
             }
             Work::Cameras(known) => {
@@ -973,15 +881,15 @@ impl Context {
                 self.done(Command::CamerasFound(found));
             }
             Work::World => {
-                let map = self.guarded(|| Some(memories_places::map::Map::load()));
+                let map = guarded(|| Some(memories_places::map::Map::load()));
                 self.event(Event::World(Arc::new(map.unwrap_or_default())));
             }
             Work::Pins(view, scene) => {
-                let pins = self.guarded(|| Some(Pins::new(scene)));
+                let pins = guarded(|| Some(Pins::new(scene)));
                 self.event(Event::Pins(*view, Arc::new(pins.unwrap_or_default())));
             }
             Work::ChooseRemovals => {
-                let found = self.guarded(|| Some(self.review(None).all_removals()));
+                let found = guarded(|| Some(self.review(None).all_removals()));
                 self.done(Command::RemovalsChosen(found.unwrap_or_default()));
             }
             Work::Space(folders) => {
@@ -999,7 +907,7 @@ impl Context {
                     let copies = copies.iter().map(|copy| copy.photo).collect();
                     Some(gather::look(&snapshot, &paths, &copies, into))
                 };
-                let spread = self.guarded(look).unwrap_or_default();
+                let spread = guarded(look).unwrap_or_default();
                 if *moving {
                     let fits = spread.fits(false);
                     let sources = match fits {
@@ -1013,7 +921,7 @@ impl Context {
             }
             Work::PlanRemoval(files, identical) => {
                 let plan = || Some(review::plan(&self.review(None), files, *identical));
-                let (steps, refused) = self.guarded(plan).unwrap_or_default();
+                let (steps, refused) = guarded(plan).unwrap_or_default();
                 self.done(Command::RemovalPlanned(steps, refused));
             }
             Work::Remove(steps) => {
@@ -1028,18 +936,18 @@ impl Context {
                 let look = |source: &Origin| {
                     let look = || Some(lightroom::look(&self.catalog, source, *anyway));
                     let failed = || Outcome::Failed("Reading the Lightroom catalog failed".into());
-                    (source.id, self.guarded(look).unwrap_or_else(failed))
+                    (source.id, guarded(look).unwrap_or_else(failed))
                 };
                 let all = sources.iter().map(look).collect();
                 self.done(Command::LightroomRead(all));
             }
             Work::HashRaw(after) => {
-                let last = self.guarded(|| self.hash_raw_files(*after, &cancelled));
+                let last = guarded(|| self.hash_raw_files(*after, &cancelled));
                 self.done(Command::RawHashed(last));
             }
             Work::Locate(after) => {
                 let mut found = false;
-                let last = self.guarded(|| self.find_locations(*after, &mut found, &cancelled));
+                let last = guarded(|| self.find_locations(*after, &mut found, &cancelled));
                 self.done(Command::LocationsRead(last, found));
             }
             Work::Thumbnail {
@@ -1055,7 +963,7 @@ impl Context {
                     edit: *edit,
                     max: *max,
                 };
-                let made = self.guarded(|| {
+                let made = guarded(|| {
                     let path = self.catalog.photo_path(*photo).ok()?;
                     self.begins(&path);
                     if let Some((album, id)) = album::find(&self.album, &path) {
@@ -1078,7 +986,7 @@ impl Context {
                         }
                     }
                     let merged = edit.merged.then(|| self.merged(*photo)).flatten();
-                    let made = self.guarded(|| thumbnail_of(target, &file, merged.as_deref()));
+                    let made = guarded(|| thumbnail_of(target, &file, merged.as_deref()));
                     if made.is_none() {
                         self.found_unreadable(*photo);
                     }
@@ -1178,7 +1086,7 @@ impl Context {
                 self.event(Event::Files(*view, made));
             }
             Work::OpenVideo(video) => {
-                let events = self.events.lock();
+                let events = self.out.events.lock();
                 let waker = events.unwrap_or_else(PoisonError::into_inner).waker.clone();
                 let opened = match self.catalog.photo_path(*video) {
                     Ok(path) => video::open(&path, move || waker()),
@@ -1198,7 +1106,7 @@ impl Context {
                 let most = self.max_original.load(Relaxed);
                 let found = files.iter().find_map(|file| {
                     let path = self.catalog.photo_path(*file).ok()?;
-                    self.guarded(|| stereo::read(&path, most))
+                    guarded(|| stereo::read(&path, most))
                 });
                 if let Some(first) = files.first() {
                     self.event(Event::Stereo(*first, found.map(Box::new)));
@@ -1209,10 +1117,6 @@ impl Context {
 
     /// Photo files are untrusted. A decoder that panics counts as a failure of
     /// that photo, and is still reported, so nothing waits for it forever.
-    fn guarded<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or(None)
-    }
-
     fn connected_cameras(&self) -> Vec<Camera> {
         let phones = self.phones.list().into_iter();
         let phones = phones.map(|phone| phones::camera(&self.library, &phone));
@@ -1261,7 +1165,7 @@ impl Context {
         let mut bin = (self.bin)()?;
         prune::has_room(steps, &mut *bin)?;
         let is_good = |file: &[u8]| {
-            let health = self.guarded(|| Some(image::check(picture(file)?)));
+            let health = guarded(|| Some(image::check(picture(file)?)));
             health == Some(Health::Good)
         };
         for (i, step) in steps.iter().enumerate() {
@@ -1269,7 +1173,7 @@ impl Context {
                 break;
             }
             self.begins(Path::new(&step.record.path));
-            let moved = self.guarded(|| Some(prune::remove(step, &mut *bin, &is_good)));
+            let moved = guarded(|| Some(prune::remove(step, &mut *bin, &is_good)));
             let moved = moved.unwrap_or_else(|| Moved {
                 refusal: Some(Refusal::Stop("Something unexpected has happened".into())),
                 ..Default::default()
@@ -1349,7 +1253,7 @@ impl Context {
                 // Decoding all of it would take far too long.
                 let read = || read_metadata(path).ok();
                 if path.is_file() {
-                    let condition = match self.guarded(read) {
+                    let condition = match guarded(read) {
                         Some(_) => Condition::Good,
                         None => Condition::Unreadable,
                     };
@@ -1361,7 +1265,7 @@ impl Context {
             let Some(file) = path.and_then(|path| read_once(&path)) else {
                 continue;
             };
-            let health = self.guarded(|| Some(image::check(picture(&file)?)));
+            let health = guarded(|| Some(image::check(picture(&file)?)));
             let condition = match health {
                 Some(Health::Good) => Condition::Good,
                 Some(Health::Damaged) => Condition::Damaged,

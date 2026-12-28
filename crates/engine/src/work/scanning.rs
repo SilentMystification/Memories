@@ -287,7 +287,7 @@ impl Context {
                 }
                 let _scope = scope("metadata: read a file");
                 let read = || read_metadata(&root.join(&file.path)).ok();
-                match self.guarded(read) {
+                match guarded(read) {
                     Some(metadata) => photos.push(new_photo(file, metadata)),
                     None => {
                         warn!("not a readable photo: {}", root.join(&file.path).display());
@@ -408,7 +408,7 @@ impl Context {
                 } else {
                     // One that cannot be read now is tried again after the next scan.
                     let read = || memories_ingest::read_metadata(&photo.path).ok();
-                    let Some(metadata) = self.guarded(read) else {
+                    let Some(metadata) = guarded(read) else {
                         continue;
                     };
                     let size = Some((metadata.width, metadata.height));

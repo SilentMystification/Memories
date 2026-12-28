@@ -78,7 +78,7 @@ impl Context {
                 own.push(path);
                 continue;
             }
-            let made = self.guarded(|| Some(self.export(photo, how)));
+            let made = guarded(|| Some(self.export(photo, how)));
             problem = made
                 .unwrap_or_else(|| Err("it cannot be read".into()))
                 .err();

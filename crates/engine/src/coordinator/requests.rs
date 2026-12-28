@@ -220,7 +220,7 @@ impl Coordinator {
             Command::FetchFaceModel(id) => {
                 if self.fetching_model.is_none() {
                     let stop = Arc::new(AtomicBool::new(false));
-                    let work = Work::FetchFaceModel(id, stop.clone());
+                    let work = Work::Recognition(Recognition::FetchFaceModel(id, stop.clone()));
                     if self.submit(work, Priority::Visible, 0).is_some() {
                         self.fetching_model = Some(stop);
                     }
@@ -307,14 +307,18 @@ impl Coordinator {
                     self.set_preferences(new.clone());
                     self.events.send(Event::Preferences(Box::new(new)));
                 }
-                let _ = self.submit(Work::ForgetTexts, Priority::Visible, 0);
+                let _ = self.submit(
+                    Work::Recognition(Recognition::ForgetTexts),
+                    Priority::Visible,
+                    0,
+                );
             }
             Command::TextsForgotten(result) => self.after(result),
             Command::FetchLookModel => {
                 if self.fetching_look.is_none() {
                     let stop = Arc::new(AtomicBool::new(false));
                     let id = self.preferences.look_model.clone();
-                    let work = Work::FetchLookModel(id, stop.clone());
+                    let work = Work::Recognition(Recognition::FetchLookModel(id, stop.clone()));
                     if self.submit(work, Priority::Visible, 0).is_some() {
                         self.fetching_look = Some(stop);
                     }
@@ -368,7 +372,11 @@ impl Coordinator {
                     self.set_preferences(new.clone());
                     self.events.send(Event::Preferences(Box::new(new)));
                 }
-                let _ = self.submit(Work::ForgetLooks, Priority::Visible, 0);
+                let _ = self.submit(
+                    Work::Recognition(Recognition::ForgetLooks),
+                    Priority::Visible,
+                    0,
+                );
             }
             Command::LooksForgotten(result) => {
                 self.layout_needed = true;
@@ -381,7 +389,11 @@ impl Coordinator {
                     self.set_preferences(new.clone());
                     self.events.send(Event::Preferences(Box::new(new)));
                 }
-                let _ = self.submit(Work::ForgetFaces, Priority::Visible, 0);
+                let _ = self.submit(
+                    Work::Recognition(Recognition::ForgetFaces),
+                    Priority::Visible,
+                    0,
+                );
             }
             Command::FacesForgotten(result) => {
                 self.events.send(Event::People(Arc::default()));

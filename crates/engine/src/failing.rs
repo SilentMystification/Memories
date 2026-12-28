@@ -4,10 +4,8 @@
 use crate::bring::Brought;
 use crate::coordinator::Command;
 use crate::lightroom::Outcome;
-use crate::people::FaceModelNews;
 use crate::work::{Events, Work};
 use crate::{Event, Update};
-use memories_catalog::Error;
 use memories_core::PhotoId;
 use memories_scheduler::{Fallback, Trouble};
 use std::sync::mpsc::Sender;
@@ -67,7 +65,7 @@ impl Failed {
     }
 }
 
-enum Answer {
+pub(crate) enum Answer {
     Tell(Command),
     Show(Event),
 }
@@ -95,7 +93,7 @@ fn photo_of(work: &Work) -> Option<PhotoId> {
     match work {
         Work::Thumbnail { photo, .. } | Work::Original { photo, .. } => Some(*photo),
         Work::Export(photo, _) | Work::Merge(photo, _) | Work::Plain(photo, _) => Some(*photo),
-        Work::ReadText(unseen) | Work::Faces(unseen) | Work::LookAt(unseen) => Some(unseen.photo),
+        Work::Recognition(job) => job.photo(),
         Work::OpenVideo(photo) => Some(*photo),
         Work::Stereo(files) => files.first().copied(),
         _ => None,
@@ -106,8 +104,6 @@ fn photo_of(work: &Work) -> Option<PhotoId> {
 /// and is looked for again at the next occasion. What would be asked for again at once is not
 /// answered at all: another one would only hang as well.
 fn answers(work: &Work, why: &str) -> Vec<Answer> {
-    let failed = || FaceModelNews::Failed(why.into());
-    let error = || Err(Error::Database(why.into()));
     match work {
         Work::Sample(_)
         | Work::Drives
@@ -121,25 +117,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::Compare(_)
         | Work::World
         | Work::Pins(..) => Vec::new(),
-        Work::FetchFaceModel(id, _) => {
-            vec![Tell(Command::FaceModelFetched(id.clone(), failed()))]
-        }
-        Work::OpenFaces(None) => Vec::new(),
-        Work::OpenFaces(Some(_)) => vec![Tell(Command::FacesOpened(Err(failed())))],
-        Work::OpenTexts(_) => vec![Tell(Command::TextsOpened(Err(failed())))],
-        Work::FindUnread(..) => vec![Tell(Command::UnreadFound(Vec::new(), None))],
-        Work::ReadText(_) => vec![Tell(Command::TextRead)],
-        Work::ForgetTexts => vec![Tell(Command::TextsForgotten(error()))],
-        Work::FetchLookModel(..) => vec![Tell(Command::LookModelFetched(failed()))],
-        Work::OpenLooks(None) => Vec::new(),
-        Work::OpenLooks(Some(_)) => vec![Tell(Command::LooksOpened(Err(failed())))],
-        Work::FindUnsighted(..) => vec![Tell(Command::UnsightedFound(Vec::new(), None))],
-        Work::LookAt(_) => vec![Tell(Command::PhotoSeen)],
-        Work::ForgetLooks => vec![Tell(Command::LooksForgotten(error()))],
-        Work::ForgetFaces => vec![Tell(Command::FacesForgotten(error()))],
-        Work::FindUnseen(..) => vec![Tell(Command::UnseenFound(Vec::new(), None))],
-        Work::Faces(..) => vec![Tell(Command::FacesLooked(false))],
-        Work::GuessPeople => vec![Tell(Command::PeopleGuessed(None))],
+        Work::Recognition(job) => job.answers(why),
         Work::LookForUpdate(_, asked) => {
             let mut out = vec![Tell(Command::LookedForUpdate(false))];
             if *asked {
@@ -247,12 +225,9 @@ fn give_up(work: &Work) -> Duration {
         | Work::Bring(..)
         | Work::Plan(..)
         | Work::Scan(..)
-        | Work::ForgetFaces
-        | Work::ForgetTexts
-        | Work::OpenFaces(_)
-        | Work::OpenTexts(_)
         | Work::Merge(..)
         | Work::Layout { .. } => LONG,
+        Work::Recognition(job) if job.is_long() => LONG,
         _ => USUAL,
     }
 }

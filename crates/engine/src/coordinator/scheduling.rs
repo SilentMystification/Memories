@@ -134,19 +134,27 @@ impl Coordinator {
                 .faces_after
                 .filter(|_| quiet && !self.finding_unseen && self.to_look.len() < self.most_looking)
             {
-                let work = Work::FindUnseen(after, self.scene.clone());
+                let work = Work::Recognition(Recognition::FindUnseen(after, self.scene.clone()));
                 self.finding_unseen = self.submit(work, Priority::Maintenance, 1).is_some();
             }
             while quiet && self.looking < self.most_looking {
                 let Some(photo) = self.to_look.pop_front() else {
                     break;
                 };
-                let submitted = self.submit(Work::Faces(photo), Priority::Maintenance, 1);
+                let submitted = self.submit(
+                    Work::Recognition(Recognition::Faces(photo)),
+                    Priority::Maintenance,
+                    1,
+                );
                 self.looking += submitted.is_some() as usize;
             }
             if self.people_due && !self.guessing_people {
                 self.people_due = false;
-                let submitted = self.submit(Work::GuessPeople, Priority::Visible, 1);
+                let submitted = self.submit(
+                    Work::Recognition(Recognition::GuessPeople),
+                    Priority::Visible,
+                    1,
+                );
                 self.guessing_people = submitted.is_some();
             }
         }
@@ -155,14 +163,18 @@ impl Coordinator {
                 .texts_after
                 .filter(|_| self.to_read.len() < self.most_reading && !self.finding_unread)
             {
-                let work = Work::FindUnread(after, self.scene.clone());
+                let work = Work::Recognition(Recognition::FindUnread(after, self.scene.clone()));
                 self.finding_unread = self.submit(work, Priority::Maintenance, 2).is_some();
             }
             while self.reading < self.most_reading {
                 let Some(photo) = self.to_read.pop_front() else {
                     break;
                 };
-                let submitted = self.submit(Work::ReadText(photo), Priority::Maintenance, 2);
+                let submitted = self.submit(
+                    Work::Recognition(Recognition::ReadText(photo)),
+                    Priority::Maintenance,
+                    2,
+                );
                 self.reading += submitted.is_some() as usize;
             }
         }
@@ -173,7 +185,7 @@ impl Coordinator {
                 .looks_after
                 .filter(|_| self.to_see.len() < most && !self.finding_unsighted)
             {
-                let work = Work::FindUnsighted(after, self.scene.clone());
+                let work = Work::Recognition(Recognition::FindUnsighted(after, self.scene.clone()));
                 let submitted = self.submit(work, Priority::Maintenance, 2);
                 self.finding_unsighted = submitted.is_some();
             }
@@ -181,7 +193,11 @@ impl Coordinator {
                 let Some(photo) = self.to_see.pop_front() else {
                     break;
                 };
-                let submitted = self.submit(Work::LookAt(photo), Priority::Maintenance, 2);
+                let submitted = self.submit(
+                    Work::Recognition(Recognition::LookAt(photo)),
+                    Priority::Maintenance,
+                    2,
+                );
                 self.seeing += submitted.is_some() as usize;
             }
         }

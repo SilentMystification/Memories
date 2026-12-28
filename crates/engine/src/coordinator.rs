@@ -31,7 +31,8 @@ use crate::trips::Trips;
 use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{
-    self, Context, Events, GpuLane, Kept, LastOriginal, Searched, Slots, Watched, Work,
+    self, Context, Events, GpuLane, Kept, LastOriginal, Outbox, Recognition, Recognizer, Searched,
+    Slots, Watched, Work,
 };
 use crate::Forget;
 use crate::{
@@ -801,11 +802,25 @@ pub(crate) fn run(
     let file = Arc::new(Mutex::new(String::new()));
     let desk = Arc::new(Desk::default());
     let gallery = Arc::new(Gallery::default());
-    let context = Arc::new(Context {
+    let out = Arc::new(Outbox {
+        commands: Mutex::new(commands),
+        events: Mutex::new(events.clone()),
+    });
+    let recognizer = Recognizer {
+        library: data_dir.clone(),
+        catalog: catalog.clone(),
+        hands: hands.clone(),
         desk: desk.clone(),
         open_reader: outside.reader,
         gallery: gallery.clone(),
         open_looker: outside.looker,
+        open_faces: outside.faces,
+        eyes: Mutex::new(None),
+        out: out.clone(),
+    };
+    let context = Arc::new(Context {
+        recognizer,
+        out,
         library: data_dir.clone(),
         last_original: last_original.clone(),
         hands: hands.clone(),
@@ -813,8 +828,6 @@ pub(crate) fn run(
         catalog: catalog.clone(),
         reader: reader.clone(),
         store,
-        commands: Mutex::new(commands),
-        events: Mutex::new(events.clone()),
         watcher: watcher.clone(),
         max_original,
         album: outside.album,
@@ -822,8 +835,6 @@ pub(crate) fn run(
         removable: outside.removable,
         phones: outside.phones,
         bin: outside.bin,
-        open_faces: outside.faces,
-        eyes: Mutex::new(None),
         found: found.clone(),
         file: file.clone(),
     });
@@ -1584,7 +1595,11 @@ impl Coordinator {
         self.faces_open = false;
         let model = self.preferences.face_model.clone();
         let wanted = self.preferences.people.then_some(model);
-        let _ = self.submit(Work::OpenFaces(wanted), Priority::Visible, 0);
+        let _ = self.submit(
+            Work::Recognition(Recognition::OpenFaces(wanted)),
+            Priority::Visible,
+            0,
+        );
     }
 
     fn open_texts(&mut self) {
@@ -1597,7 +1612,7 @@ impl Coordinator {
         }
         self.opening_texts = true;
         let _ = self.submit(
-            Work::OpenTexts(self.preferences.texts),
+            Work::Recognition(Recognition::OpenTexts(self.preferences.texts)),
             Priority::Visible,
             0,
         );
@@ -1615,7 +1630,11 @@ impl Coordinator {
             .preferences
             .looks
             .then(|| self.preferences.look_model.clone());
-        let _ = self.submit(Work::OpenLooks(wanted), Priority::Visible, 0);
+        let _ = self.submit(
+            Work::Recognition(Recognition::OpenLooks(wanted)),
+            Priority::Visible,
+            0,
+        );
     }
 
     fn tell_faces(&mut self, faces: &[u32], about: &AboutFaces) {

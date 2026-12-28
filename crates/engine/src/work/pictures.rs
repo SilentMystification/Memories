@@ -393,7 +393,7 @@ impl Context {
         let whole = (photos.width[row], photos.height[row]);
         let longest = target.max.px();
         let started = Instant::now();
-        let poster = self.guarded(|| Some(video::poster(path, longest, stop)));
+        let poster = guarded(|| Some(video::poster(path, longest, stop)));
         let poster = poster.unwrap_or_else(|| Err(Failure::Cannot("it is damaged".into())));
         let image = match poster {
             Ok(image) => image,
@@ -441,7 +441,7 @@ impl Context {
         stop: &(dyn Fn() -> bool + Sync),
     ) -> Option<Original> {
         let most = self.max_original.load(Relaxed);
-        let image = self.guarded(|| video::poster(path, px.min(most), stop).ok())?;
+        let image = guarded(|| video::poster(path, px.min(most), stop).ok())?;
         Some(Original {
             photo,
             key: 0,
@@ -467,7 +467,7 @@ impl Context {
         let whole = whole.0.max(whole.1);
         let most = self.max_original.load(Relaxed);
         let wanted = px.min(whole).min(most);
-        let image = self.guarded(|| album.image(&id, wanted, true))?;
+        let image = guarded(|| album.image(&id, wanted, true))?;
         let longest = image.width.max(image.height);
         let image = match edit.is_none() {
             true => image,
@@ -517,7 +517,7 @@ impl Context {
                 merged: false,
                 ..*edit
             };
-            let original = self.guarded(|| self.original((photo, &edit), &merged, px, stop));
+            let original = guarded(|| self.original((photo, &edit), &merged, px, stop));
             if original.is_some() || stop() {
                 return original;
             }
@@ -558,7 +558,7 @@ impl Context {
             match path.and_then(|path| read(&path)) {
                 None => self.done(Command::FileGone(candidate)),
                 Some(file) => {
-                    let original = self.guarded(|| self.original((photo, edit), &file, px, stop));
+                    let original = guarded(|| self.original((photo, edit), &file, px, stop));
                     if let Some(original) = original {
                         let substitute = candidate != photo;
                         return Some(Original {
@@ -575,7 +575,7 @@ impl Context {
             let raw = self.catalog.raw_path(candidate).ok().flatten();
             let file = raw.and_then(|path| read(&path));
             let original =
-                file.and_then(|f| self.guarded(|| self.original((photo, edit), &f, px, stop)));
+                file.and_then(|f| guarded(|| self.original((photo, edit), &f, px, stop)));
             if let Some(original) = original {
                 return Some(Original {
                     substitute: true,
@@ -595,7 +595,7 @@ impl Context {
         if known.is_none() || self.reader.info(photo).is_none() {
             return false;
         }
-        let health = self.guarded(|| Some(image::check(picture(file)?)));
+        let health = guarded(|| Some(image::check(picture(file)?)));
         if health != Some(Health::Damaged) {
             // Unreadable ones are noticed by whoever tries to decode them.
             return false;
