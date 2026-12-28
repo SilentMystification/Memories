@@ -1,6 +1,7 @@
 //! The settings panel that slides in from the right.
 
 use crate::appear::Drawer;
+use crate::counted::counted;
 use crate::icons::Icon;
 use crate::prompts::Prompt;
 use crate::screens::Screen;
@@ -249,6 +250,41 @@ const CHOOSE_LOOK_MODEL: Id = crate::widgets::Id(4360);
 /// For downloads, rounded up.
 fn megabytes(bytes: u64) -> u64 {
     bytes.div_ceil(1_000_000)
+}
+
+/// The models to choose from, each with its name, what it is like and its size. Returns the
+/// one that the user now wants instead of the chosen one.
+fn model_list(
+    ui: &mut Widgets,
+    y: &mut f32,
+    [left, width, gap]: [f32; 3],
+    first: Id,
+    models: &[(&str, &str, u64)],
+    chosen: usize,
+) -> Option<usize> {
+    let s = ui.scale;
+    ui.label("Model", left, *y + 6.0 * s, width, 13.0, 0.85);
+    *y += 20.0 * s;
+    let mut wanted = None;
+    for (i, &(name, note, bytes)) in models.iter().enumerate() {
+        let rect = Rect::new(left, *y, width, 56.0 * s);
+        let label = format!("{name}  ·  {} MB", megabytes(bytes));
+        let checked = i == chosen;
+        if ui.checkbox_with_note(first + i as u64, rect, &label, note, checked) && !checked {
+            wanted = Some(i);
+        }
+        *y += rect.h + gap;
+    }
+    wanted
+}
+
+/// What the button says that downloads a model, or stops that.
+fn download_label(news: &FaceModelNews, name: &str, from: &str) -> String {
+    match news {
+        FaceModelNews::Loading(share) => format!("Downloading: {:.0} %. Stop", share * 100.0),
+        FaceModelNews::Failed(_) => "It was not possible. Download again".into(),
+        _ => format!("Download {name} from {from}"),
+    }
 }
 
 /// What the settings show besides the preferences.
@@ -916,39 +952,26 @@ impl Panel {
                         }
                         y += target + gap;
                     }
-                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
-                    y += 20.0 * s;
                     let own = face_model(&preferences.face_model);
-                    for (i, model) in FACE_MODELS.iter().enumerate() {
-                        let rect = Rect::new(left, y, width, 56.0 * s);
-                        let label = format!("{}  ·  {} MB", model.name, megabytes(model.bytes));
-                        let id = CHOOSE_MODEL + i as u64;
-                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
-                            && model.id != own.id
-                        {
-                            let mut new = preferences.clone();
-                            new.face_model = model.id.into();
-                            change = Some(Change::Preferences(new.into()));
-                        }
-                        y += rect.h + gap;
+                    let models = FACE_MODELS.map(|m| (m.name, m.note, m.bytes));
+                    let chosen = FACE_MODELS.iter().position(|m| m.id == own.id).unwrap_or(0);
+                    let column = [left, width, gap];
+                    if let Some(i) = model_list(ui, &mut y, column, CHOOSE_MODEL, &models, chosen) {
+                        let mut new = preferences.clone();
+                        new.face_model = FACE_MODELS[i].id.into();
+                        change = Some(Change::Preferences(new.into()));
                     }
                     let rect = Rect::new(left, y, width, target);
                     let ready = matches!(shared.face_model, Some(FaceModelNews::Ready));
-                    let label = match shared.face_model {
+                    let label = match &shared.face_model {
                         Some(FaceModelNews::Ready) => "People…".into(),
-                        Some(FaceModelNews::Loading(share)) => {
-                            format!("Downloading: {:.0} %. Stop", share * 100.0)
-                        }
-                        Some(FaceModelNews::Failed(_)) => {
-                            "It was not possible. Download again".into()
-                        }
-                        Some(FaceModelNews::Missing) => {
+                        Some(news) => {
                             let from = own.address.split('/').nth(2).unwrap_or_default();
                             let from = match from.ends_with("githubusercontent.com") {
                                 true => "GitHub",
                                 false => from,
                             };
-                            format!("Download {} from {from}", own.name)
+                            download_label(news, own.name, from)
                         }
                         None => "Loading the model…".into(),
                     };
@@ -1025,25 +1048,17 @@ impl Panel {
                 }
                 y += toggle.h + gap;
                 if preferences.looks {
-                    ui.label("Model", left, y + 6.0 * s, width, 13.0, 0.85);
-                    y += 20.0 * s;
-                    let own = memories_engine::LOOK_MODELS
-                        .iter()
-                        .find(|model| model.id == preferences.look_model)
-                        .unwrap_or(&memories_engine::LOOK_MODELS[0]);
-                    for (i, model) in memories_engine::LOOK_MODELS.iter().enumerate() {
-                        let rect = Rect::new(left, y, width, 56.0 * s);
-                        let megabytes = megabytes(model.bytes());
-                        let label = format!("{}  ·  {megabytes} MB", model.name);
-                        let id = CHOOSE_LOOK_MODEL + i as u64;
-                        if ui.checkbox_with_note(id, rect, &label, model.note, model.id == own.id)
-                            && model.id != own.id
-                        {
-                            let mut new = preferences.clone();
-                            new.look_model = model.id.into();
-                            change = Some(Change::Preferences(new.into()));
-                        }
-                        y += rect.h + gap;
+                    let all = &memories_engine::LOOK_MODELS;
+                    let own = all.iter().position(|m| m.id == preferences.look_model);
+                    let chosen = own.unwrap_or(0);
+                    let own = &all[chosen];
+                    let models: Vec<_> = all.iter().map(|m| (m.name, m.note, m.bytes())).collect();
+                    let column = [left, width, gap];
+                    let first = CHOOSE_LOOK_MODEL;
+                    if let Some(i) = model_list(ui, &mut y, column, first, &models, chosen) {
+                        let mut new = preferences.clone();
+                        new.look_model = all[i].id.into();
+                        change = Some(Change::Preferences(new.into()));
                     }
                     let rect = Rect::new(left, y, width, target);
                     match shared.look_model {
@@ -1053,15 +1068,7 @@ impl Panel {
                         }
                         None => ui.blocked_button(rect, "Loading the model…"),
                         Some(news) => {
-                            let label = match news {
-                                FaceModelNews::Loading(share) => {
-                                    format!("Downloading: {:.0} %. Stop", share * 100.0)
-                                }
-                                FaceModelNews::Failed(_) => {
-                                    "It was not possible. Download again".into()
-                                }
-                                _ => format!("Download {} from huggingface.co", own.name),
-                            };
+                            let label = download_label(news, own.name, "huggingface.co");
                             let main = !matches!(news, FaceModelNews::Loading(_));
                             if ui.button(LOOK_MODEL, rect, None, &label, main) {
                                 change = Some(Change::LookModel);
@@ -1462,10 +1469,7 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
     }
 }
 fn ago(time: Duration) -> String {
-    let some = |count: u64, name: &str| {
-        let end = if count == 1 { "" } else { "s" };
-        format!("{count} {name}{end} ago")
-    };
+    let some = |count: u64, name: &str| format!("{} ago", counted(count, name));
     match time.as_secs() / 60 {
         0 => "just now".into(),
         minutes @ 1..60 => some(minutes, "minute"),
@@ -1535,10 +1539,7 @@ fn outside_text(shared: &Shown) -> (String, bool) {
 
 /// Such as "1204 photos (5.2 GB)".
 pub fn amount_of(spread: &Spread) -> String {
-    let photos = match spread.photos {
-        1 => "1 photo".to_owned(),
-        count => format!("{count} photos"),
-    };
+    let photos = counted(spread.photos, "photo");
     format!("{photos} ({})", crate::overlay::bytes(spread.bytes))
 }
 

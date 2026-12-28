@@ -2,6 +2,7 @@
 //! a table in the program. Nothing is asked from anybody, so no place leaves the computer.
 
 use crate::appear::Fade;
+use crate::counted::counted;
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::renderer::{bytes_of, MapDraw, Plain, Renderer};
@@ -590,10 +591,7 @@ impl Atlas {
         let pins = self.pins.clone().unwrap_or_default();
         let photos = pins.photos_of(pin);
         let count = photos.len();
-        let title = match count {
-            1 => "1 photo".to_owned(),
-            count => format!("{count} photos"),
-        };
+        let title = counted(count, "photo");
         Chosen {
             note: self.dates(&photos),
             photos,

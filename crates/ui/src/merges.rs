@@ -3,6 +3,7 @@
 //! only tried here, until the user saves it.
 
 use crate::appear::Fade;
+use crate::counted::counted;
 use crate::photos::Place;
 use crate::review::{date, version_color};
 use crate::theme::alpha;
@@ -133,13 +134,6 @@ pub fn first(scene: &Scene) -> Option<u32> {
     merged(&scene.snapshot.fields).first().map(|value| value.id)
 }
 
-fn photos_text(count: usize) -> String {
-    match count {
-        1 => "1 photo".into(),
-        count => format!("{count} photos"),
-    }
-}
-
 impl Merges {
     pub fn new(scene: &Scene, value: u32) -> Self {
         let mut out = Self {
@@ -207,7 +201,7 @@ impl Merges {
         self.branches.push(Branch {
             id: None,
             name: value.name.clone(),
-            note: format!("Its own: {}", photos_text(own.len())),
+            note: format!("Its own: {}", counted(own.len(), "photo")),
             depth: 0,
             photos: own,
         });
@@ -221,7 +215,7 @@ impl Merges {
                 .collect();
             let shared = |photo: &&PhotoId| union.shared.binary_search(photo).is_ok();
             let both = left.iter().filter(shared).count();
-            let mut note = photos_text(left.len());
+            let mut note = counted(left.len(), "photo");
             if both > 0 {
                 note += &format!(", {both} in both");
             }
@@ -431,8 +425,11 @@ impl Merges {
         };
         let note = match others {
             0 => "Nothing is merged into it".into(),
-            1 => format!("{}, with one merged group", photos_text(self.count)),
-            _ => format!("{}, with {others} merged groups", photos_text(self.count)),
+            1 => format!("{}, with one merged group", counted(self.count, "photo")),
+            _ => format!(
+                "{}, with {others} merged groups",
+                counted(self.count, "photo")
+            ),
         };
         let note = match self.is_changed() {
             true => format!("{note}  ·  Not saved yet"),
@@ -494,7 +491,7 @@ impl Merges {
         let mut out = Vec::new();
         let branch = self.branches.get(self.at);
         if !self.chosen.is_empty() {
-            let photos = photos_text(self.chosen.len());
+            let photos = counted(self.chosen.len(), "photo");
             let label = format!("Take {photos} out");
             out.push((REMOVE, label, false, Act::Remove));
             out.push((NONE, "Choose none".into(), false, Act::ChooseNone));
@@ -560,8 +557,8 @@ impl Merges {
             let line = if i == self.at { 3.0 } else { 1.5 } * s;
             ui.shapes.bordered(rect, 10.0 * s, fill, line, color);
             let note = match (putting, branch.id) {
-                (true, None) => format!("Put {} here", photos_text(self.chosen.len())),
-                (true, _) => format!("{} came from here", photos_text(self.chosen.len())),
+                (true, None) => format!("Put {} here", counted(self.chosen.len(), "photo")),
+                (true, _) => format!("{} came from here", counted(self.chosen.len(), "photo")),
                 _ => branch.note.clone(),
             };
             let (x, width) = (rect.x + 12.0 * s, rect.w - 24.0 * s);

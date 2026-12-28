@@ -2,6 +2,7 @@
 //! and guesses that the user confirms or denies. Nothing is decided without the user.
 
 use crate::appear::Fade;
+use crate::counted::counted;
 use crate::icons::Icon;
 use crate::photos::Place;
 use crate::theme::alpha;
@@ -136,13 +137,6 @@ pub struct PeopleView {
     pub model_size: u64,
 }
 
-fn faces_text(count: usize) -> String {
-    match count {
-        1 => "1 face".into(),
-        count => format!("{count} faces"),
-    }
-}
-
 /// How the search finds a person.
 fn search_for(name: &str) -> String {
     let name = name.replace('"', "");
@@ -257,10 +251,7 @@ impl PeopleView {
             self.names.insert(value.id, value.name.clone());
             let (known, maybe) = (confirmed.remove(&value.id), maybe(value.id));
             let mut faces = known.unwrap_or_default();
-            let count = match value.photos.len() {
-                1 => "1 photo".into(),
-                count => format!("{count} photos"),
-            };
+            let count = counted(value.photos.len(), "photo");
             let note = match maybe.len() {
                 0 => count,
                 more => format!("{count}  ·  {more} to check"),
@@ -288,7 +279,7 @@ impl PeopleView {
                 self.unnamed.push(Card {
                     who: Who::Unknown,
                     name: "Who is this?".into(),
-                    note: faces_text(faces.len()),
+                    note: counted(faces.len(), "face"),
                     faces,
                 });
             }
@@ -498,7 +489,7 @@ impl PeopleView {
                 ("Who is this?".into(), note)
             }
             Some(Who::Photo(_)) => {
-                let count = faces_text(self.faces.len());
+                let count = counted(self.faces.len(), "face");
                 let note = match self.faces.is_empty() {
                     true => "No face was found in it".into(),
                     false => format!("{count}. Press one to say who it is"),
@@ -511,8 +502,7 @@ impl PeopleView {
                 let photos = value.map_or(0, |value| value.photos.len());
                 let note = match self.second {
                     true => "Choose those that are somebody else, or say yes to all".into(),
-                    false if photos == 1 => "1 photo".into(),
-                    false => format!("{photos} photos"),
+                    false => counted(photos, "photo"),
                 };
                 (name, note)
             }
@@ -539,7 +529,7 @@ impl PeopleView {
         let chosen = self.chosen.len();
         let count = |count: usize| match count {
             1 => "this face".into(),
-            count => format!("these {}", faces_text(count)),
+            count => format!("these {}", counted(count, "face")),
         };
         match self.who {
             None => {}

@@ -2,6 +2,7 @@
 //! the main window, and optionally notifications of the operating system.
 
 use crate::appear::ease;
+use crate::counted::counted;
 use crate::icons::{self, Icon};
 use crate::overlay::bytes;
 use crate::review::BIN;
@@ -2028,11 +2029,6 @@ fn named(progress: &Progress, rest: String) -> String {
         "" => rest,
         file => format!("{file}, {rest}"),
     }
-}
-
-fn counted(count: usize, noun: &str) -> String {
-    let plural = if count == 1 { "" } else { "s" };
-    format!("{count} {noun}{plural}")
 }
 
 /// Whether a message says that there was no room left to write, in the words of the system

@@ -1,6 +1,7 @@
 //! A bar at the bottom with the number of photos of each month, to go to any time.
 
 use crate::appear::ease;
+use crate::counted::counted;
 use crate::icons::Icon;
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
@@ -265,8 +266,7 @@ impl Bar {
         let here = scene.taken_in([month_start(from), month_start(to + 1)]);
         let note = match photos {
             _ if here.is_empty() && photos > 0 => format!("{photos} photos, none shown now"),
-            1 => "1 photo".to_owned(),
-            _ => format!("{photos} photos"),
+            _ => counted(photos, "photo"),
         };
         let name = if from == to {
             month_name(from)

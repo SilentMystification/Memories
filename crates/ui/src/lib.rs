@@ -13,6 +13,7 @@ mod bring;
 pub mod camera;
 mod choosing;
 mod commands;
+mod counted;
 mod dialog;
 mod editor;
 mod finder;

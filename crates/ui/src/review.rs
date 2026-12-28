@@ -2,6 +2,7 @@
 //! asks before any of them goes to the recycle bin. What may go is decided by the engine.
 
 use crate::appear::Fade;
+use crate::counted::counted;
 use crate::overlay::bytes;
 use crate::photos::Place;
 use crate::theme::{alpha, contrast, mix, rgb, Color, Theme};
@@ -76,14 +77,7 @@ pub const BIN: &str = if cfg!(windows) {
 
 /// Such as "3 files, 12 MB".
 pub fn amount((files, size): (usize, u64)) -> String {
-    format!("{}, {}", files_text(files), bytes(size))
-}
-
-fn files_text(files: usize) -> String {
-    match files {
-        1 => "1 file".into(),
-        files => format!("{files} files"),
-    }
+    format!("{}, {}", counted(files, "file"), bytes(size))
 }
 
 /// What the user does.
@@ -534,7 +528,7 @@ impl Reviewing {
                 lines.push((format!("It stopped early: {error}"), 14.0));
             }
             if !done.skipped.is_empty() {
-                let stay = files_text(done.skipped.len());
+                let stay = counted(done.skipped.len(), "file");
                 lines.push((format!("Because of doubt, not moved: {stay}"), 14.0));
             }
             lines.extend(done.skipped.iter().map(|why| (why.clone(), 13.0)));

@@ -6,6 +6,7 @@ use crate::atlas::{self, Atlas};
 use crate::bring::{self, Arrival};
 use crate::camera::{Camera, Frame, Movement};
 use crate::choosing::{self, Choosing, Lasso, Way};
+use crate::counted::counted;
 use crate::dialog::{Ask, Dialog};
 use crate::editor::{self, Editor, Verdict};
 
@@ -1897,10 +1898,7 @@ fn consolidate(shared: &Shared, unique: bool) -> Ask {
     let Some(spread) = &shared.spread else {
         return ask;
     };
-    let folders = match spread.folders {
-        1 => "1 other folder".to_owned(),
-        count => format!("{count} other folders"),
-    };
+    let folders = counted(spread.folders, "other folder");
     let what = format!(
         "{} in {folders} move into {folder}. Their folders keep their names there. Groups, \
          stars and keywords stay.",

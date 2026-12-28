@@ -1,6 +1,7 @@
 //! Asks for the name of a group or tag, and suggests those that exist.
 
 use crate::appear::Fade;
+use crate::counted::counted;
 use crate::icons::Icon;
 use crate::shape::Effect;
 use crate::terms::{Terms, MEANINGS};
@@ -378,10 +379,7 @@ fn suggest_times(wrong: &WrongClock, text: &str) -> Vec<Suggestion> {
     match parse_time(text, wrong.taken) {
         Some(right) if right != wrong.taken => {
             let shift = shift_text(right - wrong.taken);
-            let [all, of_day] = wrong.photos.map(|count| match count {
-                1 => "1 photo".to_owned(),
-                count => format!("{count} photos"),
-            });
+            let [all, of_day] = wrong.photos.map(|count| counted(count, "photo"));
             let day = &time_text(wrong.taken)[..10];
             for (label, only_day) in [
                 (format!("All {all} {shift}"), false),
