@@ -23,7 +23,7 @@ pub const FOLDER: Id = crate::widgets::Id(903);
 pub const IMPORT: Id = crate::widgets::Id(905);
 pub const DONE: Id = crate::widgets::Id(906);
 pub const LIGHTROOM: Id = crate::widgets::Id(907);
-pub const PLACE: Id = crate::widgets::Id(1120);
+pub const PLACE: Id = crate::widgets::Id(5001);
 pub const AGAIN: Id = crate::widgets::Id(1121);
 pub const NEW: Id = crate::widgets::Id(1122);
 

@@ -287,7 +287,14 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             "it waits for an answer"
         );
         for button in [ONCE, ALWAYS, IGNORE] {
-            let rect = test.viewer.target_rect(test.card() + button).unwrap();
+            let card = test.card();
+            let rect = test.viewer.target_rect(card + button).unwrap_or_else(|| {
+                let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();
+                panic!(
+                    "{card} + {button} in {all:?}, {:?}",
+                    test.shared.notices().collect::<Vec<_>>()
+                )
+            });
             assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
         }
         let at = test.center(test.card() + answer);

@@ -657,7 +657,7 @@ fn questions_can_be_switched_off_and_on() {
 }
 
 pub(crate) const PLACE_IN_SETTINGS: u64 = 46;
-pub(crate) const FIND_LIBRARY: u64 = 1120;
+pub(crate) const FIND_LIBRARY: u64 = 5001;
 pub(crate) const TRY_AGAIN: u64 = 1121;
 pub(crate) const NEW_LIBRARY: u64 = 1122;
 

@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
-/// Numbers that two parts share, which are never on the screen together.
-const SHARED: [u64; 6] = [904, 1120, 1760, 1900, 3000, 3010];
+/// Numbers of the question and of the picker. Opening a question closes the picker, so they are
+/// never there together. Do not add others: what "never" is together too often is.
+const SHARED: [u64; 2] = [3000, 3010];
 /// The tab bar and the tabs of the editor, which covers it.
 const TAB_BARS: u64 = 4000;
 

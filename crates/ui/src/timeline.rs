@@ -138,6 +138,10 @@ impl Bar {
     fn step(&mut self, by: i64, timeline: &Timeline) -> bool {
         let count = timeline.counts.len() as i64;
         let has = |month: &i64| timeline.counts[*month as usize] > 0;
+        // All photos can be gone while the bar is still there.
+        if count == 0 {
+            return false;
+        }
         let Some([from, to]) = self.marked else {
             // The latest one is where people begin.
             return self.mark([timeline.first + count - 1; 2]);
@@ -517,6 +521,16 @@ mod tests {
         timeline.first = 2019 * 12 + 4;
         timeline.counts = vec![3, 0, 0, 5, 1];
         timeline
+    }
+
+    #[test]
+    fn without_photos_there_is_nowhere_to_go() {
+        let empty = Timeline::default();
+        let mut bar = Bar::default();
+        assert!(!bar.step(-1, &empty) && !bar.widen(1, &empty));
+        // All photos go while months are marked.
+        assert!(bar.step(-1, &some()));
+        assert!(!bar.step(-1, &empty) && !bar.step(1, &empty));
     }
 
     #[test]

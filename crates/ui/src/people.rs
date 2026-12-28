@@ -18,7 +18,7 @@ use std::sync::Arc;
 const OPENING: f64 = 0.2;
 const PICTURES: f64 = 0.15;
 
-pub const CLOSE: Id = crate::widgets::Id(1900);
+pub const CLOSE: Id = crate::widgets::Id(5003);
 pub const BACK: Id = crate::widgets::Id(1901);
 /// The two lists between which one can change.
 pub const FIRST_TAB: Id = crate::widgets::Id(1902);

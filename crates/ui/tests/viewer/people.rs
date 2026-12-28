@@ -28,7 +28,7 @@ pub(crate) fn name_people(kind: PointerKind) {
     const FACE_MODEL: u64 = 1769;
     const FORGET_FACES: u64 = 1662;
     const PEOPLE: u64 = 1768;
-    const CLOSE: u64 = 1900;
+    const CLOSE: u64 = 5003;
     const BACK: u64 = 1901;
     const TABS: u64 = 1902;
     const NAME: u64 = 1906;

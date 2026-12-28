@@ -344,7 +344,8 @@ impl Viewer {
                 true => resolve::open_questions(&self.scene),
                 false => 0,
             },
-            duplicates: (self.scene.duplicates).then(|| self.scene.layout.groups.len() - 1),
+            duplicates: (self.scene.duplicates)
+                .then(|| self.scene.layout.groups.len().saturating_sub(1)),
             finding: self.finder.drawer.open,
             panel_open: self.panel.is_open(),
             // Turns slowly, like the cloud.

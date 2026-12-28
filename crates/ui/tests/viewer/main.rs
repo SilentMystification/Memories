@@ -1,5 +1,6 @@
 //! Drives the whole interface without a window, as fingers, mouse and keys do.
 
+mod chaos;
 mod choosing;
 mod duplicates;
 mod editor;
@@ -188,6 +189,8 @@ impl Test {
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
         shared.set_fonts(Fonts::load(""));
+        // Where photos go unless a test says else. Never into the folder of the sources.
+        shared.set_usual_library(dir.path().join("library"));
         shared.any_space = true;
         let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
@@ -209,8 +212,10 @@ impl Test {
         });
         // The notice about the result comes, and is not needed.
         test.step = 0.2;
-        let title = format!("{count} photos added");
-        test.until("notice", |t| t.titles() == [title.as_str()]);
+        if count > 0 {
+            let title = format!("{count} photos added");
+            test.until("notice", |t| t.titles() == [title.as_str()]);
+        }
         test.shared.dismiss_notices();
         test.step = 1.0 / 60.0;
         // New photos still move for some seconds, which pass here in few frames.
@@ -296,6 +301,12 @@ impl Test {
             std::thread::sleep(Duration::from_millis(1));
         }
         self.picture("restless");
+        let moving = self.viewer.frame(
+            &mut self.shared,
+            &self.texture.create_view(&Default::default()),
+            self.now + 1.0,
+        );
+        eprintln!("still {moving:?}, targets {:?}", self.viewer.targets());
         panic!(
             "never came to rest: {:?}, {:?}, {:?}",
             self.titles(),

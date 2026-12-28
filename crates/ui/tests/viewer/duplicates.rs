@@ -32,7 +32,7 @@ impl Test {
 
     /// Goes on to the setup, which can take several pages in a small window.
     pub(crate) fn read_promise(&mut self, kind: PointerKind) {
-        const NEXT: u64 = 904;
+        const NEXT: u64 = 5000;
         assert!(self.there(NEXT));
         for _ in 0..12 {
             if self.there(NEXT) {

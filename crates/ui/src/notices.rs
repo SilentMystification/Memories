@@ -520,6 +520,10 @@ impl Notices {
 
     /// Photos were found to be damaged.
     pub fn damaged(&mut self, count: usize) {
+        // The photo can be gone before what was found about it is stored.
+        if count == 0 {
+            return;
+        }
         let be = if count == 1 { "is" } else { "are" };
         let title = format!("{} {be} damaged", counted(count, "photo"));
         let note = "Restore them from a backup, if you have one.";
@@ -704,6 +708,9 @@ impl Notices {
     /// A camera or memory card with new photos was connected. Stays until the user says what to
     /// do with it, or takes it away.
     pub fn camera(&mut self, camera: Camera, count: usize) {
+        if count == 0 {
+            return;
+        }
         let title = format!("{} on “{}”", counted(count, "new photo"), camera.name);
         let note = "Copy them into the library? Nothing on it is changed.";
         self.tell_system(&title, note);
@@ -2650,6 +2657,13 @@ mod tests {
         let cards = notices.cards.iter();
         let critical = cards.filter(|card| card.notice.kind == Kind::Critical);
         assert_eq!(critical.count(), 3);
+    }
+
+    #[test]
+    fn nothing_is_said_about_no_photos() {
+        let (_, mut notices) = started();
+        notices.damaged(0);
+        assert!(notices.cards.is_empty());
     }
 
     #[test]
