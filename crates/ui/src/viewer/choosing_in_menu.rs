@@ -28,6 +28,7 @@ impl Viewer {
                 self.open_map(shared, Some(photo));
             }
             Choice::SlidesChosen(_) => self.start_usual_show(shared),
+            Choice::Random(index) => self.open_random(Some(index)),
             Choice::Slides(index) => {
                 let group = &self.scene.layout.groups[index as usize];
                 let name = group.name;
@@ -304,6 +305,29 @@ impl Viewer {
                 .fly_to(x, y, photo.width as f64, photo.height as f64);
             self.opened_zoom = self.camera.target().zoom;
         }
+    }
+
+    /// Fills the window with any of the photos, or of those of a group, but the one that
+    /// it shows already.
+    pub(super) fn open_random(&mut self, group: Option<u32>) {
+        let photos = match group {
+            Some(group) => self.scene.layout.groups[group as usize].photos.clone(),
+            None => 0..self.scene.base.len() as u32,
+        };
+        let shown = self.focused.map(|index| index as u32);
+        let shown = shown.filter(|index| photos.contains(index));
+        let others = photos.len() as u64 - shown.is_some() as u64;
+        if others == 0 {
+            return;
+        }
+        // The time differs from one press to the next, spread out over all bits.
+        let random =
+            (self.now.to_bits() ^ (self.id as u64) << 40).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let mut index = photos.start + ((random >> 32) % others) as u32;
+        if shown.is_some_and(|shown| index >= shown) {
+            index += 1;
+        }
+        self.open_photo(Some(index as usize));
     }
 
     /// One level up: from a photo to its group, from a group to its parent.

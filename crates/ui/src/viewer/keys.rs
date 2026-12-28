@@ -142,6 +142,8 @@ impl Viewer {
                 }
             }
             Key::Slides => self.start_usual_show(shared),
+            Key::Random if !self.is_single() => self.open_random(None),
+            Key::Random => {}
             Key::Map if !self.is_single() => self.open_map_at_photo(shared),
             Key::Map => {}
             Key::Sort if !self.is_single() => self.open_usual_sorter(),

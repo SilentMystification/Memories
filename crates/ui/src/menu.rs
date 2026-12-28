@@ -63,6 +63,8 @@ pub enum Choice {
     Review(usize),
     /// Of a group, or of all chosen photos.
     Slides(u32),
+    /// Any photo of this group.
+    Random(u32),
     /// Where the photo was taken.
     OnMap(usize),
     /// Go through a group, or all chosen photos.
@@ -199,6 +201,7 @@ const EXPORT: Id = crate::widgets::Id(956);
 /// One for each keyword of the photo, then of the group.
 const KEYWORDS: Id = crate::widgets::Id(960);
 pub const SLIDES: Id = crate::widgets::Id(1730);
+pub const RANDOM: Id = crate::widgets::Id(1745);
 pub const ON_MAP: Id = crate::widgets::Id(1731);
 pub const SORT: Id = crate::widgets::Id(1732);
 /// One for each color of a title.
@@ -552,6 +555,12 @@ impl Menu {
                 format!("Slideshow of {name}"),
                 Choice::Slides(index),
             );
+            // For fingers in windows too narrow for the button. Beside a photo, the menu
+            // is long enough without it.
+            if photo.is_none() {
+                let label = format!("A random photo of {name}");
+                add(RANDOM, label, Choice::Random(index));
+            }
             add(SORT, format!("Sort {name}…"), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
             add(GROUP_TAB, format!("{name} in new tab"), choice);

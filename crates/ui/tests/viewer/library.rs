@@ -528,3 +528,25 @@ impl Test {
         });
     }
 }
+
+#[test]
+fn any_photo_fills_the_window_with_f4_and_with_the_die() {
+    const DIE: u64 = 4313;
+    let Some(mut test) = Test::new() else { return };
+    assert_eq!(test.viewer.focused(), None);
+    let mut seen = std::collections::HashSet::new();
+    let mut before = None;
+    for turn in 0..6 {
+        // Once with F4, once with a finger.
+        match turn % 2 {
+            0 => test.input(Input::Key(Key::Random)),
+            _ => test.tap_control(Touch, DIE),
+        }
+        test.rest();
+        let now = test.viewer.focused();
+        assert!(now.is_some() && now != before, "another one: {now:?}");
+        seen.insert(now);
+        before = now;
+    }
+    assert!(seen.len() > 2, "{seen:?}");
+}

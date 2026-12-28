@@ -21,6 +21,8 @@ pub enum Icon {
     Search,
     /// A question mark.
     Help,
+    /// A die, for chance.
+    Dice,
     /// Choose several photos.
     Select,
     /// Ways to choose: a free line, a rectangle, a brush, whole groups.
@@ -80,6 +82,7 @@ impl Icon {
             Self::Erase => "Erase",
             Self::Search => "Search",
             Self::Help => "Help",
+            Self::Dice => "Chance",
             Self::Select => "Choose photos",
             Self::Lasso => "Draw around photos",
             Self::Area => "Rectangle",
@@ -390,6 +393,19 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             line.extend([[0.0, 0.12], [0.0, 0.38]]);
             path(&line);
             path(&[[0.0, 0.78], [0.0, 0.84]]);
+        }
+        Icon::Dice => {
+            path(&[
+                [-0.8, -0.8],
+                [0.8, -0.8],
+                [0.8, 0.8],
+                [-0.8, 0.8],
+                [-0.8, -0.8],
+            ]);
+            // Three in a slant.
+            for at in [-0.38, 0.0, 0.38] {
+                path(&[[at, at - 0.03], [at, at + 0.03]]);
+            }
         }
         Icon::Select => {
             // A line around something, with gaps.

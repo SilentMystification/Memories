@@ -160,7 +160,7 @@ Written 2026-12-25 in the cloud. The catalog has format 13 now: **an older versi
 - Search, saved searches, picking and rejecting, choosing many photos, bursts and trips. F1 shows all shortcuts, F2 renames groups. See `docs/architecture.md`.
 
 - Undo and redo, questions that can be switched off, and the choice of where the library is.
-- F4 or a switch in the settings records how long everything takes; see "Finding what is slow" in `docs/development.md`. The crate `profile` has no dependencies.
+- Shift+F4 or a switch in the settings records how long everything takes; see "Finding what is slow" in `docs/development.md`. The crate `profile` has no dependencies.
 - The tests of the viewer draw into 8x6 pixels, except those that look at them (`Test::with_pixels`). They took 210 s and now take about 50 s, with the same checks. Three tests were removed or joined with others that check the same.
 - Thumbnails were made twice if one was finished while a layout listed the missing ones. In a test on an overloaded computer, 200 photos needed up to 377; now always 200 (`every_thumbnail_is_made_once`). This also made `photos_are_copied_and_moved_into_the_library` fail now and then.
 - What a recording of an import of 1,500 small photos showed, on 4 cloud cores without a GPU: 80% of the time for a thumbnail goes into making its sizes, most of that into the compression (BC1), and only 11% into decoding. One attempt to speed up the compression gained nothing and was dropped. With a real GPU this runs on the GPU, except for HEIC, RAW previews and progressive files.

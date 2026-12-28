@@ -42,6 +42,8 @@ pub enum Key {
     Debug,
     /// Records the speed, or ends that.
     Profile,
+    /// Fills the window with any of the photos.
+    Random,
     /// Removes the last letter.
     Backspace,
     /// Removes the last word.

@@ -162,7 +162,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl Tab"], "Next tab"),
             (&["Ctrl W"], "Close the tab"),
             (&["F3"], "Debug overlay"),
-            (&["F4"], "Record the speed, and save it"),
+            (&["Shift F4"], "Record the speed, and save it"),
         ],
     ),
 ];

@@ -11,6 +11,7 @@ impl Viewer {
             }
             Tool::AddFolder => self.actions.push(Action::PickImport),
             Tool::Slides => self.start_usual_show(shared),
+            Tool::Random => self.open_random(None),
             Tool::Map => self.open_map_at_photo(shared),
             Tool::Sort => self.open_usual_sorter(),
             Tool::ShowAll => {

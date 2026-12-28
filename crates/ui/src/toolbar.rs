@@ -29,6 +29,7 @@ pub const TIMELINE: Id = crate::widgets::Id(1609);
 pub const SLIDES: Id = crate::widgets::Id(4310);
 pub const MAP: Id = crate::widgets::Id(4311);
 pub const SORT: Id = crate::widgets::Id(4312);
+pub const RANDOM: Id = crate::widgets::Id(4313);
 /// One for each of [`Way::ALL`], and then what else there is below the button.
 const WAYS: Id = crate::widgets::Id(4320);
 const MINUS: Id = crate::widgets::Id(4324);
@@ -38,11 +39,12 @@ const PEOPLE: Id = crate::widgets::Id(4327);
 
 /// What each button is called, and what the key does that does the same. At the left, those
 /// with function keys come after the others, in the order of their keys.
-pub const BUTTONS: [(Id, &str, Key); 11] = [
+pub const BUTTONS: [(Id, &str, Key); 12] = [
     (ADD_FOLDER, "Import", Key::Import),
     (SHOW_ALL, "Show all photos", Key::Home),
     (CHOOSE, "Choose photos", Key::Select),
     (TIMELINE, "Timeline", Key::Timeline),
+    (RANDOM, "A random photo", Key::Random),
     (SLIDES, "Slideshow", Key::Slides),
     (MAP, "Photos on the map", Key::Map),
     (PEOPLE, "People", Key::People),
@@ -100,6 +102,8 @@ pub enum Tool {
     People,
     /// Shows or hides the bar with all months.
     Timeline,
+    /// Fills the window with any of its photos.
+    Random,
     /// Shows the photos of the window one after the other.
     Slides,
     /// Shows where the photos of the window were taken.
@@ -186,6 +190,12 @@ impl Toolbar<'_> {
                 TIMELINE,
                 Icon::Timeline,
                 Tool::Timeline,
+            ),
+            (
+                !self.single && !self.empty && inside.w >= ROOMY * s,
+                RANDOM,
+                Icon::Dice,
+                Tool::Random,
             ),
             (
                 !self.single && !self.empty && inside.w >= WIDE * s,

@@ -49,7 +49,8 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     (",", Key::Settings),
     ("F1", Key::Help),
     ("F3", Key::Debug),
-    ("F4", Key::Profile),
+    ("F4", Key::Random),
+    ("Shift+F4", Key::Profile),
     // The library. The key with the tilde, with or without shift: on some keyboards it waits
     // for another letter, so there are others.
     ("Ctrl+f", Key::Search),

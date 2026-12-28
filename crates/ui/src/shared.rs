@@ -728,7 +728,7 @@ impl Shared {
             self.engine.save_profile();
         } else {
             memories_profile::start();
-            let note = "Do what is slow. Then press F4, or the switch in the settings.";
+            let note = "Do what is slow. Then press Shift+F4, or the switch in the settings.";
             self.notices
                 .confirm_with("Recording the speed", note.into());
         }

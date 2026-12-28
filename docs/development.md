@@ -101,11 +101,11 @@ A crash is written to the file even if everything is off. Lines of `wgpu` arrive
 **Never log coordinates or the words of a search**, because logs are sent to others. Names of files are in it.
 
 ## Finding what is slow
-**Inside the program.** Press F4, do what is slow, press F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
+**Inside the program.** Press Shift+F4, do what is slow, press Shift+F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
 - The `.json` file is a time line of all threads. Drag it into https://ui.perfetto.dev, which reads it in the browser, or `chrome://tracing`.
 - The `.txt` file beside it is a table: how often each part ran, its total, mean and longest time, and "own", which leaves out the parts inside it.
 
-`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. F4 ends and saves such a recording early, in the folder of the library.
+`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. Shift+F4 ends and saves such a recording early, in the folder of the library.
 
 Any build can do it. Measure speed with `--release`. While nothing is recorded, a measured part costs less than a nanosecond, and about 70 while it is, on the cloud machine. A recording contains the names of parts of the program, thread names, times and numbers, but no names of files, places or people, so it can be sent to others.
 
@@ -187,7 +187,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O (import: Ctrl+I), Ctrl+R, D |
 | Full screen | | | F11 or F |
 | Debug overlay | "System" in the settings | the same | F3 |
-| Record the speed; the same again saves it | "System" in the settings | the same | F4 |
+| Record the speed; the same again saves it | "System" in the settings | the same | Shift+F4 |
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.
