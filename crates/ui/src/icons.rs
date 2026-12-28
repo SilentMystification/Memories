@@ -338,9 +338,16 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             }
         }
         Icon::Timeline => {
-            path(&[[-0.95, 0.8], [0.95, 0.8]]);
-            for (x, y) in [(-0.7, 0.1), (-0.23, -0.4), (0.23, -0.85), (0.7, -0.1)] {
-                path(&[[x, 0.42], [x, y]]);
+            // A line through time with three moments on it, marked above and below.
+            path(&[[-0.95, 0.0], [0.95, 0.0]]);
+            for (x, side) in [(-0.6, -1.0), (0.0, 1.0), (0.6, -1.0)] {
+                let dot: Vec<[f32; 2]> = arc(0.15, 0.0, TAU)
+                    .into_iter()
+                    .map(|[dx, dy]| [x + dx, dy])
+                    .collect();
+                path(&dot);
+                path(&[[x, 0.15 * side], [x, 0.7 * side]]);
+                path(&[[x - 0.18, 0.7 * side], [x + 0.18, 0.7 * side]]);
             }
         }
         Icon::ShowAll => {
