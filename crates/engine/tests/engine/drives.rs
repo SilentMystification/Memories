@@ -1,0 +1,348 @@
+use super::*;
+
+/// Photos are recognized by their contents wherever they turn up.
+#[test]
+fn finds_photos_again_after_everything_moved() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    for i in 0..8 {
+        write_photo(
+            &photos.join(format!("old/{}/{i}.jpg", i % 2)),
+            i,
+            1 + i as u32 % 2,
+        );
+    }
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
+    ui.until_imported(8);
+    let before = ui.scene.clone();
+
+    // Another structure and other names. One is also copied.
+    for i in 0..8 {
+        let from = photos.join(format!("old/{}/{i}.jpg", i % 2));
+        let to = photos.join(format!("sorted/{}/deep/holiday {i}.JPG", i / 3));
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        fs::rename(from, to).unwrap();
+    }
+    fs::copy(
+        photos.join("sorted/0/deep/holiday 1.JPG"),
+        photos.join("sorted/copy.jpg"),
+    )
+    .unwrap();
+    ui.engine.rescan();
+    ui.until("the move", |ui| {
+        ui.scene.base.len() == 8
+            && ui.scene.copies.iter().sum::<u32>() == 9
+            && ui.progress.is_idle()
+            && ui.progress.thumbs_done == 9
+    });
+    let known = &ui.scene.snapshot.photos;
+    assert_eq!(known.len(), 9, "eight moved photos and one real copy");
+    assert_eq!(known.id.to_vec()[..8], before.snapshot.photos.id.to_vec());
+    assert!(known.missing.iter().all(|missing| !missing));
+
+    // The root gets a new name, and the user says where it is.
+    let elsewhere = dir.path().join("elsewhere");
+    rename(&photos, &elsewhere);
+    let folder = ui.scene.snapshot.folders[0].id;
+    ui.engine.move_folder(folder, elsewhere.clone());
+    let photos = elsewhere;
+    ui.until("the remapped folder", |ui| {
+        ui.scene.snapshot.folders[0].path == photos && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.base.len(), 8);
+
+    // It gets another name and is simply added again.
+    let renamed = dir.path().join("renamed");
+    rename(&photos, &renamed);
+    ui.engine.add_folder(renamed);
+    ui.until("the new root", |ui| {
+        let snapshot = &ui.scene.snapshot;
+        let new = snapshot.folders.get(1).map(|f| f.id);
+        ui.progress.is_idle() && snapshot.photos.folder.iter().all(|f| Some(*f) == new)
+    });
+    assert_eq!(ui.scene.snapshot.photos.len(), 9);
+    assert_eq!(ui.progress.thumbs_done, 9, "no thumbnail was made again");
+    // Originals open from the new place.
+    let photo = ui.scene.snapshot.photos.id[3];
+    ui.engine.want(vec![want(photo, Source::Original(300))]);
+    ui.until("original", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
+
+#[test]
+fn a_disconnected_drive_is_replaced_for_a_while() {
+    let dir = tempfile::tempdir().unwrap();
+    let (drive, home) = (dir.path().join("drive"), dir.path().join("home"));
+    three_versions(&drive);
+    fs::create_dir(&home).unwrap();
+    fs::rename(drive.join("small.png"), home.join("small.png")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(drive.clone());
+    ui.engine.add_folder(home);
+    ui.until("one picture", |ui| {
+        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
+    });
+    let best = ui.scene.photo_id(0);
+    let away = dir.path().join("away");
+    // Windows refuses while the folder is being read.
+    let start = Instant::now();
+    while let Err(error) = fs::rename(&drive, &away) {
+        assert!(start.elapsed() < Duration::from_secs(20), "{error}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    ui.engine.want(vec![want(best, Source::Original(600))]);
+    ui.until("the substitute", |ui| !ui.originals.is_empty());
+    assert_eq!(ui.originals[0].width, 300);
+    // Opening it is enough to notice.
+    ui.until("the reason", |ui| {
+        trouble(ui) == Some(Trouble::NotConnected)
+    });
+    assert_eq!(
+        ui.scene.photo_id(0),
+        best,
+        "its thumbnail is still the best"
+    );
+}
+
+#[test]
+fn folders_are_found_when_their_disk_gets_another_letter() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for i in 0..3 {
+        write_photo(&disks.at(&format!("drawer1/DCIM/{i}.jpg")), i, 1);
+    }
+    // Another stick with the same folder, but other photos.
+    for i in 5..7 {
+        write_photo(&disks.at(&format!("drawer2/DCIM/{i}.jpg")), i, 2);
+    }
+    disks.plug("one", "drawer1", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(3);
+    let mut preferences = ui.preferences.clone().unwrap();
+    preferences.library = Some(disks.at("E/DCIM/new"));
+    ui.engine.set_preferences(preferences);
+    let ids = ui.scene.snapshot.photos.id.to_vec();
+    let path = |ui: &Ui, i: usize| ui.scene.snapshot.folders[i].path.clone();
+
+    // The letter now belongs to the other stick, whose photos are not taken for
+    // those of the first one.
+    disks.plug("one", "E", "drawer1");
+    disks.plug("two", "drawer2", "E");
+    ui.engine.rescan();
+    ui.until("offline", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.photos.id, ids);
+    assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
+
+    // The first one is found under its new letter, with everything it had.
+    disks.plug("one", "drawer1", "F");
+    ui.engine.rescan();
+    let moved = disks.at("F/DCIM");
+    ui.until("the new letter", |ui| {
+        let folder = &ui.scene.snapshot.folders[0];
+        folder.path == moved && !folder.offline && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.snapshot.photos.id, ids);
+    let library = disks.at("F/DCIM/new");
+    ui.until("the library", |ui| {
+        ui.preferences.as_ref().unwrap().library.as_ref() == Some(&library)
+    });
+    ui.engine.locate(ids[0]);
+    ui.until("the file", |ui| ui.located.contains_key(&ids[0]));
+    assert!(ui.located[&ids[0]].starts_with(&moved));
+
+    // The user can add the other one as well. Then they swap their letters.
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(5);
+    let all = ui.scene.snapshot.photos.id.to_vec();
+    disks.plug("one", "F", "drawer1");
+    disks.plug("two", "E", "F");
+    disks.plug("one", "drawer1", "E");
+    ui.engine.rescan();
+    ui.until("swapped letters", |ui| {
+        let connected = !ui.scene.snapshot.folders.iter().any(|f| f.offline);
+        path(ui, 0) == disks.at("E/DCIM")
+            && path(ui, 1) == disks.at("F/DCIM")
+            && connected
+            && ui.progress.is_idle()
+    });
+    ui.engine.rescan();
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.photos.id, all);
+    assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
+    assert_eq!(ui.problems, [""; 0]);
+}
+
+#[test]
+fn a_drive_that_returns_is_noticed_without_being_asked_for() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for i in 0..3 {
+        write_photo(&disks.at(&format!("drawer/DCIM/{i}.jpg")), i, 1 + i as u32);
+    }
+    disks.plug("card", "drawer", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(3);
+    let photo = ui.scene.photo_id(0);
+    ui.engine.assign(vec![photo], "Group", "Best");
+    let offline = |ui: &Ui| ui.scene.snapshot.folders[0].offline;
+    // At the same place, and then with another letter.
+    for place in ["E", "F"] {
+        disks.plug("card", "E", "drawer");
+        ui.engine.rescan();
+        ui.until("it is away", |ui| offline(ui) && ui.progress.is_idle());
+        assert!((0..3).all(|i| ui.scene.is_absent(i)));
+        disks.plug("card", "drawer", place);
+        // Nobody asks for a scan.
+        ui.until("it is back", |ui| !offline(ui) && ui.progress.is_idle());
+        assert!((0..3).all(|i| !ui.scene.is_absent(i)));
+        let path = disks.at(&format!("{place}/DCIM"));
+        assert_eq!(ui.scene.snapshot.folders[0].path, path);
+    }
+    let fields = &ui.scene.snapshot.fields;
+    let best = fields.values.iter().find(|value| value.name == "Best");
+    assert_eq!(best.unwrap().photos[..], [photo]);
+}
+
+#[test]
+fn a_thumbnail_that_failed_while_its_drive_was_away_is_made_when_it_returns() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    write_photo(&disks.at("drawer/DCIM/1.jpg"), 1, 1);
+    disks.plug("card", "drawer", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(1);
+    let photo = ui.scene.photo_id(0);
+    // Pulled out, and the program has not seen it yet when the photo is turned.
+    disks.plug("card", "E", "drawer");
+    ui.engine
+        .edit(vec![photo], memories_engine::EditChange::Turn(true));
+    ui.until("it cannot be made", |ui| ui.progress.failed == 1);
+    // Looking at it finds that the file is gone. A rescan would give all another chance.
+    ui.engine.want(vec![want(photo, Source::Original(100))]);
+    let offline = |ui: &Ui| ui.scene.snapshot.folders[0].offline;
+    ui.until("it is away", |ui| offline(ui) && ui.progress.is_idle());
+    let done = ui.progress.thumbs_done;
+    disks.plug("card", "drawer", "E");
+    ui.until("it is made", |ui| {
+        !offline(ui) && ui.progress.thumbs_done > done && ui.progress.is_idle()
+    });
+    assert_eq!(ui.progress.failed, 0);
+}
+
+#[test]
+fn a_missing_original_is_looked_for_in_moved_folders() {
+    use memories_engine::OriginalSearch;
+    let dir = tempfile::tempdir().unwrap();
+    let old = dir.path().join("Pictures/Holiday");
+    for i in 0..4 {
+        write_photo(&old.join(format!("{i}.jpg")), i, 1 + i as u32);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(old.clone());
+    ui.until_imported(4);
+    let photo = ui.scene.photo_id(0);
+    ui.engine.note(vec![photo], "The best one".into());
+    let new = dir.path().join("Pictures/Archive/2024/Holiday");
+    fs::create_dir_all(new.parent().unwrap()).unwrap();
+    rename(&old, &new);
+    ui.engine.rescan();
+    ui.until("it is away", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.engine.find_original(photo);
+    ui.until("the search", |ui| ui.searched == [OriginalSearch::Moved(1)]);
+    ui.until("its new place", |ui| {
+        let folder = &ui.scene.snapshot.folders[0];
+        !folder.offline && folder.path == new && ui.progress.is_idle()
+    });
+    // They are the same photos as before.
+    assert_eq!(
+        (ui.scene.base.len(), ui.scene.snapshot.photos.len()),
+        (4, 4)
+    );
+    let note = ui.scene.snapshot.photos.notes.get(&photo);
+    assert_eq!(note.map(|note| &**note), Some("The best one"));
+
+    let gone = tempfile::tempdir().unwrap();
+    rename(&new, &gone.path().join("Something else"));
+    ui.engine.rescan();
+    ui.until("away again", |ui| ui.scene.snapshot.folders[0].offline);
+    ui.engine.find_original(photo);
+    let folder = ui.scene.snapshot.folders[0].id;
+    let nowhere = OriginalSearch::Nowhere(folder, new);
+    ui.until("no result", |ui| ui.searched.last() == Some(&nowhere));
+    assert_eq!(ui.scene.base.len(), 4, "they stay visible");
+}
+
+#[test]
+fn a_copy_of_a_disk_takes_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let (disks, mut ui) = Disks::start(dir.path());
+    for disk in ["drawer1", "drawer2"] {
+        write_photo(&disks.at(&format!("{disk}/DCIM/1.jpg")), 1, 1);
+    }
+    write_photo(&disks.at("drawer2/DCIM/2.jpg"), 2, 1);
+    disks.plug("old", "drawer1", "E");
+    ui.engine.add_folder(disks.at("E/DCIM"));
+    ui.until_imported(1);
+    disks.plug("old", "E", "drawer1");
+    disks.plug("new", "drawer2", "E");
+    ui.engine.rescan();
+    ui.until_imported(2);
+    // The path works, so it does not matter that the old one is there as well.
+    disks.plug("old", "drawer1", "G");
+    ui.engine.rescan();
+    std::thread::sleep(Duration::from_millis(300));
+    ui.until("rest", |ui| ui.progress.is_idle());
+    assert_eq!(ui.scene.snapshot.folders[0].path, disks.at("E/DCIM"));
+    // From now on, the new one is followed.
+    disks.plug("new", "E", "F");
+    ui.engine.rescan();
+    let moved = disks.at("F/DCIM");
+    ui.until("the new letter", |ui| {
+        ui.scene.snapshot.folders[0].path == moved && ui.progress.is_idle()
+    });
+    assert_eq!(ui.scene.base.len(), 2);
+}
+
+/// Nobody waits for a drive that is not connected if the same picture is on another one.
+#[cfg(unix)]
+#[test]
+fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
+    let dir = tempfile::tempdir().unwrap();
+    let [large, small] = ["large", "small"].map(|name| dir.path().join(name));
+    three_versions(&large);
+    fs::create_dir(&small).unwrap();
+    fs::remove_file(large.join("small.png")).unwrap();
+    fs::rename(large.join("middle.png"), small.join("a.png")).unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(large.clone());
+    ui.engine.add_folder(small);
+    ui.until_imported(2);
+    ui.until("one picture", |ui| ui.scene.copies == [2]);
+    let photo = ui.scene.photo_id(0);
+    assert_eq!(ui.scene.photo_size(0), (600, 400));
+    rename(&large, &dir.path().join("away"));
+    ui.engine.rescan();
+    ui.until("it is away", |ui| {
+        ui.scene
+            .snapshot
+            .folders
+            .iter()
+            .any(|folder| folder.offline)
+    });
+    // At its place is something that never answers when it is opened.
+    fs::create_dir(&large).unwrap();
+    let status = std::process::Command::new("mkfifo")
+        .arg(large.join("large.png"))
+        .status();
+    assert!(status.unwrap().success());
+    ui.originals.clear();
+    ui.engine.want(vec![want(photo, Source::Original(600))]);
+    ui.until("the other file", |ui| !ui.originals.is_empty());
+    let shown = &ui.originals[0];
+    assert_eq!((shown.photo, shown.substitute), (photo, true));
+    assert_eq!((shown.width, shown.height), (450, 300));
+}
