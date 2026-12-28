@@ -2,6 +2,24 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## For a session on a computer of the user (2026-12-28)
+What the cloud cannot do. Do these first, when the program runs on a real machine.
+
+**Delete old branches** (the user agreed; GitHub refuses it from the cloud). All were fully in `main`, except `dev/mts`, `dev/mts-sound` and `dev/windows-video`, which held temporary probes. Look again that nothing new is on them, then:
+
+```
+git push origin --delete claude/clean-up claude/consolidate-progress claude/debug-overlay claude/drive-thumbnails claude/finish-branches claude/heic-on-the-card claude/indicator-fade claude/mts-sound claude/no-stuck-threads claude/read-text claude/repair-android-and-borders claude/search-history claude/serial-names cloud/faster-originals cloud/location-grouping cloud/m1-engine dev/debug-overlay dev/mts dev/mts-sound dev/no-freeze dev/notice-shelf dev/video-on-card dev/windows-video m0-foundation raw-reader remove-duplicates stereo-photos timeline video-on-card videos
+```
+
+**Never tried on real devices:**
+- Sound of an `.mts` video with Dolby Digital: heard at all, together with the picture after pause and jumps, volume.
+- Search by content: download, the speed of the first pass, whether `shows:` finds too much or too little.
+- Photos from a phone over USB (iPhone and Android).
+- Writing corrected dates into files and putting the old ones back (copies first).
+- The new start after a lost graphics card.
+
+**Needs a real graphics card or other programs:** lag while zooming into videos, speed of HEIC and RAW, Lightroom looks (a test catalog), wireless sync with Android and iOS.
+
 ## Next: 2026-12-27, evening, from the laptop to the cloud
 The session on the laptop has ended. Everything it finished is in `main`, also videos that stay on the graphics card. Begin from `main`.
 
