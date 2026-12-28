@@ -1,6 +1,7 @@
 use memories_catalog::{
-    fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume,
-    Pair, RawFile, Relink, Step, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
+    directory_key, fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind,
+    NewPhoto, OnVolume, Pair, RawFile, Relink, Step, Thing, DIRECTORY, NO_DATE, NO_DEVICE,
+    NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -1222,6 +1223,39 @@ fn when_files_were_made_is_asked_once_and_kept() {
     assert!((photos.created[0] - 1_700_000_000).abs() < 86_400);
     assert_eq!((photos.created[1], photos.created[2]), (NO_DATE, NO_DATE));
     assert_eq!(waiting(&catalog, PhotoId(0)), ids[2..]);
+}
+
+#[test]
+fn each_photo_knows_the_directory_it_is_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.db");
+    let catalog = Catalog::open(&path).unwrap();
+    let outer = catalog.add_folder("/p".into()).wait().unwrap();
+    let inner = catalog.add_folder("/q".into()).wait().unwrap();
+    let new = vec![photo("a.jpg"), photo("x/b.jpg"), photo("x/y/c.jpg")];
+    let ids = catalog.put_photos(outer, new).wait().unwrap();
+    let new = vec![photo("z/d.jpg")];
+    let moved = catalog.put_photos(inner, new).wait().unwrap()[0];
+    let directory = |catalog: &Catalog, id| {
+        let photos = catalog.snapshot().photos;
+        let key = photos.directory[photos.position(id).unwrap()];
+        assert_ne!(key & DIRECTORY, 0);
+        let (folder, name) = photos.directories.get(key).unwrap();
+        (folder, name.to_string(), key)
+    };
+    let expected = |folder, name: &str| (folder, name.to_owned(), directory_key(folder, name));
+    assert_eq!(directory(&catalog, ids[0]), expected(outer, ""));
+    assert_eq!(directory(&catalog, ids[1]), expected(outer, "x"));
+    assert_eq!(directory(&catalog, ids[2]), expected(outer, "x/y"));
+    assert_eq!(directory(&catalog, moved), expected(inner, "z"));
+
+    let absorbed = catalog.absorb_folder(inner, outer, "x/".into());
+    absorbed.wait().unwrap();
+    assert_eq!(directory(&catalog, moved), expected(outer, "x/z"));
+    let before = catalog.snapshot();
+    drop(catalog);
+    let catalog = Catalog::open(&path).unwrap();
+    assert_eq!(catalog.snapshot().photos.directory, before.photos.directory);
 }
 
 #[test]

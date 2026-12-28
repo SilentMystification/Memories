@@ -197,6 +197,8 @@ mod tests {
         let kind = memories_catalog::Kind::of("a.jpg");
         Columns {
             created: Default::default(),
+            directory: Default::default(),
+            directories: Default::default(),
             id: (1..=count as u64).map(PhotoId).collect(),
             folder: vec![FolderId(1); count].into(),
             taken: shots.iter().map(|shot| shot.0).collect(),

@@ -55,6 +55,8 @@ pub struct Photos<'a> {
     pub imports: &'a [u32],
     /// As `taken`, of the files; or empty if no criterion is about them.
     pub created: &'a [i64],
+    /// The directory of each photo, or empty if it is not grouped by folder.
+    pub directory: &'a [i64],
     /// Pixels. Only their relation matters.
     pub width: &'a [u32],
     pub height: &'a [u32],
@@ -288,6 +290,9 @@ pub fn layout_with(
                 None if *criterion == Criterion::Import => {
                     let import = photos.imports.get(i);
                     Criterion::import_key(import.copied().unwrap_or(0))
+                }
+                None if *criterion == Criterion::Folder => {
+                    photos.directory.get(i).copied().unwrap_or(NO_KEY)
                 }
                 None => {
                     let taken = match criterion.is_created() {

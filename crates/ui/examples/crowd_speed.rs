@@ -1,15 +1,18 @@
 //! What a frame costs while the user moves around inside one very large group.
 //!
 //! ```text
-//! cargo run --release -p memories-ui --example crowd_speed -- [PHOTOS]
+//! cargo run --release -p memories-ui --example crowd_speed -- [PHOTOS] [spread]
 //! ```
 //!
 //! Makes a catalog of photos that are in no files, all in one group, and draws it without a
-//! window at several sizes of the photos while the pointer drags it. Reads nothing of the user.
+//! window at several sizes of the photos while the pointer drags it. With `spread`, they are
+//! taken over ten years with several cameras in many places instead, as in a real library,
+//! and only new groupings are timed. Reads nothing of the user.
 
 use memories_catalog::{Catalog, NewPhoto};
-use memories_engine::{Criterion, Engine, GpuImport, Preferences};
+use memories_engine::{Criterion, Engine, GpuImport, Level, Preferences};
 use memories_gpu::{wgpu, Gpu};
+use memories_testkit::catalog::synthetic_catalog;
 use memories_ui::{Fonts, Input, PointerKind, Shared, Viewer};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -34,6 +37,15 @@ fn photo(number: usize) -> NewPhoto {
         lens: None,
         caption: None,
     }
+}
+
+/// Somewhere in Europe.
+fn place(day: i64) -> [i32; 2] {
+    let some = (day % 300) as i32;
+    [
+        44_000_000 + some % 20 * 500_000,
+        -2_000_000 + some / 20 * 1_000_000,
+    ]
 }
 
 struct App {
@@ -93,7 +105,21 @@ fn main() {
     // It is not there, so it is like a drive that is not connected.
     let folder = catalog.add_folder(dir.path().join("elsewhere"));
     let folder = folder.wait().expect("a folder");
-    let photos = (0..count).map(photo).collect();
+    let spread = std::env::args().any(|argument| argument == "spread");
+    let photos = if spread {
+        synthetic_catalog(count, 5, 7)
+            .into_iter()
+            .map(|made| NewPhoto {
+                taken: Some(made.taken),
+                device: Some(format!("Camera {}", made.device)),
+                // A few hundred places, the same for the photos of a day.
+                location: Some(place(made.taken / 86_400)),
+                ..photo(made.id as usize)
+            })
+            .collect()
+    } else {
+        (0..count).map(photo).collect()
+    };
     catalog.put_photos(folder, photos).wait().expect("photos");
     drop(catalog);
 
@@ -141,7 +167,8 @@ fn main() {
     );
     println!("{:<28}{:>12}", "wheel notches from the start", "ms a frame");
     let mut notches = 0;
-    for more in [0, 8, 8, 4, 4] {
+    let zooms: &[i32] = if spread { &[] } else { &[0, 8, 8, 4, 4] };
+    for &more in zooms {
         for _ in 0..more {
             app.send(Input::Wheel([w / 2.0, h / 2.0], 1.0));
             app.frame();
@@ -168,6 +195,14 @@ fn main() {
         "grouped by", "ms until", "longest frame"
     );
     for (name, criteria) in [
+        ("trip", vec![Criterion::Trip]),
+        (
+            "country, town",
+            vec![
+                Criterion::Location(Level::Country),
+                Criterion::Location(Level::Town),
+            ],
+        ),
         (
             "year, month, day",
             vec![Criterion::Year, Criterion::Month, Criterion::Day],

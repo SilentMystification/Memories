@@ -105,6 +105,10 @@ impl Facts<'_> {
                 let at = photos.created[row];
                 criterion.key(at, photos.device[row], photos.folder[row]) == key
             }
+            // Keys of before are those of a folder of the library, with all that is in it.
+            Criterion::Folder if key & memories_catalog::DIRECTORY != 0 => {
+                photos.directory[row] == key
+            }
             Criterion::Device => {
                 let device = device_of(self.snapshot, row);
                 criterion.key(photos.taken[row], device, photos.folder[row]) == key

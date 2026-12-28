@@ -591,6 +591,9 @@ impl Sum {
         sum.all(photos.device.iter().map(|&device| device.into()));
         sum.all(named.iter().map(|&device| device.into()));
         sum.all(photos.folder.iter().map(|folder| folder.0 as u64));
+        if criteria.contains(&Criterion::Folder) {
+            sum.all(photos.directory.iter().map(|&key| key as u64));
+        }
         let sizes = photos.width.iter().zip(&photos.height);
         sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
         sum.all(trips.iter().map(|&key| key as u64));
@@ -633,6 +636,7 @@ struct Whole {
     height: Vec<u32>,
     imports: Vec<u32>,
     created: Vec<i64>,
+    directory: Vec<i64>,
 }
 
 impl Whole {
@@ -646,6 +650,7 @@ impl Whole {
             height: photos.height.to_vec(),
             imports: photos.import.to_vec(),
             created: photos.created.to_vec(),
+            directory: photos.directory.to_vec(),
         }
     }
 
@@ -661,6 +666,7 @@ impl Whole {
             trips,
             imports: &self.imports,
             created: &self.created,
+            directory: &self.directory,
             id: &self.id,
             taken: &self.taken,
             device: &self.device,
@@ -1082,6 +1088,7 @@ fn view_scene(
     let trip_keys = trip_keys(&view.criteria, facts.trips, &taken);
     let imports = pick(&photos.import, &rows);
     let created = pick(&photos.created, &rows);
+    let directory = pick(&photos.directory, &rows);
     let mut fields = used_fields(facts, &view.criteria, best);
     for field in &mut fields {
         // Both are sorted, so this keeps the order.
@@ -1101,6 +1108,7 @@ fn view_scene(
         trips: &trip_keys,
         imports: &imports,
         created: &created,
+        directory: &directory,
         width: &width,
         height: &height,
         copies: &[],
@@ -1602,6 +1610,26 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacin
     layout
 }
 
+/// The way to a directory from its folder of the library, whose own name stands for the
+/// photos directly in it. With several folders of the library, it comes before the way.
+fn folder_label(snapshot: &Snapshot, key: i64) -> Option<String> {
+    let (folder, directory) = match snapshot.photos.directories.get(key) {
+        Some((folder, directory)) => (folder.0, directory),
+        // A group of before, which was all of a folder of the library.
+        None => (u32::try_from(key).ok()?, ""),
+    };
+    let root = snapshot.folders.iter().find(|root| root.id.0 == folder)?;
+    let name = match root.path.file_name() {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => root.path.display().to_string(),
+    };
+    Some(match directory {
+        "" => name,
+        directory if snapshot.folders.len() > 1 => format!("{name}/{directory}"),
+        directory => directory.to_owned(),
+    })
+}
+
 /// The name of the group of the user directly around another one.
 fn outer_name(
     facts: Facts,
@@ -1652,14 +1680,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             value.map(|value| value.name.clone())
         }
         Criterion::Device => snapshot.device_name(key as u32).map(str::to_owned),
-        Criterion::Folder => snapshot
-            .folders
-            .iter()
-            .find(|folder| folder.id.0 as i64 == key)
-            .map(|folder| match folder.path.file_name() {
-                Some(name) => name.to_string_lossy().into_owned(),
-                None => folder.path.display().to_string(),
-            }),
+        Criterion::Folder => folder_label(snapshot, key),
         Criterion::Location(_) => memories_places::name(key).map(str::to_owned),
         _ => criterion.date_label(key),
     };
@@ -1697,6 +1718,8 @@ mod tests {
             let kind = [Kind::of("a.jpg"), Default::default()];
             let photos = Columns {
                 created: Default::default(),
+                directory: Default::default(),
+                directories: Default::default(),
                 id: (1..=count as u64).map(PhotoId).collect(),
                 folder: (0..count).map(|_| FolderId(1 + pick(2) as u32)).collect(),
                 taken: (0..count)
@@ -1794,6 +1817,8 @@ mod tests {
         let mut rng = Rng(2);
         let photos = Columns {
             created: Default::default(),
+            directory: Default::default(),
+            directories: Default::default(),
             id: (1..=count as u64).map(PhotoId).collect(),
             folder: vec![FolderId(1); count].into(),
             taken: vec![5; count].into(),

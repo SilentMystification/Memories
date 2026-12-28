@@ -2,6 +2,7 @@ use crate::columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Row, Snapshot, NO_DATE,
     NO_DEVICE, NO_LOCATION,
 };
+use crate::directories::directory_of;
 use crate::imports::Batch;
 use crate::{
     clocks, created, edits, faces, facts, fields, graph, imports, origins, pairs, serials, shots,
@@ -529,6 +530,10 @@ impl Catalog {
             for photo in moved {
                 if let Some(i) = columns.position(photo) {
                     columns.folder.set(i, outer);
+                    let known = columns.directories.get(columns.directory[i]);
+                    let directory = known.map_or("", |(_, directory)| directory);
+                    let directory = format!("{below}{directory}");
+                    columns.place(i, outer, directory.trim_end_matches('/'));
                 }
             }
             columns.remove_folder(inner);
@@ -640,6 +645,7 @@ impl Catalog {
                     };
                     columns.kinds.set(i, [Kind::of(&link.path), raw]);
                     columns.name.set(i, shot_name(&link.path));
+                    columns.place(i, link.folder, directory_of(&link.path));
                 }
             }
             Ok(done)
@@ -1472,6 +1478,7 @@ impl Writer {
                 condition: Condition::Unknown,
                 missing: false,
                 import: row.map_or(import, |i| old.import[i]),
+                directory: directory_of(&photo.path).to_owned(),
             });
         }
         drop(insert);
@@ -1843,6 +1850,7 @@ fn load(db: &Connection) -> Result<Snapshot, Error> {
                 .get::<_, Option<i32>>(13)?
                 .zip(r.get(14)?)
                 .map_or(NO_LOCATION, |(latitude, longitude)| [latitude, longitude]),
+            directory: r.get_ref(16)?.as_str().map_or("", directory_of).to_owned(),
         });
         if let Some(created) = r.get::<_, Option<i64>>(27)? {
             photos.created.set(photos.len() - 1, created);

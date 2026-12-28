@@ -180,6 +180,9 @@ pub struct Columns {
     pub import: Column<u32>,
     /// When the file was made, in the time of this computer, or [`NO_DATE`].
     pub created: Column<i64>,
+    /// See [`crate::directory_key`].
+    pub directory: Column<i64>,
+    pub directories: crate::Directories,
     pub shot: Column<Shot>,
     /// The number of a lens in [`crate::Snapshot::lenses`], or 0.
     pub lens: Column<u32>,
@@ -221,6 +224,8 @@ pub(crate) struct Row {
     pub import: u32,
     pub shot: Shot,
     pub lens: u32,
+    /// Where it is inside its folder, see [`crate::directory_key`].
+    pub directory: String,
 }
 
 impl Columns {
@@ -276,6 +281,7 @@ impl Columns {
                 self.import.set(i, row.import);
                 self.shot.set(i, row.shot);
                 self.lens.set(i, row.lens);
+                self.place(i, row.folder, &row.directory);
             }
             None => {
                 debug_assert!(self.id.last().is_none_or(|&last| last < row.id));
@@ -301,6 +307,8 @@ impl Columns {
                 self.created.push(NO_DATE);
                 self.shot.push(row.shot);
                 self.lens.push(row.lens);
+                self.directory.push(0);
+                self.place(self.len() - 1, row.folder, &row.directory);
             }
         }
     }
@@ -359,6 +367,7 @@ impl Columns {
         filter(&mut self.missing, &keep);
         filter(&mut self.import, &keep);
         filter(&mut self.created, &keep);
+        filter(&mut self.directory, &keep);
         filter(&mut self.shot, &keep);
         filter(&mut self.lens, &keep);
     }

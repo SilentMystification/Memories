@@ -54,6 +54,7 @@ impl Library {
             trips: &[],
             imports: &[],
             created: &[],
+            directory: &[],
             width: &self.width[..count],
             height: &self.height[..count],
             fields: &self.fields,

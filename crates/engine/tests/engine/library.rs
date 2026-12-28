@@ -282,6 +282,27 @@ fn photos_are_grouped_by_when_their_files_were_made() {
     });
 }
 
+#[test]
+fn photos_are_grouped_by_the_folder_they_are_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for (i, folder) in ["", "Rome", "Rome", "Rome/Night"].into_iter().enumerate() {
+        write_photo(
+            &photos.join(folder).join(format!("{i}.jpg")),
+            i as u64 as _,
+            1,
+        );
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos);
+    ui.until_imported(4);
+    group_by(&mut ui, &[Criterion::Folder]);
+    let mut groups = sizes(&ui.scene, 1);
+    groups.sort();
+    let groups: Vec<(&str, _)> = groups.iter().map(|(n, c)| (&**n, *c)).collect();
+    assert_eq!(groups, [("Rome", 2), ("Rome/Night", 1), ("photos", 1)]);
+}
+
 /// When files were made is read after the import.
 fn until_files_are_dated(ui: &mut Ui, photos: &std::path::Path) {
     if fs::metadata(photos).unwrap().created().is_ok() {
