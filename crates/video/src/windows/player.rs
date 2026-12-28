@@ -10,7 +10,7 @@ use crate::player::{Ask, Frame, Next, Stage};
 use crate::sound::Wav;
 use crate::source::Source;
 use crate::{Picture, WITHOUT_DOLBY};
-use memories_log::{info, warn};
+use memories_log::{debug, info, warn};
 use std::fs::File;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
@@ -58,6 +58,8 @@ const BLACK_TRIES: u32 = 15;
 /// it is left alone, because a jump takes a moment.
 const APART: f64 = 0.15;
 const SETTLES: Duration = Duration::from_secs(1);
+/// The most that our sound is sent ahead of the pictures, in seconds.
+const MOST_AHEAD: f64 = 2.0;
 
 /// Passes news of the engine, which come on threads of its own.
 #[implement(IMFMediaEngineNotify)]
@@ -402,6 +404,13 @@ struct OurSound {
     events: Receiver<u32>,
     failed: bool,
     put_right: Instant,
+    /// Seconds that it lands behind where it is sent, as far as that is known.
+    late: f64,
+}
+
+/// What `late` is, after a jump has left the sound this far from the pictures.
+fn lateness(late: f64, apart: f64) -> f64 {
+    (late - apart).clamp(0.0, MOST_AHEAD)
 }
 
 impl OurSound {
@@ -418,6 +427,7 @@ impl OurSound {
                 events,
                 failed: false,
                 put_right: Instant::now(),
+                late: 0.0,
             }),
             Err(error) => {
                 warn!("our sound of a video cannot be played: {error}");
@@ -456,11 +466,11 @@ impl OurSound {
         let _ = unsafe { self.engine.0.SetVolume(volume.into()) };
     }
 
-    /// In seconds.
+    /// In seconds. It takes a moment until it plays there, and the pictures go on.
     fn go(&mut self, to: f64) {
         // SAFETY: no conditions. Before it knows the file this does nothing, and `follow`
         // puts it right.
-        let _ = unsafe { self.engine.0.SetCurrentTime(to) };
+        let _ = unsafe { self.engine.0.SetCurrentTime(to + self.late) };
         self.put_right = Instant::now();
     }
 
@@ -479,6 +489,11 @@ impl OurSound {
             )
         };
         if ready && (at - pictures).abs() > APART {
+            debug!(
+                "our sound of a video is {:.3} s from the pictures",
+                at - pictures
+            );
+            self.late = lateness(self.late, at - pictures);
             self.go(pictures);
         }
     }
@@ -826,4 +841,20 @@ fn fitted([width, height]: [u32; 2], longest: u32) -> [u32; 2] {
     let now = width.max(height).max(1) as u64;
     let longest = (longest as u64).min(now);
     [width, height].map(|side| ((side as u64 * longest / now) as u32).max(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A sound that always lands late is sent ahead by as much, and then stays.
+    #[test]
+    fn a_sound_that_lands_late_is_sent_ahead() {
+        let (lands, mut late) = (0.6, 0.0);
+        late = lateness(late, late - lands);
+        assert!((late - lands).abs() < APART, "{late}");
+        assert_eq!(lateness(late, late - lands), late);
+        assert_eq!(lateness(0.0, 3.0), 0.0, "never behind on purpose");
+        assert_eq!(lateness(0.0, -60.0), MOST_AHEAD);
+    }
 }

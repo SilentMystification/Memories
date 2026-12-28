@@ -11,6 +11,8 @@ The cloud session of 2026-12-28 ended here (random interface test and thread che
 
 **Open, found on the laptop (2026-12-28):** `a_video_plays_pauses_and_goes_to_any_time` times out waiting for the first picture on an RTX 3050 with Vulkan, where "pictures stay on the graphics card". It did so before that day's work too. Not yet tried in the program. `videos_play_beside_each_other...` failed once in the whole set and passed alone.
 
+**MTS sound, heard on the laptop (2026-12-28):** it dropped in and out, because the sound landed 0.6 s behind after each jump that was to put it right, about once a second. It is sent ahead by as much now (`lateness` in `video/src/windows/player.rs`). Measured with one file of the user, not yet heard again. To hear: pause, jumping and several files. That it sounds tinny is the recording: our decoder and ffmpeg give the same, 41 dB apart.
+
 **Never tried on real devices:**
 - Sound of an `.mts` video with Dolby Digital: heard at all, together with the picture after pause and jumps, volume.
 - Search by content: download, the speed of the first pass, whether `shows:` finds too much or too little.
