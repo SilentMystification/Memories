@@ -165,6 +165,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | On the map: choose a place, zoom, all places | tap; two fingers or double tap; button | click; wheel or double click; button | left and right; + and -; Home |
 | On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |
 | Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | F5, A |
+| A random photo of those of the window | the button with a die, or long press a group | the die, or right click a group | F4 |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
 | Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | the comma key, then Tab |

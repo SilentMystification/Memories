@@ -168,7 +168,7 @@ fn run() -> Result<(), String> {
     };
     memories_profile::start();
     let result = open(arguments);
-    // F4 may have ended and saved it.
+    // Shift+F4 may have ended and saved it.
     if memories_profile::is_on() {
         memories_profile::stop();
         let saved = memories_profile::collect().save_as(&file);

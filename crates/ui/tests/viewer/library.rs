@@ -66,7 +66,7 @@ fn the_speed_is_recorded_and_saved() {
     const RECORD: u64 = 48;
     let Some(mut test) = Test::new() else { return };
     let folder = test._dir.path().join("data").join("profiles");
-    // Once with F4, once with a finger.
+    // Once with Shift+F4, once with a finger.
     for (number, key) in [(1, true), (2, false)] {
         if key {
             test.input(Input::Key(Key::Profile));
