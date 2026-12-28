@@ -8,6 +8,7 @@
 use crate::scene::rows_of;
 use crate::search::Files;
 use crate::trips::Trips;
+use memories_catalog::fields::DEVICE_NAME;
 use memories_catalog::{By, Clause, Snapshot, Thing, Value, NO_LOCATION};
 use memories_cluster::{Criterion, NO_KEY};
 use memories_places::Level;
@@ -100,6 +101,10 @@ impl Facts<'_> {
                 let value = u32::try_from(key).ok().and_then(|id| fields.value(id));
                 value.is_some_and(|value| self.has_value(value, row, depth + 1))
             }
+            Criterion::Device => {
+                let device = device_of(self.snapshot, row);
+                criterion.key(photos.taken[row], device, photos.folder[row]) == key
+            }
             _ => criterion.key(photos.taken[row], photos.device[row], photos.folder[row]) == key,
         })
     }
@@ -143,6 +148,45 @@ impl Facts<'_> {
         let any = |row: &usize| spots.iter().any(|spot| self.holds(spot, *row, 0));
         rows.filter(any).map(|row| row as u32).collect()
     }
+}
+
+/// Set in the device of a photo that the user has given a device name, beside the number
+/// of that name, so that grouping by device puts it under the name.
+pub(crate) const NAMED: u32 = 1 << 31;
+
+/// The names of devices that the user has given, each with its number.
+fn device_names(snapshot: &Snapshot) -> impl Iterator<Item = &Value> {
+    let fields = &snapshot.fields;
+    let own = fields.fields.iter().find(|f| f.name == DEVICE_NAME);
+    let field = own.map(|field| field.id);
+    let values = fields.values.iter();
+    values.filter(move |value| Some(value.field) == field)
+}
+
+/// The device of a photo as groups see it: a name that the user has given says more
+/// than what the file says.
+fn device_of(snapshot: &Snapshot, row: usize) -> u32 {
+    let photo = snapshot.photos.id[row];
+    let mut names = device_names(snapshot);
+    let named = names.find(|value| value.photos.binary_search(&photo).is_ok());
+    named.map_or(snapshot.photos.device[row], |value| NAMED | value.id)
+}
+
+/// The same for all photos. `None` if no photo has a name, and the files say all.
+/// `best` leads from the other files of a picture to the one that is shown.
+pub(crate) fn named_devices(snapshot: &Snapshot, best: &HashMap<u32, u32>) -> Option<Vec<u32>> {
+    let mut names = device_names(snapshot)
+        .filter(|value| !value.photos.is_empty())
+        .peekable();
+    names.peek()?;
+    let mut devices = snapshot.photos.device.to_vec();
+    for value in names {
+        for row in rows_of(&snapshot.photos.id, &value.photos) {
+            let row = best.get(&row).copied().unwrap_or(row);
+            devices[row as usize] = NAMED | value.id;
+        }
+    }
+    Some(devices)
 }
 
 /// What the saved searches find. They do not look into other saved searches, which

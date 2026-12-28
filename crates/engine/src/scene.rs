@@ -1,6 +1,7 @@
 use crate::brackets::{self, without_brackets, Brackets};
 use crate::nest;
 use crate::reading::{self, Words};
+use crate::things::{named_devices, NAMED};
 use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
@@ -534,6 +535,16 @@ pub(crate) struct Request {
     pub words: Arc<Words>,
 }
 
+/// [`named_devices`], if these criteria group by device.
+fn devices_for(
+    snapshot: &Snapshot,
+    best: &HashMap<u32, u32>,
+    criteria: &[Criterion],
+) -> Option<Vec<u32>> {
+    let grouped = criteria.contains(&Criterion::Device);
+    grouped.then(|| named_devices(snapshot, best)).flatten()
+}
+
 /// Sums up what decides where photos go. Not safe against somebody who looks for two
 /// inputs with the same result, but nobody gains anything from that.
 struct Sum(u64);
@@ -554,6 +565,8 @@ impl Sum {
     fn of(
         photos: &Columns,
         (fields, places, trips): (&[Field], &PlaceKeys, &[i64]),
+        // The devices with the names of the user, if grouping reads them.
+        named: &[u32],
         shown: &[u32],
         criteria: &[Criterion],
         spacing: u8,
@@ -573,6 +586,7 @@ impl Sum {
         sum.all(photos.id.iter().map(|id| id.0));
         sum.all(photos.taken.iter().map(|&taken| taken as u64));
         sum.all(photos.device.iter().map(|&device| device.into()));
+        sum.all(named.iter().map(|&device| device.into()));
         sum.all(photos.folder.iter().map(|folder| folder.0 as u64));
         let sizes = photos.width.iter().zip(&photos.height);
         sum.all(sizes.map(|(&width, &height)| (width as u64) << 32 | height as u64));
@@ -711,7 +725,14 @@ pub(crate) fn build(
     drop(step);
     let step = scope("layout: marks");
     let fields = used_fields(facts, &criteria, &best);
-    let whole = || Whole::of(&photos);
+    let devices = devices_for(&snapshot, &best, &criteria);
+    let whole = || {
+        let mut whole = Whole::of(&photos);
+        if let Some(named) = &devices {
+            whole.device.clone_from(named);
+        }
+        whole
+    };
     let share = spacing as f64 / 100.0;
     let all = duplicates.is_some();
     let marks = Arc::new(marks(facts, &best));
@@ -752,7 +773,8 @@ pub(crate) fn build(
         None if searching => Default::default(),
         None => {
             let other = (&fields[..], &*located, &trip_keys[..]);
-            arranged = Sum::of(&photos, other, once, &criteria, spacing);
+            let named = devices.as_deref().unwrap_or_default();
+            arranged = Sum::of(&photos, other, named, once, &criteria, spacing);
             match last.as_ref().filter(|last| last.arranged == arranged) {
                 Some(last) => last.layout.clone(),
                 None => {
@@ -1034,7 +1056,12 @@ fn view_scene(
         rows.iter().map(|&row| column[row as usize]).collect()
     }
     let (id, taken) = (pick(&photos.id, &rows), pick(&photos.taken, &rows));
-    let (device, folder) = (pick(&photos.device, &rows), pick(&photos.folder, &rows));
+    let named = devices_for(snapshot, best, &view.criteria);
+    let device = match &named {
+        Some(named) => pick(named, &rows),
+        None => pick(&photos.device, &rows),
+    };
+    let folder = pick(&photos.folder, &rows);
     let (width, height) = (pick(&photos.width, &rows), pick(&photos.height, &rows));
     let located = facts.places.iter();
     let located: PlaceKeys = located
@@ -1599,6 +1626,11 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             let value = u32::try_from(key)
                 .ok()
                 .and_then(|id| snapshot.fields.value(id));
+            value.map(|value| value.name.clone())
+        }
+        // A name of the user, see `named_devices`.
+        Criterion::Device if key != NO_KEY && key as u32 >= NAMED => {
+            let value = snapshot.fields.value(key as u32 & !NAMED);
             value.map(|value| value.name.clone())
         }
         Criterion::Device => snapshot.device_name(key as u32).map(str::to_owned),

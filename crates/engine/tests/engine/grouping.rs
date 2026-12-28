@@ -459,3 +459,52 @@ fn merged_groups_are_changed_after_a_backup() {
     assert_eq!(value(&ui, "Italy"), Some((italy, 2)));
     assert_eq!(value(&ui, "Rome"), Some((rome, 2)));
 }
+
+#[test]
+fn a_device_is_grouped_under_the_name_that_the_user_gave_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    fs::create_dir_all(&photos).unwrap();
+    for seed in [2, 20, 40] {
+        let file = jpeg(&JpegSpec {
+            width: 300,
+            height: 200,
+            seed,
+            exif: Some(Exif {
+                make: "Test",
+                model: "One",
+                taken: &format!("2024:06:03 12:00:{seed:02}"),
+                orientation: 1,
+                gps: None,
+                shot: None,
+            }),
+            ..Default::default()
+        });
+        fs::write(photos.join(format!("{seed:02}.jpg")), file).unwrap();
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.until("preferences", |ui| ui.preferences.is_some());
+    ui.engine.add_folder(photos);
+    ui.until_imported(3);
+    group_by(&mut ui, &[Criterion::Device]);
+    assert_eq!(sizes(&ui.scene, 1), [("Test One", 3)]);
+    let ids = ui.scene.snapshot.photos.id.to_vec();
+    ui.engine
+        .assign(ids[..2].to_vec(), fields::DEVICE_NAME, "My phone");
+    let named = [("My phone", 2), ("Test One", 1)];
+    ui.until("the name", |ui| sizes(&ui.scene, 1) == named);
+
+    // The group under the name can have a keyword like any other.
+    let groups = ui.scene.layout.groups.iter().zip(&ui.scene.labels);
+    let mut groups = groups
+        .zip(0..)
+        .filter(|((_, name), _)| *name == "My phone");
+    let (_, group) = groups.next().unwrap();
+    ui.engine.tag(ui.scene.thing(group).unwrap(), "Holiday");
+    ui.until("the keyword", |ui| {
+        let tagged = (0..3).filter(|&i| !ui.scene.keywords(i).is_empty());
+        let tagged: Vec<_> = tagged.map(|i| ui.scene.photo_id(i)).collect();
+        tagged.len() == 2 && tagged.iter().all(|id| ids[..2].contains(id))
+    });
+    assert_eq!(ui.problems, Vec::<String>::new());
+}
