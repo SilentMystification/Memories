@@ -42,9 +42,9 @@ pub const SHORTCUTS: [(Id, &str, &str, Key); 11] = [
     (SHOW_ALL, "Show all photos", "Home", Key::Home),
     (CHOOSE, "Choose photos", "S", Key::Select),
     (TIMELINE, "Timeline", "T", Key::Timeline),
-    (PEOPLE, "People", "F7", Key::People),
     (SLIDES, "Slideshow", "F5", Key::Slides),
     (MAP, "Photos on the map", "F6", Key::Map),
+    (PEOPLE, "People", "F7", Key::People),
     (SORT, "Sort photos quickly", "F8", Key::Sort),
     (SEARCH, "Search and group", "Ctrl + F", Key::Search),
     (HELP, "Help", "F1", Key::Help),
@@ -167,7 +167,7 @@ impl Toolbar<'_> {
         let top = inside.y + margin;
         let mut tool = None;
 
-        // From the left.
+        // From the left. Those with a function key are last, in the order of the keys.
         let mut x = inside.x + margin;
         let mut chooser = None;
         let left = [
@@ -186,12 +186,6 @@ impl Toolbar<'_> {
                 Tool::Timeline,
             ),
             (
-                self.main && !self.empty && self.people,
-                PEOPLE,
-                Icon::Person,
-                Tool::People,
-            ),
-            (
                 !self.single && !self.empty && inside.w >= WIDE * s,
                 SLIDES,
                 Icon::Play,
@@ -202,6 +196,12 @@ impl Toolbar<'_> {
                 MAP,
                 Icon::Pin,
                 Tool::Map,
+            ),
+            (
+                self.main && !self.empty && self.people,
+                PEOPLE,
+                Icon::Person,
+                Tool::People,
             ),
             (
                 !self.single && !self.empty && inside.w >= WIDE * s,
