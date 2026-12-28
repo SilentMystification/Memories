@@ -490,3 +490,42 @@ fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
     assert!(!test.viewer.has_question());
     assert_eq!(read(&test), before);
 }
+
+#[test]
+fn a_click_beside_the_chosen_photos_lets_them_go() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    // The place that is farthest from all photos and on none of the controls.
+    let places: Vec<Point> = (0..9).map(|i| test.viewer.photo_position(i)).collect();
+    let away = |at: &Point| {
+        let far = places.iter().map(|p| (p[0] - at[0]).hypot(p[1] - at[1]));
+        far.fold(f32::MAX, f32::min)
+    };
+    let grid = (2..30).flat_map(|x| (6..22).map(move |y| [x as f32 * 25.0, y as f32 * 25.0]));
+    let free = grid.filter(|at| !test.viewer.is_over_interface(*at));
+    let beside = free.max_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
+    let choose = |t: &mut Test| {
+        t.input(Input::Key(Key::SelectAll));
+        t.rest();
+        assert_eq!(t.viewer.chosen().len(), 9);
+    };
+    for kind in [Mouse, Touch] {
+        choose(&mut test);
+        let view = test.viewer.view();
+        test.tap(kind, beside);
+        assert_eq!(test.viewer.chosen(), [], "{kind:?}");
+        assert_eq!(test.viewer.view(), view, "and nothing else happens");
+    }
+    // While choosing, the mouse begins anew with another photo. A finger adds it.
+    test.input(Input::Key(Key::Select));
+    let first = test.viewer.photo_position(0);
+    let second = test.viewer.photo_position(4);
+    test.tap(Mouse, first);
+    test.tap(Mouse, second);
+    assert_eq!(test.viewer.chosen(), [test.viewer.scene().photo_id(4)]);
+    test.tap(Touch, first);
+    assert_eq!(test.viewer.chosen().len(), 2);
+    test.tap(Touch, beside);
+    assert_eq!(test.viewer.chosen(), []);
+}

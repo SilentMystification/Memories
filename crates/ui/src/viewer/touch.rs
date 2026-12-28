@@ -81,6 +81,8 @@ impl Viewer {
                     // Tapping beside the menu only closes it.
                 } else if self.panel.is_open() || self.help.is_open() {
                     self.close_panels();
+                } else if self.lets_go(at) && self.photo_under(at).is_none() {
+                    // Beside all of them: only that, the view stays.
                 } else if self.screen.is_ready() && self.photo_under(at) == self.screen.index() {
                     self.screen.toggle();
                 } else if !self.select(at) {

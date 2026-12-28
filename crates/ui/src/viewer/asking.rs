@@ -198,6 +198,18 @@ impl Viewer {
         }
     }
 
+    /// A click beside the chosen photos, on another one or on none, chooses them no longer.
+    /// Returns whether it did.
+    pub(super) fn lets_go(&mut self, at: Point) -> bool {
+        let chosen = |index| self.choosing.contains(self.scene.photo_id(index));
+        if self.choosing.is_empty() || self.photo_under(at).is_some_and(chosen) {
+            return false;
+        }
+        self.choosing.clear();
+        self.choosing.last = None;
+        true
+    }
+
     /// A tap or click while photos are chosen: takes one, or takes it away again. With shift,
     /// all from the last one to this one.
     pub(super) fn choose_at(&mut self, at: Point) {
@@ -206,7 +218,10 @@ impl Viewer {
         if self.choosing.active && self.choosing.way == Way::Groups && held == [false; 2] {
             let group = group_at(&self.scene, &self.motion, self.camera.to_canvas(at));
             // Around everything is no group of its own.
-            let Some(group) = group else { return };
+            let Some(group) = group else {
+                self.lets_go(at);
+                return;
+            };
             let photos = self.scene.photos_in(group);
             let all = photos.iter().all(|photo| self.choosing.contains(*photo));
             match minus || all {
@@ -214,6 +229,12 @@ impl Viewer {
                 false => self.choosing.add(photos.into_iter(), &self.scene),
             }
             return;
+        }
+        // As with dragging: without a key, something new replaces what was chosen with the
+        // mouse, and a finger adds. Beside all photos, both let go.
+        let plain = held == [false; 2] && !minus;
+        if plain && (!self.touch || self.photo_under(at).is_none()) {
+            self.lets_go(at);
         }
         let Some(index) = self.photo_under(at) else {
             return;

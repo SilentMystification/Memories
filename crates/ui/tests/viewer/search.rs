@@ -224,11 +224,21 @@ fn many_photos_are_chosen_by_drawing_around_them() {
             ids
         };
         assert_eq!(chosen, ids(&test, &inside), "{kind:?}");
-        // A tap adds one more, and another takes it away.
+        // A tap adds one more, and another takes it away. With the mouse Ctrl is held for
+        // that, or the photo would be chosen alone.
         let other = (0..9).find(|i| !inside.contains(i)).unwrap();
+        let control = |t: &mut Test, held| {
+            let modifiers = Input::Modifiers {
+                shift: false,
+                control: held,
+            };
+            t.input(modifiers);
+        };
+        control(&mut test, kind == Mouse);
         test.tap(kind, test.viewer.photo_position(other));
         assert_eq!(test.viewer.chosen().len(), inside.len() + 1);
         test.tap(kind, test.viewer.photo_position(other));
+        control(&mut test, false);
 
         // Everything acts on all of them.
         test.tap_control(kind, CHOSEN);
