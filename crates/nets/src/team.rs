@@ -534,11 +534,13 @@ mod tests {
 
     #[test]
     fn several_cards_share_the_work_by_their_speed() {
-        let all = Try::slow_processor(vec![card(24 * MS), card(4 * MS)]);
+        // Long enough that the jitter of a slow machine changes little, and so many at once
+        // that waiting for the fast one is clearly worse than the slow one.
+        let all = Try::slow_processor(vec![card(48 * MS), card(8 * MS)]);
         all.many(1, 2);
         assert_eq!((all.team.trusted(), all.alone()), (2, 2));
         let before = all.used();
-        all.many(8, 10);
+        all.many(16, 5);
         let used = all.used();
         let [slow, fast] = [0, 1].map(|i| used[i] - before[i]);
         assert_eq!((slow + fast, all.alone()), (80, 2));
