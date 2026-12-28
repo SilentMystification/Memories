@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
+memories-core.workspace = true
 log.workspace = true
 
 # Already part of the build through `wgpu`.

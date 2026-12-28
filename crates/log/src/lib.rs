@@ -318,22 +318,10 @@ fn write(lines: &Receiver<Message>) {
     }
 }
 
-/// Year, month and day in the Gregorian calendar, from days since 1970.
-fn date(days: i64) -> [i64; 3] {
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day = days.rem_euclid(146_097);
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let (day, month) = (day - (153 * month + 2) / 5 + 1, (month + 2) % 12 + 1);
-    [year + era * 400 + (month <= 2) as i64, month, day]
-}
-
 fn put(out: &mut String, line: &Line) {
     let since = line.at.duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = since.as_secs();
-    let [year, month, day] = date((seconds / 86_400) as i64);
+    let (year, month, day) = memories_core::date::civil((seconds / 86_400) as i64);
     let (hour, minute, second) = (seconds / 3600 % 24, seconds / 60 % 60, seconds % 60);
     let millis = since.subsec_millis();
     let _ =
@@ -362,15 +350,6 @@ fn put(out: &mut String, line: &Line) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn knows_the_calendar() {
-        assert_eq!(date(0), [1970, 1, 1]);
-        assert_eq!(date(19_782), [2024, 2, 29]);
-        assert_eq!(date(19_783), [2024, 3, 1]);
-        assert_eq!(date(20_818), [2026, 12, 31]);
-        assert_eq!(date(20_819), [2027, 1, 1]);
-    }
 
     #[test]
     fn a_line_cannot_look_like_others() {

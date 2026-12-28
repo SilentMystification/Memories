@@ -1,3 +1,4 @@
+pub(crate) use memories_core::date::civil;
 use memories_core::FolderId;
 use memories_places::Level;
 use std::borrow::Cow;
@@ -97,7 +98,7 @@ impl Criterion {
                 let (year, month, _) = civil(day);
                 match self {
                     Self::Year => year,
-                    Self::Month => year * 12 + month as i64 - 1,
+                    Self::Month => year * 12 + month - 1,
                     _ => day,
                 }
             }
@@ -138,30 +139,12 @@ pub fn layout_name(criteria: &[Criterion]) -> String {
     names.join("/")
 }
 
-/// Days since 1970-01-01 to year, month, day in the Gregorian calendar.
-pub(crate) fn civil(days: i64) -> (i64, u32, u32) {
-    // Count from 0000-03-01, so that leap days end a year.
-    let days = days + 719_468;
-    let era = days.div_euclid(146_097);
-    let day = days.rem_euclid(146_097);
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let day_of_month = (day - (153 * month + 2) / 5 + 1) as u32;
-    let month = if month < 10 { month + 3 } else { month - 9 } as u32;
-    (year + era * 400 + (month <= 2) as i64, month, day_of_month)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn dates() {
-        assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(civil(-1), (1969, 12, 31));
-        assert_eq!(civil(11_016), (2000, 2, 29));
-        assert_eq!(civil(19_877), (2024, 6, 3));
         let taken = 19_877 * 86_400 + 5;
         let label = |c: Criterion| c.date_label(c.key(taken, 0, FolderId(0)));
         assert_eq!(label(Criterion::Day).as_deref(), Some("2024-06-03"));

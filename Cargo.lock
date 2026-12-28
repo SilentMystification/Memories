@@ -1207,6 +1207,7 @@ name = "memories-log"
 version = "0.2.0"
 dependencies = [
  "log",
+ "memories-core",
  "tempfile",
  "windows",
 ]
@@ -1329,6 +1330,7 @@ dependencies = [
 name = "memories-video"
 version = "0.2.0"
 dependencies = [
+ "memories-core",
  "memories-log",
  "memories-testkit",
  "windows",

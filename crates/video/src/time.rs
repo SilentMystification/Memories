@@ -17,10 +17,7 @@ pub fn seconds([year, month, day, hour, minute, second]: [i64; 6]) -> Option<i64
     if !fits {
         return None;
     }
-    // Counting years from March.
-    let year = year - (month <= 2) as i64;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    let days = year * 365 + year / 4 - year / 100 + year / 400 + day_of_year - 719_468;
+    let days = memories_core::date::days(year, month, day);
     Some(days * 86_400 + hour * 3600 + minute * 60 + second)
 }
 

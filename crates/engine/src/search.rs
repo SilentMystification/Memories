@@ -20,6 +20,7 @@ use crate::reading::{self, folded};
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
+pub(crate) use memories_core::date::days;
 use std::collections::{HashMap, HashSet};
 
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
@@ -169,14 +170,6 @@ const WEEKDAYS: [&str; 7] = [
     "saturday",
     "sunday",
 ];
-
-/// Days since 1970 of a day in the Gregorian calendar.
-pub(crate) fn days(year: i64, month: i64, day: i64) -> i64 {
-    // Years are counted from March.
-    let y = year - (month <= 2) as i64;
-    let of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    y * 365 + y.div_euclid(4) - y.div_euclid(100) + y.div_euclid(400) + of_year - 719_468
-}
 
 /// The seconds of a year, month or day, without the last one.
 fn date(text: &str) -> Option<(i64, i64)> {

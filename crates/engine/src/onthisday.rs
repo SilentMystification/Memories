@@ -2,6 +2,7 @@
 
 use crate::search::days;
 use memories_catalog::NO_DATE;
+pub(crate) use memories_core::date::civil;
 
 const DAY: i64 = 86_400;
 /// With fewer photos of that day, those of some days around it are shown too.
@@ -22,20 +23,6 @@ fn in_year(year: i64, month: i64, day: i64) -> i64 {
         day
     };
     days(year, month, day)
-}
-
-/// Year, month and day of a day since 1970.
-pub(crate) fn civil(day: i64) -> (i64, i64, i64) {
-    // The calendar repeats every 400 years. Counted from March on, so that a February 29 is
-    // the last day of a year. No loop, because damaged files can have any date.
-    let day = day.saturating_add(719_468);
-    let (era, day) = (day.div_euclid(146_097), day.rem_euclid(146_097));
-    let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
-    let day = day - (365 * year + year / 4 - year / 100);
-    let month = (5 * day + 2) / 153;
-    let of_month = day - (153 * month + 2) / 5 + 1;
-    let month = if month < 10 { month + 3 } else { month - 9 };
-    (year + era * 400 + (month <= 2) as i64, month, of_month)
 }
 
 /// For each photo, whether it was taken on this day in an earlier year. `today` is in days
