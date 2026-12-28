@@ -603,6 +603,36 @@ impl Coordinator {
         }
     }
 
+    /// Sends what was found for faces to the windows, if it is time.
+    pub(super) fn show_faces(&mut self) {
+        let waiting = self.looking + self.to_look.len();
+        let done = waiting == 0 && self.faces_after.is_none();
+        if is_due(self.faces_new, FACES_NEW, done) {
+            self.faces_new = 0;
+            self.people_due = true;
+            // Windows get the faces with the next scene.
+            self.layout_needed = true;
+        }
+    }
+
+    pub(super) fn show_texts(&mut self) {
+        let waiting = self.reading + self.to_read.len();
+        let done = waiting == 0 && self.texts_after.is_none();
+        if is_due(self.texts_new, TEXTS_NEW, done) {
+            self.texts_new = 0;
+            self.layout_needed = true;
+        }
+    }
+
+    pub(super) fn show_looks(&mut self) {
+        let waiting = self.seeing + self.to_see.len();
+        let done = waiting == 0 && self.looks_after.is_none();
+        if is_due(self.seen_new, TEXTS_NEW, done) {
+            self.seen_new = 0;
+            self.layout_needed = true;
+        }
+    }
+
     pub(super) fn submit(&self, work: Work, priority: Priority, rank: u32) -> Option<Ticket> {
         // Everything submitted here is limited well below the capacity, so this
         // fails only while shutting down.
@@ -772,5 +802,25 @@ impl Coordinator {
         if let Some(loading) = loading {
             self.loading.insert(key, loading);
         }
+    }
+}
+
+/// New results are told now and then while the work goes on, and at its end.
+fn is_due(new: usize, most: usize, done: bool) -> bool {
+    new >= most || done && new > 0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::is_due;
+
+    #[test]
+    fn what_is_new_is_told_at_the_end_in_any_order() {
+        // The last photo was done, but it was not known yet that no more come.
+        assert!(!is_due(1, 100, false));
+        // Then that answer arrives: it has to be told now, as no other photo will come.
+        assert!(is_due(1, 100, true));
+        assert!(!is_due(0, 100, true));
+        assert!(is_due(100, 100, false));
     }
 }

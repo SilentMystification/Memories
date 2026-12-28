@@ -257,19 +257,13 @@ impl Coordinator {
                     self.to_look.extend(photos);
                     self.faces_after = after;
                 }
+                // This answer can come after the last photo was done.
+                self.show_faces();
             }
             Command::FacesLooked(new) => {
                 self.looking = self.looking.saturating_sub(1);
                 self.faces_new += new as usize;
-                let done =
-                    self.looking == 0 && self.to_look.is_empty() && self.faces_after.is_none();
-                // Now and then while it goes on, and at the end.
-                if self.faces_new >= FACES_NEW || done && self.faces_new > 0 {
-                    self.faces_new = 0;
-                    self.people_due = true;
-                    // Windows get the faces with the next scene.
-                    self.layout_needed = true;
-                }
+                self.show_faces();
             }
             Command::TellFaces(faces, about) => self.tell_faces(&faces, &about),
             Command::GuessPeople => self.people_due = true,
@@ -298,16 +292,13 @@ impl Coordinator {
                     self.to_read.extend(photos);
                     self.texts_after = after;
                 }
+                // This answer can come after the last photo was done.
+                self.show_texts();
             }
             Command::TextRead => {
                 self.reading -= 1;
                 self.texts_new += 1;
-                let done = self.reading == 0 && self.to_read.is_empty();
-                // Now and then while it goes on, and at the end.
-                if self.texts_new >= TEXTS_NEW || done && self.texts_after.is_none() {
-                    self.texts_new = 0;
-                    self.layout_needed = true;
-                }
+                self.show_texts();
             }
             Command::ForgetTexts => {
                 // Or they would be read again at once.
@@ -362,15 +353,13 @@ impl Coordinator {
                     self.to_see.extend(photos);
                     self.looks_after = after;
                 }
+                // This answer can come after the last photo was done.
+                self.show_looks();
             }
             Command::PhotoSeen => {
                 self.seeing -= 1;
                 self.seen_new += 1;
-                let done = self.seeing == 0 && self.to_see.is_empty();
-                if self.seen_new >= TEXTS_NEW || done && self.looks_after.is_none() {
-                    self.seen_new = 0;
-                    self.layout_needed = true;
-                }
+                self.show_looks();
             }
             Command::ForgetLooks => {
                 // Or they would be looked at again at once.
