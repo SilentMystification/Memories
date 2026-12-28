@@ -69,6 +69,8 @@ enum UserEvent {
     Problem(String),
     /// The user has decided whether this app may see the photos.
     Answered,
+    /// A library to open, and whether in a window of its own.
+    OpenLibrary(PathBuf, bool),
     /// The graphics card that draws has stopped working, with what the driver says.
     CardLost(String),
 }
@@ -79,6 +81,10 @@ pub struct Library {
     pub folder: PathBuf,
     /// It is not there.
     pub missing: bool,
+    /// Another program has it open.
+    pub busy: bool,
+    /// Keeps it for this program.
+    pub held: Option<Arc<place::Held>>,
     /// The folder that the system has for this app, if the user can choose another.
     pub usual: Option<PathBuf>,
 }
@@ -549,7 +555,7 @@ impl App {
         let folders = std::mem::take(&mut self.folders);
         let (album, proxy) = (platform::album(), self.proxy.clone());
         let make = move || {
-            let engine = if library.missing {
+            let engine = if library.missing || library.busy {
                 Engine::idle()
             } else {
                 start_engine(&library.folder, album, &proxy)
@@ -708,6 +714,12 @@ impl App {
                         let _ = proxy.send_event(UserEvent::Library(path));
                     });
                 }
+                Action::OpenLibrary { new_window } => {
+                    let proxy = self.proxy.clone();
+                    platform::pick_folder(&window, move |path| {
+                        let _ = proxy.send_event(UserEvent::OpenLibrary(path, new_window));
+                    });
+                }
                 Action::PickPlace => {
                     let proxy = self.proxy.clone();
                     platform::pick_folder(&window, move |path| {
@@ -785,7 +797,9 @@ fn share(gpu: &Gpu, engine: Engine, format: wgpu::TextureFormat, library: &Libra
         shared.set_place(library.folder.clone());
     }
     let missing = Absence::Missing(library.folder.clone());
-    shared.set_absence(library.missing.then_some(missing));
+    let busy = Absence::InUse(library.folder.clone());
+    let absence = library.missing.then_some(missing);
+    shared.set_absence(absence.or(library.busy.then_some(busy)));
     shared
 }
 
@@ -796,7 +810,7 @@ impl Running {
             .library
             .usual
             .as_ref()
-            .filter(|_| !self.library.missing)
+            .filter(|_| !self.library.missing && !self.library.busy)
         else {
             return;
         };
@@ -829,12 +843,56 @@ impl Running {
     }
 
     fn open_library(&mut self, folder: PathBuf) {
+        // The one that is open stays taken. Another one is taken first.
+        let mut before = None;
+        if folder != self.library.folder || self.library.held.is_none() {
+            let Ok(held) = place::claim(&folder) else {
+                return self.say("This library is open in another window".into());
+            };
+            before = self.library.held.replace(Arc::new(held));
+        }
         (self.library.folder, self.library.missing) = (folder, false);
+        self.library.busy = false;
         let album = platform::album();
         let engine = start_engine(&self.library.folder, album, &self.proxy);
         let old = self.exchange(engine);
-        std::thread::spawn(move || drop(old));
+        std::thread::spawn(move || {
+            drop(old);
+            // Only once nothing writes to it any more.
+            drop(before);
+        });
         self.remember_place();
+    }
+
+    /// The user has picked a library to open, or an empty folder for a new one. Nothing
+    /// is taken along from the present one.
+    fn library_to_open(&mut self, picked: &Path, new_window: bool) {
+        let folders = self.shared.folders().iter();
+        let photos: Vec<PathBuf> = folders.map(|f| f.path.clone()).collect();
+        let folder = match place::choose(picked, &photos) {
+            Ok(folder) => folder,
+            Err(problem) => return self.say(problem),
+        };
+        if folder == self.library.folder && self.library.held.is_some() {
+            return self.say("This library is open already".into());
+        }
+        if !new_window {
+            return self.open_library(folder);
+        }
+        if place::claim(&folder).is_err() {
+            return self.say("This library is open in another window".into());
+        }
+        let Some(program) = crate::program() else {
+            return;
+        };
+        let started = std::process::Command::new(program)
+            .arg("--data-dir")
+            .arg(&folder)
+            .spawn();
+        if let Err(error) = started {
+            self.shared
+                .report_problem(&format!("A second window cannot be started: {error}"));
+        }
     }
 
     /// The user has picked a folder for the library. Opens the one that is there, or
@@ -1611,6 +1669,9 @@ impl ApplicationHandler<UserEvent> for App {
                 }
             }
             UserEvent::Place(path) => running.place_picked(&path),
+            UserEvent::OpenLibrary(path, new_window) => {
+                running.library_to_open(&path, new_window);
+            }
             UserEvent::Copied(folder, share) => {
                 running
                     .shared

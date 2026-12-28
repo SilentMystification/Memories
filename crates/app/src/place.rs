@@ -2,9 +2,12 @@
 //! thumbnails. Usually in the folder that the system has for data of applications. If
 //! it is somewhere else, a file in that folder says where.
 
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 const NOTE: &str = "library.txt";
 /// A folder with this file holds a library.
@@ -24,6 +27,112 @@ pub enum Place {
 pub fn has_library(folder: &Path) -> bool {
     folder.join(CATALOG).is_file()
 }
+
+/// Held for as long as this program has the library open.
+const IN_USE: &str = "in-use.lock";
+/// Says which computer has it open.
+const HOLDER: &str = "in-use.txt";
+/// How often that is written again, and after which time without it the computer is
+/// taken to be gone, such as after a crash.
+const REFRESH: Duration = Duration::from_secs(30);
+const STALE: Duration = Duration::from_secs(180);
+
+/// Takes the library for this program, so that no second one writes to it. Two things
+/// keep it: a lock of the system on a file, which ends with the program however it ends,
+/// and a note with the name of the computer, for folders that several computers share and
+/// where such locks cannot be relied on.
+pub fn claim(folder: &Path) -> Result<Held, InUse> {
+    claim_as(folder, &this_computer())
+}
+
+fn claim_as(folder: &Path, computer: &str) -> Result<Held, InUse> {
+    let _ = fs::create_dir_all(folder);
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join(IN_USE));
+    // A folder that cannot be written to fails in a clearer way later.
+    let file = file.ok();
+    let locked = match file.as_ref().map(File::try_lock) {
+        Some(Err(TryLockError::WouldBlock)) => return Err(InUse),
+        Some(Ok(())) => true,
+        // Some network drives cannot lock.
+        Some(Err(TryLockError::Error(_))) | None => false,
+    };
+    let note = folder.join(HOLDER);
+    let holder = match locked {
+        // On this computer the lock says it all.
+        true => computer.to_owned(),
+        false => format!("{computer} {}", std::process::id()),
+    };
+    if let Ok(other) = fs::read_to_string(&note) {
+        let theirs = other.trim();
+        let ours = theirs == computer || theirs.starts_with(&format!("{computer} "));
+        let same = theirs == holder || locked && ours;
+        let age = fs::metadata(&note).and_then(|m| m.modified());
+        // A time ahead of ours is as fresh as can be: clocks of computers differ.
+        let fresh = age.is_ok_and(|at| at.elapsed().map_or(true, |age| age < STALE));
+        if !same && fresh {
+            return Err(InUse);
+        }
+    }
+    Ok(Held::new(file, note, holder))
+}
+
+fn this_computer() -> String {
+    let name = ["COMPUTERNAME", "HOSTNAME"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok());
+    // Without a name, only the lock can tell.
+    name.unwrap_or_else(|| "this computer".into())
+}
+
+/// Keeps a library for this program until it is dropped.
+pub struct Held {
+    /// Closed last, which ends the lock.
+    _file: Option<File>,
+    note: PathBuf,
+    /// Ends the thread that keeps the note fresh.
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Held {
+    fn new(file: Option<File>, note: PathBuf, holder: String) -> Self {
+        let _ = fs::write(&note, &holder);
+        let (stop, stopped) = channel::<()>();
+        let written = note.clone();
+        // It sleeps nearly all the time, and writes from here so that the window never
+        // waits for a slow drive.
+        let thread = std::thread::Builder::new().name("library note".into());
+        let thread = thread.spawn(move || {
+            while stopped.recv_timeout(REFRESH) == Err(RecvTimeoutError::Timeout) {
+                let _ = fs::write(&written, &holder);
+            }
+        });
+        Self {
+            _file: file,
+            note,
+            stop: Some(stop),
+            thread: thread.ok(),
+        }
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        drop(self.stop.take());
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+        let _ = fs::remove_file(&self.note);
+    }
+}
+
+/// Another program has the library open.
+#[derive(Debug, PartialEq, Eq)]
+pub struct InUse;
 
 /// `usual` is the folder of the system.
 pub fn find(usual: &Path) -> Place {
@@ -183,5 +292,37 @@ mod tests {
         fs::write(broken.join("thumbs"), b"a file where a folder should be").unwrap();
         assert!(copy(&from, &broken, &mut |_| ()).is_err());
         assert!(!has_library(&broken));
+    }
+
+    #[test]
+    fn a_library_is_taken_by_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("library");
+        let first = claim(&folder).unwrap();
+        assert!(claim(&folder).is_err());
+        drop(first);
+        assert!(!folder.join(HOLDER).exists());
+        assert!(claim(&folder).is_ok());
+    }
+
+    #[test]
+    fn another_computer_keeps_a_shared_library_while_its_note_is_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_owned();
+        // As if the lock of the other computer could not be seen from here.
+        fs::write(folder.join(HOLDER), "Elsewhere").unwrap();
+        assert!(claim_as(&folder, "Here").is_err());
+        // Long ago: it has crashed, or the note was copied along.
+        let note = File::options()
+            .write(true)
+            .open(folder.join(HOLDER))
+            .unwrap();
+        note.set_modified(std::time::SystemTime::now() - 2 * STALE)
+            .unwrap();
+        drop(note);
+        assert!(claim_as(&folder, "Here").is_ok());
+        // Left by this computer, the lock decides.
+        fs::write(folder.join(HOLDER), "Here").unwrap();
+        assert!(claim_as(&folder, "Here").is_ok());
     }
 }

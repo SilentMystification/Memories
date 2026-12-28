@@ -179,6 +179,10 @@ pub enum Action {
     PickLibrary,
     /// Ask for a folder for the library itself.
     PickPlace,
+    /// Ask for a library to open, or an empty folder for a new one.
+    OpenLibrary {
+        new_window: bool,
+    },
     /// Look again for the library where it was.
     FindPlace,
     /// Begin a new library in the usual place.

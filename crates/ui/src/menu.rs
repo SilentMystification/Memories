@@ -65,6 +65,13 @@ pub enum Choice {
     Slides(u32),
     /// Any photo of this group.
     Random(u32),
+    OpenLibrary {
+        new_window: bool,
+    },
+    UsualLibrary,
+    BackUp,
+    Rescan,
+    FindDuplicates,
     /// Everything that can be said about a photo, or all chosen ones.
     Metadata(usize),
     /// Where the photo was taken.
@@ -193,6 +200,12 @@ const EXPORT: Id = crate::widgets::Id(956);
 const KEYWORDS: Id = crate::widgets::Id(960);
 pub const SLIDES: Id = crate::widgets::Id(1730);
 pub const RANDOM: Id = crate::widgets::Id(1790);
+pub const OPEN_LIBRARY: Id = crate::widgets::Id(3340);
+pub const SECOND_WINDOW: Id = crate::widgets::Id(3341);
+pub const USUAL_LIBRARY: Id = crate::widgets::Id(3342);
+pub const BACK_UP: Id = crate::widgets::Id(3343);
+pub const RESCAN: Id = crate::widgets::Id(3344);
+pub const DUPLICATES: Id = crate::widgets::Id(3345);
 pub const METADATA: Id = crate::widgets::Id(1791);
 pub const ON_MAP: Id = crate::widgets::Id(1731);
 pub const SORT: Id = crate::widgets::Id(1732);
@@ -260,6 +273,44 @@ impl Menu {
             fixed: false,
             fade: Fade::new(OPENING),
         })
+    }
+
+    /// What concerns the whole program and library. `usual` if there is a usual library
+    /// to go back to.
+    pub fn of_program(at: Point, usual: bool) -> Self {
+        let mut entries = Vec::new();
+        let mut add = |id, label: &str, choice| {
+            entries.push(Entry::Button(id, label.to_owned(), choice));
+        };
+        let open = |new_window| Choice::OpenLibrary { new_window };
+        add(OPEN_LIBRARY, "Open or create a library…", open(false));
+        add(
+            SECOND_WINDOW,
+            "Open a library in a second window…",
+            open(true),
+        );
+        if usual {
+            add(
+                USUAL_LIBRARY,
+                "Open the usual library",
+                Choice::UsualLibrary,
+            );
+        }
+        add(BACK_UP, "Back up the library now", Choice::BackUp);
+        add(RESCAN, "Look for new and changed files", Choice::Rescan);
+        add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
+        Self {
+            at,
+            area: Rect::default(),
+            photo: None,
+            group: None,
+            many: 0,
+            entries,
+            page: 0,
+            offers: [false; 3],
+            fixed: true,
+            fade: Fade::new(OPENING),
+        }
     }
 
     /// Asks which of these files to copy.

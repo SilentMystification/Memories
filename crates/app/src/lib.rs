@@ -203,6 +203,10 @@ fn open(arguments: Arguments) -> Result<(), String> {
     ));
     let result = match &arguments.screenshot {
         Some(_) if missing => Err(format!("there is no library in {}", data_dir.display())),
+        // It reads and writes the library like the window does.
+        Some(_) if place::claim(&data_dir).is_err() => {
+            Err(format!("{} is open already", data_dir.display()))
+        }
         Some(file) => screenshot::run(
             data_dir,
             arguments.folders,
@@ -212,11 +216,7 @@ fn open(arguments: Arguments) -> Result<(), String> {
             &arguments.keys,
         ),
         None => window::run(
-            window::Library {
-                folder: data_dir,
-                missing,
-                usual,
-            },
+            claimed(data_dir, missing, usual),
             arguments.folders,
             arguments.dropped,
             arguments.one_window,
@@ -224,6 +224,28 @@ fn open(arguments: Arguments) -> Result<(), String> {
     };
     memories_log::flush();
     result
+}
+
+/// Takes the library for this program, if no other has it.
+fn claimed(folder: PathBuf, missing: bool, usual: Option<PathBuf>) -> window::Library {
+    let mut claim = None;
+    if !missing {
+        // A program that starts itself again may still hold it for a moment.
+        for _ in 0..15 {
+            claim = Some(place::claim(&folder));
+            if claim.as_ref().is_some_and(Result::is_ok) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+    window::Library {
+        folder,
+        missing,
+        busy: claim.as_ref().is_some_and(Result::is_err),
+        held: claim.and_then(Result::ok).map(std::sync::Arc::new),
+        usual,
+    }
 }
 
 /// Runs the app. Ends the process if that fails.

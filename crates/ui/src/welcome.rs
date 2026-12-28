@@ -26,6 +26,7 @@ pub const LIGHTROOM: Id = crate::widgets::Id(907);
 pub const PLACE: Id = crate::widgets::Id(5001);
 pub const AGAIN: Id = crate::widgets::Id(1121);
 pub const NEW: Id = crate::widgets::Id(1122);
+pub const OPEN: Id = crate::widgets::Id(1123);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Start {
@@ -36,6 +37,8 @@ pub enum Start {
     Done,
     /// Choose where the library is.
     Place,
+    /// Open a library that exists, or begin one in an empty folder.
+    Open,
     /// Look for the missing library again.
     Again,
     /// Go on without the missing one.
@@ -134,13 +137,17 @@ pub fn draw(
         ),
         (
             place.is_some(),
-            button(
-                PLACE,
-                None,
-                "Change the library folder…",
-                false,
-                Start::Place,
-            ),
+            // A new user has no library to move, but may have one from before.
+            match known.is_empty() {
+                true => button(OPEN, None, "Open an existing library…", false, Start::Open),
+                false => button(
+                    PLACE,
+                    None,
+                    "Change the library folder…",
+                    false,
+                    Start::Place,
+                ),
+            },
         ),
         (
             !known.is_empty(),
@@ -201,6 +208,18 @@ pub fn draw_absence(
                 button(PLACE, "Find the library…", true, Start::Place),
                 button(AGAIN, "Try again", false, Start::Again),
                 button(NEW, "Start a new library", false, Start::New),
+            ],
+        ),
+        Absence::InUse(path) => (
+            "This library is already open",
+            [
+                format!("Another window of Memories has {}", path.display()),
+                "Close that one and try again, or open another library here.".into(),
+                String::new(),
+            ],
+            vec![
+                button(OPEN, "Open or create another library…", true, Start::Open),
+                button(AGAIN, "Try again", false, Start::Again),
             ],
         ),
         Absence::Copying(path, share) => (

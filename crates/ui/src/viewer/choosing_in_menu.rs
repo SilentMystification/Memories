@@ -29,6 +29,13 @@ impl Viewer {
             }
             Choice::SlidesChosen(_) => self.start_usual_show(shared),
             Choice::Random(index) => self.open_random(Some(index)),
+            Choice::OpenLibrary { new_window } => {
+                self.actions.push(Action::OpenLibrary { new_window });
+            }
+            Choice::UsualLibrary => self.actions.push(Action::NewPlace),
+            Choice::BackUp => shared.engine.back_up(),
+            Choice::Rescan => shared.rescan(),
+            Choice::FindDuplicates => shared.engine.find_duplicates(),
             Choice::Metadata(index) => self.open_metadata(index),
             Choice::Slides(index) => {
                 let group = &self.scene.layout.groups[index as usize];

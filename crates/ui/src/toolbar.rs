@@ -30,6 +30,7 @@ pub const SLIDES: Id = crate::widgets::Id(4310);
 pub const MAP: Id = crate::widgets::Id(4311);
 pub const SORT: Id = crate::widgets::Id(4312);
 pub const RANDOM: Id = crate::widgets::Id(4313);
+pub const MORE: Id = crate::widgets::Id(4314);
 /// One for each of [`Way::ALL`], and then what else there is below the button.
 const WAYS: Id = crate::widgets::Id(4320);
 const MINUS: Id = crate::widgets::Id(4324);
@@ -122,6 +123,8 @@ pub enum Tool {
     Resolve,
     Help,
     Settings,
+    /// Asks what else to do with the program and library, in a menu at this place.
+    More(Point),
 }
 
 pub struct Toolbar<'a> {
@@ -287,6 +290,15 @@ impl Toolbar<'_> {
             if !phone && question.x >= x && self.help {
                 ui.outline(question);
             }
+            let more = Rect::new(question.x - step, question.y, target, target);
+            if !phone
+                && more.x >= x
+                && ui
+                    .called("Library and program")
+                    .icon_button(MORE, more, Icon::More)
+            {
+                tool = Some(Tool::More([more.x, more.y + target]));
+            }
         }
 
         let ways = chooser.filter(|_| self.grown > 0.01);
@@ -294,7 +306,7 @@ impl Toolbar<'_> {
 
         // Beside the buttons, or below them if the window is narrow.
         let start = x + 4.0 * s;
-        let end = middle.unwrap_or(question.x - margin);
+        let end = middle.unwrap_or(question.x - step - margin);
         let beside = end - margin - start;
         let mut line = if beside >= LINE[1] * s {
             Rect::new(start, top, beside.min(LINE[0] * s), target)

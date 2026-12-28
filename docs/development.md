@@ -160,6 +160,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | While sorting: pick, reject | buttons, or swipe up and down | buttons | P or up; X or down |
 | While sorting: stars, or into a group | buttons | buttons | 1 to 5; 1 to 9 after "Groups"; G for another group |
 | While sorting: another photo; real pixels | swipe sideways; double tap or two fingers | buttons; double click or wheel | left and right; Enter |
+| Open or create another library, also in a second window; back up, rescan, find duplicates | the button with three dots | the same | Tab to it |
 | Import: a folder, single files, a Lightroom catalog, or a connected phone, camera or card | the import button, then the source | the same | Ctrl+I |
 | Import from a camera or memory card | a card asks when it is connected: once, always, or ignore. Devices can be forgotten in the settings | the same | Tab to the card |
 | Photos on a map | the button with a pin in wide windows, "Photos on the map" in the settings, or "Show on the map" in the menu of a photo | the same | F6, W |
@@ -194,6 +195,8 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.
+
+**One library, one program.** While a library is open, the program holds a lock on `in-use.lock` in its folder, and keeps `in-use.txt` there with the name of the computer, written again every 30 seconds. A second window of the program asks for another library. A note of another computer counts for three minutes after it was last written. Versions from before 2026-12 do neither.
 
 ## The debug overlay
 F3, or the last switch in the settings, shows numbers at the bottom left of all windows. They are new once a second. Nothing is measured while it is off, and it is off after every start.

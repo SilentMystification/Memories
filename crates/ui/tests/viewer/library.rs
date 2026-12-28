@@ -572,3 +572,28 @@ fn import_asks_where_the_photos_come_from() {
         }
     }
 }
+
+#[test]
+fn another_library_is_opened_from_the_menu_or_when_this_one_is_taken() {
+    /// From toolbar.rs, menu.rs and welcome.rs.
+    const MORE: u64 = 4314;
+    const OPEN_LIBRARY: u64 = 3340;
+    const SECOND_WINDOW: u64 = 3341;
+    const OPEN: u64 = 1123;
+    let Some(mut test) = Test::new() else { return };
+    for (kind, entry, new_window) in [(Mouse, OPEN_LIBRARY, false), (Touch, SECOND_WINDOW, true)] {
+        test.tap_control(kind, MORE);
+        test.rest();
+        test.viewer.take_actions();
+        test.tap_control(kind, entry);
+        let open = Action::OpenLibrary { new_window };
+        assert_eq!(test.viewer.take_actions(), [open]);
+        test.rest();
+    }
+    let taken = memories_ui::Absence::InUse("elsewhere".into());
+    test.shared.set_absence(Some(taken));
+    test.rest();
+    test.tap_control(Touch, OPEN);
+    let open = Action::OpenLibrary { new_window: false };
+    assert_eq!(test.viewer.take_actions(), [open]);
+}

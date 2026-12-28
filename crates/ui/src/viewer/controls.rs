@@ -39,6 +39,10 @@ impl Viewer {
             Tool::Help => self.toggle_help(),
             Tool::Timeline => self.toggle_timeline(shared),
             Tool::Settings => self.toggle_settings(),
+            Tool::More(at) => {
+                self.close_panels();
+                self.menu = Some(Menu::of_program(at, shared.place.is_some()));
+            }
         }
     }
 
@@ -92,6 +96,7 @@ impl Viewer {
             ui.finish();
             self.actions.extend(start.and_then(|start| match start {
                 Start::Place => Some(Action::PickPlace),
+                Start::Open => Some(Action::OpenLibrary { new_window: false }),
                 Start::Again => Some(Action::FindPlace),
                 Start::New => Some(Action::NewPlace),
                 _ => None,
@@ -377,6 +382,9 @@ impl Viewer {
                 Some(Start::Lightroom) => self.actions.push(Action::PickLightroom),
                 Some(Start::Done) => self.setup = false,
                 Some(Start::Place) => self.actions.push(Action::PickPlace),
+                Some(Start::Open) => {
+                    self.actions.push(Action::OpenLibrary { new_window: false });
+                }
                 Some(Start::Again | Start::New) => {}
             }
         }

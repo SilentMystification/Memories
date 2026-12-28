@@ -37,6 +37,8 @@ const DOWNLOAD: u64 = 200;
 pub enum Absence {
     /// It is no longer where it was.
     Missing(PathBuf),
+    /// Another program has it open.
+    InUse(PathBuf),
     /// It is copied to this folder, and how much of it is done.
     Copying(PathBuf, f64),
     /// It goes back to a backup.
