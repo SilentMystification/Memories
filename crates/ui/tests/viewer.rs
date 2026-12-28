@@ -7545,13 +7545,30 @@ impl Test {
     /// More photos, each taken at this latitude and longitude.
     fn add_places(&mut self, all: &[[f64; 2]]) {
         let before = self.viewer.scene().base.len();
+        // Test pictures differ by a shift of their colors. With a small one, two are the same
+        // picture for the program, which shows them as one once it has compared them.
+        let shift = |seed: u64| memories_testkit::Rng(seed).below(256) as i64;
+        let mut used: Vec<i64> = (0..9).map(shift).collect();
+        let mut apart = move |seed: &u64| {
+            let new = shift(*seed);
+            let near =
+                |old: &i64| (new - old).rem_euclid(256).min((old - new).rem_euclid(256)) < 16;
+            let free = !used.iter().any(near);
+            used.extend(free.then_some(new));
+            free
+        };
+        // Those that are there have the first ones.
+        let seeds: Vec<u64> = (2000..)
+            .filter(|seed| apart(seed))
+            .take(before - 9 + all.len())
+            .collect();
         for (i, at) in all.iter().enumerate() {
             // Those of the same minute could be taken for a burst.
             let taken = format!("2022:07:{:02} 10:00:00", i + 1);
             let file = jpeg(&JpegSpec {
                 width: 900,
                 height: 600,
-                seed: 2000 + (before + i) as u64,
+                seed: seeds[before - 9 + i],
                 exif: Some(Exif {
                     make: "Test",
                     model: "One",

@@ -18,7 +18,7 @@ git push origin --delete claude/clean-up claude/consolidate-progress claude/debu
 - Writing corrected dates into files and putting the old ones back (copies first).
 - The new start after a lost graphics card.
 
-**Needs a real graphics card or other programs:** lag while zooming into videos, speed of HEIC and RAW, Lightroom looks (a test catalog), wireless sync with Android and iOS.
+**Better on a real machine** (the user agreed to leave these for it): lag while zooming into videos (also JPEG videos), speed of HEIC, RAW developed by shaders, search by content on the graphics card, Lightroom looks (a test catalog), wireless sync with Android and iOS.
 
 ## Next: 2026-12-27, evening, from the laptop to the cloud
 The session on the laptop has ended. Everything it finished is in `main`, also videos that stay on the graphics card. Begin from `main`.
