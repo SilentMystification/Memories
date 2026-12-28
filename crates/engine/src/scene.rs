@@ -131,6 +131,135 @@ pub struct Scene {
     pub epoch: u32,
     /// In days since 1970, for the searches.
     pub today: i64,
+    /// What the next one can use again.
+    pub made: Option<Arc<Made>>,
+}
+
+/// What takes long with many photos, and stays the same while no file changes: a keyword, a
+/// group or a note changes nothing of it. Kept with what it was made from, and used again only
+/// for exactly that. To hold on to `from` also keeps it from being changed in place.
+#[derive(Debug)]
+pub struct Made {
+    copies: Arc<Copies>,
+    series: Arc<Series>,
+}
+
+/// One photo of each picture that has several files.
+#[derive(Debug)]
+struct Copies {
+    from: Arc<Columns>,
+    folders: Vec<Folder>,
+    /// Those of the folders that are not hidden.
+    shown: Vec<u32>,
+    once: Vec<u32>,
+    versions: HashMap<u32, Vec<u32>>,
+    /// `from`, with what the best version of a picture has borrowed from the others.
+    photos: Arc<Columns>,
+}
+
+impl Copies {
+    fn of(snapshot: Snapshot, last: Option<&Scene>) -> (Snapshot, Arc<Self>) {
+        let known = last
+            .and_then(|last| last.made.as_ref())
+            .map(|made| &made.copies);
+        let same = |known: &&Arc<Self>| {
+            Arc::ptr_eq(&known.from, &snapshot.photos) && known.folders[..] == snapshot.folders[..]
+        };
+        if let Some(known) = known.filter(same) {
+            let mut snapshot = snapshot;
+            snapshot.photos = known.photos.clone();
+            return (snapshot, known.clone());
+        }
+        let shown = snapshot.shown();
+        let (once, versions) = without_copies(&snapshot, &shown);
+        let from = snapshot.photos.clone();
+        let folders = snapshot.folders.iter().cloned().collect();
+        let snapshot = with_borrowed_facts(snapshot, &versions);
+        let copies = Self {
+            from,
+            folders,
+            shown,
+            once,
+            versions,
+            photos: snapshot.photos.clone(),
+        };
+        (snapshot, Arc::new(copies))
+    }
+}
+
+/// Exposure series and bursts among the photos that are shown, and the numbers of those.
+#[derive(Debug)]
+struct Series {
+    copies: Arc<Copies>,
+    /// What it was made from.
+    shown: Vec<u32>,
+    marks: Arc<HashMap<PhotoId, Mark>>,
+    bursts_wanted: bool,
+    all: bool,
+    numbers: Numbers,
+    /// Without the photos that another one stands for, which are `others`.
+    once: Vec<u32>,
+    others: HashSet<u32>,
+    brackets: Brackets,
+    bursts: HashMap<PhotoId, Vec<PhotoId>>,
+}
+
+impl Series {
+    fn of(
+        copies: &Arc<Copies>,
+        shown: Vec<u32>,
+        marks: &Arc<HashMap<PhotoId, Mark>>,
+        (bursts_wanted, all): (bool, bool),
+        last: Option<&Scene>,
+    ) -> Arc<Self> {
+        let known = last
+            .and_then(|last| last.made.as_ref())
+            .map(|made| &made.series);
+        let same = |known: &&Arc<Self>| {
+            Arc::ptr_eq(&known.copies, copies)
+                && (known.bursts_wanted, known.all) == (bursts_wanted, all)
+                && known.shown == shown
+                && known.marks == *marks
+        };
+        if let Some(known) = known.filter(same) {
+            return known.clone();
+        }
+        let photos = &copies.photos;
+        let step = scope("layout: numbers").of(shown.len());
+        let numbers = Numbers::count(photos, &shown, &copies.versions, marks);
+        drop(step);
+        let _scope = scope("layout: series").of(shown.len());
+        let mut once = shown.clone();
+        // Always, because each photo of a series is only a part of the picture.
+        let mut close = match all {
+            true => Vec::new(),
+            false => brackets::close_ones(photos, &once, BURST_GAP),
+        };
+        let (brackets, mut others) = match all {
+            true => Default::default(),
+            false => without_brackets(photos, &mut once, &close, marks),
+        };
+        let bursts = if bursts_wanted && !all {
+            brackets::hide(&mut close, &others);
+            let (bursts, more) = without_bursts(photos, &mut once, &close, (marks, &brackets));
+            others.extend(more);
+            bursts
+        } else {
+            Default::default()
+        };
+        Arc::new(Self {
+            copies: copies.clone(),
+            shown,
+            marks: marks.clone(),
+            bursts_wanted,
+            all,
+            numbers,
+            once,
+            others,
+            brackets,
+            bursts,
+        })
+    }
 }
 
 impl Scene {
@@ -548,11 +677,10 @@ pub(crate) fn build(
     } = request;
     let duplicates = duplicates.as_deref().map(Vec::as_slice);
     let step = scope("layout: versions").of(snapshot.photos.len());
-    let shown = snapshot.shown();
-    let (once, versions) = without_copies(&snapshot, &shown);
-    let snapshot = with_borrowed_facts(snapshot, &versions);
+    let (snapshot, copies) = Copies::of(snapshot, last.as_deref());
+    let (shown, mut once, versions) = (&copies.shown, copies.once.clone(), &copies.versions);
     let photos = Arc::clone(&snapshot.photos);
-    let best = best_versions(&versions);
+    let best = best_versions(versions);
     let used = || {
         let views = views.iter().flat_map(|(_, view)| &view.criteria);
         criteria.iter().chain(views)
@@ -589,7 +717,6 @@ pub(crate) fn build(
     let marks = Arc::new(marks(facts, &best));
     drop(step);
     let searching = !all && !search.trim().is_empty();
-    let mut once = once;
     let step = scope("layout: timeline").of(once.len());
     let mut timeline = Timeline::count(&photos, &once);
     drop(step);
@@ -604,28 +731,10 @@ pub(crate) fn build(
         let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
         once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));
     }
-    let step = scope("layout: numbers").of(once.len());
-    let numbers = Numbers::count(&photos, &once, &versions, &marks);
-    drop(step);
-    let step = scope("layout: series").of(once.len());
-    // Always, because each photo of a series is only a part of the picture.
-    let mut close = match all {
-        true => Vec::new(),
-        false => brackets::close_ones(&photos, &once, BURST_GAP),
-    };
-    let (brackets, mut others) = match all {
-        true => Default::default(),
-        false => without_brackets(&photos, &mut once, &close, &marks),
-    };
-    let bursts = if bursts && !all {
-        brackets::hide(&mut close, &others);
-        let (bursts, more) = without_bursts(&photos, &mut once, &close, (&marks, &brackets));
-        others.extend(more);
-        bursts
-    } else {
-        Default::default()
-    };
-    drop(step);
+    let series = Series::of(&copies, once, &marks, (bursts, all), last.as_deref());
+    let (once, others) = (&series.once, &series.others);
+    let (numbers, brackets) = (series.numbers, series.brackets.clone());
+    let bursts = series.bursts.clone();
     let finish = |scene: &mut Scene| {
         scene.spacing = spacing;
         scene.places = located.clone();
@@ -643,14 +752,14 @@ pub(crate) fn build(
         None if searching => Default::default(),
         None => {
             let other = (&fields[..], &*located, &trip_keys[..]);
-            arranged = Sum::of(&photos, other, &once, &criteria, spacing);
+            arranged = Sum::of(&photos, other, once, &criteria, spacing);
             match last.as_ref().filter(|last| last.arranged == arranged) {
                 Some(last) => last.layout.clone(),
                 None => {
                     let whole = whole();
                     let mut input = whole.photos(&fields, &located, &trip_keys);
                     let copies = versions.values().flat_map(|rows| &rows[1..]);
-                    let mut copies: Vec<u32> = copies.chain(&others).copied().collect();
+                    let mut copies: Vec<u32> = copies.chain(others.iter()).copied().collect();
                     copies.sort_unstable();
                     input.copies = &copies;
                     // The user waits for it.
@@ -659,7 +768,7 @@ pub(crate) fn build(
                         Some(crew) => crew.split(count, run),
                         None => (0..count).for_each(run),
                     };
-                    let all = layout_with(input, &once, &criteria, slots, places, share, run);
+                    let all = layout_with(input, once, &criteria, slots, places, share, run);
                     Arc::new(all)
                 }
             }
@@ -667,7 +776,7 @@ pub(crate) fn build(
         Some(sets) => {
             let whole = whole();
             let input = whole.photos(&fields, &located, &trip_keys);
-            Arc::new(duplicate_layout(input, &shown, sets, share))
+            Arc::new(duplicate_layout(input, shown, sets, share))
         }
     };
     drop(step);
@@ -675,7 +784,7 @@ pub(crate) fn build(
     let views = views
         .iter()
         .map(|(id, view)| {
-            let mut scene = view_scene(facts, &shown, &best, view, (epoch, None), spacing);
+            let mut scene = view_scene(facts, shown, &best, view, (epoch, None), spacing);
             finish(&mut scene);
             (*id, Arc::new(scene))
         })
@@ -696,7 +805,7 @@ pub(crate) fn build(
         })
         .map(|row| photos.id[row])
         .collect();
-    let unchecked = unchecked(&photos, &shown, &versions)
+    let unchecked = unchecked(&photos, shown, versions)
         .filter(|&row| !offline.iter().any(|f| f.id == photos.folder[row]))
         .map(|row| photos.id[row])
         .collect();
@@ -711,7 +820,7 @@ pub(crate) fn build(
         };
         view_scene(
             facts,
-            &shown,
+            shown,
             &best,
             &found,
             (epoch, Some(&timeline)),
@@ -739,9 +848,13 @@ pub(crate) fn build(
     scene.numbers = numbers;
     scene.bursts = bursts;
     scene.brackets = brackets;
+    scene.made = Some(Arc::new(Made {
+        copies: copies.clone(),
+        series: series.clone(),
+    }));
     if !all {
-        scene.add_troubles(&versions);
-        scene = scene.with_versions(versions);
+        scene.add_troubles(versions);
+        scene = scene.with_versions(versions.clone());
     }
     Built {
         scene,
@@ -1404,6 +1517,7 @@ fn assemble(
         duplicates: duplicates.is_some(),
         epoch,
         today: 0,
+        made: None,
     }
 }
 
@@ -1576,6 +1690,54 @@ mod tests {
     }
     use memories_catalog::{shot_name, Kind};
     use memories_testkit::Rng;
+
+    /// A keyword changes nothing of what takes long. A file, a hidden folder or a star does.
+    #[test]
+    fn copies_and_series_are_used_again_only_while_nothing_of_them_changes() {
+        let mut snapshot = library(300);
+        snapshot.folders = Arc::new(vec![Folder {
+            id: FolderId(1),
+            path: "photos".into(),
+            enabled: true,
+            offline: false,
+            only: None,
+            volume: None,
+        }]);
+        let marks = Arc::new(HashMap::new());
+        let make = |snapshot: Snapshot, marks: &Arc<_>, bursts, last: Option<&Scene>| {
+            let (_, copies) = Copies::of(snapshot, last);
+            let series = Series::of(&copies, copies.once.clone(), marks, (bursts, false), last);
+            Scene {
+                made: Some(Arc::new(Made { copies, series })),
+                ..Default::default()
+            }
+        };
+        let first = make(snapshot.clone(), &marks, true, None);
+        let again = |scene: &Scene| {
+            let (new, old) = (scene.made.as_ref().unwrap(), first.made.as_ref().unwrap());
+            (
+                Arc::ptr_eq(&new.copies, &old.copies),
+                Arc::ptr_eq(&new.series, &old.series),
+            )
+        };
+        let same = make(snapshot.clone(), &marks, true, Some(&first));
+        assert_eq!(again(&same), (true, true));
+        let no_bursts = make(snapshot.clone(), &marks, false, Some(&first));
+        assert_eq!(again(&no_bursts), (true, false));
+        let mark = Mark {
+            stars: 3,
+            ..Mark::default()
+        };
+        let starred = Arc::new(HashMap::from([(PhotoId(5), mark)]));
+        let marked = make(snapshot.clone(), &starred, true, Some(&first));
+        assert_eq!(again(&marked), (true, false));
+        let mut changed = snapshot.clone();
+        Arc::make_mut(&mut changed.photos).missing.set(0, true);
+        let changed = make(changed, &marks, true, Some(&first));
+        assert_eq!(again(&changed), (false, false));
+        let made = changed.made.as_ref().unwrap();
+        assert_eq!(made.copies.shown.len(), 299);
+    }
 
     fn library(count: usize) -> Snapshot {
         let mut rng = Rng(2);

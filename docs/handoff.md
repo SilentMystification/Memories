@@ -34,7 +34,7 @@ The session on the laptop has ended. Everything it finished is in `main`, also v
 **After that:**
 - RAW developed by shaders, with the result staying on the card (`develop_raw` in the examples measures it now). Later the same for HEIC, which is still copied to the processor and back.
 - The cleanup of the code: one list of commands (name, key, action) for keys, menus, hover texts and F1; numbers of controls as types; `Viewer` and `Coordinator` in smaller parts; one table for settings; smaller test files. Small steps with the same behavior.
-- Speed with 1M photos: the layout (0.75 s), sorting (0.22 s), and commands for 10,000 photos (0.3 s).
+- Speed with 1M photos (2026-12-28, 4 cores): the first layout takes 1.5 s, about 1 s of it to place the photos, and sorting 0.18 s. A layout after a change of keywords takes 70 ms (before: 280 ms), because copies and series are kept while no file changes. Commands for 10,000 photos: 0.3 s.
 
 **To try on the computer of the user:** the rest of this file, and what is new today: one stop for each swipe while zooming, the movement up close, MTS without sound, Ctrl with + - 0, Ctrl+Delete, the place for what is going on, the colors of notices, and that faces and text wait for the graphics card.
 
