@@ -237,7 +237,7 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
     const ALWAYS: u64 = 1 << 34;
     const IGNORE: u64 = 1 << 35;
     const ASK: u64 = 4106;
-    const KNOWN: u64 = 1 << 22;
+    const KNOWN: u64 = 1 << 25;
     let Some(mut test) = Test::new() else { return };
     let library = test.photos.parent().unwrap().join("library");
     let mut new = test.shared.preferences().clone();
