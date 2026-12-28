@@ -47,7 +47,7 @@ use memories_catalog::{Snapshot, PERSON};
 use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
-use memories_log::{debug, info, warn, LevelFilter, Levels};
+use memories_log::{debug, info, warn, LevelFilter};
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
@@ -64,6 +64,7 @@ use std::time::{Duration, Instant};
 mod removal;
 mod requests;
 mod scheduling;
+mod settings;
 mod sources;
 
 /// Files whose metadata is read by one job and stored in one command.
@@ -85,14 +86,6 @@ const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
-
-fn slides_text(places: &[SlidesPlace]) -> String {
-    let line = |place: &SlidesPlace| {
-        let group = place.group.map_or("-".into(), |id| id.to_string());
-        format!("{group} {}", place.screen.replace(['\n', '\r'], " "))
-    };
-    places.iter().map(line).collect::<Vec<_>>().join("\n")
-}
 
 /// Shortest time between two layouts while photos keep arriving.
 const LAYOUT_INTERVAL: Duration = Duration::from_millis(500);
@@ -702,7 +695,7 @@ pub(crate) fn run(
     };
     let catalog = Arc::new(catalog);
     let reader = db.reader();
-    let preferences = load_preferences(&catalog);
+    let preferences = settings::load(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
     events.send(Event::KeptNotices(notices.unwrap_or_default()));
     let [jpeg, beside] = crate::write_times::kept(&data_dir);
@@ -1048,136 +1041,6 @@ fn read_thumbs(
     for command in done {
         let _ = commands.send(command);
     }
-}
-
-fn load_preferences(catalog: &Catalog) -> Preferences {
-    let mut out = Preferences::default();
-    let get = |name| catalog.setting(name).ok().flatten();
-    let number = |name| get(name).and_then(|value| value.parse::<u32>().ok());
-    if let Some(size) = number("max_thumb").and_then(ThumbSize::new) {
-        out.settings.max_thumb = size;
-    }
-    if let Some(memory) = number("photo_memory") {
-        if Settings::PHOTO_MEMORY.contains(&memory) {
-            out.settings.photo_memory = memory;
-        }
-    }
-    out.export.folder = get("export_folder")
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from);
-    let quality = number("export_quality").and_then(|n| u8::try_from(n).ok());
-    if let Some(quality) = quality.filter(|n| ExportChoices::QUALITIES.contains(n)) {
-        out.export.quality = quality;
-    }
-    if let Some(longest) = number("export_longest").filter(|n| ExportChoices::SIZES.contains(n)) {
-        out.export.longest = longest;
-    }
-    if let Some(seconds) = number("slide_seconds").and_then(|n| u16::try_from(n).ok()) {
-        out.slides.seconds = seconds.clamp(1, 3600);
-    }
-    out.slides.shuffled = get("slides_shuffled").as_deref() == Some("true");
-    // One in each line: the number of the group, or a dash, and the name of the screen.
-    let places = get("slides_places").unwrap_or_default();
-    let place = |line: &str| {
-        let (group, screen) = line.split_once(' ')?;
-        Some(SlidesPlace {
-            group: match group {
-                "-" => None,
-                id => Some(id.parse().ok()?),
-            },
-            screen: screen.to_owned(),
-        })
-    };
-    out.slides.places = places.lines().filter_map(place).take(MOST_SHOWS).collect();
-    out.ask_cameras = get("ask_cameras").as_deref() != Some("false");
-    out.cameras = cameras::read_rules(&get("cameras").unwrap_or_default());
-    out.export.plain = get("export_plain").as_deref() == Some("true");
-    if let Some(names) = get("criteria") {
-        let criteria = names.split('/').filter_map(Criterion::from_name);
-        let criteria = criteria.filter(|criterion| !matches!(criterion, Criterion::Inner(..)));
-        out.criteria = criteria.take(MOST_CRITERIA).collect();
-    }
-    let limit = |name| {
-        let found = number(name).and_then(|n| u8::try_from(n).ok());
-        found.filter(|n| Preferences::LIMITS.contains(n))
-    };
-    out.processor_limit = limit("processor_limit").unwrap_or(out.processor_limit);
-    out.card_limit = limit("card_limit").unwrap_or(out.card_limit);
-    let spacing = number("spacing").and_then(|n| u8::try_from(n).ok());
-    if let Some(spacing) = spacing.filter(|n| Preferences::SPACINGS.contains(n)) {
-        out.spacing = spacing;
-    }
-    if let Some(motion) = get("motion").and_then(|value| value.parse().ok()) {
-        out.motion = motion;
-    }
-    if let Some(on) = get("recognize_people").and_then(|value| value.parse().ok()) {
-        out.people = on;
-    }
-    if let Some(on) = get("read_text").and_then(|value| value.parse().ok()) {
-        out.texts = on;
-    }
-    if let Some(on) = get("search_content").and_then(|value| value.parse().ok()) {
-        out.looks = on;
-    }
-    if let Some(id) = get("look_model") {
-        out.look_model = memories_looking::model(&id).id.into();
-    }
-    if let Some(id) = get("face_model") {
-        out.face_model = memories_faces::model(&id).id.into();
-    }
-    if let Some(on) = get("look_for_updates").and_then(|value| value.parse().ok()) {
-        out.updates = on;
-    }
-    if let Some(on) = get("remember_searches").and_then(|value| value.parse().ok()) {
-        out.habits = on;
-    }
-    if let Some(on) = get("group_bursts").and_then(|value| value.parse().ok()) {
-        out.bursts = on;
-    }
-    if let Some(on) = get("still").and_then(|value| value.parse().ok()) {
-        out.still = on;
-    }
-    if let Some(on) = get("breathing").and_then(|value| value.parse().ok()) {
-        out.breathing = on;
-    }
-    if let Some(on) = get("smooth").and_then(|value| value.parse().ok()) {
-        out.smooth = on;
-    }
-    if let Some(on) = get("notices").and_then(|value| value.parse().ok()) {
-        out.notices = on;
-    }
-    if let Some(on) = get("system_notices").and_then(|value| value.parse().ok()) {
-        out.system_notices = on;
-    }
-    out.timeline = get("timeline").and_then(|value| value.parse().ok());
-    let list = |name| -> Vec<String> {
-        let text = get(name).unwrap_or_default();
-        let lines = text.lines().filter(|line| !line.is_empty());
-        lines.map(str::to_owned).collect()
-    };
-    (out.silenced, out.skipped) = (list("silenced"), list("skipped"));
-    out.screens = list("screens");
-    let folders = get("import_folders");
-    let folders = folders.and_then(|name| ImportFolders::from_name(&name));
-    out.folders = folders.unwrap_or_default();
-    out.spared_gpus = list("spared_gpus");
-    out.drawing_gpu = get("drawing_gpu").unwrap_or_default();
-    if let Some(path) = get("library").filter(|path| !path.is_empty()) {
-        out.library = Some(path.into());
-    }
-    if let Some(path) = get("backup").filter(|path| !path.is_empty()) {
-        out.backup = Some(path.into());
-    }
-    out.font = get("font").unwrap_or_default();
-    let level = |name| get(name).and_then(|value| value.parse().ok());
-    out.log = Levels {
-        console: level("log_console").unwrap_or(LevelFilter::Off),
-        file: level("log_file").unwrap_or(LevelFilter::Off),
-    };
-    if let Some(theme) = get("theme") {
-        out.theme = theme;
-    }
-    out
 }
 
 /// The first thing that is different.
@@ -1921,58 +1784,7 @@ impl Coordinator {
             self.open_looks();
         }
         let new = &self.preferences;
-        let text = |path: &Option<PathBuf>| {
-            let path = path.as_ref();
-            path.map_or(String::new(), |path| path.to_string_lossy().into())
-        };
-        let values = [
-            ("max_thumb", new.settings.max_thumb.px().to_string()),
-            ("photo_memory", new.settings.photo_memory.to_string()),
-            ("export_folder", text(&new.export.folder)),
-            ("export_quality", new.export.quality.to_string()),
-            ("export_longest", new.export.longest.to_string()),
-            ("export_plain", new.export.plain.to_string()),
-            ("slide_seconds", new.slides.seconds.to_string()),
-            ("slides_shuffled", new.slides.shuffled.to_string()),
-            ("slides_places", slides_text(&new.slides.places)),
-            ("ask_cameras", new.ask_cameras.to_string()),
-            ("cameras", cameras::rules_text(&new.cameras)),
-            ("criteria", layout_name(&new.criteria)),
-            ("spacing", new.spacing.to_string()),
-            ("processor_limit", new.processor_limit.to_string()),
-            ("card_limit", new.card_limit.to_string()),
-            ("theme", new.theme.clone()),
-            ("font", new.font.clone()),
-            ("group_bursts", new.bursts.to_string()),
-            ("remember_searches", new.habits.to_string()),
-            ("look_for_updates", new.updates.to_string()),
-            ("recognize_people", new.people.to_string()),
-            ("face_model", new.face_model.clone()),
-            ("read_text", new.texts.to_string()),
-            ("search_content", new.looks.to_string()),
-            ("look_model", new.look_model.clone()),
-            ("still", new.still.to_string()),
-            ("motion", new.motion.to_string()),
-            ("breathing", new.breathing.to_string()),
-            ("smooth", new.smooth.to_string()),
-            ("notices", new.notices.to_string()),
-            ("system_notices", new.system_notices.to_string()),
-            (
-                "timeline",
-                new.timeline.map_or(String::new(), |on| on.to_string()),
-            ),
-            ("silenced", new.silenced.join("\n")),
-            ("screens", new.screens.join("\n")),
-            ("log_console", new.log.console.to_string()),
-            ("log_file", new.log.file.to_string()),
-            ("skipped", new.skipped.join("\n")),
-            ("library", text(&new.library)),
-            ("backup", text(&new.backup)),
-            ("import_folders", new.folders.name().into()),
-            ("drawing_gpu", new.drawing_gpu.clone()),
-            ("spared_gpus", new.spared_gpus.join("\n")),
-        ];
-        for (name, value) in values {
+        for (name, value) in settings::written(new) {
             // Not waited for. A lost preference is not worth a message.
             self.catalog.save_setting(name.into(), value);
         }
