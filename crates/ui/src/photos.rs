@@ -18,6 +18,7 @@ use memories_log::debug;
 use memories_profile::scope;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{BuildHasherDefault, Hasher};
 use std::ops::Range;
 
 /// Photos larger than this many pixels are drawn one by one. Smaller ones come
@@ -171,13 +172,40 @@ struct Slot {
     loaded: f64,
 }
 
+/// For numbers that the program itself gives, which nobody can choose to be slow. Some of
+/// these are looked for several times for each photo of each frame.
+#[derive(Default)]
+struct NumberHasher(u64);
+
+impl Hasher for NumberHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        bytes.iter().for_each(|byte| self.write_u64((*byte).into()));
+    }
+
+    fn write_u8(&mut self, number: u8) {
+        self.write_u64(number.into());
+    }
+
+    fn write_u64(&mut self, number: u64) {
+        // The upper bits are mixed best, and the table uses both ends.
+        let mixed = (self.0 ^ number).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.0 = mixed ^ mixed >> 32;
+    }
+}
+
+type Numbered<K, V> = HashMap<K, V, BuildHasherDefault<NumberHasher>>;
+
 /// Images of one [`ThumbSize`], in equal square places of one texture.
 struct Tier {
     px: u32,
     side: u32,
     texture: wgpu::Texture,
     group: Option<(u32, wgpu::BindGroup)>,
-    slots: HashMap<PhotoId, Slot>,
+    slots: Numbered<PhotoId, Slot>,
     free: Vec<u32>,
 }
 
@@ -191,7 +219,7 @@ impl Tier {
             side,
             texture: atlas(gpu, "thumbnails", format, [side; 2], LAYERS),
             group: None,
-            slots: HashMap::new(),
+            slots: Numbered::default(),
             free: (0..per_line * per_line * LAYERS).rev().collect(),
         }
     }
@@ -425,8 +453,8 @@ pub struct Draws<'a> {
 /// Images on the GPU, used by all windows.
 pub struct Photos {
     format: Format,
-    tiers: HashMap<ThumbSize, Tier>,
-    originals: HashMap<PhotoId, Sharp>,
+    tiers: Numbered<ThumbSize, Tier>,
+    originals: Numbered<PhotoId, Sharp>,
     /// Bytes of originals to keep at most.
     limit: u64,
     /// The same while the computer has enough memory.
@@ -610,8 +638,8 @@ impl Photos {
         };
         Self {
             format,
-            tiers: HashMap::new(),
-            originals: HashMap::new(),
+            tiers: Numbered::default(),
+            originals: Numbered::default(),
             limit: original_limit(gpu.info.device_type),
             usual: original_limit(gpu.info.device_type),
             fitting: original_limit(gpu.info.device_type),
@@ -980,7 +1008,7 @@ impl Photos {
             wants.push(Want {
                 photo: scene.photo_id(index),
                 source: Source::Thumb(ThumbSize::MIN),
-                rank: look.rank(scene, index, center, longest),
+                rank: look.rank(scene, index, [x, y], center, longest),
                 near: false,
             });
         }
@@ -1264,15 +1292,13 @@ impl Photos {
         self.want_originals(scene, look, &mut plan.wants);
         let detail = typical >= DETAIL_PX;
         let margin = if detail { 0.25 } else { 0.0 };
-        let ranges = visible_leaves(scene, motion, camera, size, margin);
-        if typical < BASE_PX {
+        if !detail {
+            let ranges = visible_leaves(scene, motion, camera, size, margin);
             plan.base = ranges
                 .iter()
                 .map(|r| r.start.div_ceil(plan.stride)..r.end.div_ceil(plan.stride))
                 .filter(|range| !range.is_empty())
                 .collect();
-        }
-        if !detail {
             if look.importing {
                 self.want_unmade(scene, look, &ranges, &mut plan.wants);
             }
@@ -1283,11 +1309,14 @@ impl Photos {
         let mut below: Vec<(Images, PhotoQuad)> = Vec::new();
         let mut above: Vec<(Images, PhotoQuad)> = Vec::new();
         let [w, h] = size;
-        for index in visible_photos(scene, motion, camera, size, margin) {
+        let visible = visible_photos(scene, motion, camera, size, margin);
+        if typical < BASE_PX {
+            plan.base = few_ranges(&visible);
+        }
+        for index in visible {
             let base = &scene.base[index];
             let [x, y] = motion.photo(scene, index);
             let center = camera.to_window(x, y);
-            let angle = motion.angle(scene, index) as f32;
             let swell = motion.swell(scene, index) as f32;
             let quad_size = [base.width, base.height].map(|side| side * zoom as f32 * swell);
             let outside = |scale: f32| {
@@ -1301,7 +1330,7 @@ impl Photos {
             let photo = scene.photo_id(index);
             let pixels = scene.photo_size(index);
             let longest = quad_size[0].max(quad_size[1]);
-            let rank = look.rank(scene, index, center, longest);
+            let rank = look.rank(scene, index, [x, y], center, longest);
             let (best, sharper) = best_size(max, pixels, longest);
             let want = |source| Want {
                 photo,
@@ -1328,6 +1357,7 @@ impl Photos {
                 }
                 continue;
             }
+            let angle = motion.angle(scene, index) as f32;
             let prominence = prominence(base.tiny_size, look.months);
             // What is behind it tells that the file is missing.
             let visible = match scene.is_absent(index) {
@@ -1394,8 +1424,7 @@ impl Photos {
             }
             // The best size, then sharper ones, then ever softer ones.
             let sharper = ThumbSize::MAX.ladder().filter(|s| *s >= best);
-            let mut softer: Vec<ThumbSize> = best.ladder().filter(|s| *s < best).collect();
-            softer.reverse();
+            let softer = best.ladder().rev().filter(|s| *s < best);
             for tier_size in sharper.chain(softer) {
                 if covered {
                     break;
@@ -1482,8 +1511,7 @@ impl Photos {
                 });
             }
             let sharper = ThumbSize::MAX.ladder().filter(|s| *s >= best);
-            let mut softer: Vec<ThumbSize> = best.ladder().filter(|s| *s < best).collect();
-            softer.reverse();
+            let softer = best.ladder().rev().filter(|s| *s < best);
             let found = sharper.chain(softer).find(|s| has(self.tiers.get(s)));
             let Some((tier_size, tier)) = found.and_then(|s| Some((s, self.tiers.get_mut(&s)?)))
             else {
@@ -1714,7 +1742,14 @@ impl Look<'_> {
     /// Which images are loaded or made first: that of the photo which was opened or is
     /// under the mouse, then those around it, then what the view is zooming in on.
     /// Within that they come in any order, so that a cloud fills everywhere at once.
-    fn rank(&self, scene: &Scene, index: usize, center: Point, longest: f32) -> u32 {
+    fn rank(
+        &self,
+        scene: &Scene,
+        index: usize,
+        place: [f64; 2],
+        center: Point,
+        longest: f32,
+    ) -> u32 {
         if self.focused == Some(index) {
             return 0;
         }
@@ -1732,8 +1767,7 @@ impl Look<'_> {
         }
         let mut rank = FIRST_RANKS + shuffled(scene.photo_id(index));
         if self.goal.view.zoom > self.camera.view.zoom * 1.1 {
-            let [x, y] = self.motion.photo(scene, index);
-            let [x, y] = self.goal.to_window(x, y);
+            let [x, y] = self.goal.to_window(place[0], place[1]);
             let inside = (0.0..self.size[0]).contains(&x) && (0.0..self.size[1]).contains(&y);
             rank += if inside { 0 } else { FIRST_RANKS };
         }
@@ -1884,6 +1918,28 @@ pub fn visible_photos(
     found
 }
 
+/// The most ranges that the base layer is drawn in when only a part of a group is visible.
+const MOST_RANGES: usize = 256;
+
+/// Ranges with all of these photos, which are in order. Neighbors in a crowded group have
+/// numbers far from each other: some that cannot be seen are cheaper than many ranges.
+fn few_ranges(photos: &[usize]) -> Vec<Range<u32>> {
+    let mut gap = 0;
+    loop {
+        let mut ranges: Vec<Range<u32>> = Vec::new();
+        for photo in photos.iter().map(|photo| *photo as u32) {
+            match ranges.last_mut() {
+                Some(last) if photo <= last.end + gap => last.end = photo + 1,
+                _ => ranges.push(photo..photo + 1),
+            }
+        }
+        if ranges.len() <= MOST_RANGES {
+            return ranges;
+        }
+        gap = gap * 2 + 16;
+    }
+}
+
 /// The photo at a canvas position.
 pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usize> {
     let groups = &scene.layout.groups;
@@ -2002,6 +2058,21 @@ pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn photos_far_from_the_window_are_not_drawn_with_those_in_it() {
+        assert!(few_ranges(&[]).is_empty());
+        assert_eq!(few_ranges(&[3, 4, 5, 900_000]), [3..6, 900_000..900_001]);
+        // As in rows of a crowded group.
+        let rows: Vec<usize> = (0..1000)
+            .flat_map(|row| (0..5).map(move |i| row * 1000 + i))
+            .collect();
+        let ranges = few_ranges(&rows);
+        assert!(ranges.len() <= MOST_RANGES);
+        for photo in rows {
+            assert!(ranges.iter().any(|range| range.contains(&(photo as u32))));
+        }
+    }
 
     #[test]
     fn a_soft_picture_gets_sharp_slowly() {

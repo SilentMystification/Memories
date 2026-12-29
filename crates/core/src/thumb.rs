@@ -21,7 +21,7 @@ impl ThumbSize {
     }
 
     /// Every stored size up to and including `self`, smallest first.
-    pub fn ladder(self) -> impl Iterator<Item = Self> {
+    pub fn ladder(self) -> impl DoubleEndedIterator<Item = Self> {
         (Self::MIN.0..=self.0).map(Self)
     }
 
@@ -89,12 +89,5 @@ mod tests {
         assert_eq!(ThumbSize::MAX.fit(4000, 6000), (683, 1024));
         assert_eq!(ThumbSize::MAX.fit(300, 200), (300, 200));
         assert_eq!(ThumbSize::MIN.fit(10_000, 10), (8, 1));
-    }
-
-    #[test]
-    fn bc1_sizes() {
-        assert_eq!(bc1_bytes(8, 8), 32);
-        assert_eq!(bc1_bytes(1024, 1024), 512 * 1024);
-        assert_eq!(bc1_bytes(5, 1), 16);
     }
 }

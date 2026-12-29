@@ -116,7 +116,7 @@ Not in it: the time that a GPU takes to draw. "frame: draw" is only the processo
 
 **Down to single functions.** `cargo build --profile profiling -p memories-app` is a release with the names of functions. Start `target/profiling/memories` with a sampler, such as `samply record` (all systems) or the Performance Profiler of Visual Studio.
 
-`crowd_speed` times frames while the mouse drags around in one group of very many photos, at several sizes of them, and how long a new grouping takes. The photos are only in the catalog, so it reads nothing of anybody. What a frame costs must not grow with the size of the group: whatever looks at photos in a frame takes them from `visible_photos`, not from a whole group.
+`crowd_speed` times frames while the mouse drags around in one group of very many photos, at several sizes of them, and while it zooms out and in: the mean, the slowest and how many a screen of 120 Hz would miss. With `spread` the photos are as in a real library, and it also times new groupings. The aim is a frame time as low as possible, not a certain number. The photos are only in the catalog, so it reads nothing of anybody. What a frame costs must not grow with the size of the group: whatever looks at photos in a frame takes them from `visible_photos`, not from a whole group.
 
 `frame_speed` times drawing on each GPU of the computer at three window sizes, to see how weak a one is enough. `MEMORIES_GPU=intel` leaves only GPUs with that in their name. With no GPU at all, on 4 cloud cores and 1,000 photos: 5 to 7 ms at 1280x720, 11 to 12 ms at 1920x1080, 43 to 45 ms at 3840x2160.
 
