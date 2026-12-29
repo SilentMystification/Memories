@@ -217,10 +217,25 @@ fn prominence(tiny_size: u32) -> f32 {
     return select(1.0 - globals.months.z, 1.0, marked);
 }
 
+// Whether a photo is outside of the window for sure, however it drifts, leans and shakes. Of a
+// large group most can be, and all that follows takes much longer than this.
+fn out_of_sight(photo: BasePhoto) -> bool {
+    let group = centers[photo.group];
+    let from_middle = (group.xy + photo.position * group.z) * globals.zoom;
+    let reach = globals.zoom * (0.6 + length(photo.size) * globals.enlarge) + 4.0;
+    return any(abs(from_middle) > globals.size * 0.5 + reach);
+}
+
 @vertex
 fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {
     let place = in_buffer(i * globals.stride, v);
     let photo = base[place];
+    if out_of_sight(photo) {
+        // All corners at one place, so nothing is drawn.
+        var none: Varying;
+        none.position = vec4f(2.0, 2.0, 0.0, 1.0);
+        return none;
+    }
     let at = corner(v & 3u);
     var angle = tilt(photo.seed);
     var size = photo.size * globals.zoom * globals.enlarge * breath(photo);
