@@ -57,6 +57,9 @@ pub fn insets(window: &Window) -> [f32; 4] {
 /// Other apps cannot be asked yet.
 pub fn open_file(_: &std::path::Path) {}
 
+/// There are no updates here.
+pub fn open_page(_: &str) {}
+
 /// The menu does not offer it here.
 pub fn show_file(_: &std::path::Path) {}
 

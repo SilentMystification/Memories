@@ -1412,8 +1412,12 @@ impl Viewer {
             Input::Key(key) if self.dialog.as_ref().is_some_and(Dialog::is_open) => {
                 self.dialog_key(shared, key);
             }
-            Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
+            Input::Key(key) if self.is_picking() && self.picker_key(shared, key) => {
                 self.search_after_typing();
+            }
+            Input::Key(key) if self.finds_settings() && self.filter_key(key) => {}
+            Input::Paste(text) | Input::Text(text) if self.finds_settings() => {
+                self.find_setting(&text);
             }
             Input::Key(key) if self.browsing.as_ref().is_some_and(Browser::is_open) => {
                 let mut chosen = None;

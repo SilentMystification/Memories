@@ -17,6 +17,7 @@ mod commands;
 mod counted;
 mod dialog;
 mod editor;
+mod filter;
 mod finder;
 pub mod gesture;
 mod help;

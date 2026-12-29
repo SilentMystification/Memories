@@ -532,6 +532,9 @@ fn everything_fits_into_every_window() {
         check(&mut test, "the shortcuts", size, false);
         test.input(Input::Key(Key::Help));
         test.input(Input::Key(Key::Map));
+        test.rest();
+        // Where the photos are.
+        test.finish();
         check(&mut test, "the map", size, false);
         test.input(Input::Key(Key::Right));
         assert!(test.viewer.map_chosen().is_some() || !usual);

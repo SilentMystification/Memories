@@ -354,3 +354,73 @@ fn the_user_chooses_which_versions_to_hear_of() {
     assert_eq!(test.shared.preferences().track, Track::Beta);
     assert_eq!(test.titles(), [""; 0]);
 }
+
+#[test]
+fn settings_are_found_by_typing() {
+    // Identifiers from panel.rs: something from each kind of settings, and the text box.
+    const MOTION: u64 = 25;
+    const NOTICES: u64 = 49;
+    const BACK_UP: u64 = 70;
+    const EXPORT_SIZE: u64 = 86;
+    const LIBRARY_TAB: u64 = 82;
+    const FIELD: u64 = 4960;
+    const EMPTY: u64 = 4961;
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    let kinds = |t: &Test| [MOTION, NOTICES, BACK_UP, EXPORT_SIZE].map(|id| t.there(id));
+    assert_eq!(kinds(&test), [true, false, false, false]);
+    // Signs that are no words stay shortcuts until something was typed.
+    assert!(test.viewer.takes_text("b") && !test.viewer.takes_text("+"));
+
+    // It does not matter which kind of settings was open, and capital letters neither.
+    test.input(Input::Text("Back".into()));
+    test.input(Input::Text("up".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, true, false]);
+    // All words have to be there.
+    test.input(Input::Text(" longest".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false; 4]);
+    test.input(Input::Key(Key::EraseWord));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, true, false]);
+    test.input(Input::Key(Key::SelectAll));
+    test.input(Input::Paste("longest side".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, false, true]);
+    // The sorting of photos has the same letters, and did not get them.
+    assert!(test.viewer.chosen().is_empty() && test.viewer.sorting().is_none());
+
+    // What is found can be used, and by its own name too.
+    test.tap_control(Touch, EMPTY);
+    test.rest();
+    assert_eq!(kinds(&test), [true, false, false, false]);
+    test.input(Input::Text("notifications".into()));
+    test.rest();
+    assert!(test.shared.preferences().notices);
+    test.tap_control(Touch, NOTICES);
+    assert!(!test.shared.preferences().notices);
+
+    // Another text box takes the letters while it is open.
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    test.input(Input::Text("backup".into()));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(BACK_UP));
+
+    // Escape first goes back to all settings, and then closes them.
+    if !test.there(FIELD) {
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+    }
+    test.input(Input::Text("export".into()));
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.there(FIELD) && test.there(LIBRARY_TAB) && !test.there(EMPTY));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(FIELD) && !test.viewer.wants_text());
+}

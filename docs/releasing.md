@@ -69,4 +69,4 @@ Settings, "New Versions": Release, Beta or Alpha.
 - **Release** asks for the latest release, **Beta** also for pre-releases. Both are installed by the program.
 - **Alpha** also looks at the artifacts. GitHub gives their files only to those who are signed in, so the program opens the page of the build in the browser. Once they are older than a week there are none, and it says so.
 - Going back to a calmer track installs nothing older. The next version of that track comes when it is newer.
-- On Android and iOS there is no updater. An APK from any track can be installed over any older one, because all have the same key.
+- **Android** installs programs itself: the button opens the APK in the browser, and the user opens the downloaded file. An APK from any track can be installed over any older one, because all have the same key. iOS has no updater.

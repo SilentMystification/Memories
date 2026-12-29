@@ -1214,7 +1214,10 @@ impl Shared {
         match &news {
             Update::Found(release) if release.page.is_some() => {
                 let title = format!("Memories {} is there", release.version);
-                let note = "An alpha build, for which GitHub wants you to sign in";
+                let note = match release.is_alpha() {
+                    true => "An alpha build, for which GitHub wants you to sign in",
+                    false => "Open the file once it is downloaded, to install it",
+                };
                 self.notices.new_version(&title, note, Some(Offer::Page));
             }
             Update::Found(release) if release.file.is_some() => {

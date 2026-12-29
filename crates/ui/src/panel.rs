@@ -2,6 +2,7 @@
 
 use crate::appear::Drawer;
 use crate::counted::counted;
+use crate::filter::{Filter, Parts};
 use crate::icons::Icon;
 use crate::prompts::Prompt;
 use crate::screens::Screen;
@@ -145,6 +146,7 @@ impl Tab {
 pub struct Panel {
     pub tab: Tab,
     pub drawer: Drawer,
+    pub filter: Filter,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
     /// Other screens are beside it, which it leaves free.
@@ -175,6 +177,8 @@ const RECORD: Id = crate::widgets::Id(48);
 const NOTICES: Id = crate::widgets::Id(49);
 /// Two sliders.
 const CLOSE: Id = Id(1);
+/// The text box to look for settings, and the button that empties it.
+const FILTER: [Id; 2] = [Id(4960), Id(4961)];
 /// One for each theme, from here.
 const FIRST_THEME: Id = Id(20);
 const MOTION: Id = Id(25);
@@ -390,8 +394,10 @@ impl Panel {
         let target = TARGET * s;
         let gap = GAP * s;
 
-        let middle = above + gap + target / 2.0;
-        ui.label("Settings", left, middle, width, 20.0, 1.0);
+        let field = Rect::new(left, above + gap, width - target - gap, target);
+        self.filter.draw(ui, FILTER, field, "Search the settings");
+        let words = self.filter.words();
+        let searching = !words.is_empty();
         let close = Rect::new(left + width - target, above + gap, target, target);
         if ui
             .called("Close the settings")
@@ -406,8 +412,10 @@ impl Panel {
         for (i, tab) in Tab::ALL.into_iter().enumerate() {
             let x = left + i as f32 * (wide + gap);
             let rect = Rect::new(x, above + target + 2.0 * gap, wide, target);
-            if tab_button(ui, TABS + i as u64, rect, tab, self.tab == tab) {
+            let front = self.tab == tab && !searching;
+            if tab_button(ui, TABS + i as u64, rect, tab, front) {
                 self.tab = tab;
+                self.filter.clear();
                 self.drawer.scroll_by(f32::MIN);
             }
         }
@@ -417,9 +425,85 @@ impl Panel {
         ui.shapes.rounded(stripe, 0.0, tint);
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
         let mut y = self.drawer.start(top);
-        ui.label(self.tab.title(), left, y + 14.0 * s, width, 17.0, 1.0);
-        y += 32.0 * s;
-        let heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
+        // All kinds of settings are looked through at once.
+        let (all, one) = (Tab::ALL, [self.tab]);
+        let tabs = if searching { &all[..] } else { &one[..] };
+        let mut parts = Parts::new(ui, words);
+        for tab in tabs {
+            let (before, start, shown) = (ui.drawn(), y, parts.shown);
+            ui.label(tab.title(), left, y + 14.0 * s, width, 17.0, 1.0);
+            y += 32.0 * s;
+            if !searching {
+                change = self.draw_steps(ui, [left, y, width], shared).or(change);
+                y += target;
+            }
+            let page = (*tab, [left, width]);
+            let own = self.draw_tab(
+                ui,
+                page,
+                &mut y,
+                &mut parts,
+                (preferences, snapshot),
+                shared,
+            );
+            change = own.or(change);
+            if searching && parts.shown == shown {
+                ui.back_to(&before);
+                y = start;
+            }
+        }
+        if searching && parts.shown == 0 {
+            ui.label("Nothing found", left, y + target / 2.0, width, 15.0, 0.7);
+            y += target;
+        }
+        ui.look_for(Vec::new());
+        y += gap + below;
+        self.drawer.end(y, window[1]);
+        ui.clip(None);
+        change
+    }
+
+    /// Undo and redo. Always there, or everything below would jump with the first change.
+    fn draw_steps(
+        &self,
+        ui: &mut Widgets,
+        [left, y, width]: [f32; 3],
+        shared: &Shown,
+    ) -> Option<Change> {
+        let (s, target, gap) = (ui.scale, TARGET * ui.scale, GAP * ui.scale);
+        let mut step = None;
+        let half = (width - gap) / 2.0;
+        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(shared.history).enumerate() {
+            let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
+            match what {
+                Some(what) => {
+                    if ui.choice(UNDO + i as u64, rect, name, what) {
+                        step = Some(Change::Step(i == 0));
+                    }
+                }
+                None => ui.label(name, rect.x + 14.0 * s, rect.center()[1], half, 15.0, 0.35),
+            }
+        }
+        step
+    }
+
+    /// Each heading begins a part that can be found, see [`Parts`].
+    fn draw_tab(
+        &mut self,
+        ui: &mut Widgets,
+        (tab, [left, width]): (Tab, [f32; 2]),
+        to: &mut f32,
+        parts: &mut Parts,
+        (preferences, snapshot): (&Preferences, &Snapshot),
+        shared: &Shown,
+    ) -> Option<Change> {
+        let (s, target, gap) = (ui.scale, TARGET * ui.scale, GAP * ui.scale);
+        let tint = tab.color();
+        let mut change = None;
+        let mut y = *to;
+        parts.next(ui, &mut y);
+        let mut heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
+            parts.next(ui, y);
             *y += 14.0 * s;
             let line = Rect::new(left, *y - 5.0 * s, width, s.max(1.0));
             ui.shapes.rounded(line, 0.0, alpha(tint, 0.45));
@@ -443,21 +527,7 @@ impl Panel {
             change = Some(Change::Preferences(new.into()));
         };
 
-        // Always there, or everything below would jump with the first change.
-        let half = (width - gap) / 2.0;
-        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(shared.history).enumerate() {
-            let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
-            match what {
-                Some(what) => {
-                    if ui.choice(UNDO + i as u64, rect, name, what) {
-                        step = Some(Change::Step(i == 0));
-                    }
-                }
-                None => ui.label(name, rect.x + 14.0 * s, rect.center()[1], half, 15.0, 0.35),
-            }
-        }
-        y += target;
-        match self.tab {
+        match tab {
             Tab::Ui => {
                 heading(ui, &mut y, "Photo Density");
                 let note = "How densely packed the Photos in a Cloud are packed";
@@ -867,8 +937,8 @@ impl Panel {
                     }
                 }
 
-                // Phones install programs by themselves.
-                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                // Apple allows none from elsewhere.
+                if !cfg!(target_os = "ios") {
                     heading(ui, &mut y, "New Versions");
                     let toggle = Rect::new(left, y, width, LONG_NOTE * s);
                     let (name, note) = (
@@ -909,7 +979,11 @@ impl Panel {
                             ("There are no alpha builds now. Check again?".into(), false)
                         }
                         Some(Update::Found(new)) if new.page.is_some() => {
-                            (format!("Open Memories {} on GitHub", new.version), true)
+                            let label = match new.is_alpha() {
+                                true => format!("Open Memories {} on GitHub", new.version),
+                                false => format!("Download Memories {}", new.version),
+                            };
+                            (label, true)
                         }
                         Some(Update::Found(new)) if new.file.is_some() => {
                             (format!("Install Memories {}", new.version), true)
@@ -1569,9 +1643,8 @@ impl Panel {
                 }
             }
         }
-        y += gap + below;
-        self.drawer.end(y, window[1]);
-        ui.clip(None);
+        parts.end(ui, &mut y);
+        *to = y;
         step.or(change)
     }
 }

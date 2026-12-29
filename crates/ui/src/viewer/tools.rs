@@ -22,6 +22,7 @@ impl Viewer {
     pub(super) fn toggle_settings(&mut self) {
         self.arrivals.drawer.open = false;
         self.panel.drawer.open = !self.panel.drawer.open;
+        self.panel.filter.clear();
         self.help.drawer.open &= !self.panel.drawer.open;
     }
 

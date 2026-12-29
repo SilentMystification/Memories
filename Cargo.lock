@@ -1333,6 +1333,7 @@ dependencies = [
  "memories-core",
  "memories-log",
  "memories-testkit",
+ "ndk-sys",
  "windows",
  "windows-core",
 ]

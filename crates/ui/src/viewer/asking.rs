@@ -6,9 +6,73 @@ use crate::metadata::{Line, Metadata};
 use memories_engine::{Bring, Camera, PEOPLE_FIELD};
 
 impl Viewer {
-    /// Letters go to [`Input::Text`] now instead of being shortcuts.
+    /// There is a text box now, and the system may compose letters for it. On a phone that shows
+    /// its keyboard, so there the settings only want it once their text box was tapped.
     pub fn wants_text(&self) -> bool {
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        self.is_picking() || self.finds_settings() && (self.panel.filter.active || !phone)
+    }
+
+    /// These letters go to [`Input::Text`] now instead of being shortcuts.
+    pub fn takes_text(&self, text: &str) -> bool {
+        if self.is_picking() {
+            return true;
+        }
+        // Space presses the button that was chosen with the Tab key.
+        let presses = self.interaction.focus.is_some() && text == " ";
+        let begins = self.panel.filter.active || text.starts_with(char::is_alphanumeric);
+        self.finds_settings() && begins && !presses
+    }
+
+    pub(super) fn is_picking(&self) -> bool {
         self.picker.as_ref().is_some_and(Picker::is_open)
+    }
+
+    /// The settings are open, and nothing in front of them has a use for letters.
+    pub(super) fn finds_settings(&self) -> bool {
+        let browsing = self.browsing.as_ref().is_some_and(Browser::is_open);
+        let importing = self.importing.as_ref().is_some_and(|own| own.is_open());
+        let metadata = self.metadata.as_ref().is_some_and(|own| own.is_open());
+        let asked = self.has_question() || self.is_picking() || browsing || importing || metadata;
+        self.panel.is_open() && !self.is_covered() && !asked
+    }
+
+    /// What was typed in the settings.
+    pub(super) fn find_setting(&mut self, text: &str) {
+        self.interaction.focus = None;
+        self.panel.filter.typed(text);
+        self.panel.drawer.scroll_by(f32::MIN);
+    }
+
+    /// Returns whether the text box of the settings has a use for this key.
+    pub(super) fn filter_key(&mut self, key: Key) -> bool {
+        let filter = &mut self.panel.filter;
+        if !filter.active {
+            return false;
+        }
+        match key {
+            Key::Escape => filter.clear(),
+            Key::Backspace | Key::EraseWord => filter.erase(key == Key::EraseWord),
+            Key::SelectAll => filter.select(true),
+            Key::CopyFile | Key::Cut => {
+                if !filter.text().is_empty() {
+                    self.actions.push(Action::Copy(filter.text().to_owned()));
+                }
+                if key == Key::Cut {
+                    filter.clear();
+                    filter.active = true;
+                }
+            }
+            Key::PasteEdit => self.actions.push(Action::Paste),
+            Key::Left | Key::Right if self.interaction.focus.is_none() => filter.select(false),
+            // Would open a photo behind the settings.
+            Key::Enter if self.interaction.focus.is_none() => {}
+            _ => return false,
+        }
+        if !matches!(key, Key::Left | Key::Right | Key::Enter) {
+            self.panel.drawer.scroll_by(f32::MIN);
+        }
+        true
     }
 
     /// The user is asked something, and nothing else can be reached.

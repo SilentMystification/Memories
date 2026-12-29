@@ -637,6 +637,9 @@ impl Viewer {
             }
         }
         self.panel.timeline = has_timeline;
+        if self.panel.filter.take_summon() {
+            self.actions.push(Action::ShowKeyboard);
+        }
         if self.help.drawer.is_visible() {
             self.help.draw(&mut ui, [w, h]);
         }

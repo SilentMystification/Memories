@@ -752,8 +752,9 @@ impl Viewer {
         let quarter = std::f32::consts::FRAC_PI_2;
         let angle = self.camera.turn() as f32;
         let shapes = &mut self.shapes;
-        shapes.effect(faded(self.compass));
-        shapes.circle(at, r, alpha(theme.surface, 0.72), 1.5 * s, theme.ink);
+        // The photo below stays in sight.
+        shapes.effect(faded(0.6 * self.compass));
+        shapes.circle(at, r, alpha(theme.surface, 0.4), 1.5 * s, theme.ink);
         // From upright to how it is.
         let steps = (angle.abs() / 0.05).ceil() as usize;
         let on_ring = |i: usize| place(angle * i as f32 / steps as f32, r - 7.0 * s);

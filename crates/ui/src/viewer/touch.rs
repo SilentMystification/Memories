@@ -8,7 +8,7 @@ impl Viewer {
             return self.show_gesture(gesture);
         }
         if self.sorter().is_some() {
-            let asked = self.wants_text();
+            let asked = self.is_picking();
             if asked && matches!(gesture, Gesture::Tap(_)) {
                 self.close_picker();
             } else if let Some(act) = self.sort_gesture(gesture).filter(|_| !asked) {
@@ -118,8 +118,8 @@ impl Viewer {
     /// Two fingers turn the view, once it is clear that they do not only pinch. Only what is seen
     /// turns: nothing about a photo changes.
     fn twist(&mut self, at: Point, by: f64) {
-        /// In radians.
-        const CLEAR: f64 = 0.26;
+        /// In radians. Fingers that pinch turn by up to 20 degrees on the way.
+        const CLEAR: f64 = 0.45;
         if self.is_covered() {
             return;
         }

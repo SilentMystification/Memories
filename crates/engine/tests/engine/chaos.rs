@@ -23,8 +23,6 @@ struct User {
     woken: Receiver<()>,
     scene: Arc<Scene>,
     history: [Option<String>; 2],
-    /// How often the engine has told what can be undone.
-    told: usize,
     /// How often it has taken something back or done it again. It also tells what can be
     /// undone when the memory of the computer gets short.
     stepped: usize,
@@ -57,11 +55,9 @@ impl User {
                 Event::History { undo, redo, done } => {
                     self.history = [undo, redo];
                     self.stepped += done.is_some() as usize;
-                    self.told += 1;
                 }
                 Event::Preferences(preferences) => self.preferences = *preferences,
                 Event::People(people) => self.looked = people.looked,
-                Event::MergesRefused(_) => self.told += 1,
                 Event::Fatal(text) => panic!("{text}"),
                 Event::Done(number) => self.done = number,
                 _ => {}
@@ -245,8 +241,7 @@ impl User {
                 };
                 self.engine.change_merges(vec![step]);
                 // It makes a backup first, so it comes after what is done next.
-                let told = self.told;
-                self.until("the merges", |user| user.told > told);
+                self.settled("the merges");
             }
         }
     }
@@ -311,7 +306,6 @@ fn run(seed: u64, rounds: usize) {
         woken,
         scene: Default::default(),
         history: Default::default(),
-        told: 0,
         stepped: 0,
         preferences: Default::default(),
         random: Rng(seed),

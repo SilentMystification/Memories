@@ -9,9 +9,12 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This version adds update tracks. You can get releases, betas or alpha builds.
+This version adds update tracks and a search in the settings. Android plays videos and gets updates.
 
 ## Features
+- Videos play in the Android app. They do not open another app.
+- The settings have a search. Open the settings and type.
+- Android can look for new versions. A button in the settings downloads them.
 - Select the Release, Beta or Alpha track for updates in the settings.
 - Notices contain links to the photos that they describe.
 - A search for several words finds photos that have one of the words, if no photo has all of them.
@@ -28,5 +31,7 @@ This version adds update tracks. You can get releases, betas or alpha builds.
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- Two fingers must turn further before the view rotates. The compass is more transparent.
+- Android can now download the models for faces, text and contents.
 - Photos that arrive during a scan are now included in the search for faces, text and content.
 - Two backups in the same second no longer replace each other.

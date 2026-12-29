@@ -49,8 +49,15 @@ pub struct Release {
     pub version: String,
     /// `None` if this kind cannot replace itself, or its file is not there yet.
     pub file: Option<Packed>,
-    /// Where the user has to fetch it: GitHub gives alpha builds only to those who are signed in.
+    /// What the browser has to open instead: Android installs programs itself, and GitHub
+    /// gives alpha builds only to those who are signed in.
     pub page: Option<String>,
+}
+
+impl Release {
+    pub fn is_alpha(&self) -> bool {
+        self.version.contains('-')
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +78,15 @@ fn file_name() -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// What the builds for this kind of computer are called.
+fn kind() -> Option<&'static str> {
+    if cfg!(target_os = "android") {
+        return Some("android");
+    }
+    let name = file_name()?.trim_start_matches("update-");
+    Some(name.trim_end_matches(".gz"))
 }
 
 /// An alpha build such as `0.4.2-57` is on the way to `0.4.2`, so that one comes after it.
@@ -126,8 +142,7 @@ impl Online {
             Track::Beta | Track::Alpha => self.latest_beta()?,
         };
         let mut none = Looked::Nothing;
-        if let Some(kind) = file_name().filter(|_| track == Track::Alpha) {
-            let kind = kind.trim_start_matches("update-").trim_end_matches(".gz");
+        if let Some(kind) = kind().filter(|_| track == Track::Alpha) {
             let list = format!("{}/actions/artifacts?per_page=100", self.api);
             let all = alphas(&self.beginning(&list, 1 << 20)?, kind);
             if all.is_empty() {
@@ -181,10 +196,15 @@ impl Online {
             Some(name) => self.packed(version, name)?,
             None => None,
         };
+        // Each release has it, or it would not be there.
+        let page = cfg!(target_os = "android").then(|| {
+            let home = &self.home;
+            format!("{home}/releases/download/v{version}/memories-android.apk")
+        });
         Ok(Release {
             version: version.to_owned(),
             file,
-            page: None,
+            page,
         })
     }
 

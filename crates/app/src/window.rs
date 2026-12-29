@@ -682,8 +682,7 @@ impl App {
             match action {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
-                // The system has a program for each of both.
-                Action::OpenPage(page) => platform::open_file(std::path::Path::new(&page)),
+                Action::OpenPage(page) => platform::open_page(&page),
                 Action::ShowFile(path) => platform::show_file(&path),
                 Action::Copy(text) => {
                     if let Err(error) = platform::copy(text) {
@@ -1908,7 +1907,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let (mouse, cursor) = (PointerKind::Mouse, open.cursor);
-        let typing = open.viewer().wants_text();
         let input = match event {
             WindowEvent::CloseRequested => {
                 if open.tabs[0].viewer.id() == MAIN_VIEW {
@@ -2007,7 +2005,8 @@ impl ApplicationHandler<UserEvent> for App {
                 // Not with control, where Windows still tells the letter. But with the right
                 // Alt key, which is both on many keyboards and types signs.
                 let letter = !open.control || open.alt;
-                let typed = event.text.as_ref().filter(|_| typing && letter);
+                let mut takes = |text: &str| letter && open.viewer().takes_text(text);
+                let typed = event.text.as_ref().filter(|text| takes(text));
                 let letters = typed.filter(|text| !text.chars().any(char::is_control));
                 if let Some(text) = letters {
                     return running.input(id, Input::Text(text.to_string()), now);

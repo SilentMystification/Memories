@@ -28,7 +28,9 @@ pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Open
     // Old cameras make videos of JPEGs, which we decode ourselves on every system. If there
     // is sound, a system that can play it does.
     let frames = memories_video::frames(&file);
-    let frames = frames.filter(|frames| !frames.has_sound || !memories_video::CAN_PLAY);
+    // Android does not know these files.
+    let better = memories_video::CAN_PLAY && !cfg!(target_os = "android");
+    let frames = frames.filter(|frames| !frames.has_sound || !better);
     let player = match frames {
         Some(frames) => Player::start(wake, move |stage| play_pictures(file, &frames, stage)),
         None if memories_video::CAN_PLAY => {

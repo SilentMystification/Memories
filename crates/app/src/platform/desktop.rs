@@ -227,6 +227,11 @@ pub fn open_file(path: &std::path::Path) {
     }
 }
 
+/// In the browser. The system has a program for that as for files.
+pub fn open_page(address: &str) {
+    open_file(std::path::Path::new(address));
+}
+
 /// Opens the folder of a file, with the file marked where the system can do that.
 pub fn show_file(path: &std::path::Path) {
     let mut command;

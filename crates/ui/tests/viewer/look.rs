@@ -153,7 +153,7 @@ fn two_fingers_turn_the_view() {
     lift(&mut test);
     // It stays as it was let go.
     let cloud = turn(&test);
-    assert!((50.0..65.0).contains(&cloud), "{cloud}");
+    assert!((40.0..55.0).contains(&cloud), "{cloud}");
     let after = test.viewer.view();
     assert!((after.zoom / before.zoom - 1.0).abs() < 0.02);
 
@@ -181,7 +181,7 @@ fn two_fingers_turn_the_view() {
 
     // An open photo stays in the window at any angle, and close to a quarter it goes there.
     put(&mut test);
-    for from in (0..48).step_by(12) {
+    for from in (0..72).step_by(12) {
         turn_fingers(&mut test, from, from + 12);
         fits(&test);
     }

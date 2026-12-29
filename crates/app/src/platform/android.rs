@@ -40,22 +40,27 @@ pub fn ask_for_cards() -> bool {
     if ASKED.swap(true, Relaxed) {
         return false;
     }
+    let page = "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION";
+    start_activity(page, "package:app.memories")
+}
+
+/// Asks the system for a program that does this with that address.
+fn start_activity(action: &str, address: &str) -> bool {
     let opened = with_activity(|env, activity| {
-        let package: JString = env.new_string("package:app.memories")?;
-        let package = env
+        let address: JString = env.new_string(address)?;
+        let address = env
             .call_static_method(
                 jni_str!("android/net/Uri"),
                 jni_str!("parse"),
                 jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
-                &[JValue::Object(&package)],
+                &[JValue::Object(&address)],
             )?
             .l()?;
-        let page: JString =
-            env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let action: JString = env.new_string(action)?;
         let intent = env.new_object(
             jni_str!("android/content/Intent"),
             jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
-            &[JValue::Object(&page), JValue::Object(&package)],
+            &[JValue::Object(&action), JValue::Object(&address)],
         )?;
         env.call_method(
             activity,
@@ -371,6 +376,13 @@ fn content_insets(window: &Window) -> [f32; 4] {
 
 /// Other apps cannot be asked yet.
 pub fn open_file(_: &std::path::Path) {}
+
+/// In the browser, which also downloads files.
+pub fn open_page(address: &str) {
+    if !start_activity("android.intent.action.VIEW", address) {
+        memories_log::warn!("no program opens pages");
+    }
+}
 
 /// The menu does not offer it here.
 pub fn show_file(_: &std::path::Path) {}

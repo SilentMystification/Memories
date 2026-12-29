@@ -2,6 +2,12 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Not tried on a phone yet, 2026-12-30
+Written without a phone; only the compiler has checked it for Android (`cargo clippy -p memories-video --target aarch64-linux-android`):
+- **Videos in the app** (`video/src/android.rs`): pictures and colors, upright videos, sound together with the pictures, also over Bluetooth, jumps, the end, and 4K at 60 pictures a second. Colors become pixels on the processor; if 4K lags, the way is an `AHardwareBuffer` that the graphics card reads. Thumbnails of videos are not made on Android.
+- **The button for updates**: the browser has to open and download the APK. The app had no permission for the internet before, so downloads of models never worked either.
+- The search in the settings does not draw a keyboard of its own for touch screens without one, as the search for photos does.
+
 ## Start here: end of the session on the laptop, 2026-12-29
 After this was written, `e23959c` (SD cards on Android) was pushed to `main` too; it has not run on a phone.
 
