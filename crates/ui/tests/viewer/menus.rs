@@ -663,12 +663,9 @@ fn a_flicked_list_goes_on_and_a_touch_holds_it() {
     let Some(mut test) = Test::new() else { return };
     test.tap_control(Touch, SETTINGS);
     test.rest();
-    // Some control of the settings, to see where the list is.
-    let mut targets = test.viewer.targets();
-    targets.retain(|(id, rect)| *id != SETTINGS && rect.h >= 47.9 && rect.y > 150.0);
-    let (marker, rect) = targets[0];
-    let x = rect.center()[0];
-    let top = |t: &Test| t.viewer.target_rect(marker).map_or(f32::MIN, |r| r.y);
+    // A control of the settings, to see where the list is.
+    let x = test.center(SPACING)[0];
+    let top = |t: &Test| t.viewer.target_rect(SPACING).map_or(f32::MIN, |r| r.y);
     let flick = |t: &mut Test| {
         t.input(Input::Down(Touch, 7, [x, 400.0]));
         t.frame();
