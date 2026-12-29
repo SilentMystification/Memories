@@ -50,7 +50,7 @@ All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is release
 
 **Also known:**
 - The second library on the laptop has reading of text switched off, and the user said not to switch it on. Never look at its pictures.
-- `editor::a_photo_is_changed_in_the_editor` is fixed: a notice came late and lay over the photo (`until_shown`). `editor::colored_edges_are_the_same_in_the_editor` still fails at times on a busy computer ("0: 12", less than 9 is allowed): 2 of 7 runs on 2026-12-29 with a small change that was then taken out, none of 5 without it. Cause not known.
+- `editor::a_photo_is_changed_in_the_editor` is fixed: a notice came late and lay over the photo (`until_shown`). The same was later found in `colored_edges_are_the_same_in_the_editor`, see above.
 
 ## Android, after the first real phone (2026-12-29)
 The user installed the APK; the first import worked. Built since, **none of it run on a phone**: a folder chooser drawn by the program (`ui/src/browser.rs`, tested on a computer), space for the bars of the system (`insets` in `app/src/platform/android.rs`), the keyboard of the system instead of our own, the video permission, and "Copy the text in it". `android.rs` cannot be compiled without the Android tools; its calls into Java were type-checked in a scratch crate.
