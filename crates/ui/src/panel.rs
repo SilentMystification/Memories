@@ -242,6 +242,8 @@ const DRAWING: Id = crate::widgets::Id(1 << 24);
 const COMPUTING: Id = Id(DRAWING.0 + 1000);
 const TEXTS: Id = crate::widgets::Id(1665);
 const FORGET_TEXTS: Id = crate::widgets::Id(1667);
+/// One for each part of `Frames`.
+const FRAMES: Id = crate::widgets::Id(4370);
 const LOOKS: Id = crate::widgets::Id(1672);
 const LOOK_MODEL: Id = crate::widgets::Id(1673);
 const FORGET_LOOKS: Id = crate::widgets::Id(1674);
@@ -299,6 +301,8 @@ pub struct Shown<'a> {
     pub gpu: &'a str,
     /// Empty until they are known.
     pub cards: &'a [Card],
+    /// Whether there is triple buffering, and drawing without waiting for the screen.
+    pub frame_modes: [bool; 2],
     pub importer: Option<&'a str>,
     /// For each of [`Prompt::ALL`].
     pub asked: [bool; Prompt::ALL.len()],
@@ -780,6 +784,58 @@ impl Panel {
                     let note = "The processor does what no graphics card can. Always on";
                     ui.disabled_toggle(toggle, "Software fallback", note, true);
                     y += toggle.h + gap;
+                }
+
+                heading(ui, &mut y, "Frames");
+                let frames = preferences.frames;
+                let [can_triple, can_tear] = shared.frame_modes;
+                let missing = "This graphics card or system does not have it";
+                let vsync = frames.vsync || !can_tear;
+                let triple = vsync && can_triple;
+                let waits = match () {
+                    _ if !can_triple => missing,
+                    _ if vsync => "The newest frame is shown. More fluid, uses more power",
+                    _ => "Only with VSync",
+                };
+                let delay = match triple && frames.triple {
+                    true => "Not together with triple buffering",
+                    false => "Prepares no frame ahead. Slow computers can stutter",
+                };
+                type Part = fn(&mut Preferences) -> &mut bool;
+                let parts: [(&str, &str, bool, bool, Part); 3] = [
+                    (
+                        "VSync",
+                        match can_tear {
+                            true => "No torn pictures. Without it, the delay is shorter",
+                            false => "Always on with this graphics card or system",
+                        },
+                        vsync,
+                        can_tear,
+                        |new| &mut new.frames.vsync,
+                    ),
+                    (
+                        "Triple buffering",
+                        waits,
+                        triple && frames.triple,
+                        triple,
+                        |new| &mut new.frames.triple,
+                    ),
+                    (
+                        "Low latency",
+                        delay,
+                        frames.low_latency && !(triple && frames.triple),
+                        !(triple && frames.triple),
+                        |new| &mut new.frames.low_latency,
+                    ),
+                ];
+                for (i, (name, note, on, usable, part)) in parts.into_iter().enumerate() {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    y += toggle.h + gap;
+                    if !usable {
+                        ui.disabled_toggle(toggle, name, note, on);
+                    } else if ui.toggle(FRAMES + i as u64, toggle, name, note, on) {
+                        set(&|new| *part(new) = !on);
+                    }
                 }
 
                 // Phones install programs by themselves.

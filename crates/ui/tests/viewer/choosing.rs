@@ -83,6 +83,38 @@ fn words_in_photos_are_marked_and_copied() {
 
 /// The user chooses which graphics card draws, and which ones compute.
 #[test]
+fn how_frames_are_shown_is_chosen_in_the_settings() {
+    const FRAMES: u64 = 4370;
+    let Some(mut test) = Test::new() else { return };
+    let now = |t: &Test| {
+        let frames = t.shared.preferences().frames;
+        [frames.vsync, frames.triple, frames.low_latency]
+    };
+    assert_eq!(now(&test), [true, false, false]);
+    for kind in [Mouse, Touch] {
+        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, FRAMES + 1);
+        assert_eq!(now(&test), [true, true, false]);
+        // Three pictures cannot be fewer at the same time.
+        assert!(!test.there(FRAMES + 2));
+        test.tap_control(kind, FRAMES + 1);
+        test.tap_control(kind, FRAMES + 2);
+        test.tap_control(kind, FRAMES);
+        assert_eq!(now(&test), [false, false, true]);
+        assert!(!test.there(FRAMES + 1), "only with VSync");
+        test.tap_control(kind, FRAMES);
+        test.tap_control(kind, FRAMES + 2);
+        assert_eq!(now(&test), [true, false, false]);
+        test.tap_control(kind, CLOSE);
+    }
+    // What cannot be done cannot be chosen.
+    test.shared.set_frame_modes([false; 2]);
+    test.tap_control(Mouse, SETTINGS);
+    test.reveal(FRAMES + 2);
+    assert!(!test.there(FRAMES) && !test.there(FRAMES + 1));
+}
+
+#[test]
 fn graphics_cards_are_chosen_in_the_settings() {
     const DRAWING: u64 = 1 << 24;
     const COMPUTING: u64 = DRAWING + 1000;

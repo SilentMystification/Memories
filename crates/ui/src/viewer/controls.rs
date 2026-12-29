@@ -532,6 +532,7 @@ impl Viewer {
                 old_dates: shared.old_dates,
                 gpu: &shared.gpu.info.name,
                 cards: &shared.cards,
+                frame_modes: shared.frame_modes,
                 importer: shared.importer.as_deref(),
                 asked,
                 place: shared.place.as_deref(),

@@ -75,6 +75,9 @@ const SETTINGS: &[Setting] = &[
     flag!("motion", motion),
     flag!("breathing", breathing),
     flag!("smooth", smooth),
+    flag!("vsync", frames.vsync),
+    flag!("triple_buffering", frames.triple),
+    flag!("low_latency", frames.low_latency),
     flag!("notices", notices),
     flag!("system_notices", system_notices),
     text!("theme", theme),
@@ -265,6 +268,11 @@ mod tests {
             screen: "a screen".into(),
         }];
         other.log.file = LevelFilter::Debug;
+        other.frames = crate::Frames {
+            vsync: false,
+            triple: true,
+            low_latency: true,
+        };
         assert_eq!(kept(&other), other);
     }
 

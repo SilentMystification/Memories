@@ -111,6 +111,8 @@ pub struct Shared {
     pub(crate) screens: Vec<Screen>,
     /// The graphics cards of this computer, once they are known.
     pub(crate) cards: Vec<Card>,
+    /// Whether windows can be drawn with triple buffering, and without waiting for the screen.
+    pub(crate) frame_modes: [bool; 2],
     /// The engine has told what the user prefers.
     preferences_known: bool,
     of_bursts: HashSet<ViewId>,
@@ -215,6 +217,7 @@ impl Shared {
             update: None,
             screens: Vec::new(),
             cards: Vec::new(),
+            frame_modes: [true; 2],
             preferences_known: false,
             of_bursts: HashSet::new(),
             face_model: None,
@@ -577,6 +580,11 @@ impl Shared {
     pub fn drawing_gpu(&self) -> Option<&str> {
         self.preferences_known
             .then_some(self.preferences.drawing_gpu.as_str())
+    }
+
+    /// Whether windows can be drawn with triple buffering, and without waiting for the screen.
+    pub fn set_frame_modes(&mut self, modes: [bool; 2]) {
+        self.frame_modes = modes;
     }
 
     /// For tests, whose engine does not look for any.

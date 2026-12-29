@@ -241,6 +241,8 @@ pub struct Preferences {
     pub breathing: bool,
     /// Movement is drawn as often as the screen shows pictures, with soft edges.
     pub smooth: bool,
+    /// Only the program with the windows interprets it.
+    pub frames: Frames,
     /// Cards tell what goes on, what is done and what went wrong. Without them, only the log
     /// does.
     pub notices: bool,
@@ -275,6 +277,27 @@ pub struct Preferences {
     pub ask_cameras: bool,
     /// Devices that need no question.
     pub cameras: Vec<CameraRule>,
+}
+
+/// How pictures of the windows get to the screen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frames {
+    /// Each waits for the screen, so that none is torn.
+    pub vsync: bool,
+    /// While one waits for the screen, a newer one can take its place. Only with `vsync`.
+    pub triple: bool,
+    /// None is prepared ahead, so the screen follows the hand more closely.
+    pub low_latency: bool,
+}
+
+impl Default for Frames {
+    fn default() -> Self {
+        Self {
+            vsync: true,
+            triple: false,
+            low_latency: false,
+        }
+    }
 }
 
 /// How a slideshow goes, and where which one was.
@@ -350,6 +373,7 @@ impl Default for Preferences {
             motion: true,
             breathing: true,
             smooth: true,
+            frames: Frames::default(),
             notices: true,
             system_notices: false,
             timeline: None,

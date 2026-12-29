@@ -4,8 +4,8 @@ use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
 use crate::{place, platform, trial};
 use memories_engine::{
-    restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, GpuImport,
-    PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
+    restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
+    GpuImport, PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::{debug, info, warn};
@@ -103,6 +103,8 @@ struct OpenWindow {
     /// Android takes it away while another app is in front.
     surface: Option<wgpu::Surface<'static>>,
     config: wgpu::SurfaceConfiguration,
+    /// How it was last told to show frames. `None` for a new surface.
+    paced: Option<Frames>,
     /// There is always at least one.
     tabs: Vec<Tab>,
     /// The tab in front.
@@ -442,6 +444,31 @@ fn create_window(
     Ok(Arc::new(
         event_loop.create_window(attributes).map_err(text)?,
     ))
+}
+
+/// How frames get to the screen, and how many may wait for it, as far as a window can do what
+/// the user wants.
+fn pace(can: &[wgpu::PresentMode], frames: Frames) -> (wgpu::PresentMode, u32) {
+    use wgpu::PresentMode::{AutoVsync, Immediate, Mailbox};
+    let mode = match frames {
+        Frames { vsync: false, .. } if can.contains(&Immediate) => Immediate,
+        Frames { triple: true, .. } if can.contains(&Mailbox) => Mailbox,
+        _ => AutoVsync,
+    };
+    // Triple buffering needs one to show, one that waits and one to draw.
+    let ahead = if frames.low_latency && mode != Mailbox {
+        1
+    } else {
+        2
+    };
+    (mode, ahead)
+}
+
+/// The time from one picture of the screen of a window to the next.
+fn screen_period(window: &Window) -> Duration {
+    let screen = window.current_monitor();
+    let rate = screen.and_then(|screen| screen.refresh_rate_millihertz());
+    Duration::from_secs_f64(1000.0 / rate.unwrap_or(60_000).max(1000) as f64)
 }
 
 /// Prepares a window for drawing. Returns the format shaders write to.
@@ -1081,6 +1108,7 @@ impl Running {
                 return Err("the window came back with another color format".into());
             }
             (open.surface, open.config) = (Some(surface), config);
+            open.paced = None;
         }
         self.redraw_all();
         Ok(())
@@ -1118,6 +1146,7 @@ impl Running {
             span: None,
             surface,
             config,
+            paced: None,
             cursor: [0.0; 2],
             shift: false,
             control: false,
@@ -1473,6 +1502,21 @@ impl Running {
             return;
         }
         let Some(surface) = &open.surface else { return };
+        let began = Instant::now();
+        let frames = self.shared.preferences().frames;
+        if open.paced != Some(frames) {
+            open.paced = Some(frames);
+            let can = surface.get_capabilities(&self.gpu.adapter).present_modes;
+            let modes = [wgpu::PresentMode::Mailbox, wgpu::PresentMode::Immediate];
+            self.shared.set_frame_modes(modes.map(|m| can.contains(&m)));
+            let (mode, ahead) = pace(&can, frames);
+            let config = &mut open.config;
+            if (config.present_mode, config.desired_maximum_frame_latency) != (mode, ahead) {
+                info!("frames are shown with {mode:?}, {ahead} ahead");
+                (config.present_mode, config.desired_maximum_frame_latency) = (mode, ahead);
+                surface.configure(&self.gpu.device, config);
+            }
+        }
         // Known only after the window has appeared, and different when a phone
         // is turned.
         let insets = platform::insets(&open.window);
@@ -1592,6 +1636,11 @@ impl Running {
                 None
             }
             _ if !open.is_drawn(self.in_front) => None,
+            // Nothing else holds it back, and what only drifts needs no more than the screen
+            // can show.
+            Next::Smooth if open.config.present_mode != wgpu::PresentMode::AutoVsync => {
+                Some(began + screen_period(&open.window))
+            }
             Next::Now | Next::Smooth => {
                 open.window.request_redraw();
                 None
@@ -2012,6 +2061,25 @@ fn stroke(key: &WinitKey) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frames_are_shown_as_wanted_where_it_is_possible() {
+        use wgpu::PresentMode::{AutoVsync, Fifo, Immediate, Mailbox};
+        let all = [Fifo, Mailbox, Immediate];
+        let wanted = |vsync, triple, low_latency| Frames {
+            vsync,
+            triple,
+            low_latency,
+        };
+        assert_eq!(pace(&all, Frames::default()), (AutoVsync, 2));
+        assert_eq!(pace(&all, wanted(true, false, true)), (AutoVsync, 1));
+        assert_eq!(pace(&all, wanted(true, true, true)), (Mailbox, 2));
+        assert_eq!(pace(&all, wanted(false, true, true)), (Immediate, 1));
+        // Every window can wait for the screen.
+        for frames in [wanted(false, false, false), wanted(true, true, false)] {
+            assert_eq!(pace(&[Fifo], frames), (AutoVsync, 2));
+        }
+    }
 
     #[test]
     fn windows_in_the_background_are_not_drawn() {
