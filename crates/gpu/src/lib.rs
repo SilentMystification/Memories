@@ -5,7 +5,7 @@ mod shared;
 
 pub use compute::{storage_buffer, Compute, Scan};
 use memories_log::warn;
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock, PoisonError};
 pub use wgpu;
 
 /// An opened GPU. Cheap to clone; clones share the device and its queue.
@@ -109,6 +109,18 @@ impl Gpu {
         })
     }
 
+    /// Asks the drivers for cards, one thread at a time.
+    ///
+    /// At the first question the driver of NVIDIA loads its part for ray tracing. A second
+    /// thread that asks meanwhile uses it half loaded, and the program crashes.
+    ///
+    /// Takes a function, because wgpu asks when it is called and not when it is waited for.
+    fn ask<T, F: std::future::Future<Output = T>>(question: impl FnOnce() -> F) -> T {
+        static ASKING: Mutex<()> = Mutex::new(());
+        let _alone = ASKING.lock().unwrap_or_else(PoisonError::into_inner);
+        pollster::block_on(question())
+    }
+
     /// `MEMORIES_GPU=intel` leaves only GPUs with that in their name, to try the app
     /// on each of several.
     fn is_wanted(name: &str) -> bool {
@@ -118,7 +130,7 @@ impl Gpu {
 
     /// Every distinct GPU, fastest kind first.
     fn find(instance: &wgpu::Instance) -> Vec<Found> {
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::PRIMARY));
+        let mut adapters = Self::ask(|| instance.enumerate_adapters(wgpu::Backends::PRIMARY));
         adapters.sort_by_key(|adapter| match adapter.get_info().device_type {
             wgpu::DeviceType::DiscreteGpu => 0,
             wgpu::DeviceType::IntegratedGpu => 1,
@@ -200,11 +212,13 @@ impl Gpu {
             }
             warn!("the graphics card that was chosen for drawing cannot be used");
         }
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(surface),
-            ..Default::default()
-        }))?;
+        let adapter = Self::ask(|| {
+            instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: Some(surface),
+                ..Default::default()
+            })
+        })?;
         let info = adapter.get_info();
         if Self::is_wanted(&info.name) {
             return Ok(Self::open(adapter, &kind(&info))?);
