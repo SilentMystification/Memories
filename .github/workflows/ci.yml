@@ -175,8 +175,19 @@ jobs:
         with:
           # The trials on emulated phones can fail long after building.
           cache-on-failure: true
+      # One key for all builds, so that a new one can be installed over an old one. Pull
+      # requests from forks have no secrets, and get a key of their own.
+      - name: Signing key
+        env:
+          KEY: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEY" ]; then
+            echo "$KEY" | base64 -d > "$RUNNER_TEMP/android.p12"
+            echo "ANDROID_KEYSTORE=$RUNNER_TEMP/android.p12" >> "$GITHUB_ENV"
+          fi
       - run: packaging/android/build.sh memories-android.apk arm64-v8a x86_64
         env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4

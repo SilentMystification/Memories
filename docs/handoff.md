@@ -5,7 +5,7 @@ Written 2026-12-24. The task was the engine; the user then asked to continue to 
 ## Android, after the first real phone (2026-12-29)
 The user installed the APK; the first import worked. Built since, **none of it run on a phone**: a folder chooser drawn by the program (`ui/src/browser.rs`, tested on a computer), space for the bars of the system (`insets` in `app/src/platform/android.rs`), the keyboard of the system instead of our own, the video permission, and "Copy the text in it". `android.rs` cannot be compiled without the Android tools; its calls into Java were type-checked in a scratch crate.
 
-Still missing on Android: copying a photo or its JPEG (needs a content address for the file, so Java code), sharing, export, restoring a backup from a file, a second library, and an update from inside the app. Every build in CI is signed with a new key unless `ANDROID_KEYSTORE` is set, so a new APK cannot be installed over an old one.
+Still missing on Android: copying a photo or its JPEG (needs a content address for the file, so Java code), sharing, export, restoring a backup from a file, a second library, and an update from inside the app. CI signs the APK with the key in the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD` (the user keeps a copy outside the repository; its certificate begins `E2:CB:99:4E`), so that a new APK installs over an old one. Releases up to v0.3.4 had a new key each time: those have to be uninstalled once.
 
 ## For a session on a computer of the user (2026-12-28)
 What the cloud cannot do. Do these first, when the program runs on a real machine.
