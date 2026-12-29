@@ -673,6 +673,8 @@ struct Coordinator {
     memory_at: Option<Instant>,
     pretended: Option<Memory>,
     backing_up: bool,
+    /// The user asked for one while another was made. That may go to another folder.
+    backup_asked: bool,
     failed: HashSet<PhotoId>,
     /// Photos that got another file while a thumbnail was made from the old one.
     again: HashSet<PhotoId>,
@@ -1042,6 +1044,7 @@ pub(crate) fn run(
         looking_at_space: false,
         low: Vec::new(),
         backing_up: false,
+        backup_asked: false,
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),

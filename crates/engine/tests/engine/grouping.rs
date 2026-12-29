@@ -322,7 +322,9 @@ fn merged_groups_are_changed_after_a_backup() {
     assert_eq!(value(&ui, "Italy"), None);
     // A backup is not possible, so nothing is done either.
     ui.problems.clear();
-    fs::remove_dir_all(data.join("backups")).unwrap();
+    // Not while another one is written there. A virus scanner can still read the last one.
+    ui.settle();
+    rename(&data.join("backups"), &data.join("old backups"));
     fs::write(data.join("backups"), b"in the way").unwrap();
     ui.engine.change_merges(vec![Step::Separate(italy)]);
     ui.until("the refusal", |ui| !ui.problems.is_empty());

@@ -31,6 +31,7 @@ This version adds update tracks and a search in the settings. Android plays vide
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- "Back up now" makes a backup also while an automatic backup is in progress.
 - Two fingers must turn further before the view rotates. The compass is more transparent.
 - Android can now download the models for faces, text and contents.
 - Photos that arrive during a scan are now included in the search for faces, text and content.

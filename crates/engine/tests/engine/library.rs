@@ -62,11 +62,13 @@ fn there_is_a_backup_each_day_and_one_can_go_back() {
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.backup = Some(copy.clone());
     ui.engine.set_preferences(preferences);
+    // The second one is asked for while the first one is made, and still gets its answer.
     ui.engine.back_up();
-    ui.until("the failure", |ui| {
-        ui.critical
-            .iter()
-            .any(|text| text.contains("backup has failed"))
+    ui.engine.back_up();
+    ui.until("both failures", |ui| {
+        let texts = ui.critical.iter();
+        let failed = texts.filter(|text| text.contains("backup has failed"));
+        failed.count() == 2
     });
 }
 

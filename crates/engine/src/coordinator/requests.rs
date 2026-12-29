@@ -786,7 +786,9 @@ impl Coordinator {
                 (self.cameras_at, self.drives_at) = (Instant::now(), Instant::now());
             }
             Command::BackUp => {
-                if !self.backing_up {
+                if self.backing_up {
+                    self.backup_asked = true;
+                } else {
                     self.back_up(true);
                 }
             }
@@ -794,6 +796,9 @@ impl Coordinator {
                 self.backing_up = false;
                 let wait = if done { BACKUP_INTERVAL } else { BACKUP_AGAIN };
                 self.back_up_at = Instant::now() + wait;
+                if std::mem::take(&mut self.backup_asked) {
+                    self.back_up(true);
+                }
             }
             Command::WatchStats(false) => self.watch = None,
             Command::WatchStats(true) => {

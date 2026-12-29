@@ -51,9 +51,10 @@ fn finds_photos_again_after_everything_moved() {
     ui.engine.move_folder(folder, elsewhere.clone());
     let photos = elsewhere;
     ui.until("the remapped folder", |ui| {
-        ui.scene.snapshot.folders[0].path == photos && ui.progress.is_idle()
+        let there = ui.scene.snapshot.folders[0].path == photos;
+        // The copy is shown together with its photo again.
+        there && ui.progress.is_idle() && ui.scene.base.len() == 8
     });
-    assert_eq!(ui.scene.base.len(), 8);
 
     // It gets another name and is simply added again.
     let renamed = dir.path().join("renamed");
