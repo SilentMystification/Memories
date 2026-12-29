@@ -259,7 +259,7 @@ impl Viewer {
             alpha: 1.0,
             // The color label.
             turn: (base.tiny_size >> 16 & 7) << 8,
-            angle: self.motion.angle(&self.scene, index) as f32,
+            angle: self.angle_of(index),
             ..Default::default()
         }
     }
@@ -475,7 +475,7 @@ impl Viewer {
     /// A point on a photo, which may be tilted. `dx` and `dy` are pixels from its
     /// center `at` if it was upright.
     pub(super) fn beside(&self, index: usize, at: Point, dx: f32, dy: f32) -> Point {
-        let (sin, cos) = (self.motion.angle(&self.scene, index) as f32).sin_cos();
+        let (sin, cos) = self.angle_of(index).sin_cos();
         [at[0] + dx * cos - dy * sin, at[1] + dx * sin + dy * cos]
     }
 
@@ -519,9 +519,10 @@ impl Viewer {
             let [right, top] = self.beside(index, [x, y], w / 2.0 - 5.0 * s, 5.0 * s - h / 2.0);
             let pill = Rect::new(right - width, top, width, 22.0 * s);
             let color = alpha(theme.surface, 0.8);
-            self.shapes.effect(faded(shown));
+            let effect = self.on_photo([right, top], shown);
+            self.shapes.effect(effect);
             self.shapes.rounded(pill, 11.0 * s, color);
-            self.note_corner(index, pill);
+            self.note_corner(index, pill, [right, top]);
             let at = pill.x + 7.0 * s;
             let middle = pill.center()[1];
             let smooth = shared.preferences.smooth;
@@ -576,10 +577,11 @@ impl Viewer {
             if fits <= 0.0 {
                 continue;
             }
-            self.shapes.effect(faded(shown * fits.min(1.0)));
+            let effect = self.on_photo([left, bottom], shown * fits.min(1.0));
+            self.shapes.effect(effect);
             self.shapes
                 .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
-            self.note_corner(index, pill);
+            self.note_corner(index, pill, [left, bottom]);
             let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
             if let Some(color) = color {
                 let at = [left + dot / 2.0, middle];
@@ -639,13 +641,19 @@ impl Viewer {
     }
 
     /// The control for 3D keeps clear of the labels of its photo.
-    pub(super) fn note_corner(&mut self, index: usize, pill: Rect) {
+    fn note_corner(&mut self, index: usize, pill: Rect, [x, y]: Point) {
         if self
             .eyes
             .subject
             .is_some_and(|(subject, _)| subject == index)
         {
-            self.corners.push(pill);
+            // The upright room that it takes, turned around the corner of the photo.
+            let (sin, cos) = (self.camera.turn() as f32).sin_cos();
+            let [w, h] = self.camera.box_of([pill.w, pill.h]);
+            let [dx, dy] = [pill.center()[0] - x, pill.center()[1] - y];
+            let middle = [x + dx * cos - dy * sin, y + dx * sin + dy * cos];
+            let around = Rect::new(middle[0] - w / 2.0, middle[1] - h / 2.0, w, h);
+            self.corners.push(around);
         }
     }
 
@@ -669,6 +677,7 @@ impl Viewer {
             let marked = self.scene.marks.contains_key(&self.scene.photo_id(index));
             let mut room = w * if marked { 0.5 } else { 1.0 } - 8.0 * s;
             let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
+            let corner = [right, bottom];
             // From the right, so that the type of the file shown ends up at the left.
             let mut kinds = Vec::new();
             let length = self.scene.duration(index);
@@ -691,70 +700,73 @@ impl Viewer {
             for (kind, width, shown) in kinds.into_iter().rev() {
                 let pill = Rect::new(right - width, bottom - 20.0 * s, width, 20.0 * s);
                 right = pill.x - gap;
+                let effect = self.on_photo(corner, shown);
                 let shapes = &mut self.shapes;
-                shapes.effect(faded(shown));
+                shapes.effect(effect);
                 shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
                 let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
                 let (at, smooth) = ([left, middle], shared.preferences.smooth);
                 shared
                     .text
                     .draw_styled(shapes, &kind, at, size, theme.ink, Style::Regular, smooth);
-                self.note_corner(index, pill);
+                self.note_corner(index, pill, corner);
             }
         }
         self.shapes.effect(Effect::NONE);
     }
 
-    /// Over a photo that is turned by hand: how far it is, and which quarter it goes to.
-    pub(super) fn draw_compass(&mut self, shared: &mut Shared) {
-        let Some(compass) = self.motion.compass().filter(|compass| compass.shown > 0.0) else {
-            return;
+    /// Returns whether the compass comes or goes.
+    pub(super) fn update_compass(&mut self, seconds: f64) -> bool {
+        /// Seconds in which it comes and goes.
+        const TAKES: [f32; 2] = [0.1, 0.3];
+        let step = match self.turns {
+            true => seconds as f32 / TAKES[0],
+            false => -seconds as f32 / TAKES[1],
         };
+        let before = self.compass;
+        self.compass = (before + step).clamp(0.0, 1.0);
+        self.compass != before
+    }
+
+    /// While the view is turned by hand: which way is up, and how far that is.
+    pub(super) fn draw_compass(&mut self, shared: &mut Shared) {
+        if self.compass == 0.0 {
+            return;
+        }
         let (s, theme, smooth) = (self.scale, shared.theme(), shared.preferences.smooth);
-        let at = self.photo_position(compass.index);
-        let shortest = self.size[0].min(self.size[1]);
-        let r = (92.0 * s).min(shortest * 0.3);
+        let at = self.size.map(|side| side / 2.0);
+        let r = (92.0 * s).min(at[0].min(at[1]) * 0.6);
         // Clockwise from the top.
         let place = |angle: f32, far: f32| [at[0] + far * angle.sin(), at[1] - far * angle.cos()];
         let quarter = std::f32::consts::FRAC_PI_2;
-        let angle = compass.angle as f32;
-        let goal = compass.goal.rem_euclid(4);
+        let angle = self.camera.turn() as f32;
         let shapes = &mut self.shapes;
-        shapes.effect(faded(compass.shown as f32));
+        shapes.effect(faded(self.compass));
         shapes.circle(at, r, alpha(theme.surface, 0.72), 1.5 * s, theme.ink);
-        // From where it was to where it is.
-        let way = angle.clamp(-2.0 * quarter, 2.0 * quarter);
-        let steps = (way.abs() / 0.05).ceil() as usize;
-        let on_ring = |i: usize| place(way * i as f32 / steps as f32, r - 7.0 * s);
+        // From upright to how it is.
+        let steps = (angle.abs() / 0.05).ceil() as usize;
+        let on_ring = |i: usize| place(angle * i as f32 / steps as f32, r - 7.0 * s);
         for i in 0..steps {
-            shapes.line(
-                on_ring(i),
-                on_ring(i + 1),
-                5.0 * s,
-                alpha(theme.accent, 0.8),
-            );
+            let color = alpha(theme.accent, 0.8);
+            shapes.line(on_ring(i), on_ring(i + 1), 5.0 * s, color);
         }
         for tick in 0..24 {
             let turn = tick as f32 * quarter / 6.0;
-            let main = tick % 6 == 0;
-            let (length, line) = if main { (15.0, 3.0) } else { (7.0, 1.5) };
-            let chosen = main && tick / 6 == goal;
-            let color = if chosen { theme.accent } else { theme.ink };
-            let line = if chosen { 5.0 } else { line };
-            shapes.line(
-                place(turn, r - 3.0 * s),
-                place(turn, r - (3.0 + length) * s),
-                line * s,
-                color,
-            );
+            let (length, line) = if tick % 6 == 0 {
+                (15.0, 3.0)
+            } else {
+                (7.0, 1.5)
+            };
+            let (from, to) = (r - 3.0 * s, r - (3.0 + length) * s);
+            shapes.line(place(turn, from), place(turn, to), line * s, theme.ink);
         }
-        // The needle points to the top of the photo.
+        // The needle points to the top of the photos.
         let tip = place(angle, r - 14.0 * s);
         for side in [-0.16, 0.16] {
             shapes.line(tip, place(angle + side, r - 30.0 * s), 4.0 * s, theme.ink);
         }
         shapes.line(tip, place(angle, 30.0 * s), 4.0 * s, theme.ink);
-        let text = format!("{:.0}°", compass.angle.to_degrees() + 0.0);
+        let text = format!("{:.0}°", angle.to_degrees());
         let text = if text == "-0°" { "0°" } else { &text };
         let size = 24.0 * s;
         let width = shared.text.styled_width(text, size, Style::Bold);
@@ -763,6 +775,15 @@ impl Viewer {
             .text
             .draw_styled(shapes, text, left, size, theme.ink, Style::Bold, smooth);
         shapes.effect(Effect::NONE);
+    }
+
+    /// What is written on a photo turns with the view, around its corner of the photo.
+    fn on_photo(&self, corner: Point, opacity: f32) -> Effect {
+        Effect {
+            origin: corner,
+            turn: self.camera.turn() as f32,
+            ..faded(opacity)
+        }
     }
 
     pub(super) fn draw_labels(&mut self, shared: &mut Shared) {

@@ -45,6 +45,9 @@ pub struct Globals {
     pub bob: [f32; 4],
     /// The seed of the photo that does not, and whether there is one.
     pub still: [u32; 4],
+    /// By how much the view is turned, clockwise: the angle, its cosine and its sine. The rest
+    /// is unused.
+    pub turn: [f32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.

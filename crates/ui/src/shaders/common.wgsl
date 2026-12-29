@@ -29,6 +29,8 @@ struct Globals {
     // one that does not, with whether there is one.
     bob: vec4f,
     still: vec4u,
+    // By how much the view is turned: the angle, its cosine and its sine.
+    turn: vec4f,
 }
 
 @group(0) @binding(0) var<uniform> globals: Globals;

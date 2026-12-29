@@ -1,6 +1,7 @@
 //! Where the view is on the canvas, with smooth movement.
 
 use crate::Point;
+use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct View {
@@ -63,6 +64,11 @@ pub struct Camera {
     pace: f64,
     /// The zoom that was wanted at the last update.
     wanted: f64,
+    /// By how much everything is turned around the middle of the window, clockwise in radians.
+    /// Between half a turn to the left and to the right.
+    turn: f64,
+    /// Where that goes by itself.
+    turning_to: Option<f64>,
 }
 
 /// The middle of the window never leaves this rectangle. So at least half of
@@ -95,6 +101,15 @@ const LEEWAY: f64 = 1.5;
 /// Seconds for the remaining distance to shrink to a third.
 const SMOOTHNESS: f64 = 0.075;
 const FLING_SMOOTHNESS: f64 = 0.32;
+/// The same for a view that turns by itself.
+const TURN_SMOOTHNESS: f64 = 0.06;
+/// So close to upright or to another quarter, a view that is let go turns there. In radians.
+const NEAR_QUARTER: f64 = 0.1;
+
+/// The same direction, between half a turn to the left and to the right.
+fn short_way(turn: f64) -> f64 {
+    (turn + PI).rem_euclid(TAU) - PI
+}
 
 impl Camera {
     pub fn new(size: [f32; 2]) -> Self {
@@ -119,6 +134,8 @@ impl Camera {
             flying: false,
             pace: 0.0,
             wanted: 1.0,
+            turn: 0.0,
+            turning_to: None,
         }
     }
 
@@ -135,19 +152,102 @@ impl Camera {
     }
 
     pub fn to_canvas(&self, at: Point) -> [f64; 2] {
-        let [cx, cy] = self.center();
+        let [dx, dy] = self.upright(at);
         [
-            self.view.x + (at[0] as f64 - cx) / self.view.zoom,
-            self.view.y + (at[1] as f64 - cy) / self.view.zoom,
+            self.view.x + dx / self.view.zoom,
+            self.view.y + dy / self.view.zoom,
         ]
     }
 
     pub fn to_window(&self, x: f64, y: f64) -> Point {
+        let zoom = self.view.zoom;
+        self.from_upright([(x - self.view.x) * zoom, (y - self.view.y) * zoom])
+    }
+
+    /// Where a place in the window would be if the view was not turned, in pixels from the middle.
+    pub fn upright(&self, at: Point) -> [f64; 2] {
         let [cx, cy] = self.center();
+        self.along([at[0] as f64 - cx, at[1] as f64 - cy])
+    }
+
+    pub fn from_upright(&self, [dx, dy]: [f64; 2]) -> Point {
+        let ([cx, cy], (sin, cos)) = (self.center(), self.turn.sin_cos());
         [
-            (cx + (x - self.view.x) * self.view.zoom) as f32,
-            (cy + (y - self.view.y) * self.view.zoom) as f32,
+            (cx + dx * cos - dy * sin) as f32,
+            (cy + dx * sin + dy * cos) as f32,
         ]
+    }
+
+    /// A way in the window as one on the canvas, in pixels.
+    fn along(&self, [dx, dy]: [f64; 2]) -> [f64; 2] {
+        let (sin, cos) = self.turn.sin_cos();
+        [dx * cos + dy * sin, dy * cos - dx * sin]
+    }
+
+    /// The room in the window that something upright on the canvas needs, as the view is turned.
+    pub fn box_of(&self, [w, h]: [f32; 2]) -> [f32; 2] {
+        let (sin, cos) = (self.turn.sin().abs() as f32, self.turn.cos().abs() as f32);
+        [w * cos + h * sin, w * sin + h * cos]
+    }
+
+    /// The smallest upright part of the canvas around the window, with a margin in pixels.
+    pub fn around(&self, [w, h]: [f32; 2]) -> [[f64; 2]; 2] {
+        let [right, below] = [self.size[0] + w, self.size[1] + h];
+        let corners = [[-w, -h], [right, -h], [right, below], [-w, below]];
+        let corners = corners.map(|at| self.to_canvas(at));
+        let side = |i: usize, pick: fn(f64, f64) -> f64| {
+            corners.iter().map(|at| at[i]).reduce(pick).unwrap_or(0.0)
+        };
+        [
+            [side(0, f64::min), side(1, f64::min)],
+            [side(0, f64::max), side(1, f64::max)],
+        ]
+    }
+
+    /// By how much the view is turned, clockwise in radians.
+    pub fn turn(&self) -> f64 {
+        self.turn
+    }
+
+    /// Turns the view at once, around a place in the window.
+    pub fn turn_by(&mut self, by: f64, at: Point) {
+        self.settle();
+        let before = self.to_canvas(at);
+        (self.turn, self.turning_to) = (short_way(self.turn + by), None);
+        self.hold(before, at);
+        self.keep_in_reach();
+        self.target = self.view;
+    }
+
+    /// The view is let go: it stays as it is, unless it is nearly upright or at another quarter.
+    pub fn end_turn(&mut self) {
+        let quarter = (self.turn / FRAC_PI_2).round() * FRAC_PI_2;
+        let near = (self.turn - quarter).abs() < NEAR_QUARTER;
+        self.turning_to = near.then_some(quarter);
+    }
+
+    pub fn turn_upright(&mut self) {
+        self.turning_to = (self.turn != 0.0).then_some(0.0);
+    }
+
+    /// Returns whether it still turns.
+    fn update_turn(&mut self, seconds: f64) -> bool {
+        let Some(goal) = self.turning_to else {
+            return false;
+        };
+        let left = goal - self.turn;
+        self.turn += left * (1.0 - (-seconds / TURN_SMOOTHNESS).exp());
+        if left.abs() < 0.002 {
+            (self.turn, self.turning_to) = (short_way(goal), None);
+        }
+        true
+    }
+
+    /// Zooms at once around the middle of the window, also what is still ahead.
+    pub fn grow(&mut self, factor: f64) {
+        self.view.zoom *= factor;
+        self.target.zoom *= factor;
+        self.wanted *= factor;
     }
 
     fn limits(&self) -> (f64, f64) {
@@ -166,8 +266,9 @@ impl Camera {
     /// Follows a finger or a dragged mouse exactly.
     pub fn pan(&mut self, dx: f32, dy: f32) {
         self.settle();
-        self.view.x -= dx as f64 / self.view.zoom;
-        self.view.y -= dy as f64 / self.view.zoom;
+        let [dx, dy] = self.along([dx as f64, dy as f64]);
+        self.view.x -= dx / self.view.zoom;
+        self.view.y -= dy / self.view.zoom;
         self.keep_in_reach();
         self.target = self.view;
     }
@@ -233,10 +334,10 @@ impl Camera {
             ((zoom / fit - MOUSE_COUNTS[0]) / (MOUSE_COUNTS[1] - MOUSE_COUNTS[0])).clamp(0.0, 1.0);
         let large = share * share * (3.0 - 2.0 * share);
         let inside = MOUSE_INSIDE[0] + (MOUSE_INSIDE[1] - MOUSE_INSIDE[0]) * large;
-        let middle = self.center();
+        let mouse = self.upright(at);
         // All from the middle of the window, in pixels.
         let goal = |from: f64, center: f64, i: usize| {
-            let mouse = at[i] as f64 - middle[i];
+            let mouse = mouse[i];
             let before = (center - from) * from_zoom;
             // Where the photo would be if only the mouse counted, and only the photo.
             let (held, centered) = (mouse + (before - mouse) * grown, before * left);
@@ -268,8 +369,9 @@ impl Camera {
         self.anchor = None;
         self.flying = false;
         self.pinching = 0.0;
-        self.target.x += dx as f64 / self.target.zoom;
-        self.target.y += dy as f64 / self.target.zoom;
+        let [dx, dy] = self.along([dx as f64, dy as f64]);
+        self.target.x += dx / self.target.zoom;
+        self.target.y += dy / self.target.zoom;
         if let Some(frame) = self.frame {
             frame.hold(&mut self.target);
         }
@@ -286,16 +388,10 @@ impl Camera {
         self.flying = true;
     }
 
-    /// Zooms by a factor at once, while what is at this place of the canvas stays there in the
-    /// window. A flight goes on.
-    pub fn swap_size(&mut self, [x, y]: [f64; 2], factor: f64) {
-        for view in [&mut self.view, &mut self.target] {
-            view.zoom *= factor;
-            view.x = x + (view.x - x) / factor;
-            view.y = y + (view.y - y) / factor;
-        }
-        self.wanted *= factor;
-        self.anchor = None;
+    /// The same for something round, such as a group.
+    pub fn fly_to_round(&mut self, x: f64, y: f64, across: f64) {
+        self.fly_to(x, y, across, across);
+        self.target.zoom = self.fit_round(across);
     }
 
     /// Flies back to a view that was there before.
@@ -326,8 +422,27 @@ impl Camera {
     }
 
     /// The zoom at which something of this size fills the window, as far as the controls let
-    /// it.
+    /// it. In a view that is turned, all of its corners are in the window.
     pub fn fit(&self, width: f64, height: f64) -> f64 {
+        self.fit_turned(width, height, self.turning_to.unwrap_or(self.turn))
+    }
+
+    /// The same as the view is turned now, and not as it will be in a moment.
+    pub fn fit_now(&self, width: f64, height: f64) -> f64 {
+        self.fit_turned(width, height, self.turn)
+    }
+
+    fn fit_turned(&self, width: f64, height: f64, turn: f64) -> f64 {
+        let (sin, cos) = (turn.sin().abs(), turn.cos().abs());
+        self.fit_upright(width * cos + height * sin, width * sin + height * cos)
+    }
+
+    /// The same for something round, which needs the same room however it is turned.
+    fn fit_round(&self, across: f64) -> f64 {
+        self.fit_upright(across, across)
+    }
+
+    fn fit_upright(&self, width: f64, height: f64) -> f64 {
         let [w, h] = self.room.unwrap_or(self.size);
         let margin = self.margin.unwrap_or([w * 0.05, h * 0.05]);
         let left = |side: f32, margin: f32| (side - 2.0 * margin.min(side * 0.1)) as f64;
@@ -352,8 +467,9 @@ impl Camera {
     /// Everything there is can be seen, and nothing of it is cut off.
     pub fn sees_all(&self) -> bool {
         let radius = self.extent * self.view.zoom;
-        let fits = |side: f32, off: f64| off.abs() * self.view.zoom + radius <= side as f64 / 2.0;
-        self.frame.is_none() && fits(self.size[0], self.view.x) && fits(self.size[1], self.view.y)
+        let (middle, [cx, cy]) = (self.to_window(0.0, 0.0), self.center());
+        let fits = |at: f32, half: f64| (at as f64 - half).abs() + radius <= half;
+        self.frame.is_none() && fits(middle[0], cx) && fits(middle[1], cy)
     }
 
     pub fn shortest_side(&self) -> f64 {
@@ -382,8 +498,7 @@ impl Camera {
     }
 
     pub fn show_all(&mut self) {
-        let size = self.extent * 2.0;
-        self.fly_to(0.0, 0.0, size, size);
+        self.fly_to_round(0.0, 0.0, self.extent * 2.0);
     }
 
     /// Ends any movement where it is. For a finger that touches the canvas.
@@ -411,6 +526,7 @@ impl Camera {
             return goal;
         }
         goal.view = self.target;
+        goal.turn = self.turning_to.unwrap_or(self.turn);
         if let Some((canvas, at)) = self.anchor {
             goal.hold(canvas, at);
         }
@@ -475,6 +591,11 @@ impl Camera {
 
     /// Advances time. Returns whether the view is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
+        let turning = self.update_turn(seconds);
+        self.update_view(seconds) || turning
+    }
+
+    fn update_view(&mut self, seconds: f64) -> bool {
         self.update_pace(seconds);
         let before = self.view;
         self.pinching = (self.pinching.abs() - seconds)
@@ -485,8 +606,9 @@ impl Camera {
             // not depend on how many frames it is divided into.
             let slower = (-seconds / FLING_SMOOTHNESS).exp();
             let glide = FLING_SMOOTHNESS * (1.0 - slower);
-            self.view.x -= self.fling[0] * glide / self.view.zoom;
-            self.view.y -= self.fling[1] * glide / self.view.zoom;
+            let [x, y] = self.along(self.fling);
+            self.view.x -= x * glide / self.view.zoom;
+            self.view.y -= y * glide / self.view.zoom;
             self.fling = self.fling.map(|v| v * slower);
             if self.fling[0].hypot(self.fling[1]) < 8.0 {
                 self.fling = [0.0; 2];
@@ -550,8 +672,7 @@ impl Camera {
     /// be. So zooming out always ends with everything in the middle of the window, and
     /// it gets there on the way.
     fn near_middle(&self, mut view: View) -> View {
-        let size = self.extent * 2.0;
-        let away = LEEWAY * (1.0 - self.fit(size, size) / view.zoom);
+        let away = LEEWAY * (1.0 - self.fit_round(self.extent * 2.0) / view.zoom);
         let reach = self.extent * away.clamp(0.0, 1.0);
         let distance = view.x.hypot(view.y);
         // Rounding must not look like a movement.
@@ -980,5 +1101,67 @@ mod tests {
             camera.update(0.01);
         }
         assert!(camera.foreseen() < 1.01, "it is over");
+    }
+
+    #[test]
+    fn a_turned_view_does_the_same_as_an_upright_one() {
+        let at = [600.0, 350.0];
+        for turn in [0.0, 0.7, FRAC_PI_2, -2.5, PI] {
+            let mut camera = camera();
+            camera.zoom_now([500.0, 400.0], 20.0);
+            let place = camera.to_canvas(at);
+            camera.turn_by(turn, at);
+            let same = |camera: &Camera, at: Point| {
+                let now = camera.to_window(place[0], place[1]);
+                assert!(
+                    (now[0] - at[0]).hypot(now[1] - at[1]) < 0.5,
+                    "{now:?} {at:?}"
+                );
+            };
+            // Turned around, zoomed around and dragged: it stays below the finger.
+            same(&camera, at);
+            camera.zoom_now(at, 1.3);
+            same(&camera, at);
+            camera.pan(30.0, -20.0);
+            same(&camera, [630.0, 330.0]);
+            camera.zoom_to([630.0, 330.0], 1.5);
+            finish(&mut camera);
+            same(&camera, [630.0, 330.0]);
+            // All corners of the window are in what is looked through for photos.
+            let [low, high] = camera.around([0.0; 2]);
+            for corner in [[0.0, 0.0], [1000.0, 0.0], [1000.0, 800.0], [0.0, 800.0]] {
+                let [x, y] = camera.to_canvas(corner);
+                assert!(x >= low[0] && x <= high[0] && y >= low[1] && y <= high[1]);
+            }
+            // Zooming in on a photo leads it to the middle.
+            while camera.zoom_on([630.0, 330.0], place, [0.8, 0.6], 1.25) {
+                finish(&mut camera);
+            }
+            same(&camera, [500.0, 400.0]);
+            // And all of it is in the window, however it is turned.
+            camera.fly_to(place[0], place[1], 0.8, 0.6);
+            finish(&mut camera);
+            for (x, y) in [(0.4, 0.3), (-0.4, 0.3), (0.4, -0.3), (-0.4, -0.3)] {
+                let [x, y] = camera.to_window(place[0] + x, place[1] + y);
+                assert!((0.0..1000.0).contains(&x) && (0.0..800.0).contains(&y));
+            }
+            camera.show_all();
+            finish(&mut camera);
+            assert!(camera.sees_all());
+        }
+    }
+
+    #[test]
+    fn a_view_let_go_near_a_quarter_goes_there() {
+        for (turn, expected) in [(0.05, 0.0), (-1.5, -FRAC_PI_2), (0.7, 0.7), (3.1, -PI)] {
+            let mut camera = camera();
+            camera.turn_by(turn, [500.0, 400.0]);
+            camera.end_turn();
+            finish(&mut camera);
+            assert!((camera.turn() - expected).abs() < 1e-9, "{}", camera.turn());
+            camera.turn_upright();
+            finish(&mut camera);
+            assert_eq!(camera.turn(), 0.0);
+        }
     }
 }

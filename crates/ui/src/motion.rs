@@ -177,57 +177,9 @@ impl Shake {
     }
 }
 
-/// A photo that two fingers turn.
-#[derive(Clone, Copy)]
-struct Twist {
-    index: usize,
-    /// In radians, clockwise.
-    angle: f64,
-    /// How much larger it is drawn, so that it stays in the window.
-    size: f64,
-    /// Quarters that it goes to by itself. `None` while the fingers are on it.
-    goal: Option<i32>,
-    /// Seconds since it was let go.
-    age: f64,
-    /// Quarters by which the photo itself has been turned meanwhile.
-    done: i32,
-    /// How much of the compass is seen, from 0 to 1.
-    compass: f64,
-}
-
-/// What the compass over a photo that is turned shows.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Compass {
-    pub index: usize,
-    /// Clockwise in radians, from how the photo was before.
-    pub angle: f64,
-    /// Where it goes when it is let go now, in quarters.
-    pub goal: i32,
-    /// From 0 to 1.
-    pub shown: f64,
-}
-
-impl Twist {
-    /// The quarters that it goes to when it is let go now.
-    fn nearest(&self) -> i32 {
-        let quarters = self.angle.abs() / (TAU / 4.0);
-        ((quarters + 1.0 - ENOUGH).floor().min(2.0) * self.angle.signum()) as i32
-    }
-}
-
-/// Seconds in which what is left of a turn shrinks to a third.
-const TURNS_IN: f64 = 0.06;
-/// Seconds in which the compass comes and goes.
-const COMPASS: [f64; 2] = [0.1, 0.3];
-/// If the photo has not changed by then, it turns back.
-const GIVES_UP: f64 = 3.0;
-/// From this share of a quarter on, a photo goes on to it when it is let go.
-const ENOUGH: f64 = 1.0 / 3.0;
-
 #[derive(Default)]
 pub struct Motion {
     shakes: Vec<Shake>,
-    twist: Option<Twist>,
     hovered: Option<usize>,
     /// Too large on screen to move under the mouse.
     large: bool,
@@ -439,111 +391,8 @@ impl Motion {
         !self.shakes.iter().all(steady)
     }
 
-    /// The photo that two fingers turn, or that still moves because of it.
-    pub fn twisted(&self) -> Option<(usize, f64)> {
-        self.twist.map(|twist| (twist.index, twist.angle))
-    }
-
-    /// Whether fingers are on it.
-    pub fn is_twisting(&self) -> bool {
-        self.twist.is_some_and(|twist| twist.goal.is_none())
-    }
-
-    /// One that is still on its way has to arrive first. Returns whether it begins.
-    pub fn begin_twist(&mut self, index: usize) -> bool {
-        // Only the compass is left of it.
-        let over = |twist: &mut Twist| twist.goal == Some(0) && twist.angle == 0.0;
-        self.twist.take_if(over);
-        let begins = self.twist.is_none();
-        self.twist.get_or_insert(Twist {
-            index,
-            angle: 0.0,
-            size: 1.0,
-            goal: None,
-            age: 0.0,
-            done: 0,
-            compass: 0.0,
-        });
-        begins
-    }
-
-    pub fn compass(&self) -> Option<Compass> {
-        let twist = self.twist?;
-        Some(Compass {
-            index: twist.index,
-            angle: twist.angle + twist.done as f64 * TAU / 4.0,
-            goal: twist.goal.unwrap_or_else(|| twist.nearest()) + twist.done,
-            shown: twist.compass,
-        })
-    }
-
-    pub fn twist_by(&mut self, angle: f64) {
-        if let Some(twist) = self.twist.as_mut().filter(|twist| twist.goal.is_none()) {
-            twist.angle += angle;
-        }
-    }
-
-    pub fn size_twist(&mut self, size: f64) {
-        if let Some(twist) = &mut self.twist {
-            twist.size = size;
-        }
-    }
-
-    /// The fingers are gone. Returns the photo and by how many quarters it has to be turned.
-    pub fn end_twist(&mut self) -> Option<(usize, i32)> {
-        let twist = self.twist.as_mut().filter(|twist| twist.goal.is_none())?;
-        let goal = twist.nearest();
-        twist.goal = Some(goal);
-        Some((twist.index, goal))
-    }
-
-    /// The photo goes back to how it was.
-    pub fn drop_twist(&mut self) {
-        if let Some(twist) = &mut self.twist {
-            twist.goal.get_or_insert(0);
-        }
-    }
-
-    /// The photo itself is turned by so many quarters now, which looks the same.
-    pub fn hand_over(&mut self, quarters: i32) {
-        if let Some(twist) = &mut self.twist {
-            twist.angle -= quarters as f64 * TAU / 4.0;
-            twist.goal = twist.goal.map(|goal| goal - quarters);
-            twist.done += quarters;
-        }
-    }
-
-    /// Returns whether a photo turns by itself.
-    pub fn update_twist(&mut self, seconds: f64) -> bool {
-        let Some(twist) = &mut self.twist else {
-            return false;
-        };
-        let Some(goal) = twist.goal else {
-            twist.compass = (twist.compass + seconds / COMPASS[0]).min(1.0);
-            return twist.compass < 1.0;
-        };
-        twist.compass = (twist.compass - seconds / COMPASS[1]).max(0.0);
-        twist.age += seconds;
-        if twist.age > GIVES_UP {
-            twist.goal = Some(0);
-        }
-        let left = goal as f64 * TAU / 4.0 - twist.angle;
-        twist.angle += left * (1.0 - (-seconds / TURNS_IN).exp());
-        if goal == 0 && left.abs() < 0.002 {
-            twist.angle = 0.0;
-            if twist.compass == 0.0 {
-                self.twist = None;
-            }
-        }
-        true
-    }
-
     /// Photos have other numbers in a new scene.
     pub fn renumber(&mut self, find: impl Fn(usize) -> Option<usize>) {
-        self.twist = self.twist.and_then(|twist| {
-            let index = find(twist.index)?;
-            Some(Twist { index, ..twist })
-        });
         self.hovered = self.hovered.and_then(&find);
         self.shakes.retain_mut(|shake| match find(shake.index) {
             None => false,
@@ -556,14 +405,6 @@ impl Motion {
 
     /// Extra angle of a photo and how much larger it is drawn.
     fn shaken(&self, index: usize) -> (f64, f64) {
-        let (angle, size) = self.shaking(index);
-        match self.twist.filter(|twist| twist.index == index) {
-            Some(twist) => (angle + twist.angle, size * twist.size),
-            None => (angle, size),
-        }
-    }
-
-    fn shaking(&self, index: usize) -> (f64, f64) {
         let Some(shake) = self.shakes.iter().find(|shake| shake.index == index) else {
             return (0.0, 1.0);
         };
@@ -589,12 +430,9 @@ impl Motion {
     /// angle and its size.
     pub fn shakes(&self) -> [[f32; 4]; MOST_SHAKES] {
         let mut out = [[0.0; 4]; MOST_SHAKES];
-        let twisted = self.twist.map(|twist| twist.index);
-        let others = self.shakes.iter().map(|shake| shake.index);
-        let others = others.filter(|index| twisted != Some(*index));
-        for (out, index) in out.iter_mut().zip(twisted.into_iter().chain(others)) {
-            let (angle, size) = self.shaken(index);
-            *out = [(index + 1) as f32, angle as f32, size as f32, 0.0];
+        for (out, shake) in out.iter_mut().zip(&self.shakes) {
+            let (angle, size) = self.shaken(shake.index);
+            *out = [(shake.index + 1) as f32, angle as f32, size as f32, 0.0];
         }
         out
     }

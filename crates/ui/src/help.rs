@@ -24,6 +24,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl 0"], "Fill the window with a photo"),
             (&["Drag", "Arrows"], "Move"),
             (&["Home"], "Show everything"),
+            (&["Alt drag"], "Turn the view, as two fingers do"),
             (&["Esc"], "Back out, close what is open"),
             (&["F", "F11"], "Full screen"),
         ],
@@ -78,10 +79,6 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
         "Change photos",
         &[
             (&["R", "Shift R"], "Turn right, or left"),
-            (
-                &["Alt drag"],
-                "Turn the open photo by hand, or with two fingers",
-            ),
             (&["C"], "Crop, straighten, colors"),
             (&["Space"], "Before and after, while you change one"),
             (&["B"], "The original of a changed photo, and back"),

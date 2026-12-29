@@ -21,7 +21,7 @@ impl Viewer {
                 Gesture::Zoom(at, factor) => atlas.zoom_now(at, factor),
                 Gesture::Tap(at) | Gesture::LongPress(at) => atlas.tap(at),
                 Gesture::DoubleTap(at) => atlas.double_tap(at),
-                Gesture::Twist(_) => {}
+                Gesture::Twist(..) => {}
             }
             return;
         }
@@ -77,7 +77,7 @@ impl Viewer {
             Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
             Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
             Gesture::Zoom(at, factor) => self.pinch(at, factor, now),
-            Gesture::Twist(by) => self.twist(by as f64),
+            Gesture::Twist(at, by) => self.twist(at, by as f64),
             Gesture::Tap(at) => {
                 if self.close_arrival() || self.close_picker() || self.close_menu() {
                     // Tapping beside the menu only closes it.
@@ -112,46 +112,43 @@ impl Viewer {
         }
     }
 
-    /// Two fingers turn the open photo, once it is clear that they do not only pinch.
-    fn twist(&mut self, by: f64) {
+    /// Two fingers turn the view, once it is clear that they do not only pinch. Only what is seen
+    /// turns: nothing about a photo changes.
+    fn twist(&mut self, at: Point, by: f64) {
         /// In radians.
         const CLEAR: f64 = 0.26;
-        if self.motion.is_twisting() {
-            return self.motion.twist_by(by);
+        if self.is_covered() {
+            return;
+        }
+        if self.turns {
+            return self.turn_view(at, by);
         }
         self.twisted += by;
-        // Videos cannot be turned.
-        let open = self.focused.filter(|index| !self.scene.is_video(*index));
-        if let Some(index) = open.filter(|_| self.twisted.abs() > CLEAR) {
-            self.motion.begin_twist(index);
+        if self.twisted.abs() > CLEAR {
+            self.begin_turn();
         }
     }
 
-    /// With the key for it held, the mouse turns the open photo around its middle. Returns whether
-    /// it does.
+    /// With the key for it held, the mouse turns the view around the middle of the window.
+    /// Returns whether it does.
     pub(super) fn begin_turning(&mut self, id: u64, at: Point) -> bool {
-        let covered = self.sorter().is_some() || self.map().is_some() || self.editor.is_some();
-        let open = self.focused.filter(|_| self.turn_key && !covered);
-        let Some(index) = open.filter(|index| !self.scene.is_video(*index)) else {
+        if !self.turn_key || self.is_covered() || self.sorter().is_some() {
             return false;
-        };
-        self.close_menu();
-        self.camera.settle();
-        if self.motion.begin_twist(index) {
-            self.turning = Some((id, at));
         }
+        self.close_menu();
+        self.turning = Some((id, at));
+        self.begin_turn();
         true
     }
 
     pub(super) fn turn_with(&mut self, at: Point) {
         /// Close to the middle, a little movement would be a large turn. In logical pixels.
         const CLOSE: f32 = 16.0;
-        let index = self.motion.twisted().map(|(index, _)| index);
-        let (Some((_, last)), Some(index)) = (self.turning.as_mut(), index) else {
+        let Some((_, last)) = self.turning.as_mut() else {
             return;
         };
         let from = std::mem::replace(last, at);
-        let [x, y] = self.photo_position(index);
+        let [x, y] = self.size.map(|side| side / 2.0);
         let away = |p: Point| (p[0] - x).hypot(p[1] - y);
         if away(from).min(away(at)) < CLOSE * self.scale {
             return;
@@ -160,64 +157,61 @@ impl Viewer {
         let (pi, whole) = (std::f64::consts::PI, std::f64::consts::TAU);
         // The short way around.
         let by = (direction(at) - direction(from) + pi).rem_euclid(whole) - pi;
-        self.motion.twist_by(by);
+        self.turn_view([x, y], by);
     }
 
-    /// The fingers are lifted: a photo that was turned far enough stays so. It can be undone,
-    /// and its file is not touched, as with the keys.
-    pub(super) fn end_twist(&mut self, shared: &mut Shared) {
-        self.twisted = 0.0;
-        let Some((index, quarters)) = self.motion.end_twist() else {
-            return;
+    fn begin_turn(&mut self) {
+        self.turns = true;
+        self.camera.settle();
+        self.refits = self.seen_whole();
+    }
+
+    /// The open photo, if it fills the window but no more than that.
+    fn seen_whole(&self) -> Option<usize> {
+        let single = || self.is_single().then_some(0);
+        let index = self.focused.or_else(single)?;
+        let [w, h] = self.size_of(index);
+        let share = self.camera.view.zoom / self.camera.fit_now(w, h);
+        (0.85..1.15).contains(&share).then_some(index)
+    }
+
+    fn turn_view(&mut self, at: Point, by: f64) {
+        // One that is seen whole stays in the middle.
+        let at = match self.refits {
+            Some(_) => self.size.map(|side| side / 2.0),
+            None => at,
         };
-        // Only this one, also if others are chosen.
-        let photo = self.scene.photo_id(index);
-        for _ in 0..quarters.abs() {
-            let change = Deed::Edit(EditChange::Turn(quarters > 0));
-            self.do_to_all(shared, vec![photo], change);
+        self.while_fitting(|camera| camera.turn_by(by, at));
+    }
+
+    /// A photo that is seen whole stays so while the view turns.
+    pub(super) fn while_fitting<T>(&mut self, turn: impl FnOnce(&mut Camera) -> T) -> T {
+        let known = |index: &usize| *index < self.scene.base.len() && !self.camera.is_flying();
+        self.refits = self.refits.filter(known);
+        let size = self.refits.map(|index| self.size_of(index));
+        let fit = |camera: &Camera| size.map_or(1.0, |[w, h]| camera.fit_now(w, h));
+        let before = fit(&self.camera);
+        let out = turn(&mut self.camera);
+        self.camera.grow(fit(&self.camera) / before);
+        out
+    }
+
+    /// The fingers or the mouse are gone.
+    pub(super) fn end_turn(&mut self) {
+        (self.twisted, self.turning) = (0.0, None);
+        if std::mem::take(&mut self.turns) {
+            self.camera.end_turn();
         }
     }
 
-    /// How much larger a photo of this size is drawn when it is turned, so that it still fits
-    /// the window. The closer one looks at a part of it, the less.
-    pub(super) fn fits_turned(&self, [w, h]: [f64; 2], angle: f64) -> f64 {
-        let (sin, cos) = (angle.sin().abs(), angle.cos().abs());
-        let fit = self.camera.fit(w, h);
-        let turned = self.camera.fit(w * cos + h * sin, w * sin + h * cos);
-        let whole = 1.0 - ((self.camera.view.zoom / fit - 1.0) / 0.5).clamp(0.0, 1.0);
-        1.0 + (turned / fit - 1.0) * whole
+    pub(super) fn turn_upright(&mut self) {
+        self.refits = self.seen_whole();
+        self.camera.turn_upright();
     }
 
-    pub(super) fn size_twist(&mut self) {
-        if let Some((index, angle)) = self.motion.twisted() {
-            let size = self.fits_turned(self.size_of(index), angle);
-            self.motion.size_twist(size);
-        }
-    }
-
-    /// A new scene has a photo turned that the fingers have turned already. It has to look as
-    /// before, also in its size. `was` is where it was and the size that it had, and `quarters`
-    /// from 0 to 3.
-    pub(super) fn take_over_twist(&mut self, (at, was): ([f64; 2], [f64; 2]), quarters: u8) {
-        let Some((index, _)) = self.motion.twisted().filter(|_| quarters > 0) else {
-            return;
-        };
-        if self.motion.is_twisting() {
-            return;
-        }
-        let quarters = if quarters == 3 { -1 } else { quarters as i32 };
-        let factor = self.fits_turned(was, quarters as f64 * std::f64::consts::FRAC_PI_2);
-        let seen_whole = self.camera.view.zoom <= self.camera.fit(was[0], was[1]) * 1.1;
-        let center = self.motion.photo(&self.scene, index);
-        // It can have another place now.
-        self.camera.go_along([center[0] - at[0], center[1] - at[1]]);
-        self.camera.swap_size(center, factor);
-        self.motion.hand_over(quarters);
-        self.size_twist();
-        if seen_whole && self.focused == Some(index) {
-            let [w, h] = self.size_of(index);
-            self.camera.fly_to(center[0], center[1], w, h);
-        }
+    /// The angle at which a photo is seen.
+    pub(super) fn angle_of(&self, index: usize) -> f32 {
+        (self.motion.angle(&self.scene, index) + self.camera.turn()) as f32
     }
 
     /// A window for one photo, which can be moved and enlarged freely.

@@ -398,7 +398,7 @@ impl Viewer {
             Gesture::Zoom(at, factor) => sorter.zoom_by(&scene, inside, s, at, factor),
             Gesture::DoubleTap(at) => sorter.toggle_zoom(&scene, inside, s, Some(at)),
             Gesture::Fling(vx, vy) => return sorter.swipe(&scene, [vx, vy], s),
-            Gesture::Touch | Gesture::Tap(_) | Gesture::LongPress(_) | Gesture::Twist(_) => {}
+            Gesture::Touch | Gesture::Tap(_) | Gesture::LongPress(_) | Gesture::Twist(..) => {}
         }
         None
     }

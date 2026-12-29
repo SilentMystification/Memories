@@ -1,5 +1,8 @@
 use super::*;
 
+const EDIT_PHOTO: u64 = 4380;
+const TURN_BACK: u64 = 4381;
+
 #[test]
 fn everything_works_with_fingers_and_with_a_mouse() {
     let Some(mut test) = Test::new() else { return };
@@ -575,13 +578,12 @@ fn turn_fingers(test: &mut Test, from: i32, to: i32) {
     }
 }
 
+/// Turning is only looking: the photos stay as they are.
 #[test]
-fn two_fingers_turn_the_open_photo() {
+fn two_fingers_turn_the_view() {
     let Some(mut test) = Test::with_pixels() else {
         return;
     };
-    test.open(4);
-    test.rest();
     let put = |test: &mut Test| {
         test.input(Input::Down(Touch, 1, [250.0, 300.0]));
         test.input(Input::Down(Touch, 2, [550.0, 300.0]));
@@ -590,104 +592,91 @@ fn two_fingers_turn_the_open_photo() {
         for id in [1, 2] {
             test.input(Input::Up(Touch, id, [400.0, 300.0]));
         }
-    };
-    let turns = |test: &Test| test.edit_of(4).turns;
-    let height = |test: &Test| {
-        let photo = test.viewer.scene().base[4];
-        let side = test.viewer.view().zoom * test.viewer.photo_swell(4);
-        (photo.height as f64 * side, photo.width as f64 * side)
-    };
-    // Fingers that pinch turn a little as well.
-    put(&mut test);
-    turn_fingers(&mut test, 0, 12);
-    assert_eq!(test.viewer.turned_by_fingers(), None);
-    // Now it follows them, and stays in the window.
-    turn_fingers(&mut test, 12, 72);
-    let twist = test.viewer.turned_by_fingers().unwrap().to_degrees();
-    assert!((50.0..65.0).contains(&twist), "{twist}");
-    test.picture("turning");
-    // Back again, so nothing has to be changed.
-    turn_fingers(&mut test, 72, 30);
-    lift(&mut test);
-    test.rest();
-    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
-
-    // Far enough: it goes on by itself, and is as large as fits.
-    for (to, expected) in [(75, 1), (-75, 0)] {
-        put(&mut test);
-        turn_fingers(&mut test, 0, to);
-        lift(&mut test);
-        // What is seen goes on from picture to picture, also when the photo itself is turned.
-        let seen = |test: &Test| {
-            let photo = test.viewer.scene().base[4];
-            let long = photo.width.max(photo.height) as f64;
-            let long = long * test.viewer.view().zoom * test.viewer.photo_swell(4);
-            let turned = test.viewer.photo_angle(4).to_degrees() + 90.0 * turns(test) as f64;
-            (test.viewer.photo_position(4), long, turned)
-        };
-        let usual = std::mem::replace(&mut test.step, 0.01);
-        let mut last = seen(&test);
-        let start = Instant::now();
-        while turns(&test) != expected || test.viewer.turned_by_fingers().is_some() {
-            assert!(
-                start.elapsed() < Duration::from_secs(60),
-                "it is not turned"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-            test.frame();
-            let now = seen(&test);
-            let moved = (now.0[0] - last.0[0]).hypot(now.0[1] - last.0[1]);
-            let same =
-                moved < 30.0 && (now.1 / last.1 - 1.0).abs() < 0.1 && (now.2 - last.2).abs() < 20.0;
-            assert!(same, "{last:?} to {now:?}");
-            last = now;
-        }
-        test.step = usual;
-        test.picture("turned");
         test.rest();
-        assert_eq!(test.viewer.turned_by_fingers(), None);
-        let (height, width) = height(&test);
+    };
+    let turn = |test: &Test| test.viewer.turn().to_degrees();
+    // In the cloud, what is below the fingers stays there.
+    test.rest();
+    let before = test.viewer.view();
+    put(&mut test);
+    // Fingers that pinch turn a little as well.
+    turn_fingers(&mut test, 0, 12);
+    assert_eq!(turn(&test), 0.0);
+    turn_fingers(&mut test, 12, 72);
+    test.picture("cloud-turned");
+    lift(&mut test);
+    // It stays as it was let go.
+    let cloud = turn(&test);
+    assert!((50.0..65.0).contains(&cloud), "{cloud}");
+    let after = test.viewer.view();
+    assert!((after.zoom / before.zoom - 1.0).abs() < 0.02);
+
+    // Opening the photo in the middle leaves the view turned.
+    test.input(Input::Key(Key::Fit));
+    test.rest();
+    assert_eq!(turn(&test), cloud);
+    let open = test.viewer.focused().expect("a photo is open");
+    let seen = |test: &Test| {
+        let photo = test.viewer.scene().base[open];
+        let side = test.viewer.view().zoom * test.viewer.photo_swell(open);
+        let (w, h) = (photo.width as f64 * side, photo.height as f64 * side);
+        let (sin, cos) = test.viewer.turn().sin_cos();
+        [w * cos.abs() + h * sin.abs(), w * sin.abs() + h * cos.abs()]
+    };
+    let fits = |test: &Test| {
+        let [w, h] = seen(test);
         // The rest is the margin, and photos breathe.
-        assert!(height < 490.0 && width < 730.0, "{width} x {height}");
-        assert!(height > 430.0, "{width} x {height}");
-        let [x, y] = test.viewer.photo_position(4);
-        let away = (x - 400.0).hypot(y - 300.0);
-        assert!(away < 20.0, "in the middle, not at {x}, {y}");
-        assert_eq!(test.viewer.focused(), Some(4));
+        assert!(w < 745.0 && h < 550.0, "{w} x {h}");
+        assert!(w > 650.0 || h > 430.0, "{w} x {h}");
+        let [x, y] = test.viewer.photo_position(open);
+        assert!((x - 400.0).hypot(y - 300.0) < 20.0, "at {x}, {y}");
+    };
+    fits(&test);
+
+    // An open photo stays in the window at any angle, and close to a quarter it goes there.
+    put(&mut test);
+    for from in (0..48).step_by(12) {
+        turn_fingers(&mut test, from, from + 12);
+        fits(&test);
     }
+    lift(&mut test);
+    test.picture("photo-turned");
+    assert!((turn(&test) - 90.0).abs() < 0.01, "{}", turn(&test));
+    fits(&test);
+
+    // The compass turns it back.
+    test.tap_control(Touch, TURN_BACK);
+    test.rest();
+    assert_eq!(turn(&test), 0.0);
+    assert!(!test.there(TURN_BACK));
+    fits(&test);
 
     // On a trackpad, first too little and then enough.
-    for (steps, expected) in [(3, 0), (15, 1)] {
+    for (steps, turned) in [(3, false), (15, true)] {
         for _ in 0..steps {
             test.input(Input::Twist(0.08));
             test.frame();
         }
-        assert_eq!(test.viewer.turned_by_fingers().is_some(), steps > 3);
         test.input(Input::TwistEnd);
-        test.until("the turn", |t| turns(t) == expected);
         test.rest();
+        assert_eq!(turn(&test) != 0.0, turned);
     }
-    let turned = turns(&test);
-
-    // The system takes the fingers away.
-    put(&mut test);
-    turn_fingers(&mut test, 0, 75);
-    test.input(Input::Lost(2));
+    // So does the key for everything.
+    test.input(Input::Key(Key::Home));
     test.rest();
-    assert_eq!(test.viewer.turned_by_fingers(), None);
-    assert_eq!(turns(&test), turned);
+    assert_eq!(turn(&test), 0.0);
+    assert!(test.edit_of(open).is_none(), "no photo was changed");
 }
 
 #[test]
-fn the_mouse_turns_the_open_photo_with_a_key() {
+fn the_mouse_turns_the_view_with_a_key() {
     let Some(mut test) = Test::with_pixels() else {
         return;
     };
-    let turns = |test: &Test| test.edit_of(4).turns;
-    test.input(Input::TurnKey(true));
+    let turn = |test: &Test| test.viewer.turn().to_degrees();
     test.open(4);
-    let view = test.viewer.view();
-    // Around the middle of the photo, over the top to the left.
+    test.rest();
+    // Around the middle of the window.
     let at = |angle: i32| {
         let (sin, cos) = (angle as f32).to_radians().sin_cos();
         [400.0 + 180.0 * cos, 300.0 + 180.0 * sin]
@@ -699,33 +688,40 @@ fn the_mouse_turns_the_open_photo_with_a_key() {
             test.frame();
         }
     };
-    // Letting the button go in between, and the key before the button.
-    for (to, expected) in [(-20, 0), (-70, 3), (70, 0)] {
-        test.input(Input::TurnKey(true));
-        drag(&mut test, to);
-        let turned = test.viewer.turned_by_fingers().unwrap().to_degrees();
-        assert!((turned - to as f64).abs() < 6.0, "{turned} and not {to}");
-        if to == -70 {
-            test.picture("compass");
-        }
-        test.input(Input::TurnKey(false));
-        test.input(Input::Up(Mouse, 9, at(to)));
-        test.until("the turn", |t| turns(t) == expected);
-        test.rest();
-        assert_eq!(test.viewer.turned_by_fingers(), None);
-    }
-    // Without the key it moves nothing but the view.
-    assert!((test.viewer.view().zoom / view.zoom - 1.0).abs() < 0.02);
-    drag(&mut test, -70);
-    test.input(Input::Up(Mouse, 9, at(-70)));
-    test.rest();
-    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
-    // Escape and other programs end it, and it goes back.
     test.input(Input::TurnKey(true));
     drag(&mut test, -70);
-    test.input(Input::Cancel);
+    assert!((turn(&test) + 70.0).abs() < 0.1, "{}", turn(&test));
+    test.picture("compass");
+    // The key can be let go before the button.
+    test.input(Input::TurnKey(false));
+    test.input(Input::Up(Mouse, 9, at(-70)));
     test.rest();
-    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
+    assert!((turn(&test) + 70.0).abs() < 0.1, "{}", turn(&test));
+    // The mouse drags what is below it, in any direction, and the wheel leaves it there.
+    let place = test.viewer.photo_position(4);
+    test.input(Input::Down(Mouse, 9, [400.0, 300.0]));
+    test.input(Input::Move(Mouse, 9, [450.0, 320.0]));
+    let moved = test.viewer.photo_position(4);
+    let by = [moved[0] - place[0], moved[1] - place[1]];
+    assert!(
+        (by[0] - 50.0).abs() < 8.0 && (by[1] - 20.0).abs() < 8.0,
+        "{by:?}"
+    );
+    test.input(Input::Cancel);
+    assert!((turn(&test) + 70.0).abs() < 0.1, "nothing else turns it");
+    // Another program that comes to the front ends it, and nothing springs back.
+    test.input(Input::TurnKey(true));
+    drag(&mut test, 40);
+    test.input(Input::Cancel);
+    test.input(Input::Move(Mouse, 9, at(80)));
+    test.rest();
+    assert!((turn(&test) + 30.0).abs() < 0.1, "{}", turn(&test));
+    assert!(test.edit_of(4).is_none(), "no photo was changed");
+
+    // Changing the photo itself has a button of its own.
+    test.input(Input::TurnKey(false));
+    test.tap_control(Mouse, EDIT_PHOTO);
+    test.until("the editor", |t| t.viewer.editor().is_some());
 }
 
 #[test]

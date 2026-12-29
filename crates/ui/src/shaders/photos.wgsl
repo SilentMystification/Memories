@@ -142,10 +142,21 @@ fn outlined(color: vec3f, from_edge: f32, half_size: vec2f, label: u32) -> vec3f
     return mix(plain, own, strong * clamp(wide + 0.5 - from_edge, 0.0, 1.0));
 }
 
+// From the middle of the window, as the view is turned.
+fn in_view(p: vec2f) -> vec2f {
+    let turn = globals.turn.yz;
+    return vec2f(p.x * turn.x - p.y * turn.y, p.x * turn.y + p.y * turn.x);
+}
+
+// Photos that are not upright need smooth edges.
+fn is_tilted() -> bool {
+    return globals.lean + globals.bob.z + abs(globals.turn.x) > 0.0;
+}
+
 fn window_center(photo: BasePhoto) -> vec2f {
     let group = centers[photo.group];
     let place = group.xy + (photo.position + drift(photo.seed) + bob(photo.seed).xy) * group.z;
-    return place * globals.zoom + globals.size * 0.5;
+    return in_view(place * globals.zoom) + globals.size * 0.5;
 }
 
 // A buffer cannot hold all photos of a very large library, so there are several. The
@@ -221,7 +232,7 @@ fn prominence(tiny_size: u32) -> f32 {
 // large group most can be, and all that follows takes much longer than this.
 fn out_of_sight(photo: BasePhoto) -> bool {
     let group = centers[photo.group];
-    let from_middle = (group.xy + photo.position * group.z) * globals.zoom;
+    let from_middle = in_view((group.xy + photo.position * group.z) * globals.zoom);
     let reach = globals.zoom * (0.6 + length(photo.size) * globals.enlarge) + 4.0;
     return any(abs(from_middle) > globals.size * 0.5 + reach);
 }
@@ -237,7 +248,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
         return none;
     }
     let at = corner(v & 3u);
-    var angle = tilt(photo.seed);
+    var angle = tilt(photo.seed) + globals.turn.x;
     var size = photo.size * globals.zoom * globals.enlarge * breath(photo);
     for (var n = 0u; n < globals.shaking; n++) {
         if u32(globals.shakes[n].x) == i * globals.stride + 1u {
@@ -247,7 +258,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     }
     let center = window_center(photo);
     // Room for a smooth edge.
-    let edge = select(0.0, 2.0, globals.lean + globals.bob.z > 0.0 || globals.breath.z > 0.0);
+    let edge = select(0.0, 2.0, is_tilted() || globals.breath.z > 0.0);
     let offset = (at - 0.5) * (size + edge);
     let line = photo.slot / SLOTS_PER_LINE;
     let texels = vec2f(textureDimensions(images));
@@ -278,7 +289,7 @@ fn base_fragment(in: Varying) -> @location(0) vec4f {
     }
     let inside = in.half_size - abs(in.from_center);
     let from_edge = min(inside.x, inside.y);
-    var coverage = select(1.0, clamp(from_edge + 0.5, 0.0, 1.0), globals.lean + globals.bob.z > 0.0);
+    var coverage = select(1.0, clamp(from_edge + 0.5, 0.0, 1.0), is_tilted());
     if globals.breath.z > 0.0 {
         // The part of the pixel that is covered, also for photos smaller than one.
         let part = clamp(inside + 0.5, vec2f(), min(2.0 * in.half_size, vec2f(1.0)));
@@ -307,7 +318,7 @@ fn glow_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     let reach = stars / 5.0 * GLOW_REACH * globals.zoom;
     let offset = (corner(v & 3u) - 0.5) * (size + 2.0 * reach);
     var out: Glow;
-    out.position = to_clip(window_center(photo) + turned(offset, tilt(photo.seed)));
+    out.position = to_clip(window_center(photo) + turned(offset, tilt(photo.seed) + globals.turn.x));
     out.from_center = offset;
     out.half_size = size * 0.5;
     out.reach = reach;

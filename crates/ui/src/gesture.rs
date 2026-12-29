@@ -141,7 +141,7 @@ pub enum Gesture {
     /// Center and factor.
     Zoom(Point, f32),
     /// How far two fingers have turned around their middle, clockwise in radians.
-    Twist(f32),
+    Twist(Point, f32),
     /// Pixels per second when the last finger left.
     Fling(f32, f32),
     Tap(Point),
@@ -303,7 +303,7 @@ impl Recognizer {
             let turns = apart.map(|by| (by + PI).rem_euclid(TAU) - PI);
             let turn = turns.sum::<f32>() / self.pointers.len() as f32;
             if turn.abs() > 1e-4 {
-                out.push(Gesture::Twist(turn));
+                out.push(Gesture::Twist(center, turn));
             }
         }
         out
@@ -433,7 +433,7 @@ mod tests {
             for (id, side) in [(1, -100.0), (2, 100.0)] {
                 let at = [100.0 + side * cos, 100.0 + side * sin];
                 for gesture in r.moved(id, at, 0.0) {
-                    if let Gesture::Twist(by) = gesture {
+                    if let Gesture::Twist(_, by) = gesture {
                         turned += by;
                     }
                 }

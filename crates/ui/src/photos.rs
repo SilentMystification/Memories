@@ -1068,8 +1068,9 @@ impl Photos {
             let [x, y] = motion.photo(scene, index);
             let center = goal.to_window(x, y);
             let half = [base.width, base.height].map(|side| side / 2.0);
-            if (center[0] - w / 2.0).abs() >= w / 2.0 + half[0] * zoom as f32
-                || (center[1] - h / 2.0).abs() >= h / 2.0 + half[1] * zoom as f32
+            let across = goal.box_of(half);
+            if (center[0] - w / 2.0).abs() >= w / 2.0 + across[0] * zoom as f32
+                || (center[1] - h / 2.0).abs() >= h / 2.0 + across[1] * zoom as f32
             {
                 continue;
             }
@@ -1334,9 +1335,10 @@ impl Photos {
             };
             let center = camera.to_window(x, y);
             let quad_size = [base.width, base.height].map(|side| side * zoom as f32 * swell);
+            let across = camera.box_of(quad_size);
             let outside = |scale: f32| {
-                (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
-                    || (center[1] - h / 2.0).abs() > h * scale + quad_size[1] / 2.0
+                (center[0] - w / 2.0).abs() > w * scale + across[0] / 2.0
+                    || (center[1] - h / 2.0).abs() > h * scale + across[1] / 2.0
             };
             if outside(0.5 + margin as f32) {
                 continue;
@@ -1372,7 +1374,7 @@ impl Photos {
                 }
                 continue;
             }
-            let angle = motion.angle(scene, index) as f32;
+            let angle = (motion.angle(scene, index) + camera.turn()) as f32;
             let prominence = prominence(base.tiny_size, look.months);
             // What is behind it tells that the file is missing.
             let visible = match scene.is_absent(index) {
@@ -1911,9 +1913,7 @@ pub fn visible_photos(
     size: [f32; 2],
     margin: f64,
 ) -> Vec<usize> {
-    let [w, h] = size.map(|side| side * margin as f32);
-    let low = camera.to_canvas([-w, -h]);
-    let high = camera.to_canvas([size[0] + w, size[1] + h]);
+    let [low, high] = camera.around(size.map(|side| side * margin as f32));
     let mut found = Vec::new();
     visit_groups(scene, motion, camera, size, margin, |index, _, _| {
         if scene.layout.is_leaf(index) {

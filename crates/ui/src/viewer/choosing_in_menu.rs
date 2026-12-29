@@ -299,7 +299,7 @@ impl Viewer {
     pub(super) fn show_group(&mut self, index: u32) {
         let group = &self.scene.layout.groups[index as usize];
         let ([x, y], size) = (self.motion.group(index as usize), group.radius * 2.1);
-        self.camera.fly_to(x, y, size, size);
+        self.camera.fly_to_round(x, y, size);
     }
 
     pub(super) fn open_photo(&mut self, index: Option<usize>) {

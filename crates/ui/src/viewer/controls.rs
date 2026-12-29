@@ -18,6 +18,7 @@ impl Viewer {
             Tool::ShowAll => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
+                self.camera.turn_upright();
             }
             Tool::Search => self.open_search(),
             Tool::Choose if self.choosing.active => self.choosing.stop(),
@@ -71,6 +72,10 @@ impl Viewer {
         let has_timeline = self.has_timeline(shared);
         self.interaction.window = self.size;
         let changed = self.open_changed();
+        let editable = self.focused.filter(|index| {
+            *index < self.scene.base.len() && !self.scene.is_video(*index) && !self.choosing.is_on()
+        });
+        let turn = self.camera.turn() as f32;
         let mut ui = Widgets::new(
             &mut self.shapes,
             &mut shared.text,
@@ -493,6 +498,8 @@ impl Viewer {
         let mut chosen = None;
         let mut wish = None;
         let mut original = None;
+        let mut edit = None;
+        let mut turn_back = false;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let area = Rect::new(left, top, w - left - right, last - top);
@@ -500,6 +507,25 @@ impl Viewer {
             taken.extend(self.overlay);
             taken.extend(lines);
             taken.push(self.library.rect());
+            // In the lower right corner: what can be done with the open photo, and the compass as
+            // long as the view is turned.
+            let side = self.panel.rect([w, h], s).x.min(w - right) - margin - target;
+            let up = if crowded { 48.0 * s } else { 0.0 }
+                + self.library.lift([side, side + target], 8.0 * s);
+            let mut corner = Rect::new(side, h - bottom - margin - target - up, target, target);
+            if side > left + 3.0 * target {
+                if editable.is_some() && self.show.is_none() {
+                    if ui.icon_button(EDIT_PHOTO, corner, Icon::Crop) {
+                        edit = editable;
+                    }
+                    taken.push(corner);
+                    corner.y -= target + 8.0 * s;
+                }
+                if turn != 0.0 {
+                    turn_back = ui.turning_button(TURN_BACK, corner, Icon::Compass, turn);
+                    taken.push(corner);
+                }
+            }
             chosen = self.eyes.draw(&mut ui, area, &taken);
             wish = self.screen.draw(&mut ui, area, &taken);
             if self.editor.is_none() && self.show.is_none() {
@@ -632,6 +658,12 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
+        if let Some(index) = edit {
+            self.open_editor(shared, index);
+        }
+        if turn_back {
+            self.turn_upright();
+        }
         if let Some(index) = original {
             self.open_original(shared, index);
         }

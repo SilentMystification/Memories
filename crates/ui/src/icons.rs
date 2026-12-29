@@ -68,6 +68,10 @@ pub enum Icon {
     Person,
     /// Two sheets, one in front of the other.
     Copy,
+    /// Two corners that cut something out.
+    Crop,
+    /// A needle, for which way is up.
+    Compass,
 }
 
 impl Icon {
@@ -120,6 +124,8 @@ impl Icon {
             Self::Tag => "Tag",
             Self::Person => "People",
             Self::Copy => "Copy the text",
+            Self::Crop => "Crop, turn and colors",
+            Self::Compass => "Turn the view back",
         }
     }
 }
@@ -513,6 +519,15 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 let y = (0.85f32.powi(2) - x * x).max(0.0).sqrt() - 0.08;
                 path(&[[x, -y], [x, y]]);
             }
+        }
+        Icon::Crop => {
+            path(&[[-0.5, -0.95], [-0.5, 0.5], [0.95, 0.5]]);
+            path(&[[-0.95, -0.5], [0.5, -0.5], [0.5, 0.95]]);
+        }
+        Icon::Compass => {
+            path(&arc(0.95, 0.0, TAU));
+            path(&[[0.0, 0.6], [0.0, -0.6]]);
+            path(&[[-0.32, -0.22], [0.0, -0.6], [0.32, -0.22]]);
         }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);

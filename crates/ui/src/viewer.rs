@@ -96,6 +96,8 @@ const MARGIN: [f32; 2] = [24.0, 70.0];
 const MESSAGE_TIME: f64 = 8.0;
 /// An error is read more than once, and copied.
 const ERROR_TIME: f64 = 25.0;
+pub const EDIT_PHOTO: crate::widgets::Id = crate::widgets::Id(4380);
+pub const TURN_BACK: crate::widgets::Id = crate::widgets::Id(4381);
 const COPY_MESSAGE: crate::widgets::Id = crate::widgets::Id(1510);
 /// The processor should need far less for a frame. Then it is in the log.
 const SLOW: Duration = Duration::from_millis(30);
@@ -312,7 +314,13 @@ pub struct Viewer {
     first_tap: Option<(f64, Point)>,
     /// How far two fingers have turned since both are down, in radians.
     twisted: f64,
-    /// The key with which the mouse turns the open photo is down.
+    /// They or the mouse turn the view now.
+    turns: bool,
+    /// A photo that is seen whole, and stays so while the view turns.
+    refits: Option<usize>,
+    /// How much of the compass is seen, from 0 to 1.
+    compass: f32,
+    /// The key with which the mouse turns the view is down.
     turn_key: bool,
     /// The pointer that turns it, and where that was last.
     turning: Option<(u64, Point)>,
@@ -497,6 +505,9 @@ impl Viewer {
             motion: Motion::default(),
             first_tap: None,
             twisted: 0.0,
+            turns: false,
+            refits: None,
+            compass: 0.0,
             turn_key: false,
             turning: None,
             hovered_at: None,
@@ -886,14 +897,6 @@ impl Viewer {
         // one can be under the mouse by now.
         let zooming_on = self.zooming_on.filter(|_| !regrouped && !respaced);
         self.zooming_on = zooming_on.and_then(|(index, from)| Some((find(spot(index)?)?, from)));
-        let twisted = self.motion.twisted().map(|(index, _)| {
-            let photo = old.photo_id(index);
-            let turns = |scene: &Scene| scene.snapshot.photos.edit(photo).turns;
-            let base = &old.base[index];
-            let size = [base.width, base.height].map(f64::from);
-            let at = self.motion.photo(old, index);
-            ((at, size), (turns(&scene) + 4 - turns(old)) % 4)
-        });
         self.motion.renumber(|index| {
             let group = old.base.get(index)?.group;
             find((old.photo_id(index), name(old, group)))
@@ -941,9 +944,6 @@ impl Viewer {
             sorter.follow(&self.scene);
         }
         self.motion.place(&self.scene);
-        if let Some((was, quarters)) = twisted {
-            self.take_over_twist(was, quarters);
-        }
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
             self.placed &= !self.scene.search.is_empty();
@@ -1161,8 +1161,7 @@ impl Viewer {
                 }
             }
             Input::Up(_, id, _) if self.turning.is_some_and(|(own, _)| own == id) => {
-                self.turning = None;
-                self.end_twist(shared);
+                self.end_turn();
             }
             Input::Up(kind, id, at) => {
                 if let Some(pointer) = self.ui_pointer.take_if(|p| p.id == id) {
@@ -1183,8 +1182,8 @@ impl Viewer {
                 } else if let Some(gesture) = self.gestures.up(id, at, time) {
                     self.gesture(shared, gesture, time);
                 }
-                if self.gestures.count() < 2 {
-                    self.end_twist(shared);
+                if self.gestures.count() < 2 && self.turning.is_none() {
+                    self.end_turn();
                 }
                 if !self.gestures.is_active() {
                     self.eyes.release();
@@ -1204,8 +1203,7 @@ impl Viewer {
                 self.interaction.hover = None;
             }
             Input::Cancel | Input::Lost(_) => {
-                self.motion.drop_twist();
-                self.turning = None;
+                self.end_turn();
                 self.choosing.line = None;
                 self.eyes.release();
                 self.gestures.cancel();
@@ -1213,8 +1211,10 @@ impl Viewer {
                 self.interaction.pressed = None;
                 self.interaction.hover = None;
             }
-            Input::Twist(by) => self.gesture(shared, Gesture::Twist(by), time),
-            Input::TwistEnd => self.end_twist(shared),
+            Input::Twist(by) => {
+                self.gesture(shared, Gesture::Twist(self.cursor, by), time);
+            }
+            Input::TwistEnd => self.end_turn(),
             Input::Wheel(at, notches) if self.sorter().is_some() => {
                 let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
                 if let Some(sorter) = self.sorter() {
@@ -1430,14 +1430,13 @@ impl Viewer {
                 self.stops.reached(stop);
             }
             // It fills the window. Beside it, its edge is what is looked at.
-            let (middle, zoom) = (
-                self.camera.to_window(center[0], center[1]),
-                self.camera.view.zoom,
-            );
-            at = std::array::from_fn(|i| {
-                let half = (size[i] * zoom) as f32 * 0.45;
-                at[i].clamp(middle[i] - half, middle[i] + half)
-            });
+            let (view, mouse) = (self.camera.view, self.camera.upright(at));
+            let seen = [view.x, view.y];
+            at = self.camera.from_upright(std::array::from_fn(|i| {
+                let middle = (center[i] - seen[i]) * view.zoom;
+                let half = size[i] * view.zoom * 0.45;
+                mouse[i].clamp(middle - half, middle + half)
+            }));
         }
         self.camera.zoom_to(at, factor);
     }
@@ -1476,7 +1475,7 @@ impl Viewer {
             size: [self.scene.base[0].width, self.scene.base[0].height].map(f64::from),
             pixels: self.scene.photo_size(0).0 as f64,
         });
-        let mut busy = self.camera.update(seconds);
+        let mut busy = self.while_fitting(|camera| camera.update(seconds));
         busy |= self.arriving.is_some();
         let moving = busy;
         self.library.open = self.is_main()
@@ -1639,8 +1638,7 @@ impl Viewer {
             self.pointing.opened();
         }
         busy |= self.motion.update_shakes(seconds);
-        busy |= self.motion.update_twist(seconds);
-        self.size_twist();
+        busy |= self.update_compass(seconds);
         if shared.preferences.moves() {
             self.clock += seconds;
         }
@@ -1870,6 +1868,10 @@ impl Viewer {
             months,
             bob,
             still,
+            turn: {
+                let turn = self.camera.turn() as f32;
+                [turn, turn.cos(), turn.sin(), 0.0]
+            },
         };
         let step = scope("frame: draw").of(plan.quads.len());
         let first = plan.quads.len() as u32;

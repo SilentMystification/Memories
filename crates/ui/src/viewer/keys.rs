@@ -194,6 +194,7 @@ impl Viewer {
             Key::Home | Key::Digit(0) => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
+                self.camera.turn_upright();
             }
             Key::Escape if self.close_arrival() || self.close_menu() => {}
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
