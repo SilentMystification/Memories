@@ -55,7 +55,7 @@ pub(crate) fn name_people(kind: PointerKind) {
     let start = |dir: &Path| {
         let models: memories_engine::OpenFaces =
             Arc::new(|_, _, _| Ok((Box::new(Colors), Box::new(Colors))));
-        Engine::with_faces(dir.join("data"), GpuImport::Off, models, Arc::new(|| {}))
+        Engine::with_faces(dir.join("data"), GpuImport::Off, models, waker())
     };
     let Some(mut test) = Test::with_photos(SIZE, 6, write, start) else {
         return;
@@ -73,8 +73,7 @@ pub(crate) fn name_people(kind: PointerKind) {
         let [x, y] = test.center(TILES + tile);
         // Above the name, and beside the middle.
         let pixels = test.pixels();
-        let at = pixels
-            [(y as usize - 20) * (SIZE[0] * 4).next_multiple_of(256) as usize / 4 + x as usize];
+        let at = pixels[(y as usize - 20) * SIZE[0] as usize + x as usize];
         let [r, g, b, _] = at.to_le_bytes();
         (0..3).max_by_key(|i| [r, g, b][*i]).unwrap()
     };
@@ -254,7 +253,7 @@ fn another_shot_stands_for_a_burst() {
             std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
         }
     };
-    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, Arc::new(|| {}));
+    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, waker());
     // Two pictures of six photos.
     let Some(mut test) = Test::with_shown(UNSEEN, [6, 2], write, start) else {
         return;

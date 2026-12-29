@@ -124,12 +124,16 @@ impl TimesRestored {
 }
 
 /// Only after the user has confirmed it. The latest change first.
-pub(crate) fn restore(library: &Path) -> TimesRestored {
+/// Also gives the files that it was about.
+pub(crate) fn restore(library: &Path) -> (TimesRestored, Vec<PathBuf>) {
     let _turn = turn();
     let mut out = TimesRestored::default();
     let mut left = Vec::new();
+    let mut files = Vec::new();
     for note in notes(library).into_iter().rev() {
         memories_scheduler::alive();
+        let (Note::Jpeg(_, _, path) | Note::Beside(_, path)) = &note;
+        files.push(path.clone());
         match undo(&note) {
             Ok(Undone::Restored) => out.restored += 1,
             Ok(Undone::Removed) => out.removed += 1,
@@ -153,7 +157,7 @@ pub(crate) fn restore(library: &Path) -> TimesRestored {
     if let Err(error) = saved {
         memories_log::warn!("the list of old dates was not saved: {error}");
     }
-    out
+    (out, files)
 }
 
 enum Undone {
@@ -321,11 +325,11 @@ mod tests {
         fs::write(&beside, "mine").unwrap();
         assert_eq!(write_all(&library, &files).kept, 1);
         // What somebody else has written is not removed.
-        assert_eq!(restore(&library).kept, 1);
+        assert_eq!(restore(&library).0.kept, 1);
         assert_eq!(fs::read_to_string(&beside).unwrap(), "mine");
         assert_eq!(fs::read_to_string(&raw).unwrap(), "raw");
         fs::write(&beside, time_beside(1_000_000_000).unwrap()).unwrap();
-        assert_eq!(restore(&library).removed, 1);
+        assert_eq!(restore(&library).0.removed, 1);
         assert!(!beside.exists() && kept(&library) == [0, 0]);
     }
 }

@@ -89,9 +89,20 @@ fn photos_and_groups_open_in_windows_of_their_own() {
         });
     }
     test.rest();
+    let open = |own: &Viewer| own.focused().map(|index| own.scene().photo_id(index));
+    // A group begins with one photo as well, and the arrow keys go through the others.
+    let group = &mut test.windows[1];
+    let first = open(group);
+    assert!(first.is_some() && group.target_rect(SETTINGS).is_none());
+    group.input(&mut test.shared, Input::Key(Key::Right));
+    test.rest();
+    let second = open(&test.windows[1]);
+    assert!(second.is_some() && second != first);
+    test.windows[1].input(&mut test.shared, Input::Key(Key::Left));
+    test.rest();
+    assert_eq!(open(&test.windows[1]), first);
     let single = &mut test.windows[0];
     // It fills the window at once, with the others behind it, and has no controls of the library.
-    let open = |own: &Viewer| own.focused().map(|index| own.scene().photo_id(index));
     assert_eq!(open(single), Some(photo));
     assert!(single.target_rect(SETTINGS).is_none());
     // The controls are those of a slideshow, which begins here and leaves the photo that it has
@@ -330,6 +341,8 @@ fn a_folder_is_chosen_without_a_window_of_the_system() {
 
 #[test]
 fn forward_returns_to_where_going_back_began() {
+    /// Closes the help.
+    const CLOSE_HELP: u64 = 1111;
     let Some(mut test) = Test::new() else { return };
     let view = |t: &Test| t.viewer.view();
     let all = view(&test);
@@ -354,14 +367,13 @@ fn forward_returns_to_where_going_back_began() {
     // Also what was closed, one step at a time.
     test.input(Input::Key(Key::Help));
     test.rest();
-    let help = test.viewer.targets().len();
+    assert!(test.there(CLOSE_HELP));
     test.input(Input::Key(Key::Escape));
     test.rest();
-    let closed = test.viewer.targets().len();
-    assert!(closed < help);
+    assert!(!test.there(CLOSE_HELP));
     test.input(Input::Key(Key::Forward));
     test.rest();
-    assert_eq!(test.viewer.targets().len(), help);
+    assert!(test.there(CLOSE_HELP));
 
     // Going elsewhere forgets the way forward.
     test.input(Input::Key(Key::Escape));

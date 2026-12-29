@@ -119,6 +119,8 @@ pub struct Scene {
     pub search: String,
     /// Names for the word that is being typed, with their photos.
     pub hints: Vec<search::Hint>,
+    /// No photo has all words that were searched for. These have the most of them.
+    pub partly: bool,
     /// Photos taken in quick succession, by the one that is shown for them. That one is
     /// among them.
     pub bursts: HashMap<PhotoId, Vec<PhotoId>>,
@@ -756,14 +758,15 @@ pub(crate) fn build(
     let step = scope("layout: timeline").of(once.len());
     let mut timeline = Timeline::count(&photos, &once);
     drop(step);
-    let mut hints = Vec::new();
+    let (mut hints, mut partly) = (Vec::new(), false);
     if searching {
         let _scope = scope("layout: search");
         let search::Found {
             rows: found,
             hints: names,
+            partly: some,
         } = search::find_once(facts, files, &search, &once, versions);
-        hints = names;
+        (hints, partly) = (names, some);
         let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
         once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));
     }
@@ -882,7 +885,7 @@ pub(crate) fn build(
     scene.timeline = timeline;
     finish(&mut scene);
     scene.search = if searching { search } else { String::new() };
-    scene.hints = hints;
+    (scene.hints, scene.partly) = (hints, partly);
     scene.numbers = numbers;
     scene.bursts = bursts;
     scene.brackets = brackets;
@@ -1564,6 +1567,7 @@ fn assemble(
         spots: Default::default(),
         search: String::new(),
         hints: Vec::new(),
+        partly: false,
         bursts: HashMap::new(),
         brackets: HashMap::new(),
         numbers: Numbers::default(),

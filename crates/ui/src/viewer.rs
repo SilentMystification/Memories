@@ -231,7 +231,27 @@ fn confirm_added(shared: &mut Shared, photos: &[PhotoId], to: &str) {
         }
         _ => shared
             .notices
-            .confirm(&format!("{} photos added to {to}", photos.len())),
+            .confirm_photos(&format!("{} photos added to {to}", photos.len()), photos),
+    }
+}
+
+/// So many are listed in the order in which they were given to photos.
+const RECENT_VALUES: usize = 100;
+
+/// The list of groups begins with those that were given last.
+fn remember_given(shared: &mut Shared, field: &str, names: &[String]) {
+    let old = &shared.preferences.recent_values;
+    let mut recent = old.clone();
+    for name in names {
+        let given = format!("{field}: {name}");
+        recent.retain(|other| other.to_lowercase() != given.to_lowercase());
+        recent.insert(0, given);
+    }
+    recent.truncate(RECENT_VALUES);
+    if recent != *old {
+        let mut new = shared.preferences.clone();
+        new.recent_values = recent;
+        shared.set_preferences(new);
     }
 }
 
@@ -241,6 +261,7 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
         Deed::Group(names) => {
             let all = names.join(", ");
             confirm_added(shared, &photos, &all);
+            remember_given(shared, "Group", &names);
             for name in names {
                 shared.engine.assign(photos.clone(), "Group", &name);
             }
@@ -252,6 +273,7 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
                 .all(|name| field != *name)
             {
                 confirm_added(shared, &photos, &value);
+                remember_given(shared, &field, std::slice::from_ref(&value));
             }
             shared.engine.assign(photos, &field, &value);
         }
@@ -454,6 +476,8 @@ pub struct Viewer {
     added_to: Vec<String>,
     /// As the settings have them, for the menu.
     last_groups: Vec<String>,
+    /// What the list of groups begins with, as in the preferences.
+    recent_values: Vec<String>,
     /// Of the lines that say why not all photos are there.
     veil: Veil,
     /// For the text about a photo at the bottom.
@@ -613,6 +637,7 @@ impl Viewer {
             counted: None,
             added_to: Vec::new(),
             last_groups: Vec::new(),
+            recent_values: Vec::new(),
             veil: Veil::default(),
             photo_veil: Veil::default(),
             ways_shown: 0.0,
@@ -1770,6 +1795,10 @@ impl Viewer {
         }
         self.atlas.take_if(|atlas| atlas.is_gone());
         busy |= self.update_screen(shared, seconds, now, moving);
+        if self.recent_values != shared.preferences.recent_values {
+            self.recent_values
+                .clone_from(&shared.preferences.recent_values);
+        }
         if self.last_groups != shared.preferences.last_groups {
             self.last_groups.clone_from(&shared.preferences.last_groups);
         }

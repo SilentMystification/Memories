@@ -87,6 +87,7 @@ const SETTINGS: &[Setting] = &[
     text!("font", font),
     text!("drawing_gpu", drawing_gpu),
     list!("last_groups", last_groups),
+    list!("recent_values", recent_values),
     list!("silenced", silenced),
     list!("screens", screens),
     list!("skipped", skipped),
@@ -268,6 +269,7 @@ mod tests {
             timeline: Some(false),
             silenced: vec!["one".into(), "two".into()],
             last_groups: vec!["Alps, 2024".into(), "Best".into()],
+            recent_values: vec!["Group: Best".into(), "Cosplay: One, two".into()],
             library: Some("photos".into()),
             ..Preferences::default()
         };

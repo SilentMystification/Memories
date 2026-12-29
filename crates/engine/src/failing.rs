@@ -127,6 +127,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         | Work::Pins(..) => Vec::new(),
         Work::Devices => vec![Show(Event::Devices(Vec::new()))],
         Work::ListFolder(folder) => vec![Show(Event::Folders(folder.clone(), Vec::new()))],
+        Work::PhotosOf(view, _) => vec![Show(Event::PhotosOf(*view, Vec::new()))],
         Work::FindFile(view, name) => {
             vec![Show(Event::FileFound(*view, name.clone(), None))]
         }
@@ -166,11 +167,12 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
             ))]
         }
         Work::Bring(shots, ..) => {
-            vec![Tell(Command::Brought(Brought {
+            let nothing = Brought {
                 failed: shots.iter().map(crate::bring::Shot::photos).sum(),
                 error: Some(why.into()),
                 ..Default::default()
-            }))]
+            };
+            vec![Tell(Command::Brought(nothing, Vec::new()))]
         }
         Work::Export(photo, _) => vec![Tell(Command::Exported(*photo, Err(why.into())))],
         Work::Layout { .. } => vec![Tell(Command::LayoutFailed)],
@@ -178,8 +180,8 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
         Work::FindOriginal(_) => vec![Tell(Command::FoldersSearched(None))],
         Work::Lenses(_, true) => Vec::new(),
         // What was written before it failed is read at the next scan.
-        Work::WriteTimes(_) => vec![Tell(Command::TimesWritten(Default::default()))],
-        Work::RestoreTimes => vec![Tell(Command::TimesRestored(Default::default()))],
+        Work::WriteTimes(_) => vec![Tell(Command::TimesWritten(Default::default(), Vec::new()))],
+        Work::RestoreTimes => vec![Tell(Command::TimesRestored(Default::default(), Vec::new()))],
         Work::Lenses(_, false) => vec![Tell(Command::LensesFound(Vec::new()))],
         Work::Merge(photo, _) => vec![Tell(Command::Merged(*photo, Err(why.into())))],
         Work::Review(_) => vec![Show(Event::Review(Arc::default()))],

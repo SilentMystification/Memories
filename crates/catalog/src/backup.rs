@@ -156,16 +156,23 @@ pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf,
     fs::create_dir_all(folder).map_err(file_error)?;
     let db = read_only(catalog)?;
     let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime', ?1 || ' seconds')";
-    let named = |later: i64| -> Result<PathBuf, Error> {
-        let stamp: String = db.query_row(sql, [later], |r| r.get(0))?;
-        Ok(folder.join(format!("memories-{stamp}{}.db", reason.ending())))
+    // Several backups can begin in the same second. Each takes the next one that no other has,
+    // of whatever kind, so that none is replaced and their order is that of their names.
+    let known = backups(folder);
+    let taken = |stamp: &str| {
+        let names = known.iter().filter_map(|b| b.path.file_name()?.to_str());
+        let start = format!("memories-{stamp}");
+        names.into_iter().any(|name| name.starts_with(&start))
     };
-    // Two backups can begin in the same second. Neither replaces the other.
-    let (mut path, mut later) = (named(0)?, 0);
-    while path.exists() {
+    let mut later = 0;
+    let stamp = loop {
+        let stamp: String = db.query_row(sql, [later], |r| r.get(0))?;
+        if !taken(&stamp) {
+            break stamp;
+        }
         later += 1;
-        path = named(later)?;
-    }
+    };
+    let path = folder.join(format!("memories-{stamp}{}.db", reason.ending()));
     static NUMBER: AtomicU64 = AtomicU64::new(0);
     let part = path.with_extension(format!("{}.part", NUMBER.fetch_add(1, Relaxed)));
     let made = || -> Result<(), Error> {

@@ -150,6 +150,7 @@ impl<const N: usize> Places<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::channel;
 
     const SOON: Duration = Duration::from_millis(60);
@@ -203,8 +204,9 @@ mod tests {
     fn nobody_waits_for_what_is_not_wanted_any_more() {
         let places = places([1]);
         let (_end, wait) = channel::<()>();
-        let begun = Instant::now();
-        let stop = || begun.elapsed() > SOON;
+        // Once it has begun, which is the second time that this is asked.
+        let asked = AtomicUsize::new(0);
+        let stop = || asked.fetch_add(1, Relaxed) > 0;
         let stopped = places.run(&[0], LONG, &stop, move |_| wait.recv().is_ok());
         assert_eq!(stopped, Err((Some(0), GaveUp::Stopped)));
         assert_eq!(

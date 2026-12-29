@@ -7,7 +7,7 @@ pub(crate) const ARRIVALS_CARDS: u64 = 4210;
 
 #[test]
 fn an_import_is_shown_and_completed() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     // It does not open by itself in a small window, or for what was there before.
@@ -85,7 +85,7 @@ fn an_import_is_shown_and_completed() {
 #[test]
 fn a_group_is_put_into_another_one() {
     const NEST: u64 = 1720;
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     for (index, name) in [

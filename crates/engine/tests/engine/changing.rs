@@ -109,7 +109,7 @@ fn photos_are_exported_outside_the_library_only() {
         let start = Instant::now();
         loop {
             assert!(start.elapsed() < Duration::from_secs(30), "no answer");
-            match ui.engine.poll() {
+            match ui.engine.poll().map(Event::without_photos) {
                 Some(Event::Exported(_, result)) => return result,
                 Some(_) => {}
                 None => std::thread::sleep(Duration::from_millis(2)),

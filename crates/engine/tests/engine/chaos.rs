@@ -52,7 +52,7 @@ struct State {
 impl User {
     fn poll(&mut self) {
         while let Some(event) = self.engine.poll() {
-            match event {
+            match event.without_photos() {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                 Event::History { undo, redo, done } => {
                     self.history = [undo, redo];
@@ -333,7 +333,7 @@ fn run(seed: u64, rounds: usize) {
             user.act();
             // Most of them know what the ones before did.
             if i % 4 != 3 {
-                std::thread::sleep(Duration::from_millis(15));
+                let _ = user.woken.recv_timeout(Duration::from_millis(15));
                 user.poll();
             }
         }

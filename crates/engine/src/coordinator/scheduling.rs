@@ -301,6 +301,10 @@ impl Coordinator {
             lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
             background: self.quiet_work(),
             file: String::new(),
+            unreadable: match self.failed.len() == self.progress.unreadable.len() {
+                true => std::mem::take(&mut self.progress.unreadable),
+                false => self.failed.iter().copied().collect(),
+            },
             ..self.progress
         };
         let Progress {
@@ -381,7 +385,7 @@ impl Coordinator {
             info!("memory: {level:?}, {} MB left", memory.available >> 20);
             self.shortage = level;
             self.history.set_limit(level.history());
-            self.send_history(None);
+            self.send_history();
             self.events.send(Event::Shortage(level));
         }
     }
@@ -519,6 +523,7 @@ impl Coordinator {
             let request = Asking {
                 paths: Vec::new(),
                 so_far: done.result,
+                places: done.places,
                 all: done.photos,
                 ..done.request
             };
@@ -552,7 +557,7 @@ impl Coordinator {
         self.unfinished.done(id);
         let news = done.how != Bring::Reference && !(again && nothing);
         if news || done.result.failed > 0 {
-            self.events.send(Event::Brought(done.how, done.result));
+            self.tell_about_files(Event::Brought(done.how, done.result), done.places);
         }
         if !self.to_bring.is_empty() {
             self.schedule_bringing();
@@ -585,7 +590,7 @@ impl Coordinator {
             if let Some(done) = self.exporting.pop_front() {
                 self.unfinished.done(done.id);
                 let event = Event::Exported(done.how.format, done.result);
-                self.events.send(event);
+                self.tell_about(event, done.about.done, done.about.failed);
             }
         }
     }

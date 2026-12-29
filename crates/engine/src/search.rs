@@ -954,6 +954,8 @@ impl Hint {
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Found {
     pub rows: Vec<bool>,
+    /// No photo has all of the words without a filter. These have the most of them.
+    pub partly: bool,
     pub hints: Vec<Hint>,
 }
 
@@ -973,6 +975,8 @@ struct Pictures {
     /// The best row of each picture, and whether there are others. `None` if it is not shown.
     /// Empty if every row is a picture of its own.
     best: Vec<Option<(u32, bool)>>,
+    /// Only these rows count, which the rest of the search finds. Empty for all.
+    among: Vec<bool>,
 }
 
 impl Pictures {
@@ -986,7 +990,10 @@ impl Pictures {
                 best[*one as usize] = Some((*row, true));
             }
         }
-        Self { best }
+        Self {
+            best,
+            among: Vec::new(),
+        }
     }
 
     /// How many pictures belong to each of these.
@@ -997,6 +1004,9 @@ impl Pictures {
         let mut out: HashMap<K, u32> = HashMap::new();
         let mut seen: HashSet<(K, u32)> = HashSet::new();
         for (kind, row) in rows {
+            if self.among.get(row) == Some(&false) {
+                continue;
+            }
             let known = match self.best.is_empty() {
                 true => Some((row as u32, false)),
                 false => self.best[row],
@@ -1019,11 +1029,12 @@ impl Pictures {
 
 /// Finds all photos if nothing was typed.
 pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
-    find_with(facts, files, text, Pictures::default)
+    find_with(facts, files, text, Pictures::default, false)
 }
 
 /// Counts each picture of the hints once: `once` has a row for each that is shown, and
-/// `versions` all rows of those that have several, the best first.
+/// `versions` all rows of those that have several, the best first. If several words without a
+/// filter find nothing together, but each of them does, it finds what has the most of them.
 pub(crate) fn find_once(
     facts: Facts,
     files: Files,
@@ -1032,10 +1043,17 @@ pub(crate) fn find_once(
     versions: &HashMap<u32, Vec<u32>>,
 ) -> Found {
     let count = facts.snapshot.photos.len();
-    find_with(facts, files, text, || Pictures::of(count, once, versions))
+    let pictures = || Pictures::of(count, once, versions);
+    find_with(facts, files, text, pictures, true)
 }
 
-fn find_with(facts: Facts, files: Files, text: &str, pictures: impl FnOnce() -> Pictures) -> Found {
+fn find_with(
+    facts: Facts,
+    files: Files,
+    text: &str,
+    pictures: impl FnOnce() -> Pictures,
+    partly: bool,
+) -> Found {
     let mut search = Search {
         facts,
         files,
@@ -1045,7 +1063,10 @@ fn find_with(facts: Facts, files: Files, text: &str, pictures: impl FnOnce() -> 
     };
     let query = parse(text);
     let text = shorthand(text);
-    let rows = search.run(&query);
+    let mut rows = search.run(&query);
+    let some = partly.then(|| search.partly(&query, &rows)).flatten();
+    let partly = some.is_some();
+    rows = some.unwrap_or(rows);
     // Not after a space or a bracket, because then the word is complete.
     let ends = |c: char| c.is_whitespace() || "-!()|,\"".contains(c);
     let typing = !text.ends_with(ends);
@@ -1064,10 +1085,32 @@ fn find_with(facts: Facts, files: Files, text: &str, pictures: impl FnOnce() -> 
         }
     });
     let hints = match filter.as_ref().or_else(|| last(&query)).filter(|_| typing) {
-        Some(word) => search.hints(word, &pictures()),
+        Some(word) => {
+            // Those that go together with what is before it, or else any.
+            let mut pictures = pictures();
+            if let Query::All(parts) = &query {
+                let before = &parts[..parts.len().saturating_sub(1)];
+                pictures.among = match before {
+                    [] => Vec::new(),
+                    _ => search.run(&Query::All(before.to_vec())),
+                };
+            }
+            let hints = search.hints(word, &pictures);
+            match hints.is_empty() && !pictures.among.is_empty() {
+                true => {
+                    pictures.among.clear();
+                    search.hints(word, &pictures)
+                }
+                false => hints,
+            }
+        }
         None => Vec::new(),
     };
-    Found { rows, hints }
+    Found {
+        rows,
+        partly,
+        hints,
+    }
 }
 
 /// Something to search for that finds photos in this library.
@@ -1584,6 +1627,38 @@ impl Search<'_> {
             }
             Query::Term(term) => self.term(term),
         }
+    }
+
+    /// What to show in place of nothing: the photos that have the most of the words without a
+    /// filter, and all that is asked for with one. `None` if something was found, or if there
+    /// is nothing like that either.
+    fn partly(&mut self, query: &Query, found: &[bool]) -> Option<Vec<bool>> {
+        let missing = &self.facts.snapshot.photos.missing;
+        let seen = |(row, found): (usize, &bool)| *found && !missing[row];
+        let Query::All(parts) = query else {
+            return None;
+        };
+        let is_free =
+            |part: &&Query| matches!(part, Query::Term(Term::Word(word)) if word.scope.is_empty());
+        let (free, fixed): (Vec<&Query>, Vec<&Query>) = parts.iter().partition(is_free);
+        if free.len() < 2 || found.iter().enumerate().any(seen) {
+            return None;
+        }
+        let fixed = self.run(&Query::All(fixed.into_iter().cloned().collect()));
+        let mut words = vec![0_usize; self.count()];
+        for part in free {
+            let has = self.run(part);
+            words
+                .iter_mut()
+                .zip(has)
+                .for_each(|(n, has)| *n += has as usize);
+        }
+        let fits = |row: usize| fixed[row] && !missing[row];
+        let most = (0..words.len())
+            .filter(|row| fits(*row))
+            .map(|row| words[row]);
+        let most = most.max().filter(|most| *most > 0)?;
+        Some(self.rows(|row| fits(row) && words[row] == most))
     }
 
     /// People say "tag" for a keyword, unless they have a field with that name.
@@ -2361,6 +2436,11 @@ mod tests {
     }
 
     fn run_among(snapshot: &Snapshot, names: [&str; 4], text: &str) -> Found {
+        run_with(snapshot, names, text, false)
+    }
+
+    /// As the program does if `shown`.
+    fn run_with(snapshot: &Snapshot, names: [&str; 4], text: &str, shown: bool) -> Found {
         let files = || {
             let ids = (1..).map(PhotoId);
             Arc::new(ids.zip(names.map(str::to_owned)).collect())
@@ -2374,7 +2454,10 @@ mod tests {
             spots: &Default::default(),
             today: TODAY,
         };
-        find(facts, &files, text)
+        match shown {
+            true => find_once(facts, &files, text, &[0, 1, 2, 3], &HashMap::new()),
+            false => find(facts, &files, text),
+        }
     }
 
     /// Searches that find the same are one, with the latest words and all the times.
@@ -2672,6 +2755,51 @@ mod tests {
         }
         assert_eq!(rows("zugspitze 2020"), [2]);
         assert!(rows("berlin").contains(&0));
+    }
+
+    /// Two words that no photo has together show those that have one of them, not nothing
+    /// below a list of suggestions. Suggestions are for what goes together, if there is any.
+    #[test]
+    fn words_that_no_photo_has_together_find_either() {
+        let snapshot = library();
+        let run = |text: &str| {
+            let names = ["alpha 1/a.jpg", "alpha 2/b.jpg", "beta/c.jpg", "d.jpg"];
+            run_with(&snapshot, names, text, true)
+        };
+        let rows =
+            |found: &Found| -> Vec<usize> { (0..4).filter(|row| found.rows[*row]).collect() };
+        for (text, expected, partly) in [
+            ("alpha beta", &[0, 1, 2][..], true),
+            ("alpha and beta", &[0, 1, 2], true),
+            ("alpha canon", &[0], false),
+            ("alpha germany berlin", &[1], false),
+            // Two of the three words.
+            ("beta canon rome", &[0, 2], true),
+            // What has a filter always counts.
+            ("alpha beta camera:canon", &[0, 2], true),
+            ("alpha camera:canon germany", &[0, 2], true),
+            ("alpha -alpha", &[], false),
+            ("alpha folder:beta", &[], false),
+            ("nowhere nothing", &[], false),
+        ] {
+            let found = run(text);
+            assert_eq!(
+                (rows(&found), found.partly),
+                (expected.to_vec(), partly),
+                "{text}"
+            );
+        }
+        let count = |text: &str, name: &str| {
+            let hints = run(text).hints.into_iter();
+            hints.filter(|h| h.name == name).map(|h| h.count).max()
+        };
+        assert_eq!(count("germany", "Germany"), Some(2));
+        assert_eq!(count("alpha germany", "Germany"), Some(1));
+        assert_eq!(
+            count("alpha bet", "beta"),
+            Some(1),
+            "it is there, but not with the other"
+        );
     }
 
     /// The numbers of the hints are those of what is found: each picture once.
@@ -3372,7 +3500,7 @@ mod tests {
             hints.map(|h| (h.filter, h.name, h.count)).collect()
         };
         let one = |filter: &str, name: &str, count| (filter.into(), name.into(), count);
-        assert!(found("canon ger").contains(&one("place", "Germany", 2)));
+        assert!(found("canon ger").contains(&one("place", "Germany", 1)));
         assert!(found("hol")
             .iter()
             .any(|h| h.1 == "Holiday" && !h.0.is_empty()));

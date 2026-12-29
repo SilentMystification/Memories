@@ -12,7 +12,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
     const SAVE: u64 = 1756;
     const BRANCHES: u64 = 1770;
     const PHOTOS: u64 = 1800;
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     for (index, name) in [(0, "Rome"), (1, "Rome"), (4, "Italy"), (5, "Italy")] {
@@ -201,14 +201,14 @@ fn a_missing_original_is_looked_for_from_the_menu() {
 /// goes away or comes back.
 #[test]
 fn a_duplicate_on_another_drive_is_opened_instead() {
-    if let Some(test) = Test::with_pixels() {
+    if let Some(test) = Test::for_pictures() {
         open_duplicates(test, true);
     }
 }
 
 #[test]
 fn an_original_is_opened_instead_of_its_duplicate() {
-    if let Some(test) = Test::with_pixels() {
+    if let Some(test) = Test::for_pictures() {
         open_duplicates(test, false);
     }
 }

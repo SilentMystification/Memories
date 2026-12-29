@@ -29,6 +29,8 @@ cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys
 Some tests do random things and check what must always be true: `chaos.rs` in `catalog` and `engine`, `whatever_the_user_does_nothing_is_lost` in `prune.rs`, and those in `unions.rs`. `MEMORIES_CHAOS=10 cargo test -p memories-engine --test engine chaos` tries ten times as much. A failure names its seed. After a change to what they cover, run them with more.
 
 ## GPU tests
+The tests of the viewer check all drawing calls on a pretended card (`Gpu::pretend`), which draws nothing. A test that looks at pixels begins with `Test::with_pixels`. `MEMORIES_PICTURES=<folder>` saves pictures of the tests that make some, drawn by the real card.
+
 `MEMORIES_GPU=intel` leaves only GPUs with that in their name, for the app, tests and measurements.
 
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.

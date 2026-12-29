@@ -37,8 +37,8 @@ use crate::work::{
 };
 use crate::Forget;
 use crate::{
-    Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace, Source, ViewId,
-    Want, BACKUPS, MAIN_VIEW,
+    AboutPhotos, Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace,
+    Source, ViewId, Want, BACKUPS, MAIN_VIEW,
 };
 use memories_catalog::Unseen;
 use memories_catalog::{
@@ -179,6 +179,7 @@ pub(crate) enum Command {
     ListFolder(PathBuf),
     TryAgain,
     FindFile(ViewId, String),
+    PhotosOf(ViewId, Vec<PathBuf>),
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.
@@ -253,10 +254,10 @@ pub(crate) enum Command {
     Tell(Vec<PhotoId>, Telling),
     /// The user has confirmed it.
     WriteTimes(Vec<PhotoId>),
-    TimesWritten(crate::TimesWritten),
+    TimesWritten(crate::TimesWritten, Vec<PathBuf>),
     /// The user has confirmed it.
     RestoreTimes,
-    TimesRestored(crate::TimesRestored),
+    TimesRestored(crate::TimesRestored, Vec<PathBuf>),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -317,7 +318,8 @@ pub(crate) enum Command {
     /// The number is that of the files that come from a phone after these.
     Planned(Bring, PathBuf, Vec<Shot>, Brought, usize),
     /// Some of it is done.
-    Brought(Brought),
+    /// And where the photos are now.
+    Brought(Brought, Vec<PathBuf>),
     /// One photo is written, or why not.
     Exported(PhotoId, Result<(), String>),
     /// Photos left to make JPEG files of, and all of them.
@@ -402,6 +404,7 @@ struct Bringing {
     jobs: usize,
     photos: usize,
     result: Brought,
+    places: Vec<PathBuf>,
     /// Files that come from a phone after these.
     rest: usize,
     request: Asking,
@@ -417,6 +420,7 @@ struct Asking {
     paths: Vec<PathBuf>,
     /// The batches before this one, and how many photos there are in all, or 0.
     so_far: Brought,
+    places: Vec<PathBuf>,
     all: usize,
 }
 
@@ -438,6 +442,7 @@ struct Exporting {
     running: Vec<PhotoId>,
     all: usize,
     result: Exported,
+    about: AboutPhotos,
     /// In the list of unfinished work.
     id: u32,
 }
@@ -452,6 +457,7 @@ struct Removing {
     left: usize,
     all: usize,
     result: Removed,
+    about: AboutPhotos,
 }
 
 /// What is kept while the debug overlay is shown.
@@ -1251,7 +1257,8 @@ impl Coordinator {
                 Asked::Remove(files) => {
                     let result = self.note_removed(&files);
                     self.unfinished.done(id);
-                    self.events.send(Event::Removed(result));
+                    let done = files.iter().filter_map(|file| file.shown).collect();
+                    self.tell_about(Event::Removed(result), done, Vec::new());
                 }
             }
         }
@@ -1275,6 +1282,7 @@ impl Coordinator {
             all: photos.len(),
             waiting: photos.into(),
             running: Vec::new(),
+            about: AboutPhotos::default(),
             result: Exported {
                 folder: how.folder.clone(),
                 ..Default::default()
@@ -1570,12 +1578,20 @@ impl Coordinator {
             }
             self.after(result);
         }
-        let count = |why| found.iter().filter(|(_, known)| *known == Err(why)).count();
-        self.events.send(Event::LensesCorrected {
-            corrected: found.iter().filter(|(_, known)| known.is_ok()).count(),
-            unknown: count(NoLens::Unknown),
-            already: count(NoLens::Already),
-        });
+        let those = |fits: &dyn Fn(&Result<KnownLens, NoLens>) -> bool| -> Vec<PhotoId> {
+            let found = found.iter().filter(|(_, known)| fits(known));
+            found.map(|(photo, _)| *photo).collect()
+        };
+        let corrected = those(&|known| known.is_ok());
+        let unknown = those(&|known| *known == Err(NoLens::Unknown));
+        let already = those(&|known| *known == Err(NoLens::Already));
+        let news = Event::LensesCorrected {
+            corrected: corrected.len(),
+            unknown: unknown.len(),
+            already: already.len(),
+        };
+        let others = if unknown.is_empty() { already } else { unknown };
+        self.tell_about(news, corrected, others);
     }
 
     /// Puts a group into another one, or takes it out of all.
@@ -1823,13 +1839,33 @@ impl Coordinator {
 
     fn remember(&mut self, name: String, change: Change) {
         self.history.add(name, change);
-        self.send_history(None);
+        self.send_history();
     }
 
-    /// Tells what can be undone now, and what just was.
-    fn send_history(&self, done: Option<String>) {
+    /// Tells what can be undone now.
+    fn send_history(&self) {
         let [undo, redo] = self.history.names();
+        let done = None;
         self.events.send(Event::History { undo, redo, done });
+    }
+
+    /// News with the photos that it is about.
+    fn tell_about(&self, news: Event, done: Vec<PhotoId>, failed: Vec<PhotoId>) {
+        let about = AboutPhotos {
+            done,
+            failed,
+            files: Vec::new(),
+        };
+        self.events.send(Event::About(Box::new(news), about));
+    }
+
+    /// The same for files that may not be in the library yet.
+    fn tell_about_files(&self, news: Event, files: Vec<PathBuf>) {
+        let about = AboutPhotos {
+            files,
+            ..Default::default()
+        };
+        self.events.send(Event::About(Box::new(news), about));
     }
 
     /// Takes the last action back, or does it again.
@@ -1838,6 +1874,7 @@ impl Coordinator {
             return;
         };
         let side = !undo as usize;
+        let photos = action.change.photos();
         let result = match action.change {
             Change::Fields(before, after) => {
                 self.people_due = true;
@@ -1877,7 +1914,9 @@ impl Coordinator {
             Err(_) => None,
         };
         self.history.moved(undo);
-        self.send_history(done);
+        let [undo, redo] = self.history.names();
+        let news = Event::History { undo, redo, done };
+        self.tell_about(news, photos, Vec::new());
         self.changed_by_user();
     }
 

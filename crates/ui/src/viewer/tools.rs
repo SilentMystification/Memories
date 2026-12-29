@@ -317,6 +317,7 @@ impl Viewer {
                 let field = known.map_or("Group", |field| &field.name);
                 shared.engine.assign(vec![photo], field, &name);
                 sorter.grouped(&scene, &name);
+                super::remember_given(shared, field, &[name]);
             }
             sorting::Act::AskGroup(photo) => {
                 let title = "Add photo to a group".into();

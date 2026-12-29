@@ -614,6 +614,17 @@ impl Viewer {
                             new.last_groups.push(name.clone());
                             shared.set_preferences(new);
                         }
+                        let mut new = shared.preferences.clone();
+                        if let Some(field) = self.scene.snapshot.fields.field(field) {
+                            crate::picker::rename_recent(
+                                &mut new.recent_values,
+                                &format!("{}: {old}", field.name),
+                                &format!("{}: {name}", field.name),
+                            );
+                        }
+                        if new != shared.preferences {
+                            shared.set_preferences(new);
+                        }
                         shared.engine.rename_value(value, &name, merge);
                     }
                 }
@@ -798,14 +809,11 @@ impl Viewer {
     pub(super) fn pick(&mut self, purpose: Purpose, title: String, text: String) {
         let known = &self.scene.snapshot.fields;
         self.added_to.clear();
-        self.picker = Some(Picker::new(
-            purpose,
-            title,
-            text,
-            known,
-            // No keys on the screen for who has typed on others.
-            self.touch && !self.typed,
-        ));
+        // No keys on the screen for who has typed on others.
+        let touch = self.touch && !self.typed;
+        let mut picker = Picker::new(purpose, title, text, known, touch);
+        picker.begin_with(self.recent_values.clone(), known);
+        self.picker = Some(picker);
         self.interaction.focus = None;
     }
 

@@ -861,7 +861,22 @@ impl Shared {
     pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
         let _scope = scope("take news");
         while let Some(event) = self.engine.poll() {
+            let (event, about) = match event {
+                Event::About(news, photos) => (*news, Some(photos)),
+                news => (news, None),
+            };
+            self.notices.begin_news();
             match event {
+                // Never in each other.
+                Event::About(..) => {}
+                Event::PhotosOf(view, photos) => {
+                    if photos.is_empty() {
+                        let text = "These photos are not in the library yet";
+                        self.notices.confirm(text);
+                    } else if let Some(window) = windows.iter_mut().find(|w| w.id() == view) {
+                        window.show_photos(self, &photos);
+                    }
+                }
                 Event::Preferences(preferences) => {
                     self.preferences_known = true;
                     self.notices.silenced = preferences.silenced.clone();
@@ -1130,6 +1145,9 @@ impl Shared {
                 // One can still be on its way when the last window is hidden.
                 Event::Stats(_) if self.hidden => {}
                 Event::Stats(stats) => self.overlay.take(stats, now),
+            }
+            if let Some(photos) = about {
+                self.notices.about(&photos);
             }
         }
         self.activity.update(now, &self.progress, &mut self.notices);

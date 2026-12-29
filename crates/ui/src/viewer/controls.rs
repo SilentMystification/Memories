@@ -843,6 +843,8 @@ impl Viewer {
             // Straight to the photo, without a search.
             Some(Offer::Find(name)) => shared.engine.find_file(self.id, name),
             Some(Offer::Photo(photo)) => self.jump_to(shared, photo),
+            Some(Offer::Photos(photos)) => self.show_photos(shared, &photos),
+            Some(Offer::Files(files)) => shared.engine.photos_of(self.id, files.to_vec()),
             other => pressed = other,
         }
         let search = match pressed {

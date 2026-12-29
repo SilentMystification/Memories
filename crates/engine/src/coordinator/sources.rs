@@ -288,6 +288,7 @@ impl Coordinator {
             absent,
         } = found;
         let photos = seen.len();
+        let all = seen.clone();
         let before = self.catalog.snapshot().fields;
         let applied = self.catalog.apply_source(source.id, seen, given, stamp);
         let changed = match applied.wait() {
@@ -298,20 +299,26 @@ impl Coordinator {
             }
         };
         let after = self.catalog.snapshot().fields;
+        let mut about = all;
         if before != after {
             let name = format!("{changed} photos from Lightroom");
-            self.remember(name, Change::Fields(before, after));
+            let change = Change::Fields(before, after);
+            if !source.stamp.is_empty() {
+                about = change.photos();
+            }
+            self.remember(name, change);
             self.changed_by_user();
         }
         let first = source.stamp.is_empty();
         if first || changed > 0 {
-            self.events.send(Event::Lightroom(Lightroom::Done {
+            let news = Event::Lightroom(Lightroom::Done {
                 first,
                 photos,
                 changed,
                 unknown,
                 absent,
-            }));
+            });
+            self.tell_about(news, about, Vec::new());
         }
         if source.linked {
             self.sources_changed();

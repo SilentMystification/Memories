@@ -7,7 +7,7 @@ pub(crate) const FILES: u64 = 1760;
 
 #[test]
 fn files_are_copied_to_the_clipboard() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let copied = |t: &mut Test| -> Vec<std::path::PathBuf> {
@@ -171,7 +171,7 @@ fn passing_many_photos_quickly_loads_none_of_them() {
 }
 
 impl Test {
-    /// The last frame, in rows of `(SIZE[0] * 4).next_multiple_of(256)` bytes.
+    /// The rows of the window one after another, each `SIZE[0]` long.
     pub(crate) fn pixels(&self) -> Vec<u32> {
         assert_eq!(self.texture.width(), SIZE[0], "use Test::with_pixels");
         let test = self;
@@ -194,14 +194,18 @@ impl Test {
             test.texture.size(),
         );
         test.gpu.queue.submit([encoder.finish()]);
-        test.gpu.read_u32(&buffer)
+        // The rows of the buffer are longer than those of the window.
+        let pixels = test.gpu.read_u32(&buffer);
+        let rows = pixels.chunks(padded as usize / 4);
+        rows.flat_map(|row| &row[..SIZE[0] as usize])
+            .copied()
+            .collect()
     }
 
     /// Green of the last frame.
     pub(crate) fn green(&self) -> impl Fn(i32, i32) -> i32 {
         let pixels = self.pixels();
-        let row = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
-        move |x, y| (pixels[y as usize * row + x as usize] >> 8 & 255) as i32
+        move |x, y| (pixels[y as usize * SIZE[0] as usize + x as usize] >> 8 & 255) as i32
     }
 }
 

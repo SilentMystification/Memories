@@ -36,7 +36,7 @@ fn words_in_photos_are_marked_and_copied() {
         let count = count.clone();
         let reader: memories_engine::OpenReader =
             Arc::new(move |_| Ok(Box::new(Counting(count.clone()))));
-        Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
+        Engine::with_reader(dir.join("data"), reader, waker())
     };
     let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
         return;
@@ -142,7 +142,7 @@ fn photos_are_chosen_in_several_ways() {
     const MINUS: u64 = 4324;
     const ALL: u64 = 4325;
     const INVERT: u64 = 4326;
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let count = |t: &Test| t.viewer.chosen().len();

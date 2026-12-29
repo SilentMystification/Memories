@@ -16,6 +16,7 @@ use memories_engine::{
     Telling, Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
 };
 use std::cmp::Reverse;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -280,6 +281,8 @@ impl Suggestion {
 struct Results {
     text: String,
     photos: u32,
+    /// They do not have all of the words.
+    partly: bool,
     names: Vec<Hint>,
 }
 
@@ -293,6 +296,9 @@ pub struct Picker {
     /// All of the text is selected, so that the next letter replaces it.
     all: bool,
     suggestions: Vec<Suggestion>,
+    /// What was given to photos before this was opened, the latest first. It stays as it is
+    /// while this is open, so that nothing moves away under the pointer.
+    recent: Vec<String>,
     selected: usize,
     list: Scroll,
     /// Where the suggestions were drawn that can be scrolled.
@@ -340,9 +346,25 @@ fn fit(label: &str, value: &str, typed: &str) -> Option<u8> {
     label.contains(typed).then_some(2)
 }
 
-fn suggest(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
+/// Keeps the place of what has another name now. It is there once if both were.
+pub fn rename_recent(recent: &mut Vec<String>, old: &str, new: &str) {
+    let Some(at) = recent.iter().position(|one| one == old) else {
+        return;
+    };
+    recent[at] = new.to_owned();
+    let mut seen = false;
+    recent.retain(|one| one != new || !std::mem::replace(&mut seen, true));
+}
+
+/// Those that were given last come first, of those that fit equally well.
+fn suggest(known: &Fields, photos: &InPhotos, recent: &[String], text: &str) -> Vec<Suggestion> {
     let typed = text.trim().to_lowercase();
-    let mut found: Vec<(u8, Suggestion)> = Vec::new();
+    let recent: HashMap<String, usize> = recent
+        .iter()
+        .enumerate()
+        .map(|(i, one)| (one.to_lowercase(), i))
+        .collect();
+    let mut found: Vec<((u8, usize), Suggestion)> = Vec::new();
     for field in &known.fields {
         for value in known.values_of(field.id) {
             let label = match field.id {
@@ -354,8 +376,10 @@ fn suggest(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
             };
             // They stay in their places, so that several can be chosen one after the other.
             let given = !photos.files.is_empty() && photos.with(value) == photos.files.len();
+            let name = format!("{}: {}", field.name, value.name).to_lowercase();
+            let age = recent.get(&name).copied().unwrap_or(usize::MAX);
             found.push((
-                fit,
+                (fit, age),
                 Suggestion {
                     label,
                     field: field.name.clone(),
@@ -369,8 +393,8 @@ fn suggest(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
             ));
         }
     }
-    // Groups come first, and otherwise the order stays.
-    found.sort_by_key(|(fit, _)| *fit);
+    // Then groups come before the rest, and otherwise the order stays.
+    found.sort_by_key(|(order, _)| *order);
     let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
     if let Some((field, value)) = parse(text) {
         let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
@@ -827,6 +851,7 @@ impl Picker {
             text,
             all: false,
             suggestions: Vec::new(),
+            recent: Vec::new(),
             selected: 0,
             list: Scroll::default(),
             list_area: Rect::default(),
@@ -843,6 +868,11 @@ impl Picker {
         };
         picker.renew(known);
         picker
+    }
+
+    pub fn begin_with(&mut self, recent: Vec<String>, known: &Fields) {
+        self.recent = recent;
+        self.renew(known);
     }
 
     pub fn is_search(&self) -> bool {
@@ -870,6 +900,7 @@ impl Picker {
         self.results = Results {
             text: scene.search.clone(),
             photos: scene.layout.groups.first().map_or(0, |all| all.count),
+            partly: scene.partly,
             names: scene.hints.clone(),
         };
         self.renew(&scene.snapshot.fields);
@@ -960,7 +991,11 @@ impl Picker {
             1 => "Show 1 photo".into(),
             count => format!("Show {count} photos"),
         };
-        let mut out = vec![Suggestion::of(show, "", Answer::Found)];
+        let note = match known && self.results.partly {
+            true => "None has all of the words",
+            false => "",
+        };
+        let mut out = vec![Suggestion::of(show, note, Answer::Found)];
         if let Some((text, name)) = self.terms.corrected(&self.text) {
             let label = format!("Did you mean {name}:?");
             let note = "This filter does not exist";
@@ -1026,7 +1061,7 @@ impl Picker {
     /// The text or the known names have changed.
     pub fn renew(&mut self, known: &Fields) {
         self.suggestions = match &self.purpose {
-            Purpose::Assign(photos) => suggest(known, photos, &self.text),
+            Purpose::Assign(photos) => suggest(known, photos, &self.recent, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::People(photos) => suggest_people_in(known, photos, &self.text),
             Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
@@ -1792,6 +1827,28 @@ mod tests {
         // What was never searched for is only an example.
         picker.set_text("is:por".into(), &known);
         assert_eq!(picker.rest(), None);
+    }
+
+    #[test]
+    fn what_was_given_last_is_listed_first() {
+        let known = known();
+        let photos = InPhotos::new(vec![PhotoId(5)], false);
+        let mut recent: Vec<String> = ["Person: Roman", "Group: romance", "Group: Gone"]
+            .map(Into::into)
+            .into();
+        let names = |recent: &[String], text: &str| -> Vec<String> {
+            let all = suggest(&known, &photos, recent, text).into_iter();
+            all.filter(|s| !s.new).map(|s| s.value).collect()
+        };
+        let all = names(&recent, "");
+        assert_eq!(all[..3], ["Roman", "Romance", "Trip to Rome"]);
+        // How well it fits counts more.
+        recent.insert(0, "Group: Trip to Rome".into());
+        assert_eq!(names(&recent, "")[0], "Trip to Rome");
+        assert_eq!(names(&recent, "rom")[0], "Roman");
+        rename_recent(&mut recent, "Group: Gone", "Group: New");
+        rename_recent(&mut recent, "Group: Trip to Rome", "Group: New");
+        assert_eq!(recent, ["Group: New", "Person: Roman", "Group: romance"]);
     }
 
     #[test]

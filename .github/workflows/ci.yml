@@ -1,13 +1,17 @@
-# Branches and pull requests: checks, tests, and builds to download from the run.
-# main: the same, then a GitHub release with those builds. It does not wait for macOS and iOS,
-# because GitHub often has no Mac for hours. Their builds are added to the release once they
-# are there; mac-again.yml asks again.
+# Pull requests into `main`: checks, all tests, and builds to download from the run.
+# main: the same, then a GitHub release with those builds.
+# beta: only the builds, and then a pre-release with them. Nothing is tested.
+# All other branches: see alpha.yml.
+#
+# A release does not wait for macOS and iOS, because GitHub often has no Mac for hours. Their
+# builds are added to it once they are there; mac-again.yml asks again.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, beta]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -21,8 +25,7 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Such as 0.2.3. The first two parts are those in Cargo.toml, and are changed there. The
-  # last one is the next after that of the latest release with the same two.
+  # See packaging/version.sh.
   version:
     runs-on: ubuntu-latest
     outputs:
@@ -32,19 +35,18 @@ jobs:
       - uses: actions/checkout@v4
       - id: next
         run: |
-          line=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1)
-          last=$(git ls-remote --tags --refs origin "v${line:?}.*" \
-            | sed -n "s|.*refs/tags/v$line\.\([0-9]*\)\$|\1|p" | sort -n | tail -1)
-          version=$line.$((${last:--1} + 1))
-          # Not a release, so another number tells which build it is.
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            version=$version-dev.$GITHUB_RUN_NUMBER
-          fi
+          case $GITHUB_REF in
+            refs/heads/main) version=$(packaging/version.sh release) ;;
+            refs/heads/beta) version=$(packaging/version.sh beta) ;;
+            # Not a release, so another number tells which build it is.
+            *) version=$(packaging/version.sh release)-dev.$GITHUB_RUN_NUMBER ;;
+          esac
           format=$(sed -n 's/.*const FORMAT: i64 = \([0-9]*\);/\1/p' crates/catalog/src/writer.rs)
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "format=${format:?}" >> "$GITHUB_OUTPUT"
 
   lint:
+    if: github.ref != 'refs/heads/beta'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -55,6 +57,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
+    if: github.ref != 'refs/heads/beta'
     strategy:
       fail-fast: false
       matrix:
@@ -135,7 +138,8 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: packaging/test.sh
+      - if: github.ref != 'refs/heads/beta'
+        run: packaging/test.sh
       - run: cargo build --release --locked -p memories-app
       - name: Package
         run: |
@@ -173,10 +177,10 @@ jobs:
             echo "$KEY" | base64 -d > "$RUNNER_TEMP/android.p12"
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/android.p12" >> "$GITHUB_ENV"
           fi
-      - run: packaging/android/build.sh memories-android.apk arm64-v8a x86_64
+      # The code has to grow over all kinds of builds: minutes since 1970.
+      - run: VERSION_CODE=$(($(date +%s) / 60)) packaging/android/build.sh memories-android.apk arm64-v8a x86_64
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ needs.version.outputs.version }}
       - uses: actions/upload-artifact@v4
         with:
@@ -184,10 +188,12 @@ jobs:
           path: memories-android.apk
           if-no-files-found: error
       # Starts it on an emulated phone and takes pictures of it.
-      - run: sudo apt-get install -y imagemagick > /dev/null
-      - run: packaging/android/try.sh memories-android.apk pictures
+      - if: github.ref != 'refs/heads/beta'
+        run: |
+          sudo apt-get install -y imagemagick > /dev/null
+          packaging/android/try.sh memories-android.apk pictures
         timeout-minutes: 15
-      - if: always()
+      - if: always() && github.ref != 'refs/heads/beta'
         uses: actions/upload-artifact@v4
         with:
           name: pictures-android
@@ -205,25 +211,26 @@ jobs:
         with:
           # The trials on emulated phones can fail long after building.
           cache-on-failure: true
-      - run: packaging/ios/build.sh memories-ios-unsigned.ipa
-        env:
-          VERSION_CODE: ${{ github.run_number }}
+      - run: VERSION_CODE=$(($(date +%s) / 60)) packaging/ios/build.sh memories-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: memories-ios-unsigned
           path: memories-ios-unsigned.ipa
           if-no-files-found: error
-      - run: packaging/ios/build.sh simulator/Memories.app simulator
-      - run: packaging/ios/try.sh simulator/Memories.app pictures
+      - if: github.ref != 'refs/heads/beta'
+        run: |
+          packaging/ios/build.sh simulator/Memories.app simulator
+          packaging/ios/try.sh simulator/Memories.app pictures
         timeout-minutes: 15
-      - if: always()
+      - if: always() && github.ref != 'refs/heads/beta'
         uses: actions/upload-artifact@v4
         with:
           name: pictures-ios
           path: pictures
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    # Skipped tests are none that failed.
+    if: github.event_name == 'push' && !failure() && !cancelled()
     needs: [version, lint, test, build, android]
     runs-on: ubuntu-latest
     permissions:
@@ -241,15 +248,20 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           FORMAT: ${{ needs.version.outputs.format }}
         run: |
-          gh release create "v$VERSION" builds/* \
+          title="Memories v$VERSION" kind=(--latest)
+          if [ "$GITHUB_REF" = refs/heads/beta ]; then
+            title+=" beta" kind=(--prerelease)
+          fi
+          gh release create "v$VERSION" builds/* "${kind[@]}" \
             --target "$GITHUB_SHA" \
-            --title "Memories v$VERSION" \
+            --title "$title" \
             --notes "Catalog format $FORMAT. Older catalogs are upgraded, newer ones cannot be opened." \
             --generate-notes
 
   # Each on its own, so that neither waits for the other.
   release-mac:
     needs: [version, release, mac]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.mac.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -266,6 +278,7 @@ jobs:
 
   release-ios:
     needs: [version, release, ios]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.ios.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

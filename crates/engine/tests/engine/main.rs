@@ -181,10 +181,14 @@ impl Ui {
     }
 
     fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
-        let start = Instant::now();
+        // Counts from the last progress: a slow computer needs long, but it gets on.
+        let mut start = Instant::now();
+        let all = |p: &Progress| [p.found, p.thumbs_done, p.thumbs_left, p.files_left];
         loop {
+            let before = all(&self.progress);
             while let Some(event) = self.engine.poll() {
-                match event {
+                match event.without_photos() {
+                    Event::About(..) | Event::PhotosOf(..) => {}
                     Event::Compared(compared) => self.compared.push(compared),
                     Event::World(_) | Event::Pins(..) => {}
                     Event::Lens(..) => {}
@@ -252,6 +256,9 @@ impl Ui {
             }
             if condition(self) {
                 return;
+            }
+            if all(&self.progress) != before {
+                start = Instant::now();
             }
             let waited = start.elapsed() < Duration::from_secs(30);
             assert!(waited, "timed out: {what}; {:?}", self.progress);

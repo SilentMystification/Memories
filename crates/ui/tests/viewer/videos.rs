@@ -68,9 +68,10 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     };
     let [film, other] = test.add_videos();
     test.watch(film);
-    test.until("the controls", |t| {
-        t.there(VIDEO_PLAY) && t.viewer.video().duration == 3000
-    });
+    test.until("its length", |t| t.viewer.video().duration == 3000);
+    // They hide while the mouse rests and the film goes on.
+    test.input(Input::Move(Mouse, 7, [420.0, 260.0]));
+    test.until("the controls", |t| t.there(VIDEO_PLAY));
     test.until("it plays by itself", |t| {
         let video = t.viewer.video();
         video.playing || video.ended
@@ -126,12 +127,19 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         assert_eq!(test.viewer.focused(), Some(film));
         test.rest();
     }
+    // Not all of it has to be waited for.
+    let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
+    test.touch_and_go(Mouse, [line.x + 0.95 * line.w, line.center()[1]]);
+    test.until("nearly the end", |t| t.viewer.video().position > 2500);
     test.input(Input::Key(Key::Space));
     test.until("the end", |t| t.viewer.video().ended);
     test.input(Input::Key(Key::Space));
     test.until("again from the start", |t| {
         t.viewer.video().playing && t.viewer.video().position < 1500
     });
+    // Nothing comes to rest while a film goes on.
+    test.input(Input::Key(Key::Space));
+    test.until("it stands", |t| !t.viewer.video().playing);
 
     // Another one ends it, and has no controls if it cannot be played here.
     test.watch(other);
@@ -153,7 +161,7 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
 
 #[test]
 fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let gray = |i: u8| {

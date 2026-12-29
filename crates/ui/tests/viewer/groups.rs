@@ -294,6 +294,20 @@ fn a_photo_goes_into_several_groups_at_once() {
         again(&mut test, kind, 2);
         test.until("out or in", |t| groups(t).len() == count);
     }
+    // The list begins with the one of the last time, and then those before it.
+    let other = test.viewer.scene().photo_id(7);
+    for (row, all) in [(0, vec!["Alps"]), (2, vec!["Alps", "City"])] {
+        test.menu(Mouse, test.viewer.photo_position(7));
+        test.tap_control(Mouse, ASSIGN_PHOTO);
+        test.rest();
+        test.tap_control(Mouse, ROWS + row);
+        test.until("by its place in the list", |t| {
+            let mut now = t.values(other);
+            now.sort();
+            now == all
+        });
+        test.rest();
+    }
     // "Add to group…" is the one on the left.
     test.menu(Mouse, test.viewer.photo_position(2));
     assert!(test.center(ASSIGN_PHOTO)[0] < test.center(PHOTO_AGAIN)[0]);

@@ -14,5 +14,9 @@ wgpu.workspace = true
 ash.workspace = true
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Graphics_Direct3D12"] }
 
+[features]
+# `Gpu::pretend`, for tests that do not look at what was drawn.
+pretend = ["wgpu/noop"]
+
 [lints]
 workspace = true

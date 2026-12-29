@@ -206,14 +206,12 @@ fn each_eye_sees_its_own_picture() {
         )
     });
     test.rest();
-    // The middle, without the control.
+    // The middle, without the control below and the notices above, which come and go.
     let middle = |t: &mut Test| -> Vec<u32> {
         t.input(Input::Move(Mouse, 7, [5.0, 300.0]));
-        // Whatever still arranges the photos would move them by a part of a pixel.
-        t.until("nothing is left to do", |t| t.shared.progress().is_idle());
         t.rest();
         let pixels = t.pixels();
-        let rows = pixels.chunks(800).skip(150).take(250);
+        let rows = pixels.chunks(SIZE[0] as usize).skip(180).take(250);
         rows.flat_map(|row| row[300..500].to_vec()).collect()
     };
     let difference = |a: &[u32], b: &[u32]| {

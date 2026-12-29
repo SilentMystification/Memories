@@ -36,7 +36,7 @@ use memories_ui::{
     TYPING_REST,
 };
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use PointerKind::{Mouse, Touch};
 
@@ -58,6 +58,34 @@ const SILENCE: u64 = 1 << 32;
 /// them, so the one test that looks at them runs without those.
 static LOG_LEVELS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
+/// Whether the engine has had news since the last look.
+#[derive(Default)]
+struct News(Mutex<bool>, Condvar);
+
+thread_local! {
+    /// Of the engine of this test.
+    static NEWS: Arc<News> = Arc::default();
+}
+
+/// What an engine calls when it has news. To be made on the thread of the test.
+fn waker() -> Arc<dyn Fn() + Send + Sync> {
+    let news = NEWS.with(Arc::clone);
+    Arc::new(move || {
+        *news.0.lock().unwrap() = true;
+        news.1.notify_one();
+    })
+}
+
+/// Until the engine has news. What does not tell, such as a video, is looked at again soon.
+fn wait_for_news() {
+    NEWS.with(|news| {
+        let known = news.0.lock().unwrap();
+        let soon = Duration::from_millis(2);
+        let (mut known, _) = news.1.wait_timeout_while(known, soon, |new| !*new).unwrap();
+        *known = false;
+    });
+}
+
 struct Test {
     photos: std::path::PathBuf,
     shared: Shared,
@@ -77,8 +105,8 @@ struct Test {
 const BY_TOUCH: [PointerKind; 1] = [Touch];
 
 const SIZE: [u32; 2] = [800, 600];
-/// Drawing in software takes nearly all of the time. Everything is still drawn, but
-/// into few pixels, unless a test looks at them.
+/// Drawing takes nearly all of the time. Unless a test looks at the pixels, all that is drawn
+/// is checked, but no graphics card does it.
 const UNSEEN: [u32; 2] = [8, 6];
 
 /// Takes files in place of the recycle bin, and refuses those with "stuck" in their name.
@@ -110,6 +138,14 @@ impl Test {
         Self::drawing(SIZE)
     }
 
+    /// For tests that only call [`Test::picture`], for somebody who wants to see it.
+    fn for_pictures() -> Option<Self> {
+        match std::env::var_os("MEMORIES_PICTURES") {
+            Some(_) => Self::drawing(SIZE),
+            None => Self::drawing(UNSEEN),
+        }
+    }
+
     fn drawing(pixels: [u32; 2]) -> Option<Self> {
         Self::with(pixels, false)
     }
@@ -133,13 +169,13 @@ impl Test {
         Self::with_photos(pixels, 9, write, move |dir| {
             let data = dir.join("data");
             if !binned {
-                return Engine::start(data, GpuImport::Off, Arc::new(|| {}));
+                return Engine::start(data, GpuImport::Off, waker());
             }
             // Never the one of this computer.
             let bin = dir.join("bin");
             std::fs::create_dir(&bin).unwrap();
             let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
-            Engine::with_bin(data, GpuImport::Off, bin, Arc::new(|| {}))
+            Engine::with_bin(data, GpuImport::Off, bin, waker())
         })
     }
 
@@ -160,7 +196,10 @@ impl Test {
         write: impl Fn(&Path),
         start: impl Fn(&Path) -> Engine,
     ) -> Option<Self> {
-        let gpu = Gpu::for_test()?;
+        let gpu = match pixels == SIZE {
+            true => Gpu::for_test()?,
+            false => Gpu::pretend()?,
+        };
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos).unwrap();
@@ -278,7 +317,6 @@ impl Test {
         let most = std::env::var("MEMORIES_WAIT").ok();
         let most = most.and_then(|most| most.parse().ok()).unwrap_or(120);
         while !done(self) {
-            let frame = Instant::now();
             assert!(
                 start.elapsed() < Duration::from_secs(most),
                 "timed out: {what}, with {} photos, {:?}, {:?}, {:?}",
@@ -288,9 +326,7 @@ impl Test {
                 self.shared.progress()
             );
             self.frame();
-            // Drawing in software takes all processors. Leave half of the time to
-            // the engine, which this waits for.
-            std::thread::sleep(frame.elapsed().max(Duration::from_millis(2)));
+            wait_for_news();
         }
     }
 
@@ -311,7 +347,10 @@ impl Test {
                 self.step = step;
                 return;
             }
-            std::thread::sleep(Duration::from_millis(1));
+            // Without work in the engine, the time of the test is all that passes.
+            if !self.shared.progress().is_idle() {
+                wait_for_news();
+            }
         }
         self.picture("restless");
         let moving = self.viewer.frame(

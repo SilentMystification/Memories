@@ -272,6 +272,31 @@ impl Gpu {
         gpu
     }
 
+    /// For tests that do not look at pixels: checks everything that is asked of it, and draws
+    /// nothing. Needs no driver, and any number of them can work side by side.
+    #[cfg(feature = "pretend")]
+    pub fn pretend() -> Option<Self> {
+        static ONLY: OnceLock<Option<wgpu::Adapter>> = OnceLock::new();
+        let adapter = ONLY.get_or_init(|| {
+            let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle();
+            wanted.backends = wgpu::Backends::NOOP;
+            wanted.backend_options.noop = wgpu::NoopBackendOptions {
+                enable: true,
+                // Like a usual card, not one without limits.
+                limits: Some(wgpu::Limits {
+                    max_texture_dimension_2d: 16_384,
+                    ..Default::default()
+                }),
+                features: Some(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                ..Default::default()
+            };
+            let instance = wgpu::Instance::new(wanted);
+            let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::NOOP));
+            all.into_iter().next()
+        });
+        Self::open(adapter.clone()?, "pretend").ok()
+    }
+
     /// Copies a buffer back and waits. For tests and tools: it stalls.
     pub fn read_u32(&self, buffer: &wgpu::Buffer) -> Vec<u32> {
         let staging = self.device.create_buffer(&wgpu::BufferDescriptor {

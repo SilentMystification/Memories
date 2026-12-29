@@ -146,7 +146,7 @@ impl Test {
         let start = Instant::now();
         loop {
             while let Some(event) = self.engine.poll() {
-                match event {
+                match event.without_photos() {
                     Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                     Event::Progress(progress) => {
                         if progress.removing[0] > 0 {

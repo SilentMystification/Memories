@@ -143,7 +143,7 @@ impl Ui {
 
     fn poll(&mut self) {
         while let Some(event) = self.engine.poll() {
-            match event {
+            match event.without_photos() {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                 Event::Progress(progress) => self.progress = progress,
                 Event::Problem(text) | Event::Warning(text) => self.problems.push(text),

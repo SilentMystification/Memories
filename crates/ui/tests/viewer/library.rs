@@ -48,7 +48,7 @@ pub(crate) const PLACE: u64 = 3204;
 
 #[test]
 fn a_new_user_is_welcomed_until_there_is_a_folder() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let gone = |t: &Test, id| t.viewer.target_rect(id).is_none();

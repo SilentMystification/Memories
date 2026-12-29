@@ -258,6 +258,8 @@ pub struct Preferences {
     pub choosing: String,
     /// Names of the groups that photos were added to the last time, all in one go.
     pub last_groups: Vec<String>,
+    /// What photos were given lately, each as "Group: Name", the latest first.
+    pub recent_values: Vec<String>,
     /// Whether the bar with all months is shown, if the user has chosen that. Otherwise
     /// windows that are wide enough show it.
     pub timeline: Option<bool>,
@@ -390,6 +392,7 @@ impl Default for Preferences {
             screen_always_on: false,
             choosing: String::new(),
             last_groups: Vec::new(),
+            recent_values: Vec::new(),
             timeline: None,
             silenced: Vec::new(),
             screens: Vec::new(),
@@ -471,6 +474,8 @@ pub struct Progress {
     pub comparing: usize,
     /// Photos that could not be read.
     pub failed: usize,
+    /// Those of them that are in the library.
+    pub unreadable: Vec<PhotoId>,
     /// A catalog of Lightroom is being read, or will be when the folders are.
     pub lightroom: bool,
     /// Name of the file that was begun last by any of this, or empty.
@@ -493,6 +498,16 @@ impl Progress {
             + self.lightroom as usize
             == 0
     }
+}
+
+/// The photos that some news is about, so that whoever reads it can look at them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AboutPhotos {
+    pub done: Vec<PhotoId>,
+    /// Those with which something is wrong.
+    pub failed: Vec<PhotoId>,
+    /// Files whose photos may not be in the library yet: see [`Engine::photos_of`].
+    pub files: Vec<PathBuf>,
 }
 
 /// How the removal of duplicates went.
@@ -545,6 +560,10 @@ pub enum Event {
         jpeg: usize,
         beside: usize,
     },
+    /// Any other news, and the photos that it is about.
+    About(Box<Event>, AboutPhotos),
+    /// Answer to [`Engine::photos_of`].
+    PhotosOf(ViewId, Vec<PhotoId>),
     /// Photos were newly found to be damaged. So many are now.
     Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
@@ -672,6 +691,16 @@ pub enum Event {
     Problem(String),
     /// The library cannot be opened. No more events follow.
     Fatal(String),
+}
+
+impl Event {
+    /// The news itself, for who does not show the photos.
+    pub fn without_photos(self) -> Self {
+        match self {
+            Self::About(news, _) => *news,
+            other => other,
+        }
+    }
 }
 
 /// One image the UI would like to draw but does not have.
@@ -1087,6 +1116,11 @@ impl Engine {
     /// they show. Those that succeeded are not done again.
     pub fn try_again(&self) {
         self.send(Command::TryAgain);
+    }
+
+    /// The photos of these files. That of an `.xmp` file is the one beside it.
+    pub fn photos_of(&self, view: ViewId, files: Vec<PathBuf>) {
+        self.send(Command::PhotosOf(view, files));
     }
 
     /// Looks for a photo by the name of its file, for a message that names one.

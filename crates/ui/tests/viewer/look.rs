@@ -127,7 +127,7 @@ fn turn_fingers(test: &mut Test, from: i32, to: i32) {
 /// Turning is only looking: the photos stay as they are.
 #[test]
 fn two_fingers_turn_the_view() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let put = |test: &mut Test| {
@@ -216,7 +216,7 @@ fn two_fingers_turn_the_view() {
 
 #[test]
 fn the_mouse_turns_the_view_with_a_key() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let turn = |test: &Test| test.viewer.turn().to_degrees();
@@ -351,7 +351,7 @@ fn photos_are_drawn_where_they_are_said_to_be() {
     let Some(mut test) = Test::with_pixels() else {
         return;
     };
-    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
+    let line = SIZE[0] as usize;
     // As large as thumbnails, and so small that only the base layer has them.
     let mut tilts = Vec::new();
     for (px, pause, shrink) in [(60.0, 7.0, 1.0), (10.5, 3.0, 4.0)] {

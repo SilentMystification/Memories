@@ -425,7 +425,7 @@ fn press_everything(test: &mut Test, label: &str) {
 #[test]
 fn a_library_without_photos_takes_any_input() {
     memories_engine::Engine::stay_offline();
-    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, Arc::new(|| {}));
+    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, waker());
     let Some(mut test) = Test::with_photos(UNSEEN, 0, |_| {}, start) else {
         return;
     };

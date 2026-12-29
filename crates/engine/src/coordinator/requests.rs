@@ -21,6 +21,7 @@ impl Coordinator {
                     return;
                 };
                 let mut result = std::mem::take(&mut request.so_far);
+                let places = std::mem::take(&mut request.places);
                 result.add(planned);
                 let done = result.photos + result.known + result.failed;
                 self.bringing = Some(Bringing {
@@ -30,12 +31,14 @@ impl Coordinator {
                     photos: done + shots.iter().map(Shot::photos).sum::<usize>() + rest,
                     waiting: shots.into(),
                     result,
+                    places,
                     rest,
                     request,
                 });
             }
-            Command::Brought(result) => {
+            Command::Brought(result, places) => {
                 if let Some(bringing) = &mut self.bringing {
+                    bringing.places.extend(places);
                     bringing.jobs -= 1;
                     bringing.result.add(result);
                 }
@@ -65,6 +68,10 @@ impl Coordinator {
                 if let Some(running) = self.exporting.front_mut() {
                     if let Some(at) = running.running.iter().position(|p| *p == photo) {
                         running.running.swap_remove(at);
+                    }
+                    match result.is_ok() {
+                        true => running.about.done.push(photo),
+                        false => running.about.failed.push(photo),
                     }
                     running.result.add(result);
                 }
@@ -147,8 +154,11 @@ impl Coordinator {
                 }
                 if let Some(sets) = &found {
                     let pairs = self.catalog.snapshot().photos.pairs.clone();
-                    let open = pairs.values().filter(|pair| pair.same.is_none()).count();
-                    self.events.send(Event::DuplicatesFound(sets.len(), open));
+                    let open = pairs.iter().filter(|(_, pair)| pair.same.is_none());
+                    let open: Vec<_> = open.map(|((a, b), _)| [*a, *b]).collect();
+                    let news = Event::DuplicatesFound(sets.len(), open.len());
+                    let first = sets.iter().filter_map(|set| set.photos.first().copied());
+                    self.tell_about(news, first.collect(), open.concat());
                 }
                 match found {
                     Some(sets) if sets.is_empty() => {}
@@ -519,7 +529,10 @@ impl Coordinator {
                 self.merging = self.merging.saturating_sub(1);
                 match result {
                     Ok(()) => self.edit(vec![photo], EditChange::Merged(true)),
-                    Err(why) => self.problem(format!("The exposures were not merged: {why}")),
+                    Err(why) => {
+                        let text = format!("The exposures were not merged: {why}");
+                        self.events.send(Event::PhotoProblem(text, photo, false));
+                    }
                 }
             }
             Command::Tell(photos, telling) => self.tell(photos, telling),
@@ -535,16 +548,16 @@ impl Coordinator {
                 let files = photos.into_iter().filter_map(file).collect();
                 let _ = self.submit(Work::WriteTimes(files), Priority::Visible, 0);
             }
-            Command::TimesWritten(done) => {
-                self.events.send(Event::Warning(done.text()));
+            Command::TimesWritten(done, files) => {
+                self.tell_about_files(Event::Warning(done.text()), files);
                 // The changed files are read again.
                 self.rescan();
             }
             Command::RestoreTimes => {
                 let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
             }
-            Command::TimesRestored(done) => {
-                self.events.send(Event::Warning(done.text()));
+            Command::TimesRestored(done, files) => {
+                self.tell_about_files(Event::Warning(done.text()), files);
                 self.rescan();
             }
             Command::Plain(photo, px) => {
@@ -852,6 +865,10 @@ impl Coordinator {
                     }
                     None => self.problem(text),
                 }
+            }
+            Command::PhotosOf(view, files) => {
+                let work = Work::PhotosOf(view, files);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::FindFile(view, name) => {
                 let work = Work::FindFile(view, name);

@@ -27,10 +27,8 @@ impl Test {
 
     /// Four for each pixel.
     pub(crate) fn bytes(&mut self) -> Vec<u8> {
-        let pixels = self.pixels();
-        let row = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
-        let rows = pixels.chunks(row).flat_map(|row| &row[..SIZE[0] as usize]);
-        rows.flat_map(|pixel| pixel.to_le_bytes()).collect()
+        let pixels = self.pixels().into_iter();
+        pixels.flat_map(u32::to_le_bytes).collect()
     }
 
     /// Everything that is loaded shows the photo as it is now.

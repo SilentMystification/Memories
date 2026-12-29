@@ -479,6 +479,7 @@ pub(crate) fn bring(
     how: Bring,
     known: &[PathBuf],
     from: &mut Vec<(PathBuf, PathBuf)>,
+    places: &mut Vec<PathBuf>,
 ) -> Brought {
     let mut out = Brought::default();
     let remove = how.removes();
@@ -502,13 +503,14 @@ pub(crate) fn bring(
     };
     match brought {
         Ok((new, targets)) => {
+            places.extend(targets.iter().cloned());
             *(if new { &mut out.photos } else { &mut out.known }) = alone.photos();
             for twin in &shot.twins {
                 // Now they are compared completely.
                 if !every && is_there(twin, &targets) && finish(twin, &targets, remove).is_ok() {
                     out.known += twin.photos();
                 } else {
-                    out.add(bring(twin, how, known, from));
+                    out.add(bring(twin, how, known, from, places));
                 }
             }
         }
@@ -755,7 +757,7 @@ mod tests {
         let (shots, mut result) = plan(paths, into, by, &|| false, &|_| {});
         shots
             .iter()
-            .for_each(|shot| result.add(bring(shot, how, &[], &mut Vec::new())));
+            .for_each(|shot| result.add(bring(shot, how, &[], &mut Vec::new(), &mut Vec::new())));
         result
     }
 
@@ -828,7 +830,13 @@ mod tests {
             let (shots, _) = plan(&paths, &into, by, &|| false, &|_| {});
             let mut result = Brought::default();
             for shot in &shots {
-                result.add(bring(&shot.placed(), Bring::Copy, &[], &mut Vec::new()));
+                result.add(bring(
+                    &shot.placed(),
+                    Bring::Copy,
+                    &[],
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                ));
             }
             assert_eq!((result.photos, result.failed), (5, 0), "{folders:?}");
             let all: Vec<String> = tree(&into).into_iter().map(|(name, _)| name).collect();
@@ -903,6 +911,7 @@ mod tests {
                 shot,
                 Bring::Move,
                 std::slice::from_ref(&old),
+                &mut Vec::new(),
                 &mut Vec::new(),
             ));
         }
@@ -1074,7 +1083,15 @@ mod tests {
             let by = (Bring::Move, ImportFolders::Same);
             let (shots, mut result) = plan(paths, &into, by, &|| false, &|_| {});
             let all = shots.iter();
-            all.for_each(|shot| result.add(bring(shot, Bring::Gather, known, &mut Vec::new())));
+            all.for_each(|shot| {
+                result.add(bring(
+                    shot,
+                    Bring::Gather,
+                    known,
+                    &mut Vec::new(),
+                    &mut Vec::new(),
+                ))
+            });
             result
         };
         let known = [into.join("desk/a.jpg")];

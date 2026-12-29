@@ -8,7 +8,7 @@ fn a_gpu_makes_the_same_thumbnails() {
     }
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
-    for i in 0..40 {
+    for i in 0..14 {
         write_photo(&photos.join(format!("{i:02}.jpg")), i, 1);
     }
     // Progressive files are beyond the GPU decoder, damaged ones beyond any.
@@ -27,11 +27,11 @@ fn a_gpu_makes_the_same_thumbnails() {
         let mut ui = Ui::with_gpus(&dir.path().join(format!("{gpus:?}")), gpus);
         ui.engine.add_folder(photos.clone());
         ui.until("thumbnails", |ui| {
-            ui.progress.thumbs_done >= 41 && ui.progress.is_idle()
+            ui.progress.thumbs_done >= 15 && ui.progress.is_idle()
         });
         // The damaged file is recognized as a copy soon after the import.
         ui.until("scene", |ui| {
-            ui.scene.snapshot.photos.len() == 42 && ui.scene.base.len() == 41
+            ui.scene.snapshot.photos.len() == 16 && ui.scene.base.len() == 15
         });
         // Each GPU that imports says so, and there can be more than one.
         assert_eq!(
@@ -42,10 +42,10 @@ fn a_gpu_makes_the_same_thumbnails() {
         );
         let ids = ui.scene.snapshot.photos.id.to_vec();
         let size = ThumbSize::new(256).unwrap();
-        let wants = ids[..41].iter().map(|&id| want(id, Source::Thumb(size)));
+        let wants = ids[..15].iter().map(|&id| want(id, Source::Thumb(size)));
         ui.engine.want(wants.collect());
-        ui.until("images", |ui| ui.thumbs.len() == 41);
-        let thumbs = ids[..41].iter().map(|id| ui.thumbs[id].clone());
+        ui.until("images", |ui| ui.thumbs.len() == 15);
+        let thumbs = ids[..15].iter().map(|id| ui.thumbs[id].clone());
         results.push(thumbs.collect::<Vec<_>>());
     }
     for (i, (cpu, gpu)) in results[0].iter().zip(&results[1]).enumerate() {

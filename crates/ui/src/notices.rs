@@ -13,11 +13,13 @@ use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::workers::Workers;
 use crate::Rect;
 use memories_engine::{
-    Background, Bring, Brought, Camera, ExportFormat, Exported, Folder, FolderId, LowSpace,
-    PhotoId, Progress, Quiet, Removed, Snapshot,
+    AboutPhotos, Background, Bring, Brought, Camera, Columns, ExportFormat, Exported, Folder,
+    FolderId, LowSpace, PhotoId, Progress, Quiet, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 mod activity;
@@ -78,6 +80,9 @@ const SILENCE: u64 = 1 << 32;
 const SHOW: u64 = 1 << 33;
 const AGAIN: u64 = 1 << 34;
 const LINK: u64 = 3 << 34;
+/// The numbers of photos in the title and in the note.
+const TITLE_LINK: u64 = 1 << 37;
+const NOTE_LINK: u64 = 1 << 38;
 /// Added to that for the answers about a camera.
 const ALWAYS: u64 = 1 << 34;
 const IGNORE: u64 = 1 << 35;
@@ -240,10 +245,29 @@ pub enum Offer {
     Find(String),
     /// The photo that it is about.
     Photo(PhotoId),
+    /// The same for several.
+    Photos(Arc<[PhotoId]>),
+    /// The photos of these files, which were just added.
+    Files(Arc<[PathBuf]>),
     /// What failed for it can be tried once more.
     Again,
     Install,
     Restart,
+}
+
+impl Offer {
+    fn of(photos: &[PhotoId]) -> Option<Self> {
+        match photos {
+            [] => None,
+            [photo] => Some(Self::Photo(*photo)),
+            all => Some(Self::Photos(all.into())),
+        }
+    }
+
+    /// It leads to photos.
+    fn shows(&self) -> bool {
+        !matches!(self, Self::Again | Self::Install | Self::Restart)
+    }
 }
 
 /// What to do with a camera or memory card.
@@ -276,6 +300,8 @@ struct Card {
     never: bool,
     /// What the second button does.
     more: Option<Offer>,
+    /// The photos that its note is about, if they are others than those of its title.
+    also: Option<Offer>,
     /// It asks what to do with this one, and stays until that is said.
     camera: Option<Camera>,
     /// 0 is hidden, 1 completely visible.
@@ -312,6 +338,31 @@ fn file_named(text: &str) -> Option<String> {
     })
 }
 
+/// Where a text says how many photos or files it is about, such as "3 photos".
+fn number_of_photos(text: &str) -> Option<Range<usize>> {
+    let mut words = text.split(' ').scan(0, |at, word| {
+        let from = *at;
+        *at += word.len() + 1;
+        Some((from, word))
+    });
+    let mut number: Option<usize> = None;
+    words.find_map(|(from, word)| {
+        let bare = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+        let nouns = ["photo", "file", "picture", "pair"];
+        let singular = bare.strip_suffix('s').unwrap_or(bare);
+        if let Some(start) = number.filter(|_| nouns.contains(&singular)) {
+            return Some(start..from + bare.len());
+        }
+        let counts = word.starts_with(|c: char| c.is_ascii_digit())
+            && word.chars().all(|c| c.is_ascii_digit() || ".,".contains(c));
+        number = match counts || ["one", "One"].contains(&word) {
+            true => Some(from),
+            false => number.filter(|_| word == "new"),
+        };
+        None
+    })
+}
+
 /// What a notice offers for the file that it names.
 fn offer_for(notice: &Notice) -> Option<Offer> {
     let name = file_named(&notice.note).or_else(|| file_named(&notice.title));
@@ -329,6 +380,7 @@ impl Card {
             names,
             never: false,
             more,
+            also: None,
             again: false,
             camera: None,
             shown: 0.0,
@@ -397,6 +449,8 @@ pub struct Notices {
     outbox: Vec<SystemNotice>,
     /// Kinds of which the user wants to see each card.
     spread: HashSet<Discriminant<Topic>>,
+    /// Cards that were made or changed since [`Notices::begin_news`].
+    fresh: Vec<Id>,
     /// How far the button that closes all is there, and whether it should be.
     all: [f32; 2],
     /// Problems the user has seen. They are not repeated while the app runs.
@@ -475,6 +529,7 @@ impl Default for Notices {
             quiet: Vec::new(),
             outbox: Vec::new(),
             spread: HashSet::new(),
+            fresh: Vec::new(),
             all: [0.0; 2],
             seen: HashSet::new(),
             told: false,
@@ -604,6 +659,30 @@ impl Notices {
         }
     }
 
+    /// Call before what [`Notices::about`] is then called for.
+    pub fn begin_news(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// The photos that the latest news is about. Whoever reads it gets to them by a click.
+    pub fn about(&mut self, photos: &AboutPhotos) {
+        let files = (!photos.files.is_empty()).then(|| Offer::Files((&*photos.files).into()));
+        let done = Offer::of(&photos.done).or(files);
+        let failed = Offer::of(&photos.failed);
+        let fresh = std::mem::take(&mut self.fresh);
+        for card in self.cards.iter_mut().filter(|c| fresh.contains(&c.id)) {
+            let bad = matches!(card.notice.kind, Kind::Error | Kind::Critical);
+            let (more, also) = match (done.clone(), failed.clone()) {
+                (done, Some(failed)) if bad || done.is_none() => (Some(failed), None),
+                both => both,
+            };
+            if more.is_some() {
+                (card.more, card.also) = (more, also);
+                self.changed = true;
+            }
+        }
+    }
+
     /// Something to know of, which is no failure.
     pub fn warning(&mut self, text: &str) {
         self.problem_as(text, Kind::Warning);
@@ -700,13 +779,20 @@ impl Notices {
                 (card.seen, card.left) = (false, READING_TIME);
                 self.changed = true;
             }
-            if matches!(card.more, None | Some(Offer::Find(_) | Offer::Photo(_))) {
+            if card
+                .more
+                .as_ref()
+                .is_none_or(|more| more.shows() && !matches!(more, Offer::Search(_)))
+            {
                 card.more = offer_for(&notice);
             }
+            card.also = None;
             (card.notice, card.names) = (notice, names);
+            self.fresh.push(card.id);
             return;
         }
         self.last_id += 1;
+        self.fresh.push(self.last_id);
         self.cards
             .push(Card::new(self.last_id, topic, notice, names));
         self.changed = true;
@@ -832,7 +918,17 @@ impl Notices {
         self.confirm_with(title, String::new());
     }
 
-    /// Like [`Notices::confirm`], about a photo that can then be shown.
+    /// Like [`Notices::confirm`], about photos that can then be shown.
+    pub fn confirm_photos(&mut self, title: &str, photos: &[PhotoId]) {
+        self.begin_news();
+        self.confirm(title);
+        self.about(&AboutPhotos {
+            done: photos.to_vec(),
+            ..Default::default()
+        });
+    }
+
+    /// The same for one.
     pub fn confirm_photo(&mut self, title: &str, photo: PhotoId) {
         self.confirm(title);
         let same = |card: &&mut Card| !card.closing && card.notice.title == title;
@@ -1345,6 +1441,46 @@ fn title_of(card: &Card, count: usize) -> String {
     }
 }
 
+/// A part of a line that leads somewhere.
+struct Link {
+    at: [f32; 2],
+    size: f32,
+    /// The area that can be pressed goes further up than down, so that it leaves room for the
+    /// line below.
+    up: bool,
+}
+
+impl Link {
+    fn draw(
+        self,
+        ui: &mut Widgets,
+        id: Id,
+        line: &str,
+        part: Range<usize>,
+        card: Rect,
+        view: Option<Rect>,
+    ) -> bool {
+        let s = ui.scale;
+        let [x, y] = self.at;
+        let before = ui.text.width(&line[..part.start], self.size * s);
+        let wide = ui.text.width(&line[part], self.size * s);
+        let tall = TARGET * s;
+        let top = if self.up {
+            y - tall + 10.0 * s
+        } else {
+            y - 10.0 * s
+        };
+        ui.shapes.clip(view);
+        let place = Rect::new(x + before, top, wide.max(tall), tall);
+        let clicked = ui.target(id, place).0;
+        ui.shapes.clip(Some(within(card, view)));
+        let under = Rect::new(x + before, y + (self.size / 2.0 + 1.5) * s, wide, 1.5 * s);
+        let color = ui.theme.accent;
+        ui.shapes.rounded(under, 0.0, color);
+        clicked
+    }
+}
+
 /// The lines of the note, and the room for buttons below it.
 fn parts(ui: &mut Widgets, card: &Card, count: usize, width: f32) -> (Vec<String>, f32, f32) {
     let s = ui.scale;
@@ -1389,6 +1525,14 @@ fn draw_card(
     let title = title_of(card, count);
     let text_x = rect.x + 44.0 * s;
     let (lines, button, text_width) = parts(ui, card, count, rect.w);
+    // The number of photos leads to them: in the title, and in the note, where it can be about
+    // others.
+    let shown = card.more.clone().filter(|more| more.shows() && !stacked);
+    let in_title = shown.as_ref().and_then(|_| number_of_photos(&title));
+    let in_note = match card.also.clone().filter(|_| !stacked) {
+        Some(also) => Some(also),
+        None => shown.clone().filter(|_| in_title.is_none()),
+    };
     let edges = if stacked { EDGES } else { 0 };
     for i in (1..=edges).rev().map(|i| i as f32) {
         let below = Rect::new(rect.x, rect.y + i * EDGE * s, rect.w, rect.h);
@@ -1431,7 +1575,10 @@ fn draw_card(
         _ => None,
     };
     // One without a button for it leads to its photo wherever it is pressed.
-    let whole = !stacked && crossed && matches!(card.more, Some(Offer::Photo(_)));
+    // Not while there is no room to tap it, as in a very small window or while the card grows.
+    let room = rect.w >= 3.0 * TARGET * s && rect.h >= TARGET * s;
+    let leads = |more: &Offer| !matches!(more, Offer::Find(_));
+    let whole = room && crossed && shown.as_ref().is_some_and(leads);
     if whole {
         let place = Rect {
             w: rect.w - 2.0 * TARGET * s,
@@ -1444,9 +1591,34 @@ fn draw_card(
             out.pressed = card.more.clone();
         }
     }
+    if let Some(part) = in_title {
+        let place = Link {
+            at: [text_x, title_y],
+            size: 15.0,
+            up: true,
+        };
+        // Pressed anywhere else, the card leads to the same photos.
+        let clicked = place.draw(ui, card.id + TITLE_LINK, &title, part, rect, view);
+        if clicked && !whole {
+            out.pressed = shown.clone();
+        }
+    }
+    let mut in_note = in_note;
     for (i, line) in lines.iter().enumerate() {
         let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
         ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
+        let part = in_note.as_ref().and_then(|_| number_of_photos(line));
+        if let (Some(part), Some(offer)) = (part, in_note.clone()) {
+            in_note = None;
+            let place = Link {
+                at: [text_x, line_y],
+                size: 13.0,
+                up: false,
+            };
+            if place.draw(ui, card.id + NOTE_LINK, line, part, rect, view) {
+                out.pressed = Some(offer);
+            }
+        }
         let Some((name, at)) = link
             .as_ref()
             .and_then(|n| Some((n, line.find(n.as_str())?)))
@@ -1543,10 +1715,10 @@ fn draw_card(
         }
         if let Some(more) = card.more.clone() {
             let (name, wide) = match more {
-                Offer::Search(_) | Offer::Find(_) | Offer::Photo(_) => ("Show", 72.0),
                 Offer::Again => ("Try again", 96.0),
                 Offer::Install => ("Install", 84.0),
                 Offer::Restart => ("Restart", 84.0),
+                _ => ("Show", 72.0),
             };
             if ui.button(card.id + SHOW, place(wide), None, name, true) {
                 out.pressed = Some(more);
@@ -1583,6 +1755,9 @@ const KEPT: [(Topic, &str); 13] = [
     (Topic::Merge, "merge"),
 ];
 
+/// Of more photos than this, the notice does not lead to them after the program was closed.
+const MOST_KEPT: usize = 5_000;
+
 /// One line, its parts apart by tabs.
 fn write_card(card: &Card) -> Option<String> {
     // Its button to install or restart only works in the run that told it.
@@ -1603,10 +1778,20 @@ fn write_card(card: &Card) -> Option<String> {
             .replace('\n', "\\n")
             .replace('\r', "")
     };
-    // The photo that it leads to, if it is known.
-    let photo = match card.more {
-        Some(Offer::Photo(photo)) => format!("\t{}", photo.0),
+    // The photos that it leads to, if they are known, and those of its note. Not very many,
+    // because this is written often.
+    let list = |offer: &Option<Offer>| match offer {
+        Some(Offer::Photo(photo)) => photo.0.to_string(),
+        Some(Offer::Photos(photos)) if photos.len() <= MOST_KEPT => {
+            let photos: Vec<String> = photos.iter().map(|photo| photo.0.to_string()).collect();
+            photos.join(",")
+        }
         _ => String::new(),
+    };
+    let photo = match (list(&card.more), list(&card.also)) {
+        (more, also) if also.is_empty() && more.is_empty() => String::new(),
+        (more, also) if also.is_empty() => format!("\t{more}"),
+        (more, also) => format!("\t{more}\t{also}"),
     };
     Some(format!(
         "{kind}\t{topic}\t{}\t{}\t{}\t{}{photo}\n",
@@ -1648,9 +1833,14 @@ fn read_card(line: &str) -> Option<Card> {
     let names = names.lines().map(str::to_owned).collect();
     let mut card = Card::new(Id(0), topic, Notice { kind, title, note }, names);
     card.seen = seen;
-    if let Some(photo) = parts.next().and_then(|photo| photo.parse().ok()) {
-        card.more = Some(Offer::Photo(PhotoId(photo)));
-    }
+    let mut list = || -> Option<Offer> {
+        let photos = parts.next()?.split(',').map(|photo| photo.parse().ok());
+        let photos: Vec<PhotoId> = photos.map(|p| p.map(PhotoId)).collect::<Option<_>>()?;
+        Offer::of(&photos)
+    };
+    let (more, also) = (list(), list());
+    card.more = more.or(card.more);
+    card.also = also;
     if topic == Topic::Damage {
         card.more = Some(Offer::Search("is:damaged"));
     }
@@ -1720,6 +1910,7 @@ mod tests {
         thumbs_done: 0,
         comparing: 0,
         failed: 0,
+        unreadable: Vec::new(),
         lightroom: false,
         file: String::new(),
         background: Vec::new(),
@@ -2125,6 +2316,59 @@ mod tests {
         let mut broken = Notices::default();
         broken.restore("nonsense\n99\tchange\t0\ta\tb\t\n2\tproblem x\t0\ta\tb\t");
         assert!(titles(&broken).is_empty());
+    }
+
+    /// Whatever says something about photos leads to them, also after a restart.
+    #[test]
+    fn notices_lead_to_the_photos_that_they_are_about() {
+        let part = |text: &'static str| number_of_photos(text).map(|part| &text[part]);
+        for (text, expected) in [
+            ("3 photos are damaged", Some("3 photos")),
+            ("Lens corrected in 1 photo", Some("1 photo")),
+            ("moved to the bin: 12 files, first a.jpg", Some("12 files")),
+            ("Undone: Lens corrected: one photo", Some("one photo")),
+            ("5 new photos on a card", Some("5 new photos")),
+            ("2 folders are not connected", None),
+            ("1 other file left where it was", None),
+            ("Photos 3", None),
+        ] {
+            assert_eq!(part(text), expected, "{text}");
+        }
+        let ids = |ids: &[u64]| ids.iter().copied().map(PhotoId).collect::<Vec<_>>();
+        let offer = |all: &[u64]| Offer::of(&ids(all));
+        let mut notices = Notices::default();
+        notices.restore("");
+        let about = AboutPhotos {
+            done: ids(&[1, 2]),
+            failed: ids(&[3]),
+            ..Default::default()
+        };
+        let result = Exported {
+            done: 2,
+            failed: 1,
+            ..Default::default()
+        };
+        notices.begin_news();
+        Activity::default().exported(ExportFormat::Jpeg, &result, &mut notices);
+        notices.about(&about);
+        notices.confirm_photos("2 photos added to Rome", &ids(&[4, 5]));
+        notices.begin_news();
+        notices.confirm("Something else");
+        let more = |notices: &Notices| -> Vec<Option<Offer>> {
+            notices.cards.iter().map(|card| card.more.clone()).collect()
+        };
+        // What failed, what did not, and what came after the photos of others were told.
+        assert_eq!(more(&notices)[..2], [offer(&[3]), offer(&[1, 2])]);
+        assert_eq!(notices.cards[1].also, offer(&[3]));
+        assert_eq!(more(&notices).last(), Some(&None));
+        let mut again = Notices::default();
+        again.restore(&notices.take_to_keep().unwrap());
+        assert_eq!(more(&again), more(&notices));
+        assert_eq!(again.cards[1].also, offer(&[3]));
+        // This one has a search of its own, and a card without other buttons.
+        let mut notices = Notices::default();
+        notices.damaged(2);
+        assert_eq!(more(&notices), [Some(Offer::Search("is:damaged"))]);
     }
 
     #[test]

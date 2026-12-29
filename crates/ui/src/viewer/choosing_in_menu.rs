@@ -320,8 +320,16 @@ impl Viewer {
                     Some(_) => Vec::new(),
                     None => self.scene.photos_in(index),
                 };
-                // What is grouped inside stays grouped.
-                let inner = self.scene.criteria.iter().skip(group.depth as usize);
+                // What is grouped inside stays grouped in a tab. A window shows one photo after
+                // the other, through all of them.
+                let depth = if window {
+                    usize::MAX
+                } else {
+                    group.depth as usize
+                };
+                let inner = self.scene.criteria.iter().skip(depth);
+                let first = (window && !group.photos.is_empty())
+                    .then(|| self.scene.photo_id(group.photos.start as usize));
                 let view = View {
                     title: self.scene.labels[index as usize].clone(),
                     photos,
@@ -329,6 +337,9 @@ impl Viewer {
                     criteria: inner.copied().collect(),
                 };
                 self.open_view(shared, view, window);
+                if let Some(photo) = first {
+                    shared.begin_at(photo);
+                }
             }
         }
     }
