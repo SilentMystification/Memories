@@ -37,7 +37,8 @@ pub trait Phones: Send + Sync {
     /// in between and stops the search.
     fn files(&self, id: &str, go_on: &dyn Fn() -> bool) -> Result<Vec<Item>, String>;
 
-    /// Hands the contents of each of them to `take`, until it returns `false`.
+    /// Hands the contents of each of them to `take`, until it returns `false`. Reading one that
+    /// the device does not give fails, and the others follow.
     fn fetch(
         &self,
         id: &str,

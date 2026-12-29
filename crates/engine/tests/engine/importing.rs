@@ -1082,3 +1082,56 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
         .collect();
     assert_eq!(found, [("A phone", 0)]);
 }
+
+/// More than one batch, begun by a process that has ended.
+#[test]
+fn a_phone_goes_on_after_a_crash() {
+    use std::sync::atomic::AtomicBool;
+    let dir = tempfile::tempdir().unwrap();
+    let (data, on_it) = (dir.path().join("data"), dir.path().join("phone"));
+    let library = dir.path().join("photos");
+    fs::create_dir_all(&library).unwrap();
+    for seed in 0..205 {
+        write_photo(&on_it.join(format!("IMG_{seed:04}.jpg")), seed, 1);
+    }
+    let phone = Arc::new(Pretend {
+        photos: on_it.clone(),
+        there: AtomicBool::new(true),
+    });
+    let start = || {
+        let (sender, woken) = channel();
+        let waker = Arc::new(move || {
+            let _ = sender.send(());
+        });
+        let engine = Engine::with_phones(data.clone(), phone.clone(), waker);
+        Ui::with_engine(engine, woken)
+    };
+    let mut ui = start();
+    ui.engine.find_devices();
+    ui.until("the devices", |ui| ui.devices.is_some());
+    let waits = ui.devices.as_ref().unwrap()[0].0.folders[0].clone();
+    drop(ui);
+    let process = std::process::id() + 1;
+    let (to, from) = (library.display(), waits.display());
+    leave_unfinished(
+        &data,
+        &format!("camera {process}\ninto {to}\nfrom {from}\n"),
+    );
+
+    let mut ui = start();
+    ui.until("all of it", |ui| !ui.brought.is_empty());
+    assert_eq!(ui.resumed, [[1, 0]]);
+    let result = &ui.brought[0].1;
+    assert_eq!(
+        (result.photos, result.failed),
+        (205, 0),
+        "{:?}",
+        result.error
+    );
+    ui.until_imported(205);
+    assert_eq!(ui.brought.len(), 1, "told once, not for each batch");
+    assert_eq!(fs::read_dir(waits.join("100APPLE")).unwrap().count(), 0);
+    assert_eq!(fs::read_dir(&on_it).unwrap().count(), 205);
+    drop(ui);
+    assert!(!data.join("unfinished.txt").exists());
+}

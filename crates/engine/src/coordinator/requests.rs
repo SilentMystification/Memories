@@ -10,20 +10,27 @@ impl Coordinator {
             Command::Bring(paths, how, into) => {
                 let task = Asked::Bring(paths.clone(), how, into.clone());
                 let id = self.unfinished.add(task);
-                let request = Asking { id, before: None };
+                let request = Asking {
+                    id,
+                    ..Default::default()
+                };
                 self.to_bring.push_back((paths, how, into, request));
             }
-            Command::Planned(how, into, shots, result) => {
-                let Some(request) = self.planning.take() else {
+            Command::Planned(how, into, shots, planned, rest) => {
+                let Some(mut request) = self.planning.take() else {
                     return;
                 };
+                let mut result = std::mem::take(&mut request.so_far);
+                result.add(planned);
+                let done = result.photos + result.known + result.failed;
                 self.bringing = Some(Bringing {
                     how,
                     into,
                     jobs: 0,
-                    photos: shots.iter().map(Shot::photos).sum(),
+                    photos: done + shots.iter().map(Shot::photos).sum::<usize>() + rest,
                     waiting: shots.into(),
                     result,
+                    rest,
                     request,
                 });
             }

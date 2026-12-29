@@ -406,6 +406,8 @@ pub(crate) struct Context {
     /// Only those that can be taken away.
     pub removable: ListVolumes,
     pub phones: Arc<dyn memories_phone::Phones>,
+    /// What is still to come from one.
+    pub listed: phones::Listed,
     pub bin: OpenBin,
     pub recognizer: Recognizer,
     pub out: Arc<Outbox>,
@@ -613,7 +615,7 @@ impl Context {
                         ));
                     }
                     let nothing = Brought::default();
-                    self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing));
+                    self.done(Command::Planned(*how, into.clone(), Vec::new(), nothing, 0));
                 } else {
                     let snapshot = self.catalog.snapshot();
                     let known = snapshot.folders.iter();
@@ -627,27 +629,38 @@ impl Context {
                         }
                         false => paths,
                     };
+                    let mut paths = paths.to_vec();
+                    let (mut rest, mut failed) = (0, Brought::default());
                     if *how == Bring::Camera {
                         let go_on = || {
                             memories_scheduler::alive();
                             !cancelled()
                         };
-                        for folder in paths {
+                        paths.retain(|folder| {
                             if !phones::is_staged(&self.library, folder) {
-                                continue;
+                                return true;
                             }
-                            let phones = &*self.phones;
-                            let done = phones::fetch(&self.library, phones, folder, &go_on);
-                            if let Err(error) = done {
+                            let (phones, listed) = (&*self.phones, &self.listed);
+                            let done = phones::fetch(&self.library, phones, folder, listed, &go_on);
+                            rest += done.rest;
+                            if let (true, Some(error)) = (done.stopped, &done.error) {
                                 self.event(Event::Problem(format!(
                                     "Not all photos of the phone were copied: {error}"
                                 )));
                             }
-                        }
+                            failed.add(Brought {
+                                failed: done.failed,
+                                error: done.error.filter(|_| done.failed > 0),
+                                ..Default::default()
+                            });
+                            done.connected
+                        });
                     }
-                    let (mut shots, result) = bring::plan(paths, into, *by, &cancelled, &|count| {
-                        self.found.fetch_add(count, Relaxed);
-                    });
+                    let (mut shots, mut result) =
+                        bring::plan(&paths, into, *by, &cancelled, &|count| {
+                            self.found.fetch_add(count, Relaxed);
+                        });
+                    result.add(failed);
                     if *how == Bring::Camera {
                         self.leave_out_copied(&mut shots);
                     }
@@ -660,7 +673,7 @@ impl Context {
                             unfinished::clear(&folder, *process);
                         }
                     }
-                    self.done(Command::Planned(*how, into.clone(), shots, result));
+                    self.done(Command::Planned(*how, into.clone(), shots, result, rest));
                 }
             }
             Work::Export(photo, how) => {

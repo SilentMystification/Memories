@@ -235,7 +235,7 @@ impl Phones for Portable {
             let mut size = 0;
             let mut stream = None;
             // SAFETY: all pointers are valid for the call.
-            unsafe {
+            let given = unsafe {
                 resources.GetStream(
                     &HSTRING::from(&*item.object),
                     &WPD_RESOURCE_DEFAULT,
@@ -243,14 +243,27 @@ impl Phones for Portable {
                     &mut size,
                     &mut stream,
                 )
-            }
-            .map_err(text)?;
-            let stream = stream.ok_or("the device gave nothing")?;
-            if !take(item, &mut Reader(stream)) {
+            };
+            // The others may be fine.
+            let go_on = match (given, stream) {
+                (Ok(()), Some(stream)) => take(item, &mut Reader(stream)),
+                (Ok(()), None) => take(item, &mut Refused("the device gave nothing".into())),
+                (Err(error), _) => take(item, &mut Refused(text(error))),
+            };
+            if !go_on {
                 break;
             }
         }
         Ok(())
+    }
+}
+
+/// Stands for a file that the device does not give.
+struct Refused(String);
+
+impl Read for Refused {
+    fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+        Err(io::Error::other(self.0.clone()))
     }
 }
 

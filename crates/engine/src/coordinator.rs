@@ -295,7 +295,8 @@ pub(crate) enum Command {
     /// A photo that shows which decoder is the best one here.
     TryHeic(PhotoId),
     /// What has to be copied or moved into this folder, and what is not a photo.
-    Planned(Bring, PathBuf, Vec<Shot>, Brought),
+    /// The number is that of the files that come from a phone after these.
+    Planned(Bring, PathBuf, Vec<Shot>, Brought, usize),
     /// Some of it is done.
     Brought(Brought),
     /// One photo is written, or why not.
@@ -382,15 +383,22 @@ struct Bringing {
     jobs: usize,
     photos: usize,
     result: Brought,
+    /// Files that come from a phone after these.
+    rest: usize,
     request: Asking,
 }
 
 /// In the list of unfinished work, and the process that has begun it, if that was an
 /// earlier one.
-#[derive(Clone, Copy)]
+#[derive(Clone, Default)]
 struct Asking {
     id: u32,
     before: Option<u32>,
+    /// What was asked for. A phone comes in batches, each planned anew.
+    paths: Vec<PathBuf>,
+    /// The batches before this one, and how many photos there are in all, or 0.
+    so_far: Brought,
+    all: usize,
 }
 
 /// When it was asked for, the latest first, whether it is outside the window, and its
@@ -843,6 +851,7 @@ pub(crate) fn run(
         volumes: outside.volumes,
         removable: outside.removable,
         phones: outside.phones,
+        listed: Default::default(),
         bin: outside.bin,
         found: found.clone(),
         file: file.clone(),
@@ -1147,7 +1156,11 @@ impl Coordinator {
             match task {
                 Asked::Bring(paths, how, into) => {
                     added += 1;
-                    let request = Asking { id, before };
+                    let request = Asking {
+                        id,
+                        before,
+                        ..Default::default()
+                    };
                     self.to_bring.push_back((paths, how, into, request));
                 }
                 Asked::Export(photos, how) => {

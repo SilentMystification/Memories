@@ -254,7 +254,14 @@ impl Coordinator {
                     .any(|(_, how, ..)| *how == Bring::Gather),
             reading: self.files.front().map(|(folder, _)| *folder),
             bringing: match &self.bringing {
-                None => [self.planning.is_some() as usize + self.to_bring.len(); 2],
+                None => match &self.planning {
+                    // The next batch of a phone is on its way.
+                    Some(Asking { so_far, all, .. }) if *all > 0 => {
+                        let done = so_far.photos + so_far.known + so_far.failed;
+                        [all.saturating_sub(done).max(1), *all]
+                    }
+                    planning => [planning.is_some() as usize + self.to_bring.len(); 2],
+                },
                 Some(b) => {
                     let done = b.result.photos + b.result.known + b.result.failed;
                     [b.photos.saturating_sub(done).max(1), b.photos.max(1)]
@@ -466,9 +473,10 @@ impl Coordinator {
     /// see which names are taken.
     pub(super) fn schedule_bringing(&mut self) {
         if self.bringing.is_none() && self.planning.is_none() {
-            let Some((paths, how, into, request)) = self.to_bring.pop_front() else {
+            let Some((paths, how, into, mut request)) = self.to_bring.pop_front() else {
                 return;
             };
+            request.paths.clone_from(&paths);
             let work = Work::Plan(paths, (how, self.preferences.folders), into, request.before);
             let task = Task::new(Priority::Import, work);
             if self.headers.submit(task).is_ok() {
@@ -494,7 +502,18 @@ impl Coordinator {
         let Some(done) = self.bringing.take() else {
             return;
         };
-        let Asking { id, before } = done.request;
+        if done.rest > 0 {
+            let request = Asking {
+                paths: Vec::new(),
+                so_far: done.result,
+                all: done.photos,
+                ..done.request
+            };
+            let next = (done.request.paths, done.how, done.into, request);
+            self.to_bring.push_front(next);
+            return self.schedule_bringing();
+        }
+        let Asking { id, before, .. } = done.request;
         let again = before.is_some();
         let nothing = done.result == Brought::default();
         // It may have stopped after the last photo and before this.

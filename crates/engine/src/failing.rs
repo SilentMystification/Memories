@@ -162,6 +162,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
                 into.clone(),
                 Vec::new(),
                 nothing,
+                0,
             ))]
         }
         Work::Bring(shots, ..) => {
