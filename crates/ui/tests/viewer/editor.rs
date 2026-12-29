@@ -44,6 +44,8 @@ impl Test {
             let photo = scene.photo_id(index);
             t.shared.progress().is_idle() && t.shared.is_original_current(photo, t.now)
         });
+        // They lie over the photo, and one more or less depends on how busy the computer is.
+        self.shared.dismiss_notices();
         self.rest();
     }
 }
@@ -164,7 +166,12 @@ fn a_photo_is_changed_in_the_editor() {
         let outside = look(&test.bytes(), rect);
         let pairs = in_editor.iter().zip(&outside);
         let far = pairs.map(|(a, b)| (a - b).abs()).sum::<f32>() / outside.len() as f32;
-        assert!(far < 6.0, "{far}");
+        assert!(
+            far < 6.0,
+            "{far} with {:?}, notices {:?}, in the editor {in_editor:.0?}, outside {outside:.0?}",
+            test.viewer.view(),
+            test.titles()
+        );
 
         test.input(Input::Key(Key::Undo));
         test.until("the original", |t| t.edit_of(4).is_none());

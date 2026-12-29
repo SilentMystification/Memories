@@ -322,6 +322,7 @@ fn contents(folder: &Path, out: &mut std::collections::HashSet<Vec<u8>>) {
 
 fn run(seed: u64, steps: usize) {
     memories_engine::Engine::stay_offline();
+    let _shared = LOG_LEVELS.read().unwrap_or_else(|all| all.into_inner());
     let Some(mut test) = Test::with(UNSEEN, true) else {
         return;
     };
@@ -395,6 +396,7 @@ fn run(seed: u64, steps: usize) {
 
 /// Every key, twice in a row, and every control, where there is nothing to act on.
 fn press_everything(test: &mut Test, label: &str) {
+    let _shared = LOG_LEVELS.read().unwrap_or_else(|all| all.into_inner());
     let mut hand = Hand {
         random: Rng(7),
         done: vec![label.into()],

@@ -40,6 +40,7 @@ fn backups_are_made_and_restored_from_the_settings() {
 fn the_log_has_two_levels() {
     use memories_log::{levels, LevelFilter, Levels};
     const LOG: u64 = 56;
+    let _alone = LOG_LEVELS.write().unwrap_or_else(|all| all.into_inner());
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Key(Key::Settings));
     test.rest();

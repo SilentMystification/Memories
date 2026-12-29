@@ -66,6 +66,10 @@ const FONTS: u64 = 1 << 20;
 const NOTICES: u64 = 1 << 40;
 const SILENCE: u64 = 1 << 32;
 
+/// The levels of the log belong to the whole process. Whoever presses controls at random may move
+/// them, so the one test that looks at them runs without those.
+static LOG_LEVELS: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
 struct Test {
     /// Half the distance of two fingers.
     apart: f32,
