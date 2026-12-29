@@ -379,7 +379,11 @@ mod tests {
         let until = |what: &str, done: &dyn Fn(&memories_video::State) -> bool| {
             let start = Instant::now();
             while !player.state().is_some_and(|state| done(&state)) {
-                assert!(start.elapsed() < Duration::from_secs(20), "{what}");
+                let state = player.state();
+                assert!(
+                    start.elapsed() < Duration::from_secs(20),
+                    "{what}: {state:?}"
+                );
                 std::thread::sleep(Duration::from_millis(1));
             }
         };

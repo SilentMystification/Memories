@@ -91,12 +91,15 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
     test.touch_and_go(Mouse, [line.x + 1.0, line.center()[1]]);
     test.until("the start", |t| t.viewer.video().position < 100);
+    let middle = |t: &Test| t.green()(400, 250);
+    // The time is told before its picture is there. The first one is the darkest, and the
+    // next one is lighter by 20.
+    test.until("the picture of the start", |t| middle(t) < 30);
     test.rest();
     for id in [VIDEO_PLAY, VIDEO_TIME] {
         let rect = test.viewer.target_rect(id).unwrap();
         assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
     }
-    let middle = |t: &Test| t.green()(400, 250);
     let start = middle(&test);
 
     for kind in [Touch, Mouse] {

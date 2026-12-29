@@ -1,9 +1,26 @@
 use super::*;
+use memories_reading::{sample::Colors, Error, Line, Picture, Reader};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+/// Counts how many pictures were read.
+struct Counting(Arc<AtomicUsize>);
+
+impl Reader for Counting {
+    fn id(&self) -> &'static str {
+        Colors.id()
+    }
+
+    fn read(&self, picture: Picture) -> Result<Vec<Line>, Error> {
+        let lines = Colors.read(picture);
+        self.0.fetch_add(1, Relaxed);
+        lines
+    }
+}
 
 /// Text is found, marked where it is, and copied.
 #[test]
 fn words_in_photos_are_marked_and_copied() {
-    use memories_reading::sample::{Colors, WORDS};
+    use memories_reading::sample::WORDS;
     const TEXTS: u64 = 1665;
     const FORGET_TEXTS: u64 = 1667;
     const RECOGNIZE_AGAIN: u64 = 1675;
@@ -14,8 +31,11 @@ fn words_in_photos_are_marked_and_copied() {
         write_faces(&photos.join("1.png"), &[green, gray]);
         write_faces(&photos.join("2.png"), &[gray, gray]);
     };
+    let count = Arc::new(AtomicUsize::new(0));
     let start = |dir: &Path| {
-        let reader: memories_engine::OpenReader = Arc::new(|_| Ok(Box::new(Colors)));
+        let count = count.clone();
+        let reader: memories_engine::OpenReader =
+            Arc::new(move |_| Ok(Box::new(Counting(count.clone()))));
         Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
     };
     let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
@@ -73,8 +93,10 @@ fn words_in_photos_are_marked_and_copied() {
         test.tap_control(kind, RECOGNIZE_AGAIN);
         test.rest();
         assert!(test.viewer.has_question(), "it takes long");
+        let before = count.load(Relaxed);
         test.tap_control(kind, ROWS + 1);
-        test.until("it is read again", |t| t.viewer.scene().words.read == 0);
+        // That nothing is read for a moment may pass between two looks.
+        test.until("it is read again", |_| count.load(Relaxed) >= before + 3);
         test.until("all of it", |t| t.viewer.scene().words.read == 3);
         test.input(Input::Key(Key::Escape));
         test.rest();
