@@ -90,6 +90,8 @@ pub use memories_core::{
 pub use memories_faces::who::Guesses;
 pub use memories_faces::{model as face_model, Model as FaceModel, MODELS as FACE_MODELS};
 pub use memories_gpu::Card;
+/// Whether a file is one of a kind that is shown, by its name.
+pub use memories_ingest::{is_photo, is_video};
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_looking::{Looker, Model as LookModel, MODELS as LOOK_MODELS};
@@ -591,6 +593,9 @@ pub enum Event {
     Devices(Vec<(Camera, usize)>),
     /// Answer to [`Engine::list_folder`]: the names of the folders in it.
     Folders(PathBuf, Vec<String>),
+    /// Like [`Event::Problem`], about one photo. `true` if [`Engine::try_again`] can
+    /// help.
+    PhotoProblem(String, PhotoId, bool),
     /// Answer to [`Engine::world`].
     World(Arc<world::Map>),
     /// Answer to [`Engine::pins`].
@@ -1013,6 +1018,12 @@ impl Engine {
     /// was asked about before.
     pub fn find_devices(&self) {
         self.send(Command::FindDevices);
+    }
+
+    /// Looks once more at the photos that could not be read for text, faces or what
+    /// they show. Those that succeeded are not done again.
+    pub fn try_again(&self) {
+        self.send(Command::TryAgain);
     }
 
     /// Looks which folders are in one, for where the system has no window to

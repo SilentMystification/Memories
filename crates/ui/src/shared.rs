@@ -1052,6 +1052,10 @@ impl Shared {
                     self.activity.failed();
                     self.notices.problem(&text);
                 }
+                Event::PhotoProblem(text, photo, again) => {
+                    self.activity.failed();
+                    self.notices.photo_problem(&text, photo, again);
+                }
                 Event::Fatal(text) => self.fatal = Some(text),
                 // One can still be on its way when the last window is hidden.
                 Event::Stats(_) if self.hidden => {}

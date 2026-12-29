@@ -163,6 +163,7 @@ pub(crate) enum Command {
     /// The user looks at what can be imported from.
     FindDevices,
     ListFolder(PathBuf),
+    TryAgain,
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.

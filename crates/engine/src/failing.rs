@@ -40,6 +40,14 @@ pub(crate) struct Failed {
 }
 
 impl Failed {
+    /// Whether it is one of those that [`crate::Engine::try_again`] does anew.
+    pub fn can_try_again(&self) -> bool {
+        matches!(
+            self.work,
+            "read text" | "look for faces" | "see what a photo shows"
+        )
+    }
+
     /// For people, in Simplified Technical English. `file` is the name of that photo.
     pub fn text(&self, file: Option<&str>) -> String {
         let deed = match (self.work, file) {

@@ -309,3 +309,5 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Scrolling** (2026-12-29): "Scrollable things should have momentum."
 - **Search box** (2026-12-29): "too wide in landscape on android. More space on left and right".
 - **On-screen keyboard** (2026-12-29): the system's own on Android; ours "should only exist if there are no other input devices".
+- **Back and forward** (2026-12-29): the forward button returns to where back began.
+- **Notices about photos** (2026-12-29): one that mentions a photo leads to it; failures can be tried again.

@@ -700,7 +700,23 @@ impl Viewer {
             pressed = None;
             self.go_on_with_update(shared);
         }
-        if let Some(Offer::Search(text)) = pressed {
+        if let Some(Offer::Again) = pressed {
+            pressed = None;
+            shared.engine.try_again();
+        }
+        let search = match pressed {
+            Some(Offer::Search(text)) => Some(text.to_owned()),
+            Some(Offer::Find(name)) => Some(format!("file:{name}")),
+            Some(Offer::Photo(photo)) => {
+                let index = (0..self.scene.base.len()).find(|i| self.scene.photo_id(*i) == photo);
+                if index.is_some() {
+                    self.open_photo(index);
+                }
+                None
+            }
+            Some(Offer::Install | Offer::Restart | Offer::Again) | None => None,
+        };
+        if let Some(text) = search {
             // With a space, the word is complete.
             self.open_search_with(format!("{text} "));
             self.search_as_typed(shared);

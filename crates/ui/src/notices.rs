@@ -14,7 +14,7 @@ use crate::workers::Workers;
 use crate::Rect;
 use memories_engine::{
     Background, Bring, Brought, Camera, ExportFormat, Exported, Folder, FolderId, LowSpace,
-    Progress, Quiet, Removed, Snapshot,
+    PhotoId, Progress, Quiet, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
@@ -71,6 +71,7 @@ const FIRST: Id = crate::widgets::Id(1 << 40);
 const SILENCE: u64 = 1 << 32;
 /// Added to that for the button that shows what a notice is about.
 const SHOW: u64 = 1 << 33;
+const AGAIN: u64 = 1 << 34;
 /// Added to that for the answers about a camera.
 const ALWAYS: u64 = 1 << 34;
 const IGNORE: u64 = 1 << 35;
@@ -225,10 +226,16 @@ enum Topic {
 }
 
 /// What a notice offers besides closing it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Offer {
     /// This search shows what it is about.
     Search(&'static str),
+    /// The notice names this file, which a search finds.
+    Find(String),
+    /// The photo that it is about.
+    Photo(PhotoId),
+    /// What failed for it can be tried once more.
+    Again,
     Install,
     Restart,
 }
@@ -283,10 +290,31 @@ struct Card {
     height: [f32; 2],
     /// Seconds since its text was copied, up to [`COPIED`].
     copied: f64,
+    /// It offers to try once more.
+    again: bool,
+}
+
+/// The first photo or video file that a text names, without its folders.
+fn file_named(text: &str) -> Option<String> {
+    let apart = |c: char| c.is_whitespace() || "\"'()[],;“”".contains(c);
+    text.split(apart).find_map(|word| {
+        let word = word.trim_end_matches(['.', ':', '!', '?']);
+        let name = word.rsplit(['/', '\\']).next()?;
+        let file = name.rfind('.').is_some_and(|dot| dot > 0);
+        let known = memories_engine::is_photo(name) || memories_engine::is_video(name);
+        (file && known).then(|| name.to_owned())
+    })
+}
+
+/// What a notice offers for the file that it names.
+fn offer_for(notice: &Notice) -> Option<Offer> {
+    let name = file_named(&notice.note).or_else(|| file_named(&notice.title));
+    name.map(Offer::Find)
 }
 
 impl Card {
     fn new(id: Id, topic: Topic, notice: Notice, names: Vec<String>) -> Self {
+        let more = offer_for(&notice);
         Self {
             id,
             topic,
@@ -294,7 +322,8 @@ impl Card {
             notice,
             names,
             never: false,
-            more: None,
+            more,
+            again: false,
             camera: None,
             shown: 0.0,
             closing: false,
@@ -556,6 +585,20 @@ impl Notices {
     }
 
     /// Each problem has a card. A disk that is full is critical.
+    /// A problem with one photo, which can be shown, and perhaps be tried again.
+    pub fn photo_problem(&mut self, text: &str, photo: PhotoId, again: bool) {
+        // It may have been told before, and then been tried again.
+        let told = self.last_id;
+        self.problem(text);
+        if self.last_id == told {
+            return;
+        }
+        if let Some(card) = self.cards.last_mut() {
+            card.more = Some(Offer::Photo(photo));
+            card.again = again;
+        }
+    }
+
     pub fn problem(&mut self, text: &str) {
         if out_of_space(text) {
             return self.critical(text);
@@ -631,6 +674,9 @@ impl Notices {
                 (card.shelved, card.leaving, card.away) = (false, false, 0.0);
                 (card.seen, card.left) = (false, READING_TIME);
                 self.changed = true;
+            }
+            if matches!(card.more, None | Some(Offer::Find(_) | Offer::Photo(_))) {
+                card.more = offer_for(&notice);
             }
             (card.notice, card.names) = (notice, names);
             return;
@@ -759,6 +805,15 @@ impl Notices {
     /// Confirms something that is not visible otherwise.
     pub fn confirm(&mut self, title: &str) {
         self.confirm_with(title, String::new());
+    }
+
+    /// Like [`Notices::confirm`], about a photo that can then be shown.
+    pub fn confirm_photo(&mut self, title: &str, photo: PhotoId) {
+        self.confirm(title);
+        let same = |card: &&mut Card| !card.closing && card.notice.title == title;
+        if let Some(card) = self.cards.iter_mut().rev().find(same) {
+            card.more = Some(Offer::Photo(photo));
+        }
     }
 
     pub fn confirm_with(&mut self, title: &str, note: String) {
@@ -1092,7 +1147,7 @@ impl Notices {
         if let Some(answer) = out.answered {
             self.answered = Some(answer);
         }
-        self.pressed = out.pressed.or(self.pressed);
+        self.pressed = out.pressed.or_else(|| self.pressed.take());
         if let Some(id) = out.closed {
             self.close_stack(id);
         }
@@ -1405,9 +1460,10 @@ fn draw_card(
         if ui.button(card.id, place(DISMISS), None, "Dismiss", main) {
             out.closed = Some(card.id);
         }
-        if let Some(more) = card.more {
+        if let Some(more) = card.more.clone() {
             let (name, wide) = match more {
-                Offer::Search(_) => ("Show", 72.0),
+                Offer::Search(_) | Offer::Find(_) | Offer::Photo(_) => ("Show", 72.0),
+                Offer::Again => ("Try again", 96.0),
                 Offer::Install => ("Install", 84.0),
                 Offer::Restart => ("Restart", 84.0),
             };
@@ -1416,9 +1472,14 @@ fn draw_card(
                 out.closed = Some(card.id);
             }
         }
+        if card.again && ui.button(card.id + AGAIN, place(96.0), None, "Try again", false) {
+            out.pressed = Some(Offer::Again);
+            out.closed = Some(card.id);
+        }
         let left = rect.x + inside;
         let switch = Rect::new(left, y, right - left, target);
-        if ui.small_switch(card.id + SILENCE, switch, NEVER, card.never) {
+        // Beside three buttons there is no room, and it is about one file only.
+        if !card.again && ui.small_switch(card.id + SILENCE, switch, NEVER, card.never) {
             card.never = !card.never;
         }
     }
@@ -2302,5 +2363,39 @@ mod tests {
         );
         let nothing = told(Brought::default());
         assert_eq!(nothing[0].0, "There are no photos in what you added");
+    }
+}
+
+#[cfg(test)]
+mod named {
+    use super::*;
+
+    #[test]
+    fn a_notice_that_names_a_file_can_show_it() {
+        let named = |text| file_named(text);
+        let video = "There is no picture of the video clip.mp4 yet: busy.";
+        assert_eq!(named(video).as_deref(), Some("clip.mp4"));
+        let path = "D:\\Pictures\\2019\\IMG_1.JPG: access denied";
+        assert_eq!(named(path).as_deref(), Some("IMG_1.JPG"));
+        assert_eq!(
+            named("IMG_1.jpg cannot be read").as_deref(),
+            Some("IMG_1.jpg")
+        );
+        assert_eq!(named("The disk is full. See backup.zip"), None);
+        assert_eq!(named(".jpg files are supported"), None);
+
+        let mut notices = Notices::default();
+        notices.problem("IMG_1.jpg cannot be read");
+        let find = Some(Offer::Find("IMG_1.jpg".into()));
+        assert_eq!(notices.cards[0].more, find);
+    }
+
+    #[test]
+    fn a_failure_with_a_photo_shows_it_and_can_be_tried_again() {
+        let mut notices = Notices::default();
+        let text = "Memories had a failure. It could not read the text in a.jpg.";
+        notices.photo_problem(text, PhotoId(7), true);
+        assert_eq!(notices.cards[0].more, Some(Offer::Photo(PhotoId(7))));
+        assert!(notices.cards[0].again);
     }
 }

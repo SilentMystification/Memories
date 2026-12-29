@@ -819,7 +819,22 @@ impl Coordinator {
                 let path = failed.photo.and_then(|p| self.catalog.photo_path(p).ok());
                 let name = path.as_ref().and_then(|path| path.file_name());
                 let name = name.map(|name| name.to_string_lossy());
-                self.problem(failed.text(name.as_deref()));
+                let text = failed.text(name.as_deref());
+                match failed.photo {
+                    Some(photo) => {
+                        let event = Event::PhotoProblem(text, photo, failed.can_try_again());
+                        self.events.send(event);
+                    }
+                    None => self.problem(text),
+                }
+            }
+            // What was done already is found to be done, and left out.
+            Command::TryAgain => {
+                self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
+                self.texts_after = Some(PhotoId(0));
+                self.looks_after = Some(PhotoId(0));
+                self.to_see.clear();
             }
             Command::LayoutFailed => self.layout_running = false,
             Command::TryHeic(photo) => {

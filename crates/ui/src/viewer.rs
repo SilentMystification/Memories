@@ -229,7 +229,11 @@ fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
                     1 => "Photo".to_owned(),
                     count => format!("{count} photos"),
                 };
-                shared.notices.confirm(&format!("{what} added to {value}"));
+                let title = format!("{what} added to {value}");
+                match photos[..] {
+                    [photo] => shared.notices.confirm_photo(&title, photo),
+                    _ => shared.notices.confirm(&title),
+                }
             }
             shared.engine.assign(photos, &field, &value);
         }
