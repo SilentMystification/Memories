@@ -12,7 +12,7 @@ All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is release
 - Done: its APK is signed with the fixed key (the certificate is in the file). The user has to uninstall the phone app once before installing it.
 - The user keeps the key and its password in `Documents/Memories-signing` on the laptop, outside the repository, and was asked to copy it elsewhere. CI gets them from the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. `gh` is signed in on the laptop.
 
-**Branch `loose-ends` (2026-12-29), not pushed:**
+**From the branch `loose-ends`, merged into `main` on 2026-12-29:**
 - Imports from phones come in batches and go on after an interruption (`engine/src/phones.rs`). Never tried with a real phone.
 - A paused video stays where a jump led, and one that opens slowly is waited for.
 - **Frame time:** the user wants it as low as possible, also on screens of 120 Hz and more. From 12 to 64 px a photo, the base layer drew all photos of each group in view; now it draws ranges around the visible ones (`few_ranges` in `ui/src/photos.rs`). Looking for pictures of a photo is cheaper (`NumberHasher`). A million photos in one group, 1920x1080, RTX 3050, worst zoom: 5.5 to 4.2 ms a frame, the slowest frame while zooming 8.2 to 5.7 ms. As in a library: about 2 ms, slowest 6.7 (before the cheaper look). What is left: `frame: plan` at about 13 px a photo (2 ms), `frame: controls` (0.4 ms in every frame), and one frame of 14 to 17 ms when a new grouping arrives, mostly the graphics card. Thumbnails that arrive while zooming are not in these numbers, and weak graphics were not measured.
