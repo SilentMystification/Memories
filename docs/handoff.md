@@ -2,6 +2,30 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Start here: end of the session on the laptop, 2026-12-29
+All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is released; the run for `5045c7f` (forward navigation, notices that lead to their photo, the fixed Android signing key) was still going when this was written.
+
+**Check first:**
+- That this run published a release (a release needs all tests and the Android job).
+- That its APK is signed with the fixed key: the certificate (`certificate.pem`, beside the key) is in the APK file as it is, in DER form. The user has to uninstall the phone app once before installing it.
+- The user keeps the key and its password in `Documents/Memories-signing` on the laptop, outside the repository, and was asked to copy it elsewhere. CI gets them from the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. `gh` is signed in on the laptop.
+
+**Asked for and not done:**
+- "All of the background tasks that are long running should be resumable through the same mechanism." Imports, exports and removals resume through `unfinished`; recognition and the other passes start over from the first photo and skip what is done.
+- Android: copying a photo or its JPEG, sharing, export, restoring from a file, a second library, updating from inside the app (the list under "Android" below).
+
+**Waiting for the user to try or say:**
+- On the phone: adding a folder, the top band, the system keyboard (autocomplete and non-Latin input may not work), copying text, videos (new permission).
+- On the laptop: the forward button, the links in notices and "Try again", momentum in lists.
+- A middle click on the taskbar icon "did nothing"; what they saw is not known.
+- A grey wash over photos in nested groups, probably from regrouping while it lagged; not reproduced.
+- MTS sound after the fix, and the video viewer test that fails on the laptop (see below).
+
+**Also known:**
+- The second library on the laptop has reading of text switched off, and the user said not to switch it on. Never look at its pictures.
+- Failing now and then, and passing alone: `editor::colored_edges_are_the_same_in_the_editor`, `editor::a_photo_is_changed_in_the_editor` (under load), engine `pictures::photos_are_changed_without_changing_their_files`. One Linux job on GitHub failed once (run of `2efa902`); the same tests passed in a container.
+- There is no way to do recognition again for the whole library; "Try again" and a rescan do only what did not finish.
+
 ## Android, after the first real phone (2026-12-29)
 The user installed the APK; the first import worked. Built since, **none of it run on a phone**: a folder chooser drawn by the program (`ui/src/browser.rs`, tested on a computer), space for the bars of the system (`insets` in `app/src/platform/android.rs`), the keyboard of the system instead of our own, the video permission, and "Copy the text in it". `android.rs` cannot be compiled without the Android tools; its calls into Java were type-checked in a scratch crate.
 
