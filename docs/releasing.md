@@ -6,7 +6,7 @@ There are three tracks. A change goes through them in this order.
 |---|---|---|---|
 | Comes from | a push to any other branch | a push to `beta/...` | a merged pull request from `beta/...` into `main` |
 | Who decides | nobody, it happens by itself | whoever develops, without asking | the owner, by merging |
-| Tests | only if asked for | only if asked for | all of them, and one that fails stops the release |
+| Tests | run beside the build, and stop nothing | run beside the build, and stop nothing | all have to pass |
 | Where it is | "Artifacts" of the run, for 7 days | releases page, marked "Pre-release" | releases page, marked "Latest" |
 | Version | `0.4.2-57` | `0.4.2` | `0.5.0` |
 | Systems | Windows, Linux, Android | also macOS and iOS | also macOS and iOS |
@@ -22,10 +22,10 @@ There are three tracks. A change goes through them in this order.
 So every version counts as newer than those before it, for the updater and for Android. To go to 1.0, raise `version` in `Cargo.toml`.
 
 ## Tests
-Only a release waits for tests. For alphas and betas a build that compiles is a build, and tests can run beside it. They are in a workflow of their own, `tests.yml`. It runs
+Only a release waits for tests. For alphas and betas a build that compiles is a build. The tests run beside it, in a workflow of their own, `tests.yml`: GitHub tells by e-mail and with a red cross when one fails. Correct it then, and do not collect them until the release. It runs
+- for a push to any branch,
 - by itself for a pull request into `main`,
 - once more after the merge, before the release is published,
-- for a push to any other branch when the message of its last commit has `[test]` in it,
 - by hand for any branch: Actions, "Tests", "Run workflow". GitHub offers this once the file is on `main`.
 
 ## Alpha
@@ -40,7 +40,7 @@ Name the branch after the release that it leads to, and push whatever is worth t
 
     git push origin HEAD:beta/0.5
 
-That is all. A few minutes later the pre-release is on the releases page. macOS and iOS are added when GitHub has a Mac free. Before pushing, run the tests of what was changed (`packaging/test.sh viewer engine`, for example): GitHub only does it if asked.
+That is all. A few minutes later the pre-release is on the releases page. macOS and iOS are added when GitHub has a Mac free. Before pushing, run the tests of what was changed (`packaging/test.sh viewer engine`, for example): the pre-release does not wait for those on GitHub.
 
 A push replaces the build of the push before, if that is not published yet. To take a bad beta back, push a better one. Do not delete tags: their numbers would be used again.
 

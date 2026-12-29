@@ -107,13 +107,17 @@ impl User {
         }
     }
 
-    /// Compares once everything is done, because the scene comes later than the news about
+    /// The state once everything is done, because the scene comes later than the news about
     /// what can be undone.
-    fn is_like(&mut self, state: &State, what: &str) {
+    fn settled(&mut self, what: &str) -> State {
         self.asked += 1;
         self.engine.tell_when_done(self.asked);
         self.until(what, |user| user.done == user.asked);
-        let now = self.state();
+        self.state()
+    }
+
+    fn is_like(&mut self, state: &State, what: &str) {
+        let now = self.settled(what);
         for (now, then) in now.fields.values.iter().zip(&state.fields.values) {
             assert_eq!(now, then, "{what}");
         }
@@ -328,7 +332,7 @@ fn run(seed: u64, rounds: usize) {
     for round in 0..rounds {
         let what = format!("round {round} of seed {seed}");
         let first = user.mark(2 * round);
-        let before = user.state();
+        let before = user.settled(&what);
         for i in 0..12 {
             user.act();
             // Most of them know what the ones before did.
@@ -338,7 +342,7 @@ fn run(seed: u64, rounds: usize) {
             }
         }
         user.mark(2 * round + 1);
-        let after = user.state();
+        let after = user.settled(&what);
         let mut steps = Vec::new();
         while user.history[0].as_ref() != Some(&first) {
             steps.push(user.history[0].clone().unwrap());

@@ -90,7 +90,10 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     let middle = |t: &Test| t.green()(400, 250);
     // The time is told before its picture is there. The first one is the darkest, and the
     // next one is lighter by 20.
-    test.until("the picture of the start", |t| middle(t) < 30);
+    // Without any picture it is black.
+    test.until("the picture of the start", |t| {
+        (10..30).contains(&middle(t))
+    });
     test.rest();
     for id in [VIDEO_PLAY, VIDEO_TIME] {
         let rect = test.viewer.target_rect(id).unwrap();
