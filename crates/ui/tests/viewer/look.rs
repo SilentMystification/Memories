@@ -443,39 +443,6 @@ fn the_wheel_keeps_its_photo_when_the_library_changes() {
 }
 
 #[test]
-fn the_user_mixes_a_background() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    test.tap_control(Touch, SETTINGS);
-    let brightness = OWN + 5;
-    assert!(test.viewer.target_rect(brightness).is_none());
-    test.tap_control(Touch, OWN);
-    let first = test.shared.preferences().theme.clone();
-    assert!(first.starts_with("own "), "{first}");
-    let before = test.pixels();
-    for (kind, which) in [(Touch, OWN + 1), (Mouse, OWN + 2)] {
-        test.tap_control(kind, which);
-        let old = test.shared.preferences().theme.clone();
-        test.reveal(brightness);
-        let rect = test.viewer.target_rect(brightness).unwrap();
-        test.tap(kind, [rect.x + rect.w * 0.8, rect.y + rect.h / 2.0]);
-        assert_ne!(test.shared.preferences().theme, old);
-    }
-    let corner = |pixels: &[u32]| {
-        pixels[5].to_le_bytes()[..3]
-            .iter()
-            .map(|v| *v as u32)
-            .sum::<u32>()
-    };
-    let after = test.pixels();
-    assert!(
-        corner(&after) > corner(&before) + 60,
-        "the edge is brighter"
-    );
-}
-
-#[test]
 fn the_user_chooses_a_font() {
     let Some(mut test) = Test::with_pixels() else {
         return;

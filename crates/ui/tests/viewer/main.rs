@@ -28,7 +28,7 @@ use search::*;
 use sorting::*;
 use timeline::*;
 
-use memories_engine::{fields, Criterion, Engine, GpuImport, Level, Original};
+use memories_engine::{fields, Criterion, Engine, GpuImport, Original};
 use memories_gpu::{wgpu, Gpu};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
@@ -54,7 +54,6 @@ const FOLDERS: u64 = 1 << 21;
 const MOTION: u64 = 25;
 const STILL: u64 = 34;
 const BREATHING: u64 = 35;
-const OWN: u64 = 36;
 const SMOOTH: u64 = 42;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;

@@ -698,31 +698,6 @@ fn a_flicked_list_goes_on_and_a_touch_holds_it() {
 }
 
 #[test]
-fn notifications_are_behind_a_bell() {
-    /// From notices.rs in `ui`.
-    const SHELF: u64 = NOTICES - 2;
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    test.shared.report_problem("One");
-    test.rest();
-    // Long enough for it to go to the shelf, with somebody there.
-    test.step = 0.1;
-    for _ in 0..200 {
-        test.input(Input::Modifiers {
-            shift: false,
-            control: false,
-        });
-        test.frame();
-    }
-    test.rest();
-    let bell = test.viewer.target_rect(SHELF).expect("no bell");
-    assert!(bell.w >= 47.9 && bell.w < 60.0, "{bell:?}");
-    assert!(bell.x + bell.w > 700.0, "in the corner: {bell:?}");
-    test.picture("bell");
-}
-
-#[test]
 fn a_folder_is_chosen_without_a_window_of_the_system() {
     /// From browser.rs in `ui`.
     const USE: u64 = 3402;

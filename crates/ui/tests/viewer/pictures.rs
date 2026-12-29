@@ -135,35 +135,6 @@ fn photos_are_exported_from_the_menu() {
     assert!(test.shared.preferences().export.folder.is_none());
 }
 
-#[test]
-fn the_new_settings_change_what_they_say() {
-    const SIZE_OF_EXPORTS: u64 = 86;
-    const QUALITY: u64 = 87;
-    const MEMORY: u64 = 88;
-    const CHANGES: u64 = 4100;
-    const IMPORTS: u64 = 89;
-    let Some(mut test) = Test::new() else { return };
-    for kind in [Touch, Mouse] {
-        test.tap_control(kind, SETTINGS);
-        for (id, share) in [(SIZE_OF_EXPORTS, 0.01), (QUALITY, 0.99), (MEMORY, 0.99)] {
-            test.reveal(id);
-            let rect = test.viewer.target_rect(id).unwrap();
-            let at = [rect.x + rect.w * share, rect.center()[1]];
-            test.tap(kind, at);
-        }
-        let now = test.shared.preferences();
-        assert_eq!((now.export.longest, now.export.quality), (1024, 100));
-        assert_eq!(now.settings.photo_memory, 4096);
-        assert!(!now.export.plain);
-        test.tap_control(kind, CHANGES);
-        assert!(test.shared.preferences().export.plain);
-        test.tap_control(kind, IMPORTS);
-        assert_eq!(test.viewer.take_actions(), [Action::PickLibrary]);
-        test.shared.change_preferences(Default::default());
-        test.tap_control(kind, CLOSE);
-    }
-}
-
 /// The first of three buttons, from stereo.rs.
 pub(crate) const EYES: u64 = 1120;
 

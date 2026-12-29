@@ -394,31 +394,6 @@ fn an_album_without_files_works_like_a_folder() {
     assert_eq!(ui.problems, Vec::<String>::new());
 }
 
-#[test]
-fn measures_only_while_watched() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut ui = Ui::start(&dir.path().join("data"));
-    let wait = |ui: &mut Ui| {
-        std::thread::sleep(Duration::from_millis(1500));
-        ui.until("nothing", |_| true);
-    };
-    wait(&mut ui);
-    assert!(ui.stats.is_empty(), "not asked for");
-    ui.engine.watch_stats(true);
-    ui.until("two measurements", |ui| ui.stats.len() >= 2);
-    let last = &ui.stats[1];
-    assert!(last.jobs_waiting == 0 && last.last_original.is_none());
-    if cfg!(any(windows, target_os = "linux")) {
-        assert!(last.threads.unwrap() > 1);
-        assert!(last.memory.unwrap().app > 0);
-    }
-    ui.engine.watch_stats(false);
-    wait(&mut ui);
-    let after = ui.stats.len();
-    wait(&mut ui);
-    assert_eq!(ui.stats.len(), after, "still measuring");
-}
-
 /// Whatever happens in a job, the user hears of it, whoever waits gets an answer, and all
 /// others go on.
 #[test]

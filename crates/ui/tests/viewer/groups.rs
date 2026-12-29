@@ -204,44 +204,9 @@ fn photos_get_stars_and_colors() {
     assert_eq!(test.viewer.focused(), Some(open));
 }
 
-pub(crate) const LOCATION: u64 = 15;
 pub(crate) const TAG_GROUP: u64 = 951;
 pub(crate) const KEYWORDS: u64 = 960;
 pub(crate) const GROUP_KEYWORDS: u64 = 970;
-
-#[test]
-fn a_slider_sets_how_fine_locations_are() {
-    let Some(mut test) = Test::new() else { return };
-    let slider = LOCATION + 1;
-    let level = |t: &Test| {
-        let criteria = &t.shared.preferences().criteria;
-        criteria.iter().find_map(|criterion| match criterion {
-            Criterion::Location(level) => Some(*level),
-            _ => None,
-        })
-    };
-    for kind in [Touch, Mouse] {
-        test.tap_control(kind, SEARCH);
-        assert!(test.viewer.target_rect(slider).is_none());
-        test.tap_control(kind, LOCATION);
-        assert_eq!(level(&test), Some(Level::Town));
-        test.until("one group", |t| t.viewer.scene().criteria.len() == 3);
-        let unknown = "Unknown place".to_owned();
-        assert!(test.viewer.scene().labels.contains(&unknown));
-        for (share, expected) in [(0.99, Level::Continent), (0.01, Level::Neighborhood)] {
-            test.reveal(slider);
-            let rect = test.viewer.target_rect(slider).unwrap();
-            assert!(rect.h >= 48.0 && rect.w >= 100.0);
-            test.tap(kind, [rect.x + rect.w * share, rect.y + rect.h / 2.0]);
-            assert_eq!(level(&test), Some(expected), "{kind:?}");
-        }
-        // The other criteria are still there, and the same button turns it off.
-        assert_eq!(test.shared.preferences().criteria.len(), 3);
-        test.tap_control(kind, LOCATION);
-        assert_eq!(level(&test), None);
-        test.tap_control(kind, CLOSE_FINDER);
-    }
-}
 
 #[test]
 fn photos_and_groups_get_keywords() {

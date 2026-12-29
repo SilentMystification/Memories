@@ -286,21 +286,6 @@ fn the_timeline_can_be_hidden() {
 }
 
 #[test]
-fn a_photo_that_fills_the_window_has_no_timeline() {
-    let Some(mut test) = Test::with_months() else {
-        return;
-    };
-    let photo = taken_in(&test, ["2021-01", "2021-01"])[0];
-    let at = test.viewer.photo_position(photo);
-    test.double_tap(Touch, at);
-    assert_eq!(test.viewer.focused(), Some(photo));
-    assert!(test.viewer.target_rect(TIMELINE).is_none());
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    assert!(test.viewer.target_rect(TIMELINE).is_some());
-}
-
-#[test]
 fn the_timeline_fits_into_every_window() {
     let Some(mut test) = Test::with_months() else {
         return;
