@@ -12,7 +12,7 @@ use crate::screens::Screen;
 use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
-use crate::viewer::Viewer;
+use crate::viewer::{Action, Viewer};
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
     FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source,
@@ -646,6 +646,15 @@ impl Shared {
         self.notices.silenced = new.silenced.clone();
         self.notices.allow(new.notices);
         self.photos.set_memory(new.settings.photo_memory);
+        let found = matches!(
+            self.update,
+            Some(Update::Found(_) | Update::Latest | Update::NoAlphas)
+        );
+        if found && self.preferences.track != new.track {
+            // That was about other versions.
+            self.update = None;
+            self.notices.drop_new_version();
+        }
         self.preferences = new.clone();
         self.engine.set_preferences(new);
     }
@@ -1199,8 +1208,15 @@ impl Shared {
         self.send_wants(now)
     }
 
-    fn show_update(&mut self, news: Update) {
+    /// Also for tests, which ask nobody.
+    #[doc(hidden)]
+    pub fn show_update(&mut self, news: Update) {
         match &news {
+            Update::Found(release) if release.page.is_some() => {
+                let title = format!("Memories {} is there", release.version);
+                let note = "An alpha build, for which GitHub wants you to sign in";
+                self.notices.new_version(&title, note, Some(Offer::Page));
+            }
             Update::Found(release) if release.file.is_some() => {
                 let title = format!("Memories {} is there", release.version);
                 let note = "The library is backed up before it is installed";
@@ -1221,9 +1237,14 @@ impl Shared {
     }
 
     /// What the button about updates in the settings does, which depends on what is known.
-    /// Returns whether the program should start again.
-    pub(crate) fn go_on_with_update(&mut self) -> bool {
+    /// Returns what the program should do for it.
+    pub(crate) fn go_on_with_update(&mut self) -> Option<Action> {
         match self.update.take() {
+            Some(Update::Found(release)) if release.page.is_some() => {
+                let page = release.page.clone();
+                self.update = Some(Update::Found(release));
+                return page.map(Action::OpenPage);
+            }
             Some(Update::Found(release)) if release.file.is_some() => {
                 self.engine.install_update(release);
                 self.update = Some(Update::Loading(0.0));
@@ -1234,11 +1255,11 @@ impl Shared {
             }
             Some(Update::Ready(version)) => {
                 self.update = Some(Update::Ready(version));
-                return true;
+                return Some(Action::StartAgain);
             }
             _ => self.engine.look_for_update(),
         }
-        false
+        None
     }
 
     /// What the button about the model for searching does.

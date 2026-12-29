@@ -215,6 +215,8 @@ pub enum Action {
     StartSlides,
     /// Open this file in the program that the user has for it.
     OpenFile(PathBuf),
+    /// Open this page of GitHub in the browser.
+    OpenPage(String),
 }
 
 /// Changing more photos than this at once has to be confirmed.

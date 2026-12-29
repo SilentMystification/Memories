@@ -71,9 +71,7 @@ impl Viewer {
     }
 
     pub(super) fn go_on_with_update(&mut self, shared: &mut Shared) {
-        if shared.go_on_with_update() {
-            self.actions.push(Action::StartAgain);
-        }
+        self.actions.extend(shared.go_on_with_update());
     }
 
     /// Shows what was merged into a group.

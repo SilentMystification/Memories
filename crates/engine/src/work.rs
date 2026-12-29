@@ -51,7 +51,7 @@ use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
-use memories_online::update::Release;
+use memories_online::update::{Looked, Release, Track};
 use memories_online::Online;
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
@@ -186,7 +186,7 @@ pub(crate) enum Work {
     /// See [`crate::heic`].
     TryHeic(PhotoId),
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
-    LookForUpdate(String, bool),
+    LookForUpdate(String, Track, bool),
     /// Puts a version in the place of this file, unless it is stopped.
     InstallUpdate(Release, PathBuf, Arc<AtomicBool>),
     /// Backs up the library before these changes.
@@ -511,12 +511,15 @@ impl Context {
                     heic::compare(&file, threads, &cancelled);
                 }
             }
-            Work::LookForUpdate(this, asked) => {
-                let found = Online::new().newer(this);
+            Work::LookForUpdate(this, track, asked) => {
+                let found = Online::new().newer(this, *track);
                 self.done(Command::LookedForUpdate(found.is_ok()));
                 match found {
-                    Ok(Some(release)) => self.event(Event::Update(Update::Found(release))),
-                    Ok(None) if *asked => self.event(Event::Update(Update::Latest)),
+                    Ok(Looked::New(release)) => self.event(Event::Update(Update::Found(release))),
+                    Ok(Looked::Nothing) if *asked => self.event(Event::Update(Update::Latest)),
+                    Ok(Looked::NoAlphas) if *asked => {
+                        self.event(Event::Update(Update::NoAlphas));
+                    }
                     Err(error) if *asked => {
                         self.event(Event::Update(Update::Failed(error.to_string())));
                     }

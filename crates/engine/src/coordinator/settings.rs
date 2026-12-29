@@ -68,6 +68,14 @@ const SETTINGS: &[Setting] = &[
     flag!("group_bursts", bursts),
     flag!("remember_searches", habits),
     flag!("look_for_updates", updates),
+    setting!("update_track", |p| p.track.name().to_owned(), |p, value| {
+        if let Some(track) = memories_online::update::Track::ALL
+            .into_iter()
+            .find(|track| track.name() == value)
+        {
+            p.track = track;
+        }
+    }),
     flag!("recognize_people", people),
     flag!("read_text", texts),
     flag!("search_content", looks),

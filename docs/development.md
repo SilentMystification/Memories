@@ -36,7 +36,7 @@ The tests of the viewer check all drawing calls on a pretended card (`Gpu::prete
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
 
 ## Builds
-Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release, after all tests. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+GitHub builds every push: see `releasing.md`. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
 
 ### Without waiting for the tests
 On your own computer: `cargo build --profile quick -p memories-app`, then start `target/quick/memories`. This is optimized like a release, but without optimization across crates. Do not measure speed with it.
@@ -47,11 +47,7 @@ On your own computer: `cargo build --profile quick -p memories-app`, then start 
 | All of our crates, dependencies ready | 17 s | 59 s |
 | Everything, the first time | 115 s | 105 s |
 
-On GitHub: the workflow "Dev build" (`.github/workflows/dev-build.yml`) makes that build with no tests and no release.
-- Push to a branch whose name starts with `dev/`: `git push origin HEAD:dev/try`. This builds for Windows.
-- Or start it by hand: Actions, "Dev build", "Run workflow", then choose the branch and the system. GitHub offers this only once the file is on `main`.
-
-The program is at the bottom of the run, under "Artifacts". The first build of a branch compiles all dependencies, unless the workflow has run for `main` before.
+On GitHub: push to any branch, and the workflow "Alpha" makes that build with no tests and no release.
 
 ## Measurements
 ```

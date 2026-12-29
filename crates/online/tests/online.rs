@@ -1,6 +1,6 @@
 //! Against a server on this computer. No test asks GitHub.
 
-use memories_online::update::{clear_up, Release};
+use memories_online::update::{clear_up, Looked, Release, Track};
 use memories_online::{is_wanted, Error, Online, Wanted};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
@@ -142,20 +142,28 @@ fn name() -> &'static str {
 fn a_new_version_takes_the_place_of_the_old_one() {
     let (home, files, _) = server();
     let online = Online::for_tests(&home);
-    assert_eq!(online.newer("0.2.3"), Err(Error::NotThere));
+    assert_eq!(online.newer("0.2.3", Track::Release), Err(Error::NotThere));
     forward(
         &files,
         "/releases/latest",
         &format!("{home}/releases/tag/v0.3.0"),
     );
-    assert_eq!(online.newer("0.3.0"), Ok(None));
-    assert_eq!(online.newer("0.3.0-dev.4"), Ok(None));
-    let release = online.newer("0.2.3").unwrap();
+    assert_eq!(online.newer("0.3.0", Track::Release), Ok(Looked::Nothing));
+    assert_eq!(
+        online.newer("0.3.0-dev.4", Track::Release),
+        Ok(Looked::Nothing)
+    );
+    let newer = |this| match online.newer(this, Track::Release) {
+        Ok(Looked::New(release)) => release,
+        other => panic!("{other:?}"),
+    };
+    let release = newer("0.2.3");
     let expected = Release {
         version: "0.3.0".into(),
         file: None,
+        page: None,
     };
-    assert_eq!(release, Some(expected), "its file is not there yet");
+    assert_eq!(release, expected, "its file is not there yet");
     if !(cfg!(target_arch = "x86_64") || cfg!(target_os = "macos")) {
         return;
     }
@@ -167,7 +175,7 @@ fn a_new_version_takes_the_place_of_the_old_one() {
     let place = format!("/releases/download/v0.3.0/{}", name());
     let (file, about) = packed(b"new");
     put(&files, &format!("{place}.txt"), about.as_bytes());
-    let release = online.newer("0.2.3").unwrap().unwrap().file.unwrap();
+    let release = newer("0.2.3").file.unwrap();
 
     // Damaged on its way: everything stays as it was.
     put(&files, &place, &vec![1; file.len()]);
@@ -191,8 +199,65 @@ fn a_new_version_takes_the_place_of_the_old_one() {
     // Nonsense about the file.
     for about in ["", "abc 5", &format!("{} x", "0".repeat(64))] {
         put(&files, &format!("{place}.txt"), about.as_bytes());
-        assert!(online.newer("0.2.3").is_err(), "{about}");
+        assert!(online.newer("0.2.3", Track::Release).is_err(), "{about}");
     }
+}
+
+/// One of what the builds have made, as GitHub writes it.
+fn made(version: &str, run: u32, expired: bool, from: u32) -> String {
+    let kind = name().trim_start_matches("update-").trim_end_matches(".gz");
+    format!(
+        r#"{{"id":1,"name":"memories-alpha-{version}-{kind}","size_in_bytes":5,"expired": {expired},
+        "workflow_run":{{"id":{run},"repository_id":7,"head_repository_id":{from}}}}}"#
+    )
+}
+
+#[test]
+fn betas_and_alphas_are_only_told_to_those_who_want_them() {
+    if !(cfg!(target_arch = "x86_64") || cfg!(target_os = "macos")) {
+        return;
+    }
+    let (home, files, _) = server();
+    let online = Online::for_tests(&home);
+    let latest = format!("{home}/releases/tag/v0.4.0");
+    forward(&files, "/releases/latest", &latest);
+    let entry = |version: &str| {
+        // What is written about it is nobody's link.
+        let text = "href=&quot;x/releases/tag/v9.0.0&quot;";
+        format!("<link href=\"{home}/releases/tag/v{version}\"/>{text}")
+    };
+    let list = [entry("0.4.9"), entry("0.4.10"), entry("0.4.0")].concat();
+    put(&files, "/releases.atom", list.as_bytes());
+    let artifacts = "/api/actions/artifacts?per_page=100";
+    let alphas = |all: &[String]| {
+        let text = format!("{{\"artifacts\":[{}]}}", all.join(","));
+        put(&files, artifacts, text.as_bytes());
+    };
+    let version = |this: &str, track| match online.newer(this, track).unwrap() {
+        Looked::New(release) => (release.version, release.page),
+        other => (format!("{other:?}"), None),
+    };
+    let plain = |version: &str| (version.to_owned(), None);
+    let page = |run: u32| Some(format!("{home}/actions/runs/{run}#artifacts"));
+
+    assert_eq!(version("0.4.0", Track::Release), plain("Nothing"));
+    assert_eq!(version("0.4.0", Track::Beta), plain("0.4.10"));
+    assert_eq!(version("0.4.10", Track::Beta), plain("Nothing"));
+    alphas(&[
+        made("0.4.11-30", 5, true, 7),
+        made("0.4.11-31", 6, false, 8),
+        made("0.4.11-9", 3, false, 7),
+        made("0.4.11-12", 4, false, 7),
+    ]);
+    // Neither one that is gone nor one from somebody else.
+    let newest = ("0.4.11-12".to_owned(), page(4));
+    assert_eq!(version("0.4.10", Track::Alpha), newest);
+    assert_eq!(version("0.4.11-9", Track::Alpha), newest);
+    assert_eq!(version("0.4.11-12", Track::Alpha), plain("Nothing"));
+    // After a week they are gone, and a beta can still be newer.
+    alphas(&[made("0.4.11-12", 4, true, 7)]);
+    assert_eq!(version("0.4.11-12", Track::Alpha), plain("NoAlphas"));
+    assert_eq!(version("0.4.3-2", Track::Alpha), plain("0.4.10"));
 }
 
 /// GitHub is not always there. That is no error of ours, unless it stays like that.
@@ -212,11 +277,16 @@ fn patiently<T>(mut ask: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
 #[ignore = "asks GitHub"]
 fn github_answers_as_expected() {
     let online = Online::new();
-    let release = patiently(|| online.newer("0.0.1"))
-        .unwrap()
-        .expect("a release");
-    assert!(release.version.split('.').count() == 3, "{release:?}");
-    assert_eq!(patiently(|| online.newer("999.0.0")), Ok(None));
+    for track in Track::ALL {
+        let Ok(Looked::New(release)) = patiently(|| online.newer("0.0.1", track)) else {
+            panic!("nothing for {track:?}");
+        };
+        assert!(release.version.split('.').count() == 3, "{release:?}");
+        println!("{track:?}: {release:?}");
+        let last = patiently(|| online.newer("999.0.0", track));
+        // For some days there may be no alpha builds.
+        assert!(matches!(last, Ok(Looked::Nothing | Looked::NoAlphas)));
+    }
     // The models for faces are where the program looks for them.
     // Not the largest one, which would be 260 MB for each run of this test.
     let small = |model: &memories_faces::Model| model.bytes < 100_000_000;

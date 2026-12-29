@@ -253,6 +253,8 @@ pub enum Offer {
     Again,
     Install,
     Restart,
+    /// The new version is on a page of GitHub.
+    Page,
 }
 
 impl Offer {
@@ -266,7 +268,10 @@ impl Offer {
 
     /// It leads to photos.
     fn shows(&self) -> bool {
-        !matches!(self, Self::Again | Self::Install | Self::Restart)
+        !matches!(
+            self,
+            Self::Again | Self::Install | Self::Restart | Self::Page
+        )
     }
 }
 
@@ -853,6 +858,14 @@ impl Notices {
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::Update && !card.closing) {
             card.more = more;
+        }
+    }
+
+    /// The new version that was told is not wanted any more.
+    pub fn drop_new_version(&mut self) {
+        let mut cards = self.cards.iter();
+        if let Some(id) = cards.find(|card| card.topic == Topic::Update).map(|c| c.id) {
+            self.close(id);
         }
     }
 
@@ -1718,6 +1731,7 @@ fn draw_card(
                 Offer::Again => ("Try again", 96.0),
                 Offer::Install => ("Install", 84.0),
                 Offer::Restart => ("Restart", 84.0),
+                Offer::Page => ("Open", 72.0),
                 _ => ("Show", 72.0),
             };
             if ui.button(card.id + SHOW, place(wide), None, name, true) {
@@ -1761,7 +1775,10 @@ const MOST_KEPT: usize = 5_000;
 /// One line, its parts apart by tabs.
 fn write_card(card: &Card) -> Option<String> {
     // Its button to install or restart only works in the run that told it.
-    if matches!(card.more, Some(Offer::Install | Offer::Restart)) {
+    if matches!(
+        card.more,
+        Some(Offer::Install | Offer::Restart | Offer::Page)
+    ) {
         return None;
     }
     let topic = match card.topic {

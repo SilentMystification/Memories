@@ -8,7 +8,7 @@ use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, LONG_NOTE, TARGET};
 use crate::Rect;
-use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS};
+use memories_engine::{face_model, FaceModelNews, Track, Update, FACE_MODELS};
 use memories_engine::{
     Backup, Card, Criterion, ExportChoices, FolderId, ImportFolders, Preferences, Progress, Reason,
     Settings, Snapshot, Spread, ThumbSize,
@@ -228,6 +228,8 @@ const FORGET: Id = crate::widgets::Id(1764);
 const REMEMBER: Id = crate::widgets::Id(1765);
 const UPDATES: Id = crate::widgets::Id(1766);
 const UPDATE: Id = crate::widgets::Id(1767);
+/// Followed by one for each track.
+const TRACKS: Id = crate::widgets::Id(4350);
 const PEOPLE: Id = crate::widgets::Id(1768);
 const LIMIT: Id = crate::widgets::Id(4340);
 const OLD_DATES: Id = crate::widgets::Id(4345);
@@ -879,12 +881,36 @@ impl Panel {
                         change = Some(Change::Preferences(new.into()));
                     }
                     y += toggle.h + gap;
+                    let wide = (width - 2.0 * gap) / 3.0;
+                    for (i, track) in Track::ALL.into_iter().enumerate() {
+                        let rect = Rect::new(left + i as f32 * (wide + gap), y, wide, target);
+                        let now = track == preferences.track;
+                        if ui.button(TRACKS + i as u64, rect, None, track.name(), now) && !now {
+                            let mut new = preferences.clone();
+                            new.track = track;
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                    }
+                    y += target + gap;
+                    let note = match preferences.track {
+                        Track::Release => "Tested versions only",
+                        Track::Beta => "Also versions on the way to a release, not tested",
+                        Track::Alpha => "Also every change, from GitHub's page, not tested",
+                    };
+                    ui.label(note, left, y + 6.0 * s, width, 12.0, 0.6);
+                    y += 20.0 * s + gap;
                     let (label, main) = match shared.update {
                         None => ("Manually Check".into(), false),
                         Some(Update::Latest) => (
                             "You are running the latest version. Check again?".into(),
                             false,
                         ),
+                        Some(Update::NoAlphas) => {
+                            ("There are no alpha builds now. Check again?".into(), false)
+                        }
+                        Some(Update::Found(new)) if new.page.is_some() => {
+                            (format!("Open Memories {} on GitHub", new.version), true)
+                        }
                         Some(Update::Found(new)) if new.file.is_some() => {
                             (format!("Install Memories {}", new.version), true)
                         }

@@ -118,7 +118,7 @@ impl Coordinator {
         self.update_at = Instant::now() + UPDATE_INTERVAL;
         if let Some((version, _)) = self.program.clone() {
             let _ = self.submit(
-                Work::LookForUpdate(version, asked),
+                Work::LookForUpdate(version, self.preferences.track, asked),
                 Priority::Maintenance,
                 0,
             );

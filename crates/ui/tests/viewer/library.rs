@@ -323,3 +323,34 @@ fn another_library_is_opened_from_the_menu_or_when_this_one_is_taken() {
     test.tap_control(Mouse, RECENT_IN_MENU);
     assert_eq!(test.viewer.take_actions(), [lately]);
 }
+
+#[test]
+fn the_user_chooses_which_versions_to_hear_of() {
+    const UPDATE: u64 = 1767;
+    const TRACKS: u64 = 4350;
+    let Some(mut test) = Test::new() else { return };
+    test.quiet();
+    assert_eq!(test.shared.preferences().track, Track::Release);
+    let alpha = Release {
+        version: "0.4.2-7".into(),
+        file: None,
+        page: Some("https://github.com/a/b/actions/runs/5#artifacts".into()),
+    };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Touch, TRACKS + 2);
+    test.rest();
+    assert_eq!(test.shared.preferences().track, Track::Alpha);
+    test.shared.show_update(Update::Found(alpha.clone()));
+    test.rest();
+    assert_eq!(test.titles(), ["Memories 0.4.2-7 is there"]);
+    // GitHub only gives it to those who are signed in, so the browser fetches it.
+    test.tap_control(Touch, UPDATE);
+    let page = alpha.page.clone().unwrap();
+    assert_eq!(test.viewer.take_actions(), [Action::OpenPage(page)]);
+    // Then not any more: it is no beta.
+    test.tap_control(Mouse, TRACKS + 1);
+    test.rest();
+    assert_eq!(test.shared.preferences().track, Track::Beta);
+    assert_eq!(test.titles(), [""; 0]);
+}

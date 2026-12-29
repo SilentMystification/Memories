@@ -1,15 +1,17 @@
-# Pull requests into `main`: checks, all tests, and builds to download from the run.
-# main: the same, then a GitHub release with those builds.
-# beta: only the builds, and then a pre-release with them. Nothing is tested.
-# All other branches: see alpha.yml.
+# main: builds and all tests, and then a GitHub release with those builds.
+# beta/...: only the builds, and then a pre-release with them.
+# Pull requests into `main`: builds to download from the run.
+# All other branches: see alpha.yml. The whole way is in docs/releasing.md.
 #
-# A release does not wait for macOS and iOS, because GitHub often has no Mac for hours. Their
-# builds are added to it once they are there; mac-again.yml asks again.
+# The tests are in tests.yml, which runs by itself for pull requests.
+#
+# A release does not wait for macOS and iOS, because GitHub often has no Mac for hours.
+# Their builds are added to it once they are there; mac-again.yml asks again.
 name: CI
 
 on:
   push:
-    branches: [main, beta]
+    branches: [main, "beta/**"]
   pull_request:
     branches: [main]
 
@@ -18,26 +20,46 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A newer push replaces the run of a pull request, but never a release.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push replaces the run of a pull request or a beta, but never a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # See packaging/version.sh.
+  # See packaging/version.sh. All other jobs wait for this one, so nothing is built or
+  # released that has left out a step on its way.
   version:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
     outputs:
       version: ${{ steps.next.outputs.version }}
       format: ${{ steps.next.outputs.format }}
     steps:
       - uses: actions/checkout@v4
+      - name: Only betas go into main
+        if: ${{ !startsWith(github.ref, 'refs/heads/beta/') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM: ${{ github.event.pull_request.head.repo.full_name }}:${{ github.head_ref }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # Not what somebody pushed, only the merge of a pull request.
+            FROM=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[]
+              | select(.merged_at and .base.ref == "main" and .merge_commit_sha == env.GITHUB_SHA)
+              | "\(.head.repo.full_name):\(.head.ref)"' | head -1)
+          fi
+          if [[ $FROM != "$GITHUB_REPOSITORY":beta/* ]]; then
+            echo "::error::Only a pull request from a branch beta/... goes into main, not ${FROM:-a push}."
+            exit 1
+          fi
       - id: next
         run: |
           case $GITHUB_REF in
             refs/heads/main) version=$(packaging/version.sh release) ;;
-            refs/heads/beta) version=$(packaging/version.sh beta) ;;
+            refs/heads/beta/*) version=$(packaging/version.sh beta) ;;
             # Not a release, so another number tells which build it is.
             *) version=$(packaging/version.sh release)-dev.$GITHUB_RUN_NUMBER ;;
           esac
@@ -45,46 +67,12 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "format=${format:?}" >> "$GITHUB_OUTPUT"
 
-  lint:
-    if: github.ref != 'refs/heads/beta'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # Installs the version in rust-toolchain.toml.
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  test:
-    if: github.ref != 'refs/heads/beta'
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-        shell: bash
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: test
-      # A software Vulkan driver, so that shaders are tested on at least one system.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers
-          echo MEMORIES_REQUIRE_GPU=1 >> "$GITHUB_ENV"
-          # For tests of what happens when a disk is full.
-          sudo mkdir /mnt/small
-          sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /mnt/small
-          echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
-      # Report every failure on a system at once.
-      - run: packaging/test.sh
-        shell: bash
-      # Whether GitHub still answers as the updater expects.
-      - run: cargo test -p memories-online -- --ignored
+  tests:
+    needs: version
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tests.yml
+    with:
+      release: true
 
   build:
     needs: version
@@ -128,7 +116,6 @@ jobs:
             update-${{ matrix.name }}.*
           if-no-files-found: error
 
-  # Tests and build in one, to need fewer Macs.
   mac:
     needs: version
     env:
@@ -138,8 +125,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - if: github.ref != 'refs/heads/beta'
-        run: packaging/test.sh
       - run: cargo build --release --locked -p memories-app
       - name: Package
         run: |
@@ -164,9 +149,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          # The trials on emulated phones can fail long after building.
-          cache-on-failure: true
       # One key for all builds, so that a new one can be installed over an old one. Pull
       # requests from forks have no secrets, and get a key of their own.
       - name: Signing key
@@ -187,13 +169,21 @@ jobs:
           name: memories-android
           path: memories-android.apk
           if-no-files-found: error
-      # Starts it on an emulated phone and takes pictures of it.
-      - if: github.ref != 'refs/heads/beta'
-        run: |
-          sudo apt-get install -y imagemagick > /dev/null
-          packaging/android/try.sh memories-android.apk pictures
+
+  # Starts it on an emulated phone and takes pictures of it.
+  try-android:
+    if: github.event_name == 'pull_request'
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: memories-android
+      - run: sudo apt-get install -y imagemagick > /dev/null
+      - run: packaging/android/try.sh memories-android.apk pictures
         timeout-minutes: 15
-      - if: always() && github.ref != 'refs/heads/beta'
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pictures-android
@@ -208,30 +198,37 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          # The trials on emulated phones can fail long after building.
-          cache-on-failure: true
       - run: VERSION_CODE=$(($(date +%s) / 60)) packaging/ios/build.sh memories-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: memories-ios-unsigned
           path: memories-ios-unsigned.ipa
           if-no-files-found: error
-      - if: github.ref != 'refs/heads/beta'
-        run: |
-          packaging/ios/build.sh simulator/Memories.app simulator
-          packaging/ios/try.sh simulator/Memories.app pictures
+
+  try-ios:
+    if: github.event_name == 'pull_request'
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The trial can fail long after building.
+          cache-on-failure: true
+      - run: packaging/ios/build.sh simulator/Memories.app simulator
+      - run: packaging/ios/try.sh simulator/Memories.app pictures
         timeout-minutes: 15
-      - if: always() && github.ref != 'refs/heads/beta'
+      - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: pictures-ios
           path: pictures
 
   release:
-    # Skipped tests are none that failed.
+    # For a beta the tests are left out, which is none that failed.
     if: github.event_name == 'push' && !failure() && !cancelled()
-    needs: [version, lint, test, build, android]
+    needs: [version, tests, build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -249,7 +246,7 @@ jobs:
           FORMAT: ${{ needs.version.outputs.format }}
         run: |
           title="Memories v$VERSION" kind=(--latest)
-          if [ "$GITHUB_REF" = refs/heads/beta ]; then
+          if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
             title+=" beta" kind=(--prerelease)
           fi
           gh release create "v$VERSION" builds/* "${kind[@]}" \

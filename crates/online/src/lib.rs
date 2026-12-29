@@ -16,9 +16,12 @@ use std::time::Duration;
 
 /// Where the program and the models are.
 const HOME: &str = "https://github.com/SilentMystification/Memories";
+/// The same for programs, which have to ask here for what is no release.
+const API: &str = "https://api.github.com/repos/SilentMystification/Memories";
 /// GitHub keeps files of releases at two of them.
-const HOSTS: [&str; 7] = [
+const HOSTS: [&str; 8] = [
     "github.com",
+    "api.github.com",
     // Files of repositories, the second for large ones.
     "raw.githubusercontent.com",
     "media.githubusercontent.com",
@@ -76,6 +79,7 @@ pub struct Wanted<'a> {
 pub struct Online {
     agent: ureq::Agent,
     home: String,
+    api: String,
     hosts: Vec<String>,
     scheme: &'static str,
 }
@@ -97,7 +101,7 @@ impl Default for Online {
 impl Online {
     pub fn new() -> Self {
         let hosts = HOSTS.map(str::to_owned).to_vec();
-        Self::with(HOME.into(), hosts, "https://")
+        Self::with(HOME.into(), API.into(), hosts, "https://")
     }
 
     /// Asks a server on this computer instead.
@@ -105,10 +109,15 @@ impl Online {
     pub fn for_tests(home: &str) -> Self {
         let host = home.trim_start_matches("http://");
         let host = host.split('/').next().unwrap_or_default();
-        Self::with(home.into(), vec![host.into()], "http://")
+        Self::with(
+            home.into(),
+            format!("{home}/api"),
+            vec![host.into()],
+            "http://",
+        )
     }
 
-    fn with(home: String, hosts: Vec<String>, scheme: &'static str) -> Self {
+    fn with(home: String, api: String, hosts: Vec<String>, scheme: &'static str) -> Self {
         // The other one needs more tools to build. Nothing here is a secret, so it does not
         // matter what somebody could read in many years.
         #[allow(deprecated)]
@@ -132,6 +141,7 @@ impl Online {
         Self {
             agent: config.new_agent(),
             home,
+            api,
             hosts,
             scheme,
         }
@@ -192,13 +202,18 @@ impl Online {
 
     /// A short text.
     pub fn text(&self, path: &str) -> Result<String, Error> {
-        const MOST: u64 = 64 * 1024;
+        self.beginning(path, 64 * 1024)
+    }
+
+    /// No more than so many bytes of a text.
+    fn beginning(&self, path: &str, most: u64) -> Result<String, Error> {
         let mut answer = self.open(path)?;
-        let mut text = String::new();
-        let mut body = answer.body_mut().as_reader().take(MOST);
-        body.read_to_string(&mut text)
+        let mut text = Vec::new();
+        let mut body = answer.body_mut().as_reader().take(most);
+        body.read_to_end(&mut text)
             .map_err(|error| Error::Unreachable(error.to_string()))?;
-        Ok(text)
+        // The end can be in the middle of a letter.
+        Ok(String::from_utf8_lossy(&text).into_owned())
     }
 
     /// Stores a file, which is only there once it is complete and is what was wanted.

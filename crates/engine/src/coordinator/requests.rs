@@ -760,6 +760,10 @@ impl Coordinator {
             Command::SetPreferences(new) => {
                 let (old, new) = (self.preferences.clone(), *new);
                 if old != new {
+                    if old.track != new.track {
+                        // If at all, then now.
+                        self.update_at = Instant::now();
+                    }
                     let name = name_of_change(&old, &new).to_owned();
                     self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
                 }

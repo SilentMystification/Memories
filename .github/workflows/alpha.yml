@@ -1,13 +1,13 @@
-# Alpha: every push to a branch that is neither `beta` nor `main` is built, with no tests and
+# Alpha: every push to a branch that is neither `beta/...` nor `main` is built, with no tests and
 # no release. The programs are at the bottom of the run, under "Artifacts", for a week.
 #
 # Once this file is on `main` it can also be started by hand for any branch, and then builds
-# for macOS too: Actions, "Alpha", "Run workflow".
+# for macOS too: Actions, "Alpha", "Run workflow". The whole way is in docs/releasing.md.
 name: Alpha
 
 on:
   push:
-    branches-ignore: [main, beta]
+    branches-ignore: [main, "beta/**"]
     paths-ignore: ["**.md"]
   workflow_dispatch:
 

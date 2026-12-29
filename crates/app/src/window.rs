@@ -682,6 +682,8 @@ impl App {
             match action {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
+                // The system has a program for each of both.
+                Action::OpenPage(page) => platform::open_file(std::path::Path::new(&page)),
                 Action::ShowFile(path) => platform::show_file(&path),
                 Action::Copy(text) => {
                     if let Err(error) = platform::copy(text) {

@@ -95,7 +95,7 @@ pub use memories_ingest::{is_photo, is_video};
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_looking::{Looker, Model as LookModel, MODELS as LOOK_MODELS};
-pub use memories_online::update::{clear_up as clear_up_after_update, Release};
+pub use memories_online::update::{clear_up as clear_up_after_update, Release, Track};
 pub use memories_phone::{Item as PhoneItem, Phone, Phones};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
@@ -150,6 +150,8 @@ pub use memories_catalog::backup::{Backup, Reason};
 pub enum Update {
     /// There is none. Only told if the user has asked.
     Latest,
+    /// The same, and there are no alpha builds now, which the user would like.
+    NoAlphas,
     Found(Release),
     /// How much of it is there, from 0 to 1.
     Loading(f32),
@@ -231,6 +233,8 @@ pub struct Preferences {
     pub face_model: String,
     /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
     pub updates: bool,
+    /// Which versions it looks for.
+    pub track: Track,
     /// Remembers what the user searches for, to suggest it. Only in the library.
     pub habits: bool,
     /// Nothing leaves its place by itself, whatever the next two say. What answers to
@@ -375,6 +379,7 @@ impl Default for Preferences {
             bursts: true,
             habits: true,
             updates: false,
+            track: Track::Release,
             people: false,
             texts: false,
             looks: false,

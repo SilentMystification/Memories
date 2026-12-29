@@ -132,7 +132,7 @@ fn answers(work: &Work, why: &str) -> Vec<Answer> {
             vec![Show(Event::FileFound(*view, name.clone(), None))]
         }
         Work::Recognition(job) => job.answers(why),
-        Work::LookForUpdate(_, asked) => {
+        Work::LookForUpdate(_, _, asked) => {
             let mut out = vec![Tell(Command::LookedForUpdate(false))];
             if *asked {
                 out.push(Show(Event::Update(Update::Failed(why.into()))));

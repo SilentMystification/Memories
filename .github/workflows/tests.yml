@@ -1,0 +1,72 @@
+# All tests. A release waits for them, an alpha or beta never does. They run
+# - by themselves for a pull request into `main`,
+# - once more before a release is published, from ci.yml,
+# - for a push to any branch whose last commit has [test] in its message,
+# - by hand for any branch, once this file is on `main`: Actions, "Tests", "Run workflow".
+name: Tests
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches-ignore: [main]
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  lint:
+    if: inputs.release || github.event_name != 'push' || contains(github.event.head_commit.message, '[test]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the version in rust-toolchain.toml.
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    if: inputs.release || github.event_name != 'push' || contains(github.event.head_commit.message, '[test]')
+    strategy:
+      fail-fast: false
+      matrix:
+        # GitHub often has no Mac for hours, so a release does not wait for that one. It was
+        # tested there for the pull request.
+        os: ${{ fromJSON(inputs.release && '["ubuntu-latest", "windows-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+        shell: bash
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: test
+      # A software Vulkan driver, so that shaders are tested on at least one system.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers
+          echo MEMORIES_REQUIRE_GPU=1 >> "$GITHUB_ENV"
+          # For tests of what happens when a disk is full.
+          sudo mkdir /mnt/small
+          sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /mnt/small
+          echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
+      # Report every failure on a system at once.
+      - run: packaging/test.sh
+        shell: bash
+      # Whether GitHub still answers as the updater expects.
+      - run: cargo test -p memories-online -- --ignored

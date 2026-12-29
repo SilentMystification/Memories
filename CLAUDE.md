@@ -5,7 +5,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 ## Commands
 - New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`
 - **Fast build to try something: `cargo run --profile quick -p memories-app`.** Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
-- A build from GitHub without waiting for tests: push to a branch named `dev/...` (workflow "Dev build"). A release needs a merge into `main` and all tests. Compare them in "Which build" in `docs/building.md`
+- **Alpha, beta, release: `docs/releasing.md`.** Every push is built as an alpha. A push to `beta/...` publishes a pre-release: do that without asking when something is worth trying. Only the user merges a pull request from `beta/...` into `main`, which publishes the release; tests have to pass for that, and for nothing else
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `packaging/test.sh` (all tests side by side, under a minute; `packaging/test.sh viewer engine` only these)
 - Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`
 - Test one crate: `cargo test -p memories-core`

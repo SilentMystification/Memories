@@ -831,7 +831,7 @@ impl Viewer {
             shared.answer_camera(camera, answer);
         }
         let mut pressed = shared.notices.pressed.take();
-        if let Some(Offer::Install | Offer::Restart) = pressed {
+        if let Some(Offer::Install | Offer::Restart | Offer::Page) = pressed {
             pressed = None;
             self.go_on_with_update(shared);
         }
