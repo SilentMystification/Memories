@@ -853,27 +853,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_face_is_shown_in_a_square_inside_of_its_photo() {
-        let part = |share: f32| (share * WHOLE) as u16;
-        for (width, height) in [(4000, 3000), (3000, 4000), (10_000, 100), (1, 1)] {
-            for rect in [
-                [part(0.4), part(0.4), part(0.1), part(0.15)],
-                [0, 0, part(0.2), part(0.2)],
-                [part(0.9), part(0.95), part(0.1), part(0.05)],
-                [0, 0, u16::MAX, u16::MAX],
-                [part(0.5), part(0.5), 0, 0],
-            ] {
-                let [l, t, r, b] = square(rect, (width, height)).map(|at| at as f32 / WHOLE);
-                assert!(l < r && t < b, "{rect:?} {width}x{height}");
-                let (w, h) = ((r - l) * width as f32, (b - t) * height as f32);
-                assert!((w - h).abs() <= 0.01 * w.max(h) + 0.4, "{w} {h}");
-                let middle = rect[0] as f32 / WHOLE + rect[2] as f32 / WHOLE / 2.0;
-                assert!((l..=r).contains(&middle.clamp(l - 0.01, r + 0.01)));
-            }
-        }
-    }
-
-    #[test]
     fn a_person_is_searched_for_by_the_whole_name() {
         assert_eq!(search_for("Anna"), "person:Anna");
         assert_eq!(

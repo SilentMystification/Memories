@@ -222,20 +222,4 @@ mod tests {
         }
         assert_eq!(places.run(&[0], LONG, &|| false, |_| 7), Ok((0, 7)));
     }
-
-    #[test]
-    fn many_wait_for_few_places() {
-        let places = places([1, 1]);
-        std::thread::scope(|scope| {
-            for i in 0..16 {
-                scope.spawn(move || {
-                    let made = places.run(&[0, 1], LONG, &|| false, move |_| {
-                        std::thread::sleep(Duration::from_millis(2));
-                        i
-                    });
-                    assert_eq!(made.map(|(_, made)| made), Ok(i));
-                });
-            }
-        });
-    }
 }

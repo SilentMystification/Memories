@@ -1025,31 +1025,6 @@ mod tests {
         assert!(merged > 500, "{merged}");
     }
 
-    /// The same after several merges, in the opposite order.
-    #[test]
-    fn many_merges_are_taken_back_one_by_one() {
-        for number in 1..=rounds(1000) {
-            let mut dice = Dice(seed(number));
-            let start = some_library(&mut dice);
-            let mut all = start.clone();
-            let mut steps = Vec::new();
-            for _ in 0..12 {
-                let ids: Vec<u32> = all.values.iter().map(|value| value.id).collect();
-                let (a, b) = (dice.one(&ids).unwrap(), dice.one(&ids).unwrap());
-                let before = all.clone();
-                if all.apply(&Step::Merge(a, b)).is_ok() {
-                    steps.push((a, before));
-                }
-            }
-            while let Some((a, before)) = steps.pop() {
-                all.apply(&Step::Separate(a)).unwrap();
-                assert_eq!(brief(&all), brief(&before), "{number}: {a}");
-                assert_eq!(all, before, "also what it remembers");
-            }
-            assert_eq!(all, start);
-        }
-    }
-
     #[test]
     fn steps_that_make_no_sense_are_refused() {
         let start = fields(vec![

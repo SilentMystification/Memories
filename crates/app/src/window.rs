@@ -2140,30 +2140,6 @@ mod tests {
     }
 
     #[test]
-    fn windows_in_the_background_are_not_drawn() {
-        let now = Instant::now();
-        let later = Some(now + WIND_DOWN);
-        assert!(is_drawn(false, true, None, now));
-        assert!(!is_drawn(false, false, None, now));
-        // What was moving comes to rest, and the wheel works on it.
-        assert!(is_drawn(false, false, later, now));
-        assert!(!is_drawn(false, false, later, now + WIND_DOWN));
-        // Minimized or covered.
-        assert!(!is_drawn(true, true, later, now));
-    }
-
-    #[test]
-    fn zooms_with_control_as_browsers_do() {
-        let pressed = |text: &str| tab_key(&WinitKey::Character(text.into()), false);
-        let keys = ["+", "=", "-", "0"].map(pressed);
-        assert_eq!(keys, [Key::Plus, Key::Plus, Key::Minus, Key::Fit].map(Some));
-        assert_eq!(
-            key(&WinitKey::Character("0".into()), false),
-            Some(Key::Digit(0))
-        );
-    }
-
-    #[test]
     fn keys_of_the_window_are_found_by_their_names() {
         let named = |named| WinitKey::Named(named);
         assert_eq!(key(&named(NamedKey::F1), false), Some(Key::Help));

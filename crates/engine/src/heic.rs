@@ -260,29 +260,4 @@ mod tests {
             device: gpu.info.device,
         }
     }
-
-    /// Reducing it part by part, as it is converted, changes nothing.
-    #[test]
-    fn it_is_reduced_while_it_is_converted() {
-        let planes = planes(TILES);
-        let whole = converted(&planes, 1).unwrap();
-        for divisor in [2, 3, 4, 64, 1000] {
-            let own = whole.reduced(divisor, &|count, run| (0..count).for_each(run));
-            assert_eq!(converted(&planes, divisor).unwrap(), own, "by {divisor}");
-        }
-    }
-
-    #[test]
-    fn errors_are_noticed_and_rounding_is_not() {
-        let own = converted(&planes(TILES), 1).unwrap();
-        let mut other = own.clone();
-        other.pixels.iter_mut().step_by(7).for_each(|v| *v ^= 1);
-        assert_eq!(is_same(&own, Some(&other)), Ok(()));
-        other.pixels[4001] = other.pixels[4001].wrapping_add(90);
-        assert!(is_same(&own, Some(&other)).is_err());
-        assert!(is_same(&own, None).is_err());
-        other = own.clone();
-        (other.width, other.height) = (own.height, own.width);
-        assert_eq!(is_same(&own, Some(&other)), Err("another size"));
-    }
 }

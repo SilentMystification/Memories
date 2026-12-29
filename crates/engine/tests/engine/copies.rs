@@ -529,52 +529,6 @@ fn damaged_files_give_way_to_the_next_best() {
 }
 
 #[test]
-fn a_repaired_file_is_the_best_again() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    three_versions(&photos);
-    let large = photos.join("large.png");
-    let good = fs::read(&large).unwrap();
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos.clone());
-    ui.until("one picture", |ui| {
-        ui.scene.base.len() == 1 && ui.scene.copies[0] == 3
-    });
-    let best = ui.scene.photo_id(0);
-    damage(&large, |file| file.truncate(file.len() / 2));
-    ui.engine.want(vec![want(best, Source::Original(600))]);
-    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
-    // Restored from a backup, with the date it had.
-    damage(&large, |file| file.clone_from(&good));
-    ui.engine.rescan();
-    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
-    assert_eq!(trouble(&ui), None);
-
-    // A file without a readable header is noticed by the scan.
-    fs::write(&large, b"broken").unwrap();
-    ui.engine.rescan();
-    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
-    assert_eq!(trouble(&ui), Some(Trouble::OtherDamaged));
-    fs::write(&large, &good).unwrap();
-    ui.engine.rescan();
-    ui.until("the large one", |ui| ui.scene.photo_size(0) == (600, 400));
-
-    // Missing files are noticed when they are opened, too.
-    fs::remove_file(&large).unwrap();
-    ui.engine.want(Vec::new());
-    ui.engine.want(vec![want(best, Source::Original(600))]);
-    ui.until("the middle one", |ui| ui.scene.photo_size(0) == (450, 300));
-    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
-    // Another search does not forget what it was.
-    ui.engine.find_duplicates();
-    ui.until("the search", |ui| ui.scene.duplicates);
-    assert_eq!(ui.scene.base.len(), 2, "only files that exist");
-    ui.engine.show_all_photos();
-    ui.until("all photos", |ui| !ui.scene.duplicates);
-    assert_eq!(trouble(&ui), Some(Trouble::LargerMissing));
-}
-
-#[test]
 fn damage_that_decoders_ignore_is_found_among_copies() {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");

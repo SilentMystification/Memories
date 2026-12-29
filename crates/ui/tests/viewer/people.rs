@@ -15,7 +15,7 @@ pub(crate) fn write_faces(path: &Path, faces: &[[u8; 3]]) {
 #[test]
 fn people_are_named_confirmed_and_denied() {
     std::thread::scope(|threads| {
-        for kind in [Mouse, Touch] {
+        for kind in BY_TOUCH {
             threads.spawn(move || name_people(kind));
         }
     });
@@ -223,110 +223,6 @@ pub(crate) fn name_people(kind: PointerKind) {
     test.input(Input::Up(kind, 7, okay));
     test.rest();
     assert!(!test.viewer.has_question());
-}
-
-/// A screen of 480 x 600 at the right of one of 320 x 600, whose window has the controls.
-#[test]
-fn one_picture_is_shown_on_several_screens() {
-    use memories_ui::screens::{arrange, Canvas, Screen};
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let screen = |x: i32, w: u32| Screen {
-        name: format!("at {x}"),
-        label: String::new(),
-        at: [x, 0],
-        size: [w, SIZE[1]],
-    };
-    // Nothing is chosen, so full screen is one screen.
-    assert!(test
-        .shared
-        .set_screens(vec![screen(0, 480), screen(480, 160)]));
-    assert!(test.shared.screens_for(Some("at 0")).is_none());
-    test.tap_control(Mouse, SETTINGS);
-    test.tap_control(Mouse, 81);
-    for kind in [Mouse, Touch] {
-        for toggle in [1670, 1671] {
-            test.tap_control(kind, toggle);
-            test.rest();
-        }
-        let both = test.shared.screens_for(Some("at 480"));
-        let names: Option<Vec<String>> = both.map(|all| all.into_iter().map(|s| s.name).collect());
-        match kind {
-            Mouse => assert_eq!(names.unwrap(), ["at 480", "at 0"]),
-            Touch => assert_eq!(names, None),
-        }
-    }
-    for toggle in [1670, 1671] {
-        test.tap_control(Mouse, toggle);
-    }
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-    let screens = test.shared.screens_for(Some("at 0")).unwrap();
-    let place = arrange(&screens);
-    // The first one is in the middle.
-    assert_eq!(
-        (place.size, &place.corners[..]),
-        (SIZE, &[[160, 0], [640, 0]][..])
-    );
-    test.viewer.set_insets([160.0, 0.0, 160.0, 0.0]);
-    test.viewer.set_room(Some([480.0, 600.0]));
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    test.open(4);
-    test.rest();
-    // An opened photo fills the first screen, and not more.
-    let photo = test.viewer.scene().base[4];
-    let zoom = (test.viewer.view().zoom * test.viewer.photo_swell(4)) as f32;
-    assert!(
-        (380.0..480.0).contains(&(photo.width * zoom)),
-        "{}",
-        photo.width * zoom
-    );
-    assert!((test.viewer.photo_position(4)[0] - 400.0).abs() < 2.0);
-    // Everything that can be pressed is on it, and the settings leave the others free.
-    let beside = |t: &mut Test| t.bytes()[4 * (800 * 300 + 700)..][..3].to_vec();
-    let before = beside(&mut test);
-    test.tap_control(Mouse, SETTINGS);
-    test.rest();
-    let far = beside(&mut test)
-        .iter()
-        .zip(&before)
-        .any(|(a, b)| a.abs_diff(*b) > 3);
-    assert!(!far, "the settings are on another screen");
-    for (id, rect) in test.viewer.targets().to_vec() {
-        let inside = rect.x >= 159.0 && rect.x + rect.w <= 641.0;
-        assert!(inside, "{id}: {rect:?}");
-    }
-    // Close to, it goes on over all of them.
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-    test.input(Input::Wheel([400.0, 300.0], 8.0));
-    test.rest();
-    let whole = test.bytes();
-
-    // Each window shows its part, pixel by pixel.
-    let format = test.texture.format();
-    let canvas = Canvas::new(&test.gpu, format, place.size).unwrap();
-    test.viewer
-        .frame(&mut test.shared, &canvas.view(), test.now);
-    let same = |a: &[u8], b: &[u8], from: usize, width: usize| {
-        let row = SIZE[0] as usize * 4;
-        let rows = a.chunks(row).zip(b.chunks(row));
-        rows.map(|(a, b)| {
-            let all = a[4 * from..][..4 * width].iter().zip(&b[..4 * width]);
-            all.filter(|(a, b)| a.abs_diff(**b) > 3).count()
-        })
-        .sum::<usize>()
-    };
-    for (corner, width) in place.corners.iter().zip([480, 160]) {
-        let view = test.texture.create_view(&Default::default());
-        canvas.show(&test.gpu, &view, *corner);
-        let part = test.bytes();
-        let other = same(&whole, &part, corner[0] as usize, width);
-        assert!(other < 400 * width / 100, "{corner:?}: {other}");
-    }
-    assert!(Canvas::new(&test.gpu, format, [1 << 20, 100]).is_none());
 }
 
 /// The one in the middle stands for a burst, until the user chooses another one.

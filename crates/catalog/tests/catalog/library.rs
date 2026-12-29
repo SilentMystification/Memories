@@ -1,7 +1,6 @@
 use memories_catalog::{
-    directory_key, fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind,
-    NewPhoto, OnVolume, Pair, RawFile, Relink, Step, Thing, DIRECTORY, NO_DATE, NO_DEVICE,
-    NO_LOCATION,
+    fields, By, Catalog, Clause, Clock, Condition, Error, Found, Given, Kind, NewPhoto, OnVolume,
+    Pair, RawFile, Relink, Step, Thing, NO_DATE, NO_DEVICE, NO_LOCATION,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -239,38 +238,6 @@ fn moved_files_keep_their_photo() {
     // Changed contents need a new hash.
     catalog.put_photos(b, vec![photo("x/new")]).wait().unwrap();
     assert_eq!(catalog.same_size(1000).unwrap(), []);
-}
-
-#[test]
-fn slots_are_kept_per_layout() {
-    let dir = tempfile::tempdir().unwrap();
-    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
-    let folder = catalog.add_folder("/p".into()).wait().unwrap();
-    let ids = catalog.put_photos(folder, vec![photo("a"), photo("b")]);
-    let ids = ids.wait().unwrap();
-    catalog.save_slots(
-        "day".into(),
-        vec![
-            (ids[1], 0, 4),
-            (ids[0], 0, 2),
-            (ids[0], 7, 5),
-            (PhotoId(99), 0, 1),
-        ],
-    );
-    catalog
-        .save_slots("device".into(), vec![(ids[0], 0, 9)])
-        .wait()
-        .unwrap();
-    let mut day = catalog.slots("day").unwrap();
-    day.sort_unstable();
-    assert_eq!(day, [(ids[0], 0, 2), (ids[0], 7, 5), (ids[1], 0, 4)]);
-    assert_eq!(catalog.slots("device").unwrap(), [(ids[0], 0, 9)]);
-    assert!(catalog.places("day").unwrap().is_empty());
-    for data in [vec![1, 2], vec![3]] {
-        let saved = catalog.save_places("day".into(), data.clone());
-        saved.wait().unwrap();
-        assert_eq!(catalog.places("day").unwrap(), data);
-    }
 }
 
 #[test]
@@ -1187,129 +1154,6 @@ fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::
 }
 
 #[test]
-fn when_files_were_made_is_asked_once_and_kept() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("c.db");
-    let catalog = Catalog::open(&path).unwrap();
-    let folder = catalog.add_folder("/p".into()).wait().unwrap();
-    let new = vec![photo("a.jpg"), photo("b.jpg"), photo("c.jpg")];
-    let ids = catalog.put_photos(folder, new).wait().unwrap();
-    let waiting = |catalog: &Catalog, after| {
-        let waiting = catalog.uncreated(after, 9).unwrap();
-        waiting.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
-    };
-    assert_eq!(waiting(&catalog, PhotoId(0)), ids[..]);
-    assert_eq!(waiting(&catalog, ids[1]), ids[2..]);
-    assert!(catalog
-        .snapshot()
-        .photos
-        .created
-        .iter()
-        .all(|&at| at == NO_DATE));
-
-    // The second file did not say when it was made.
-    let found = vec![(ids[0], Some(1_700_000_000)), (ids[1], None)];
-    catalog.set_created(found).wait().unwrap();
-    assert_eq!(waiting(&catalog, PhotoId(0)), ids[2..]);
-    // A file that is read again is still the same file.
-    let again = vec![photo("a.jpg")];
-    catalog.put_photos(folder, again).wait().unwrap();
-    let before = catalog.snapshot();
-    drop(catalog);
-    let catalog = Catalog::open(&path).unwrap();
-    let photos = catalog.snapshot().photos;
-    assert_eq!(photos.created, before.photos.created);
-    // Kept as the time of this computer, which is less than a day from UTC.
-    assert!((photos.created[0] - 1_700_000_000).abs() < 86_400);
-    assert_eq!((photos.created[1], photos.created[2]), (NO_DATE, NO_DATE));
-    assert_eq!(waiting(&catalog, PhotoId(0)), ids[2..]);
-}
-
-#[test]
-fn each_photo_knows_the_directory_it_is_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("c.db");
-    let catalog = Catalog::open(&path).unwrap();
-    let outer = catalog.add_folder("/p".into()).wait().unwrap();
-    let inner = catalog.add_folder("/q".into()).wait().unwrap();
-    let new = vec![photo("a.jpg"), photo("x/b.jpg"), photo("x/y/c.jpg")];
-    let ids = catalog.put_photos(outer, new).wait().unwrap();
-    let new = vec![photo("z/d.jpg")];
-    let moved = catalog.put_photos(inner, new).wait().unwrap()[0];
-    let directory = |catalog: &Catalog, id| {
-        let photos = catalog.snapshot().photos;
-        let key = photos.directory[photos.position(id).unwrap()];
-        assert_ne!(key & DIRECTORY, 0);
-        let (folder, name) = photos.directories.get(key).unwrap();
-        (folder, name.to_string(), key)
-    };
-    let expected = |folder, name: &str| (folder, name.to_owned(), directory_key(folder, name));
-    assert_eq!(directory(&catalog, ids[0]), expected(outer, ""));
-    assert_eq!(directory(&catalog, ids[1]), expected(outer, "x"));
-    assert_eq!(directory(&catalog, ids[2]), expected(outer, "x/y"));
-    assert_eq!(directory(&catalog, moved), expected(inner, "z"));
-
-    let absorbed = catalog.absorb_folder(inner, outer, "x/".into());
-    absorbed.wait().unwrap();
-    assert_eq!(directory(&catalog, moved), expected(outer, "x/z"));
-    let before = catalog.snapshot();
-    drop(catalog);
-    let catalog = Catalog::open(&path).unwrap();
-    assert_eq!(catalog.snapshot().photos.directory, before.photos.directory);
-}
-
-#[test]
-fn photos_are_looked_at_again_after_an_upgrade() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("c.db");
-    let catalog = Catalog::open(&path).unwrap();
-    let folder = catalog.add_folder("/p".into()).wait().unwrap();
-    let nothing = NewPhoto {
-        serial: None,
-        device: None,
-        ..photo("b.jpg")
-    };
-    let new = vec![photo("a.ARW"), nothing, photo("c.jpg")];
-    let ids = catalog.put_photos(folder, new).wait().unwrap();
-    let before = catalog.snapshot();
-    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap(), []);
-    drop(catalog);
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
-        .unwrap();
-    db.execute_batch("ALTER TABLE photo DROP COLUMN created; ALTER TABLE photo DROP COLUMN duration; PRAGMA user_version = 14;")
-        .unwrap();
-    drop(db);
-
-    let catalog = Catalog::open(&path).unwrap();
-    assert_eq!(catalog.snapshot().photos, before.photos);
-    let waiting = catalog.unlocated(PhotoId(0), 9).unwrap();
-    let photos: Vec<PhotoId> = waiting.iter().map(|waiting| waiting.photo).collect();
-    assert_eq!(
-        photos,
-        ids[..],
-        "what is written about them is not known yet"
-    );
-    let found = memories_catalog::Located {
-        photo: ids[0],
-        source_key: waiting[0].source_key,
-        location: None,
-        size: Some((9504, 6336)),
-        shot: Default::default(),
-        lens: None,
-        caption: None,
-    };
-    catalog.set_located(vec![found]).wait().unwrap();
-    assert_eq!(catalog.unlocated(PhotoId(0), 9).unwrap().len(), 2);
-    drop(catalog);
-    let photos = Catalog::open(&path).unwrap().snapshot().photos;
-    assert_eq!((photos.width[0], photos.height[0]), (9504, 6336));
-    // What was known of the location stays.
-    assert_eq!(photos.location, before.photos.location);
-    assert_eq!(photos.width[1], before.photos.width[1]);
-}
-
-#[test]
 fn positions_are_kept_by_an_upgrade_and_take_less_room() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("c.db");
@@ -1357,37 +1201,6 @@ fn positions_are_kept_by_an_upgrade_and_take_less_room() {
     let db = rusqlite::Connection::open(&path).unwrap();
     let left = db.query_row("SELECT count(*) FROM slot", [], |r| r.get::<_, i64>(0));
     assert_eq!(left.unwrap(), 0, "nothing stays of a photo that is gone");
-}
-
-#[test]
-fn groupings_that_were_not_used_for_long_are_forgotten() {
-    let dir = tempfile::tempdir().unwrap();
-    let catalog = Catalog::open(&dir.path().join("c.db")).unwrap();
-    let folder = catalog.add_folder("/p".into()).wait().unwrap();
-    let ids = catalog.put_photos(folder, vec![photo("a")]).wait().unwrap();
-    let save = |name: &str, day| {
-        catalog.save_slots(name.into(), vec![(ids[0], 0, 1)]);
-        catalog.save_places(name.into(), vec![1]);
-        catalog.use_layouts(vec![name.into()], day).wait().unwrap();
-    };
-    let has = |name: &str| {
-        let slots = !catalog.slots(name).unwrap().is_empty();
-        assert_eq!(slots, !catalog.places(name).unwrap().is_empty());
-        slots
-    };
-    save("old", 1000);
-    save("other", 1100);
-    // The last few stay, whatever the clock says.
-    save("wrong clock", 90_000);
-    assert!(has("old") && has("other"));
-    for i in 0..11 {
-        save(&format!("new {i}"), 1200);
-    }
-    assert!(!has("old") && has("other") && has("wrong clock"));
-    // Used again, so it is not the oldest any more.
-    save("other", 1300);
-    save("one more", 1350);
-    assert!(has("other") && has("new 0"));
 }
 
 #[test]

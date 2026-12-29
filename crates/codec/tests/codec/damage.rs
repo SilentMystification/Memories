@@ -39,7 +39,7 @@ fn good_files_pass() {
             assert_eq!(check(&file), Health::Good);
         }
     }
-    let heic = include_bytes!("data/photo.heic");
+    let heic = include_bytes!("../data/photo.heic");
     assert_eq!(check(heic), Health::Good);
 }
 

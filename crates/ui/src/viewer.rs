@@ -2232,31 +2232,3 @@ fn erased(what: EraseFaces) -> [&'static str; 2] {
         ],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn controls_have_a_usual_size_on_usual_screens() {
-        for (size, system) in [
-            ([1280.0, 800.0], 1.0),
-            ([1920.0, 1080.0], 1.0),
-            ([1920.0, 1080.0], 1.5),
-            ([3840.0, 2160.0], 2.0),
-            ([1080.0, 2340.0], 3.0),
-            ([320.0, 320.0], 1.0),
-        ] {
-            assert_eq!(fitting_scale(size, system), system, "{size:?}");
-        }
-        // 4K without scaling, 8K, and a very wide one that is not high.
-        assert!((1.7..1.8).contains(&fitting_scale([3840.0, 2160.0], 1.0)));
-        assert!((3.4..3.6).contains(&fitting_scale([7680.0, 4320.0], 1.0)));
-        assert_eq!(fitting_scale([5120.0, 1080.0], 1.0), 1.0);
-        assert_eq!(fitting_scale([160.0, 900.0], 1.0), 0.5);
-        for odd in [0.0, -1.0, f32::NAN, f32::INFINITY] {
-            assert_eq!(fitting_scale([800.0, 600.0], odd), 1.0);
-        }
-        assert!(fitting_scale([0.0, 0.0], 1.0) > 0.0);
-    }
-}

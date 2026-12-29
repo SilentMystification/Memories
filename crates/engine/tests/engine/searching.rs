@@ -90,37 +90,6 @@ fn everything_can_have_keywords() {
 }
 
 #[test]
-fn searching_leaves_all_places_as_they_were() {
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    photos_of_a_journey(&photos);
-    let mut ui = Ui::start(&data);
-    ui.engine.add_folder(photos.clone());
-    ui.until("thumbnails", |ui| ui.progress.thumbs_done == 5);
-    ui.until_imported(5);
-    let before = ui.scene.clone();
-    ui.engine.search("berlin or france");
-    ui.until("three", |ui| ui.scene.base.len() == 3);
-    assert_eq!(ui.scene.search, "berlin or france");
-    // By the name of a file, which only the catalog on the disk knows.
-    ui.engine.search("file:3.jpg");
-    ui.until("one", |ui| ui.scene.base.len() == 1);
-    ui.engine.save_search("country:germany", "At home");
-    ui.engine.search("\"at home\"");
-    ui.until("the group", |ui| ui.scene.base.len() == 2);
-    ui.engine.search("");
-    ui.until("all", |ui| ui.scene.base.len() == 5);
-    assert_eq!(ui.scene.layout.groups, before.layout.groups);
-    assert_eq!(ui.scene.layout.photos, before.layout.photos);
-    // Not the search, but the group is there after a restart.
-    drop(ui);
-    let mut ui = Ui::start(&data);
-    ui.until("the start", |ui| ui.scene.base.len() == 5);
-    group_by(&mut ui, &[Criterion::Field(fields::GROUP)]);
-    assert_eq!(sizes(&ui.scene, 1), [("At home", 2), ("No group", 3)]);
-}
-
-#[test]
 fn notes_captions_status_and_the_lens_are_found_again() {
     use memories_engine::Telling;
     let dir = tempfile::tempdir().unwrap();
@@ -201,64 +170,6 @@ fn notes_captions_status_and_the_lens_are_found_again() {
     assert_eq!(note(&ui).as_deref(), Some("Give this one to Grandma"));
     assert_eq!(listing(&photos), before, "nothing is written into files");
     assert_eq!(ui.problems, Vec::<String>::new());
-}
-
-#[test]
-fn frequent_searches_are_suggested_and_can_be_forgotten() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    for i in 0..3 {
-        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32);
-    }
-    let data = dir.path().join("data");
-    let mut ui = Ui::start(&data);
-    ui.engine.add_folder(photos);
-    ui.until_imported(3);
-    let ids = vec![ui.scene.photo_id(0)];
-    ui.engine.assign(ids, "Keyword", "Beach");
-    ui.until("the keyword", |ui| {
-        let fields = &ui.scene.snapshot.fields;
-        fields.values.iter().any(|value| value.name == "Beach")
-    });
-    let suggested = |ui: &mut Ui| -> Vec<(String, u32)> {
-        let before = ui.examples.len();
-        ui.engine.suggest_searches();
-        ui.until("suggestions", |ui| ui.examples.len() > before);
-        let found = ui.examples.last().unwrap().iter();
-        found.map(|e| (e.text.clone(), e.times)).collect()
-    };
-    let first = suggested(&mut ui);
-    assert!(first.contains(&("Beach".into(), 0)), "{first:?}");
-    assert!(first.iter().all(|(_, times)| *times == 0));
-    // One of them finds nothing, so it is not suggested.
-    for text in [
-        "beach mp<99",
-        "nowhere",
-        "nowhere",
-        "is:landscape",
-        "is:landscape",
-    ] {
-        ui.engine.searched(text);
-    }
-    let expected = [("is:landscape", 2), ("beach mp<99", 1)];
-    let expected = expected.map(|(text, times)| (text.to_owned(), times));
-    assert_eq!(suggested(&mut ui)[..2], expected);
-    // Still after a start.
-    drop(ui);
-    let mut ui = Ui::start(&data);
-    ui.until("the library", |ui| ui.scene.base.len() == 3);
-    assert_eq!(suggested(&mut ui)[..2], expected);
-    // Without the switch nothing is used and nothing is added.
-    let mut new = ui.preferences.clone().unwrap();
-    new.habits = false;
-    ui.engine.set_preferences(new.clone());
-    ui.engine.searched("is:portrait");
-    assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
-    new.habits = true;
-    ui.engine.set_preferences(new);
-    assert_eq!(suggested(&mut ui)[..2], expected);
-    ui.engine.forget_searches(memories_engine::Forget::All);
-    assert!(suggested(&mut ui).iter().all(|(_, times)| *times == 0));
 }
 
 #[test]

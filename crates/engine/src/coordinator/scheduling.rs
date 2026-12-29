@@ -34,7 +34,7 @@ impl Coordinator {
         // A folder being scanned must not be due in the past, or this would spin.
         for folder in &self.scanning {
             if let Some(at) = self.scan_at.get_mut(folder) {
-                *at = (*at).max(now + WATCH_DELAY);
+                *at = (*at).max(now + super::soon(WATCH_DELAY));
             }
         }
 
@@ -61,9 +61,7 @@ impl Coordinator {
                 self.files_in_jobs += count;
             }
         }
-        // Not in the middle of an import, and not of nothing.
-        let photos = !self.scene.snapshot.photos.id.is_empty();
-        if self.back_up_at <= now && !self.backing_up && photos && self.is_settled() {
+        if self.next_backup().is_some_and(|at| at <= now) {
             self.back_up(false);
         }
 
@@ -73,12 +71,12 @@ impl Coordinator {
 
         self.forget_emptied();
         if self.may_find_cameras() && self.cameras_at <= now {
-            self.cameras_at = now + CAMERA_INTERVAL;
+            self.cameras_at = now + super::soon(CAMERA_INTERVAL);
             let work = Work::Cameras(self.cameras.clone());
             self.looking_for_cameras = self.submit(work, Priority::Maintenance, 0).is_some();
         }
         if self.misses_drives() && self.drives_at <= now {
-            self.drives_at = now + DRIVE_INTERVAL;
+            self.drives_at = now + super::soon(DRIVE_INTERVAL);
             self.looking_for_drives = self
                 .submit(Work::Drives, Priority::Maintenance, 0)
                 .is_some();
@@ -233,7 +231,7 @@ impl Coordinator {
         }
         let waited = self
             .last_layout
-            .is_none_or(|at| at.elapsed() >= LAYOUT_INTERVAL);
+            .is_none_or(|at| at.elapsed() >= super::soon(LAYOUT_INTERVAL));
         if self.layout_needed && !self.layout_running && waited {
             self.start_layout();
         }

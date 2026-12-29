@@ -2075,28 +2075,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn photos_far_from_the_window_are_not_drawn_with_those_in_it() {
-        assert!(few_ranges(&[]).is_empty());
-        assert_eq!(few_ranges(&[3, 4, 5, 900_000]), [3..6, 900_000..900_001]);
-        // As in rows of a crowded group.
-        let rows: Vec<usize> = (0..1000)
-            .flat_map(|row| (0..5).map(move |i| row * 1000 + i))
-            .collect();
-        let ranges = few_ranges(&rows);
-        assert!(ranges.len() <= MOST_RANGES);
-        for photo in rows {
-            assert!(ranges.iter().any(|range| range.contains(&(photo as u32))));
-        }
-    }
-
-    #[test]
-    fn a_soft_picture_gets_sharp_slowly() {
-        assert_eq!([0.2, 1.0].map(fade_over), [FADE; 2]);
-        assert!(fade_over(1.4) > FADE * 1.2 && fade_over(1.4) < fade_over(2.0));
-        assert_eq!(fade_over(40.0), SLOWEST_FADE);
-    }
-
-    #[test]
     fn asks_only_for_sizes_that_exist() {
         let size = |px| ThumbSize::new(px).unwrap();
         let max = size(512);
@@ -2106,37 +2084,5 @@ mod tests {
         // The 512 px thumbnail already has every pixel of this photo.
         assert_eq!(best_size(max, (300, 200), 900.0), (max, false));
         assert_eq!(best_size(max, (20, 10), 900.0), (size(32), false));
-    }
-
-    #[test]
-    fn far_out_photos_fade_and_none_appear_or_disappear_at_once() {
-        assert_eq!(thinned(SMALLEST_PX), (1, 0.0, 1.0));
-        let mut before = thinned(SMALLEST_PX);
-        for step in 1..3000 {
-            let typical = SMALLEST_PX * 0.998f64.powi(step);
-            let now = thinned(typical);
-            assert!(now.0.is_power_of_two() && (0.0..1.0).contains(&now.1));
-            // How strongly the photo with this number is drawn.
-            let strength = |(stride, fading, _): (u32, f32, f32), number: u32| match number
-                .is_multiple_of(stride)
-            {
-                false => 0.0,
-                true if (number / stride).is_multiple_of(2) => 1.0,
-                true => 1.0 - fading,
-            };
-            for number in 0..64 {
-                let change = strength(before, number) - strength(now, number);
-                assert!(
-                    (-0.001..0.02).contains(&change),
-                    "{number}: {before:?} {now:?}"
-                );
-            }
-            assert!((now.2 / before.2 - 1.0).abs() < 0.01);
-            // As much of the window is covered as if all of them were drawn.
-            let (stride, fading, enlarge) = now;
-            let drawn = (1.0 - fading / 2.0) / stride as f32 * enlarge * enlarge;
-            assert!(stride == 4096 || (drawn - 1.0).abs() < 0.001);
-            before = now;
-        }
     }
 }

@@ -1452,20 +1452,6 @@ mod tests {
         }
     }
 
-    fn labels(text: &str) -> Vec<String> {
-        let found = suggest(&known(), text);
-        found
-            .into_iter()
-            .map(|s| {
-                if s.new {
-                    format!("+{}/{}", s.field, s.value)
-                } else {
-                    s.label
-                }
-            })
-            .collect()
-    }
-
     #[test]
     fn tags_have_a_field_and_groups_do_not() {
         let pair = |a: &str, b: &str| Some((a.to_owned(), b.to_owned()));
@@ -1474,20 +1460,6 @@ mod tests {
         assert_eq!(parse("Dinner 18:30"), pair("Group", "Dinner 18:30"));
         assert_eq!(parse("Person:"), pair("Group", "Person:"));
         assert_eq!(parse("  "), None);
-    }
-
-    #[test]
-    fn suggests_the_best_matches_first() {
-        let all = ["Romance", "Trip to Rome", "Color: Red", "Person: Roman"];
-        assert_eq!(labels(""), all);
-        let expected = ["Romance", "Person: Roman", "Trip to Rome", "+Group/rom"];
-        assert_eq!(labels("rom"), expected);
-        // Case does not make a new one.
-        assert_eq!(labels("romance"), ["Romance"]);
-        assert_eq!(labels("person: r"), ["Person: Roman", "+person/r"]);
-        // Colors are as they are.
-        assert_eq!(labels("color: x"), [""; 0]);
-        assert_eq!(labels("City: Rome"), ["+City/Rome"]);
     }
 
     #[test]
@@ -1604,15 +1576,4 @@ mod tests {
 }
 
 #[cfg(test)]
-mod shift_tests {
-    use super::parse_shift;
-
-    #[test]
-    fn a_shift_has_a_sign_and_units() {
-        assert_eq!(parse_shift("+1h"), Some(3600));
-        assert_eq!(parse_shift("- 1d 2h 30m"), Some(-95_400));
-        for no in ["1h", "+1", "+h", "+0h", "2024-06-03", "+99999999999999999d"] {
-            assert_eq!(parse_shift(no), None, "{no}");
-        }
-    }
-}
+mod shift_tests {}

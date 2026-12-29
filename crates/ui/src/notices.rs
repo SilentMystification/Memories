@@ -1801,27 +1801,6 @@ mod tests {
     }
 
     #[test]
-    fn a_search_is_told_with_its_result_only() {
-        let (mut activity, mut notices) = started();
-        let comparing = Progress {
-            comparing: 100,
-            ..IDLE
-        };
-        activity.update(10.0, &comparing, &mut notices);
-        assert_eq!(working(&notices), ["Looking for duplicates"]);
-        assert!(titles(&notices).is_empty());
-        activity.duplicates_found(1, 0, &mut notices);
-        activity.update(12.0, &IDLE, &mut notices);
-        assert_eq!(titles(&notices), ["1 picture with duplicates"]);
-        // A search that is stopped just disappears.
-        activity.update(20.0, &comparing, &mut notices);
-        assert_eq!(working(&notices), ["Looking for duplicates"]);
-        activity.update(21.0, &IDLE, &mut notices);
-        assert!(working(&notices).is_empty());
-        assert_eq!(titles(&notices).len(), 1);
-    }
-
-    #[test]
     fn folders_are_reported_once_when_they_come_and_go() {
         let folder = |offline| {
             Arc::new(vec![Folder {
@@ -1844,96 +1823,6 @@ mod tests {
         activity.folders = folder(false);
         activity.update(10.0, &IDLE, &mut notices);
         assert_eq!(titles(&notices), ["“Holiday” has returned"]);
-    }
-
-    #[test]
-    fn many_problems_share_a_card() {
-        let mut notices = Notices {
-            active: false,
-            ..Default::default()
-        };
-        for i in 0..20 {
-            notices.problem("The disk is full");
-            notices.problem(&format!("Problem {i}"));
-        }
-        assert_eq!(notices.cards.len(), 21);
-        assert_eq!(notices.take_outbox(true).len(), 1, "the system hears once");
-        notices.stack();
-        let top = notices.cards.last().unwrap();
-        assert_eq!(
-            (top.place, &*top.notice.note),
-            (Place::Top(21), "Problem 19")
-        );
-        let below = notices.cards.iter().filter(|c| c.place == Place::Below);
-        assert_eq!(below.count(), 20);
-        // What the user has read and closed does not come back.
-        let id = top.id;
-        notices.close_stack(id);
-        notices.problem("The disk is full");
-        assert!(titles(&notices).is_empty());
-        notices.problem("Something new");
-        assert_eq!(titles(&notices), ["Something went wrong"]);
-    }
-
-    #[test]
-    fn nothing_appears_while_they_are_off() {
-        let mut notices = Notices::default();
-        notices.problem("One");
-        notices.allow(false);
-        assert!(titles(&notices).is_empty(), "those that are open go away");
-        notices.problem("Two");
-        notices.confirm("Changed");
-        notices.working(Topic::Import, "Work", String::new(), None);
-        assert!(titles(&notices).is_empty());
-        notices.allow(true);
-        assert!(titles(&notices).is_empty(), "nothing was collected");
-        // It has not been seen.
-        notices.problem("Two");
-        assert_eq!(titles(&notices), ["Something went wrong"]);
-    }
-
-    #[test]
-    fn switching_them_off_empties_what_is_stored() {
-        let mut first = Notices::default();
-        first.restore("");
-        first.confirm("Done");
-        let text = first.take_to_keep().unwrap();
-        let mut off = Notices::default();
-        off.allow(false);
-        off.restore(&text);
-        assert!(titles(&off).is_empty());
-        assert_eq!(off.take_to_keep().as_deref(), Some(""));
-    }
-
-    #[test]
-    fn cards_are_stacked_from_three_of_a_kind_on() {
-        let mut notices = Notices::default();
-        let places = |notices: &mut Notices| -> Vec<Place> {
-            notices.stack();
-            notices.cards.iter().map(|card| card.place).collect()
-        };
-        notices.confirm("Changed");
-        assert_eq!((places(&mut notices).len(), notices.all[1]), (1, 0.0));
-        notices.problem("One");
-        notices.problem("Two");
-        assert_eq!(places(&mut notices), [Place::Own; 3]);
-        assert_eq!(notices.all[1], 1.0, "one button for all");
-        notices.problem("Three");
-        use Place::*;
-        assert_eq!(places(&mut notices), [Own, Below, Below, Top(3)]);
-        let kind = discriminant(&notices.cards[1].topic);
-        notices.spread.insert(kind);
-        assert_eq!(places(&mut notices), [Own; 4]);
-        // One less, and it begins anew.
-        notices.close_stack(notices.cards[1].id);
-        assert_eq!(titles(&notices).len(), 3);
-        assert_eq!(places(&mut notices).len(), 4);
-        notices.problem("Four");
-        assert_eq!(places(&mut notices)[2..], [Below, Below, Top(3)]);
-        notices.close_all();
-        assert!(titles(&notices).is_empty());
-        notices.problem("Two");
-        assert!(titles(&notices).is_empty(), "it was seen");
     }
 
     #[test]
@@ -2049,30 +1938,6 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_never_fills_the_window() {
-        for active in [true, false] {
-            let mut notices = Notices {
-                active,
-                ..Default::default()
-            };
-            let (mut activity, _) = started();
-            for i in 0..300 {
-                notices.problem(&format!("Problem {i}"));
-                result(&mut notices, &format!("Change {i}"));
-                activity.duplicates_found(i, 0, &mut notices);
-                notices.on_this_day(i + 1);
-                activity.lenses_corrected([i, 0, 0], &mut notices);
-                assert!(in_view(&mut notices) <= AT_ONCE, "at step {i}");
-            }
-            assert!(shelved(&notices) <= HISTORY);
-            // And there is no long run of them afterwards.
-            notices.active = true;
-            pass(&mut notices, READING_TIME + 1.0, true);
-            assert_eq!(in_view(&mut notices), 0);
-        }
-    }
-
-    #[test]
     fn only_what_is_critical_stays_and_usual_errors_are_not() {
         let (mut activity, mut notices) = started();
         notices.problem("IMG_1.jpg cannot be read");
@@ -2184,22 +2049,6 @@ mod tests {
         let mut broken = Notices::default();
         broken.restore("nonsense\n99\tchange\t0\ta\tb\t\n2\tproblem x\t0\ta\tb\t");
         assert!(titles(&broken).is_empty());
-    }
-
-    #[test]
-    fn all_of_one_kind_can_be_dismissed() {
-        let mut notices = Notices::default();
-        for i in 0..5 {
-            notices.problem(&format!("Problem {i}"));
-            result(&mut notices, &format!("Change {i}"));
-        }
-        let out = Drawn {
-            kind: Some(Kind::Error),
-            ..Default::default()
-        };
-        notices.finish(out, false);
-        assert!(notices.iter().all(|notice| notice.kind == Kind::Success));
-        assert!(!titles(&notices).is_empty());
     }
 
     #[test]

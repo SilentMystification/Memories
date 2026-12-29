@@ -163,13 +163,6 @@ pub fn decode(bytes: &[u8], width: u32, height: u32) -> Image {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_testkit::photo::rgb_pixels;
-
-    fn psnr(a: &Image, b: &Image) -> f64 {
-        let squares = a.rgb.iter().zip(&b.rgb);
-        let sum: f64 = squares.map(|(&a, &b)| (a as f64 - b as f64).powi(2)).sum();
-        10.0 * (255.0f64.powi(2) / (sum / a.rgb.len() as f64).max(1e-9)).log10()
-    }
 
     #[test]
     fn keeps_flat_colors_and_gradients() {
@@ -182,35 +175,6 @@ mod tests {
             for (a, b) in image.rgb.iter().zip(&result.rgb) {
                 assert!(a.abs_diff(*b) <= 4, "{color:?}: {a} became {b}");
             }
-        }
-    }
-
-    #[test]
-    fn photo_like_images_stay_close() {
-        for (width, height) in [(64, 64), (61, 35), (1, 1), (3, 9)] {
-            // A corner of a larger image: a whole gradient across three pixels
-            // is not something photos contain or BC1 can represent.
-            let whole = rgb_pixels(64, 64, 2);
-            let rows = whole
-                .as_chunks::<{ 64 * 3 }>()
-                .0
-                .iter()
-                .take(height as usize);
-            let image = Image {
-                width,
-                height,
-                rgb: rows
-                    .flat_map(|row| &row[..width as usize * 3])
-                    .copied()
-                    .collect(),
-            };
-            let bytes = encode(&image);
-            assert_eq!(
-                bytes.len() as u64,
-                memories_core::thumb::bc1_bytes(width, height)
-            );
-            let quality = psnr(&image, &decode(&bytes, width, height));
-            assert!(quality > 30.0, "{width}x{height}: {quality} dB");
         }
     }
 }

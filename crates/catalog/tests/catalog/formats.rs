@@ -6,7 +6,7 @@
 //! new number, write the library of the new one with
 //!
 //! ```text
-//! cargo test -p memories-catalog --test formats a_library_is_written -- --ignored
+//! cargo test -p memories-catalog --test catalog a_library_is_written -- --ignored
 //! ```
 //!
 //! and check below what is new in it. After a release with it, it goes into `RELEASED`.

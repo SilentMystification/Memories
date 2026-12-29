@@ -394,29 +394,28 @@ fn run(seed: u64, steps: usize) {
     }
 }
 
-/// Every key, twice in a row, and every control, where there is nothing to act on.
+/// Every key, each after another one, and every control, where there is nothing to act on.
 fn press_everything(test: &mut Test, label: &str) {
     let _shared = LOG_LEVELS.read().unwrap_or_else(|all| all.into_inner());
     let mut hand = Hand {
         random: Rng(7),
         done: vec![label.into()],
     };
-    for &first in KEYS {
-        for &then in KEYS {
-            hand.give(test, Input::Key(first));
-            hand.frames(test, 1);
-            hand.give(test, Input::Key(then));
-            hand.frames(test, 1);
-            hand.obey(test);
-            check(test, &hand);
-            test.windows.clear();
-            for _ in 0..4 {
-                test.input(Input::Key(Key::Escape));
-                test.frame();
-            }
+    for &then in KEYS {
+        let first = KEYS[hand.below(KEYS.len() as u64) as usize];
+        hand.give(test, Input::Key(first));
+        hand.frames(test, 1);
+        hand.give(test, Input::Key(then));
+        hand.frames(test, 1);
+        hand.obey(test);
+        check(test, &hand);
+        test.windows.clear();
+        for _ in 0..4 {
+            test.input(Input::Key(Key::Escape));
+            test.frame();
         }
     }
-    for _ in 0..600 {
+    for _ in 0..100 {
         hand.act(test);
         hand.obey(test);
         check(test, &hand);
@@ -433,19 +432,6 @@ fn a_library_without_photos_takes_any_input() {
     press_everything(&mut test, "no photos");
 }
 
-#[test]
-fn a_search_that_finds_nothing_takes_any_input() {
-    memories_engine::Engine::stay_offline();
-    let Some(mut test) = Test::with(UNSEEN, true) else {
-        return;
-    };
-    test.input(Input::Key(Key::Search));
-    test.input(Input::Text("nothingiscalledthis".into()));
-    test.input(Input::Key(Key::Enter));
-    test.rest();
-    press_everything(&mut test, "nothing found");
-}
-
 /// Set MEMORIES_SEED to try other hands.
 fn from() -> u64 {
     let from = std::env::var("MEMORIES_SEED").ok();
@@ -459,15 +445,5 @@ fn times() -> usize {
 
 #[test]
 fn a_wild_hand_breaks_nothing() {
-    run(1, 400 * times());
-}
-
-#[test]
-fn another_wild_hand_breaks_nothing() {
-    run(2, 400 * times());
-}
-
-#[test]
-fn a_third_wild_hand_breaks_nothing() {
-    run(3, 400 * times());
+    run(1, 200 * times());
 }

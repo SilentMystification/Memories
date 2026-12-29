@@ -9,7 +9,7 @@
 //! their places. `DETAILS=1` shows what took the time, and `LIMITS=1` ends with an error if
 //! something took much longer than it should on the cloud machine with a million photos.
 
-#[path = "../../engine/tests/large/library.rs"]
+#[path = "large_library/library.rs"]
 mod library;
 
 use memories_catalog::backup::CATALOG;

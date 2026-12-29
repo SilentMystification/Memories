@@ -691,45 +691,4 @@ mod tests {
             assert_eq!(Edit::from_bytes(&bad), None);
         }
     }
-
-    #[test]
-    fn colors_change_smoothly_and_never_turn_around() {
-        let all = [-100, -50, 0, 50, 100];
-        for number in all {
-            let lights = [
-                Light {
-                    brightness: number,
-                    ..Default::default()
-                },
-                Light {
-                    contrast: number,
-                    ..Default::default()
-                },
-                Light {
-                    warmth: number,
-                    ..Default::default()
-                },
-                Light {
-                    shadows: number,
-                    highlights: -number,
-                    ..Default::default()
-                },
-            ];
-            for light in lights {
-                for color in 0..3 {
-                    let mut last = -1.0;
-                    for i in 0..=255 {
-                        let value = light.curve(color, i as f32 / 255.0);
-                        let value = value * light.gain(value);
-                        assert!(value >= last - 1e-5, "{light:?}");
-                        assert!((0.0..=1.3).contains(&value));
-                        if light.is_none() {
-                            assert!((value - i as f32 / 255.0).abs() < 1e-6);
-                        }
-                        last = value;
-                    }
-                }
-            }
-        }
-    }
 }

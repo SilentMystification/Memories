@@ -277,40 +277,6 @@ fn everything_stays_about_where_it_is() {
 }
 
 #[test]
-fn copies_leave_no_gaps() {
-    let library = Library::new(2_000);
-    let old = library.layout(2_000, &[], &[]);
-    let mut saved = old.new_slots.clone();
-    saved.sort_unstable();
-    // As after an import of a folder and its backup.
-    let (some, copies): (Vec<u32>, Vec<u32>) = (0..2_000).partition(|i| i % 5 < 2);
-    let arrange = |saved: &[Slot]| {
-        let photos = Photos {
-            copies: &copies,
-            ..library.photos(2_000)
-        };
-        layout(photos, &some, &[], saved, &Places::new(), 1.0)
-    };
-    let new = arrange(&saved);
-    check(&library, &new, 800);
-    let fresh = arrange(&[]);
-    assert!(new.groups[0].radius <= fresh.groups[0].radius * 1.06);
-    assert!(new.groups[0].radius < old.groups[0].radius * 0.7);
-    // Only the outermost have moved, into the gaps.
-    let slot = |photo| saved.iter().find(|s| s.photo == photo).unwrap().slot;
-    let outside = some
-        .iter()
-        .filter(|&&i| slot(library.id[i as usize]) >= 800);
-    assert_eq!(new.new_slots.len(), outside.count());
-    // And nothing moves the next time.
-    let moved: HashSet<PhotoId> = new.new_slots.iter().map(|s| s.photo).collect();
-    saved.retain(|s| !moved.contains(&s.photo));
-    saved.extend(&new.new_slots);
-    saved.sort_unstable();
-    assert!(arrange(&saved).new_slots.is_empty());
-}
-
-#[test]
 fn colliding_and_extreme_slots_are_repaired() {
     let library = Library::new(100);
     let saved: Vec<_> = library
@@ -547,61 +513,6 @@ fn check_shapes(library: &Library, layout: &Layout, spacing: f64) {
     }
 }
 
-#[test]
-fn photos_come_closer_without_overlapping_and_stay_about_where_they_are() {
-    const COUNT: usize = 20_000;
-    let library = Library::new(COUNT);
-    for criteria in [&[][..], &[Day], &[Device, Day]] {
-        let usual = library.layout(COUNT, criteria, &[]);
-        let mut last = f64::MAX;
-        for spacing in [1.2, 0.9, 0.8, 0.7, 0.65] {
-            let start = Instant::now();
-            let result = library.spaced(COUNT, criteria, &[], spacing);
-            let took = start.elapsed();
-            check_places(&result);
-            check_shapes(&library, &result, spacing);
-            let radius = result.groups[0].radius;
-            // Groups grow in steps, so two settings can come out alike.
-            assert!(radius <= last * 1.01, "{radius} at {spacing}");
-            last = radius;
-            let share = radius / usual.groups[0].radius;
-            let (old, new) = (offsets(&library, &usual), offsets(&library, &result));
-            let mut away: Vec<f64> = Vec::new();
-            for (i, group) in result.groups.iter().enumerate() {
-                if result.is_leaf(i as u32) {
-                    let photos = group.photos.start as usize..group.photos.end as usize;
-                    let ids = result.photos[photos].iter();
-                    let ids = ids.map(|p| library.id[p.row as usize]);
-                    let closer = |(x, y): (f64, f64)| (x * spacing, y * spacing);
-                    let pairs: Vec<_> = ids.map(|id| (closer(old[&id]), new[&id])).collect();
-                    away.extend(moved_among(&pairs));
-                }
-            }
-            away.sort_by(f64::total_cmp);
-            let [half, most, all] = [COUNT / 2, COUNT * 99 / 100, COUNT - 1].map(|i| away[i]);
-            println!(
-                "{} {spacing}: radius {share:.2}, away {half:.2} {most:.2} {all:.2}, {took:?}",
-                layout_name(criteria)
-            );
-            // In photos. The user finds them by where they are. The closest setting
-            // leaves hardly any room, so more of them have to give way.
-            let limits = if spacing < 0.7 {
-                [0.7, 1.9]
-            } else {
-                [0.5, 1.5]
-            };
-            assert!(half < limits[0] && most < limits[1] && all < 5.0);
-            // Adding photos moves none of those that are there.
-            let some = library.spaced(COUNT / 2, criteria, &[], spacing);
-            let mut saved = some.new_slots.clone();
-            saved.sort_unstable();
-            let more = library.spaced(COUNT, criteria, &saved, spacing);
-            assert_kept(&library, &some, &more);
-        }
-        assert!(last < 0.8 * usual.groups[0].radius, "much closer");
-    }
-}
-
 /// Run with: cargo test --release -p memories-cluster -- --ignored --nocapture
 #[test]
 #[ignore = "measurement"]
@@ -616,28 +527,4 @@ fn measure_a_million_photos_close_together() {
             println!("{} at {spacing}: {took:?}", layout_name(criteria));
         }
     }
-}
-
-/// Several processors at once, in whatever order, make the same picture.
-#[test]
-fn the_order_of_the_work_changes_nothing() {
-    let library = Library::new(3000);
-    let criteria = [Criterion::Year, Criterion::Day];
-    let photos = || library.photos(3000);
-    let shown: Vec<u32> = (0..3000).collect();
-    let places = Default::default();
-    let backwards: memories_cluster::Run = &|count, run| {
-        std::thread::scope(|threads| {
-            for part in 0..3 {
-                threads.spawn(move || {
-                    let own = (0..count).rev().filter(|i| i % 3 == part);
-                    own.for_each(run);
-                });
-            }
-        });
-    };
-    let one = memories_cluster::layout(photos(), &shown, &criteria, &[], &places, 1.0);
-    let other =
-        memories_cluster::layout_with(photos(), &shown, &criteria, &[], &places, 1.0, backwards);
-    assert!(one.groups.len() > 10 && one == other);
 }

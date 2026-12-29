@@ -908,22 +908,6 @@ mod tests {
     }
 
     #[test]
-    fn who_walks_through_is_there_once() {
-        let nobody = [-2.0, 0.0, 2.0].map(|steps| shot(steps, [0.0; 2], 0.0, NOBODY));
-        let walking = [(-2.0, 0.1), (0.0, 0.25), (2.0, 0.4)]
-            .map(|(steps, subject)| shot(steps, [0.0; 2], 0.0, subject));
-        let out = fuse(&walking, 1, &alone).unwrap();
-        let without = fuse(&nobody, 1, &alone).unwrap();
-        let at = |image: &Image, x: f32| part(image, [x - 0.02, 0.85, x + 0.02, 0.95]).0;
-        // Where they were in the others, it looks like without them.
-        for x in [0.1, 0.4] {
-            let (with, without) = (at(&out, x), at(&without, x));
-            assert!((with - without).abs() < 25.0, "{x}: {with} {without}");
-        }
-        assert!((at(&out, 0.25) - at(&walking[1], 0.25)).abs() < 40.0);
-    }
-
-    #[test]
     fn other_photos_are_refused() {
         let one = shot(0.0, [0.0; 2], 0.0, NOBODY);
         let mut other = one.clone();

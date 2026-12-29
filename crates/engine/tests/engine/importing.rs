@@ -196,39 +196,6 @@ fn photos_are_copied_and_moved_into_the_library() {
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
 }
 
-/// A layout lists the photos without thumbnails. Some get theirs before it is ready.
-#[test]
-fn every_thumbnail_is_made_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    for i in 0..200 {
-        write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 28);
-    }
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.until("start", |ui| ui.preferences.is_some());
-    let mut preferences = ui.preferences.clone().unwrap();
-    ui.engine.add_folder(photos);
-    // Arranges them all the time.
-    let mut spacing = 100;
-    let start = Instant::now();
-    while ui.scene.base.len() < 200 || !ui.progress.is_idle() {
-        assert!(
-            start.elapsed() < Duration::from_secs(60),
-            "{:?}",
-            ui.progress
-        );
-        spacing = if spacing == 100 { 110 } else { 100 };
-        preferences.spacing = spacing;
-        ui.engine.set_preferences(preferences.clone());
-        let step = Instant::now();
-        ui.until("a moment", |_| step.elapsed().as_millis() >= 5);
-    }
-    // The last report may be older than the last thumbnail.
-    ui.until("all", |ui| ui.progress.thumbs_done >= 200);
-    ui.until_imported(200);
-    assert_eq!(ui.progress.thumbs_done, 200);
-}
-
 #[test]
 fn follows_changes_on_disk() {
     let dir = tempfile::tempdir().unwrap();
@@ -369,9 +336,7 @@ fn files_of_every_kind_do_no_harm() {
     ui.until("thumbnails", |ui| {
         ui.progress.thumbs_done >= good && ui.progress.is_idle()
     });
-    ui.until("rest", |ui| ui.progress.is_idle());
-    std::thread::sleep(Duration::from_millis(700));
-    ui.until("rest", |ui| ui.progress.is_idle());
+    ui.settle();
     assert_eq!(ui.scene.base.len(), good, "{:?}", ui.progress);
     assert!(ui.progress.failed >= 4, "{:?}", ui.progress);
     for photo in ui.scene.base.iter() {
@@ -719,135 +684,6 @@ fn what_the_user_looks_at_is_made_first() {
 }
 
 #[test]
-fn thumbnails_come_from_the_small_picture_in_the_file() {
-    use memories_testkit::photo::{mpo, Views};
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    fs::create_dir(&photos).unwrap();
-    let sized = |seed, width, height| {
-        jpeg(&JpegSpec {
-            width,
-            height,
-            seed,
-            ..Default::default()
-        })
-    };
-    // Another picture, so that the test can tell which was used.
-    let (own, other) = (sized(3, 2700, 1800), sized(9, 1620, 1080));
-    let cropped = sized(3, 2400, 1600);
-    let files = [
-        ("a.jpg", mpo(&[own.clone(), other.clone()], Views::Smaller)),
-        // As after a crop by a program that kept the list.
-        (
-            "b.jpg",
-            mpo(&[cropped.clone(), sized(9, 1920, 1080)], Views::Smaller),
-        ),
-    ];
-    for (name, file) in &files {
-        fs::write(photos.join(name), file).unwrap();
-    }
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos.clone());
-    ui.until("the thumbnails", |ui| ui.progress.thumbs_done == 2);
-    ui.until_imported(2);
-    let size = ThumbSize::new(256).unwrap();
-    let scene = ui.scene.clone();
-    let id = |width| {
-        let found = (0..2).find(|&index| scene.photo_size(index).0 == width);
-        scene.photo_id(found.unwrap())
-    };
-    let [a, b] = [2700, 2400].map(id);
-    ui.engine
-        .want([a, b].map(|id| want(id, Source::Thumb(size))).to_vec());
-    ui.until("images", |ui| ui.thumbs.len() == 2);
-    let expect = |file: &[u8]| {
-        let image = memories_codec::image::decode(file).unwrap();
-        image.shrunk(256, ui.thumbs[&a].height)
-    };
-    let (own, other, cropped) = (expect(&own), expect(&other), expect(&cropped));
-    for (id, right, wrong) in [(a, &other, &own), (b, &cropped, &other)] {
-        let thumb = &ui.thumbs[&id];
-        let shown = memories_codec::bc1::decode(&thumb.bc1, thumb.width, thumb.height);
-        let far = |image| memories_duplicates::difference(&shown, image).0;
-        assert!(
-            far(right) * 3.0 < far(wrong),
-            "{} {}",
-            far(right),
-            far(wrong)
-        );
-    }
-    // The photo itself is what opens.
-    ui.engine.want(vec![want(a, Source::Original(2700))]);
-    ui.until("the photo", |ui| !ui.originals.is_empty());
-    assert_eq!(
-        (ui.originals[0].width, ui.originals[0].height),
-        (2700, 1800)
-    );
-}
-
-#[test]
-fn each_import_has_a_number_that_can_be_searched_for() {
-    use memories_engine::{Came, Import};
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    write_photo(&photos.join("a/0.jpg"), 0, 1);
-    write_photo(&photos.join("b/1.jpg"), 1, 2);
-    let mut ui = Ui::start(&data);
-    // Two folders at once are one import.
-    ui.engine.add_folder(photos.join("a"));
-    ui.engine.add_folder(photos.join("b"));
-    ui.until("the import", |ui| ui.progress.thumbs_done == 2);
-    ui.until_imported(2);
-    let all = |ui: &Ui| -> Vec<Import> { ui.scene.snapshot.imports.to_vec() };
-    assert_eq!(all(&ui).len(), 1);
-    assert_eq!((all(&ui)[0].id, all(&ui)[0].came), (1, Came::Added));
-    assert_eq!(ui.scene.snapshot.photos.import.to_vec(), [1, 1]);
-
-    // Copied into the library.
-    let (from, into) = (dir.path().join("card"), dir.path().join("library"));
-    write_photo(&from.join("2.jpg"), 2, 3);
-    ui.engine.bring(vec![from], Bring::Copy, into);
-    ui.until("the copy", |ui| ui.scene.snapshot.photos.import.len() == 3);
-    ui.until_imported(3);
-    assert_eq!(all(&ui)[1].came, Came::Copied);
-
-    // Found later, and a changed file stays where it was.
-    std::thread::sleep(Duration::from_millis(1100));
-    write_photo(&photos.join("a/3.jpg"), 3, 4);
-    write_photo(&photos.join("a/0.jpg"), 5, 4);
-    ui.engine.rescan();
-    ui.until("the new one", |ui| ui.scene.snapshot.imports.len() == 3);
-    ui.until_imported(4);
-    let imports = ui.scene.snapshot.photos.import.to_vec();
-    assert_eq!(imports, [1, 1, 2, 3]);
-    assert_eq!(all(&ui)[2].came, Came::Found);
-
-    for (text, count) in [
-        ("import:1", 2),
-        ("import:2..3", 2),
-        ("import:last", 1),
-        ("import:none", 0),
-        ("import:1999", 0),
-        ("import:2020..", 4),
-    ] {
-        ui.engine.search(text);
-        ui.until(text, |ui| ui.scene.search == text);
-        assert_eq!(ui.scene.base.len(), count, "{text}");
-    }
-    ui.engine.search("");
-    ui.until("all", |ui| ui.scene.search.is_empty());
-    group_by(&mut ui, &[Criterion::Import]);
-    ui.until("the groups", |ui| ui.scene.labels.len() == 4);
-    assert!(ui.scene.labels[1..]
-        .iter()
-        .all(|label| label.starts_with("Import ")));
-    drop(ui);
-    let mut ui = Ui::start(&data);
-    ui.until_imported(4);
-    assert_eq!(ui.scene.snapshot.photos.import.to_vec(), imports);
-}
-
-#[test]
 fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
     use memories_engine::{overview, Telling};
     let dir = tempfile::tempdir().unwrap();
@@ -943,6 +779,9 @@ fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
     assert_eq!(listing(&photos), before, "the files stay as they were");
 }
 
+/// Several looks for cameras, which come every 0.3 s here.
+const WHILE: Duration = Duration::from_millis(1500);
+
 #[test]
 fn cameras_are_offered_once_and_copied_as_the_user_said() {
     let dir = tempfile::tempdir().unwrap();
@@ -974,10 +813,10 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     ui.until("it is gone", |ui| ui.cameras.is_empty());
     disks.plug("card", "drawer", "f");
     let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    ui.until("a while", |_| start.elapsed() > WHILE);
     assert!(ui.cameras.is_empty());
     disks.plug("card", "f", "drawer");
-    ui.until("a while", |_| start.elapsed() > Duration::from_secs(12));
+    ui.until("a while", |_| start.elapsed() > 2 * WHILE);
 
     // From now on always. What was removed from the library does not come back.
     let copy = library.join("DCIM/100MSDCF/DSC00001.jpg");
@@ -1003,7 +842,7 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     write_photo(&card(10), 10, 1);
     // Until it is noticed that it is gone.
     let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > Duration::from_secs(4));
+    ui.until("a while", |_| start.elapsed() > WHILE);
     disks.plug("card", "drawer", "g");
     ui.until("copied by itself again", |ui| ui.brought.len() == 3);
     let names: Vec<String> = listing(&library)
@@ -1022,7 +861,7 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     ui.engine.set_preferences(preferences);
     disks.plug("phone", "drawer2", "h");
     let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    ui.until("a while", |_| start.elapsed() > WHILE);
     assert!(ui.cameras.is_empty() && ui.brought.len() == 3);
 }
 
@@ -1070,7 +909,7 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
     ui.until("it is gone", |ui| ui.cameras.is_empty());
     phone.there.store(true, SeqCst);
     let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > Duration::from_secs(8));
+    ui.until("a while", |_| start.elapsed() > WHILE);
     assert!(ui.cameras.is_empty(), "{:?}", ui.cameras);
     // Looked for by hand, it is there with nothing new on it.
     ui.engine.find_devices();

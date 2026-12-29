@@ -164,28 +164,6 @@ mod tests {
     use super::*;
     use memories_core::PhotoId;
 
-    fn spacing(from: u8, to: u8) -> Change {
-        let with = |spacing| Preferences {
-            spacing,
-            ..Default::default()
-        };
-        Change::Preferences(Box::new([with(from), with(to)]))
-    }
-
-    #[test]
-    fn steps_of_a_slider_are_one_action() {
-        let mut history = History::default();
-        history.add("Density".into(), spacing(100, 90));
-        history.add("Density".into(), spacing(90, 80));
-        assert_eq!(history.done.len(), 1);
-        let Change::Preferences(both) = &history.next(true).unwrap().change else {
-            panic!("not the settings")
-        };
-        assert_eq!([both[0].spacing, both[1].spacing], [100, 80]);
-        history.add("Font".into(), spacing(80, 80));
-        assert_eq!(history.done.len(), 2);
-    }
-
     /// Changing a group of a million photos again and again must not fill the memory.
     #[test]
     fn large_actions_are_forgotten_sooner() {

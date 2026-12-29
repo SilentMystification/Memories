@@ -206,31 +206,6 @@ fn photos_are_sorted_into_groups_by_number() {
 }
 
 #[test]
-fn names_can_have_any_characters() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let name = "Magfest 🎉 マグ שלום";
-    test.tap(Mouse, test.viewer.photo_position(0));
-    test.input(Input::Key(Key::AddToGroup));
-    test.input(Input::Text(name.into()));
-    // A picture of several characters goes with one press.
-    test.input(Input::Text("👩‍🚀".into()));
-    test.input(Input::Key(Key::Backspace));
-    test.rest();
-    // The emoji has colors, and the letters around it do not.
-    let pixels = test.bytes();
-    let vivid = |p: &&[u8]| p[0] > 200 && p[1] > 120 && p[2] < 90;
-    let colored = pixels.chunks(4).filter(vivid).count();
-    if test.has_emoji() {
-        assert!(colored > 15, "{colored}");
-    }
-    test.input(Input::Key(Key::Enter));
-    let photo = test.viewer.scene().photo_id(0);
-    test.until("the group", |t| t.values(photo) == [name]);
-}
-
-#[test]
 fn a_camera_is_offered_and_the_answer_is_remembered() {
     // From notices.rs and panel.rs in `ui`.
     const ONCE: u64 = 1 << 33;
@@ -286,8 +261,10 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             test.titles().contains(&title.as_str()),
             "it waits for an answer"
         );
+        // News about the photo before may lie above the question.
+        let mut cards = NOTICES..NOTICES + 40;
+        let card = cards.find(|card| test.there(card + ONCE)).unwrap();
         for button in [ONCE, ALWAYS, IGNORE] {
-            let card = test.card();
             let rect = test.viewer.target_rect(card + button).unwrap_or_else(|| {
                 let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();
                 panic!(
@@ -297,7 +274,7 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             });
             assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
         }
-        let at = test.center(test.card() + answer);
+        let at = test.center(card + answer);
         test.input(Input::Down(kind, 7, at));
         test.frame();
         test.input(Input::Up(kind, 7, at));

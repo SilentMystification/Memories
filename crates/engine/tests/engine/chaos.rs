@@ -25,6 +25,9 @@ struct User {
     history: [Option<String>; 2],
     /// How often the engine has told what can be undone.
     told: usize,
+    /// How often it has taken something back or done it again. It also tells what can be
+    /// undone when the memory of the computer gets short.
+    stepped: usize,
     preferences: Preferences,
     random: Rng,
     looked: u32,
@@ -48,8 +51,9 @@ impl User {
         while let Some(event) = self.engine.poll() {
             match event {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
-                Event::History { undo, redo, .. } => {
+                Event::History { undo, redo, done } => {
                     self.history = [undo, redo];
+                    self.stepped += done.is_some() as usize;
                     self.told += 1;
                 }
                 Event::Preferences(preferences) => self.preferences = *preferences,
@@ -256,12 +260,12 @@ impl User {
     }
 
     fn step(&mut self, undo: bool) {
-        let told = self.told;
+        let stepped = self.stepped;
         match undo {
             true => self.engine.undo(),
             false => self.engine.redo(),
         }
-        self.until("a step", |user| user.told > told);
+        self.until("a step", |user| user.stepped > stepped);
     }
 }
 
@@ -303,6 +307,7 @@ fn run(seed: u64, rounds: usize) {
         scene: Default::default(),
         history: Default::default(),
         told: 0,
+        stepped: 0,
         preferences: Default::default(),
         random: Rng(seed),
         looked: 0,

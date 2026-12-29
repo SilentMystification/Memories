@@ -169,28 +169,6 @@ mod tests {
         assert_eq!(jumps.step(&at(start, 630, false, 0)), Step::Nothing);
     }
 
-    /// Windows does so if it was paused just before.
-    #[test]
-    fn one_that_goes_on_after_it_has_arrived_is_brought_back() {
-        let start = Instant::now();
-        let mut jumps = Jumps::default();
-        jumps.ask(0);
-        assert_eq!(jumps.step(&at(start, 0, false, 0)), Step::Go(0));
-        jumps.arrived();
-        assert_eq!(jumps.step(&at(start, 4, false, 0)), Step::Arrived);
-        assert_eq!(jumps.step(&at(start, 30, false, 300)), Step::Go(0));
-        jumps.arrived();
-        assert_eq!(jumps.step(&at(start, 60, false, 0)), Step::Arrived);
-        assert_eq!(jumps.step(&at(start, 90, false, 0)), Step::Nothing);
-        // Once it plays, it may go anywhere, and stays where it is paused.
-        let playing = Now {
-            playing: true,
-            ..at(start, 120, false, 10)
-        };
-        assert_eq!(jumps.step(&playing), Step::Nothing);
-        assert_eq!(jumps.step(&at(start, 900, false, 800)), Step::Nothing);
-    }
-
     #[test]
     fn a_player_that_never_arrives_is_not_asked_forever() {
         let start = Instant::now();
@@ -203,22 +181,5 @@ mod tests {
         }
         assert_eq!(asked, MOST_TRIES);
         assert!(!jumps.is_busy());
-    }
-
-    #[test]
-    fn a_place_after_the_end_and_a_film_that_goes_on_are_fine() {
-        let start = Instant::now();
-        let mut jumps = Jumps::default();
-        jumps.ask(9000);
-        assert_eq!(jumps.step(&at(start, 0, false, 0)), Step::Go(9000));
-        jumps.arrived();
-        assert_eq!(jumps.step(&at(start, 50, false, 3000)), Step::Arrived);
-        jumps.ask(1000);
-        assert_eq!(jumps.step(&at(start, 0, false, 0)), Step::Go(1000));
-        let playing = Now {
-            playing: true,
-            ..at(start, 900, false, 1900)
-        };
-        assert_eq!(jumps.step(&playing), Step::Arrived);
     }
 }

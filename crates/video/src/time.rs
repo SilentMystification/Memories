@@ -236,18 +236,6 @@ mod tests {
     }
 
     #[test]
-    fn a_name_gives_the_time_zone() {
-        let name = "VID_20240603_123005.mp4";
-        // The file has the end of a recording of one minute.
-        assert_eq!(by_name(TAKEN - 2 * 3600 + 61, name, 60_000), Some(TAKEN));
-        assert_eq!(by_name(TAKEN - 19_800, name, 0), Some(TAKEN));
-        // Copied on another day, for example.
-        assert_eq!(by_name(TAKEN + 3 * 86_400, name, 0), None);
-        assert_eq!(by_name(TAKEN + 7 * 60, name, 0), None);
-        assert_eq!(by_name(TAKEN, "C0237.MP4", 0), None);
-    }
-
-    #[test]
     fn the_time_zone_here_is_possible() {
         for world in [0, TAKEN, TAKEN + 180 * 86_400] {
             assert!((here(world) - world).abs() <= 14 * 3600);

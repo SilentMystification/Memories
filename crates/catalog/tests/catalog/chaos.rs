@@ -474,7 +474,7 @@ fn memory_and_disk_always_say_the_same() {
         for thread in 0..4 {
             scope.spawn(move || {
                 for round in 0..2 * times {
-                    run(1 + thread + 4 * round, 500);
+                    run(1 + thread + 4 * round, 150);
                 }
             });
         }

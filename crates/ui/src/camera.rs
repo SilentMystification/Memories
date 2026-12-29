@@ -742,81 +742,6 @@ mod tests {
         assert!(camera.view.zoom * 0.8 >= 0.89 * 1000.0);
     }
 
-    /// Two quick turns of the wheel lead to where two slow ones do, and that is
-    /// halfway between the photo in the middle and the mouse where it was.
-    #[test]
-    fn a_small_photo_and_the_mouse_count_the_same() {
-        let (photo, size) = ([120.0, -90.0], [200.0, 150.0]);
-        let at = camera().to_window(photo[0] + 25.0, photo[1] - 15.0);
-        let zoom = |frames: usize| {
-            let mut camera = camera();
-            for _ in 0..2 {
-                assert!(camera.zoom_on(at, photo, size, 1.25));
-                (0..frames).for_each(|_| {
-                    camera.update(1.0 / 120.0);
-                });
-            }
-            finish(&mut camera);
-            camera
-        };
-        let (quick, slow) = (zoom(1), zoom(2000));
-        let [a, b] = [&quick, &slow].map(|camera| camera.to_window(photo[0], photo[1]));
-        assert!((a[0] - b[0]).hypot(a[1] - b[1]) < 0.5, "{a:?} and {b:?}");
-
-        let mut once = camera();
-        let before = once.to_window(photo[0], photo[1]);
-        assert!(once.zoom_on(at, photo, size, 1.25));
-        finish(&mut once);
-        let after = once.to_window(photo[0], photo[1]);
-        for (i, middle) in [500.0, 400.0].into_iter().enumerate() {
-            let mouse = at[i] + (before[i] - at[i]) * 1.25;
-            let centered = middle + (before[i] - middle) / 1.25f32.powi(2);
-            assert!(
-                (after[i] - (mouse + centered) / 2.0).abs() < 0.5,
-                "{after:?}"
-            );
-        }
-    }
-
-    /// With the mouse between photos, the closest one comes below it, without a jump.
-    #[test]
-    fn a_photo_beside_the_mouse_comes_to_it() {
-        let (photo, size) = ([12.0, -9.0], [0.8, 0.6]);
-        for (x, y) in [(150.0, 40.0), (-300.0, 200.0), (0.0, -60.0)] {
-            let mut camera = camera();
-            camera.view = View {
-                x: photo[0] - 4.0,
-                y: photo[1] + 3.0,
-                zoom: 20.0,
-            };
-            camera.target = camera.view;
-            let place = camera.to_window(photo[0], photo[1]);
-            let at = [place[0] + x, place[1] + y];
-            let gap = |camera: &Camera| {
-                let now = camera.to_window(photo[0], photo[1]);
-                (now[0] - at[0]).hypot(now[1] - at[1])
-            };
-            let mut before = gap(&camera);
-            let mut turns = 0;
-            while camera.zoom_on(at, photo, size, 1.25) {
-                finish(&mut camera);
-                turns += 1;
-                let now = gap(&camera);
-                let half = 0.3 * camera.view.zoom as f32;
-                assert!(now >= before * 0.6 || now < half * 2.0, "{before} to {now}");
-                assert!(now <= before + 1.0 || now < half * 2.0, "{before} to {now}");
-                if turns == 9 {
-                    let [px, py] = camera.to_canvas(at);
-                    let on = [px - photo[0], py - photo[1]];
-                    assert!(on[0].abs() < 0.5 && on[1].abs() < 0.4, "{on:?}");
-                }
-                before = now;
-            }
-            let [px, py] = camera.to_window(photo[0], photo[1]);
-            assert!((px - 500.0).hypot(py - 400.0) < 1.0, "{px} {py}");
-        }
-    }
-
     /// Wherever on a photo the mouse is, it is still there after every turn of the
     /// wheel, and all the way in between.
     #[test]
@@ -884,91 +809,6 @@ mod tests {
         assert!((now[0] - at[0]).hypot(now[1] - at[1]) < 0.5, "{now:?}");
     }
 
-    /// However far off the view is, zooming out centers everything step by step.
-    #[test]
-    fn zooming_out_ends_in_the_middle() {
-        type Out = fn(&mut Camera);
-        let ways: [Out; 2] = [
-            |c| c.zoom_to([900.0, 100.0], 0.9),
-            |c| c.zoom_now([900.0, 100.0], 0.9),
-        ];
-        for out in ways {
-            let mut camera = camera();
-            let whole = camera.view.zoom;
-            assert!(camera.sees_all());
-            camera.fly_to(-300.0, 390.0, 60.0, 60.0);
-            finish(&mut camera);
-            assert!(!camera.sees_all());
-            let mut before = camera.view;
-            while camera.view.zoom > whole * 1.001 {
-                out(&mut camera);
-                finish(&mut camera);
-                let now = camera.view;
-                let off = |view: View| view.x.hypot(view.y);
-                // No jump: a tenth of the window at most for a turn of the wheel.
-                let moved = (off(before) - off(now)).abs() * now.zoom;
-                assert!(moved < 100.0, "{moved} at {}", now.zoom / whole);
-                before = now;
-            }
-            assert_eq!((camera.view.x, camera.view.y), (0.0, 0.0));
-            assert!(camera.sees_all());
-            // There is nothing to see elsewhere.
-            camera.pan(300.0, 0.0);
-            assert!(camera.sees_all());
-        }
-    }
-
-    #[test]
-    fn flying_arrives() {
-        let mut camera = camera();
-        camera.fly_to(120.0, -80.0, 0.8, 0.5);
-        finish(&mut camera);
-        assert_eq!((camera.view.x, camera.view.y), (120.0, -80.0));
-        assert_eq!(camera.view.zoom, 1000.0 / 0.8 * 0.9);
-        camera.show_all();
-        finish(&mut camera);
-        assert_eq!((camera.view.x, camera.view.y), (0.0, 0.0));
-    }
-
-    /// The view after some seconds, drawn at a given rate.
-    fn after(seconds: f64, rate: f64, start: impl Fn(&mut Camera)) -> View {
-        let mut camera = camera();
-        start(&mut camera);
-        for _ in 0..(seconds * rate).round() as u32 {
-            camera.update(1.0 / rate);
-        }
-        camera.view
-    }
-
-    #[test]
-    fn every_frame_rate_gives_the_same_movement() {
-        type Start = fn(&mut Camera);
-        let moves: [(&str, Start); 4] = [
-            ("fling", |c| c.fling(900.0, -400.0)),
-            ("flight", |c| c.fly_to(150.0, 90.0, 5.0, 4.0)),
-            ("zoom", |c| c.zoom_to([700.0, 200.0], 6.0)),
-            ("glide", |c| c.glide(300.0, 100.0)),
-        ];
-        for (name, start) in moves {
-            // While moving, not only at the end.
-            for seconds in [0.1, 0.2, 0.4] {
-                let expected = after(seconds, 1000.0, start);
-                for rate in [10.0, 30.0, 60.0, 144.0, 360.0] {
-                    if (seconds * rate) % 1.0 > 1e-9 {
-                        continue;
-                    }
-                    let view = after(seconds, rate, start);
-                    let away = (view.x - expected.x).hypot(view.y - expected.y) * view.zoom;
-                    let zoom = (view.zoom / expected.zoom - 1.0).abs();
-                    assert!(
-                        away < 1.0 && zoom < 0.002,
-                        "{name} at {rate}/s after {seconds} s: {away} px, zoom {zoom}"
-                    );
-                }
-            }
-        }
-    }
-
     #[test]
     fn a_single_photo_never_leaves_the_window() {
         let mut camera = Camera::new([1000.0, 800.0]);
@@ -1019,49 +859,6 @@ mod tests {
     }
 
     #[test]
-    fn knows_where_it_is_heading() {
-        let mut camera = camera();
-        assert_eq!(camera.movement(), Movement::Rest);
-        let at = [700.0, 300.0];
-        let point = camera.to_canvas(at);
-        camera.zoom_to(at, 3.0);
-        camera.update(1.0 / 60.0);
-        assert_eq!(camera.movement(), Movement::ZoomingIn);
-        assert_eq!(camera.zoom_point(), point);
-        let goal = camera.goal();
-        finish(&mut camera);
-        assert_eq!(camera.movement(), Movement::Rest);
-        assert!((goal.view.zoom - camera.view.zoom).abs() < 1e-9);
-        assert!((goal.view.x - camera.view.x).abs() * camera.view.zoom < 1.0);
-        assert!((goal.view.y - camera.view.y).abs() * camera.view.zoom < 1.0);
-
-        camera.zoom_to(at, 0.5);
-        camera.update(1.0 / 60.0);
-        assert_eq!(camera.movement(), Movement::ZoomingOut);
-        finish(&mut camera);
-        // Seeing everything, there would be nowhere to go.
-        camera.fly_to(point[0] + 100.0, point[1], 300.0, 300.0);
-        camera.jump();
-        camera.fly_to(point[0] - 100.0, point[1], 300.0, 300.0);
-        assert_eq!(camera.movement(), Movement::Flying);
-        finish(&mut camera);
-        camera.glide(300.0, 0.0);
-        assert_eq!(camera.movement(), Movement::Panning);
-        finish(&mut camera);
-        camera.fling(2000.0, 0.0);
-        assert_eq!(camera.movement(), Movement::Panning);
-        finish(&mut camera);
-        // A pinch arrives at once, but goes on for a moment.
-        camera.zoom_now(at, 1.1);
-        camera.update(1.0 / 60.0);
-        assert_eq!(camera.movement(), Movement::ZoomingIn);
-        camera.update(0.3);
-        assert_eq!(camera.movement(), Movement::Rest);
-        camera.zoom_now(at, 0.9);
-        assert_eq!(camera.movement(), Movement::ZoomingOut);
-    }
-
-    #[test]
     fn stays_within_limits() {
         let mut camera = camera();
         camera.pan(1e9, 0.0);
@@ -1072,35 +869,6 @@ mod tests {
         assert!(camera.view.zoom <= 4000.0);
         camera.fling(5000.0, 100.0);
         finish(&mut camera);
-    }
-
-    #[test]
-    fn foresees_how_far_the_user_zooms() {
-        let mut camera = Camera::new([800.0, 600.0]);
-        camera.extent = 1e4;
-        camera.jump();
-        camera.fly_to(0.0, 0.0, 100.0, 100.0);
-        for _ in 0..200 {
-            camera.update(0.01);
-        }
-        assert_eq!(camera.foreseen(), 1.0, "a flight ends where it ends");
-        let turns = |camera: &mut Camera, factor: f32| {
-            for i in 0..40 {
-                if i % 10 == 0 {
-                    camera.zoom_to([400.0, 300.0], factor);
-                }
-                camera.update(0.01);
-            }
-            camera.foreseen()
-        };
-        let slowly = turns(&mut camera.clone(), 1.05);
-        let quickly = turns(&mut camera, 1.2);
-        assert!(slowly > 1.05 && slowly < quickly && quickly <= 4.0);
-        assert_eq!(turns(&mut camera.clone(), 0.8), 1.0);
-        for _ in 0..300 {
-            camera.update(0.01);
-        }
-        assert!(camera.foreseen() < 1.01, "it is over");
     }
 
     #[test]

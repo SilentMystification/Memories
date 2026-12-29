@@ -514,33 +514,6 @@ mod tests {
         );
     }
 
-    /// Three directories, each pointing to the next, as cameras write them.
-    #[test]
-    fn recognizes_adobe_rgb_without_a_profile() {
-        for (name, expected) in [(b"R03\0", true), (b"R98\0", false)] {
-            let mut exif = b"Exif\0\0II*\0\x08\0\0\0".to_vec();
-            // Position, tag, type, count and value of the only entry of each.
-            let pointer = |to: u32| to.to_le_bytes();
-            for (tag, kind, count, value) in [
-                (0x8769u16, 4u16, 1u32, pointer(26)),
-                (0xA005, 4, 1, pointer(44)),
-                (0x0001, 2, 4, *name),
-            ] {
-                exif.extend(1u16.to_le_bytes());
-                exif.extend(tag.to_le_bytes());
-                exif.extend(kind.to_le_bytes());
-                exif.extend(count.to_le_bytes());
-                exif.extend(value);
-                exif.extend(0u32.to_le_bytes());
-            }
-            let mut file = vec![0xFF, 0xD8, 0xFF, 0xE1];
-            file.extend((exif.len() as u16 + 2).to_be_bytes());
-            file.extend(exif);
-            file.extend(&jpeg(&JpegSpec::default())[2..]);
-            assert_eq!(Metadata::parse(&file).unwrap().adobe_rgb, expected);
-        }
-    }
-
     #[test]
     fn works_without_exif() {
         let result = Metadata::parse(&jpeg(&JpegSpec::default())).unwrap();

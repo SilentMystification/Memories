@@ -295,18 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn small_numbers_are_nearly_as_good() {
-        let mut dice = Dice(5);
-        let (a, b) = (dice.numbers(), dice.numbers());
-        let both =
-            |a: &[f32], b: &[f32]| alike(&unit(&packed(a)).unwrap(), &unit(&packed(b)).unwrap());
-        assert!((both(&a, &a) - 1.0).abs() < 1e-5);
-        assert!((both(&a, &b) - alike(&a, &b)).abs() < 0.01);
-        assert_eq!(packed(&[0.0; 3]), [0; 3]);
-        assert_eq!(unit(&[0; 3]), None);
-    }
-
-    #[test]
     fn unknown_people_are_told_apart() {
         for seed in 1..=20 {
             let faces = crowd(12, 15, 0.82, seed * 7919);

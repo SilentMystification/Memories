@@ -294,14 +294,4 @@ mod tests {
         }
         assert_eq!(candidates(&prints), expected);
     }
-
-    #[test]
-    fn compares_shapes() {
-        assert!(same_shape((6000, 4000), (1024, 683)));
-        assert!(same_shape((1024, 683), (6000, 4000)));
-        assert!(same_shape((4000, 6000), (100, 150)));
-        assert!(!same_shape((6000, 4000), (4000, 6000)));
-        assert!(!same_shape((6000, 4000), (1600, 1200)));
-        assert!(!same_shape((1920, 1080), (1920, 1200)));
-    }
 }

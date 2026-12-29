@@ -250,7 +250,18 @@ impl Gpu {
     /// Best GPU for a test, or `None` after saying that the test is skipped.
     /// With `MEMORIES_REQUIRE_GPU` set, a missing GPU fails the test instead.
     pub fn for_test() -> Option<Self> {
-        let gpu = Self::all().into_iter().next();
+        // Asking the drivers is slow, and so is opening cards that nobody needs.
+        static BEST: OnceLock<Option<(wgpu::Adapter, String)>> = OnceLock::new();
+        let best = BEST.get_or_init(|| {
+            let mut all = Self::find(Self::instance()).into_iter();
+            all.find_map(|found| {
+                let gpu = Self::first_of(found.adapters, &found.card.key)?;
+                Some((gpu.adapter, gpu.key))
+            })
+        });
+        let gpu = best
+            .as_ref()
+            .and_then(|(adapter, key)| Self::open(adapter.clone(), key).ok());
         match &gpu {
             Some(gpu) => eprintln!("GPU test on {} ({:?})", gpu.info.name, gpu.info.backend),
             None if std::env::var_os("MEMORIES_REQUIRE_GPU").is_some() => {

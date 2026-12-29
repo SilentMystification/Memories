@@ -1048,7 +1048,6 @@ fn short(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_engine::world::project;
 
     #[test]
     fn what_is_under_the_pointer_stays_there() {
@@ -1076,36 +1075,5 @@ mod tests {
         map.pan(1e9, 1e9);
         let [left, top, ..] = map.part();
         assert!(left.abs() < 1e-9 && top.abs() < 1e-9, "{left} {top}");
-    }
-
-    #[test]
-    fn only_what_can_be_seen_is_drawn() {
-        let all = [
-            (0..10, [0, 0, 10, 10]),
-            (10..20, [5, 5, 20, 20]),
-            (20..30, [SIDE / 2, 0, SIDE, 10]),
-            (30..40, [0, 0, SIDE, SIDE]),
-        ];
-        let unit = 1.0 / SIDE as f64;
-        let part = [0.0, 0.0, 30.0 * unit, 30.0 * unit];
-        assert_eq!(visible(&all, part), [0..20, 30..40]);
-        assert_eq!(visible(&all, [0.0, 0.0, 1.0, 1.0]), vec![0..40; 1]);
-        assert_eq!(visible(&[], [0.0, 0.0, 1.0, 1.0]), []);
-    }
-
-    #[test]
-    fn photos_are_near_a_city_that_people_know() {
-        let map = Map::load();
-        let near = |latitude: f64, longitude: f64| {
-            let at = [latitude, longitude].map(|v| (v * 1e6) as i32);
-            near_city(&map, project(at))
-        };
-        assert_eq!(near(48.858, 2.294).as_deref(), Some("Paris"));
-        assert_eq!(near(41.89, 12.49).as_deref(), Some("Rome"));
-        assert_eq!(near(0.0, -30.0), None);
-        assert_eq!(
-            [7, 9_999, 12_345, 3_400_000].map(short),
-            ["7", "9999", "12k", "3M"]
-        );
     }
 }

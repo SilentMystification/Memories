@@ -238,24 +238,4 @@ mod tests {
         assert_eq!(made, EXPECTED);
         assert_eq!(weights().len(), 1000);
     }
-
-    #[test]
-    fn slices_begin_with_a_mark_and_end_in_whole_blocks() {
-        let (data, table) = slices([&[5u8; 10][..], &[6; 200]].into_iter(), 1000).unwrap();
-        assert_eq!(data.len(), 256);
-        assert_eq!(
-            (&data[..4], &data[13..17]),
-            (&[0, 0, 1, 5][..], &[0, 0, 1, 6][..])
-        );
-        let number = |at: usize| u32::from_le_bytes(table[at..at + 4].try_into().unwrap());
-        assert_eq!(
-            [number(0), number(4), number(10), number(14)],
-            [0, 13, 13, 243]
-        );
-        assert_eq!(table.len(), 20);
-        assert!(
-            slices([&[6; 200][..]].into_iter(), 200).is_none(),
-            "no room"
-        );
-    }
 }

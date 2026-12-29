@@ -334,20 +334,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_moves_without_a_reason() {
-        let mut rng = Rng(5);
-        let mut circles = some(&mut rng, 300);
-        settle(&mut circles, &[None; 300]);
-        check(&circles);
-        let old: Vec<_> = circles.iter().copied().map(Some).collect();
-        let mut again = circles.clone();
-        settle(&mut again, &old);
-        let places =
-            |circles: &[Circle]| -> Vec<_> { circles.iter().map(|c| (c.x, c.y)).collect() };
-        assert_eq!(places(&again), places(&circles));
-    }
-
-    #[test]
     fn growth_and_new_ones_change_little() {
         let mut rng = Rng(6);
         for _ in 0..10 {
@@ -384,68 +370,6 @@ mod tests {
             println!("grown {grown:.3}, half moved {half:.3}, most {most:.3}");
             // Packed anew, it would grow 1.01 to 1.15 times.
             assert!(grown < 1.3, "{grown}");
-        }
-    }
-
-    /// Years of days, from many cameras. Each day has one of a few sizes, as the layout
-    /// makes them, and a few are far larger.
-    #[test]
-    fn many_groups_are_dense_and_quick() {
-        for count in [1000, 5000, 20_000] {
-            let mut rng = Rng(count as u64);
-            let mut circles = some(&mut rng, count);
-            for circle in &mut circles {
-                circle.r = 1.05f64.powi((circle.r.ln() / 1.05f64.ln()).ceil() as i32);
-            }
-            let filled = |circles: &[Circle]| {
-                let area: f64 = circles.iter().map(|c| c.r * c.r).sum();
-                area / enclose(circles).r.powi(2)
-            };
-            let mut start = std::time::Instant::now();
-            settle(&mut circles, &vec![None; count]);
-            let took = start.elapsed();
-            println!("{count}: filled {:.3} in {took:?}", filled(&circles));
-            assert!(filled(&circles) > 0.85, "{count}: {}", filled(&circles));
-            // Several times what it needs, for a machine that does other things.
-            assert!(took.as_secs() < 10, "{count}: {took:?}");
-            let mut near = Near::new();
-            for (i, circle) in circles.iter().enumerate() {
-                let hits = |j: usize| depth(circle, &circles[j]) > 1e-6;
-                assert!(!near.any(circle, hits), "{i} overlaps");
-                near.add(i, circle);
-            }
-            // The user puts up with gaps while days grow, but not with large ones.
-            let mut stayed = 0;
-            let times = if count > 1000 { 2 } else { 12 };
-            for _ in 0..times {
-                let old: Vec<_> = circles.iter().copied().map(Some).collect();
-                let before = circles.clone();
-                for _ in 0..count / 10 {
-                    let at = rng.below(count as u64) as usize;
-                    circles[at].r *= 1.05;
-                }
-                start = std::time::Instant::now();
-                settle(&mut circles, &old);
-                let took = start.elapsed();
-                let radius = enclose(&before).r;
-                let mut moved: Vec<f64> = before
-                    .iter()
-                    .zip(&circles)
-                    .map(|(a, b)| (a.x - b.x).hypot(a.y - b.y) / radius)
-                    .collect();
-                moved.sort_by(f64::total_cmp);
-                let half = moved[count / 2];
-                println!(
-                    "{count} grown: filled {:.3} in {took:?}, half moved {half:.3}",
-                    filled(&circles)
-                );
-                // Up to 0.05 when they stay, and 0.86 or more when arranged anew.
-                stayed += (half < 0.1) as usize;
-                assert!(took.as_secs() < 10, "{count}: {took:?}");
-                assert!(filled(&circles) > 0.67, "{count}: {}", filled(&circles));
-            }
-            // Only rarely is everything arranged anew.
-            assert!(stayed * 4 >= times * 3, "{count}: {stayed} of {times}");
         }
     }
 

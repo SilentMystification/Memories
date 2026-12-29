@@ -62,29 +62,3 @@ impl FirstLook {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn colors_are_there_before_the_library() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(FirstLook::read(dir.path()), FirstLook::default());
-        for (theme, still) in [("Paper", true), ("Ember", false)] {
-            let preferences = Preferences {
-                theme: theme.into(),
-                still,
-                drawing_gpu: "10de:2206 #2".into(),
-                ..Default::default()
-            };
-            FirstLook::keep(dir.path(), &preferences);
-            let read = FirstLook::read(dir.path());
-            assert_eq!((read.theme.as_str(), read.still), (theme, still));
-            assert_eq!(read.gpu, "10de:2206 #2");
-        }
-        // Whatever is in it does no harm.
-        fs::write(dir.path().join(FILE), [0xFF; 5000]).unwrap();
-        assert_eq!(FirstLook::read(dir.path()), FirstLook::default());
-    }
-}

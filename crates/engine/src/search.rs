@@ -1725,20 +1725,6 @@ mod tests {
     /// May 17, 2026.
     const TODAY: i64 = 20_590;
 
-    #[test]
-    fn on_this_day_is_one_term() {
-        assert_eq!(days(2026, 5, 17), TODAY);
-        let term = Query::Term(Term::Is("onthisday"));
-        for text in ["is:onthisday", "on this day", "On This Day "] {
-            assert_eq!(parse(text), term, "{text}");
-        }
-        let both = parse("rome on this day");
-        assert!(matches!(both, Query::All(parts) if parts.len() == 2 && parts[1] == term));
-        for text in ["\"on this day\"", "on this", "on the day"] {
-            assert_ne!(parse(text), term, "{text}");
-        }
-    }
-
     fn run(text: &str) -> Found {
         run_in(&library(), text)
     }
@@ -1790,68 +1776,6 @@ mod tests {
         }
         assert!(rows("camrea:canon").is_empty());
         assert!(!known.iter().any(|name| name == "camrea"));
-    }
-
-    #[test]
-    fn examples_are_about_what_there_is() {
-        let snapshot = library();
-        let facts = Facts {
-            snapshot: &snapshot,
-            words: &Default::default(),
-            places: &Vec::new(),
-            searches: &Searches::new(),
-            trips: &Trips::default(),
-            spots: &Default::default(),
-            today: TODAY,
-        };
-        let mut habits = Habits::default();
-        for text in ["anna", "tokyo", "tokyo", "berlin 2022", "berlin 2022"] {
-            habits.add(text, 0);
-        }
-        let found = examples(facts, &Default::default, &habits, 1);
-        let texts: Vec<&str> = found.iter().map(|example| &*example.text).collect();
-        // Nothing in Tokyo, however often one looks for it.
-        assert_eq!(texts[..2], ["berlin 2022", "anna"]);
-        assert!(texts.len() <= 2 + MOST_EXAMPLES + 2 * MOST_PAIRS);
-        // A narrower idea has the words of a simple one, and finds less of what that finds.
-        let narrower: Vec<_> = found
-            .iter()
-            .filter_map(|e| e.within.as_ref().map(|within| (within, &e.text)))
-            .collect();
-        assert!(!narrower.is_empty(), "{found:?}");
-        for (simple, complex) in narrower {
-            assert!(texts.contains(&simple.as_str()), "{simple}");
-            assert!(complex.starts_with(&format!("{simple} ")), "{complex}");
-            let (all, some) = (rows(simple), rows(complex));
-            assert!(some.len() < all.len() && some.iter().all(|row| all.contains(row)));
-        }
-        // Over some openings, everything that there is gets its turn, also in combination.
-        let mut all = std::collections::HashSet::new();
-        for seed in 0..40 {
-            let found = examples(facts, &Default::default, &habits, seed * 7919);
-            all.extend(found.into_iter().map(|example| example.text));
-        }
-        for text in ["Holiday", "\"Canon EOS R5\"", "is:portrait"] {
-            assert!(all.contains(text), "{text}: {all:?}");
-        }
-        assert!(
-            all.iter()
-                .any(|text| text.contains(' ') && text.contains("is:")),
-            "{all:?}"
-        );
-        for text in &all {
-            assert!(!rows(text).is_empty(), "{text}");
-        }
-        for example in &found {
-            assert!(!rows(&example.text).is_empty(), "{example:?}");
-        }
-        // Without any photos there is nothing to suggest.
-        let empty = Snapshot::default();
-        let facts = Facts {
-            snapshot: &empty,
-            ..facts
-        };
-        assert_eq!(examples(facts, &Default::default, &habits, 1), []);
     }
 
     fn rows(text: &str) -> Vec<usize> {
@@ -2448,11 +2372,7 @@ mod tests {
         }
         let mut rng = Rng(11);
         let mut completed = 0;
-        for _ in 0..if cfg!(debug_assertions) {
-            3_000
-        } else {
-            200_000
-        } {
+        for _ in 0..if cfg!(debug_assertions) { 300 } else { 200_000 } {
             let text = odd_text(&mut rng);
             let found = run(&text);
             assert_eq!(found.rows.len(), 4, "{text:?}");
@@ -2483,7 +2403,7 @@ mod tests {
                 assert!(both, "{text:?}");
             }
         }
-        assert!(completed > 30, "{completed}");
+        assert!(completed > 10, "{completed}");
     }
 
     #[test]

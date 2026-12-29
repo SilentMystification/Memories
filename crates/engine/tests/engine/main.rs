@@ -1,11 +1,14 @@
 mod changing;
+mod chaos;
 mod copies;
 mod drives;
+mod full_disk;
 mod grouping;
 mod importing;
 mod library;
 mod lightroom;
 mod pictures;
+mod prune;
 mod searching;
 
 use memories_codec::image::Image;
@@ -14,7 +17,7 @@ use memories_engine::{
     Lightroom, ListVolumes, PhotoId, Preferences, Progress, Scene, Source, ThumbSize, Trouble,
     View, Volume, Want, MAIN_VIEW,
 };
-use memories_engine::{restore_backup, Backup, Memory, Reason, Shortage};
+use memories_engine::{restore_backup, Backup, Reason, Shortage};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec};
@@ -126,6 +129,7 @@ impl Ui {
     }
 
     fn with_engine(engine: Engine, woken: Receiver<()>) -> Self {
+        Engine::hurry();
         Self {
             engine,
             woken,
@@ -246,6 +250,20 @@ impl Ui {
             let waited = start.elapsed() < Duration::from_secs(30);
             assert!(waited, "timed out: {what}; {:?}", self.progress);
             let _ = self.woken.recv_timeout(Duration::from_millis(50));
+        }
+    }
+
+    /// Until nothing is left to do, also of what was asked for just now: the engine says so for
+    /// a while, because its last word may be older than the question.
+    fn settle(&mut self) {
+        let mut since = Instant::now();
+        while since.elapsed() < Duration::from_millis(400) {
+            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+            self.until("rest", |_| true);
+            if !self.progress.is_idle() {
+                self.until("rest", |ui| ui.progress.is_idle());
+                since = Instant::now();
+            }
         }
     }
 

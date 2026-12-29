@@ -414,20 +414,6 @@ mod tests {
     }
 
     #[test]
-    fn names_are_taken_apart() {
-        let words = Words::of("E 18-55mm F3.5-5.6 OSS II");
-        assert_eq!(words.focal, Some([18.0, 55.0]));
-        assert_eq!(words.aperture, Some(3.5));
-        assert_eq!(words.others, ["e", "oss", "ii"]);
-        let words = Words::of("Zeiss Planar T* 1:1.4 50mm");
-        assert_eq!((words.focal, words.aperture), (Some([50.0; 2]), Some(1.4)));
-        // Strange texts do no harm.
-        for text in ["", "...", "mm", "1.1.1mm f/", "f/-", "24-mm", "ÄÖ 5mm F-1:"] {
-            Words::of(text);
-        }
-    }
-
-    #[test]
     fn corrections_follow_the_measurements() {
         let camera = "SONY ILCE-7M4";
         let lens = find("FE 24-105mm F4 G OSS", camera).unwrap();

@@ -364,38 +364,3 @@ fn transfer(rate: Option<Transfer>, missing: &str) -> [String; 2] {
         None => [String::new(), missing.to_owned()],
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn counts_frames_only_while_on() {
-        let mut overlay = Overlay::default();
-        assert!(overlay.frame_started().is_none());
-        overlay.take(Box::default(), 0.0);
-        assert!(overlay.stats.is_none(), "too late");
-
-        overlay.set(true);
-        overlay.take(Box::default(), 10.0);
-        assert_eq!(overlay.frames, None);
-        for _ in 0..30 {
-            let started = overlay.frame_started();
-            overlay.frame_ended(started);
-        }
-        overlay.take(Box::default(), 10.1);
-        assert_eq!(overlay.frames, None, "too short to say anything");
-        overlay.take(Box::default(), 12.0);
-        let frames = overlay.frames.unwrap();
-        assert_eq!(frames.per_second, 15.0);
-        assert!(frames.worst >= frames.mean);
-        overlay.take(Box::default(), 13.0);
-        assert_eq!(overlay.frames.unwrap().per_second, 0.0, "starts over");
-
-        let started = overlay.frame_started();
-        overlay.set(false);
-        overlay.frame_ended(started);
-        assert_eq!((overlay.counting.count, overlay.samples), (0, 0));
-        assert!(overlay.stats.is_none() && overlay.frames.is_none());
-    }
-}

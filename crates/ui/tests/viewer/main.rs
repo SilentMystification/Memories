@@ -19,12 +19,9 @@ mod sorting;
 mod timeline;
 mod videos;
 
-use editor::*;
 use groups::*;
-use library::*;
 use menus::*;
 use people::*;
-use search::*;
 use sorting::*;
 use timeline::*;
 
@@ -35,8 +32,7 @@ use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
 use memories_ui::Rect;
 use memories_ui::{
-    Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, StereoMode,
-    Viewer,
+    Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, Viewer,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -51,16 +47,8 @@ const GROUP_BY_DEVICE: u64 = 10;
 const THEME_PAPER: u64 = 24;
 /// Three for each folder.
 const FOLDERS: u64 = 1 << 21;
-const MOTION: u64 = 25;
-const STILL: u64 = 34;
-const BREATHING: u64 = 35;
-const SMOOTH: u64 = 42;
 const SYSTEM_NOTICES: u64 = 26;
 const SHOW_HIDDEN: u64 = 27;
-const OVERLAY: u64 = 28;
-const SPACING: u64 = 29;
-const FONT: u64 = 32;
-const FONTS: u64 = 1 << 20;
 /// The first card had the number after this one.
 const NOTICES: u64 = 1 << 40;
 const SILENCE: u64 = 1 << 32;
@@ -70,8 +58,6 @@ const SILENCE: u64 = 1 << 32;
 static LOG_LEVELS: std::sync::RwLock<()> = std::sync::RwLock::new(());
 
 struct Test {
-    /// Half the distance of two fingers.
-    apart: f32,
     photos: std::path::PathBuf,
     shared: Shared,
     viewer: Viewer,
@@ -84,6 +70,10 @@ struct Test {
     step: f64,
     _dir: tempfile::TempDir,
 }
+
+/// For long stories, which are told once. That a mouse does the same is tested in `look.rs`, and
+/// that a right click is a long press in `menus.rs`.
+const BY_TOUCH: [PointerKind; 1] = [Touch];
 
 const SIZE: [u32; 2] = [800, 600];
 /// Drawing in software takes nearly all of the time. Everything is still drawn, but
@@ -125,13 +115,17 @@ impl Test {
 
     fn with(pixels: [u32; 2], binned: bool) -> Option<Self> {
         let write = |photos: &Path| {
-            for seed in 0..9 {
-                let file = jpeg(&JpegSpec {
+            static FILES: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
+            let files = FILES.get_or_init(|| {
+                let spec = |seed| JpegSpec {
                     width: 900,
                     height: 600,
                     seed,
                     ..Default::default()
-                });
+                };
+                (0..9).map(|seed| jpeg(&spec(seed))).collect()
+            });
+            for (seed, file) in files.iter().enumerate() {
                 std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
             }
         };
@@ -185,6 +179,7 @@ impl Test {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        Engine::hurry();
         let engine = start(dir.path());
         engine.add_folder(photos.clone());
         let size = SIZE.map(|side| side as f32);
@@ -195,7 +190,6 @@ impl Test {
         shared.any_space = true;
         let viewer = Viewer::new(&shared, size, 1.0);
         let mut test = Self {
-            apart: 0.0,
             photos,
             shared,
             viewer,
@@ -294,9 +288,17 @@ impl Test {
     /// Until nothing moves or loads any more.
     fn rest(&mut self) {
         let mut quiet = 0;
-        for _ in 0..2000 {
+        let step = self.step;
+        // What moves gets there in fewer frames. What waits for a time sees no other one.
+        let start = Instant::now();
+        let mut frames = 0;
+        // A video goes on in the real time, however many frames there are.
+        while frames < 2000 || start.elapsed() < Duration::from_secs(15) {
+            frames += 1;
+            self.step = if quiet == 0 { step.max(0.05) } else { step };
             quiet = if self.frame() { 0 } else { quiet + 1 };
             if quiet == 10 {
+                self.step = step;
                 return;
             }
             std::thread::sleep(Duration::from_millis(1));
@@ -403,7 +405,6 @@ impl Test {
 pub(crate) const METADATA: u64 = 1791;
 pub(crate) const METADATA_CLOSE: u64 = 3300;
 pub(crate) const TAKEN_LINE: u64 = 3301;
-pub(crate) const DEVICE_LINE: u64 = 3302;
 pub(crate) const LENS_LINE: u64 = 3303;
 pub(crate) const STATUS_LINE: u64 = 3304;
 pub(crate) const NOTE_LINE: u64 = 3305;

@@ -97,7 +97,7 @@ Sign the `.ipa` with your own Apple account to install it, for example with Side
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+packaging/test.sh   # all tests; `cargo test` does the same, but slower
 ```
 
 CI runs the same (`.github/workflows/ci.yml`). Tests that need a GPU skip if there is none.

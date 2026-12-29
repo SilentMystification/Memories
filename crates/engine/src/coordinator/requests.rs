@@ -1001,7 +1001,8 @@ impl Coordinator {
                 let snapshot = self.catalog.snapshot();
                 for folder in snapshot.folders.iter() {
                     if paths.iter().any(|path| path.starts_with(&folder.path)) {
-                        self.scan_at.insert(folder.id, Instant::now() + WATCH_DELAY);
+                        self.scan_at
+                            .insert(folder.id, Instant::now() + super::soon(WATCH_DELAY));
                     }
                 }
             }

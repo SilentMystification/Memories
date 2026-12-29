@@ -168,25 +168,4 @@ mod tests {
             NO_DATE + 1
         );
     }
-
-    #[test]
-    fn what_is_covered_goes() {
-        let day = Clock {
-            device: 1,
-            first: 100,
-            last: 200,
-            shift: 7,
-        };
-        let other = Clock::always(2, 3);
-        let all = with(&with(&[], other), day);
-        assert_eq!(
-            with(&all, Clock::always(1, 5)),
-            [other, Clock::always(1, 5)]
-        );
-        // Back to what the camera says, for all and for a part.
-        assert_eq!(with(&all, Clock::always(1, 0)), [other]);
-        let part = Clock { shift: 0, ..day };
-        assert_eq!(with(&[Clock::always(1, 5)], part).len(), 2);
-        assert_eq!(corrected(&with(&[Clock::always(1, 5)], part), 1, 150), 150);
-    }
 }

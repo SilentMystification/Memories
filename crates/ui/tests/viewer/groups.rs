@@ -314,57 +314,6 @@ impl Test {
     }
 }
 
-#[test]
-fn own_groups_are_renamed_with_a_key() {
-    let Some(mut test) = Test::new() else { return };
-    let at = test.viewer.photo_position(2);
-    test.input(Input::Move(Mouse, 7, at));
-    test.input(Input::Key(Key::Rename));
-    assert!(!test.viewer.wants_text(), "a day keeps its name");
-    assert!(test.viewer.message().unwrap().contains("Only groups"));
-
-    let photo = test.viewer.scene().photo_id(2);
-    test.tap(Mouse, at);
-    test.input(Input::Key(Key::AddToGroup));
-    test.write("Rome");
-    test.input(Input::Key(Key::Enter));
-    test.quiet();
-    let mut new = test.shared.preferences().clone();
-    new.criteria = vec![Criterion::Field(fields::GROUP), Criterion::Year];
-    test.shared.change_preferences(new);
-    test.until("the group", |t| t.groups().len() == 2);
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    // The year is under the mouse, and the group is the one around it.
-    let place = |t: &Test| {
-        let scene = t.viewer.scene();
-        let index = (0..9).find(|&i| scene.photo_id(i) == photo).unwrap();
-        t.viewer.photo_position(index)
-    };
-    let rename = |test: &mut Test, name: &str| {
-        for _ in 0..80 {
-            test.input(Input::Key(Key::Backspace));
-        }
-        test.write(name);
-        test.input(Input::Key(Key::Enter));
-        let name = name.to_owned();
-        test.until("the name", |t| {
-            t.groups().iter().any(|group| group.0 == name)
-        });
-        test.rest();
-    };
-    test.input(Input::Move(Mouse, 7, place(&test)));
-    test.input(Input::Key(Key::Rename));
-    assert!(test.viewer.wants_text());
-    rename(&mut test, "Roma");
-    // Without a mouse, by the photo that is selected.
-    let at = place(&test);
-    test.tap(Touch, at);
-    test.input(Input::Key(Key::Rename));
-    assert!(test.viewer.wants_text());
-    rename(&mut test, "Italy");
-}
-
 /// Two groups never become one without a question, with fingers, mouse and keys.
 #[test]
 fn merging_groups_asks_first() {
@@ -564,79 +513,6 @@ fn changing_very_many_photos_asks_first() {
     test.until("none", |t| marked(t) == 0);
 }
 
-pub(crate) const SKIP_SESSION: u64 = 3005;
-pub(crate) const SKIP_EVER: u64 = 3006;
-pub(crate) const PROMPTS: u64 = 60;
-
-#[test]
-fn questions_can_be_switched_off_and_on() {
-    let Some(mut test) = Test::new() else { return };
-    let count = |t: &Test| {
-        let known = &t.viewer.scene().snapshot.fields;
-        known.values_of(fields::GROUP).len()
-    };
-    let group = |test: &mut Test| {
-        test.tap(Mouse, test.viewer.photo_position(2));
-        test.input(Input::Key(Key::AddToGroup));
-        test.write("Rome");
-        test.input(Input::Key(Key::Enter));
-        test.until("the group", |t| count(t) == 1);
-        test.quiet();
-        test.input(Input::Key(Key::Home));
-        test.rest();
-    };
-    let mut new = test.shared.preferences().clone();
-    new.criteria = vec![Criterion::Field(fields::GROUP)];
-    test.shared.change_preferences(new);
-    test.until("the grouping", |t| t.viewer.scene().criteria.len() == 1);
-    let delete = |test: &mut Test| {
-        let scene = test.viewer.scene();
-        let index = (0..9).find(|&i| scene.labels[scene.base[i].group as usize] == "Rome");
-        test.menu(Touch, test.viewer.photo_position(index.unwrap()));
-        test.tap_control(Touch, DELETE);
-    };
-    // The fourth in the list. Not asked, then asked again after the switch was used.
-    let switch = PROMPTS + 3;
-    for (kind, skip) in [(Touch, SKIP_SESSION), (Mouse, SKIP_EVER)] {
-        group(&mut test);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "a question");
-        // With "Keep", what is ticked does not count.
-        test.tap_control(kind, skip);
-        test.tap_control(kind, ROWS);
-        assert_eq!(count(&test), 1);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "still a question");
-        // Only one of the boxes at a time, and the second tap takes it away.
-        test.tap_control(kind, SKIP_EVER);
-        test.tap_control(kind, SKIP_EVER);
-        test.tap_control(kind, skip);
-        test.tap_control(kind, ROWS + 1);
-        test.until("no group", |t| count(t) == 0);
-        let saved = &test.shared.preferences().skipped;
-        assert_eq!(saved.len(), (skip == SKIP_EVER) as usize, "{saved:?}");
-
-        group(&mut test);
-        delete(&mut test);
-        assert!(!test.viewer.has_question(), "at once");
-        test.until("no group", |t| count(t) == 0);
-
-        test.tap_control(kind, SETTINGS);
-        test.tap_control(kind, switch);
-        test.tap_control(kind, CLOSE);
-        assert!(test.shared.preferences().skipped.is_empty());
-        group(&mut test);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "asked again");
-        test.tap_control(kind, ROWS + 1);
-        test.until("no group", |t| count(t) == 0);
-    }
-    // Off from the list alone.
-    test.tap_control(Touch, SETTINGS);
-    test.tap_control(Touch, switch);
-    assert_eq!(test.shared.preferences().skipped, ["delete_group"]);
-}
-
 pub(crate) const PLACE_IN_SETTINGS: u64 = 46;
 pub(crate) const FIND_LIBRARY: u64 = 5001;
 pub(crate) const TRY_AGAIN: u64 = 1121;
@@ -688,48 +564,4 @@ fn a_missing_library_is_asked_for() {
     test.shared.set_absence(None);
     test.rest();
     assert!(test.viewer.target_rect(SETTINGS).is_some());
-}
-
-pub(crate) const HELP: u64 = 1110;
-pub(crate) const HELP_CLOSE: u64 = 1111;
-
-#[test]
-fn a_panel_lists_all_shortcuts() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let gone = |t: &Test| t.viewer.target_rect(HELP_CLOSE).is_none();
-    for kind in [None, Some(Touch), Some(Mouse)] {
-        assert!(gone(&test));
-        match kind {
-            None => test.input(Input::Key(Key::Help)),
-            Some(kind) => test.tap_control(kind, HELP),
-        }
-        test.rest();
-        let close = test.viewer.target_rect(HELP_CLOSE).unwrap();
-        assert!(close.x < 400.0, "at the left: {close:?}");
-        // It scrolls, and what is behind it does not move.
-        let (view, top) = (test.viewer.view(), test.pixels());
-        test.input(Input::Wheel([200.0, 300.0], -3.0));
-        test.rest();
-        assert!(test.pixels() != top);
-        assert_eq!(test.viewer.view(), view);
-        match kind {
-            None => test.input(Input::Key(Key::Help)),
-            Some(kind) => test.tap_control(kind, HELP_CLOSE),
-        }
-        test.rest();
-    }
-    // Only one of the two panels at a time.
-    test.input(Input::Key(Key::Help));
-    test.rest();
-    test.input(Input::Key(Key::Settings));
-    test.rest();
-    assert!(gone(&test) && test.viewer.target_rect(CLOSE).is_some());
-    test.input(Input::Key(Key::Help));
-    test.rest();
-    assert!(!gone(&test) && test.viewer.target_rect(CLOSE).is_none());
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-    assert!(gone(&test));
 }

@@ -1,74 +1,6 @@
 use super::*;
 
 #[test]
-fn everything_works_with_little_memory() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    (0..12).for_each(|i| write_photo(&photos.join(format!("{i}.jpg")), i, 1));
-    let mut ui = Ui::start(&dir.path().join("data"));
-    let memory = |available: u64| Memory {
-        total: 16 << 30,
-        available: available << 20,
-        app: 0,
-    };
-    ui.engine.pretend_memory(memory(100));
-    ui.until("a shortage", |ui| ui.shortage == Shortage::Severe);
-    ui.engine.add_folder(photos);
-    ui.until_imported(12);
-    let id = ui.scene.snapshot.photos.id[0];
-    ui.engine.assign(vec![id], "Rating", "★");
-    ui.until("undo is there", |ui| ui.history[0].is_some());
-    ui.engine.undo();
-    ui.until("it works", |ui| ui.history[0].is_none());
-    ui.engine.pretend_memory(memory(9000));
-    ui.until("enough", |ui| ui.shortage == Shortage::None);
-    assert!(ui.problems.is_empty(), "{:?}", ui.problems);
-}
-
-/// What cannot move a photo does not arrange them again.
-#[test]
-fn photos_are_arranged_again_only_if_they_could_move() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    (0..6).for_each(|i| write_photo(&photos.join(format!("{i}.jpg")), i, 1 + i as u32 % 2));
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos.clone());
-    ui.until_imported(6);
-    group_by(&mut ui, &[Criterion::Day]);
-    let first = ui.scene.clone();
-    let has = |name: &'static str| {
-        move |ui: &Ui| {
-            let values = &ui.scene.snapshot.fields.values;
-            values
-                .iter()
-                .any(|v| v.name == name && !v.photos.is_empty())
-        }
-    };
-    let ids = first.snapshot.photos.id.iter().copied();
-    ui.engine.assign(ids.take(2).collect(), "Keyword", "Dog");
-    ui.until("a keyword", has("Dog"));
-    assert!(std::sync::Arc::ptr_eq(&first.layout, &ui.scene.layout));
-
-    // Grouped by it, everything has another place, and one more photo changes that.
-    let field = ui.scene.snapshot.fields.keywords().unwrap();
-    group_by(&mut ui, &[Criterion::Field(field)]);
-    assert_eq!(sizes(&ui.scene, 1), [("Dog", 2), ("No keyword", 4)]);
-    let id = ui.scene.snapshot.photos.id[3];
-    ui.engine.assign(vec![id], "Keyword", "Dog");
-    ui.until("three", |ui| {
-        sizes(&ui.scene, 1) == [("Dog", 3), ("No keyword", 3)]
-    });
-    // A photo that comes or goes counts, too.
-    group_by(&mut ui, &[Criterion::Day]);
-    write_photo(&photos.join("new.jpg"), 50, 1);
-    ui.engine.rescan();
-    ui.until("the new one", |ui| ui.scene.base.len() == 7);
-    fs::remove_file(photos.join("0.jpg")).unwrap();
-    ui.engine.rescan();
-    ui.until("one less", |ui| ui.scene.base.len() == 6);
-}
-
-#[test]
 fn there_is_a_backup_each_day_and_one_can_go_back() {
     let dir = tempfile::tempdir().unwrap();
     let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
@@ -170,6 +102,7 @@ fn a_view_shows_its_photos_and_follows_changes() {
     ui.until("the change", |ui| ui.views[&7].base.len() == 2);
     ui.engine.close_view(7);
     ui.until("the main view", |ui| ui.scene.base.len() == 5);
+    ui.settle();
     ui.views.clear();
     fs::remove_file(photos.join("4.jpg")).unwrap();
     ui.engine.rescan();
@@ -258,49 +191,6 @@ fn an_older_library_learns_where_its_photos_were_taken() {
     assert!(ui.backups.iter().any(|b| b.reason == Reason::Upgrade));
     assert_eq!(listing(&photos), before);
     assert!(ui.problems.is_empty(), "{:?}", ui.problems);
-}
-
-/// The files are made now, the pictures in them were taken long before.
-#[test]
-fn photos_are_grouped_by_when_their_files_were_made() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    for i in 0..2 {
-        write_photo(&photos.join(format!("{i}.jpg")), i, 1);
-    }
-    if fs::metadata(&photos).unwrap().created().is_err() {
-        return; // This file system does not say.
-    }
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos);
-    ui.until_imported(2);
-    group_by(&mut ui, &[Criterion::CreatedYear]);
-    ui.until("the year of the files", |ui| {
-        let groups = sizes(&ui.scene, 1);
-        let year = |name: &str| name.parse::<i32>().is_ok_and(|year| year > 2024);
-        groups.len() == 1 && year(groups[0].0) && groups[0].1 == 2
-    });
-}
-
-#[test]
-fn photos_are_grouped_by_the_folder_they_are_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    for (i, folder) in ["", "Rome", "Rome", "Rome/Night"].into_iter().enumerate() {
-        write_photo(
-            &photos.join(folder).join(format!("{i}.jpg")),
-            i as u64 as _,
-            1,
-        );
-    }
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos);
-    ui.until_imported(4);
-    group_by(&mut ui, &[Criterion::Folder]);
-    let mut groups = sizes(&ui.scene, 1);
-    groups.sort();
-    let groups: Vec<(&str, _)> = groups.iter().map(|(n, c)| (&**n, *c)).collect();
-    assert_eq!(groups, [("Rome", 2), ("Rome/Night", 1), ("photos", 1)]);
 }
 
 /// When files were made is read after the import.

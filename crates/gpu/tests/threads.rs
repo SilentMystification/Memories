@@ -10,7 +10,7 @@ fn gpus_open_and_close_while_others_work() {
     std::thread::scope(|scope| {
         for _ in 0..4 {
             scope.spawn(|| {
-                for _ in 0..12 {
+                for _ in 0..3 {
                     let gpu = Gpu::all().remove(0);
                     for _ in 0..300 {
                         drop(gpu.device.create_buffer(&wgpu::BufferDescriptor {

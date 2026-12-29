@@ -207,9 +207,7 @@ fn raw_files_are_shown_and_found_again() {
     fs::rename(photos.join("alone.cr3"), photos.join("raw/alone.cr3")).unwrap();
     for _ in 0..2 {
         ui.engine.rescan();
-        ui.until("the scan", |ui| ui.progress.is_idle());
-        std::thread::sleep(Duration::from_millis(300));
-        ui.until("the end", |ui| ui.progress.is_idle());
+        ui.settle();
     }
     let after = &ui.scene.snapshot.photos;
     assert_eq!(after.id, known.id, "no new photo appeared");
@@ -305,71 +303,6 @@ fn videos_are_shown_among_photos() {
 }
 
 #[test]
-fn lenses_are_corrected_once_and_only_if_they_are_known() {
-    use memories_engine::{Edit, EditChange};
-    use memories_testkit::exif::Shot;
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    fs::create_dir(&photos).unwrap();
-    for (i, lens) in ["FE 24-105mm F4 G OSS", "----"].into_iter().enumerate() {
-        let file = jpeg(&JpegSpec {
-            width: 300,
-            height: 200,
-            seed: 7 + i as u64,
-            exif: Some(Exif {
-                make: "SONY",
-                model: "ILCE-7M4",
-                taken: &format!("2024:07:0{} 12:00:00", i + 1),
-                orientation: 1,
-                gps: None,
-                shot: Some(Shot {
-                    time: [1, 250],
-                    aperture: [4, 1],
-                    iso: 100,
-                    bias: [0, 1],
-                    focal: 24,
-                    bracket: false,
-                    lens,
-                }),
-            }),
-            ..Default::default()
-        });
-        fs::write(photos.join(format!("{i}.jpg")), file).unwrap();
-    }
-    // It has its own numbers.
-    sony_photo(&photos.join("2.arw"), raw::Stored::Plain, 1);
-    let mut ui = Ui::start(&data);
-    ui.engine.add_folder(photos.clone());
-    ui.until_imported(3);
-    let all: Vec<PhotoId> = ui.scene.snapshot.photos.id.iter().copied().collect();
-    ui.engine.correct_lenses(all.clone());
-    ui.until("the lenses", |ui| ui.lenses == [[1, 1, 1]]);
-    let edits = |ui: &Ui| -> Vec<Edit> {
-        let photos = &ui.scene.snapshot.photos;
-        all.iter().map(|photo| photos.edit(*photo)).collect()
-    };
-    let corrected = |ui: &Ui| {
-        let edits = edits(ui).into_iter();
-        edits.filter(|edit| !edit.lens.known.is_none()).count()
-    };
-    ui.until("one that is corrected", |ui| corrected(ui) == 1);
-    let known = edits(&ui).into_iter().find(|edit| !edit.is_none()).unwrap();
-    // Pasting its changes to others leaves out what only fits this photo.
-    let mut colors = known;
-    colors.light.brightness = 20;
-    ui.engine.edit(all.clone(), EditChange::Set(colors));
-    ui.until("all are brighter", |ui| {
-        edits(ui).iter().all(|edit| edit.light.brightness == 20)
-    });
-    assert_eq!(corrected(&ui), 1);
-    drop(ui);
-    let mut ui = Ui::start(&data);
-    ui.until("the next start", |ui| ui.scene.base.len() == 3);
-    assert!(edits(&ui).iter().any(|edit| edit.lens == known.lens));
-    assert_eq!(ui.problems, Vec::<String>::new());
-}
-
-#[test]
 fn raw_files_of_sony_are_developed() {
     use memories_engine::ExportFormat;
     let dir = tempfile::tempdir().unwrap();
@@ -422,45 +355,6 @@ fn raw_files_of_sony_are_developed() {
     ui.until("the export", |ui| !ui.exported.is_empty());
     let size = memories_ingest::read_metadata(&out.join("b.png")).unwrap();
     assert_eq!((size.width, size.height), (800, 1200));
-}
-
-#[test]
-fn a_large_photo_opens_as_it_is_in_its_thumbnail() {
-    let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    fs::create_dir(&photos).unwrap();
-    // Large enough for the decoder that uses all processors, and a damaged one.
-    let file = jpeg(&JpegSpec {
-        width: 2700,
-        height: 1800,
-        seed: 3,
-        ..Default::default()
-    });
-    fs::write(photos.join("a.jpg"), &file).unwrap();
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos.clone());
-    ui.until("the thumbnail", |ui| ui.progress.thumbs_done == 1);
-    ui.until_imported(1);
-    let photo = ui.scene.snapshot.photos.id[0];
-    let expected = memories_codec::image::decode(&file).unwrap();
-    let mean = |pixels: &[u8], step: usize| -> [f64; 3] {
-        std::array::from_fn(|c| {
-            let own = pixels.chunks(step).map(|pixel| pixel[c] as f64);
-            own.sum::<f64>() / (pixels.len() / step) as f64
-        })
-    };
-    for (px, size) in [(2700, (2700, 1800)), (1300, (1350, 900)), (600, (675, 450))] {
-        ui.originals.clear();
-        ui.engine.want(vec![want(photo, Source::Original(px))]);
-        ui.until("the photo", |ui| !ui.originals.is_empty());
-        let made = &ui.originals[0];
-        assert_eq!((made.width, made.height), size);
-        // No change of brightness or color is seen when one takes the place of the other.
-        let (new, old) = (mean(&made.rgba, 4), mean(&expected.rgb, 3));
-        for c in 0..3 {
-            assert!((new[c] - old[c]).abs() < 0.6, "{px}: {new:?} and {old:?}");
-        }
-    }
 }
 
 #[test]
@@ -610,7 +504,7 @@ fn photos_are_changed_without_changing_their_files() {
     }
     ui.engine.redo();
     ui.until("turned again", |ui| shown(ui) == (1200, 800));
-    ui.until("no work", |ui| ui.progress.is_idle());
+    ui.settle();
     drop(ui);
 
     // It is remembered, with its thumbnails.

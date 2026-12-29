@@ -317,20 +317,6 @@ pub fn keep_awake(on: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn the_first_window_fits_the_screen() {
-        let size = |w, h| {
-            let size = first_size(Some(LogicalSize::new(w, h)));
-            (size.width as i32, size.height as i32)
-        };
-        assert_eq!(size(2560.0, 1440.0), (1280, 800));
-        // 1920 x 1080 at 150%, as many laptops have it.
-        assert_eq!(size(1280.0, 720.0), (1203, 590));
-        assert_eq!(size(0.0, 0.0), (1280, 800));
-        assert_eq!(first_size(None), LogicalSize::new(1280.0, 800.0));
-    }
 
     #[test]
     fn finds_what_is_beyond_the_screens() {

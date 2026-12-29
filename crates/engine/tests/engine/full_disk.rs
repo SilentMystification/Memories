@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! mkdir /tmp/small && sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /tmp/small
-//! MEMORIES_SMALL_DISK=/tmp/small cargo test -p memories-engine --test full_disk
+//! MEMORIES_SMALL_DISK=/tmp/small cargo test -p memories-engine --test engine full_disk
 //! ```
 //!
 //! Without the variable, the tests do nothing.

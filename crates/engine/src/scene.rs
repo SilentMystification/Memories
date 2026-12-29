@@ -1857,33 +1857,6 @@ mod tests {
     }
 
     #[test]
-    fn copies_are_recognized_before_they_are_read() {
-        let mut snapshot = library(8);
-        let photos = Arc::make_mut(&mut snapshot.photos);
-        photos.file_size = vec![4_000_001, 4_000_001, 4_000_002, 4_000_001, 900, 900, 7, 7].into();
-        // Another second, and small files, which say nothing.
-        photos.taken[3] = 6;
-        photos.content = vec![0; 8].into();
-        let all: Vec<u32> = (0..8).collect();
-        let (once, versions) = without_copies(&snapshot, &all);
-        assert_eq!(once, [0, 2, 3, 4, 5, 6, 7]);
-        assert_eq!(versions[&0], [0, 1]);
-        // One of them was read.
-        let photos = Arc::make_mut(&mut snapshot.photos);
-        photos.content[1] = 77;
-        assert_eq!(without_copies(&snapshot, &all).0, once);
-        // Both were, and they are different after all.
-        let photos = Arc::make_mut(&mut snapshot.photos);
-        photos.content[0] = 78;
-        assert_eq!(without_copies(&snapshot, &all).0, all);
-        // Files that were not compressed all have the same size.
-        let photos = Arc::make_mut(&mut snapshot.photos);
-        photos.content = vec![0; 8].into();
-        photos.file_size = vec![24_000_000 * 2; 8].into();
-        assert_eq!(without_copies(&snapshot, &all).0, all);
-    }
-
-    #[test]
     fn chooses_the_best_version() {
         let mut snapshot = library(7);
         let photos = Arc::make_mut(&mut snapshot.photos);
@@ -1908,58 +1881,6 @@ mod tests {
         // Hidden ones do not count.
         let (once, versions) = without_copies(&snapshot, &[0, 3]);
         assert_eq!((once, versions.len()), (vec![0, 3], 0));
-    }
-
-    #[test]
-    fn numbers_describe_the_library() {
-        let mut snapshot = library(400);
-        let day = 86_400;
-        let photos = Arc::make_mut(&mut snapshot.photos);
-        // One photo on each day from 2020-01-01.
-        photos.taken = (0..400).map(|i| (18_262 + i) * day + 5).collect();
-        // A camera with a wrong clock, a photo on the day of another, and one without
-        // a date.
-        photos.taken[0] = 5;
-        photos.taken[2] = photos.taken[1] + 60;
-        photos.taken[3] = NO_DATE;
-        photos.device[1] = 2;
-        photos.device[2] = NO_DEVICE;
-        photos.raw_size[4] = 50;
-        photos.content[6] = photos.content[5];
-        photos.raw_size[6] = 7;
-        let marks = HashMap::from([
-            (
-                photos.id[9],
-                Mark {
-                    stars: 3,
-                    ..Default::default()
-                },
-            ),
-            (
-                photos.id[8],
-                Mark {
-                    color: Some(1),
-                    ..Default::default()
-                },
-            ),
-        ]);
-        let all: Vec<u32> = (0..400).collect();
-        let (once, versions) = without_copies(&snapshot, &all);
-        let expected = Numbers {
-            photos: 399,
-            videos: 0,
-            copies: 1,
-            size: 400_057,
-            // The only RAW file of the two is no duplicate.
-            copies_size: 1000,
-            devices: 2,
-            days: 397,
-            years: Some([2020, 2021]),
-            rated: 1,
-        };
-        let count = |once: &[u32]| Numbers::count(&snapshot.photos, once, &versions, &marks);
-        assert_eq!(count(&once), expected);
-        assert_eq!(count(&[]), Numbers::default());
     }
 
     #[test]

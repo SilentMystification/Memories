@@ -697,6 +697,12 @@ impl Engine {
         memories_online::forbid();
     }
 
+    /// For tests that wait for a drive, a camera or a changed folder: every engine of this
+    /// process looks for them ten times as often.
+    pub fn hurry() {
+        coordinator::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// One without a library. It does nothing and has no news.
     pub fn idle() -> Self {
         Self {

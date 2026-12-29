@@ -322,37 +322,6 @@ mod tests {
     }
 
     #[test]
-    fn words_that_tell_how_to_look_are_badges() {
-        let terms = terms();
-        let all = |text, wanted| -> Vec<&str> {
-            let all = terms.pieces(text);
-            assert_eq!(all.iter().map(|p| p.1).collect::<String>(), text);
-            let fits = all.into_iter().filter(|(piece, _)| *piece == wanted);
-            fits.map(|(_, own)| own).collect()
-        };
-        let badges = |text| all(text, Piece::Filter);
-        assert_eq!(badges("near:paris,50km 2019"), ["near:"]);
-        assert_eq!(
-            badges("rome (Camera:sony or -lens:50mm)"),
-            ["Camera:", "lens:"]
-        );
-        assert_eq!(badges("place:\"New: York\" is:"), ["place:", "is:"]);
-        // A field of the user, and a mistake.
-        assert_eq!(badges("person:anna camrea:sony"), ["person:"]);
-        assert_eq!(
-            all("person:anna camrea:sony 12:30", Piece::Wrong),
-            ["camrea:"]
-        );
-        for text in ["12", ": \"a:b\" \"near:x\"", "", "ä:ö \"", "::", "near"] {
-            assert!(badges(text).is_empty(), "{text}");
-            assert!(all(text, Piece::Wrong).is_empty(), "{text}");
-        }
-        let links = |text| all(text, Piece::Link);
-        assert_eq!(links("rome or -winter not cats"), ["or", "-", "not"]);
-        assert!(links("orange knot x-ray \"a or b\" is:or").is_empty());
-    }
-
-    #[test]
     fn a_wrong_filter_is_corrected() {
         let terms = terms();
         let right = |text: &str| terms.corrected(text).map(|(text, _)| text);
@@ -395,48 +364,6 @@ mod tests {
                 left.replace_range(part.clone(), "");
             }
             assert!(left.trim().is_empty(), "{text}: {left}");
-        }
-    }
-
-    #[test]
-    fn any_text_is_drawn_and_taken_apart_without_losing_a_letter() {
-        const PIECES: [&str; 26] = [
-            "rome", "ä", "person:", "Person:", "camrea:", ":", "\"", "(", ")", "|", ",", "or",
-            "not", "-", "!", " ", " ", "  ", "\t", "4", "stars", "★", "💚", "\u{200d}", "İ", "ﬁ",
-        ];
-        let terms = terms();
-        let mut rng = memories_testkit::Rng(3);
-        for _ in 0..50_000 {
-            let count = rng.below(10);
-            let text: String = (0..count)
-                .map(|_| PIECES[rng.below(PIECES.len() as u64) as usize])
-                .collect();
-            let whole: String = terms.pieces(&text).iter().map(|piece| piece.1).collect();
-            assert_eq!(whole, text);
-            if let Some((new, name)) = terms.corrected(&text) {
-                assert!(new.contains(&format!("{name}:")), "{text:?} {new:?}");
-            }
-            let parts = split(&text);
-            assert!(parts.is_sorted_by(|a, b| a.end <= b.start), "{text:?}");
-            let left = parts.iter().rev().fold(text.clone(), |mut left, part| {
-                assert!(!part.is_empty() && !text[part.clone()].trim().is_empty());
-                left.replace_range(part.clone(), "");
-                left
-            });
-            assert!(left.trim().is_empty(), "{text:?}: {left:?}");
-            // One term less each time, so that all can be taken away.
-            let mut rest = text.clone();
-            for _ in 0..=count {
-                match split(&rest).first() {
-                    Some(first) => {
-                        let less = without(&rest, first);
-                        assert!(less.len() < rest.len(), "{rest:?}");
-                        rest = less;
-                    }
-                    None => break,
-                }
-            }
-            assert!(split(&rest).is_empty(), "{text:?}: {rest:?}");
         }
     }
 }

@@ -174,6 +174,12 @@ impl Test {
         for folder in folders {
             self.engine.add_folder(self.path(folder));
         }
+        // All of them, and not only the first one.
+        self.until("all folders", |t| {
+            let of = &t.scene.snapshot.photos.folder;
+            let all: std::collections::HashSet<_> = of.iter().collect();
+            all.len() == folders.len()
+        });
         self.settle(pictures);
     }
 

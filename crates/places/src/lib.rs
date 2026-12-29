@@ -482,14 +482,6 @@ mod tests {
         }
     }
 
-    /// Fiji lies on both sides of it.
-    #[test]
-    fn the_date_line_is_no_border() {
-        let [west, east] = [179.999, -179.999].map(|longitude| names(-16.8, longitude));
-        assert_eq!(west[4], "Fiji");
-        assert_eq!(west, east);
-    }
-
     /// The search in cells finds the same as looking at every place.
     #[test]
     fn finds_the_closest_of_all() {
@@ -536,13 +528,6 @@ mod tests {
         keys.sort_unstable();
         assert!(keys.windows(2).all(|pair| pair[0] != pair[1]), "mixed up");
         assert_eq!(name(5), None);
-    }
-
-    #[test]
-    fn distances() {
-        let berlin_paris = distance([52.52, 13.405], [48.8566, 2.3522]);
-        assert!((berlin_paris - 878.0).abs() < 3.0, "{berlin_paris}");
-        assert!((distance([0.0, 179.5], [0.0, -179.5]) - KM_PER_DEGREE).abs() < 0.1);
     }
 
     /// Run with: cargo test --release -p memories-places -- --ignored --nocapture

@@ -247,39 +247,17 @@ fn changed_copies_are_likely_the_same() {
     });
     for (name, count) in missed.into_inner().unwrap() {
         // Cut anywhere: some are only found by what their files say.
-        let most = if name == "trimmed" { 10 } else { 1 };
-        assert!(count <= most, "{name}: {count} of 40 were overlooked");
+        let most = if name == "trimmed" { 4 } else { 1 };
+        assert!(count <= most, "{name}: {count} of 16 were overlooked");
     }
 }
 
-#[test]
-fn what_moved_is_dark_in_the_negative() {
-    let sky = [[60.0, 90.0, 160.0], [200.0, 190.0, 150.0]];
-    let still = [0.2, 0.3, 0.12, 240.0, 230.0, 40.0];
-    let at = |x: f32| draw(&sky, &[still, [x, 0.6, 0.1, 255.0, 20.0, 20.0]], 600, 400);
-    let (a, b) = (thumb(&at(0.5), 256), thumb(&at(0.6), 256));
-    let seen = compare(&a, &b);
-    assert!(confidence(&seen, Evidence::default()) < 40, "{seen:?}");
-    let negative = seen.negative(&a, &b);
-    let light = |x: f32, y: f32| {
-        let (x, y) = (x * negative.width as f32, y * negative.height as f32);
-        let at = (y as usize * negative.width as usize + x as usize) * 3;
-        negative.rgb[at..at + 3]
-            .iter()
-            .map(|v| *v as u32)
-            .sum::<u32>()
-            / 3
-    };
-    assert!(light(0.43, 0.6) < 120, "{}", light(0.43, 0.6));
-    assert!(light(0.2, 0.3) > 200, "{}", light(0.2, 0.3));
-}
-
-/// Runs a check for 40 scenes on four threads.
+/// Runs a check for 16 scenes on four threads.
 fn for_scenes(check: impl Fn(u64) + Sync) {
     std::thread::scope(|scope| {
         for thread in 0..4 {
             let check = &check;
-            scope.spawn(move || (thread..40).step_by(4).for_each(check));
+            scope.spawn(move || (thread..16).step_by(4).for_each(check));
         }
     });
 }

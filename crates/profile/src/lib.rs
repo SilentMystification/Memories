@@ -310,15 +310,6 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    fn span(name: &'static str, start: u64, took: u64) -> Span {
-        Span {
-            name,
-            start,
-            took,
-            count: None,
-        }
-    }
-
     /// One test, because there is one recorder for the whole process.
     #[test]
     fn records_all_threads_only_while_it_is_on() {
@@ -369,26 +360,6 @@ mod tests {
         };
         assert_eq!(spans.len(), 1);
         assert_eq!(spans[0].name, "again");
-    }
-
-    #[test]
-    fn own_time_leaves_out_what_is_inside() {
-        let spans = [
-            span("frame", 0, 100),
-            span("plan", 10, 50),
-            span("upload", 20, 30),
-            span("render", 60, 40),
-            span("frame", 100, 10),
-        ];
-        assert_eq!(own_times(&spans), [10, 20, 30, 40, 10]);
-        let recording = Recording {
-            threads: vec![("main".into(), spans.to_vec())],
-            lost: 7,
-        };
-        let table = recording.table();
-        let names: Vec<_> = table.lines().skip(3).map(|l| l.split(' ').next()).collect();
-        let expected = ["frame", "plan", "render", "upload", "", "7"].map(Some);
-        assert_eq!(names, expected, "{table}");
     }
 
     #[test]

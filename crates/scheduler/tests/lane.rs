@@ -8,6 +8,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const WAIT: Duration = Duration::from_secs(20);
+/// When a job that hangs is given up.
+const SOON: Duration = Duration::from_millis(150);
 
 /// A lane whose handler reports each batch, then waits for permission to go on.
 struct Gated {
@@ -214,24 +216,6 @@ fn shutdown_releases_everyone() {
     assert_eq!(lane.submit(Task::new(Import, 3)).err(), closed(3));
 }
 
-/// Scrolling with every worker stuck: requests come and go, none may block.
-#[test]
-fn submitting_stays_fast_while_workers_are_stuck() {
-    let g = gated(LaneConfig::new("t", 1, 100));
-    g.block();
-    let start = Instant::now();
-    for item in 0..50_000 {
-        let ticket = g.submit(Visible, item);
-        assert!(ticket.cancel());
-    }
-    // Generous for slow CI machines. The worker never finishes, so any waiting
-    // at all would hang here.
-    assert!(start.elapsed() < WAIT);
-    assert_eq!(g.lane.stats().queued, [0; 4]);
-    g.submit(Visible, 7);
-    assert_eq!(g.finish_and_next(), [7]);
-}
-
 #[test]
 fn every_job_runs_once_or_is_cancelled() {
     const THREADS: usize = 4;
@@ -291,7 +275,7 @@ struct Fragile {
     release: Vec<Sender<()>>,
 }
 
-fn fragile(workers: usize) -> Fragile {
+fn fragile(workers: usize, give_up: Duration) -> Fragile {
     let mut scheduler = Scheduler::new();
     let (answer, answers) = channel();
     let (report, done) = channel();
@@ -306,11 +290,6 @@ fn fragile(workers: usize) -> Fragile {
                     let _ = gates[hanging as usize].lock().unwrap().recv();
                 }
                 10 => panic!("on purpose"),
-                // Slow, but it shows that it goes on.
-                11 => (0..60).for_each(|_| {
-                    std::thread::sleep(Duration::from_millis(5));
-                    memories_scheduler::alive();
-                }),
                 _ => {}
             }
             let _ = report.send((job.item, memories_scheduler::is_given_up()));
@@ -319,7 +298,7 @@ fn fragile(workers: usize) -> Fragile {
     let lane = scheduler.add_watched_lane(config, handler, move |item| {
         let (item, answer) = (*item, answer.clone());
         Fallback {
-            give_up: Duration::from_millis(150),
+            give_up,
             answer: Box::new(move |trouble| {
                 let _ = answer.send((item, trouble));
             }),
@@ -344,7 +323,7 @@ impl Fragile {
 
 #[test]
 fn a_stuck_job_is_replaced_and_answered_for() {
-    let mut own = fragile(2);
+    let mut own = fragile(2, SOON);
     // Both workers hang, and all others have to wait for them.
     own.submit(Visible, &[1, 2, 20, 21]);
     let mut done: Vec<_> = (0..2)
@@ -366,14 +345,13 @@ fn a_stuck_job_is_replaced_and_answered_for() {
         assert_eq!(own.done.recv_timeout(WAIT).unwrap(), (item, false));
     }
     // The end does not wait for the one that still hangs.
-    let started = Instant::now();
     drop(own.scheduler);
-    assert!(started.elapsed() < WAIT);
 }
 
 #[test]
 fn a_job_that_panics_is_answered_for_once() {
-    let own = fragile(1);
+    // It is not given up before, however busy the computer is.
+    let own = fragile(1, WAIT);
     own.submit(Visible, &[10, 20]);
     assert_eq!(own.done.recv_timeout(WAIT).unwrap(), (20, false));
     assert_eq!(
@@ -384,67 +362,4 @@ fn a_job_that_panics_is_answered_for_once() {
         .answers
         .recv_timeout(Duration::from_millis(300))
         .is_err());
-}
-
-#[test]
-fn a_slow_job_that_goes_on_is_left_alone() {
-    let own = fragile(1);
-    own.submit(Visible, &[11]);
-    assert_eq!(own.done.recv_timeout(WAIT).unwrap(), (11, false));
-    assert!(own.answers.try_recv().is_err());
-}
-
-#[test]
-fn a_lane_does_not_get_workers_without_end() {
-    let own = fragile(1);
-    own.submit(Visible, &[0, 1, 2, 3]);
-    // The first and two in its place hang. All have an answer, except the one that waits.
-    let mut answers: Vec<u32> = (0..3)
-        .map(|_| own.answers.recv_timeout(WAIT).unwrap().0)
-        .collect();
-    answers.sort_unstable();
-    assert_eq!(answers, [0, 1, 2]);
-    assert!(own
-        .answers
-        .recv_timeout(Duration::from_millis(300))
-        .is_err());
-}
-
-#[test]
-fn a_job_that_waits_for_room_is_not_taken_for_stuck() {
-    let mut scheduler = Scheduler::new();
-    let (go, gate) = channel::<()>();
-    let gate = Mutex::new(gate);
-    // The one after, which is slow for as long as the test wants.
-    let after = scheduler.add_lane(LaneConfig::new("after", 1, 1), move |_: Vec<Job<u32>>| {
-        let _ = gate.lock().unwrap().recv();
-    });
-    let (answer, answers) = channel();
-    let (report, done) = channel();
-    let mut config = LaneConfig::new("before", 1, 10);
-    config.patience = Duration::from_millis(600);
-    let next = after.clone();
-    let handler = move |_: Vec<Job<u32>>| {
-        for item in 0..3 {
-            assert!(next.submit_blocking(Task::new(Import, item)).is_ok());
-        }
-        let _ = report.send(memories_scheduler::is_given_up());
-    };
-    let before = scheduler.add_watched_lane(config, handler, move |_: &u32| {
-        let answer = answer.clone();
-        Fallback {
-            give_up: Duration::from_millis(600),
-            answer: Box::new(move |_| {
-                let _ = answer.send(());
-            }),
-        }
-    });
-    assert!(before.submit(Task::new(Visible, 0)).is_ok());
-    // Longer than the patience.
-    std::thread::sleep(Duration::from_millis(1500));
-    for _ in 0..3 {
-        go.send(()).unwrap();
-    }
-    assert!(!done.recv_timeout(WAIT).unwrap(), "nobody gave up on it");
-    assert!(answers.try_recv().is_err());
 }

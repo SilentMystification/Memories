@@ -169,8 +169,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
             && ui.progress.is_idle()
     });
     ui.engine.rescan();
-    std::thread::sleep(Duration::from_millis(300));
-    ui.until("rest", |ui| ui.progress.is_idle());
+    ui.settle();
     assert_eq!(ui.scene.snapshot.photos.id, all);
     assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
     assert_eq!(ui.problems, [""; 0]);
@@ -294,8 +293,7 @@ fn a_copy_of_a_disk_takes_its_place() {
     // The path works, so it does not matter that the old one is there as well.
     disks.plug("old", "drawer1", "G");
     ui.engine.rescan();
-    std::thread::sleep(Duration::from_millis(300));
-    ui.until("rest", |ui| ui.progress.is_idle());
+    ui.settle();
     assert_eq!(ui.scene.snapshot.folders[0].path, disks.at("E/DCIM"));
     // From now on, the new one is followed.
     disks.plug("new", "E", "F");

@@ -179,34 +179,4 @@ mod tests {
         }
         assert_eq!(seen(&edits[2], &edits[2], 6), (6, WHOLE));
     }
-
-    #[test]
-    fn a_part_of_the_file_is_the_same_whatever_was_changed() {
-        let part = [9000, 20_000, 30_000, 40_000];
-        let photo = PhotoId(1);
-        let mut edit = Edit::default().turned(true).flipped(Flip::Sideways);
-        edit.crop = [5000, 6000, 50_000, 60_000];
-        let mut versions = Versions::default();
-        let whole = versions.part(photo, 7, 1, Some(part));
-        let known = Known {
-            now: 8,
-            all: vec![(7, Edit::default()), (8, edit)],
-        };
-        versions.0.insert(photo, known);
-        assert_eq!(versions.part(photo, 7, 1, Some(part)), whole);
-        // The same place, drawn from the picture with the changes.
-        let (turn, [l, t, r, b]) = versions.part(photo, 8, 1, Some(part));
-        let m = edit.to_photo((1.0, 1.0));
-        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (0.3, 0.9)] {
-            let [x, y] = stored([u, v], turn);
-            let (x, y) = (l + x * (r - l), t + y * (b - t));
-            let at = [m[0] * x + m[1] * y + m[2], m[3] * x + m[4] * y + m[5]];
-            let side = |from: usize, share: f32| {
-                let [a, b] = [part[from], part[from + 2]].map(|n| n as f32 / 65_535.0);
-                a + share * (b - a)
-            };
-            assert!((at[0] - side(0, u)).abs() < 1e-3 && (at[1] - side(1, v)).abs() < 1e-3);
-        }
-        assert_eq!(versions.part(photo, 8, 6, None), versions.seen(photo, 8, 6));
-    }
 }

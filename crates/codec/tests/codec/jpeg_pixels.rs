@@ -173,7 +173,7 @@ fn pixels_match_an_independent_decoder() {
     }
 }
 
-/// Run with: cargo test --release -p memories-codec --test jpeg_pixels -- --ignored --nocapture
+/// Run with: cargo test --release -p memories-codec --test codec -- --ignored --nocapture
 #[test]
 #[ignore = "measurement"]
 fn measure_thumbnails_of_a_24_megapixel_photo() {

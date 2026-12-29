@@ -143,6 +143,24 @@ impl Coordinator {
         self.backing_up = self.submit(work, priority, 0).is_some();
     }
 
+    /// When the next backup is due. Not in the middle of an import, and not of nothing.
+    ///
+    /// Making thumbnails is also what hashes photos. Whoever goes back to a backup without the
+    /// hashes waits for all of that again.
+    pub(super) fn next_backup(&self) -> Option<Instant> {
+        if self.backing_up || !self.is_settled() || self.scene.snapshot.photos.id.is_empty() {
+            return None;
+        }
+        let arranging = self.layout_needed || self.layout_running;
+        let complete = self.missing.is_empty() && self.making.is_empty() && !arranging;
+        let patience = if complete {
+            Duration::ZERO
+        } else {
+            BACKUP_PATIENCE
+        };
+        Some(self.back_up_at + patience)
+    }
+
     /// No photos are on their way from the disk into the catalog.
     pub(super) fn is_settled(&self) -> bool {
         self.scanning.is_empty() && self.file_jobs == 0 && self.files.is_empty()

@@ -182,56 +182,13 @@ fn exporting_goes_on_after_a_crash() {
     ui.until("the rest", |ui| ui.exported.len() == 1);
     assert_eq!(ui.resumed, [[0, 1]]);
     assert_eq!((ui.exported[0].done, ui.exported[0].failed), (3, 0));
-    let mut names: Vec<String> = fs::read_dir(&out)
-        .unwrap()
-        .map(|e| e.unwrap().file_name().into_string().unwrap())
-        .collect();
-    names.sort();
-    assert_eq!(names, ["0.jpg", "1.jpg", "2.jpg"]);
-}
-
-#[test]
-fn photos_of_this_day_are_mentioned_once_a_day() {
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    fs::create_dir(&photos).unwrap();
-    // Leap days move them by a day or so, which still counts for so few photos.
-    let today = memories_catalog::backup::today().unwrap();
-    for years in 1..=4 {
-        let day = Criterion::Day.date_label(today - years * 365).unwrap();
-        let file = jpeg(&JpegSpec {
-            width: 300,
-            height: 200,
-            seed: years as u64,
-            exif: Some(Exif {
-                make: "Test",
-                model: "One",
-                taken: &format!("{} 12:00:00", day.replace('-', ":")),
-                orientation: 1,
-                gps: None,
-                shot: None,
-            }),
-            ..Default::default()
-        });
-        fs::write(photos.join(format!("{years}.jpg")), file).unwrap();
-    }
-    write_photo(&photos.join("other.jpg"), 9, 1);
-    let mut ui = Ui::start(&data);
-    ui.engine.add_folder(photos);
-    ui.until_imported(5);
-    ui.until("the news", |ui| !ui.on_this_day.is_empty());
-    assert!((3..=5).contains(&ui.on_this_day[0]), "{:?}", ui.on_this_day);
-    ui.engine.search("is:onthisday");
-    ui.until("what was found", |ui| {
-        ui.scene.base.len() == ui.on_this_day[0]
+    // What was half written goes meanwhile.
+    ui.until("only whole files", |_| {
+        let names = fs::read_dir(&out).unwrap();
+        let mut names: Vec<_> = names.map(|e| e.unwrap().file_name()).collect();
+        names.sort();
+        names == ["0.jpg", "1.jpg", "2.jpg"]
     });
-    drop(ui);
-
-    let mut ui = Ui::start(&data);
-    ui.until_imported(5);
-    ui.engine.search("on this day");
-    ui.until("the same", |ui| (3..=5).contains(&ui.scene.base.len()));
-    assert!(ui.on_this_day.is_empty(), "not again on the same day");
 }
 
 #[test]

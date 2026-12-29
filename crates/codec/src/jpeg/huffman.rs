@@ -60,19 +60,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn decodes_canonical_codes() {
-        // Codes: 00 -> 5, 01 -> 6, 100 -> 7
-        let mut counts = [0; 16];
-        counts[1] = 2;
-        counts[2] = 1;
-        let table = HuffTable::new(&counts, &[5, 6, 7]).unwrap();
-        assert_eq!(table.lookup(0b0011 << 12), Some((2, 5)));
-        assert_eq!(table.lookup(0b0111 << 12), Some((2, 6)));
-        assert_eq!(table.lookup(0b1001 << 12), Some((3, 7)));
-        assert_eq!(table.lookup(0b1010 << 12), None);
-    }
-
-    #[test]
     fn rejects_impossible_tables() {
         let mut counts = [0; 16];
         counts[0] = 3;

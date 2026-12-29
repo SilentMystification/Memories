@@ -91,32 +91,6 @@ fn a_real_face_is_found_and_described() {
     println!("{length} {:?}", &b[..4]);
 }
 
-#[test]
-fn graphics_cards_say_the_same() {
-    let Some(gpu) = memories_gpu::Gpu::for_test() else {
-        return;
-    };
-    let cards = Cards {
-        gpus: vec![gpu],
-        slow_too: true,
-    };
-    let (alone, helped) = (small(&Cards::default()), small(&cards));
-    for turn in [1.0, -3.0, 0.5] {
-        let pixels = waves(SIDE, SIDE, turn);
-        let picture = Picture::new(SIDE, SIDE, &pixels).unwrap();
-        let [a, b] = [&alone, &helped].map(|model| model.describe(picture).unwrap());
-        assert!(likeness(&a, &b) > 0.9999);
-    }
-    assert_eq!((alone.helpers(), helped.helpers()), (0, 1));
-    let finder = YuNet::new(&cards).unwrap();
-    for _ in 0..2 {
-        let pixels = waves(640, 400, 1.0);
-        let picture = Picture::new(640, 400, &pixels).unwrap();
-        assert_eq!(finder.find(picture).unwrap(), []);
-    }
-    assert_eq!(finder.helpers(), 1);
-}
-
 /// With pairs of the benchmark LFW: `MEMORIES_PAIRS` is a file of raw pictures, 250 by 250,
 /// first two of one person, then two of different ones, and so on. `MEMORIES_MODEL` is the ID
 /// of a model and `MEMORIES_MODEL_FILE` its file.

@@ -85,6 +85,15 @@ const PARALLEL_EXPORTS: usize = 2;
 const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 /// Between two looks whether missing drives are back.
 const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
+/// Whether the looks at drives, cameras and watched folders come ten times as often. For tests.
+pub(crate) static HURRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn soon(usual: Duration) -> Duration {
+    match HURRY.load(std::sync::atomic::Ordering::Relaxed) {
+        true => usual / 10,
+        false => usual,
+    }
+}
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
 
@@ -133,6 +142,8 @@ fn seconds_now() -> u64 {
 }
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// For so long it waits for the thumbnails of an import.
+const BACKUP_PATIENCE: Duration = Duration::from_secs(60 * 60);
 /// After one that has failed.
 const BACKUP_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// Time between two looks whether a linked catalog of Lightroom has changed.
@@ -1269,7 +1280,7 @@ impl Coordinator {
     fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
         if self.layout_needed && !self.layout_running {
-            deadlines.extend(self.last_layout.map(|at| at + LAYOUT_INTERVAL));
+            deadlines.extend(self.last_layout.map(|at| at + soon(LAYOUT_INTERVAL)));
         }
         if self.search_due && !self.searching {
             deadlines.extend(self.last_search.map(|at| at + SEARCH_INTERVAL));
@@ -1283,9 +1294,7 @@ impl Coordinator {
         if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
             deadlines.push(self.look_at);
         }
-        if !self.backing_up && self.is_settled() && !self.scene.snapshot.photos.id.is_empty() {
-            deadlines.push(self.back_up_at);
-        }
+        deadlines.extend(self.next_backup());
         if self.greeted || self.may_greet() {
             deadlines.push(self.day_at);
         }

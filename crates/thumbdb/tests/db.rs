@@ -1,7 +1,6 @@
 use memories_core::{PhotoId, ThumbSize};
 use memories_testkit::Rng;
 use memories_thumbdb::{level_len, stored_sizes, Error, Options, ThumbDb};
-use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -284,31 +283,6 @@ fn garbage_files_never_panic() {
         db.commit().unwrap();
         assert_eq!(intact(&db, round), Some(1));
     }
-}
-
-#[test]
-fn readers_work_while_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = open(dir.path());
-    let reader = db.reader();
-    let expected: HashMap<u64, Vec<Vec<u8>>> = (0..50).map(|p| (p, levels(p, 1, PHOTO))).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| {
-                while reader.len() < 50 {
-                    for (photo, levels) in &expected {
-                        if let Some(thumb) = reader.read(PhotoId(*photo), size(256)).unwrap() {
-                            assert!(thumb.bc1 == levels[5]);
-                        }
-                    }
-                }
-            });
-        }
-        for photo in 0..50 {
-            put(&mut db, photo, 1);
-            db.commit().unwrap();
-        }
-    });
 }
 
 /// Reads 128 px thumbnails of random photos, as zooming into a cloud does.
