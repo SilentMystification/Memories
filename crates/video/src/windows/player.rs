@@ -506,7 +506,7 @@ const SOFTWARE: Card = Card {
 };
 
 /// The card that draws, as Direct3D knows it.
-fn adapter(card: Card) -> Result<IDXGIAdapter> {
+pub(super) fn adapter(card: Card) -> Result<IDXGIAdapter> {
     // SAFETY: no conditions.
     unsafe {
         let factory: IDXGIFactory1 = CreateDXGIFactory1()?;

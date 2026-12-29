@@ -2,11 +2,13 @@
 //! The codecs of the store of Microsoft are not needed.
 
 use super::{start, text, Decoder};
+use crate::card::{that_draws, Card};
 use crate::dxva;
 use crate::heif::{Heif, Planes};
 use crate::patient::{GaveUp, Places};
 use crate::picture::Failure;
-use std::sync::OnceLock;
+use std::ops::Range;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 use windows::core::Interface;
 use windows::Win32::Graphics::Direct3D11::{
@@ -39,7 +41,7 @@ pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<Planes, Failure> 
         Err((_, GaveUp::Stopped)) => Err(Failure::NotNow("it is not wanted any more")),
         Err((_, why)) => {
             if why == GaveUp::Stuck {
-                Decoder::forget();
+                forget();
             }
             Err(Failure::NotNow("the graphics card does not answer"))
         }
@@ -49,10 +51,87 @@ pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<Planes, Failure> 
 fn decode(file: &[u8]) -> Result<Planes, String> {
     let heif = Heif::read(file).ok_or("this kind of HEIC is only decoded by the processor")?;
     start()?;
-    let card = Decoder::shared()?;
+    let side = |count: u32, tile: u32| (count * tile).next_multiple_of(2);
+    let [stride, lines] = [
+        side(heif.columns, heif.tile[0]),
+        side(heif.rows, heif.tile[1]),
+    ];
+    if stride.max(lines) > MOST_SIDE {
+        return Err("it is too large for the graphics card".into());
+    }
+    let mut data = vec![0; stride as usize * lines as usize * 3 / 2];
+    // Rows of tiles of the first half. Those have an even number of pixels.
+    let half = heif.rows.div_ceil(2);
+    let cards = halves(half < heif.rows)?;
+    let (light, both) = data.split_at_mut(stride as usize * lines as usize);
+    let above = match cards.len() {
+        1 => heif.rows,
+        _ => half,
+    };
+    let bytes = light
+        .len()
+        .min((above * heif.tile[1]).next_multiple_of(2) as usize * stride as usize);
+    let (first, second) = light.split_at_mut(bytes);
+    let (first_both, second_both) = both.split_at_mut(bytes / 2);
     // SAFETY: all calls get valid values. Memory of the card is only used while it is mapped,
     // and no more of it than there is.
-    unsafe { decode_on(&card, file, &heif) }
+    let run = |card: &Decoder, rows, light, both| unsafe {
+        decode_on(card, file, &heif, rows, [light, both])
+    };
+    std::thread::scope(|scope| {
+        let other = cards.get(1).map(|card| {
+            let (run, rows) = (&run, above..heif.rows);
+            scope.spawn(move || {
+                start()?;
+                run(card, rows, second, second_both)
+            })
+        });
+        run(&cards[0], 0..above, first, first_both)?;
+        match other.map(|other| other.join()) {
+            Some(Err(_)) => Err("one half of it".into()),
+            Some(Ok(result)) => result,
+            None => Ok(()),
+        }
+    })?;
+    Ok(Planes {
+        width: heif.width,
+        height: heif.height,
+        stride: stride as usize,
+        lines: lines as usize,
+        data,
+        colors: heif.colors,
+        turns: heif.turns,
+    })
+}
+
+/// Each half of a photo has its own way to the card. A driver waits for each picture before it
+/// takes the next one, so two at a time are done in half of the time or less.
+static HALVES: Mutex<Halves> = Mutex::new((None, Vec::new()));
+
+/// For the card that draws, if it is known.
+type Halves = (Option<Card>, Vec<Decoder>);
+
+fn halves(two: bool) -> Result<Vec<Decoder>, String> {
+    let mut held = HALVES.lock().unwrap_or_else(PoisonError::into_inner);
+    let draws = that_draws();
+    // SAFETY: no conditions.
+    let works = |own: &Decoder| unsafe { own.device.GetDeviceRemovedReason() }.is_ok();
+    if held.0 != draws || !held.1.iter().all(works) {
+        *held = (draws, Vec::new());
+    }
+    let count = 1 + two as usize;
+    while held.1.len() < count {
+        let new = Decoder::on(draws).or_else(|_| Decoder::on(None));
+        held.1.push(new.map_err(text)?);
+    }
+    Ok(held.1[..count].to_vec())
+}
+
+/// They do not answer any more. As [`Decoder::forget`].
+fn forget() {
+    if let Ok(mut held) = HALVES.try_lock() {
+        std::mem::forget(std::mem::take(&mut *held));
+    }
 }
 
 /// How a step failed, so that the log helps with cards that nobody has tried.
@@ -60,12 +139,21 @@ fn at(step: &'static str) -> impl Fn(windows::core::Error) -> String {
     move |error| format!("{step}: {}", text(error))
 }
 
-unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, String> {
-    let whole = [heif.columns * heif.tile[0], heif.rows * heif.tile[1]];
+/// Decodes some rows of tiles, and writes the brightness and both colors of them.
+unsafe fn decode_on(
+    card: &Decoder,
+    file: &[u8],
+    heif: &Heif,
+    rows: Range<u32>,
+    out: [&mut [u8]; 2],
+) -> Result<(), String> {
+    let tiles =
+        &heif.tiles[(rows.start * heif.columns) as usize..(rows.end * heif.columns) as usize];
+    let whole = [
+        heif.columns * heif.tile[0],
+        rows.len() as u32 * heif.tile[1],
+    ];
     let whole = whole.map(|side| side.next_multiple_of(2));
-    if whole.iter().any(|side| *side > MOST_SIDE) {
-        return Err("it is too large for the graphics card".into());
-    }
     // SAFETY: as the function that calls this.
     unsafe {
         let device = &card.device;
@@ -96,7 +184,7 @@ unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, 
         }
         let config = config.ok_or("the graphics card has no usual decoder")?;
 
-        let count = heif.tiles.len().min(SURFACES);
+        let count = tiles.len().min(SURFACES);
         let texture = |[width, height]: [u32; 2], count: usize, read: bool| {
             let about = D3D11_TEXTURE2D_DESC {
                 Width: width,
@@ -128,7 +216,7 @@ unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, 
         // Decoders write in blocks of this size.
         let rounded = [width, height].map(|side| side.next_multiple_of(128));
         let surfaces = texture(rounded, count, false).map_err(at("surfaces"))?;
-        let out = texture(whole, 1, true).map_err(at("memory for the photo"))?;
+        let photo = texture(whole, 1, true).map_err(at("memory for the photo"))?;
         let mut views = Vec::with_capacity(count);
         for i in 0..count as u32 {
             let about = D3D11_VIDEO_DECODER_OUTPUT_VIEW_DESC {
@@ -148,7 +236,7 @@ unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, 
         let decoder: ID3D11VideoDecoder = decoder.map_err(at("decoder"))?;
 
         let weights = heif.settings.scaling_list_enabled.then(dxva::weights);
-        for (number, slices) in heif.tiles.iter().enumerate() {
+        for (number, slices) in tiles.iter().enumerate() {
             let surface = number % count;
             begin(&talk, &decoder, &views[surface])?;
             let kind = file[slices[0].start] >> 1 & 63;
@@ -186,7 +274,7 @@ unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, 
             };
             let [x, y] = [column * heif.tile[0], row * heif.tile[1]];
             context.CopySubresourceRegion(
-                &out,
+                &photo,
                 0,
                 x,
                 y,
@@ -199,27 +287,21 @@ unsafe fn decode_on(card: &Decoder, file: &[u8], heif: &Heif) -> Result<Planes, 
 
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         context
-            .Map(&out, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+            .Map(&photo, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
             .map_err(at("reading the photo"))?;
         let (stride, lines) = (whole[0] as usize, whole[1] as usize);
-        let mut data = Vec::with_capacity(stride * lines * 3 / 2);
-        for line in 0..lines * 3 / 2 {
+        let [light, both] = out;
+        let out = light.chunks_exact_mut(stride).take(lines);
+        let out = out.chain(both.chunks_exact_mut(stride).take(lines / 2));
+        for (line, out) in out.enumerate() {
             let from = mapped
                 .pData
                 .cast::<u8>()
                 .add(line * mapped.RowPitch as usize);
-            data.extend_from_slice(std::slice::from_raw_parts(from, stride));
+            out.copy_from_slice(std::slice::from_raw_parts(from, stride));
         }
-        context.Unmap(&out, 0);
-        Ok(Planes {
-            width: heif.width,
-            height: heif.height,
-            stride,
-            lines,
-            data,
-            colors: heif.colors,
-            turns: heif.turns,
-        })
+        context.Unmap(&photo, 0);
+        Ok(())
     }
 }
 

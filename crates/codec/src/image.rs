@@ -2,7 +2,7 @@
 
 use crate::color::Profile;
 use crate::jpeg::{self, entropy, Header};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use zune_heic::HeifDecoder;
 use zune_jpeg::zune_core::{
     bytestream::{ZByteReaderTrait, ZCursor},
@@ -38,6 +38,78 @@ impl Rgba {
             height: self.height,
             rgb: pixels.flat_map(|p| [p[0], p[1], p[2]]).collect(),
         }
+    }
+
+    /// See [`Image::reduced`].
+    pub fn reduced(&self, divisor: u32, split: Split) -> Self {
+        reduced::<4>(&self.pixels, [self.width, self.height], divisor, split)
+    }
+}
+
+/// Runs a function for each number below a count, on any threads.
+pub type Split<'a> = &'a dyn Fn(usize, &(dyn Fn(usize) + Sync));
+
+fn reduced<const N: usize>(
+    pixels: &[u8],
+    [across, down]: [u32; 2],
+    divisor: u32,
+    split: Split,
+) -> Rgba {
+    /// Rows of the result in one part.
+    const ROWS: usize = 16;
+    let source = pixels.as_chunks::<N>().0;
+    let divisor = divisor.max(1) as usize;
+    let [across, down] = [across, down].map(|side| side as usize);
+    let [width, height] = [across, down].map(|side| (side / divisor).max(side.min(1)));
+    let mut out = vec![0; width * height * 4];
+    // The source pixels of one of the result.
+    let from = |i: usize, count: usize, all: usize| {
+        let end = if i + 1 == count {
+            all
+        } else {
+            (i + 1) * divisor
+        };
+        i * divisor..end
+    };
+    let (linear, srgb) = (&*LINEAR, &*SRGB);
+    let parts = out.chunks_mut((width * 4 * ROWS).max(1)).map(Mutex::new);
+    let parts: Vec<Mutex<&mut [u8]>> = parts.collect();
+    split(parts.len(), &|part| {
+        let mut out = parts[part].lock().unwrap_or_else(PoisonError::into_inner);
+        let mut sums = vec![[0u64; 3]; width];
+        for (row, out) in out.chunks_exact_mut(width * 4).enumerate() {
+            let out = out.as_chunks_mut::<4>().0.iter_mut();
+            let row = part * ROWS + row;
+            if divisor == 1 {
+                for (out, pixel) in out.zip(&source[row * across..]) {
+                    *out = [pixel[0], pixel[1], pixel[2], 255];
+                }
+                continue;
+            }
+            sums.fill([0; 3]);
+            let rows = from(row, height, down);
+            for y in rows.clone() {
+                let line = &source[y * across..][..across];
+                for (x, sum) in sums.iter_mut().enumerate() {
+                    for pixel in &line[from(x, width, across)] {
+                        for (sum, value) in sum.iter_mut().zip(pixel) {
+                            *sum += linear[*value as usize] as u64;
+                        }
+                    }
+                }
+            }
+            for (x, (out, sum)) in out.zip(&sums).enumerate() {
+                let count = (rows.len() * from(x, width, across).len()) as u64;
+                let color = |c: usize| srgb[((sum[c] + count / 2) / count) as usize >> 4];
+                *out = [color(0), color(1), color(2), 255];
+            }
+        }
+    });
+    drop(parts);
+    Rgba {
+        width: width as u32,
+        height: height as u32,
+        pixels: out,
     }
 }
 
@@ -427,6 +499,12 @@ impl Image {
         }
     }
 
+    /// Makes one pixel of each square with this many on a side, by averaging in linear light.
+    /// What is left over at the right and at the bottom goes into the last ones.
+    pub fn reduced(&self, divisor: u32, split: Split) -> Rgba {
+        reduced::<3>(&self.rgb, [self.width, self.height], divisor, split)
+    }
+
     /// Shrinks by averaging in linear light. The size must not grow.
     pub fn shrunk(&self, width: u32, height: u32) -> Self {
         assert!((1..=self.width).contains(&width) && (1..=self.height).contains(&height));
@@ -561,6 +639,44 @@ mod tests {
 
     fn values(image: &Image) -> Vec<u8> {
         image.rgb.iter().step_by(3).copied().collect()
+    }
+
+    #[test]
+    fn a_reduced_picture_is_the_average_of_each_square() {
+        let mut random = Rng(3);
+        for (width, height, divisor) in [(64, 40, 2), (65, 43, 2), (130, 71, 4), (3, 90, 8)] {
+            let image = Image {
+                width,
+                height,
+                rgb: (0..width * height * 3)
+                    .map(|_| random.next_u64() as u8)
+                    .collect(),
+            };
+            let backwards = |count: usize, run: &(dyn Fn(usize) + Sync)| {
+                (0..count).rev().for_each(run);
+            };
+            let small = Rgba::from(&image).reduced(divisor, &backwards);
+            let size = [width, height].map(|side| (side / divisor).max(1));
+            assert_eq!([small.width, small.height], size);
+            assert_eq!(small, image.reduced(divisor, &backwards));
+            assert!(small.pixels.iter().skip(3).step_by(4).all(|a| *a == 255));
+            if width % divisor == 0 && height % divisor == 0 {
+                let other = image.shrunk(size[0], size[1]);
+                let small = small.to_rgb();
+                let mut both = other.rgb.iter().zip(&small.rgb);
+                assert!(both.all(|(a, b)| a.abs_diff(*b) <= 1));
+            }
+        }
+        let same = numbered(20, 40);
+        assert_eq!(
+            same.reduced(1, &|n, run| (0..n).for_each(run)),
+            Rgba::from(&same)
+        );
+        // Nothing at the edge is lost, and light is what is averaged.
+        let mut black = Rgba::from(&Image::new(3, 1));
+        black.pixels[8..11].fill(255);
+        let alone = |count: usize, run: &(dyn Fn(usize) + Sync)| (0..count).for_each(run);
+        assert_eq!(black.reduced(2, &alone).pixels, [156, 156, 156, 255]);
     }
 
     #[test]

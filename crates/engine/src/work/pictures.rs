@@ -231,7 +231,7 @@ pub(super) fn quickly(picture: &[u8], longest: u32) -> Option<Rgba> {
 
 /// A HEIC file of usual size, decoded by as many processors as there are to be had. `None` for
 /// others.
-pub(super) fn tiled(picture: &[u8]) -> Option<Rgba> {
+pub(super) fn tiled(picture: &[u8], divisor: heic::Divisor) -> Option<Rgba> {
     if !image::is_heic(picture) {
         return None;
     }
@@ -240,7 +240,10 @@ pub(super) fn tiled(picture: &[u8]) -> Option<Rgba> {
     let half = || std::thread::available_parallelism().map_or(1, |n| n.get().div_ceil(2));
     let threads = crew.as_ref().map_or_else(half, |crew| crew.threads());
     let decoded = image::decode_heic_with(picture, threads).ok()?;
-    Some(Rgba::from(&decoded))
+    let divisor = divisor([decoded.width, decoded.height]);
+    Some(decoded.reduced(divisor, &|count, run| {
+        memories_scheduler::split(threads, count, run)
+    }))
 }
 
 /// Converts the colors of a large picture on all processors, if they are free.
@@ -329,7 +332,8 @@ pub(crate) fn decode(file: &[u8], longest: u32) -> Option<Decoded> {
     let small = image::decode_reduced(enough(picture, longest), longest);
     let image = small
         .or_else(|_| image::decode_reduced(picture, longest))
-        .ok()?;
+        .ok()
+        .or_else(|| Some(heic::rescued(picture, &|_| 1, &|| false)?.to_rgb()))?;
     Some(Decoded {
         image: image.oriented(metadata.orientation),
         profile: profile(file, &metadata),
@@ -700,42 +704,50 @@ impl Context {
         }
         // It has the right colors already.
         let ready = developed.is_some();
+        // Everything is decoded in any case. To give less of it would only mean to do the same
+        // again as soon as the user zooms in further.
+        let least = |[width, height]: [u32; 2]| {
+            let small = width as u64 * height as u64 <= WHOLE_AT_ONCE;
+            match !ready && !image::reduces(picture) && small {
+                true => px.max(whole),
+                false => px,
+            }
+        };
+        // Halve as long as enough pixels remain.
+        let divisor = |size: [u32; 2]| {
+            let (longest, px) = (size[0].max(size[1]), least(size));
+            let mut divisor = 1;
+            while longest / (divisor * 2) >= px || longest / divisor > most {
+                divisor *= 2;
+            }
+            divisor
+        };
         let mut image = match developed {
             Some(image) => image,
             None => quickly(picture, px.min(fitting))
-                .or_else(|| heic::by_card(picture, stop))
-                .or_else(|| tiled(picture))
-                .or_else(|| image::decode_rgba(picture, px.min(fitting)).ok())?,
+                .or_else(|| heic::by_card(picture, &divisor, stop))
+                .or_else(|| tiled(picture, &divisor))
+                .or_else(|| image::decode_rgba(picture, px.min(fitting)).ok())
+                .or_else(|| heic::rescued(picture, &divisor, stop))?,
         };
         if image::is_heic(picture) && heic::wants_trial() {
             self.done(Command::TryHeic(photo));
         }
-        // Everything was decoded in any case. To give less of it would only mean to do the same
-        // again as soon as the user zooms in further.
-        let small = image.width as u64 * image.height as u64 <= WHOLE_AT_ONCE;
-        let px = match !ready && !image::reduces(picture) && small {
-            true => px.max(whole),
-            false => px,
-        };
         if stop() {
             return None;
         }
-        // Halve as long as enough pixels remain.
-        let longest = image.width.max(image.height);
-        let mut divisor = 1;
-        while longest / (divisor * 2) >= px || longest / divisor > most {
-            divisor *= 2;
-        }
+        let divisor = divisor([image.width, image.height]);
         if divisor > 1 {
-            let reduced = image.to_rgb().shrunk(
-                (image.width / divisor).max(1),
-                (image.height / divisor).max(1),
-            );
-            image = Rgba::from(&reduced);
+            let crew = memories_scheduler::Crew::take(2);
+            image = image.reduced(divisor, &|count, run| match &crew {
+                Some(crew) => crew.split(count, run),
+                None => (0..count).for_each(run),
+            });
         }
         if let Some(profile) = profile(file, &metadata).filter(|_| !ready) {
             recolor(&profile, &mut image);
         }
+        let longest = image.width.max(image.height);
         // Drawing turns it, which costs nothing.
         let mut orientation = metadata.orientation.clamp(1, 8);
         if !changes.is_none() {
@@ -752,7 +764,7 @@ impl Context {
             orientation,
             rgba: image.pixels,
             substitute: false,
-            full: failed || longest / divisor >= whole || longest / divisor * 2 > most,
+            full: failed || longest >= whole || longest * 2 > most,
         })
     }
 }

@@ -24,12 +24,13 @@ pub(crate) fn close(handle: isize) {
     let _ = unsafe { CloseHandle(HANDLE(handle as *mut _)) };
 }
 
+use crate::card::Card;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use windows::core::{Interface, HSTRING, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HMODULE};
-use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
+use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_UNKNOWN};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11Multithread, ID3D11Texture2D,
     D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
@@ -84,12 +85,23 @@ unsafe impl Sync for Decoder {}
 
 impl Decoder {
     fn new() -> windows::core::Result<Self> {
+        Self::on(None)
+    }
+
+    /// On this card, or on the one that Windows shows first, which in a laptop is often the
+    /// slower one.
+    fn on(card: Option<Card>) -> windows::core::Result<Self> {
+        let adapter = card.map(player::adapter).transpose()?;
+        let kind = match adapter {
+            Some(_) => D3D_DRIVER_TYPE_UNKNOWN,
+            None => D3D_DRIVER_TYPE_HARDWARE,
+        };
         let mut device = None;
         // SAFETY: all pointers are valid for the calls.
         unsafe {
             D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
+                adapter.as_ref(),
+                kind,
                 HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
                 None,
