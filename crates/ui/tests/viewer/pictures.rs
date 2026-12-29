@@ -209,6 +209,8 @@ fn each_eye_sees_its_own_picture() {
     // The middle, without the control.
     let middle = |t: &mut Test| -> Vec<u32> {
         t.input(Input::Move(Mouse, 7, [5.0, 300.0]));
+        // Whatever still arranges the photos would move them by a part of a pixel.
+        t.until("nothing is left to do", |t| t.shared.progress().is_idle());
         t.rest();
         let pixels = t.pixels();
         let rows = pixels.chunks(800).skip(150).take(250);
@@ -221,24 +223,13 @@ fn each_eye_sees_its_own_picture() {
         };
         a.iter().zip(b).map(one).sum::<u32>() as f64 / a.len() as f64
     };
-    // The engine can still arrange the photos while they are compared, which moves them by a
-    // part of a pixel. Then all is looked at again.
-    let mut all = Vec::new();
-    let right = (0..5).any(|_| {
-        let plain = middle(&mut test);
-        let mut seen = Vec::new();
-        for i in 0..2 {
-            let at = test.center(EYES + i);
-            test.tap(Touch, at);
-            seen.push(middle(&mut test));
-        }
-        let apart = difference(&seen[0], &seen[1]);
-        let same = difference(&seen[0], &plain);
-        all.push((same, apart));
-        test.open(both);
-        test.until("the control", |t| t.viewer.target_rect(EYES).is_some());
-        // The other eye would be as far from it as both are from each other.
-        apart > 60.0 && same < apart / 4.0
+    let plain = middle(&mut test);
+    let eyes = [0, 1].map(|i| {
+        let at = test.center(EYES + i);
+        test.tap(Touch, at);
+        middle(&mut test)
     });
-    assert!(right, "{all:?}");
+    let apart = difference(&eyes[0], &eyes[1]);
+    let same = difference(&eyes[0], &plain);
+    assert!(apart > 60.0 && same < apart / 8.0, "{same} {apart}");
 }
