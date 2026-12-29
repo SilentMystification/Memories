@@ -1,0 +1,32 @@
+# Changes
+
+GitHub makes the notes of each beta and release from this file, with `packaging/notes.sh`. Write for users:
+
+- Add one line for each feature or fix, at the top of its list. Put it in the commit that makes the change.
+- Write in Simplified Technical English: active voice, simple tenses, one idea, and 20 words or less.
+- Do not list changes that users cannot see, such as tests.
+- Keep the old lines. The script finds the lines that the version before did not have.
+- Change the summary when it does not describe the next version. Use two sentences or less.
+
+## Summary
+This version adds update tracks. You can get releases, betas or alpha builds.
+
+## Features
+- Select the Release, Beta or Alpha track for updates in the settings.
+- Notices contain links to the photos that they describe.
+- A search for several words finds photos that have one of the words, if no photo has all of them.
+- "Add to group" shows the last used groups first.
+- A folder in a new window opens as single photos. Use the left and right keys to move.
+- Searches accept `&&`, `||`, `^^`, `!`, `has(...)` and brackets.
+- `has:group:` finds all photos in groups and shows each group.
+- Assign people to photos and groups from the menu. This helps the program find their faces.
+- Put a photo into several groups at the same time.
+- A button adds photos to the last used group, or removes them from it.
+- Photo windows and slideshows have the same controls and menus.
+- Shift+F4 goes back to the previous random photo.
+- Turn the view with two fingers, or with Alt and the mouse. A compass shows the direction.
+- The screen can stay on during long work, or at all times.
+
+## Fixes
+- Photos that arrive during a scan are now included in the search for faces, text and content.
+- Two backups in the same second no longer replace each other.

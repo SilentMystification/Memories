@@ -31,30 +31,45 @@ jobs:
   # released that has left out a step on its way.
   version:
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
     outputs:
       version: ${{ steps.next.outputs.version }}
       format: ${{ steps.next.outputs.format }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # For the notes, which tell what is new since another version.
+          fetch-depth: 0
+          filter: blob:none
+      # The owner may push to `main` as well.
       - name: Only betas go into main
-        if: ${{ !startsWith(github.ref, 'refs/heads/beta/') }}
+        if: github.event_name == 'pull_request'
         env:
-          GH_TOKEN: ${{ github.token }}
           FROM: ${{ github.event.pull_request.head.repo.full_name }}:${{ github.head_ref }}
         run: |
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            # Not what somebody pushed, only the merge of a pull request.
-            FROM=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" --jq '.[]
-              | select(.merged_at and .base.ref == "main" and .merge_commit_sha == env.GITHUB_SHA)
-              | "\(.head.repo.full_name):\(.head.ref)"' | head -1)
-          fi
           if [[ $FROM != "$GITHUB_REPOSITORY":beta/* ]]; then
-            echo "::error::Only a pull request from a branch beta/... goes into main, not ${FROM:-a push}."
+            echo "::error::Only a pull request from a branch beta/... goes into main, not $FROM."
             exit 1
           fi
+      # A beta tells what is new since the last version, a release since the last release.
+      - name: Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
+            before=$(git tag --list 'v*' --sort=v:refname | tail -1)
+          else
+            before=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            packaging/notes.sh "$before" check
+          fi
+          packaging/notes.sh "$before" > notes.md
+          echo "Full list of changes: https://github.com/$GITHUB_REPOSITORY/compare/$before...$GITHUB_SHA" >> notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: notes.md
       - id: next
         run: |
           case $GITHUB_REF in
@@ -238,6 +253,9 @@ jobs:
           path: builds
           pattern: memories-{windows-x64,linux-x64,android}
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: notes
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -245,6 +263,7 @@ jobs:
           VERSION: ${{ needs.version.outputs.version }}
           FORMAT: ${{ needs.version.outputs.format }}
         run: |
+          printf '\nLibrary format: %s. This version upgrades older libraries. Older versions cannot open a library after an upgrade to a newer format.\n' "$FORMAT" >> notes.md
           title="Memories v$VERSION" kind=(--latest)
           if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
             title+=" beta" kind=(--prerelease)
@@ -252,8 +271,7 @@ jobs:
           gh release create "v$VERSION" builds/* "${kind[@]}" \
             --target "$GITHUB_SHA" \
             --title "$title" \
-            --notes "Catalog format $FORMAT. Older catalogs are upgraded, newer ones cannot be opened." \
-            --generate-notes
+            --notes-file notes.md
 
   # Each on its own, so that neither waits for the other.
   release-mac:

@@ -4,7 +4,7 @@ There are three tracks. A change goes through them in this order.
 
 | | Alpha | Beta | Release |
 |---|---|---|---|
-| Comes from | a push to any other branch | a push to `beta/...` | a merged pull request from `beta/...` into `main` |
+| Comes from | a push to any other branch | a push to `beta/...` | a merged pull request from `beta/...` into `main`, or a push of the owner to `main` |
 | Who decides | nobody, it happens by itself | whoever develops, without asking | the owner, by merging |
 | Tests | run beside the build, and stop nothing | run beside the build, and stop nothing | all have to pass |
 | Where it is | "Artifacts" of the run, for 7 days | releases page, marked "Pre-release" | releases page, marked "Latest" |
@@ -20,6 +20,9 @@ There are three tracks. A change goes through them in this order.
 - An alpha has the number of the next beta, a dash, and the number of its build, which never goes back.
 
 So every version counts as newer than those before it, for the updater and for Android. To go to 1.0, raise `version` in `Cargo.toml`.
+
+## Notes
+Each beta and release tells what is new, from `CHANGES.md`. Add a line there in the same commit as the feature or fix; the rules are at the top of the file. A beta shows the lines that are new since the last version, and a release those since the last release. To see them before: `packaging/notes.sh v0.4.1`.
 
 ## Tests
 Only a release waits for tests. For alphas and betas a build that compiles is a build. The tests run beside it, in a workflow of their own, `tests.yml`: GitHub tells by e-mail and with a red cross when one fails. Correct it then, and do not collect them until the release. It runs
@@ -56,7 +59,8 @@ A fix for a release that is out takes the same way: a beta with only that fix, a
 
 ## What makes sure of it
 - `ci.yml` fails for a pull request into `main` that does not come from `beta/...` of this repository.
-- A push to `main` that is not such a merge fails before anything is built, so it releases nothing.
+- That pull request also fails if `CHANGES.md` has nothing new, or lines that are too long.
+- The owner may push to `main` directly. That releases as well, and only if all tests pass.
 - A release needs lint, all tests on Windows and Linux, and the builds for Windows, Linux and Android. macOS and iOS are added later, because GitHub often has none free for hours.
 - The program itself only offers alphas and betas to those who chose them in the settings, under "New Versions". Everybody begins with releases.
 

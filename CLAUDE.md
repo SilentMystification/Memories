@@ -5,7 +5,7 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 ## Commands
 - New machine: `docs/building.md`. State of the work and what is unverified: `docs/handoff.md`. Decisions of the user: `memory.md`
 - **Fast build to try something: `cargo run --profile quick -p memories-app`.** Optimized, and again after an edit in seconds. Building never runs tests. Use `--release` only to measure speed or to publish
-- **Alpha, beta, release: `docs/releasing.md`.** Every push is built as an alpha. A push to `beta/...` publishes a pre-release: do that without asking when something is worth trying. Only the user merges a pull request from `beta/...` into `main`, which publishes the release; tests have to pass for that, and for nothing else
+- **Alpha, beta, release: `docs/releasing.md`.** Every push is built as an alpha. A push to `beta/...` publishes a pre-release: do that without asking when something is worth trying. Only the user merges a pull request from `beta/...` into `main` or pushes there, which publishes the release; tests have to pass for that, and for nothing else
 - Build and run checks: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `packaging/test.sh` (all tests side by side, under a minute; `packaging/test.sh viewer engine` only these)
 - Run the app, look at the UI without a window, edit shaders live: see `docs/development.md`
 - Test one crate: `cargo test -p memories-core`
@@ -29,4 +29,5 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 - Use normal git branches, worktrees and PRs.
 - **No tests of time.** A test waits for an event and never asserts how long something takes, nor that a pause was long enough: a busy computer makes that fail. For "nothing happens", ask the engine when all is done (`settle` in the engine tests, `finish` in the viewer tests) and look then. Code that depends on time gets the time from the test, as in `crates/scheduler/src/watch.rs`. Speed is measured with the examples.
 - **Few tests, for what matters:** the logic, what the user could lose, and damaged files. All together take less than a minute (`packaging/test.sh`). Share what is slow to make, add to a test with the same setup rather than begin another one, and tell a long story once. After a failure run only the test that failed.
+- **Every change that users can see gets one line in `CHANGES.md`**, in Simplified Technical English (rules at its top). GitHub makes the notes of each version from it.
 - Every behavior change comes with a test. Tests needing a real GPU must skip cleanly when none is available.
