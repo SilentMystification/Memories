@@ -29,6 +29,7 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("Ctrl+)", Key::Fit),
     ("Esc", Key::Escape),
     ("Back", Key::Escape),
+    ("Forward", Key::Forward),
     ("Enter", Key::Enter),
     ("Space", Key::Space),
     ("Tab", Key::Tab(false)),

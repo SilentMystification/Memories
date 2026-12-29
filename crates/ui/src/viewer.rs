@@ -16,6 +16,7 @@ mod asking;
 mod choosing_in_menu;
 mod controls;
 mod drawing;
+mod history;
 mod keys;
 mod shows;
 mod tools;
@@ -334,6 +335,11 @@ pub struct Viewer {
     browsing: Option<Browser>,
     /// Letters have come from a keyboard.
     typed: bool,
+    /// Where one was before going back, the latest last, with what was searched
+    /// for if that step cleared it.
+    ahead: Vec<(history::Place, Option<String>)>,
+    /// The step back that is being taken cleared the search.
+    cleared_search: bool,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
@@ -495,6 +501,8 @@ impl Viewer {
             importing: None,
             browsing: None,
             typed: false,
+            ahead: Vec::new(),
+            cleared_search: false,
             review: None,
             opened: 0.0,
             resolving: None,
@@ -1007,6 +1015,23 @@ impl Viewer {
     }
 
     pub fn input(&mut self, shared: &mut Shared, input: Input) {
+        match input {
+            Input::Key(Key::Forward) => return self.go_forward(shared),
+            Input::Key(Key::Escape) => return self.go_back(shared, input),
+            // Going somewhere else forgets the way forward.
+            Input::Down(..)
+            | Input::Wheel(..)
+            | Input::Scroll(..)
+            | Input::Magnify(..)
+            | Input::Secondary(..)
+            | Input::Text(..)
+            | Input::Key(..) => self.ahead.clear(),
+            _ => {}
+        }
+        self.take_input(shared, input);
+    }
+
+    fn take_input(&mut self, shared: &mut Shared, input: Input) {
         let time = self.now.max(self.input_time);
         if !matches!(input, Input::Down(..) | Input::Move(..) | Input::Up(..)) {
             // The user has gone on to something else.

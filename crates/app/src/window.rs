@@ -1851,6 +1851,7 @@ impl ApplicationHandler<UserEvent> for App {
                     (MouseButton::Left, false) => Input::Up(mouse, MOUSE, cursor),
                     (MouseButton::Right, true) => Input::Secondary(cursor),
                     (MouseButton::Back, true) => Input::Key(Key::Escape),
+                    (MouseButton::Forward, true) => Input::Key(Key::Forward),
                     _ => return,
                 }
             }
@@ -1985,6 +1986,7 @@ fn stroke(key: &WinitKey) -> Option<&str> {
             NamedKey::Home => "Home",
             NamedKey::Escape => "Esc",
             NamedKey::BrowserBack => "Back",
+            NamedKey::BrowserForward => "Forward",
             NamedKey::Enter => "Enter",
             NamedKey::Space => "Space",
             NamedKey::Tab => "Tab",

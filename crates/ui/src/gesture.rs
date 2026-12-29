@@ -20,6 +20,8 @@ pub enum Key {
     Fit,
     Home,
     Escape,
+    /// Back to where going back began, as the button of the mouse for it says.
+    Forward,
     Enter,
     /// Plays or pauses a video, and is the same as Enter otherwise.
     Space,

@@ -286,6 +286,16 @@ impl Camera {
         self.flying = true;
     }
 
+    /// Flies back to a view that was there before.
+    pub fn fly_view(&mut self, view: View) {
+        self.anchor = None;
+        self.fling = [0.0; 2];
+        self.target = view;
+        self.zoom_point = [view.x, view.y];
+        self.pinching = 0.0;
+        self.flying = true;
+    }
+
     /// Like [`Camera::fly_to`], but shows the longer side with `pixels`, or fewer
     /// if the window is too small for that.
     pub fn fly_to_size(&mut self, x: f64, y: f64, size: [f64; 2], pixels: f64) {

@@ -9,6 +9,8 @@ impl Viewer {
         let step = 0.25 * self.size[0].min(self.size[1]);
         match key {
             Key::Tab(_) | Key::Enter | Key::Fullscreen => {}
+            // Taken before.
+            Key::Forward => return,
             // There is nothing more to do about one that another window has.
             Key::Escape if matches!(shared.absence, Some(Absence::InUse(_))) => {
                 shared.set_absence(Some(Absence::Closed));
@@ -207,6 +209,7 @@ impl Viewer {
             // Back to everything.
             Key::Escape if !self.scene.search.is_empty() && self.shows_all() => {
                 shared.engine.search("");
+                self.cleared_search = true;
             }
             Key::Escape if !self.is_main() && self.shows_all() => {
                 self.actions.push(Action::CloseWindow);
@@ -263,7 +266,7 @@ impl Viewer {
             Key::FindDuplicates => shared.engine.find_duplicates(),
             // Only in the review, see `review_key`.
             Key::Remove => {}
-            Key::Search => {}
+            Key::Search | Key::Forward => {}
         }
     }
 }

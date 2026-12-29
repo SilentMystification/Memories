@@ -751,3 +751,47 @@ fn a_folder_is_chosen_without_a_window_of_the_system() {
     test.until("the chooser is gone", |t| !t.there(USE));
     std::fs::remove_dir_all(&top).unwrap();
 }
+
+#[test]
+fn forward_returns_to_where_going_back_began() {
+    let Some(mut test) = Test::new() else { return };
+    let view = |t: &Test| t.viewer.view();
+    let all = view(&test);
+    test.input(Input::Key(Key::Fit));
+    test.rest();
+    let photo = view(&test);
+    assert!(photo.zoom > all.zoom * 2.0);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    let out = view(&test);
+    assert!(out.zoom < photo.zoom);
+    test.input(Input::Key(Key::Forward));
+    test.rest();
+    // Photos drift a little, so it is not to the last digit.
+    let back = view(&test);
+    assert_eq!(back.zoom, photo.zoom);
+    assert!(
+        (back.x - photo.x).hypot(back.y - photo.y) < 0.01,
+        "{back:?}, {photo:?}"
+    );
+
+    // Also what was closed, one step at a time.
+    test.input(Input::Key(Key::Help));
+    test.rest();
+    let help = test.viewer.targets().len();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    let closed = test.viewer.targets().len();
+    assert!(closed < help);
+    test.input(Input::Key(Key::Forward));
+    test.rest();
+    assert_eq!(test.viewer.targets().len(), help);
+
+    // Going elsewhere forgets the way forward.
+    test.input(Input::Key(Key::Escape));
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.input(Input::Key(Key::Forward));
+    test.rest();
+    assert_eq!(view(&test), all);
+}
