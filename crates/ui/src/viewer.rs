@@ -854,12 +854,11 @@ impl Viewer {
         // Keep the photo that was opened, wherever it is now.
         let find = |(photo, group): (PhotoId, Option<u64>)| {
             let places = |photo: PhotoId| {
-                let row = scene.snapshot.photos.position(photo)? as u32;
-                let photos = scene.layout.photos.iter().enumerate();
-                let places = photos.filter(move |(_, p)| p.row == row).map(|(i, _)| i);
+                let row = scene.snapshot.photos.position(photo)?;
+                let places = scene.near.places(row).iter().map(|i| *i as usize);
                 // A photo can be in several groups. Stay in the same one.
                 let same = |i: &usize| name(&scene, scene.base[*i].group) == group;
-                places.clone().find(same).or(places.min())
+                places.clone().find(same).or(places.clone().next())
             };
             // Another file of the picture may have taken its place.
             places(photo).or_else(|| {

@@ -511,7 +511,7 @@ impl App {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let window = create_window(event_loop, "Memories", phone)?;
         platform::prepare_gpu();
-        let instance = Gpu::instance();
+        let instance = Gpu::instance().clone();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
         let library = self.library.take().ok_or("the window was opened twice")?;
         let look = FirstLook::read(&library.folder);

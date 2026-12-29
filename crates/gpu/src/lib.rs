@@ -5,6 +5,7 @@ mod shared;
 
 pub use compute::{storage_buffer, Compute, Scan};
 use memories_log::warn;
+use std::sync::OnceLock;
 pub use wgpu;
 
 /// An opened GPU. Cheap to clone; clones share the device and its queue.
@@ -87,18 +88,25 @@ impl Gpu {
             });
     }
 
-    /// Access to the graphics drivers.
+    /// Access to the graphics drivers, one for all until the program ends.
+    ///
+    /// Giving it back unloads drivers, for which Windows takes a lock that threads of the same
+    /// drivers may be waiting for. Then nothing can draw any more: seen with NVIDIA, where one
+    /// thread gave back its access while another one drew.
     ///
     /// Development builds of wgpu give the driver a name for every object. The
     /// Vulkan loader looks through a list for that without a lock, and crashes if
     /// another thread opens or closes a GPU meanwhile. So there are no names unless
     /// `WGPU_DEBUG=1` asks for them, for example to use RenderDoc.
-    pub fn instance() -> wgpu::Instance {
-        let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
-        if std::env::var_os("WGPU_DEBUG").is_none() {
-            wanted.flags.remove(wgpu::InstanceFlags::DEBUG);
-        }
-        wgpu::Instance::new(wanted)
+    pub fn instance() -> &'static wgpu::Instance {
+        static INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+        INSTANCE.get_or_init(|| {
+            let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle_from_env();
+            if std::env::var_os("WGPU_DEBUG").is_none() {
+                wanted.flags.remove(wgpu::InstanceFlags::DEBUG);
+            }
+            wgpu::Instance::new(wanted)
+        })
     }
 
     /// `MEMORIES_GPU=intel` leaves only GPUs with that in their name, to try the app
@@ -148,7 +156,7 @@ impl Gpu {
 
     /// The cards of this computer, fastest kind first, without opening them.
     pub fn cards() -> Vec<Card> {
-        let all = Self::find(&Self::instance());
+        let all = Self::find(Self::instance());
         all.into_iter().map(|found| found.card).collect()
     }
 
@@ -158,7 +166,7 @@ impl Gpu {
     }
 
     pub fn all_that(wanted: impl Fn(&Card) -> bool) -> Vec<Self> {
-        let all = Self::find(&Self::instance()).into_iter();
+        let all = Self::find(Self::instance()).into_iter();
         let all = all.filter(|found| wanted(&found.card));
         all.filter_map(|found| Self::first_of(found.adapters, &found.card.key))
             .collect()

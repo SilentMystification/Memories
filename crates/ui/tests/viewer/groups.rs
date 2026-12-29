@@ -19,6 +19,13 @@ impl Test {
         let step = std::mem::replace(&mut self.step, 0.2);
         self.shared.dismiss_notices();
         self.rest();
+        // What goes on is told in a card as well, which stays a little longer.
+        for _ in 0..100 {
+            if !self.there(1520) {
+                break;
+            }
+            self.frame();
+        }
         self.step = step;
     }
 

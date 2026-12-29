@@ -374,8 +374,11 @@ pub struct Base {
     per_frame: usize,
 }
 
-/// Photos of the next scene that are copied to the GPU per frame.
-const PER_FRAME: usize = 400_000;
+/// Photos of the next scene that are copied to the GPU per frame, four megabytes. More would
+/// make frames longer that show something in motion.
+const PER_FRAME: usize = 100_000;
+/// But nobody should wait for more frames than this, however many photos there are.
+const MOST_FRAMES: usize = 24;
 
 impl Base {
     pub fn new(gpu: &Gpu) -> Self {
@@ -402,7 +405,8 @@ impl Base {
             next[0].reserve(gpu, count);
             (next, 0)
         });
-        let end = (*done + self.per_frame).min(count);
+        let part = self.per_frame.max(count.div_ceil(MOST_FRAMES));
+        let end = (*done + part).min(count);
         all.write_part(gpu, &scene.base, *done..end);
         *done = end;
         // They are far fewer.

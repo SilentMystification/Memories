@@ -17,6 +17,34 @@ const IN_A_CELL: f32 = 16.0;
 #[derive(Debug, Default)]
 pub struct Near {
     groups: HashMap<u32, Cells>,
+    places: Places,
+}
+
+/// Where each photo of the library is in the arrangement, which can be more than once.
+#[derive(Debug, Default)]
+struct Places {
+    /// Where the places of each row begin in `all`, and where the last ones end.
+    starts: Vec<u32>,
+    all: Vec<u32>,
+}
+
+impl Places {
+    fn of(layout: &Layout) -> Self {
+        let rows = layout.photos.iter().map(|placed| placed.row as usize);
+        let count = rows.clone().max().map_or(0, |last| last + 1);
+        let mut starts = vec![0u32; count + 1];
+        rows.clone().for_each(|row| starts[row + 1] += 1);
+        for i in 1..starts.len() {
+            starts[i] += starts[i - 1];
+        }
+        let mut next = starts.clone();
+        let mut all = vec![0; layout.photos.len()];
+        for (index, row) in rows.enumerate() {
+            all[next[row] as usize] = index as u32;
+            next[row] += 1;
+        }
+        Self { starts, all }
+    }
 }
 
 #[derive(Debug)]
@@ -85,6 +113,17 @@ impl Near {
         });
         Self {
             groups: crowded.collect(),
+            places: Places::of(layout),
+        }
+    }
+
+    /// Where the photo of a row is in `layout.photos`, in ascending order. Empty if it is not
+    /// shown.
+    pub fn places(&self, row: usize) -> &[u32] {
+        let Places { starts, all } = &self.places;
+        match (starts.get(row), starts.get(row + 1)) {
+            (Some(start), Some(end)) => &all[*start as usize..*end as usize],
+            _ => &[],
         }
     }
 
@@ -125,6 +164,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_photo_is_found_in_all_its_places() {
+        let placed = |row| memories_cluster::Placed {
+            row,
+            x: 0.0,
+            y: 0.0,
+        };
+        let layout = Layout {
+            photos: [4, 1, 4, 0].map(placed).to_vec(),
+            ..Default::default()
+        };
+        let near = Near::of(&layout, &[]);
+        let places = [&[3][..], &[1], &[], &[], &[0, 2], &[], &[]];
+        for (row, expected) in places.into_iter().enumerate() {
+            assert_eq!(near.places(row), expected, "row {row}");
+        }
+        assert!(Near::of(&Layout::default(), &[]).places(0).is_empty());
+        assert!(Near::default().places(0).is_empty());
+    }
+
+    #[test]
     fn what_is_in_a_rectangle_is_found_without_the_rest() {
         let side = 100;
         let photo = |i: usize| BasePhoto {
@@ -140,6 +199,7 @@ mod tests {
         let base: Vec<BasePhoto> = (0..side * side).map(photo).collect();
         let near = Near {
             groups: [(0, Cells::of(&base, 0..base.len()))].into(),
+            places: Places::default(),
         };
         let found = |low, high| {
             let mut found = Vec::new();

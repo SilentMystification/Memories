@@ -113,8 +113,8 @@ impl Viewer {
         let photo = self.show.as_ref()?.current()?;
         let photos = &self.scene.snapshot.photos;
         let row = photos.position(photo).filter(|row| photos.is_video(*row))?;
-        let mut all = self.scene.layout.photos.iter();
-        all.position(|placed| placed.row as usize == row)
+        let first = self.scene.near.places(row).first();
+        first.map(|index| *index as usize)
     }
 
     pub(super) fn place_of_slide(&self, photo: PhotoId) -> Option<Place> {
