@@ -31,6 +31,9 @@ struct User {
     preferences: Preferences,
     random: Rng,
     looked: u32,
+    /// The last question whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
 }
 
 /// Everything that can be taken back.
@@ -60,6 +63,7 @@ impl User {
                 Event::People(people) => self.looked = people.looked,
                 Event::MergesRefused(_) => self.told += 1,
                 Event::Fatal(text) => panic!("{text}"),
+                Event::Done(number) => self.done = number,
                 _ => {}
             }
         }
@@ -103,20 +107,17 @@ impl User {
         }
     }
 
-    /// The scene comes later than the news about what can be undone.
-    fn until_like(&mut self, state: &State, what: &str) {
-        let start = Instant::now();
-        while self.state() != *state {
-            self.poll();
-            let _ = self.woken.recv_timeout(Duration::from_millis(20));
-            if start.elapsed() > Duration::from_secs(5) {
-                let now = self.state();
-                for (now, then) in now.fields.values.iter().zip(&state.fields.values) {
-                    assert_eq!(now, then, "{what}");
-                }
-                assert_eq!(now, *state, "{what}");
-            }
+    /// Compares once everything is done, because the scene comes later than the news about
+    /// what can be undone.
+    fn is_like(&mut self, state: &State, what: &str) {
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+        self.until(what, |user| user.done == user.asked);
+        let now = self.state();
+        for (now, then) in now.fields.values.iter().zip(&state.fields.values) {
+            assert_eq!(now, then, "{what}");
         }
+        assert_eq!(now, *state, "{what}");
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -311,6 +312,8 @@ fn run(seed: u64, rounds: usize) {
         preferences: Default::default(),
         random: Rng(seed),
         looked: 0,
+        asked: 0,
+        done: 0,
     };
     user.engine.add_folder(photos);
     user.until("the photos", |user| user.scene.base.len() == PHOTOS);
@@ -341,12 +344,12 @@ fn run(seed: u64, rounds: usize) {
             steps.push(user.history[0].clone().unwrap());
             user.step(true);
         }
-        user.until_like(&before, &format!("undone, {what}: {steps:?}"));
+        user.is_like(&before, &format!("undone, {what}: {steps:?}"));
         done += steps.len();
         while user.history[1].is_some() {
             user.step(false);
         }
-        user.until_like(&after, &format!("done again, {what}: {steps:?}"));
+        user.is_like(&after, &format!("done again, {what}: {steps:?}"));
         assert_eq!(after.fields.fault(), None, "{what}");
     }
     assert!(done > 5 * rounds, "only {done} steps");

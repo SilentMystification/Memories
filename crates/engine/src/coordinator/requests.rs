@@ -258,7 +258,7 @@ impl Coordinator {
             }
             Command::FacesOpened(result) => {
                 self.faces_open = result.is_ok() && self.preferences.people;
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
                 self.people_due = true;
                 self.events.send(Event::FaceModel(match result {
@@ -267,10 +267,8 @@ impl Coordinator {
                 }));
             }
             Command::UnseenFound(photos, after) => {
-                self.finding_unseen = false;
-                if self.faces_open {
+                if self.faces_pass.ended(after) && self.faces_open {
                     self.to_look.extend(photos);
-                    self.faces_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_faces();
@@ -294,7 +292,7 @@ impl Coordinator {
                     return self.open_texts();
                 }
                 self.texts_open = result.is_ok() && self.preferences.texts;
-                self.texts_after = Some(PhotoId(0));
+                self.texts_pass.restart();
                 self.layout_needed = true;
                 self.events.send(Event::TextModel(match result {
                     Ok(()) => FaceModelNews::Ready,
@@ -302,10 +300,8 @@ impl Coordinator {
                 }));
             }
             Command::UnreadFound(photos, after) => {
-                self.finding_unread = false;
-                if self.texts_open {
+                if self.texts_pass.ended(after) && self.texts_open {
                     self.to_read.extend(photos);
-                    self.texts_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_texts();
@@ -359,7 +355,7 @@ impl Coordinator {
                     return self.open_looks();
                 }
                 self.looks_open = result.is_ok() && self.preferences.looks;
-                self.looks_after = Some(PhotoId(0));
+                self.looks_pass.restart();
                 self.layout_needed = true;
                 self.events.send(Event::LookModel(match result {
                     Ok(()) => FaceModelNews::Ready,
@@ -367,10 +363,8 @@ impl Coordinator {
                 }));
             }
             Command::UnsightedFound(photos, after) => {
-                self.finding_unsighted = false;
-                if self.looks_open {
+                if self.looks_pass.ended(after) && self.looks_open {
                     self.to_see.extend(photos);
-                    self.looks_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_looks();
@@ -421,7 +415,7 @@ impl Coordinator {
                 let _ = self.submit(work, Priority::Visible, 0);
             }
             Command::StartedOver(result) => {
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
                 // What they had loaded is gone, and all begins when they are open again.
                 if self.preferences.texts {
@@ -769,6 +763,11 @@ impl Coordinator {
                 self.pretended = Some(memory);
                 self.memory_at = None;
             }
+            Command::TellWhenDone(number) => {
+                self.questions.push(number);
+                self.looks_due = [true; 2];
+                (self.cameras_at, self.drives_at) = (Instant::now(), Instant::now());
+            }
             Command::BackUp => {
                 if !self.backing_up {
                     self.back_up(true);
@@ -830,17 +829,14 @@ impl Coordinator {
             }
             Command::FolderMoved(from, to) => self.folder_moved(&from, &to),
             Command::RawHashed(last) => {
-                self.hashing_raw = false;
-                self.raw_after = last;
+                self.raw_pass.ended(last);
             }
             Command::CreatedRead(last) => {
-                self.dating = false;
-                self.created_after = last;
+                self.creations_pass.ended(last);
                 self.layout_needed |= last.is_none();
             }
             Command::LocationsRead(last, found) => {
-                self.locating = false;
-                self.locate_after = last;
+                self.locations_pass.ended(last);
                 // Shown together with the next hashes, not after every few photos.
                 self.hashes_new |= found;
             }
@@ -863,10 +859,10 @@ impl Coordinator {
             }
             // What was done already is found to be done, and left out.
             Command::TryAgain => {
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
-                self.texts_after = Some(PhotoId(0));
-                self.looks_after = Some(PhotoId(0));
+                self.texts_pass.restart();
+                self.looks_pass.restart();
                 self.to_see.clear();
             }
             Command::LayoutFailed => self.layout_running = false,
@@ -876,13 +872,13 @@ impl Coordinator {
             Command::Scanned { folder, files } => {
                 debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);
-                self.raw_after = Some(PhotoId(0));
-                self.locate_after = Some(PhotoId(0));
-                self.created_after = Some(PhotoId(0));
-                self.faces_after = Some(PhotoId(0));
+                self.raw_pass.restart();
+                self.locations_pass.restart();
+                self.creations_pass.restart();
+                self.faces_pass.restart();
                 self.to_look.clear();
-                self.texts_after = Some(PhotoId(0));
-                self.looks_after = Some(PhotoId(0));
+                self.texts_pass.restart();
+                self.looks_pass.restart();
                 self.to_see.clear();
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));

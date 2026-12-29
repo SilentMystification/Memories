@@ -74,12 +74,14 @@ impl Coordinator {
             self.cameras_at = now + super::soon(CAMERA_INTERVAL);
             let work = Work::Cameras(self.cameras.clone());
             self.looking_for_cameras = self.submit(work, Priority::Maintenance, 0).is_some();
+            self.looks_due[0] &= !self.looking_for_cameras;
         }
         if self.misses_drives() && self.drives_at <= now {
             self.drives_at = now + super::soon(DRIVE_INTERVAL);
             self.looking_for_drives = self
                 .submit(Work::Drives, Priority::Maintenance, 0)
                 .is_some();
+            self.looks_due[1] &= !self.looking_for_drives;
         }
         if self.space_at <= now && !self.looking_at_space {
             // More often while something fills the disk.
@@ -121,19 +123,22 @@ impl Coordinator {
         }
 
         let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
-        if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
+        if let Some(after) = self
+            .raw_pass
+            .after
+            .filter(|_| idle && !self.raw_pass.running)
+        {
             let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
-            self.hashing_raw = submitted.is_some();
+            self.raw_pass.running = submitted.is_some();
         }
         if self.faces_open {
             // After the thumbnails, because this takes longer and nobody waits for it.
             let quiet = idle && self.missing.is_empty();
-            if let Some(after) = self
-                .faces_after
-                .filter(|_| quiet && !self.finding_unseen && self.to_look.len() < self.most_looking)
-            {
+            if let Some(after) = self.faces_pass.after.filter(|_| {
+                quiet && !self.faces_pass.running && self.to_look.len() < self.most_looking
+            }) {
                 let work = Work::Recognition(Recognition::FindUnseen(after, self.scene.clone()));
-                self.finding_unseen = self.submit(work, Priority::Maintenance, 1).is_some();
+                self.faces_pass.running = self.submit(work, Priority::Maintenance, 1).is_some();
             }
             while quiet && self.looking < self.most_looking {
                 let Some(photo) = self.to_look.pop_front() else {
@@ -158,11 +163,12 @@ impl Coordinator {
         }
         if self.texts_open && idle && self.missing.is_empty() {
             if let Some(after) = self
-                .texts_after
-                .filter(|_| self.to_read.len() < self.most_reading && !self.finding_unread)
+                .texts_pass
+                .after
+                .filter(|_| self.to_read.len() < self.most_reading && !self.texts_pass.running)
             {
                 let work = Work::Recognition(Recognition::FindUnread(after, self.scene.clone()));
-                self.finding_unread = self.submit(work, Priority::Maintenance, 2).is_some();
+                self.texts_pass.running = self.submit(work, Priority::Maintenance, 2).is_some();
             }
             while self.reading < self.most_reading {
                 let Some(photo) = self.to_read.pop_front() else {
@@ -180,12 +186,13 @@ impl Coordinator {
             // Each takes one processor for a moment, and the model much memory.
             let most = (self.most_reading / 2).max(1);
             if let Some(after) = self
-                .looks_after
-                .filter(|_| self.to_see.len() < most && !self.finding_unsighted)
+                .looks_pass
+                .after
+                .filter(|_| self.to_see.len() < most && !self.looks_pass.running)
             {
                 let work = Work::Recognition(Recognition::FindUnsighted(after, self.scene.clone()));
                 let submitted = self.submit(work, Priority::Maintenance, 2);
-                self.finding_unsighted = submitted.is_some();
+                self.looks_pass.running = submitted.is_some();
             }
             while self.seeing < most {
                 let Some(photo) = self.to_see.pop_front() else {
@@ -199,13 +206,21 @@ impl Coordinator {
                 self.seeing += submitted.is_some() as usize;
             }
         }
-        if let Some(after) = self.created_after.filter(|_| idle && !self.dating) {
+        if let Some(after) = self
+            .creations_pass
+            .after
+            .filter(|_| idle && !self.creations_pass.running)
+        {
             let submitted = self.submit(Work::Created(after), Priority::Maintenance, 0);
-            self.dating = submitted.is_some();
+            self.creations_pass.running = submitted.is_some();
         }
-        if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
+        if let Some(after) = self
+            .locations_pass
+            .after
+            .filter(|_| idle && !self.locations_pass.running)
+        {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
-            self.locating = submitted.is_some();
+            self.locations_pass.running = submitted.is_some();
         }
 
         if idle && !self.checking && !self.to_check.is_empty() {
@@ -324,24 +339,24 @@ impl Coordinator {
             Some(last) => photos.position(last).map_or(0, |at| at + 1),
         };
         let waiting = self.to_read.len() + self.reading;
-        let read = until(self.texts_after).saturating_sub(waiting);
+        let read = until(self.texts_pass.after).saturating_sub(waiting);
         let unknown = [0; 2];
         [
             (self.searching, Background::Duplicates, unknown),
             (self.checking, Background::Damage, unknown),
-            (self.locating, Background::Locations, unknown),
-            (self.hashing_raw, Background::RawFiles, unknown),
+            (self.locations_pass.running, Background::Locations, unknown),
+            (self.raw_pass.running, Background::RawFiles, unknown),
             (
-                self.looking > 0 || self.finding_unseen,
+                self.looking > 0 || self.faces_pass.running,
                 Background::Faces,
-                [until(self.faces_after), all],
+                [until(self.faces_pass.after), all],
             ),
             (self.reading > 0, Background::Texts, [read, all]),
             (
                 self.seeing > 0,
                 Background::Looks,
                 [
-                    until(self.looks_after).saturating_sub(self.to_see.len() + self.seeing),
+                    until(self.looks_pass.after).saturating_sub(self.to_see.len() + self.seeing),
                     all,
                 ],
             ),
@@ -604,7 +619,19 @@ impl Coordinator {
             _ => true,
         };
         let criteria = self.preferences.criteria.iter().filter(exists);
-        let criteria: Vec<Criterion> = criteria.copied().collect();
+        // Whoever searches for "group:" sees all groups, and in them what is usual.
+        let asked = match self.duplicates {
+            None => search::asked(&snapshot.fields, &self.search_text),
+            Some(_) => Vec::new(),
+        };
+        let mut wanted: Vec<Criterion> = asked.into_iter().map(Criterion::Field).collect();
+        for criterion in criteria {
+            if !wanted.contains(criterion) {
+                wanted.push(*criterion);
+            }
+        }
+        wanted.truncate(MOST_CRITERIA);
+        let criteria = wanted;
         let criteria = nest::expanded(&criteria, &snapshot.fields);
         let spacing = self.preferences.spacing;
         let slots = self.slots.get(&layout_name(&criteria)).cloned();
@@ -643,7 +670,7 @@ impl Coordinator {
     /// Sends what was found for faces to the windows, if it is time.
     pub(super) fn show_faces(&mut self) {
         let waiting = self.looking + self.to_look.len();
-        let done = waiting == 0 && self.faces_after.is_none();
+        let done = waiting == 0 && self.faces_pass.after.is_none();
         if is_due(self.faces_new, FACES_NEW, done) {
             self.faces_new = 0;
             self.people_due = true;
@@ -654,7 +681,7 @@ impl Coordinator {
 
     pub(super) fn show_texts(&mut self) {
         let waiting = self.reading + self.to_read.len();
-        let done = waiting == 0 && self.texts_after.is_none();
+        let done = waiting == 0 && self.texts_pass.after.is_none();
         if is_due(self.texts_new, TEXTS_NEW, done) {
             self.texts_new = 0;
             self.layout_needed = true;
@@ -663,7 +690,7 @@ impl Coordinator {
 
     pub(super) fn show_looks(&mut self) {
         let waiting = self.seeing + self.to_see.len();
-        let done = waiting == 0 && self.looks_after.is_none();
+        let done = waiting == 0 && self.looks_pass.after.is_none();
         if is_due(self.seen_new, TEXTS_NEW, done) {
             self.seen_new = 0;
             self.layout_needed = true;

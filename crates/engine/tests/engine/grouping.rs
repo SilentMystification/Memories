@@ -57,6 +57,20 @@ fn groups_of_the_user_work_like_all_others() {
     let inside: Vec<String> = sizes(&ui, 2).into_iter().map(|(name, _)| name).collect();
     assert_eq!(inside, ["No person", "Anna", "No person", "No person"]);
 
+    // A search for whatever is in a group shows all groups, however photos are grouped.
+    group_by(&mut ui, &[Criterion::Year]);
+    ui.engine.search("has:group:");
+    ui.until("all in groups", |ui| ui.scene.search == "has:group:");
+    // As before, but nothing for photos without a group.
+    assert_eq!(sizes(&ui, 1), expected[..2]);
+    let shown = (ui.scene.layout.groups[0].count, ui.scene.base.len());
+    assert_eq!(shown, (3, 4), "one is in two groups");
+    ui.engine.search("");
+    ui.until("the usual groups", |ui| {
+        ui.scene.criteria == [Criterion::Year] && ui.scene.base.len() == 6
+    });
+    group_by(&mut ui, &preferences.criteria);
+
     // The copy takes over when the file that was shown is gone.
     ui.engine.locate(copied);
     ui.until("the path", |ui| ui.located.contains_key(&copied));

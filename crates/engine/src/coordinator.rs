@@ -24,6 +24,7 @@ use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
 use crate::reading::{Desk, OpenReader};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
+use crate::search;
 use crate::stats::{self, Memory, Sampler, Stats};
 use crate::things::{self, Facts, Searches};
 use crate::tiny::TinyAtlas;
@@ -107,6 +108,8 @@ const HASH_INTERVAL: Duration = Duration::from_secs(10);
 const CHECK_BATCH: usize = 8;
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Between two looks whether all is done, if a test has asked for that.
+const QUESTION_INTERVAL: Duration = Duration::from_millis(2);
 /// Time between two measurements for the debug overlay.
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
@@ -295,6 +298,8 @@ pub(crate) enum Command {
     TakeBack(Arc<Scene>),
     /// For tests: as if the computer had this much from now on.
     PretendMemory(Memory),
+    /// For tests, see [`crate::Engine::tell_when_done`].
+    TellWhenDone(u64),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -467,6 +472,9 @@ struct Coordinator {
     /// Only for [`Work::Metadata`].
     headers: Lane<Work>,
     reads: Lane<(PhotoId, ThumbSize)>,
+    /// Jobs of [`Self::work`] submit to these two.
+    gpus: Lane<work::GpuJob>,
+    store: Lane<work::Store>,
     preferences: Preferences,
     /// Tell which graphics cards there are.
     asks_cards: bool,
@@ -515,16 +523,13 @@ struct Coordinator {
     /// Folders to scan at a given time.
     scan_at: HashMap<FolderId, Instant>,
     /// RAW files of photos after this one may need a hash. Done when idle.
-    raw_after: Option<PhotoId>,
-    hashing_raw: bool,
+    raw_pass: Pass,
     history: History,
     /// Only what these words find is shown.
     search_text: String,
     /// The same for photos of which the location was never looked for.
-    locate_after: Option<PhotoId>,
-    locating: bool,
-    created_after: Option<PhotoId>,
-    dating: bool,
+    locations_pass: Pass,
+    creations_pass: Pass,
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
@@ -594,8 +599,7 @@ struct Coordinator {
     /// The models for faces are ready, and the user wants them to be used.
     faces_open: bool,
     /// Photos up to this one were looked at. `None` if there are no more.
-    faces_after: Option<PhotoId>,
-    finding_unseen: bool,
+    faces_pass: Pass,
     to_look: VecDeque<Unseen>,
     /// How many are looked at now, and how many at most.
     looking: usize,
@@ -611,9 +615,8 @@ struct Coordinator {
     opening_looks: bool,
     /// The wish changed while it was opened.
     looks_wish: bool,
-    looks_after: Option<PhotoId>,
+    looks_pass: Pass,
     to_see: VecDeque<Unseen>,
-    finding_unsighted: bool,
     seeing: usize,
     seen_new: usize,
     fetching_look: Option<Arc<AtomicBool>>,
@@ -623,8 +626,7 @@ struct Coordinator {
     /// The user has changed that since it began.
     texts_wish: bool,
     /// Photos up to this one are in `to_read`, or were read. `None` if there are no more.
-    texts_after: Option<PhotoId>,
-    finding_unread: bool,
+    texts_pass: Pass,
     to_read: VecDeque<Unseen>,
     /// How many are read now, and how many at most.
     reading: usize,
@@ -647,6 +649,10 @@ struct Coordinator {
     cameras: Vec<String>,
     cameras_at: Instant,
     looking_for_cameras: bool,
+    /// Who waits until everything is done, and whether a look for cameras and one for drives
+    /// have to begin first.
+    questions: Vec<u64>,
+    looks_due: [bool; 2],
     /// The next look for missing drives, and what the last one has seen.
     drives_at: Instant,
     looking_for_drives: bool,
@@ -855,10 +861,10 @@ pub(crate) fn run(
         library: data_dir.clone(),
         last_original: last_original.clone(),
         hands: hands.clone(),
-        gpus,
+        gpus: gpus.clone(),
         catalog: catalog.clone(),
         reader: reader.clone(),
-        store,
+        store: store.clone(),
         watcher: watcher.clone(),
         max_original,
         album: outside.album,
@@ -897,6 +903,8 @@ pub(crate) fn run(
         work,
         headers,
         reads,
+        gpus,
+        store,
         preferences: preferences.clone(),
         asks_cards: mode != GpuImport::Off,
         import_limit: cores * 2,
@@ -924,14 +932,11 @@ pub(crate) fn run(
         scanning: HashSet::new(),
         chosen: HashSet::new(),
         scan_at: HashMap::new(),
-        raw_after: None,
-        hashing_raw: false,
+        raw_pass: Pass::default(),
         history: History::with_limit(Shortage::None.history()),
         search_text: String::new(),
-        locate_after: None,
-        locating: false,
-        created_after: Some(PhotoId(0)),
-        dating: false,
+        locations_pass: Pass::default(),
+        creations_pass: Pass::from_the_start(),
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,
@@ -987,8 +992,7 @@ pub(crate) fn run(
         habits,
         began: seconds_now(),
         faces_open: false,
-        faces_after: Some(PhotoId(0)),
-        finding_unseen: false,
+        faces_pass: Pass::from_the_start(),
         to_look: VecDeque::new(),
         looking: 0,
         most_looking: looking(cores, preferences.processor_limit),
@@ -1001,17 +1005,15 @@ pub(crate) fn run(
         looks_open: false,
         opening_looks: false,
         looks_wish: false,
-        looks_after: Some(PhotoId(0)),
+        looks_pass: Pass::from_the_start(),
         to_see: VecDeque::new(),
-        finding_unsighted: false,
         seeing: 0,
         seen_new: 0,
         fetching_look: None,
         texts_open: false,
         opening_texts: false,
         texts_wish: false,
-        texts_after: Some(PhotoId(0)),
-        finding_unread: false,
+        texts_pass: Pass::from_the_start(),
         to_read: VecDeque::new(),
         reading: 0,
         most_reading: (cores * 3 / 4).max(1),
@@ -1025,6 +1027,8 @@ pub(crate) fn run(
         cameras: Vec::new(),
         cameras_at: Instant::now(),
         looking_for_cameras: false,
+        questions: Vec::new(),
+        looks_due: [false; 2],
         drives_at: Instant::now(),
         looking_for_drives: false,
         drives: Seen::new(),
@@ -1109,6 +1113,42 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
     }
 }
 
+/// Goes through all photos in the order of their numbers, a part at a time.
+#[derive(Default)]
+struct Pass {
+    /// All up to this one are done. `None` if there are no more.
+    after: Option<PhotoId>,
+    /// A part is being done.
+    running: bool,
+    /// There are new photos since that part began, which it may not have seen.
+    again: bool,
+}
+
+impl Pass {
+    fn from_the_start() -> Self {
+        Self {
+            after: Some(PhotoId(0)),
+            ..Self::default()
+        }
+    }
+
+    /// What was done already is found to be done, and left out.
+    fn restart(&mut self) {
+        self.after = Some(PhotoId(0));
+        self.again = self.running;
+    }
+
+    /// A part is done, and goes on after `last`. `false` if all begins again instead.
+    fn ended(&mut self, last: Option<PhotoId>) -> bool {
+        self.running = false;
+        let counts = !std::mem::take(&mut self.again);
+        if counts {
+            self.after = last;
+        }
+        counts
+    }
+}
+
 /// What goes on while the library is consolidated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -1133,14 +1173,25 @@ impl Coordinator {
         self.open_texts();
         self.open_looks();
         loop {
+            let quiet = self.is_quiet();
             self.schedule();
+            // Nothing ran before, and nothing has begun now. What ran has sent its results
+            // before, so nothing in the inbox means that all is done.
+            let quiet = quiet && self.is_quiet();
             let command = match self.next_deadline() {
+                _ if quiet => inbox.recv_timeout(Duration::ZERO),
+                // Nobody tells when the last job has ended.
+                _ if !self.questions.is_empty() => inbox.recv_timeout(QUESTION_INTERVAL),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
             match command {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(command) => self.try_to_handle(command),
+                Err(RecvTimeoutError::Timeout) if quiet => {
+                    let answers = std::mem::take(&mut self.questions).into_iter();
+                    answers.for_each(|number| self.events.send(Event::Done(number)));
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
             // Take what else has arrived, so that work is planned once for all.
@@ -1151,6 +1202,20 @@ impl Coordinator {
                 self.try_to_handle(command);
             }
         }
+    }
+
+    /// Somebody waits for that, and nothing runs or has to be told.
+    fn is_quiet(&self) -> bool {
+        let looks = [self.may_find_cameras(), self.misses_drives()];
+        !self.questions.is_empty()
+            && !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1])
+            && !(self.layout_needed || self.layout_running || self.tiny_changed)
+            && self.progress == self.reported
+            && self.work.is_idle()
+            && self.headers.is_idle()
+            && self.reads.is_idle()
+            && self.gpus.is_idle()
+            && self.store.is_idle()
     }
 
     /// An error in one command must not end all others, or the program would still be there,
@@ -1958,4 +2023,26 @@ fn priority(want: &Want) -> Priority {
 /// How many photos are looked at for faces at once.
 fn looking(cores: usize, percent: u8) -> usize {
     (cores * usize::from(percent) / 100).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Photos can arrive while a part is being done that began before.
+    #[test]
+    fn a_pass_begins_again_for_new_photos() {
+        let mut pass = Pass::from_the_start();
+        pass.running = true;
+        pass.restart();
+        assert!(!pass.ended(None), "it has not seen the new ones");
+        assert_eq!((pass.after, pass.running), (Some(PhotoId(0)), false));
+        pass.running = true;
+        assert!(pass.ended(Some(PhotoId(7))));
+        assert_eq!(pass.after, Some(PhotoId(7)));
+        // While nothing runs, it only begins at the start.
+        pass.restart();
+        pass.running = true;
+        assert!(pass.ended(None) && pass.after.is_none());
+    }
 }

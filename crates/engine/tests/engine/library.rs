@@ -27,8 +27,7 @@ fn there_is_a_backup_each_day_and_one_can_go_back() {
     };
     ui.until("a group", rome);
     assert_eq!(ui.backups.len(), 1);
-    // Their names have seconds.
-    std::thread::sleep(Duration::from_millis(1100));
+    // Most likely within the same second, which their names have. Both stay.
     let mut preferences = ui.preferences.clone().unwrap();
     preferences.backup = Some(second.clone());
     ui.engine.set_preferences(preferences);

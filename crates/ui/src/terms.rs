@@ -143,7 +143,7 @@ impl Terms {
                     } else {
                         let is_word =
                             own.chars().count() > 1 && own.chars().all(char::is_alphabetic);
-                        if is_word && !["or", "and", "not"].contains(&own.as_str()) {
+                        if is_word && !["or", "xor", "and", "not"].contains(&own.as_str()) {
                             cut(Piece::Wrong, word, at);
                         }
                         cut(Piece::Link, at, end);
@@ -161,7 +161,8 @@ impl Terms {
                 c if !c.is_alphanumeric() => {
                     let before = text[..word].chars().next_back();
                     let alone = before.is_none_or(|c| c.is_whitespace() || c == '(');
-                    if alone && ["or", "not"].contains(&own().as_str()) && c.is_whitespace() {
+                    if alone && ["or", "xor", "not"].contains(&own().as_str()) && c.is_whitespace()
+                    {
                         cut(Piece::Link, word, at);
                     }
                     word = end;
@@ -308,7 +309,7 @@ impl Terms {
                     end(&mut term, from, &mut deep, &mut out);
                     close(&mut open, at, &mut deep, &mut out);
                 }
-                Piece::Link if part.eq_ignore_ascii_case("or") => {
+                Piece::Link if is_either(part) => {
                     end(&mut term, from, &mut deep, &mut out);
                 }
                 // "not", "-" and "!" belong to what comes next.
@@ -323,7 +324,13 @@ impl Terms {
                 Piece::Wrong | Piece::Value => {
                     let mut has_word = false;
                     for (i, c) in part.char_indices() {
-                        let ends = !quoted && (c.is_whitespace() || c == ',' || c == '|');
+                        // "&&" and "^^", but not the "&" of a name.
+                        let twice = |c: char| {
+                            let [before, after] = [&part[..i], &part[i + c.len_utf8()..]];
+                            matches!(c, '&' | '^') && (before.ends_with(c) || after.starts_with(c))
+                        };
+                        let ends = c.is_whitespace() || c == ',' || c == '|' || twice(c);
+                        let ends = !quoted && ends;
                         quoted ^= c == '"';
                         if ends {
                             // The space behind "not" is no end.
@@ -442,6 +449,16 @@ fn steps(a: &str, b: &str) -> usize {
     last[b.len()]
 }
 
+/// Whether a word of a search says that not all has to fit: "or", or a sign for it.
+pub(crate) fn is_either(word: &str) -> bool {
+    ["or", "xor"]
+        .iter()
+        .any(|own| word.eq_ignore_ascii_case(own))
+        || word.contains('|')
+        || word.contains("^^")
+        || word.ends_with(',')
+}
+
 /// Where the terms of a search are that can be taken away one by one. Those with an "or"
 /// between them, and what is in brackets, are one.
 pub fn split(text: &str) -> Vec<Range<usize>> {
@@ -468,11 +485,13 @@ pub fn split(text: &str) -> Vec<Range<usize>> {
     let mut joins = false;
     for word in words {
         let own = &text[word.clone()];
-        let or = own.eq_ignore_ascii_case("or") || own == "|" || own == ",";
+        let signs = [",", "|", "||", "^^"].contains(&own);
+        let or = signs || ["or", "xor"].contains(&own.to_lowercase().as_str());
         // "4 stars" and "not rome" are one term as well.
         let stars = ["star", "stars"].contains(&own.to_lowercase().as_str());
-        let after = joins || or || stars || own.starts_with([',', '|']);
-        joins = or || own.eq_ignore_ascii_case("not") || own.ends_with([',', '|']);
+        // "&&" goes with what is before it.
+        let after = joins || or || stars || own == "&&" || own.starts_with([',', '|', '^']);
+        joins = or || own.eq_ignore_ascii_case("not") || own.ends_with([',', '|', '^']);
         match out.last_mut().filter(|_| after) {
             Some(last) => last.end = word.end,
             None => out.push(word),
@@ -575,6 +594,7 @@ mod tests {
             ]
         );
         assert_eq!(all("\"open (and"), ["\"open (and"]);
+        assert_eq!(all("a || b && c ^^ d e"), ["a || b &&", "c ^^ d", "e"]);
         assert!(all("  ").is_empty());
         let parts = split(text);
         assert!(!without(text, &parts[1]).contains("Canon"));

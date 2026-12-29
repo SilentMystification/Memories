@@ -88,7 +88,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, SEPARATE);
-        test.give_it_time();
+        test.finish();
         assert_eq!(now(&test), before);
         // Leaving asks first, and so does saving. "No" keeps the draft.
         for (control, by_key) in [(CLOSE, false), (CLOSE, true), (SAVE, false)] {
@@ -143,7 +143,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
                 test.until("neither", |t| now(t) == before);
             } else {
                 test.rest();
-                test.give_it_time();
+                test.finish();
                 assert!(!test.there(CLOSE));
                 assert_eq!(now(&test), before);
             }
@@ -256,7 +256,7 @@ pub(crate) fn open_duplicates(mut test: Test, first_goes: bool) {
         // Gone without anybody noticing, as a drive that was just pulled out.
         std::fs::rename(other, away(other)).unwrap();
         let one = next(&mut test);
-        test.give_it_time();
+        test.finish();
         let photo = test.viewer.scene().photo_id(one);
         assert_eq!(test.shared.original_opacity(photo, test.now), None);
         // The other one is back, while the photo is open, and before a scan saw it leave.
@@ -268,7 +268,7 @@ pub(crate) fn open_duplicates(mut test: Test, first_goes: bool) {
         test.input(Input::Key(Key::Rescan));
         test.until("both are away", |t| offline(t) == 2);
         let one = next(&mut test);
-        test.give_it_time();
+        test.finish();
         std::fs::rename(away(other), other).unwrap();
         test.until("one is back", |t| offline(t) == 1);
         test.until_shown(one);

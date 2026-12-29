@@ -48,8 +48,7 @@ fn imports_shows_and_remembers() {
     let again = vec![want(first, Source::Original(300))];
     ui.engine.want(again.clone());
     ui.engine.want(again.clone());
-    std::thread::sleep(Duration::from_millis(300));
-    ui.until("nothing", |_| true);
+    ui.settle();
     assert_eq!(ui.originals.len(), 1);
     // Once it was left out, it can be asked for again.
     ui.engine.want(Vec::new());
@@ -494,7 +493,7 @@ fn no_way_leads_to_duplicates() {
     ui.engine
         .add_folder(into.to_string_lossy().to_uppercase().into());
     ui.engine.rescan();
-    std::thread::sleep(Duration::from_millis(500));
+    ui.settle();
     ui.until_imported(6);
     assert_eq!(
         ui.scene.snapshot.folders.len(),
@@ -779,9 +778,6 @@ fn an_import_is_shown_by_camera_and_the_user_adds_what_is_missing() {
     assert_eq!(listing(&photos), before, "the files stay as they were");
 }
 
-/// Several looks for cameras, which come every 0.3 s here.
-const WHILE: Duration = Duration::from_millis(1500);
-
 #[test]
 fn cameras_are_offered_once_and_copied_as_the_user_said() {
     let dir = tempfile::tempdir().unwrap();
@@ -812,11 +808,10 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     disks.plug("card", "e", "drawer");
     ui.until("it is gone", |ui| ui.cameras.is_empty());
     disks.plug("card", "drawer", "f");
-    let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > WHILE);
+    ui.settle();
     assert!(ui.cameras.is_empty());
     disks.plug("card", "f", "drawer");
-    ui.until("a while", |_| start.elapsed() > 2 * WHILE);
+    ui.settle();
 
     // From now on always. What was removed from the library does not come back.
     let copy = library.join("DCIM/100MSDCF/DSC00001.jpg");
@@ -840,9 +835,8 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     ui.engine.set_preferences(preferences.clone());
     disks.plug("card", "g", "drawer");
     write_photo(&card(10), 10, 1);
-    // Until it is noticed that it is gone.
-    let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > WHILE);
+    // It is noticed that it is gone.
+    ui.settle();
     disks.plug("card", "drawer", "g");
     ui.until("copied by itself again", |ui| ui.brought.len() == 3);
     let names: Vec<String> = listing(&library)
@@ -860,8 +854,7 @@ fn cameras_are_offered_once_and_copied_as_the_user_said() {
     preferences.cameras[0].always = false;
     ui.engine.set_preferences(preferences);
     disks.plug("phone", "drawer2", "h");
-    let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > WHILE);
+    ui.settle();
     assert!(ui.cameras.is_empty() && ui.brought.len() == 3);
 }
 
@@ -908,8 +901,7 @@ fn the_photos_of_a_phone_are_offered_and_copied_once() {
     phone.there.store(false, SeqCst);
     ui.until("it is gone", |ui| ui.cameras.is_empty());
     phone.there.store(true, SeqCst);
-    let start = Instant::now();
-    ui.until("a while", |_| start.elapsed() > WHILE);
+    ui.settle();
     assert!(ui.cameras.is_empty(), "{:?}", ui.cameras);
     // Looked for by hand, it is there with nothing new on it.
     ui.engine.find_devices();

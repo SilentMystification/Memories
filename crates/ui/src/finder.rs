@@ -9,6 +9,7 @@ use crate::icons::Icon;
 use crate::menu::marks;
 use crate::panel::criterion_name;
 use crate::picker::{Answer, Picker};
+use crate::terms::is_either;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
@@ -94,9 +95,7 @@ fn has(text: &str, word: &str) -> bool {
 pub(crate) fn with_word(text: &str, old: impl Fn(&str) -> bool, new: Option<&str>) -> String {
     let kept: Vec<&str> = text.split_whitespace().filter(|word| !old(word)).collect();
     // The new word is for all of what is there, not only for the last part.
-    let alternatives = kept
-        .iter()
-        .any(|word| word.eq_ignore_ascii_case("or") || word.ends_with(','));
+    let alternatives = kept.iter().any(|word| is_either(word));
     let mut out = kept.join(" ");
     if let Some(new) = new {
         if alternatives && !is_bracketed(&out) {
@@ -126,7 +125,7 @@ fn is_bracketed(text: &str) -> bool {
         }
     }
     let mut words = outside.split_whitespace();
-    !words.any(|word| word.eq_ignore_ascii_case("or") || word.ends_with(','))
+    !words.any(is_either)
 }
 
 /// One column.

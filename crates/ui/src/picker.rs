@@ -1382,7 +1382,7 @@ impl Picker {
                 Purpose::Time(..) => "The right time, or a shift such as +1h",
                 Purpose::Status(..) => "Name, also a new one",
                 Purpose::DeviceName(..) => "Such as Anna's iPhone 13",
-                Purpose::Assign(_) => "Name, or for example Person: Anna",
+                Purpose::Assign(_) => "Name, or a filter of your own: Cosplay: Name",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
         }

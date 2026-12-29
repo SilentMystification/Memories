@@ -633,25 +633,23 @@ impl Menu {
             let mut add = |id, label: String, choice| {
                 entries.push(Entry::Button(id, label, choice));
             };
+            // Names can be long, and are shown where the menu was opened. What the user has
+            // made is a group: "Delete folder" would sound like files.
             let name = &scene.labels[index as usize];
-            add(GROUP, format!("Show {name}"), Choice::Group(index));
-            add(
-                SLIDES,
-                format!("Slideshow of {name}"),
-                Choice::Slides(index),
-            );
+            add(GROUP, "Show folder".into(), Choice::Group(index));
+            add(SLIDES, "Slideshow of folder".into(), Choice::Slides(index));
             // For fingers in windows too narrow for the button. Beside a photo, the menu
             // is long enough without it.
             if photo.is_none() {
-                let label = format!("A random photo of {name}");
+                let label = "Random photo in folder".into();
                 add(RANDOM, label, Choice::Random(index));
             }
-            add(SORT, format!("Sort {name}…"), Choice::Sort(index));
+            add(SORT, "Sort folder…".into(), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
-            add(GROUP_TAB, format!("{name} in new tab"), choice);
+            add(GROUP_TAB, "Folder in new tab".into(), choice);
             if windows {
                 let choice = Choice::GroupWindow(index);
-                add(GROUP_WINDOW, format!("{name} in new window"), choice);
+                add(GROUP_WINDOW, "Folder in new window".into(), choice);
             }
             let choice = Choice::AssignGroup(index);
             // Not into itself.
@@ -661,33 +659,33 @@ impl Menu {
                 .filter(|other| *other != name.as_str())
                 .collect();
             if others.is_empty() {
-                add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+                add(ASSIGN_GROUP, "Add folder to group…".into(), choice);
             } else {
                 let label = format!("Add to {}", others.join(", "));
                 entries.push(Entry::Halves([
-                    Part(ASSIGN_GROUP, format!("Add {name} to group…"), choice),
+                    Part(ASSIGN_GROUP, "Add folder to group…".into(), choice),
                     Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
                 ]));
             }
             let mut add = |id, label: String, choice| {
                 entries.push(Entry::Button(id, label, choice));
             };
-            let label = format!("Assign people to {name}…");
+            let label = "Assign people to folder…".into();
             add(PEOPLE_IN_GROUP, label, Choice::PeopleInGroup(index));
             // A camera has its clock to correct, further down.
             if photo.is_none() && scene.of_device(index).is_none() {
-                let label = format!("Correct the time of {name}…");
+                let label = "Correct the time of folder…".into();
                 add(GROUP_TIME, label, Choice::CorrectGroupTime(index));
             }
             // Beside a photo, the menu is long enough without it.
             if CAN_EXPORT && photo.is_none() {
                 for (id, format) in (0..).map(|i| EXPORT + i).zip(FORMATS) {
-                    let label = format!("Export {name} as {}", format.name());
+                    let label = format!("Export folder as {}", format.name());
                     add(id, label, Choice::ExportGroup(index, format));
                 }
             }
             if scene.thing(index).is_some() {
-                let label = format!("Keywords of {name}…");
+                let label = "Keywords of folder…".into();
                 add(TAG_GROUP, label, Choice::TagGroup(index));
                 let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
                 for (id, value) in (0..).map(|i| GROUP_KEYWORDS + i).zip(keywords) {
@@ -695,11 +693,11 @@ impl Menu {
                 }
             }
             if let Some(photo) = scene.of_device(index).filter(|_| photo.is_none()) {
-                let label = format!("Correct the time of {name}…");
+                let label = "Correct the time of folder…".into();
                 add(GROUP_CLOCK, label, Choice::Clock(photo));
             }
             if let Some(value) = own_value(scene, index) {
-                add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
+                add(RENAME, "Rename group…".into(), Choice::Rename(value));
                 let known = scene.snapshot.fields.value(value);
                 let color = known.map_or(0, |known| known.color);
                 entries.push(Entry::Title(value, color, 0));
@@ -709,23 +707,19 @@ impl Menu {
                 };
                 let field = scene.snapshot.fields.value(value).map(|value| value.field);
                 if field == Some(fields::GROUP) {
-                    let label = format!("Put {name} into another group…");
+                    let label = "Put group into another one…".into();
                     add(NEST, label, Choice::Nest(value));
                 }
                 let others = |field| scene.snapshot.fields.values_of(field).len() > 1;
                 if field.is_some_and(others) {
-                    let label = format!("Merge {name} into another one…");
+                    let label = "Merge group into another one…".into();
                     add(MERGE_GROUP, label, Choice::MergeGroup(value));
                 }
                 if known.is_some_and(|known| !known.unions.is_empty()) {
-                    let label = format!("What was merged into {name}…");
+                    let label = "What was merged into group…".into();
                     add(MERGES, label, Choice::Merges(value));
                 }
-                add(
-                    DELETE,
-                    format!("Delete group {name}"),
-                    Choice::Delete(value),
-                );
+                add(DELETE, "Delete group".into(), Choice::Delete(value));
             }
         }
         entries

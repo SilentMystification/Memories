@@ -186,22 +186,13 @@ fn raw_files_are_shown_and_found_again() {
     assert_eq!((preview.width, preview.height), (1200, 800));
     assert!(preview.orientation == 8 && preview.full);
 
-    // The RAW file of a pair is sorted into another folder. Give the engine a
-    // moment, because it hashes such files only when it has nothing else to do.
-    let mut found = false;
-    for attempt in 0..50 {
-        std::thread::sleep(Duration::from_millis(100));
-        let catalog = memories_catalog::Catalog::open(&data.join("catalog.db")).unwrap();
-        found = !catalog
-            .same_raw_size(paired.len() as u64)
-            .unwrap()
-            .is_empty();
-        if found {
-            break;
-        }
-        assert!(attempt < 49, "the RAW file was never hashed");
-    }
-    assert!(found);
+    // The RAW file of a pair is sorted into another folder. The engine hashes such files
+    // only when it has nothing else to do.
+    ui.settle();
+    let catalog = memories_catalog::Catalog::open(&data.join("catalog.db")).unwrap();
+    let hashed = catalog.same_raw_size(paired.len() as u64).unwrap();
+    assert!(!hashed.is_empty(), "the RAW file was never hashed");
+    drop(catalog);
     fs::create_dir(photos.join("raw")).unwrap();
     fs::rename(photos.join("both.cr2"), photos.join("raw/renamed.cr2")).unwrap();
     fs::rename(photos.join("alone.cr3"), photos.join("raw/alone.cr3")).unwrap();

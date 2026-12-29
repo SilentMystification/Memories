@@ -371,7 +371,6 @@ mod tests {
     /// Stands for a card.
     #[derive(Default)]
     struct Pretended {
-        time: Duration,
         used: AtomicUsize,
         /// Never two at once.
         busy: AtomicBool,
@@ -392,7 +391,8 @@ mod tests {
             assert!(!self.busy.swap(true, SeqCst), "two at once");
             let use_ = self.used.fetch_add(1, SeqCst);
             let sticks = self.sticks.is_some_and(|from| use_ >= from);
-            std::thread::sleep(self.time);
+            // The others come while it is in use.
+            std::thread::yield_now();
             while sticks && !self.freed.load(SeqCst) {
                 std::thread::sleep(MS);
             }
@@ -411,13 +411,12 @@ mod tests {
         cards: Vec<Arc<Pretended>>,
         /// How often the processor was used.
         alone: AtomicUsize,
-        /// How long the processor takes.
-        processor: Duration,
     }
 
     impl Try {
         fn new(cards: Vec<Pretended>) -> Self {
-            Self::patient(cards, 300 * MS)
+            // Never taken for stuck, however busy the computer is.
+            Self::patient(cards, 60_000 * MS)
         }
 
         fn patient(cards: Vec<Pretended>, most: Duration) -> Self {
@@ -429,27 +428,16 @@ mod tests {
                 look: 10 * MS,
             };
             Self {
-                team: Team::of("a test", members.collect(), false, patience),
+                // It does not matter how long they really take.
+                team: Team::of("a test", members.collect(), true, patience),
                 cards,
                 alone: AtomicUsize::new(0),
-                processor: 40 * MS,
-            }
-        }
-
-        /// For cards that must pass their trial: a busy machine can make their short times
-        /// several times longer, and then they would be slower than this processor, or be taken
-        /// for stuck.
-        fn slow_processor(cards: Vec<Pretended>) -> Self {
-            Self {
-                processor: 200 * MS,
-                ..Self::patient(cards, 10_000 * MS)
             }
         }
 
         fn once(&self, value: f32) {
             let found = self.team.run([1, 1, 1], &[value], || {
                 self.alone.fetch_add(1, SeqCst);
-                std::thread::sleep(self.processor);
                 Ok::<_, ()>(vec![vec![value]])
             });
             assert_eq!(found, Ok(vec![vec![value]]));
@@ -477,16 +465,9 @@ mod tests {
         }
     }
 
-    fn card(time: Duration) -> Pretended {
-        Pretended {
-            time,
-            ..Default::default()
-        }
-    }
-
     #[test]
     fn all_wait_for_a_busy_card_and_for_its_trial() {
-        let all = Try::new(vec![card(5 * MS)]);
+        let all = Try::new(vec![Pretended::default()]);
         all.many(8, 5);
         assert_eq!(all.alone(), 1, "only for the trial");
         // Twice for the trial, and for all but the first.
@@ -495,11 +476,16 @@ mod tests {
 
     #[test]
     fn a_card_that_fails_hands_its_work_to_the_next() {
-        let failing = Pretended {
+        let failing = || Pretended {
             fails: Some(6),
-            ..card(2 * MS)
+            ..Default::default()
         };
-        let all = Try::slow_processor(vec![failing, card(8 * MS)]);
+        let all = Try::new(vec![failing(), Pretended::default()]);
+        // Both are tried, and then the first one counts as the faster one.
+        all.many(1, 2);
+        for (line, time) in all.team.lines().iter_mut().zip([0, 8]) {
+            line.time = time * MS;
+        }
         all.many(6, 6);
         assert_eq!(
             (all.team.trusted(), all.alone()),
@@ -508,11 +494,7 @@ mod tests {
         );
         assert_eq!(all.used()[0], 7, "not used again");
         // The last one: then the processor does it.
-        let failing = Pretended {
-            fails: Some(6),
-            ..card(2 * MS)
-        };
-        let all = Try::new(vec![failing]);
+        let all = Try::new(vec![failing()]);
         all.many(6, 6);
         assert_eq!(all.team.trusted(), 0);
         assert_eq!(all.alone(), 36 - 4, "all but the four that it did");
@@ -524,9 +506,10 @@ mod tests {
         for from in [4, 0] {
             let stuck = Pretended {
                 sticks: Some(from),
-                ..card(2 * MS)
+                ..Default::default()
             };
-            let all = Try::new(vec![stuck]);
+            // As long as it takes until nobody waits any more.
+            let all = Try::patient(vec![stuck], 300 * MS);
             if from > 0 {
                 all.many(1, 3);
             }

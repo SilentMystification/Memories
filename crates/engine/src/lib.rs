@@ -665,6 +665,9 @@ pub enum Event {
     Backups(Vec<Backup>, bool),
     /// Answer to [`Engine::save_profile`]: the file, or why there is none.
     Profiled(Result<PathBuf, String>),
+    /// Answer to [`Engine::tell_when_done`].
+    #[doc(hidden)]
+    Done(u64),
     /// Something the user should know, such as a full disk.
     Problem(String),
     /// The library cannot be opened. No more events follow.
@@ -707,6 +710,14 @@ impl Engine {
     /// process looks for them ten times as often.
     pub fn hurry() {
         coordinator::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// For tests: [`Event::Done`] with this number comes once everything asked for before is
+    /// done and told, and nothing more begins because of it. By then it has also looked for
+    /// drives and cameras again. What is only planned for later does not count.
+    #[doc(hidden)]
+    pub fn tell_when_done(&self, number: u64) {
+        self.send(Command::TellWhenDone(number));
     }
 
     /// One without a library. It does nothing and has no news.

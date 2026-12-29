@@ -217,8 +217,7 @@ fn people_are_found_named_merged_and_separated() {
     let mut new = ui.preferences.clone().unwrap();
     assert!(!new.people);
     ui.engine.guess_people();
-    std::thread::sleep(Duration::from_millis(200));
-    ui.until("nothing", |_| true);
+    ui.settle();
     assert!(ui.scene.snapshot.photos.faces.is_empty() && ui.people.is_none());
     // Without its file, the model has to be fetched first.
     new.people = true;
@@ -371,8 +370,7 @@ fn text_in_photos_is_read_and_found() {
     ui.until_imported(4);
     let mut new = ui.preferences.clone().unwrap();
     assert!(!new.texts, "only if the user wants it");
-    std::thread::sleep(Duration::from_millis(200));
-    ui.until("nothing", |_| true);
+    ui.settle();
     assert_eq!(ui.scene.words.read, 0);
     assert!(!data.join("texts.db").exists());
 
@@ -425,8 +423,13 @@ fn text_in_photos_is_read_and_found() {
     find(&mut ui, "", 4);
 
     // A file that changes is read again, and a new one as well.
-    std::thread::sleep(Duration::from_millis(20));
-    write_people(&photos.join("1.png"), &[blue]);
+    let changed = photos.join("1.png");
+    write_people(&changed, &[blue]);
+    // However soon this comes after the first one.
+    let file = fs::File::options().write(true).open(&changed).unwrap();
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    file.set_modified(later).unwrap();
+    drop(file);
     write_people(&photos.join("4.png"), &[blue, gray]);
     ui.engine.rescan();
     ui.until("both", |ui| {
@@ -445,8 +448,8 @@ fn text_in_photos_is_read_and_found() {
     ui.until("what was read", |ui| ui.scene.words.read == 5);
     find(&mut ui, "text:invoice", 3);
     ui.engine.recognize_again();
-    std::thread::sleep(Duration::from_millis(200));
-    ui.until("nothing", |ui| ui.scene.words.read == 5);
+    ui.settle();
+    assert_eq!(ui.scene.words.read, 5);
 
     ui.engine.forget_texts();
     ui.until("nothing", |ui| ui.scene.words.read == 0);

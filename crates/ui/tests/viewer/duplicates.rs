@@ -46,12 +46,14 @@ impl Test {
         self.viewer.target_rect(id).is_some()
     }
 
-    /// Long enough for the engine to do what it should not.
-    pub(crate) fn give_it_time(&mut self) {
-        for _ in 0..30 {
-            self.frame();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Until the engine has done all that it was asked for. What it has not done by then, it
+    /// does not do.
+    pub(crate) fn finish(&mut self) {
+        // This sends what the last input has led to.
+        self.frame();
+        self.shared.ask_when_done();
+        self.until("everything is done", |t| t.shared.is_done());
+        self.frame();
     }
 }
 
@@ -258,12 +260,12 @@ fn duplicates_go_to_the_bin_only_after_a_question() {
         test.tap_control(kind, REVIEW_MARK);
         test.tap_control(kind, REVIEW_MOVE);
         assert!(test.there(PICKER_ROW), "the question");
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.in_bin()), (files, round));
 
         // "Cancel", and then "Move them".
         test.tap_control(kind, PICKER_ROW);
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.in_bin()), (files, round));
         test.tap_control(kind, REVIEW_MOVE);
         test.tap_control(kind, PICKER_ROW + 1);
@@ -304,7 +306,7 @@ fn duplicates_are_reviewed_with_keys_and_a_refused_file_stays() {
     test.input(Input::Key(Key::Enter));
     test.input(Input::Key(Key::Remove));
     test.input(Input::Key(Key::Enter));
-    test.give_it_time();
+    test.finish();
     assert_eq!((test.files(), test.in_bin()), (12, 0));
 
     // With all identical ones, but one of them is in use.
@@ -380,7 +382,7 @@ fn consolidating_asks_first_and_can_be_left_in_every_way() {
         assert!(!test.viewer.has_question());
         test.rest();
         assert!(!test.there(DIALOG_YES), "it has faded out");
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.moved()), (9, 0));
     }
     test.tap_control(Touch, CONSOLIDATE);
@@ -423,7 +425,7 @@ fn consolidating_needs_enough_free_space() {
     assert!(!test.there(DIALOG_YES));
     test.input(Input::Key(Key::Down));
     test.input(Input::Key(Key::Enter));
-    test.give_it_time();
+    test.finish();
     assert!(!test.viewer.has_question(), "that was Cancel");
     assert_eq!((test.files(), test.moved()), (9, 0));
 }

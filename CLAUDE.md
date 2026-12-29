@@ -27,6 +27,6 @@ GPU-rendered photo viewer in Rust for libraries of 1M+ photos. Read `docs/archit
 ## Working in parallel
 - Work in one crate per branch where possible. Changes to `crates/core` affect everyone: put them in their own small PR and merge it first.
 - Use normal git branches, worktrees and PRs.
-- **No tests of time.** A test waits for an event and never asserts how long something takes, nor that a pause was long enough: a busy computer makes that fail. Code that depends on time gets the time from the test, as in `crates/scheduler/src/watch.rs`. Speed is measured with the examples.
+- **No tests of time.** A test waits for an event and never asserts how long something takes, nor that a pause was long enough: a busy computer makes that fail. For "nothing happens", ask the engine when all is done (`settle` in the engine tests, `finish` in the viewer tests) and look then. Code that depends on time gets the time from the test, as in `crates/scheduler/src/watch.rs`. Speed is measured with the examples.
 - **Few tests, for what matters:** the logic, what the user could lose, and damaged files. All together take less than a minute (`packaging/test.sh`). Share what is slow to make, add to a test with the same setup rather than begin another one, and tell a long story once. After a failure run only the test that failed.
 - Every behavior change comes with a test. Tests needing a real GPU must skip cleanly when none is available.

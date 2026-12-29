@@ -95,6 +95,9 @@ pub struct Shared {
     /// For tests, which run on disks of any kind.
     #[doc(hidden)]
     pub any_space: bool,
+    /// The last question of a test whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
     /// The folder whose disk is watched.
     watched: Option<PathBuf>,
     /// What the main window shows.
@@ -205,6 +208,8 @@ impl Shared {
             spread: None,
             spread_asked: None,
             any_space: false,
+            asked: 0,
+            done: 0,
             watched: None,
             backups: Vec::new(),
             linked: Vec::new(),
@@ -413,6 +418,18 @@ impl Shared {
     }
 
     /// For tests: whether an import goes on, or has ended and its notice is still to come.
+    /// For tests: from when all that was asked for before is done, [`Self::is_done`].
+    #[doc(hidden)]
+    pub fn ask_when_done(&mut self) {
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+    }
+
+    #[doc(hidden)]
+    pub fn is_done(&self) -> bool {
+        self.done == self.asked
+    }
+
     #[doc(hidden)]
     pub fn is_importing(&self) -> bool {
         self.activity.is_importing()
@@ -857,6 +874,7 @@ impl Shared {
                     self.preferences = *preferences;
                     self.watch_space();
                 }
+                Event::Done(number) => self.done = number,
                 Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
                 Event::Warning(text) => self.notices.warning(&text),

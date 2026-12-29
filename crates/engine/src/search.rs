@@ -1,7 +1,8 @@
 //! Finds photos by words: `rome 2019..2022 ★★★★ (iphone or canon) -rejected`.
 //!
 //! - Words next to each other all have to fit. `or` or a comma, `not` or a minus, and brackets
-//!   work as expected. Several words in quotes belong together.
+//!   work as expected. `xor` is one or the other, but not both. Several words in quotes belong
+//!   together. Programmers can write `&&`, `||`, `^^`, `!`, `==` and `!=`, see [`shorthand`].
 //! - A word fits the beginning of a word in the name of a group, keyword, color, camera,
 //!   folder or place, and file names if it has a digit in it. If nothing fits, names with
 //!   one or two wrong letters do. `camera:`, `folder:`, `file:`, `place:` and the name of any
@@ -15,14 +16,15 @@
 //!   were counted, and a date such as `import:2026-12` for when they came.
 //! - `person:`, `location:`, `device:` and so on without a value are photos that have one, also
 //!   with a field of the user. `!person:` are those that have none.
-//! - The same with brackets: `has(person)` is `person:`, and `person(anna or bert)` looks for
+//!   What was asked for like this is also what the photos are grouped by, see [`asked`].
+//! - The same with brackets: `has(person)` and `has:person` are `person:`, and `person(anna or bert)` looks for
 //!   everything inside of them there.
 //! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
 use crate::habits::{Habit, Habits};
 use crate::reading::{self, folded};
 use crate::things::Facts;
-use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
+use memories_catalog::{fields, Condition, Fields, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
 pub(crate) use memories_core::date::days;
 use std::cmp::Reverse;
@@ -69,6 +71,8 @@ const DAY: i64 = 86_400;
 enum Query {
     All(Vec<Query>),
     Any(Vec<Query>),
+    /// An odd number of them, which is one of two.
+    Xor(Vec<Query>),
     Not(Box<Query>),
     Term(Term),
 }
@@ -270,8 +274,45 @@ enum Token {
     Open,
     Close,
     Or,
+    Xor,
     Not,
     Term(Term),
+}
+
+/// The words for what programmers write, except in quotes: "a&&b" is "a and b", and
+/// "camera!=canon" is "!camera:canon".
+fn shorthand(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut quoted = false;
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        quoted ^= first == '"';
+        let pair = [("&&", " and "), ("||", " or "), ("^^", " xor ")];
+        let pair = pair.iter().find(|(sign, _)| rest.starts_with(sign));
+        if let Some((sign, word)) = pair.filter(|_| !quoted) {
+            out.push_str(word);
+            rest = &rest[sign.len()..];
+            continue;
+        }
+        // Behind a filter: "=" and "==" are the colon. ">=" stays.
+        let not = rest.starts_with("!=");
+        let value = rest
+            .strip_prefix('!')
+            .unwrap_or(rest)
+            .trim_start_matches('=');
+        let filter = out.trim_end_matches(char::is_alphanumeric).len();
+        if !quoted && (first == '=' || not) && filter < out.len() {
+            if not {
+                out.insert(filter, '!');
+            }
+            out.push(':');
+            rest = value;
+            continue;
+        }
+        out.push(first);
+        rest = &rest[first.len_utf8()..];
+    }
+    out
 }
 
 /// Kilometers at the beginning, and what comes after them.
@@ -377,6 +418,10 @@ fn inside(scope: &str, text: &str, depth: usize) -> Vec<Token> {
                         end(scope, &mut words, &mut out);
                         out.push(Token::Or);
                     }
+                    "xor" => {
+                        end(scope, &mut words, &mut out);
+                        out.push(Token::Xor);
+                    }
                     "and" => end(scope, &mut words, &mut out),
                     "not" => {
                         end(scope, &mut words, &mut out);
@@ -393,12 +438,26 @@ fn inside(scope: &str, text: &str, depth: usize) -> Vec<Token> {
     out
 }
 
+/// "has:group:" is "group:", and "has:group:rome" is "group:rome".
+fn without_has(text: &str) -> &str {
+    let kind = text
+        .get(..4)
+        .filter(|start| start.eq_ignore_ascii_case("has:"))
+        .map(|_| &text[4..]);
+    let named = kind.filter(|kind| {
+        let name = kind.trim_start_matches(char::is_alphanumeric);
+        name.len() < kind.len() && name.starts_with(':')
+    });
+    named.unwrap_or(text)
+}
+
 /// Splits `camera:"EOS R5"` into what is before the quotes, inside, and after.
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
     let mut last_number: Option<u8> = None;
     let mut rest = text.trim_start();
     while let Some(first) = rest.chars().next() {
+        rest = without_has(rest);
         let single = match first {
             '(' => Some(Token::Open),
             ')' => Some(Token::Close),
@@ -441,7 +500,7 @@ fn tokens(text: &str) -> Vec<Token> {
             let scope = before.trim_end_matches(':').to_lowercase();
             let is_name = scope.starts_with(char::is_alphabetic)
                 && scope.chars().all(char::is_alphanumeric)
-                && !["and", "or", "not"].contains(&scope.as_str());
+                && !["and", "or", "xor", "not"].contains(&scope.as_str());
             if is_name {
                 let (own, next) = closed(own);
                 out.push(Token::Open);
@@ -474,6 +533,7 @@ fn tokens(text: &str) -> Vec<Token> {
         rest = after.trim_start();
         match (before.to_lowercase().as_str(), number) {
             ("or", _) => out.push(Token::Or),
+            ("xor", _) => out.push(Token::Xor),
             ("and", _) => {}
             ("not", _) => out.push(Token::Not),
             // "4 stars" is one thing.
@@ -665,22 +725,72 @@ pub fn filters(fields: &memories_catalog::Fields) -> Vec<String> {
     FILTERS.map(str::to_owned).into_iter().chain(own).collect()
 }
 
+/// The field of the user that is meant by this. People say "tag" for a keyword, unless they
+/// have a field with that name.
+fn field_of(all: &Fields, kind: &str) -> Option<u32> {
+    let named = |kind: &str| {
+        let mut own = all.fields.iter();
+        let own = own.find(|field| {
+            let own = plain(&field.name);
+            own == kind || format!("{own}s") == kind
+        });
+        own.map(|field| field.id)
+    };
+    match kind {
+        "star" | "stars" | "rating" => Some(fields::RATING),
+        "people" => named(&plain(memories_catalog::PERSON)),
+        "tag" | "tags" => named(kind).or_else(|| named("keyword")),
+        _ => named(kind),
+    }
+}
+
+/// The fields of which a search wants photos with any value: "group:" is best shown with all
+/// groups, each with its photos.
+pub(crate) fn asked(all: &Fields, text: &str) -> Vec<u32> {
+    fn collect(query: &Query, all: &Fields, out: &mut Vec<u32>) {
+        match query {
+            Query::All(parts) | Query::Any(parts) | Query::Xor(parts) => {
+                parts.iter().for_each(|part| collect(part, all, out));
+            }
+            Query::Term(Term::Has(kind)) => {
+                let field = field_of(all, kind).filter(|field| !out.contains(field));
+                out.extend(field);
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    collect(&parse(text), all, &mut out);
+    out
+}
+
 struct Parser {
     tokens: std::iter::Peekable<std::vec::IntoIter<Token>>,
 }
 
 impl Parser {
     fn any(&mut self, depth: usize) -> Query {
-        let mut all = vec![self.all(depth)];
-        while self.tokens.next_if_eq(&Token::Or).is_some() {
-            all.push(self.all(depth));
+        self.linked(&Token::Or, Query::Any, |parser| {
+            parser.linked(&Token::Xor, Query::Xor, |parser| parser.all(depth))
+        })
+    }
+
+    fn linked(
+        &mut self,
+        link: &Token,
+        together: fn(Vec<Query>) -> Query,
+        part: impl Fn(&mut Self) -> Query,
+    ) -> Query {
+        let mut all = vec![part(self)];
+        while self.tokens.next_if_eq(link).is_some() {
+            all.push(part(self));
         }
         // "rome or" while the rest is still being typed.
         all.retain(|part| *part != Query::All(Vec::new()));
         match all.len() {
             0 => Query::All(Vec::new()),
             1 => all.remove(0),
-            _ => Query::Any(all),
+            _ => together(all),
         }
     }
 
@@ -689,7 +799,7 @@ impl Parser {
         let mut not = false;
         while let Some(token) = self.tokens.peek() {
             let part = match token {
-                Token::Or => break,
+                Token::Or | Token::Xor => break,
                 Token::Close if depth > 0 => break,
                 Token::Not => {
                     not = !not;
@@ -742,7 +852,7 @@ fn on_this_day(tokens: &mut Vec<Token>) {
 }
 
 fn parse(text: &str) -> Query {
-    let mut tokens = tokens(text);
+    let mut tokens = tokens(&shorthand(text));
     on_this_day(&mut tokens);
     tokens.truncate(4 * MOST_TERMS);
     let mut terms = 0;
@@ -934,6 +1044,7 @@ fn find_with(facts: Facts, files: Files, text: &str, pictures: impl FnOnce() -> 
         read: None,
     };
     let query = parse(text);
+    let text = shorthand(text);
     let rows = search.run(&query);
     // Not after a space or a bracket, because then the word is complete.
     let ends = |c: char| c.is_whitespace() || "-!()|,\"".contains(c);
@@ -1048,7 +1159,7 @@ struct Stuff {
 /// Each way in which a search can be put together has its own maker of ideas, so that all of
 /// them are shown at times. A new operation needs one here.
 type Maker = fn(&Stuff, &mut Dice) -> Option<Part>;
-const MAKERS: [Maker; 6] = [
+const MAKERS: [Maker; 7] = [
     // has(person)
     |_, dice| {
         let (kind, with, _) = KINDS[dice.roll(KINDS.len())];
@@ -1070,6 +1181,12 @@ const MAKERS: [Maker; 6] = [
         let (filter, [one, other], what) = stuff.two(dice)?;
         let text = format!("{filter}({one}) !{filter}({other})");
         Some((text, format!("{what}, one without the other")))
+    },
+    // person(Anna) ^^ person(Bert)
+    |stuff, dice| {
+        let (filter, [one, other], what) = stuff.two(dice)?;
+        let text = format!("{filter}({one}) ^^ {filter}({other})");
+        Some((text, format!("{what}, one of them but not both")))
     },
     // person(Anna) !has(location)
     |stuff, dice| {
@@ -1198,7 +1315,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
     // Within brackets, words beside each other are one name.
     let within = |name: &str| {
         let mut words = name.split_whitespace();
-        let link = words.any(|word| ["or", "and", "not"].contains(&&*word.to_lowercase()));
+        let link = words.any(|word| ["or", "xor", "and", "not"].contains(&&*word.to_lowercase()));
         let plain = |c: char| c.is_alphanumeric() || c == ' ';
         match link || !name.chars().all(plain) {
             true => format!("\"{}\"", name.replace('"', " ")),
@@ -1387,11 +1504,35 @@ fn pairs(
 
 fn last(query: &Query) -> Option<&Word> {
     match query {
-        Query::All(parts) | Query::Any(parts) => last(parts.last()?),
+        Query::All(parts) | Query::Any(parts) | Query::Xor(parts) => last(parts.last()?),
         Query::Not(part) => last(part),
         Query::Term(Term::Word(word)) if !word.phrase => Some(word),
         Query::Term(_) => None,
     }
+}
+
+/// How long a part of a search takes, compared with others: from a look at one number of each
+/// photo to names of files, for which a list has to be read, and words that can be anything.
+fn cost(query: &Query) -> usize {
+    match query {
+        Query::All(parts) | Query::Any(parts) | Query::Xor(parts) => parts.iter().map(cost).sum(),
+        Query::Not(part) => cost(part),
+        Query::Term(Term::Word(word)) => match word.scope.as_str() {
+            "" | "folder" | "file" | "path" => 100,
+            "text" | "says" | "note" | "notes" | "caption" | "title" => 30,
+            _ => 10,
+        },
+        Query::Term(Term::Shows(_)) => 30,
+        Query::Term(Term::Near(..)) => 5,
+        Query::Term(_) => 1,
+    }
+}
+
+/// The order does not change what is found, only how soon nothing else has to be looked at.
+fn cheapest_first(parts: &[Query]) -> Vec<&Query> {
+    let mut parts: Vec<&Query> = parts.iter().collect();
+    parts.sort_by_key(|part| cost(part));
+    parts
 }
 
 impl Search<'_> {
@@ -1404,17 +1545,33 @@ impl Search<'_> {
         match query {
             Query::All(parts) => {
                 let mut out = vec![true; count];
-                for part in parts {
+                for part in cheapest_first(parts) {
                     let part = self.run(part);
                     out.iter_mut().zip(part).for_each(|(a, b)| *a &= b);
+                    // Nothing is left that the others could take away.
+                    if !out.contains(&true) {
+                        break;
+                    }
                 }
                 out
             }
             Query::Any(parts) => {
                 let mut out = vec![false; count];
-                for part in parts {
+                for part in cheapest_first(parts) {
                     let part = self.run(part);
                     out.iter_mut().zip(part).for_each(|(a, b)| *a |= b);
+                    // Everything is found already.
+                    if !out.contains(&false) {
+                        break;
+                    }
+                }
+                out
+            }
+            Query::Xor(parts) => {
+                let mut out = vec![false; count];
+                for part in parts {
+                    let part = self.run(part);
+                    out.iter_mut().zip(part).for_each(|(a, b)| *a ^= b);
                 }
                 out
             }
@@ -1624,24 +1781,9 @@ impl Search<'_> {
     /// Photos that have nothing of this kind, which is the name of a filter or of a field.
     /// `None` if there is no such kind.
     fn missing(&mut self, kind: &str) -> Option<Vec<bool>> {
-        let kind = self.meant(kind);
         let snapshot = self.facts.snapshot;
         let photos = &snapshot.photos;
-        let own = snapshot.fields.fields.iter().find(|field| {
-            let own = plain(&field.name);
-            own == kind || format!("{own}s") == kind
-        });
-        let field = match kind {
-            "star" | "stars" | "rating" => Some(fields::RATING),
-            "people" => {
-                let people = snapshot.fields.fields.iter();
-                let mut people = people.filter(|field| field.name == memories_catalog::PERSON);
-                // Nobody is known yet, so nobody is in any photo.
-                Some(people.next().map_or(0, |field| field.id))
-            }
-            _ => own.map(|field| field.id),
-        };
-        if let Some(field) = field {
+        if let Some(field) = field_of(&snapshot.fields, kind) {
             return Some(self.without(&|other| other == field));
         }
         let texts =
@@ -1664,7 +1806,9 @@ impl Search<'_> {
         }
         Some(match kind {
             // The field is there with the first of them.
-            "person" | "keyword" | "keywords" => vec![true; self.count()],
+            "person" | "people" | "keyword" | "keywords" | "tag" | "tags" | "group" | "groups" => {
+                vec![true; self.count()]
+            }
             "face" | "faces" => {
                 let mut out = vec![true; self.count()];
                 let faces = photos.faces.values().filter(|face| !face.told.ignored);
@@ -2054,7 +2198,9 @@ impl Search<'_> {
 pub(crate) fn written(text: &str) -> Vec<(String, bool)> {
     fn collect(query: &Query, out: &mut Vec<(String, bool)>) {
         match query {
-            Query::All(parts) | Query::Any(parts) => parts.iter().for_each(|p| collect(p, out)),
+            Query::All(parts) | Query::Any(parts) | Query::Xor(parts) => {
+                parts.iter().for_each(|p| collect(p, out));
+            }
             Query::Term(Term::Word(word))
                 if word.scope.is_empty() || TEXT.contains(&&*word.scope) =>
             {
@@ -2074,12 +2220,14 @@ pub fn complete(text: &str, filter: &str, name: &str) -> String {
     let start = text
         .char_indices()
         .rev()
-        .find(|(_, c)| c.is_whitespace() || matches!(c, ':' | '(' | '|' | '-' | '!'))
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, ':' | '(' | '|' | '-' | '!' | '=' | '&' | '^')
+        })
         .map_or(0, |(at, c)| at + c.len_utf8());
     let quoted = name.contains(|c: char| !c.is_alphanumeric());
     let name = name.replace('"', " ");
     let before = &text[..start];
-    let filter = match filter.is_empty() || before.ends_with(':') {
+    let filter = match filter.is_empty() || before.ends_with([':', '=']) {
         true => String::new(),
         false => format!("{filter}:"),
     };
@@ -2095,7 +2243,7 @@ mod tests {
     use super::*;
     use crate::things::Searches;
     use crate::trips::Trips;
-    use memories_catalog::{Columns, Device, Field, Fields, Folder, Snapshot, Value};
+    use memories_catalog::{Columns, Device, Field, Folder, Snapshot, Value};
     use memories_core::FolderId;
     use memories_core::PhotoId;
     use memories_testkit::Rng;
@@ -2301,7 +2449,7 @@ mod tests {
         let offered = |seed| examples(facts, &files, &Habits::default(), seed);
         let texts = (1..40).flat_map(|seed| offered(seed * 7919));
         let texts: Vec<String> = texts.map(|example| example.text).collect();
-        for sign in ["has(", "!has(", " or ", ") !", ") 20"] {
+        for sign in ["has(", "!has(", " or ", ") !", ") 20", " ^^ "] {
             assert!(texts.iter().any(|text| text.contains(sign)), "{sign}");
         }
     }
@@ -2409,8 +2557,24 @@ mod tests {
             ("has(person or tag)", &[0, 2]),
             ("has(tag, location) !has(person)", &[0, 1]),
             ("!has(group)", &[0, 1, 2, 3]),
+            ("has:group:", &[]),
+            ("has:tag: has:nothing", &[0]),
+            ("!has:person: has:tag:holiday", &[0]),
+            ("has:person:\"anna may\"", &[2]),
             ("person(anna may)", &[2]),
             ("person(\"anna may\" or bert)", &[2]),
+            // As programmers write it. The first of these binds the closest.
+            ("person:anna || tag:holiday", &[0, 2]),
+            ("canon&&berlin", &[2]),
+            ("rome||iphone", &[0, 1]),
+            ("canon ^^ berlin", &[0, 1]),
+            ("canon xor berlin xor iphone", &[0]),
+            ("rome || canon ^^ berlin && iphone", &[0, 1, 2]),
+            ("city(rome ^^ berlin)", &[0, 1, 2]),
+            ("camera==\"EOS R5\"", &[0, 2]),
+            ("camera!=canon", &[1, 3]),
+            ("stars!=4&&stars>=1", &[2]),
+            ("rome ^^", &[0]),
             ("!person(anna)", &[0, 1, 3]),
             ("tag:holiday", &[0]),
             ("city(rome or berlin) !camera(canon)", &[1]),
@@ -2444,6 +2608,31 @@ mod tests {
         ] {
             assert_eq!(rows(text), expected, "{text}");
         }
+    }
+
+    /// Once the answer is known, nothing else is looked for. The names of files are the slowest.
+    #[test]
+    fn a_search_stops_as_soon_as_it_knows() {
+        let snapshot = library();
+        let facts = Facts {
+            snapshot: &snapshot,
+            words: &Default::default(),
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+            today: TODAY,
+        };
+        let found = |text| {
+            let files = &|| panic!("the names of the files are not needed");
+            find(facts, files, text).rows
+        };
+        assert_eq!(found("file:old && is:video "), [false; 4]);
+        assert_eq!(found("file:old || width>0 "), [true; 4]);
+        assert_eq!(
+            found("(file:old || folder:scans) stars>=1 is:portrait "),
+            [false; 4]
+        );
     }
 
     /// Whatever is offered for a word is also found without its filter.

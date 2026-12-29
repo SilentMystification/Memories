@@ -198,7 +198,7 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.until("the same three", |t| t.shown() == 3);
     test.input(Input::Key(Key::Escape));
     test.rest();
-    test.give_it_time();
+    test.finish();
     assert!(!test.viewer.wants_text());
     assert_eq!(test.shown(), 3, "it stays");
     assert!(test.there(LEAVE_SEARCH));

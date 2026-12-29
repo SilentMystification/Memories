@@ -134,7 +134,7 @@ fn background_work_leaves_a_worker_free() {
     g.submit(Import, 1);
     g.submit(Import, 2);
     assert_eq!(g.next(), [1]);
-    assert!(g.batches.recv_timeout(Duration::from_millis(50)).is_err());
+    // If the second one had taken the other worker, it would be next.
     g.submit(Visible, 3);
     assert_eq!(g.next(), [3], "runs while import work is still busy");
 }
@@ -143,18 +143,28 @@ fn background_work_leaves_a_worker_free() {
 fn a_running_job_sees_cancellation() {
     let mut scheduler = Scheduler::new();
     let (report, reports) = channel();
+    let (look, gate) = channel::<()>();
+    let gate = Mutex::new(gate);
     let lane = scheduler.add_lane(LaneConfig::new("t", 1, 1), move |batch: Vec<Job<()>>| {
         report.send("started").unwrap();
-        while !batch[0].is_cancelled() {
-            std::thread::yield_now();
+        // Goes on only when it is told to, and says what it sees then.
+        for () in gate.lock().unwrap().iter() {
+            let seen = batch[0].is_cancelled();
+            report
+                .send(if seen { "stopped" } else { "goes on" })
+                .unwrap();
+            if seen {
+                return;
+            }
         }
-        report.send("stopped").unwrap();
     });
     let ticket = lane.submit(Task::new(Visible, ())).ok().unwrap();
     assert_eq!(reports.recv_timeout(WAIT), Ok("started"));
     assert!(!ticket.withdraw(), "already running");
-    assert!(reports.recv_timeout(Duration::from_millis(50)).is_err());
+    look.send(()).unwrap();
+    assert_eq!(reports.recv_timeout(WAIT), Ok("goes on"));
     assert!(!ticket.cancel(), "already running");
+    look.send(()).unwrap();
     assert_eq!(reports.recv_timeout(WAIT), Ok("stopped"));
 }
 
@@ -163,17 +173,16 @@ fn blocking_submit_waits_for_room() {
     let g = gated(LaneConfig::new("t", 1, 1));
     g.block();
     g.submit(Import, 1);
-    let submitted = AtomicUsize::new(0);
+    let has_room = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         scope.spawn(|| {
             assert!(g.lane.submit_blocking(Task::new(Import, 2)).is_ok());
-            submitted.store(1, SeqCst);
+            // Only possible once the first one has left the queue.
+            assert_eq!(has_room.load(SeqCst), 1);
         });
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(submitted.load(SeqCst), 0);
         // The gate receiver is not Sync, so drive it from this thread.
+        has_room.store(1, SeqCst);
         g.go.send(()).unwrap();
-        wait_until("room", || submitted.load(SeqCst) == 1);
     });
     assert_eq!(g.next(), [1]);
     assert_eq!(g.finish_and_next(), [2]);
@@ -209,7 +218,7 @@ fn shutdown_releases_everyone() {
         let lane = lane.clone();
         std::thread::spawn(move || lane.submit_blocking(Task::new(Import, 2)).err())
     };
-    std::thread::sleep(Duration::from_millis(20));
+    // Whether it waits already or only comes later, it gets the same answer.
     drop(scheduler);
     let closed = |item| Some(SubmitError::Closed(Task::new(Import, item)));
     assert_eq!(blocked.join().unwrap(), closed(2));
@@ -354,12 +363,11 @@ fn a_job_that_panics_is_answered_for_once() {
     let own = fragile(1, WAIT);
     own.submit(Visible, &[10, 20]);
     assert_eq!(own.done.recv_timeout(WAIT).unwrap(), (20, false));
+    // Everything has ended with it.
+    drop(own.scheduler);
     assert_eq!(
         own.answers.recv_timeout(WAIT).unwrap(),
         (10, Trouble::Panicked)
     );
-    assert!(own
-        .answers
-        .recv_timeout(Duration::from_millis(300))
-        .is_err());
+    assert!(own.answers.try_recv().is_err());
 }

@@ -119,7 +119,7 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         // A tap on the picture pauses it, and it stays open.
         test.touch_and_go(kind, [400.0, 250.0]);
         test.until("it stands", |t| !t.viewer.video().playing);
-        test.give_it_time();
+        test.rest();
         let state = test.viewer.video();
         assert!(!state.playing && !state.ended, "{state:?}");
         test.now += 0.5;
@@ -147,7 +147,7 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     // A photo has nothing of all this.
     let photo = (0..11).find(|i| ![film, other].contains(i)).unwrap();
     test.watch(photo);
-    test.give_it_time();
+    test.finish();
     assert!(!test.there(VIDEO_PLAY) && !test.there(VIDEO_ELSEWHERE));
 }
 

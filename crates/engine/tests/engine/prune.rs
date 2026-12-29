@@ -76,6 +76,9 @@ struct Test {
     begun: Vec<Progress>,
     hook: Arc<Mutex<Hook>>,
     without: Option<PathBuf>,
+    /// The last question whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
 }
 
 impl Test {
@@ -103,6 +106,8 @@ impl Test {
             begun: Vec::new(),
             hook: Arc::new(Mutex::new(Box::new(|_| Ok(())))),
             without: None,
+            asked: 0,
+            done: 0,
         };
         test.restart();
         test
@@ -155,6 +160,7 @@ impl Test {
                     Event::Brought(how, result) => self.brought.push((how, result)),
                     Event::Preferences(preferences) => self.preferences = Some(*preferences),
                     Event::Problem(text) | Event::Fatal(text) => self.problems.push(text),
+                    Event::Done(number) => self.done = number,
                     _ => {}
                 }
             }
@@ -181,6 +187,13 @@ impl Test {
             all.len() == folders.len()
         });
         self.settle(pictures);
+    }
+
+    /// Until all that was asked for is done. What has not happened by then does not happen.
+    fn finish(&mut self, what: &str) {
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+        self.until(what, |t| t.done == t.asked);
     }
 
     fn settle(&mut self, pictures: usize) {
@@ -258,12 +271,18 @@ fn a_folder_of_copies_goes_and_its_pictures_stay() {
         .step_by(2)
         .map(|(_, b)| b.len() as u64)
         .sum();
-    // Long enough for news about it.
-    test.hook(|_| {
-        std::thread::sleep(Duration::from_millis(150));
+    // It goes on once there was news about it.
+    let (go, wait) = channel::<()>();
+    test.hook(move |_| {
+        let _ = wait.recv();
         Ok(())
     });
-    let result = test.remove(&review);
+    let pictures = review.pictures.iter();
+    let chosen = pictures.flat_map(|p| p.removals(&p.proposed())).collect();
+    test.engine.remove_duplicates(chosen, false);
+    test.until("the news", |t| !t.begun.is_empty());
+    drop(go);
+    let result = test.result();
     let expected = Removed {
         files: 6,
         bytes,
@@ -323,21 +342,15 @@ fn raw_files_and_those_for_3d_are_kept() {
     test.engine.add_folder(test.path("photos"));
     // RAW files are read last.
     test.until("the files", |t| t.scene.base.len() == 1);
-    let start = Instant::now();
-    let review = loop {
-        let review = test.review();
-        // A copy with a RAW file can only go once both of these were read: a photo, its
-        // RAW file, and the copy without one.
-        let all = |p: &memories_engine::Picture| {
-            let read = p.files.iter().all(|v| v.fixed.is_none());
-            p.files.len() == 5 && read && p.savings(&p.proposed()).0 == 3
-        };
-        if review.pictures.len() == 1 && all(&review.pictures[0]) {
-            break review;
-        }
-        assert!(start.elapsed() < Duration::from_secs(60), "{review:?}");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    // A copy with a RAW file can only go once both of these were read: a photo, its RAW
+    // file, and the copy without one.
+    test.finish("everything is read");
+    let review = test.review();
+    assert_eq!(review.pictures.len(), 1, "{review:?}");
+    let p = &review.pictures[0];
+    let read = p.files.iter().all(|v| v.fixed.is_none());
+    assert!(p.files.len() == 5 && read, "{review:?}");
+    assert_eq!(p.savings(&p.proposed()).0, 3, "{review:?}");
     let result = test.remove(&review);
     assert_eq!((result.files, result.skipped.len()), (3, 0), "{result:?}");
     let left = |ends: &str| {
@@ -811,16 +824,20 @@ fn stopping_the_removal_of_duplicates_moves_nothing() {
     let before = test.tree("desk").len() + test.tree("card").len();
     // It is stopped while the first file is on its way, which then stays.
     let (sender, told) = channel();
+    let (go, wait) = channel::<()>();
     test.hook(move |_| {
         let _ = sender.send(());
-        std::thread::sleep(Duration::from_millis(300));
+        let _ = wait.recv();
         Err(Refusal::Skip("not now".into()))
     });
     test.engine.consolidate(test.path("library"), true);
     told.recv_timeout(Duration::from_secs(60)).unwrap();
     test.engine.stop_removing();
+    // Once this is answered, the engine knows of the stop as well.
+    test.review();
+    drop(go);
     assert!(test.result().stopped);
-    std::thread::sleep(Duration::from_millis(500));
+    test.finish("nothing more is done");
     test.settle(5);
     assert_eq!(test.tree("desk").len() + test.tree("card").len(), before);
     assert!(test.brought.is_empty());
@@ -869,16 +886,15 @@ fn never_lose(seed: u64, steps: usize) {
     let mut log: Vec<String> = Vec::new();
     for _ in 0..steps {
         // Until nothing happens any more, also nothing that begins a little later.
-        for _ in 0..3 {
-            std::thread::sleep(Duration::from_millis(30));
-            let text = format!("quiet, seed {seed}: {log:#?}");
-            test.until(&text, |t| {
-                let photos = &t.scene.snapshot.photos;
-                let known = |i: usize| photos.missing[i] || photos.content[i] != 0;
-                let idle = t.progress.is_idle() && t.progress.background.is_empty();
-                idle && (0..photos.len()).all(known)
-            });
-        }
+        let text = format!("quiet, seed {seed}: {log:#?}");
+        test.finish(&text);
+        test.until(&text, |t| {
+            let photos = &t.scene.snapshot.photos;
+            let known = |i: usize| photos.missing[i] || photos.content[i] != 0;
+            let idle = t.progress.is_idle() && t.progress.background.is_empty();
+            idle && (0..photos.len()).all(known)
+        });
+        test.finish(&text);
         let before = read(&test, &["desk", "card", "library"]);
         match below(9) {
             0 => {

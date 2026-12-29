@@ -313,6 +313,13 @@ impl<T: Send + 'static> Lane<T> {
         })
     }
 
+    /// Nothing waits or runs.
+    pub fn is_idle(&self) -> bool {
+        // In this order, because jobs go from the one to the other.
+        let waiting = self.shared.queued.iter().any(|n| n.load(SeqCst) > 0);
+        !waiting && self.shared.running.load(SeqCst) == 0
+    }
+
     pub fn stats(&self) -> LaneStats {
         LaneStats {
             queued: std::array::from_fn(|i| self.shared.queued[i].load(SeqCst)),
@@ -628,7 +635,6 @@ impl<T> Dispatcher<T> {
             self.idle.pop();
             let background = is_background(batch[0].priority);
             self.background_running += background as usize;
-            self.shared.running.fetch_add(1, SeqCst);
             let fallbacks = batch.iter().map(|job| (self.fallback)(&job.item));
             let watched = Arc::new(Watched::new(fallbacks.collect(), background));
             for job in &mut batch {
@@ -667,6 +673,10 @@ impl<T> Dispatcher<T> {
                     .compare_exchange(QUEUED, TAKEN, SeqCst, SeqCst)
                     .is_ok()
                 {
+                    // Counted before it is none that waits, so that it always counts as one.
+                    if batch.is_empty() {
+                        self.shared.running.fetch_add(1, SeqCst);
+                    }
                     self.shared.release(priority);
                     weight = heavier;
                     batch.push(queued.job);

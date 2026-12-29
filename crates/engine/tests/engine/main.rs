@@ -113,6 +113,9 @@ struct Ui {
     look_model: Vec<memories_engine::FaceModelNews>,
     examples: Vec<std::sync::Arc<Vec<memories_engine::Example>>>,
     old_dates: [usize; 2],
+    /// The last question whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
 }
 
 impl Ui {
@@ -172,6 +175,8 @@ impl Ui {
             backups: Vec::new(),
             on_this_day: Vec::new(),
             old_dates: [0; 2],
+            asked: 0,
+            done: 0,
         }
     }
 
@@ -235,6 +240,7 @@ impl Ui {
                     Event::Problem(message) | Event::Warning(message) | Event::Fatal(message) => {
                         self.problems.push(message)
                     }
+                    Event::Done(number) => self.done = number,
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
                     // For the folder chooser of the UI.
@@ -253,18 +259,12 @@ impl Ui {
         }
     }
 
-    /// Until nothing is left to do, also of what was asked for just now: the engine says so for
-    /// a while, because its last word may be older than the question.
+    /// Until all that was asked for is done, and cameras and drives were looked for again. What
+    /// has not happened by then does not happen.
     fn settle(&mut self) {
-        let mut since = Instant::now();
-        while since.elapsed() < Duration::from_millis(400) {
-            let _ = self.woken.recv_timeout(Duration::from_millis(20));
-            self.until("rest", |_| true);
-            if !self.progress.is_idle() {
-                self.until("rest", |ui| ui.progress.is_idle());
-                since = Instant::now();
-            }
-        }
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+        self.until("everything is done", |ui| ui.done == ui.asked);
     }
 
     fn until_imported(&mut self, count: usize) {
