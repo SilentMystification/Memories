@@ -3,7 +3,7 @@
 use crate::awake::Work;
 use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
-use crate::{place, platform, trial};
+use crate::{messages, place, platform, trial};
 use memories_engine::{
     restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
     GpuImport, PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
@@ -74,6 +74,8 @@ enum UserEvent {
     OpenLibrary(PathBuf, bool),
     /// The graphics card that draws has stopped working, with what the driver says.
     CardLost(String),
+    /// The system has taken a finger away, or it was lifted.
+    TouchLost(WindowId, u64),
 }
 
 /// Where the library is.
@@ -434,6 +436,7 @@ pub(crate) fn text(error: impl std::fmt::Display) -> String {
 
 fn create_window(
     event_loop: &ActiveEventLoop,
+    proxy: &EventLoopProxy<UserEvent>,
     title: &str,
     visible: bool,
 ) -> Result<Arc<Window>, String> {
@@ -443,9 +446,17 @@ fn create_window(
     let attributes = platform::window_attributes(screen)
         .with_title(title)
         .with_visible(visible);
-    Ok(Arc::new(
-        event_loop.create_window(attributes).map_err(text)?,
-    ))
+    let window = Arc::new(event_loop.create_window(attributes).map_err(text)?);
+    watch_touch(&window, proxy);
+    Ok(window)
+}
+
+/// Fingers that the system takes away are let go.
+fn watch_touch(window: &Window, proxy: &EventLoopProxy<UserEvent>) {
+    let (id, proxy) = (window.id(), proxy.clone());
+    messages::watch(window, move |finger| {
+        let _ = proxy.send_event(UserEvent::TouchLost(id, finger));
+    });
 }
 
 /// How frames get to the screen, and how many may wait for it, as far as a window can do what
@@ -511,7 +522,7 @@ impl App {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         // Windows are white until something is drawn. Phones have their own picture for that.
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
-        let window = create_window(event_loop, "Memories", phone)?;
+        let window = create_window(event_loop, &self.proxy, "Memories", phone)?;
         platform::prepare_gpu();
         let instance = Gpu::instance().clone();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
@@ -1188,7 +1199,7 @@ impl Running {
         view: ViewId,
         title: &str,
     ) -> Result<(), String> {
-        let window = create_window(event_loop, title, true)?;
+        let window = create_window(event_loop, &self.proxy, title, true)?;
         let surface = self.instance.create_surface(window.clone()).map_err(text)?;
         let (config, format) = configure(&self.gpu, &surface, &window)?;
         if format != self.format {
@@ -1304,6 +1315,8 @@ impl Running {
                 for tab in &mut open.tabs {
                     span.fit(&mut tab.viewer, scale);
                 }
+                let parts = span.windows().filter(|part| part.id() != id);
+                parts.for_each(|part| watch_touch(part, &self.proxy));
                 open.span = Some(span);
                 // The keys go to it.
                 open.window.focus_window();
@@ -1446,7 +1459,7 @@ impl Running {
     fn input(&mut self, id: WindowId, input: Input, now: f64) {
         // Nothing can be meant that cannot be seen.
         let covered = self.start_screen.as_ref().is_some_and(StartScreen::covers);
-        if covered && !matches!(input, Input::Move(..) | Input::Cancel) {
+        if covered && !matches!(input, Input::Move(..) | Input::Cancel | Input::Lost(_)) {
             return;
         }
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
@@ -1770,6 +1783,12 @@ impl ApplicationHandler<UserEvent> for App {
                 // Images on their way to the GPU would pile up without frames.
                 running.gpu.queue.submit([]);
             }
+            UserEvent::TouchLost(window, finger) => {
+                let window = running.window(window).map(|open| open.window.id());
+                if let Some(id) = window {
+                    running.input(id, Input::Lost(finger), now);
+                }
+            }
             UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::MoreFonts(more) => running.shared.add_fonts(more),
@@ -1849,6 +1868,7 @@ impl ApplicationHandler<UserEvent> for App {
                 | WindowEvent::CursorMoved { .. }
                 | WindowEvent::Touch(_)
                 | WindowEvent::PinchGesture { .. }
+                | WindowEvent::RotationGesture { .. }
                 | WindowEvent::DroppedFile(_)
                 | WindowEvent::HoveredFile(_)
         ) {
@@ -1917,7 +1937,8 @@ impl ApplicationHandler<UserEvent> for App {
                 running.input(id, Input::Cancel, now);
                 return running.set_in_front(false);
             }
-            WindowEvent::CursorLeft { .. } => Input::Cancel,
+            // Fingers stay where they are.
+            WindowEvent::CursorLeft { .. } => Input::Lost(MOUSE),
             WindowEvent::CursorMoved { position, .. } => {
                 let [x, y] = point(position);
                 open.cursor = [x + corner[0], y + corner[1]];
@@ -1940,6 +1961,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::PinchGesture { delta, .. } if delta.is_finite() => {
                 Input::Magnify(cursor, (1.0 + delta as f32).max(0.1))
             }
+            // Of the trackpad of a Mac. Touch screens tell about each finger.
+            WindowEvent::RotationGesture { delta, phase, .. } if delta.is_finite() => match phase {
+                TouchPhase::Started | TouchPhase::Moved => Input::Twist(-delta.to_radians()),
+                TouchPhase::Ended => Input::TwistEnd,
+                TouchPhase::Cancelled => Input::Cancel,
+            },
             WindowEvent::Touch(touch) => {
                 let [x, y] = point(touch.location);
                 let at = [x + corner[0], y + corner[1]];
@@ -1947,6 +1974,7 @@ impl ApplicationHandler<UserEvent> for App {
                 match touch.phase {
                     TouchPhase::Started => Input::Down(kind, touch.id, at),
                     TouchPhase::Moved => Input::Move(kind, touch.id, at),
+                    TouchPhase::Ended if messages::was_taken(touch.id) => Input::Lost(touch.id),
                     TouchPhase::Ended => Input::Up(kind, touch.id, at),
                     TouchPhase::Cancelled => Input::Cancel,
                 }
@@ -1955,10 +1983,9 @@ impl ApplicationHandler<UserEvent> for App {
                 let state = modifiers.state();
                 open.shift = state.shift_key();
                 open.control = state.control_key() || state.super_key();
-                Input::Modifiers {
-                    shift: open.shift,
-                    control: open.control,
-                }
+                let (shift, control) = (open.shift, open.control);
+                running.input(id, Input::TurnKey(state.alt_key()), now);
+                Input::Modifiers { shift, control }
             }
             WindowEvent::Ime(Ime::Commit(text)) if open.viewer().wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {

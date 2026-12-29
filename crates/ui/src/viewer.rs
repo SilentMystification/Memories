@@ -310,6 +310,12 @@ pub struct Viewer {
     /// When the user last did anything.
     /// A tap that may still become a double tap, and when it no longer can.
     first_tap: Option<(f64, Point)>,
+    /// How far two fingers have turned since both are down, in radians.
+    twisted: f64,
+    /// The key with which the mouse turns the open photo is down.
+    turn_key: bool,
+    /// The pointer that turns it, and where that was last.
+    turning: Option<(u64, Point)>,
     /// Where the mouse was in the last frame.
     hovered_at: Option<Point>,
     /// The photo that the wheel zooms in on, and where the mouse was. It stays the
@@ -490,6 +496,9 @@ impl Viewer {
             drawn: Plan::default(),
             motion: Motion::default(),
             first_tap: None,
+            twisted: 0.0,
+            turn_key: false,
+            turning: None,
             hovered_at: None,
             zooming_on: None,
             input_time: 0.0,
@@ -877,6 +886,14 @@ impl Viewer {
         // one can be under the mouse by now.
         let zooming_on = self.zooming_on.filter(|_| !regrouped && !respaced);
         self.zooming_on = zooming_on.and_then(|(index, from)| Some((find(spot(index)?)?, from)));
+        let twisted = self.motion.twisted().map(|(index, _)| {
+            let photo = old.photo_id(index);
+            let turns = |scene: &Scene| scene.snapshot.photos.edit(photo).turns;
+            let base = &old.base[index];
+            let size = [base.width, base.height].map(f64::from);
+            let at = self.motion.photo(old, index);
+            ((at, size), (turns(&scene) + 4 - turns(old)) % 4)
+        });
         self.motion.renumber(|index| {
             let group = old.base.get(index)?.group;
             find((old.photo_id(index), name(old, group)))
@@ -924,6 +941,9 @@ impl Viewer {
             sorter.follow(&self.scene);
         }
         self.motion.place(&self.scene);
+        if let Some((was, quarters)) = twisted {
+            self.take_over_twist(was, quarters);
+        }
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
             self.placed &= !self.scene.search.is_empty();
@@ -1092,8 +1112,12 @@ impl Viewer {
                     });
                     return;
                 }
+                if kind == PointerKind::Mouse && self.begin_turning(id, at) {
+                    return;
+                }
                 let gesture = self.gestures.down(kind, id, at, time);
                 if self.gestures.count() == 2 {
+                    self.twisted = 0.0;
                     self.stops.pinch_begins();
                 }
                 self.gesture(shared, gesture, time);
@@ -1101,6 +1125,9 @@ impl Viewer {
             Input::Move(kind, id, at) => {
                 self.cursor = at;
                 self.interaction.hover = (kind == PointerKind::Mouse).then_some(at);
+                if self.turning.is_some_and(|(own, _)| own == id) {
+                    return self.turn_with(at);
+                }
                 if let Some(pointer) = self.ui_pointer.as_mut().filter(|p| p.id == id) {
                     let moved = (at[0] - pointer.start[0]).hypot(at[1] - pointer.start[1]);
                     self.interaction.pointer = Some(at);
@@ -1133,6 +1160,10 @@ impl Viewer {
                     self.gesture(shared, gesture, time);
                 }
             }
+            Input::Up(_, id, _) if self.turning.is_some_and(|(own, _)| own == id) => {
+                self.turning = None;
+                self.end_twist(shared);
+            }
             Input::Up(kind, id, at) => {
                 if let Some(pointer) = self.ui_pointer.take_if(|p| p.id == id) {
                     let flicked = flick(&pointer.trail, time).filter(|_| pointer.dragging);
@@ -1152,6 +1183,9 @@ impl Viewer {
                 } else if let Some(gesture) = self.gestures.up(id, at, time) {
                     self.gesture(shared, gesture, time);
                 }
+                if self.gestures.count() < 2 {
+                    self.end_twist(shared);
+                }
                 if !self.gestures.is_active() {
                     self.eyes.release();
                 }
@@ -1162,7 +1196,16 @@ impl Viewer {
                     self.interaction.hover = None;
                 }
             }
-            Input::Cancel => {
+            Input::Lost(id)
+                if !self.gestures.knows(id)
+                    && self.turning.is_none_or(|(own, _)| own != id)
+                    && self.ui_pointer.as_ref().is_none_or(|own| own.id != id) =>
+            {
+                self.interaction.hover = None;
+            }
+            Input::Cancel | Input::Lost(_) => {
+                self.motion.drop_twist();
+                self.turning = None;
                 self.choosing.line = None;
                 self.eyes.release();
                 self.gestures.cancel();
@@ -1170,6 +1213,8 @@ impl Viewer {
                 self.interaction.pressed = None;
                 self.interaction.hover = None;
             }
+            Input::Twist(by) => self.gesture(shared, Gesture::Twist(by), time),
+            Input::TwistEnd => self.end_twist(shared),
             Input::Wheel(at, notches) if self.sorter().is_some() => {
                 let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
                 if let Some(sorter) = self.sorter() {
@@ -1247,6 +1292,7 @@ impl Viewer {
                 }
             }
             Input::Modifiers { shift, control } => self.held = [shift, control],
+            Input::TurnKey(down) => self.turn_key = down,
             Input::Key(key) if self.dialog.as_ref().is_some_and(Dialog::is_open) => {
                 self.dialog_key(shared, key);
             }
@@ -1593,6 +1639,8 @@ impl Viewer {
             self.pointing.opened();
         }
         busy |= self.motion.update_shakes(seconds);
+        busy |= self.motion.update_twist(seconds);
+        self.size_twist();
         if shared.preferences.moves() {
             self.clock += seconds;
         }
@@ -1639,6 +1687,7 @@ impl Viewer {
         self.draw_kinds(shared);
         self.draw_selection(shared);
         self.draw_labels(shared);
+        self.draw_compass(shared);
         drop(step);
         let step = scope("frame: controls");
         self.draw_controls(shared);

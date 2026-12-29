@@ -122,6 +122,13 @@ impl Viewer {
         self.motion.swell(&self.scene, index)
     }
 
+    /// For tests: by how much fingers have turned a photo, clockwise in radians, until it stays
+    /// so by itself.
+    #[doc(hidden)]
+    pub fn turned_by_fingers(&self) -> Option<f64> {
+        self.motion.twisted().map(|(_, angle)| angle)
+    }
+
     /// For tests: by how much a photo is tilted, clockwise in radians.
     #[doc(hidden)]
     pub fn photo_angle(&self, index: usize) -> f64 {

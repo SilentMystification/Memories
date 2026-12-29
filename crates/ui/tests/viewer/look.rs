@@ -560,6 +560,201 @@ fn fingers_pinch_and_drag() {
     test.input(Input::Cancel);
 }
 
+/// Two fingers around the middle of the window, turned from one angle to another in degrees.
+fn turn_fingers(test: &mut Test, from: i32, to: i32) {
+    let at = |side: f32, angle: i32| {
+        let (sin, cos) = (angle as f32).to_radians().sin_cos();
+        [400.0 + side * cos, 300.0 + side * sin]
+    };
+    let step = if to > from { 3 } else { -3 };
+    for i in 1..=(to - from) / step {
+        for (id, side) in [(1, -150.0), (2, 150.0)] {
+            test.input(Input::Move(Touch, id, at(side, from + i * step)));
+        }
+        test.frame();
+    }
+}
+
+#[test]
+fn two_fingers_turn_the_open_photo() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    test.open(4);
+    test.rest();
+    let put = |test: &mut Test| {
+        test.input(Input::Down(Touch, 1, [250.0, 300.0]));
+        test.input(Input::Down(Touch, 2, [550.0, 300.0]));
+    };
+    let lift = |test: &mut Test| {
+        for id in [1, 2] {
+            test.input(Input::Up(Touch, id, [400.0, 300.0]));
+        }
+    };
+    let turns = |test: &Test| test.edit_of(4).turns;
+    let height = |test: &Test| {
+        let photo = test.viewer.scene().base[4];
+        let side = test.viewer.view().zoom * test.viewer.photo_swell(4);
+        (photo.height as f64 * side, photo.width as f64 * side)
+    };
+    // Fingers that pinch turn a little as well.
+    put(&mut test);
+    turn_fingers(&mut test, 0, 12);
+    assert_eq!(test.viewer.turned_by_fingers(), None);
+    // Now it follows them, and stays in the window.
+    turn_fingers(&mut test, 12, 72);
+    let twist = test.viewer.turned_by_fingers().unwrap().to_degrees();
+    assert!((50.0..65.0).contains(&twist), "{twist}");
+    test.picture("turning");
+    // Back again, so nothing has to be changed.
+    turn_fingers(&mut test, 72, 30);
+    lift(&mut test);
+    test.rest();
+    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
+
+    // Far enough: it goes on by itself, and is as large as fits.
+    for (to, expected) in [(75, 1), (-75, 0)] {
+        put(&mut test);
+        turn_fingers(&mut test, 0, to);
+        lift(&mut test);
+        // What is seen goes on from picture to picture, also when the photo itself is turned.
+        let seen = |test: &Test| {
+            let photo = test.viewer.scene().base[4];
+            let long = photo.width.max(photo.height) as f64;
+            let long = long * test.viewer.view().zoom * test.viewer.photo_swell(4);
+            let turned = test.viewer.photo_angle(4).to_degrees() + 90.0 * turns(test) as f64;
+            (test.viewer.photo_position(4), long, turned)
+        };
+        let usual = std::mem::replace(&mut test.step, 0.01);
+        let mut last = seen(&test);
+        let start = Instant::now();
+        while turns(&test) != expected || test.viewer.turned_by_fingers().is_some() {
+            assert!(
+                start.elapsed() < Duration::from_secs(60),
+                "it is not turned"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+            test.frame();
+            let now = seen(&test);
+            let moved = (now.0[0] - last.0[0]).hypot(now.0[1] - last.0[1]);
+            let same =
+                moved < 30.0 && (now.1 / last.1 - 1.0).abs() < 0.1 && (now.2 - last.2).abs() < 20.0;
+            assert!(same, "{last:?} to {now:?}");
+            last = now;
+        }
+        test.step = usual;
+        test.picture("turned");
+        test.rest();
+        assert_eq!(test.viewer.turned_by_fingers(), None);
+        let (height, width) = height(&test);
+        // The rest is the margin, and photos breathe.
+        assert!(height < 490.0 && width < 730.0, "{width} x {height}");
+        assert!(height > 430.0, "{width} x {height}");
+        let [x, y] = test.viewer.photo_position(4);
+        let away = (x - 400.0).hypot(y - 300.0);
+        assert!(away < 20.0, "in the middle, not at {x}, {y}");
+        assert_eq!(test.viewer.focused(), Some(4));
+    }
+
+    // On a trackpad, first too little and then enough.
+    for (steps, expected) in [(3, 0), (15, 1)] {
+        for _ in 0..steps {
+            test.input(Input::Twist(0.08));
+            test.frame();
+        }
+        assert_eq!(test.viewer.turned_by_fingers().is_some(), steps > 3);
+        test.input(Input::TwistEnd);
+        test.until("the turn", |t| turns(t) == expected);
+        test.rest();
+    }
+    let turned = turns(&test);
+
+    // The system takes the fingers away.
+    put(&mut test);
+    turn_fingers(&mut test, 0, 75);
+    test.input(Input::Lost(2));
+    test.rest();
+    assert_eq!(test.viewer.turned_by_fingers(), None);
+    assert_eq!(turns(&test), turned);
+}
+
+#[test]
+fn the_mouse_turns_the_open_photo_with_a_key() {
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let turns = |test: &Test| test.edit_of(4).turns;
+    test.input(Input::TurnKey(true));
+    test.open(4);
+    let view = test.viewer.view();
+    // Around the middle of the photo, over the top to the left.
+    let at = |angle: i32| {
+        let (sin, cos) = (angle as f32).to_radians().sin_cos();
+        [400.0 + 180.0 * cos, 300.0 + 180.0 * sin]
+    };
+    let drag = |test: &mut Test, to: i32| {
+        test.input(Input::Down(Mouse, 9, at(0)));
+        for i in 1..=to.abs() / 2 {
+            test.input(Input::Move(Mouse, 9, at(2 * i * to.signum())));
+            test.frame();
+        }
+    };
+    // Letting the button go in between, and the key before the button.
+    for (to, expected) in [(-20, 0), (-70, 3), (70, 0)] {
+        test.input(Input::TurnKey(true));
+        drag(&mut test, to);
+        let turned = test.viewer.turned_by_fingers().unwrap().to_degrees();
+        assert!((turned - to as f64).abs() < 6.0, "{turned} and not {to}");
+        if to == -70 {
+            test.picture("compass");
+        }
+        test.input(Input::TurnKey(false));
+        test.input(Input::Up(Mouse, 9, at(to)));
+        test.until("the turn", |t| turns(t) == expected);
+        test.rest();
+        assert_eq!(test.viewer.turned_by_fingers(), None);
+    }
+    // Without the key it moves nothing but the view.
+    assert!((test.viewer.view().zoom / view.zoom - 1.0).abs() < 0.02);
+    drag(&mut test, -70);
+    test.input(Input::Up(Mouse, 9, at(-70)));
+    test.rest();
+    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
+    // Escape and other programs end it, and it goes back.
+    test.input(Input::TurnKey(true));
+    drag(&mut test, -70);
+    test.input(Input::Cancel);
+    test.rest();
+    assert_eq!((test.viewer.turned_by_fingers(), turns(&test)), (None, 0));
+}
+
+#[test]
+fn a_finger_that_the_system_takes_away_is_gone() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Magnify([400.0, 300.0], 3.0));
+    test.rest();
+    test.input(Input::Down(Touch, 1, [100.0, 300.0]));
+    test.input(Input::Lost(1));
+    // It moves the view, and does not zoom together with the lost one.
+    let before = test.viewer.view();
+    test.input(Input::Down(Touch, 2, [400.0, 300.0]));
+    // The message can also come after a finger was lifted.
+    test.input(Input::Lost(1));
+    test.input(Input::Move(Touch, 2, [430.0, 300.0]));
+    let moved = test.viewer.view();
+    assert_eq!(moved.zoom, before.zoom);
+    assert!(((before.x - moved.x) * moved.zoom - 30.0).abs() < 0.01);
+    test.input(Input::Up(Touch, 2, [430.0, 300.0]));
+
+    // On a button, it does not press it.
+    let at = test.center(SETTINGS);
+    test.input(Input::Down(Touch, 3, at));
+    test.input(Input::Lost(3));
+    test.input(Input::Up(Touch, 3, at));
+    test.frame();
+    assert!(!test.there(SYSTEM_NOTICES), "nothing was opened");
+}
+
 #[test]
 fn sliding_over_a_control_does_not_press_it() {
     let Some(mut test) = Test::new() else { return };

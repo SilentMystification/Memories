@@ -1,6 +1,7 @@
 //! Turns fingers, mouse and trackpad into the same few gestures.
 
 use crate::Point;
+use std::f32::consts::{PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PointerKind {
@@ -107,12 +108,17 @@ pub enum Input {
     Up(PointerKind, u64, Point),
     /// The system took the pointer away, or the window lost focus.
     Cancel,
+    /// The system took this finger away, unless it was lifted before.
+    Lost(u64),
     /// Mouse wheel, in notches. Up is positive.
     Wheel(Point, f32),
     /// Two fingers sliding on a trackpad, in pixels.
     Scroll(f32, f32),
     /// Pinching on a trackpad. Above 1 means larger.
     Magnify(Point, f32),
+    /// Two fingers turning on a trackpad, clockwise in radians, until they are lifted.
+    Twist(f32),
+    TwistEnd,
     /// Right mouse button. Does the same as a long press.
     Secondary(Point),
     Key(Key),
@@ -121,6 +127,8 @@ pub enum Input {
         shift: bool,
         control: bool,
     },
+    /// Whether Alt is held down, or Option on a Mac: the mouse turns the open photo then.
+    TurnKey(bool),
     /// Letters, while [`crate::Viewer::wants_text`] is true.
     Text(String),
 }
@@ -132,6 +140,8 @@ pub enum Gesture {
     Pan(f32, f32),
     /// Center and factor.
     Zoom(Point, f32),
+    /// How far two fingers have turned around their middle, clockwise in radians.
+    Twist(f32),
     /// Pixels per second when the last finger left.
     Fling(f32, f32),
     Tap(Point),
@@ -153,6 +163,8 @@ const FLICK: f64 = 0.08;
 /// Movement that still counts as a tap, in logical pixels.
 const SLOP_TOUCH: f32 = 12.0;
 const SLOP_MOUSE: f32 = 4.0;
+/// Fingers closer to their middle turn by a lot when they tremble. In logical pixels.
+const TWISTS_FROM: f32 = 24.0;
 
 /// Keeps what of a moving pointer is needed to tell how fast it is when let go.
 pub fn follow(trail: &mut Vec<(f64, Point)>, at: Point, now: f64) {
@@ -211,6 +223,16 @@ impl Recognizer {
         self.pointers.len()
     }
 
+    pub fn knows(&self, id: u64) -> bool {
+        self.pointers.iter().any(|p| p.id == id)
+    }
+
+    /// In which direction each pointer is from there, in radians.
+    fn directions(&self, [x, y]: Point) -> Vec<f32> {
+        let direction = |p: &Pointer| (p.at[1] - y).atan2(p.at[0] - x);
+        self.pointers.iter().map(direction).collect()
+    }
+
     /// Center of all pointers and their mean distance from it.
     fn spread(&self) -> (Point, f32) {
         let n = self.pointers.len().max(1) as f32;
@@ -258,6 +280,7 @@ impl Recognizer {
             }
             self.not_a_tap = true;
         }
+        let before = self.directions(old_center);
         // The first movement past the slop is reported from the start, so the
         // canvas stays under the finger.
         self.pointers[i].at = at;
@@ -272,6 +295,16 @@ impl Recognizer {
         )];
         if self.pointers.len() > 1 && old_radius > 1.0 && radius > 1.0 {
             out.push(Gesture::Zoom(center, radius / old_radius));
+        }
+        if self.pointers.len() > 1 && old_radius.min(radius) > TWISTS_FROM * self.scale.max(1.0) {
+            let after = self.directions(center);
+            let apart = after.iter().zip(&before).map(|(to, from)| to - from);
+            // The short way around.
+            let turns = apart.map(|by| (by + PI).rem_euclid(TAU) - PI);
+            let turn = turns.sum::<f32>() / self.pointers.len() as f32;
+            if turn.abs() > 1e-4 {
+                out.push(Gesture::Twist(turn));
+            }
         }
         out
     }
@@ -386,6 +419,28 @@ mod tests {
         r.down(Mouse, 0, [0.0, 0.0], 1.0);
         r.moved(0, [50.0, 0.0], 1.1);
         assert_eq!(r.up(0, [50.0, 0.0], 1.5), None);
+    }
+
+    #[test]
+    fn two_fingers_turn_around_their_middle() {
+        let mut r = Recognizer::new(1.0);
+        r.down(Touch, 1, [0.0, 100.0], 0.0);
+        r.down(Touch, 2, [200.0, 100.0], 0.0);
+        let mut turned = 0.0;
+        // Once around half a circle, across the place where angles start over.
+        for step in 1..=90 {
+            let (sin, cos) = (step as f32 * 2.0).to_radians().sin_cos();
+            for (id, side) in [(1, -100.0), (2, 100.0)] {
+                let at = [100.0 + side * cos, 100.0 + side * sin];
+                for gesture in r.moved(id, at, 0.0) {
+                    if let Gesture::Twist(by) = gesture {
+                        turned += by;
+                    }
+                }
+            }
+        }
+        assert!((turned - PI).abs() < 0.01, "{turned}");
+        assert!(r.knows(2) && !r.knows(3));
     }
 
     #[test]

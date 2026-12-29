@@ -78,6 +78,10 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
         "Change photos",
         &[
             (&["R", "Shift R"], "Turn right, or left"),
+            (
+                &["Alt drag"],
+                "Turn the open photo by hand, or with two fingers",
+            ),
             (&["C"], "Crop, straighten, colors"),
             (&["Space"], "Before and after, while you change one"),
             (&["B"], "The original of a changed photo, and back"),

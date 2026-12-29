@@ -286,6 +286,18 @@ impl Camera {
         self.flying = true;
     }
 
+    /// Zooms by a factor at once, while what is at this place of the canvas stays there in the
+    /// window. A flight goes on.
+    pub fn swap_size(&mut self, [x, y]: [f64; 2], factor: f64) {
+        for view in [&mut self.view, &mut self.target] {
+            view.zoom *= factor;
+            view.x = x + (view.x - x) / factor;
+            view.y = y + (view.y - y) / factor;
+        }
+        self.wanted *= factor;
+        self.anchor = None;
+    }
+
     /// Flies back to a view that was there before.
     pub fn fly_view(&mut self, view: View) {
         self.anchor = None;

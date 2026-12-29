@@ -705,6 +705,66 @@ impl Viewer {
         self.shapes.effect(Effect::NONE);
     }
 
+    /// Over a photo that is turned by hand: how far it is, and which quarter it goes to.
+    pub(super) fn draw_compass(&mut self, shared: &mut Shared) {
+        let Some(compass) = self.motion.compass().filter(|compass| compass.shown > 0.0) else {
+            return;
+        };
+        let (s, theme, smooth) = (self.scale, shared.theme(), shared.preferences.smooth);
+        let at = self.photo_position(compass.index);
+        let shortest = self.size[0].min(self.size[1]);
+        let r = (92.0 * s).min(shortest * 0.3);
+        // Clockwise from the top.
+        let place = |angle: f32, far: f32| [at[0] + far * angle.sin(), at[1] - far * angle.cos()];
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let angle = compass.angle as f32;
+        let goal = compass.goal.rem_euclid(4);
+        let shapes = &mut self.shapes;
+        shapes.effect(faded(compass.shown as f32));
+        shapes.circle(at, r, alpha(theme.surface, 0.72), 1.5 * s, theme.ink);
+        // From where it was to where it is.
+        let way = angle.clamp(-2.0 * quarter, 2.0 * quarter);
+        let steps = (way.abs() / 0.05).ceil() as usize;
+        let on_ring = |i: usize| place(way * i as f32 / steps as f32, r - 7.0 * s);
+        for i in 0..steps {
+            shapes.line(
+                on_ring(i),
+                on_ring(i + 1),
+                5.0 * s,
+                alpha(theme.accent, 0.8),
+            );
+        }
+        for tick in 0..24 {
+            let turn = tick as f32 * quarter / 6.0;
+            let main = tick % 6 == 0;
+            let (length, line) = if main { (15.0, 3.0) } else { (7.0, 1.5) };
+            let chosen = main && tick / 6 == goal;
+            let color = if chosen { theme.accent } else { theme.ink };
+            let line = if chosen { 5.0 } else { line };
+            shapes.line(
+                place(turn, r - 3.0 * s),
+                place(turn, r - (3.0 + length) * s),
+                line * s,
+                color,
+            );
+        }
+        // The needle points to the top of the photo.
+        let tip = place(angle, r - 14.0 * s);
+        for side in [-0.16, 0.16] {
+            shapes.line(tip, place(angle + side, r - 30.0 * s), 4.0 * s, theme.ink);
+        }
+        shapes.line(tip, place(angle, 30.0 * s), 4.0 * s, theme.ink);
+        let text = format!("{:.0}°", compass.angle.to_degrees() + 0.0);
+        let text = if text == "-0°" { "0°" } else { &text };
+        let size = 24.0 * s;
+        let width = shared.text.styled_width(text, size, Style::Bold);
+        let left = [at[0] - width / 2.0, at[1]];
+        shared
+            .text
+            .draw_styled(shapes, text, left, size, theme.ink, Style::Bold, smooth);
+        shapes.effect(Effect::NONE);
+    }
+
     pub(super) fn draw_labels(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
