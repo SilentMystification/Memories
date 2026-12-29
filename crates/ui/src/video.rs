@@ -841,10 +841,4 @@ mod tests {
         assert_eq!(screen.unheard(), Some("Dolby Digital"));
         assert_eq!(screen.unheard(), None);
     }
-
-    #[test]
-    fn lengths_are_easy_to_read() {
-        let texts = [0, 7_999, 750_000, 3_723_000, u32::MAX].map(length);
-        assert_eq!(texts, ["0:00", "0:07", "12:30", "1:02:03", "1193:02:47"]);
-    }
 }

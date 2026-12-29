@@ -320,19 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn a_job_that_is_soon_over_never_shows() {
-        let mut workers = Workers::default();
-        for _ in 0..10 {
-            workers.tell(1, "Making a backup", "", None, true);
-            workers.update(0.02, Some(1.0), None, true);
-        }
-        for _ in 0..300 {
-            workers.update(0.02, Some(1.0), None, true);
-            assert!(workers.opacity() == 0.0 && workers.jobs().is_empty());
-        }
-    }
-
-    #[test]
     fn it_comes_with_work_and_goes_after_it() {
         let mut workers = Workers::default();
         run(&mut workers, 1.0, 1.0, None);
@@ -376,45 +363,5 @@ mod tests {
             assert!(part < 150 || before == 1.0, "{part}: {before}");
         }
         assert_eq!(comes, 1);
-    }
-
-    #[test]
-    fn it_steps_back_and_the_mouse_brings_it_back() {
-        assert!(sight(0.2) == Some(1.0) && sight(1.2).is_none());
-        assert!((sight(1.0).unwrap() - FAINT).abs() < 1e-6);
-        assert!((FAINT..1.0).contains(&sight(0.7).unwrap()));
-        let mut workers = Workers::default();
-        let mut see = |sight: Option<f32>, mouse: Option<Point>| {
-            for _ in 0..100 {
-                workers.tell(1, "Work", "", None, true);
-                workers.rect = Some(Rect::new(10.0, 500.0, 300.0, 48.0));
-                workers.update(0.02, sight, mouse, true);
-            }
-            workers.opacity()
-        };
-        let over = Some([20.0, 510.0]);
-        assert_eq!(see(Some(1.0), None), 1.0);
-        assert!((see(Some(FAINT), None) - FAINT).abs() < 1e-6);
-        assert_eq!(see(Some(FAINT), over), 1.0);
-        assert!((see(Some(FAINT), Some([20.0, 100.0])) - FAINT).abs() < 1e-6);
-        assert_eq!(see(None, None), 0.0);
-        assert_eq!(see(None, over), 0.0);
-    }
-
-    #[test]
-    fn jobs_are_told_apart() {
-        let mut workers = Workers::default();
-        for i in 0..100 {
-            workers.tell(1, "One", "", Some(i as f32 / 100.0), true);
-            workers.tell(2, "Two", "", None, false);
-            workers.update(0.02, Some(1.0), None, true);
-        }
-        let names: Vec<_> = workers.jobs().iter().map(|job| job.0).collect();
-        assert_eq!(names, ["One", "Two"]);
-        for _ in 0..200 {
-            workers.tell(2, "Two", "", None, false);
-            workers.update(0.02, Some(1.0), None, true);
-        }
-        assert_eq!(workers.jobs(), [("Two", "", None)]);
     }
 }

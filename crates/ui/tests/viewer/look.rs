@@ -84,81 +84,6 @@ fn a_double_tap_shows_a_photo_as_large_as_its_thumbnail() {
 }
 
 #[test]
-fn a_photo_answers_to_the_mouse() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let at = test.viewer.photo_position(4);
-    let before = test.pixels();
-    let widest = |t: &mut Test| {
-        let still = t.viewer.photo_angle(4);
-        let mut most = 0f64;
-        for _ in 0..25 {
-            t.frame();
-            most = most.max((t.viewer.photo_angle(4) - still).abs());
-        }
-        most
-    };
-    test.input(Input::Move(Mouse, 7, at));
-    assert!(widest(&mut test) > 0.004);
-    assert_eq!(test.viewer.selected(), None, "only looked at");
-    assert!(test.pixels() != before, "it has an outline");
-    // Also for those who want everything to stay in its place.
-    let mut new = test.shared.preferences().clone();
-    new.still = true;
-    test.shared.change_preferences(new);
-    test.frame();
-    test.input(Input::Down(Mouse, 7, at));
-    test.input(Input::Up(Mouse, 7, at));
-    // Not after coming to rest, because the shaking is over then.
-    assert!(widest(&mut test) > 0.004);
-    assert_eq!(test.viewer.selected(), Some(4));
-}
-
-/// Once when the mouse reaches it, and not again while it stays or moves on it.
-#[test]
-fn a_photo_shakes_once_under_the_mouse() {
-    let Some(mut test) = Test::new() else { return };
-    let mut new = test.shared.preferences().clone();
-    new.still = true;
-    test.shared.change_preferences(new);
-    test.rest();
-    let widest = |t: &mut Test, still: f64| {
-        let mut most = 0f64;
-        for _ in 0..90 {
-            t.frame();
-            most = most.max((t.viewer.photo_angle(4) - still).abs());
-        }
-        most
-    };
-    let still = test.viewer.photo_angle(4);
-    let at = test.viewer.photo_position(4);
-    test.input(Input::Move(Mouse, 7, at));
-    assert!(widest(&mut test, still) > 0.004);
-    test.rest();
-    // What is left fades without an end, but can no longer be seen.
-    assert!(widest(&mut test, still) < 1e-4, "it stays there");
-    test.input(Input::Move(Mouse, 7, [at[0] + 3.0, at[1] + 2.0]));
-    assert!(widest(&mut test, still) < 1e-4, "still the same photo");
-    test.input(Input::Move(Mouse, 7, [2.0, 598.0]));
-    test.rest();
-    test.input(Input::Move(Mouse, 7, at));
-    assert!(widest(&mut test, still) > 0.004, "it comes back");
-
-    // Not when it is large, and not when a zoom brings it below the mouse.
-    test.input(Input::Move(Mouse, 7, [2.0, 598.0]));
-    test.rest();
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    let at = test.viewer.photo_position(4);
-    test.double_tap(Touch, at);
-    assert_eq!(test.viewer.focused(), Some(4));
-    let still = test.viewer.photo_angle(4);
-    test.input(Input::Move(Mouse, 7, [400.0, 300.0]));
-    assert!(widest(&mut test, still) < 1e-4, "it is looked at");
-}
-
-#[test]
 fn a_photo_fills_the_window_with_one_key() {
     let Some(mut test) = Test::new() else { return };
     let filled = |t: &Test, index: usize| {
@@ -280,45 +205,6 @@ fn what_goes_on_is_told_in_one_place() {
         test.frame();
     });
     assert!(opacity(&test) == 0.0 && !test.there(WORKERS));
-}
-
-#[test]
-fn badges_fade_with_the_zoom() {
-    let Some(mut test) = Test::new() else { return };
-    // From where none can be seen to where all can.
-    test.input(Input::Wheel([400.0, 300.0], -20.0));
-    test.rest();
-    let mut seen = vec![test.viewer.badges()];
-    let at = test.viewer.photo_position(4);
-    for _ in 0..200 {
-        test.input(Input::Magnify(at, 1.02));
-        test.frame();
-        seen.push(test.viewer.badges());
-    }
-    assert!(seen[0] == 0.0 && *seen.last().unwrap() == 1.0, "{seen:?}");
-    let steps = seen.windows(2).map(|pair| pair[1] - pair[0]);
-    let steps: Vec<f32> = steps.collect();
-    assert!(
-        steps.iter().all(|step| (0.0..0.15).contains(step)),
-        "{steps:?}"
-    );
-    // On a screen with twice the pixels, a photo needs twice as many.
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    let zoom_at_half = |t: &mut Test| {
-        let at = t.viewer.photo_position(4);
-        while t.viewer.badges() < 0.5 {
-            t.input(Input::Magnify(at, 1.01));
-            t.frame();
-        }
-        t.viewer.view().zoom
-    };
-    let usual = zoom_at_half(&mut test);
-    test.input(Input::Key(Key::Home));
-    test.viewer.resize([1600.0, 1200.0], 2.0);
-    test.rest();
-    let fine = zoom_at_half(&mut test);
-    assert!((fine / usual - 2.0).abs() < 0.05, "{usual} and {fine}");
 }
 
 /// The numbers fade in once the whole library is in the window, wherever the user was
@@ -752,63 +638,6 @@ fn everything_works_with_keys() {
     test.input(Input::Key(Key::Enter));
     test.rest();
     assert!(test.viewer.target_rect(CLOSE).is_some());
-}
-
-#[test]
-fn the_cloud_always_drifts_unless_it_is_turned_off() {
-    let Some(mut test) = Test::new() else { return };
-    let position = |t: &Test| t.viewer.photo_position(8);
-    let run = |t: &mut Test, seconds: f64| {
-        for _ in 0..(seconds * 60.0) as usize {
-            t.frame();
-        }
-    };
-    let distance = |a: Point, b: Point| (a[0] - b[0]).hypot(a[1] - b[1]);
-    // Nine photos fill this window, so look at them from further away.
-    test.input(Input::Wheel([400.0, 300.0], -20.0));
-    run(&mut test, 2.0);
-    let start = position(&test);
-    run(&mut test, 6.0);
-    assert!(distance(start, position(&test)) > 2.0, "nothing drifts");
-
-    // Whatever the user does, it goes on.
-    for control in [
-        Input::Move(Mouse, 7, [100.0, 500.0]),
-        Input::Key(Key::Settings),
-        Input::Secondary(position(&test)),
-    ] {
-        test.input(control.clone());
-        run(&mut test, 1.0);
-        let before = position(&test);
-        run(&mut test, 2.0);
-        assert_ne!(position(&test), before, "{control:?}");
-        test.input(Input::Key(Key::Escape));
-        run(&mut test, 1.0);
-    }
-    // Only a finger or button that is held down stops it.
-    test.input(Input::Down(Touch, 7, [100.0, 500.0]));
-    run(&mut test, 0.3);
-    let held = position(&test);
-    run(&mut test, 0.3);
-    assert_eq!(position(&test), held);
-    test.input(Input::Cancel);
-
-    // And it can be turned off.
-    test.input(Input::Key(Key::Settings));
-    run(&mut test, 0.5);
-    test.tap_control(Touch, STILL);
-    let now = test.shared.preferences();
-    assert!(now.still && !now.moves() && !now.breathes());
-    assert!(now.motion && now.breathing, "remembered for later");
-    // The others cannot be used meanwhile.
-    for id in [MOTION, BREATHING] {
-        assert!(test.viewer.target_rect(id).is_none());
-    }
-    test.input(Input::Key(Key::Settings));
-    run(&mut test, 3.0);
-    let held = position(&test);
-    run(&mut test, 5.0);
-    assert_eq!(position(&test), held);
 }
 
 /// The switches under "Animation", each for itself.

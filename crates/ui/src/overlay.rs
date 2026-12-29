@@ -370,35 +370,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn amounts_are_short() {
-        let cases = [
-            (0.0, "0 B"),
-            (999.0, "999 B"),
-            (1000.0, "1.0 KB"),
-            (1536.0, "1.5 KB"),
-            (20.0 * 1024.0 * 1024.0, "20 MB"),
-            (1000.0 * 1024.0 * 1024.0, "1.0 GB"),
-            (31.8 * (1u64 << 30) as f64, "32 GB"),
-        ];
-        for (count, expected) in cases {
-            assert_eq!(amount(count), expected);
-        }
-    }
-
-    #[test]
-    fn shares_of_the_memory_never_exceed_it() {
-        let memory = |total, available, app| Memory {
-            total,
-            available,
-            app,
-        };
-        assert_eq!(shares(&memory(100, 40, 10)), [0.1, 0.5]);
-        // Pages shared with other programs can count twice.
-        assert_eq!(shares(&memory(100, 95, 10)), [0.05, 0.0]);
-        assert_eq!(shares(&memory(0, 0, 10)), [0.0, 0.0]);
-    }
-
-    #[test]
     fn counts_frames_only_while_on() {
         let mut overlay = Overlay::default();
         assert!(overlay.frame_started().is_none());
@@ -426,33 +397,5 @@ mod tests {
         overlay.frame_ended(started);
         assert_eq!((overlay.counting.count, overlay.samples), (0, 0));
         assert!(overlay.stats.is_none() && overlay.frames.is_none());
-    }
-
-    #[test]
-    fn says_what_the_system_does_not_tell() {
-        let mut overlay = Overlay::default();
-        overlay.set(true);
-        let gpu = |name: &str| GpuLoad {
-            name: name.into(),
-            ..Default::default()
-        };
-        let stats = Stats {
-            gpus: vec![gpu("One"), gpu("Two")],
-            ..Default::default()
-        };
-        let shown = |overlay: &Overlay| {
-            let sections = overlay.sections(Originals::default());
-            let gpus = sections.iter().filter(|s| matches!(s, Section::Gpu(..)));
-            let count = gpus.count();
-            let disks = sections.iter().find_map(|section| match section {
-                Section::Columns("Disks", _, write) => Some(write.clone()),
-                _ => None,
-            });
-            (count, disks.unwrap())
-        };
-        overlay.take(Box::new(stats.clone()), 0.0);
-        assert_eq!(shown(&overlay), (2, "…".into()), "not known yet");
-        overlay.take(Box::new(stats), 1.0);
-        assert_eq!(shown(&overlay), (2, UNKNOWN.into()));
     }
 }

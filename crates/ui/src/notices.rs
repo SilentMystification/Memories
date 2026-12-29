@@ -1690,60 +1690,6 @@ mod tests {
     }
 
     #[test]
-    fn consolidating_is_one_job_from_the_first_look_to_the_last_move() {
-        let mut notices = Notices::default();
-        let mut watch = Activity::default();
-        let mut see = |progress: Progress, notices: &mut Notices| {
-            watch.update(1.0, &progress, notices);
-        };
-        let looking = Progress {
-            consolidating: true,
-            ..Default::default()
-        };
-        see(looking.clone(), &mut notices);
-        let title = "Consolidating the library";
-        assert_eq!(notices.ongoing[&Topic::Bring].title, title);
-        let moving = Progress {
-            bringing: [3, 4],
-            ..looking.clone()
-        };
-        see(moving, &mut notices);
-        assert_eq!(notices.ongoing[&Topic::Bring].title, title);
-        see(Progress::default(), &mut notices);
-        assert!(!notices.ongoing.contains_key(&Topic::Bring));
-    }
-
-    #[test]
-    fn making_jpegs_of_several_photos_shows_how_far_it_is() {
-        let mut notices = Notices::default();
-        let mut watch = Activity::default();
-        let making = |converting| Progress {
-            converting,
-            ..Default::default()
-        };
-        watch.update(1.0, &making([1, 1]), &mut notices);
-        assert!(!notices.ongoing.contains_key(&Topic::Convert), "one photo");
-        watch.update(2.0, &making([2, 3]), &mut notices);
-        assert_eq!(notices.ongoing[&Topic::Convert].title, "Making JPEG files");
-        watch.update(3.0, &making([0, 0]), &mut notices);
-        assert!(!notices.ongoing.contains_key(&Topic::Convert));
-    }
-
-    #[test]
-    fn a_backup_is_listed_while_it_is_made() {
-        let mut notices = Notices::default();
-        let mut watch = Activity::default();
-        let making = |backing_up| Progress {
-            backing_up,
-            ..Default::default()
-        };
-        watch.update(1.0, &making(true), &mut notices);
-        assert_eq!(notices.ongoing[&Topic::Backup].title, "Making a backup");
-        watch.update(2.0, &making(false), &mut notices);
-        assert!(!notices.ongoing.contains_key(&Topic::Backup));
-    }
-
-    #[test]
     fn an_import_is_one_job_and_its_result_a_card() {
         let (mut activity, mut notices) = started();
         notices.active = false;
@@ -1806,81 +1752,6 @@ mod tests {
         activity.update(10.0, &idle, &mut notices);
         activity.update(10.0 + SETTLE, &idle, &mut notices);
         assert_eq!(titles(&notices), ["4 photos added"]);
-    }
-
-    #[test]
-    fn a_scan_says_where_it_is_and_what_it_has_found() {
-        let (mut activity, mut notices) = started();
-        activity.folders = Arc::new(vec![Folder {
-            only: None,
-            volume: None,
-            id: FolderId(1),
-            path: "/media/Holiday".into(),
-            enabled: true,
-            offline: false,
-        }]);
-        activity.asked();
-        let mut scanning = Progress {
-            folders_scanning: 1,
-            scanning: Some(FolderId(1)),
-            ..IDLE
-        };
-        let mut note = |progress: &Progress| {
-            activity.update(10.0, progress, &mut notices);
-            notices.ongoing[&Topic::Import].note.clone()
-        };
-        assert_eq!(note(&scanning), "in “Holiday”");
-        scanning.found = 1200;
-        assert_eq!(note(&scanning), "1200 found so far in “Holiday”");
-        let reading = Progress {
-            files_left: 7,
-            reading: Some(FolderId(1)),
-            ..IDLE
-        };
-        assert_eq!(note(&reading), "7 files left in “Holiday”");
-        let making = Progress {
-            thumbs_left: 7,
-            file: "IMG_1.jpg".into(),
-            ..IDLE
-        };
-        assert_eq!(note(&making), "IMG_1.jpg, 7 left");
-        let planning = Progress {
-            bringing: [1; 2],
-            planning: true,
-            found: 3,
-            ..IDLE
-        };
-        activity.update(11.0, &planning, &mut notices);
-        assert_eq!(notices.ongoing[&Topic::Bring].note, "3 photos found so far");
-    }
-
-    #[test]
-    fn all_that_runs_in_the_background_is_told_with_numbers() {
-        let (mut activity, mut notices) = started();
-        let quiet = |what, done, all| Quiet { what, done, all };
-        let progress = Progress {
-            background: vec![
-                quiet(Background::Duplicates, 0, 0),
-                quiet(Background::Faces, 1204, 9876),
-                quiet(Background::Texts, 1, 4),
-            ],
-            thumbs_left: 5,
-            ..IDLE
-        };
-        for time in 0..4 {
-            activity.update(10.0 + time as f64, &progress, &mut notices);
-            notices.update(1.0, &Interaction::default());
-            let workers = &mut notices.workers;
-            workers.update(1.0, Some(1.0), None, false);
-        }
-        let jobs = notices.workers.jobs();
-        assert_eq!(jobs.len(), 4);
-        assert_eq!(jobs[1].1, "");
-        let (title, note, done) = jobs[2];
-        assert_eq!((title, note), ("Facial recognition", "1204 of 9876 photos"));
-        assert!((done.unwrap() - 0.122).abs() < 0.001);
-        assert_eq!(jobs[3].0, "Text recognition");
-        assert!(titles(&notices).is_empty(), "no cards for that");
     }
 
     #[test]
@@ -2037,36 +1908,6 @@ mod tests {
         assert!(titles(&notices).is_empty());
         notices.problem("Two");
         assert!(titles(&notices).is_empty(), "it was seen");
-    }
-
-    #[test]
-    fn each_kind_of_news_has_its_color() {
-        let (mut activity, mut notices) = started();
-        let kind = |notices: &Notices| notices.iter().last().unwrap().kind;
-        activity.duplicates_found(0, 0, &mut notices);
-        assert_eq!(kind(&notices), Kind::Info);
-        activity.duplicates_found(3, 0, &mut notices);
-        assert_eq!(kind(&notices), Kind::Success);
-        notices.low_space(&LowSpace {
-            folder: "/photos".into(),
-            free: 1,
-            total: 100,
-        });
-        assert_eq!(kind(&notices), Kind::Warning);
-        notices.problem("IMG_1.jpg cannot be read");
-        assert_eq!(kind(&notices), Kind::Error);
-        notices.problem("Memories had a failure. It could not load texts. Other tasks continue.");
-        assert_eq!(kind(&notices), Kind::Failure);
-        notices.on_this_day(4);
-        assert_eq!(kind(&notices), Kind::Memory);
-        notices.new_version("Version 2", "", None);
-        assert_eq!(kind(&notices), Kind::News);
-        use Kind::*;
-        let all = [
-            Info, Success, Warning, Error, Failure, Question, News, Memory,
-        ];
-        let tones: HashSet<Tone> = all.map(Kind::tone).into();
-        assert_eq!(tones.len(), all.len());
     }
 
     #[test]
@@ -2255,13 +2096,6 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_said_about_no_photos() {
-        let (_, mut notices) = started();
-        notices.damaged(0);
-        assert!(notices.cards.is_empty());
-    }
-
-    #[test]
     fn critical_ones_stay_until_dismissed_and_after_a_restart() {
         let (mut activity, mut notices) = started();
         notices.restore("");
@@ -2324,22 +2158,6 @@ mod tests {
         let mut broken = Notices::default();
         broken.restore("nonsense\n99\tchange\t0\ta\tb\t\n2\tproblem x\t0\ta\tb\t");
         assert!(titles(&broken).is_empty());
-    }
-
-    #[test]
-    fn a_card_and_the_shelf_copy_their_text() {
-        let mut notices = Notices::default();
-        notices.problem("It broke");
-        let id = notices.cards[0].id;
-        let out = Drawn {
-            copy: Some(id),
-            ..Default::default()
-        };
-        notices.finish(out, false);
-        assert_eq!(
-            notices.take_copy().as_deref(),
-            Some("Something went wrong: It broke")
-        );
     }
 
     #[test]

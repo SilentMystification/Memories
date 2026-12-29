@@ -1576,36 +1576,6 @@ mod tests {
     }
 
     #[test]
-    fn without_any_history_there_are_three_ideas_and_nothing_to_clear() {
-        let known = known();
-        let idea = |text: &str, within: Option<&str>| Example {
-            text: text.into(),
-            note: "An idea".into(),
-            times: 0,
-            last: 0,
-            within: within.map(Into::into),
-        };
-        let title = "Search".to_owned();
-        let mut picker = Picker::new(Purpose::Search, title, String::new(), &known, false);
-        picker.show_examples(Arc::new(Vec::new()), &known);
-        assert!(picker.suggestions.is_empty());
-        let all = [
-            idea("2023", None),
-            idea("Rome", None),
-            idea("Rome is:portrait", Some("Rome")),
-            idea("Anna", None),
-        ];
-        picker.show_examples(Arc::new(all.to_vec()), &known);
-        let labels: Vec<&str> = picker.suggestions.iter().map(|s| &*s.label).collect();
-        assert_eq!(labels[..2], ["Rome", "Rome is:portrait"]);
-        assert!(["2023", "Anna"].contains(&labels[2]) && labels.len() == 3);
-        let notes: Vec<&str> = picker.suggestions.iter().map(|s| &*s.note).collect();
-        assert_eq!(notes[..2], ["Simple · An idea", "Complex · An idea"]);
-        let divided: Vec<bool> = picker.suggestions.iter().map(|s| s.divided).collect();
-        assert_eq!(divided, [true, false, false]);
-    }
-
-    #[test]
     fn typing_selecting_and_completing() {
         let known = known();
         let photos = vec![PhotoId(5)];

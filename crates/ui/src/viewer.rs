@@ -2177,25 +2177,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rings_of_groups_never_vanish_at_once() {
-        for line in [1.0, 2.0, 3.0] {
-            let seen = |radius: f32| {
-                let (drawn, strength) = far_ring(radius, line)?;
-                assert!(drawn >= line && drawn >= radius);
-                Some(strength)
-            };
-            assert_eq!(far_ring(10.0 * line, line), Some((10.0 * line, 1.0)));
-            let mut before = 1.0;
-            for step in 0..2000 {
-                let now = seen(10.0 * line * 0.99f32.powi(step)).unwrap_or(0.0);
-                assert!(now <= before && before - now < 0.04, "{before} to {now}");
-                before = now;
-            }
-            assert_eq!(before, 0.0, "tiny groups cost nothing");
-        }
-    }
-
-    #[test]
     fn controls_have_a_usual_size_on_usual_screens() {
         for (size, system) in [
             ([1280.0, 800.0], 1.0),

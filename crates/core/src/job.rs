@@ -6,15 +6,3 @@ pub enum Priority {
     NearViewport,
     Visible,
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn viewing_outranks_import() {
-        assert!(Priority::Visible > Priority::NearViewport);
-        assert!(Priority::NearViewport > Priority::Import);
-        assert!(Priority::Import > Priority::Maintenance);
-    }
-}

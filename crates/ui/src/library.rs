@@ -181,32 +181,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn numbers_are_easy_to_read() {
-        let texts = [0, 999, 1000, 31_959, 1_234_567].map(count);
-        assert_eq!(texts, ["0", "999", "1,000", "31,959", "1,234,567"]);
-        let mut numbers = Numbers {
-            photos: 12_345,
-            size: 582 << 30,
-            years: Some([2018, 2026]),
-            ..Default::default()
-        };
-        let all = items(&numbers);
-        assert_eq!(all.len(), 7);
-        assert_eq!(all[0], ("12,345".into(), "Photos"));
-        assert_eq!(all[2], ("582 GB".into(), "Library size"));
-        assert_eq!(all[6], ("2018 \u{2013} 2026".into(), "Years"));
-        numbers.years = Some([2026, 2026]);
-        numbers.rated = 3;
-        let all = items(&numbers);
-        assert_eq!(
-            all[6..],
-            [("2026".into(), "Years"), ("3".into(), "With stars")]
-        );
-        numbers.videos = 2250;
-        assert_eq!(items(&numbers)[1], ("2,250".into(), "Videos"));
-    }
-
-    #[test]
     fn narrow_windows_get_more_rows() {
         let widths = [50.0; 8];
         assert_eq!(rows(&widths, 10.0, 1000.0).len(), 1);

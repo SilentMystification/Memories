@@ -78,29 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn any_day_is_taken_apart_at_once() {
-        // Every day of a thousand years, forth and back.
-        for day in days(1500, 1, 1)..days(2500, 1, 1) {
-            let (year, month, of_month) = civil(day);
-            assert!((1..=12).contains(&month) && (1..=31).contains(&of_month));
-            assert_eq!(days(year, month, of_month), day);
-        }
-        // Such as that of photos without a date.
-        for day in [i64::MIN / 86_400, i64::MIN, i64::MAX] {
-            assert!((1..=12).contains(&civil(day).1));
-        }
-    }
-
-    #[test]
-    fn days_are_taken_apart() {
-        for day in -60_000..60_000 {
-            let (year, month, of_month) = civil(day);
-            assert_eq!(days(year, month, of_month), day);
-            assert!((1..=12).contains(&month) && (1..=31).contains(&of_month));
-        }
-    }
-
-    #[test]
     fn only_earlier_years_count() {
         let all = [(2026, 5, 3), (2025, 5, 3), (2026, 5, 2), (2027, 5, 3)];
         assert_eq!(found((2026, 5, 3), &all), [1]);

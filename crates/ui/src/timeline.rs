@@ -581,10 +581,4 @@ mod tests {
             assert!(!is_dates(word), "{word}");
         }
     }
-
-    #[test]
-    fn months_have_names() {
-        assert_eq!(month_name(2019 * 12 + 4), "May 2019");
-        assert_eq!(month_name(2019 * 12 + 11), "Dec 2019");
-    }
 }

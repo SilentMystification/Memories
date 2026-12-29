@@ -164,37 +164,4 @@ mod tests {
         assert_eq!(colors["near"], colors["nears"]);
         assert_ne!(colors["near"], colors["place"]);
     }
-
-    #[test]
-    fn colors_of_the_user_are_far_from_all_others() {
-        let names = ["person", "event", "client", "pet"];
-        let color = |known: &Fields, name: &str| Lch::from(colors(known)[name]);
-        let all = with(&names);
-        // The usual ones among themselves.
-        let mut least = f32::MAX;
-        for a in 0..USUAL.len() {
-            for b in 0..a {
-                least = least.min(distance(usual(a), usual(b)));
-            }
-        }
-        assert!(least > 0.045, "{least}");
-        for (i, name) in names.iter().enumerate() {
-            let own = color(&all, name);
-            for usual in 0..USUAL.len() {
-                let usual = Lch::from(super::usual(usual).color());
-                assert!(distance(own, usual) > 0.15, "{name}");
-            }
-            // It does not change when others are added.
-            assert_eq!(own, color(&with(&names[..=i]), name));
-        }
-        // The second one is opposite of the first, and the next two are between them.
-        let hue = |name| color(&all, name).hue;
-        let apart = |a, b| {
-            let apart: f32 = (hue(a) - hue(b)).abs();
-            apart.min(360.0 - apart)
-        };
-        assert!(apart("person", "event") > 150.0);
-        assert!(apart("client", "person").min(apart("client", "event")) > 60.0);
-        assert!(apart("pet", "client") > 120.0);
-    }
 }

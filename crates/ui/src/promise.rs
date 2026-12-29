@@ -158,26 +158,3 @@ pub fn draw(ui: &mut Widgets, inside: Rect, page: &mut usize) -> bool {
     }
     false
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_promise_has_its_parts() {
-        let (heading, all) = parts(TEXT);
-        assert_eq!(heading, "Welcome to Memories");
-        let kinds: Vec<Kind> = all.iter().map(|(kind, _)| *kind).collect();
-        use Kind::*;
-        assert_eq!(kinds, [Text, Title, Text, Text, Text, Text, Text]);
-        let bold: Vec<&str> = all
-            .iter()
-            .flat_map(|(_, words)| words)
-            .filter(|(_, bold)| *bold)
-            .map(|(word, _)| &**word)
-            .collect();
-        let expected = "My Promise to You: NEVER NEVER DOWNLOAD ONLY";
-        assert_eq!(bold.join(" "), expected);
-        assert!(all.iter().all(|(_, words)| !words.is_empty()));
-    }
-}

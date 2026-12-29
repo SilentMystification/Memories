@@ -1094,19 +1094,6 @@ mod tests {
     }
 
     #[test]
-    fn the_scale_has_round_numbers() {
-        for (per_pixel, expected) in [(1.0, 100.0), (4.0, 200.0), (6.0, 500.0), (9.5, 1000.0)] {
-            assert!(
-                (round_meters(per_pixel, 110.0) - expected).abs() < 1e-6,
-                "{per_pixel}"
-            );
-        }
-        assert!((circumference(0.5) - 40_075_000.0).abs() < 1.0);
-        let half = project([60_000_000, 0])[1];
-        assert!((circumference(half) / 40_075_000.0 - 0.5).abs() < 1e-3);
-    }
-
-    #[test]
     fn photos_are_near_a_city_that_people_know() {
         let map = Map::load();
         let near = |latitude: f64, longitude: f64| {

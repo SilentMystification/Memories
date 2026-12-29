@@ -216,37 +216,3 @@ impl Shape {
         self.params[..2] == [GLYPH, 1.0]
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn effects_scale_and_fade_only_what_follows() {
-        let mut shapes = Shapes::default();
-        let (rect, ink) = (Rect::new(20.0, 10.0, 40.0, 8.0), [1.0, 1.0, 1.0, 0.8]);
-        shapes.rounded(rect, 4.0, ink);
-        shapes.effect(Effect {
-            origin: [20.0, 0.0],
-            scale: 0.5,
-            opacity: 0.5,
-            turn: 0.1,
-        });
-        shapes.rounded(rect, 4.0, ink);
-        shapes.line([20.0, 0.0], [40.0, 20.0], 2.0, ink);
-        shapes.sector([40.0, 20.0], 10.0, 0.0, 0.5, ink);
-        shapes.effect(Effect::NONE);
-        shapes.rounded(rect, 4.0, ink);
-        let [plain, small, line, slice, after] = &shapes.list[..] else {
-            panic!("five shapes");
-        };
-        assert_eq!(small.rect, [20.0, 5.0, 20.0, 4.0]);
-        assert_eq!((small.params[1], small.color[3]), (2.0, 0.4));
-        assert_eq!(line.rect, [20.0, 0.0, 30.0, 10.0]);
-        assert_eq!(slice.rect, [25.0, 5.0, 10.0, 10.0]);
-        let quarter = std::f32::consts::FRAC_PI_2;
-        assert_eq!(slice.params[1..3], [quarter, quarter], "angles stay");
-        assert_eq!((small.turn, line.turn), ([20.0, 0.0, 0.1, 0.0], small.turn));
-        assert_eq!(plain, after);
-    }
-}

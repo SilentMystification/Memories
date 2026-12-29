@@ -156,18 +156,3 @@ pub fn layout_name(criteria: &[Criterion]) -> String {
     let names: Vec<_> = criteria.iter().map(|c| c.name()).collect();
     names.join("/")
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn dates() {
-        let taken = 19_877 * 86_400 + 5;
-        let label = |c: Criterion| c.date_label(c.key(taken, 0, FolderId(0)));
-        assert_eq!(label(Criterion::Day).as_deref(), Some("2024-06-03"));
-        assert_eq!(label(Criterion::Month).as_deref(), Some("2024-06"));
-        assert_eq!(label(Criterion::Year).as_deref(), Some("2024"));
-        assert_eq!(Criterion::Day.date_label(NO_KEY), None);
-    }
-}

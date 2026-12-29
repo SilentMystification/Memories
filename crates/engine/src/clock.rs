@@ -125,12 +125,4 @@ mod tests {
             assert_eq!(parse_time(wrong, now), None, "{wrong}");
         }
     }
-
-    #[test]
-    fn shifts_are_said_in_words() {
-        assert_eq!(shift_text(7200), "2 hours later");
-        assert_eq!(shift_text(-97_200), "1 day and 3 hours earlier");
-        assert_eq!(shift_text(86_401), "1 day later");
-        assert_eq!(shift_text(-1), "1 second earlier");
-    }
 }

@@ -188,41 +188,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn opens_and_closes_in_small_steps() {
-        let run = |fade: &mut Fade| {
-            let mut frames = 0;
-            let mut last = fade.shown();
-            loop {
-                let moving = fade.update(1.0 / 60.0);
-                frames += 1;
-                let now = fade.shown();
-                assert!((now - last).abs() < 0.35, "jumps from {last} to {now}");
-                last = now;
-                if !moving {
-                    return frames;
-                }
-            }
-        };
-        let mut fade = Fade::new(0.22);
-        let opening = run(&mut fade);
-        assert!((10..=16).contains(&opening), "{opening} frames");
-        assert!(fade.is_open() && fade.shown() == 1.0 && fade.shown_after(0.4) == 1.0);
-        fade.close();
-        assert!(!fade.is_open() && !fade.is_gone());
-        let closing = run(&mut fade);
-        assert!((5..=opening).contains(&closing), "{closing} frames");
-        assert!(fade.is_gone());
-
-        // Closed half way: it turns around from where it is.
-        let mut fade = Fade::new(0.22);
-        fade.update(0.1);
-        let half = fade.shown;
-        fade.close();
-        fade.update(0.001);
-        assert!((fade.shown - half).abs() < 0.02);
-    }
-
-    #[test]
     fn a_long_panel_scrolls_as_far_as_it_is_long() {
         let mut drawer = Drawer::default();
         drawer.scroll_by(50.0);

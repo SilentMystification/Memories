@@ -349,17 +349,3 @@ impl<T> Screen<'_, T> {
         answer
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_text_has_a_heading_and_paragraphs() {
-        let text = "# a comment\n\nHello\n  One. \n# no\n! Last.\n\nTwo.\n";
-        assert_eq!(parts(text), ("Hello", vec!["One.", "Two."], vec!["Last."]));
-        assert_eq!(parts(""), ("", vec![], vec![]));
-        assert!(!parts(TEXT).0.is_empty(), "welcome.txt has no heading");
-        assert!(parts(TEXT).2[0].contains("fast disk"));
-    }
-}

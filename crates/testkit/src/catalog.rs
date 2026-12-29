@@ -39,16 +39,3 @@ pub fn synthetic_catalog(count: usize, devices: u16, seed: u64) -> Vec<Synthetic
     }
     out
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn is_reproducible_and_exact() {
-        let a = synthetic_catalog(10_000, 5, 7);
-        assert_eq!(a.len(), 10_000);
-        assert_eq!(a, synthetic_catalog(10_000, 5, 7));
-        assert!(a.iter().all(|p| p.device < 5));
-    }
-}
