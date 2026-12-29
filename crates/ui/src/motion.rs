@@ -488,6 +488,14 @@ impl Motion {
         [self.breath_time, BREATH * self.depth].map(|v| v as f32)
     }
 
+    /// Where a photo would be on the canvas if it did not drift, for those out of sight.
+    pub fn anchor(&self, scene: &Scene, index: usize) -> [f64; 2] {
+        let photo = &scene.base[index];
+        let group = photo.group as usize;
+        let ([x, y], scale) = (self.group(group), self.scale(group));
+        [x + photo.x as f64 * scale, y + photo.y as f64 * scale]
+    }
+
     /// Current canvas position of a photo.
     pub fn photo(&self, scene: &Scene, index: usize) -> [f64; 2] {
         let photo = &scene.base[index];

@@ -969,7 +969,6 @@ impl Photos {
         Some(sharp.old.as_ref().map_or(opacity, |_| 1.0))
     }
 
-    /// The originals to load for where the camera is heading.
     /// Whether there is anything to show for a photo.
     fn has_thumb(&self, scene: &Scene, index: usize) -> bool {
         let photo = scene.photo_id(index);
@@ -1020,6 +1019,7 @@ impl Photos {
         wants.truncate(first + MOST_UNMADE);
     }
 
+    /// The originals to load for where the camera is heading.
     fn want_originals(&self, scene: &Scene, look: &Look, wants: &mut Vec<Want>) {
         let Look {
             camera,
@@ -1319,9 +1319,20 @@ impl Photos {
         }
         for index in visible {
             let base = &scene.base[index];
-            let [x, y] = motion.photo(scene, index);
+            // More than half are around the window, where nobody sees how they move.
+            let anchor = motion.anchor(scene, index);
+            let at = camera.to_window(anchor[0], anchor[1]);
+            let reach = (REACH * motion.scale(base.group as usize) * zoom) as f32;
+            let unseen = (at[0] - w / 2.0).abs() > w / 2.0 + reach
+                || (at[1] - h / 2.0).abs() > h / 2.0 + reach;
+            let ([x, y], swell) = match unseen {
+                true => (anchor, motion.scale(base.group as usize) as f32),
+                false => (
+                    motion.photo(scene, index),
+                    motion.swell(scene, index) as f32,
+                ),
+            };
             let center = camera.to_window(x, y);
-            let swell = motion.swell(scene, index) as f32;
             let quad_size = [base.width, base.height].map(|side| side * zoom as f32 * swell);
             let outside = |scale: f32| {
                 (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
@@ -1330,7 +1341,7 @@ impl Photos {
             if outside(0.5 + margin as f32) {
                 continue;
             }
-            let near = outside(0.5);
+            let near = unseen || outside(0.5);
             let photo = scene.photo_id(index);
             let pixels = scene.photo_size(index);
             let longest = quad_size[0].max(quad_size[1]);
@@ -1848,15 +1859,15 @@ pub fn visit_groups(
     mut visit: impl FnMut(u32, Point, f32) -> bool,
 ) {
     let groups = &scene.layout.groups;
+    let [w, h] = size.map(|side| side * (0.5 + margin as f32));
     let mut index = 0;
     while let Some(group) = groups.get(index) {
         let center = camera.to_window(motion.group(index)[0], motion.group(index)[1]);
         let radius = (group.radius * motion.scale(index) * camera.view.zoom) as f32;
-        let [w, h] = size.map(|side| side * (0.5 + margin as f32));
         // Distance from the window to the center of the circle.
         let dx = ((center[0] - size[0] / 2.0).abs() - w).max(0.0);
         let dy = ((center[1] - size[1] / 2.0).abs() - h).max(0.0);
-        let visible = dx.hypot(dy) <= radius;
+        let visible = dx * dx + dy * dy <= radius * radius;
         index = if visible && visit(index as u32, center, radius) {
             index + 1
         } else {
