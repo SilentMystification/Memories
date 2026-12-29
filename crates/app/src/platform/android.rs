@@ -47,6 +47,9 @@ fn android_main(app: AndroidApp) {
             let library = crate::window::Library {
                 folder: dir.join("library"),
                 missing: false,
+                // No second program can open it: the system gives it to this one only.
+                busy: false,
+                held: None,
                 usual: None,
             };
             crate::window::run(library, Vec::new(), Vec::new(), true)
