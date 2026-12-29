@@ -921,6 +921,15 @@ impl Photos {
         self.originals.get(&photo).map(|sharp| sharp.longest)
     }
 
+    /// Whether the original shows the photo as it is now, with nothing of an older one.
+    pub fn is_original_current(&self, photo: PhotoId, now: f64) -> bool {
+        self.originals.get(&photo).is_some_and(|sharp| {
+            sharp.old.is_none()
+                && sharp.opacity(now) == Some(1.0)
+                && self.versions.is_current(photo, sharp.image.key)
+        })
+    }
+
     /// How much of the original shows, once it has been drawn.
     pub fn original_opacity(&self, photo: PhotoId, now: f64) -> Option<f32> {
         let sharp = self.originals.get(&photo)?;

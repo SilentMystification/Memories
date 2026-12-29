@@ -684,6 +684,12 @@ impl Shared {
         self.photos.original_size(photo)
     }
 
+    /// For tests: whether the original of a photo shows it as it is now, and nothing else.
+    #[doc(hidden)]
+    pub fn is_original_current(&self, photo: memories_engine::PhotoId, now: f64) -> bool {
+        self.photos.is_original_current(photo, now)
+    }
+
     /// For tests and measurements: how much of the original of a photo shows.
     #[doc(hidden)]
     pub fn original_opacity(&self, photo: memories_engine::PhotoId, now: f64) -> Option<f32> {

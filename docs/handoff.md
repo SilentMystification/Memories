@@ -3,15 +3,17 @@
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
 ## Start here: end of the session on the laptop, 2026-12-29
+After this was written, `e23959c` (SD cards on Android) was pushed to `main` too; it has not run on a phone.
+
 All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is released; the run for `5045c7f` (forward navigation, notices that lead to their photo, the fixed Android signing key) was still going when this was written.
 
 **Check first:**
 - That this run published a release (a release needs all tests and the Android job).
-- That its APK is signed with the fixed key: the certificate (`certificate.pem`, beside the key) is in the APK file as it is, in DER form. The user has to uninstall the phone app once before installing it.
+- Done: its APK is signed with the fixed key (the certificate is in the file). The user has to uninstall the phone app once before installing it.
 - The user keeps the key and its password in `Documents/Memories-signing` on the laptop, outside the repository, and was asked to copy it elsewhere. CI gets them from the secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. `gh` is signed in on the laptop.
 
 **Asked for and not done:**
-- "All of the background tasks that are long running should be resumable through the same mechanism." Imports, exports and removals resume through `unfinished`; recognition and the other passes start over from the first photo and skip what is done.
+- "All of the background tasks that are long running should be resumable through the same mechanism." Imports, exports and removals resume through `unfinished`; recognition and the other passes start over from the first photo and skip what is done. Looked at on 2026-12-29: no finished photo is computed again, because each pass saves its result for each photo and asks only for photos without one. Only the walk through the list repeats. An import from a camera or card was forgotten after a crash, because its word was not read back from `unfinished.txt`; it goes on now, and a source that is gone is told.
 - Android: copying a photo or its JPEG, sharing, export, restoring from a file, a second library, updating from inside the app (the list under "Android" below).
 
 **Waiting for the user to try or say:**
@@ -23,7 +25,8 @@ All work is in `main` on GitHub, last pushed commit `5045c7f`. v0.3.4 is release
 
 **Also known:**
 - The second library on the laptop has reading of text switched off, and the user said not to switch it on. Never look at its pictures.
-- Failing now and then, and passing alone: `editor::colored_edges_are_the_same_in_the_editor`, `editor::a_photo_is_changed_in_the_editor` (under load), engine `pictures::photos_are_changed_without_changing_their_files`. One Linux job on GitHub failed once (run of `2efa902`); the same tests passed in a container.
+- `editor::colored_edges_are_the_same_in_the_editor` and `editor::a_photo_is_changed_in_the_editor` are fixed: a notice came late and lay over the photo, and the original from before a change could be taken for the new one (`until_shown`).
+- Failing now and then, and passing alone, cause not known: engine `pictures::photos_are_changed_without_changing_their_files`. One Linux job on GitHub failed once (run of `2efa902`); the same tests passed in a container.
 - There is no way to do recognition again for the whole library; "Try again" and a rescan do only what did not finish.
 
 ## Android, after the first real phone (2026-12-29)
