@@ -23,6 +23,9 @@ pub(crate) enum Recognition {
     FindUnsighted(PhotoId, Arc<Scene>),
     LookAt(Unseen),
     ForgetLooks,
+    /// Makes all photos new for the kinds that are on: faces, text and what photos show. What
+    /// the user said stays.
+    StartOver([bool; 3]),
     /// Looks for faces in the next photos after this one, except in files that are not shown.
     FindUnseen(PhotoId, Arc<Scene>),
     /// One photo for each job, so that several processors can look at once.
@@ -46,6 +49,7 @@ impl Recognition {
             Self::LookAt(_) => "see what a photo shows",
             Self::ForgetLooks => "forget what photos show",
             Self::ForgetFaces => "forget faces",
+            Self::StartOver(_) => "look at all photos again",
             Self::FindUnseen(..) => "look for photos with faces to find",
             Self::Faces(..) => "look for faces",
             Self::GuessPeople => "guess people",
@@ -66,7 +70,11 @@ impl Recognition {
     pub fn is_long(&self) -> bool {
         matches!(
             self,
-            Self::ForgetFaces | Self::ForgetTexts | Self::OpenFaces(_) | Self::OpenTexts(_)
+            Self::ForgetFaces
+                | Self::ForgetTexts
+                | Self::StartOver(_)
+                | Self::OpenFaces(_)
+                | Self::OpenTexts(_)
         )
     }
 
@@ -91,6 +99,7 @@ impl Recognition {
             Self::LookAt(_) => vec![Tell(Command::PhotoSeen)],
             Self::ForgetLooks => vec![Tell(Command::LooksForgotten(error()))],
             Self::ForgetFaces => vec![Tell(Command::FacesForgotten(error()))],
+            Self::StartOver(_) => vec![Tell(Command::StartedOver(error()))],
             Self::FindUnseen(..) => vec![Tell(Command::UnseenFound(Vec::new(), None))],
             Self::Faces(..) => vec![Tell(Command::FacesLooked(false))],
             Self::GuessPeople => vec![Tell(Command::PeopleGuessed(None))],
@@ -171,6 +180,21 @@ impl Recognizer {
             Recognition::ForgetFaces => {
                 let result = self.forget_faces();
                 self.out.done(Command::FacesForgotten(result));
+            }
+            Recognition::StartOver([faces, texts, looks]) => {
+                let forget = || -> Result<(), Error> {
+                    if *faces {
+                        self.catalog.forget_faces(false).wait()?;
+                    }
+                    if *texts {
+                        self.desk.forget(&self.library)?;
+                    }
+                    if *looks {
+                        self.gallery.forget(&self.library)?;
+                    }
+                    Ok(())
+                };
+                self.out.done(Command::StartedOver(forget()));
             }
             Recognition::FindUnseen(after, scene) => {
                 let found = guarded(|| Some(self.find_unseen(*after, scene)));

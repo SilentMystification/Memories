@@ -74,6 +74,8 @@ pub enum Change {
     /// Download the model that sees what photos show, or stop that.
     LookModel,
     ForgetLooks,
+    /// Asks whether to recognize everything again.
+    RecognizeAgain,
     EnableFolder(FolderId, bool),
     /// Ask where the folder is now.
     FindFolder(FolderId),
@@ -247,6 +249,7 @@ const FRAMES: Id = crate::widgets::Id(4370);
 const LOOKS: Id = crate::widgets::Id(1672);
 const LOOK_MODEL: Id = crate::widgets::Id(1673);
 const FORGET_LOOKS: Id = crate::widgets::Id(1674);
+const RECOGNIZE_AGAIN: Id = crate::widgets::Id(1675);
 const CHOOSE_LOOK_MODEL: Id = crate::widgets::Id(4360);
 
 /// For downloads, rounded up.
@@ -1138,6 +1141,14 @@ impl Panel {
                     let label = "Delete what was seen in photos…";
                     if ui.button(FORGET_LOOKS, rect, None, label, false) {
                         change = Some(Change::ForgetLooks);
+                    }
+                    y += target + gap;
+                }
+                if preferences.people || preferences.texts || preferences.looks {
+                    let rect = Rect::new(left, y, width, target);
+                    let label = "Look at all photos again…";
+                    if ui.button(RECOGNIZE_AGAIN, rect, None, label, false) {
+                        change = Some(Change::RecognizeAgain);
                     }
                     y += target + gap;
                 }

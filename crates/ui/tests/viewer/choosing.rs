@@ -6,6 +6,7 @@ fn words_in_photos_are_marked_and_copied() {
     use memories_reading::sample::{Colors, WORDS};
     const TEXTS: u64 = 1665;
     const FORGET_TEXTS: u64 = 1667;
+    const RECOGNIZE_AGAIN: u64 = 1675;
     const COPY_TEXT: u64 = 1736;
     let write = |photos: &Path| {
         let (red, green, gray) = ([200, 0, 0], [0, 200, 0], [90, 90, 90]);
@@ -68,6 +69,15 @@ fn words_in_photos_are_marked_and_copied() {
         test.rest();
         test.shared.search("");
         test.until("all", |t| t.viewer.scene().base.len() == 3);
+        library(&mut test, kind);
+        test.tap_control(kind, RECOGNIZE_AGAIN);
+        test.rest();
+        assert!(test.viewer.has_question(), "it takes long");
+        test.tap_control(kind, ROWS + 1);
+        test.until("it is read again", |t| t.viewer.scene().words.read == 0);
+        test.until("all of it", |t| t.viewer.scene().words.read == 3);
+        test.input(Input::Key(Key::Escape));
+        test.rest();
         library(&mut test, kind);
         test.tap_control(kind, FORGET_TEXTS);
         test.rest();

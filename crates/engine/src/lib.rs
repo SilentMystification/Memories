@@ -983,6 +983,12 @@ impl Engine {
         self.send(Command::ForgetFaces);
     }
 
+    /// Recognizes faces, text and what photos show in all photos again, as far as the user
+    /// wants each of them. What was said about faces stays.
+    pub fn recognize_again(&self) {
+        self.send(Command::StartOver);
+    }
+
     /// Tells which version runs and where it is. Without that, there are no updates.
     pub fn set_program(&self, version: &str, file: PathBuf) {
         self.send(Command::Program(version.into(), file));

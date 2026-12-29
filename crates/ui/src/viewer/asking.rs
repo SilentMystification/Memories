@@ -453,6 +453,7 @@ impl Viewer {
             }
             Answer::ForgetTexts => shared.engine.forget_texts(),
             Answer::ForgetLooks => shared.engine.forget_looks(),
+            Answer::RecognizeAgain => shared.engine.recognize_again(),
             Answer::Consolidate(unique) => shared.consolidate(unique),
             Answer::Do(photos, deed) => do_to(shared, photos, deed),
             Answer::Delete(value) => shared.engine.remove_value(value),

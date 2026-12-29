@@ -414,6 +414,25 @@ impl Coordinator {
                 self.events.send(Event::People(Arc::default()));
                 self.after(result);
             }
+            Command::StartOver => {
+                let own = &self.preferences;
+                let on = [own.people, own.texts, own.looks];
+                let work = Work::Recognition(Recognition::StartOver(on));
+                let _ = self.submit(work, Priority::Visible, 0);
+            }
+            Command::StartedOver(result) => {
+                self.faces_after = Some(PhotoId(0));
+                self.to_look.clear();
+                // What they had loaded is gone, and all begins when they are open again.
+                if self.preferences.texts {
+                    self.open_texts();
+                }
+                if self.preferences.looks {
+                    self.open_looks();
+                }
+                self.layout_needed = true;
+                self.after(result);
+            }
             Command::LookForUpdate => self.look_for_update(true),
             Command::LookedForUpdate(answered) => {
                 let wait = if answered {

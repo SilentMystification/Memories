@@ -418,6 +418,14 @@ fn people_are_found_named_merged_and_separated() {
     let guesses = &ui.people.as_ref().unwrap().guesses;
     assert!(guesses.maybe.contains_key(&gina));
 
+    // All photos once more. What was said stays.
+    ui.people = None;
+    ui.engine.recognize_again();
+    ui.until("everyone again", |ui| {
+        ui.people.as_ref().is_some_and(|people| people.looked == 6)
+    });
+    assert_eq!((who(&ui, r0), who(&ui, g0)), (Some(ruby), Some(gina)));
+
     ui.engine.forget_faces();
     ui.until("nothing", |ui| ui.scene.snapshot.photos.faces.is_empty());
     assert!(person(&ui, "Ruby").is_some(), "the group stays");
@@ -515,6 +523,9 @@ fn text_in_photos_is_read_and_found() {
     });
 
     // It is there after a start, also if no more is read.
+    ui.engine.recognize_again();
+    ui.until("nothing is read", |ui| ui.scene.words.read == 0);
+    ui.until("all is read again", |ui| ui.scene.words.read == 5);
     new.texts = false;
     ui.engine.set_preferences(new);
     ui.until("off", |ui| ui.preferences.is_some());
@@ -522,6 +533,10 @@ fn text_in_photos_is_read_and_found() {
     let mut ui = start();
     ui.until("what was read", |ui| ui.scene.words.read == 5);
     find(&mut ui, "text:invoice", 3);
+    ui.engine.recognize_again();
+    std::thread::sleep(Duration::from_millis(200));
+    ui.until("nothing", |ui| ui.scene.words.read == 5);
+
     ui.engine.forget_texts();
     ui.until("nothing", |ui| ui.scene.words.read == 0);
     find(&mut ui, "text:invoice", 0);

@@ -794,6 +794,22 @@ impl Viewer {
                     .button("Delete", Answer::ForgetLooks);
                 self.ask(shared, ask);
             }
+            Some(Change::RecognizeAgain) => {
+                let own = &shared.preferences;
+                let kinds = [
+                    (own.people, "faces"),
+                    (own.texts, "text"),
+                    (own.looks, "what they show"),
+                ];
+                let on = kinds.iter().filter(|(on, _)| *on).map(|(_, name)| *name);
+                let on = on.collect::<Vec<_>>().join(", ");
+                let ask = Ask::new("Look at all photos again?", "Cancel")
+                    .text(format!("They are looked through anew for: {on}"))
+                    .text("With many photos this takes hours. Until then, searches find less")
+                    .text("People, and what you said about faces, stay as they are")
+                    .button("Look again", Answer::RecognizeAgain);
+                self.ask(shared, ask);
+            }
             Some(Change::ForgetFaces) => self.ask_about_faces(shared),
             Some(Change::RestoreDates) => {
                 let [jpeg, beside] = shared.old_dates;

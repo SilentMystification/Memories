@@ -172,6 +172,7 @@ pub enum Answer {
     /// Deletes everything that was read in photos.
     ForgetTexts,
     ForgetLooks,
+    RecognizeAgain,
     /// Forgets a group.
     Delete(u32),
     ForgetFolder(FolderId),

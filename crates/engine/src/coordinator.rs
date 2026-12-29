@@ -221,6 +221,9 @@ pub(crate) enum Command {
     TextsForgotten(Result<(), memories_catalog::Error>),
     ForgetFaces,
     FacesForgotten(Result<(), memories_catalog::Error>),
+    /// Recognize everything again, in all photos.
+    StartOver,
+    StartedOver(Result<(), memories_catalog::Error>),
     SuggestSearches,
     Searched(String),
     ForgetSearches(Forget),
