@@ -5,6 +5,7 @@ use memories_video::{Ask, Failure, Frames, Next, Picture, Player, Stage};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 /// How a video can be watched.
@@ -38,6 +39,52 @@ pub(crate) fn open(path: &Path, wake: impl Fn() + Send + Sync + 'static) -> Open
     player.map_or_else(Opened::Failed, Opened::Here)
 }
 
+/// Pictures that are decoded beside each other, before it is time for them. One of 4K takes as
+/// long as it is shown.
+const AHEAD: usize = 2;
+
+/// Decodes the next pictures while the one before is shown.
+#[derive(Default)]
+struct Ahead {
+    /// By their number, for this many pixels on the longest side.
+    ready: Vec<(usize, Option<Picture>)>,
+    longest: u32,
+}
+
+impl Ahead {
+    /// This picture, now. `None` within if it is damaged.
+    fn take(&mut self, file: &mut File, places: &[(u64, u32)], number: usize) -> Option<Picture> {
+        self.ready.retain(|(own, _)| *own >= number);
+        if let Some(at) = self.ready.iter().position(|(own, _)| *own == number) {
+            return self.ready.remove(at).1;
+        }
+        self.ready.clear();
+        read(file, *places.get(number)?).and_then(|jpeg| decode(jpeg, self.longest))
+    }
+
+    /// Gets those from `first` on ready, if none is.
+    fn prepare(&mut self, file: &mut File, places: &[(u64, u32)], first: usize) {
+        if !self.ready.is_empty() {
+            return;
+        }
+        let some = places.iter().enumerate().skip(first).take(AHEAD);
+        let jpegs = some.map(|(number, place)| (number, read(file, *place)));
+        type Slot = Mutex<(usize, Option<Vec<u8>>, Option<Picture>)>;
+        let slots: Vec<Slot> = jpegs
+            .map(|(number, jpeg)| Mutex::new((number, jpeg, None)))
+            .collect();
+        memories_scheduler::split(AHEAD, slots.len(), &|i| {
+            let mut slot = slots[i].lock().unwrap_or_else(PoisonError::into_inner);
+            slot.2 = slot.1.take().and_then(|jpeg| decode(jpeg, self.longest));
+        });
+        let done = slots.into_iter().map(|slot| {
+            let (number, _, picture) = slot.into_inner().unwrap_or_else(PoisonError::into_inner);
+            (number, picture)
+        });
+        self.ready = done.collect();
+    }
+}
+
 /// Shows one JPEG after the other, at the right time. Leaves out those it is too late for.
 fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(), String> {
     let duration = frames.time(frames.places.len());
@@ -45,7 +92,10 @@ fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(
         state.duration = duration;
         state.decoder = "our own decoder";
     });
-    let mut longest = frames.width.max(frames.height);
+    let mut ahead = Ahead {
+        longest: frames.width.max(frames.height),
+        ..Default::default()
+    };
     // The time in the video at a moment on the clock, while it plays.
     let mut since: Option<(Instant, u32)> = None;
     let mut position = 0;
@@ -59,16 +109,19 @@ fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(
             }
         }
         let number = frames.at(position);
-        if shown != Some((number, longest)) {
+        if shown != Some((number, ahead.longest)) {
             // One that is damaged is left out, as long as there are others.
-            if let Some(picture) = read(&mut file, frames.places[number], longest) {
+            if let Some(picture) = ahead.take(&mut file, &frames.places, number) {
                 stage.show(picture);
             } else if shown.is_none() && frames.places.len() == 1 {
                 return Err("there are no pictures in it".into());
             }
-            shown = Some((number, longest));
+            shown = Some((number, ahead.longest));
         }
         stage.tell(|state| state.position = position);
+        if since.is_some() {
+            ahead.prepare(&mut file, &frames.places, number + 1);
+        }
         let wait = match since {
             None => Duration::from_secs(3600),
             Some((start, from)) => {
@@ -93,16 +146,25 @@ fn play_pictures(mut file: File, frames: &Frames, stage: &mut Stage) -> Result<(
                 since = since.map(|_| (Instant::now(), position));
                 stage.tell(|state| state.ended = false);
             }
-            Next::Ask(Ask::Longest(new)) => longest = new.max(16),
+            Next::Ask(Ask::Longest(new)) => {
+                ahead = Ahead {
+                    longest: new.max(16),
+                    ..Default::default()
+                };
+            }
             Next::Ask(Ask::Volume(_) | Ask::Pixels) => {}
         }
     }
 }
 
-fn read(file: &mut File, (at, length): (u64, u32), longest: u32) -> Option<Picture> {
+fn read(file: &mut File, (at, length): (u64, u32)) -> Option<Vec<u8>> {
     file.seek(SeekFrom::Start(at)).ok()?;
     let mut jpeg = Vec::new();
     file.take(length.into()).read_to_end(&mut jpeg).ok()?;
+    Some(jpeg)
+}
+
+fn decode(jpeg: Vec<u8>, longest: u32) -> Option<Picture> {
     // A little fewer pixels cannot be seen, and take a quarter of the time where the next
     // size is twice as large.
     let enough = longest - longest / 20;
