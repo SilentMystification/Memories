@@ -596,6 +596,8 @@ pub enum Event {
     /// Like [`Event::Problem`], about one photo. `true` if [`Engine::try_again`] can
     /// help.
     PhotoProblem(String, PhotoId, bool),
+    /// Answer to [`Engine::find_file`]: a photo whose file has this name.
+    FileFound(ViewId, String, Option<PhotoId>),
     /// Answer to [`Engine::world`].
     World(Arc<world::Map>),
     /// Answer to [`Engine::pins`].
@@ -1024,6 +1026,11 @@ impl Engine {
     /// they show. Those that succeeded are not done again.
     pub fn try_again(&self) {
         self.send(Command::TryAgain);
+    }
+
+    /// Looks for a photo by the name of its file, for a message that names one.
+    pub fn find_file(&self, view: ViewId, name: String) {
+        self.send(Command::FindFile(view, name));
     }
 
     /// Looks which folders are in one, for where the system has no window to

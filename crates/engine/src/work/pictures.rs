@@ -409,7 +409,7 @@ impl Context {
                         "There is no picture of the video {name} yet: {reason}. Memories tries \
                          again after the next start"
                     );
-                    self.event(Event::Problem(text));
+                    self.event(Event::PhotoProblem(text, target.photo, false));
                 }
                 return None;
             }

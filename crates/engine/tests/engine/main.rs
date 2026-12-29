@@ -234,7 +234,7 @@ impl Ui {
                     Event::Critical(message) => self.critical.push(message),
                     Event::Damaged(count) => self.damaged.push(count),
                     // For the folder chooser of the UI.
-                    Event::Folders(..) => {}
+                    Event::Folders(..) | Event::FileFound(..) => {}
                     Event::PhotoProblem(message, ..) => self.problems.push(message),
                     // See `prune.rs`.
                     Event::Review(_) | Event::Removed(_) | Event::KeptNotices(_) => {}

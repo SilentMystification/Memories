@@ -344,6 +344,8 @@ pub struct Viewer {
     ahead: Vec<(history::Place, Option<String>)>,
     /// The step back that is being taken cleared the search.
     cleared_search: bool,
+    /// To be opened once the search that hides it is cleared.
+    jumping_to: Option<PhotoId>,
     /// Goes through duplicates, in front of everything but that.
     review: Option<Reviewing>,
     /// How far an opened photo whose file is missing is fully visible.
@@ -507,6 +509,7 @@ impl Viewer {
             typed: false,
             ahead: Vec::new(),
             cleared_search: false,
+            jumping_to: None,
             review: None,
             opened: 0.0,
             resolving: None,
@@ -955,6 +958,10 @@ impl Viewer {
                 self.camera.jump();
                 self.seen = self.camera.view;
             }
+        }
+        // One that was jumped to is shown now, or the search was not what hid it.
+        if !self.arrive_at_photo() && self.scene.search.is_empty() {
+            self.jumping_to = None;
         }
     }
 

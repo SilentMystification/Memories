@@ -704,17 +704,15 @@ impl Viewer {
             pressed = None;
             shared.engine.try_again();
         }
+        match pressed.take() {
+            // Straight to the photo, without a search.
+            Some(Offer::Find(name)) => shared.engine.find_file(self.id, name),
+            Some(Offer::Photo(photo)) => self.jump_to(shared, photo),
+            other => pressed = other,
+        }
         let search = match pressed {
             Some(Offer::Search(text)) => Some(text.to_owned()),
-            Some(Offer::Find(name)) => Some(format!("file:{name}")),
-            Some(Offer::Photo(photo)) => {
-                let index = (0..self.scene.base.len()).find(|i| self.scene.photo_id(*i) == photo);
-                if index.is_some() {
-                    self.open_photo(index);
-                }
-                None
-            }
-            Some(Offer::Install | Offer::Restart | Offer::Again) | None => None,
+            _ => None,
         };
         if let Some(text) = search {
             // With a space, the word is complete.

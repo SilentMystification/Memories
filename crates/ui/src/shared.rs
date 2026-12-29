@@ -1052,6 +1052,17 @@ impl Shared {
                     self.activity.failed();
                     self.notices.problem(&text);
                 }
+                Event::FileFound(view, name, photo) => match photo {
+                    Some(photo) => {
+                        if let Some(window) = windows.iter_mut().find(|w| w.id() == view) {
+                            window.jump_to(self, photo);
+                        }
+                    }
+                    None => {
+                        let text = format!("{name} is not in the library");
+                        self.notices.confirm(&text);
+                    }
+                },
                 Event::PhotoProblem(text, photo, again) => {
                     self.activity.failed();
                     self.notices.photo_problem(&text, photo, again);

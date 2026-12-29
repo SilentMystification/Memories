@@ -207,6 +207,8 @@ pub(crate) enum Work {
     Devices,
     /// The names of the folders in this one.
     ListFolder(PathBuf),
+    /// A photo whose file has this name.
+    FindFile(ViewId, String),
     World,
     Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
@@ -288,6 +290,7 @@ impl Work {
             Work::Cameras(_) => "look for cameras",
             Work::Devices => "look for devices",
             Work::ListFolder(_) => "list a folder",
+            Work::FindFile(..) => "find a file",
             Work::World => "read the map",
             Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
@@ -909,6 +912,16 @@ impl Context {
             Work::ListFolder(folder) => {
                 let names = folders_in(folder, &cancelled);
                 self.event(Event::Folders(folder.clone(), names));
+            }
+            Work::FindFile(view, name) => {
+                let wanted = name.to_lowercase();
+                let paths = self.catalog.paths().unwrap_or_default();
+                let found = paths.iter().find(|(_, path)| {
+                    let file = path.rsplit(['/', '\\']).next();
+                    file.is_some_and(|file| file.to_lowercase() == wanted)
+                });
+                let found = found.map(|(photo, _)| *photo);
+                self.event(Event::FileFound(*view, name.clone(), found));
             }
             Work::World => {
                 let map = guarded(|| Some(memories_places::map::Map::load()));

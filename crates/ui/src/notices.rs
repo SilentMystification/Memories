@@ -72,6 +72,7 @@ const SILENCE: u64 = 1 << 32;
 /// Added to that for the button that shows what a notice is about.
 const SHOW: u64 = 1 << 33;
 const AGAIN: u64 = 1 << 34;
+const LINK: u64 = 3 << 34;
 /// Added to that for the answers about a camera.
 const ALWAYS: u64 = 1 << 34;
 const IGNORE: u64 = 1 << 35;
@@ -1381,9 +1382,32 @@ fn draw_card(
     // Text does not stick out while the card grows.
     ui.shapes.clip(Some(within(rect, view)));
     ui.label(&title, text_x, title_y, text_width, 15.0, 1.0);
+    // The name of the file in the text leads to it.
+    let link = match card.more {
+        Some(Offer::Find(_) | Offer::Photo(_)) if !stacked => file_named(&card.notice.note),
+        _ => None,
+    };
     for (i, line) in lines.iter().enumerate() {
         let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
         ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
+        let Some((name, at)) = link
+            .as_ref()
+            .and_then(|n| Some((n, line.find(n.as_str())?)))
+        else {
+            continue;
+        };
+        let before = ui.text.width(&line[..at], 13.0 * s);
+        let wide = ui.text.width(name, 13.0 * s);
+        ui.shapes.clip(view);
+        let tall = TARGET * s;
+        let place = Rect::new(text_x + before, line_y - tall / 2.0, wide.max(tall), tall);
+        if ui.target(card.id + LINK, place).0 {
+            out.pressed = card.more.clone();
+        }
+        ui.shapes.clip(Some(within(rect, view)));
+        let under = Rect::new(text_x + before, line_y + 8.0 * s, wide, 1.5 * s);
+        let color = ui.theme.accent;
+        ui.shapes.rounded(under, 0.0, color);
     }
     ui.shapes.clip(view);
     let target = TARGET * s;
@@ -1522,8 +1546,13 @@ fn write_card(card: &Card) -> Option<String> {
             .replace('\n', "\\n")
             .replace('\r', "")
     };
+    // The photo that it leads to, if it is known.
+    let photo = match card.more {
+        Some(Offer::Photo(photo)) => format!("\t{}", photo.0),
+        _ => String::new(),
+    };
     Some(format!(
-        "{kind}\t{topic}\t{}\t{}\t{}\t{}\n",
+        "{kind}\t{topic}\t{}\t{}\t{}\t{}{photo}\n",
         card.seen as u8,
         plain(&card.notice.title),
         plain(&card.notice.note),
@@ -1562,6 +1591,9 @@ fn read_card(line: &str) -> Option<Card> {
     let names = names.lines().map(str::to_owned).collect();
     let mut card = Card::new(Id(0), topic, Notice { kind, title, note }, names);
     card.seen = seen;
+    if let Some(photo) = parts.next().and_then(|photo| photo.parse().ok()) {
+        card.more = Some(Offer::Photo(PhotoId(photo)));
+    }
     if topic == Topic::Damage {
         card.more = Some(Offer::Search("is:damaged"));
     }
@@ -2397,5 +2429,9 @@ mod named {
         notices.photo_problem(text, PhotoId(7), true);
         assert_eq!(notices.cards[0].more, Some(Offer::Photo(PhotoId(7))));
         assert!(notices.cards[0].again);
+        // Also after the next start.
+        let kept = write_card(&notices.cards[0]).unwrap();
+        let read = read_card(kept.trim_end_matches('\n')).unwrap();
+        assert_eq!(read.more, Some(Offer::Photo(PhotoId(7))));
     }
 }

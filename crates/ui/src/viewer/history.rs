@@ -54,6 +54,50 @@ impl Viewer {
         }
     }
 
+    /// Fills the window with a photo, from wherever one is.
+    pub(crate) fn jump_to(&mut self, shared: &mut Shared, photo: PhotoId) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        if let Some(own) = &mut self.people {
+            own.close();
+        }
+        if let Some(own) = &mut self.atlas {
+            own.close();
+        }
+        if let Some(own) = &mut self.sorter {
+            own.close();
+        }
+        self.jumping_to = Some(photo);
+        if !self.arrive_at_photo() {
+            match self.scene.search.is_empty() {
+                true => self.jumping_to = None,
+                false => shared.engine.search(""),
+            }
+        }
+    }
+
+    /// Opens the photo that was jumped to, if it is among those shown.
+    pub(super) fn arrive_at_photo(&mut self) -> bool {
+        let Some(photo) = self.jumping_to else {
+            return false;
+        };
+        let shown = |wanted: PhotoId| {
+            (0..self.scene.base.len()).find(|i| self.scene.photo_id(*i) == wanted)
+        };
+        // Another file of the picture may stand for it.
+        let index = shown(photo).or_else(|| {
+            let mut sets = self.scene.versions.iter();
+            let set = sets.find(|(_, files)| files.contains(&photo))?;
+            shown(*set.0)
+        });
+        if index.is_some() {
+            self.jumping_to = None;
+            self.open_photo(index);
+        }
+        index.is_some()
+    }
+
     /// Takes a step back and notes what it left.
     pub(super) fn go_back(&mut self, shared: &mut Shared, input: Input) {
         let before = self.place();

@@ -164,6 +164,7 @@ pub(crate) enum Command {
     FindDevices,
     ListFolder(PathBuf),
     TryAgain,
+    FindFile(ViewId, String),
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.

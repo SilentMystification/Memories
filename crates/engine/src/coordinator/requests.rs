@@ -828,6 +828,10 @@ impl Coordinator {
                     None => self.problem(text),
                 }
             }
+            Command::FindFile(view, name) => {
+                let work = Work::FindFile(view, name);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
             // What was done already is found to be done, and left out.
             Command::TryAgain => {
                 self.faces_after = Some(PhotoId(0));

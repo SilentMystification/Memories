@@ -795,3 +795,21 @@ fn forward_returns_to_where_going_back_began() {
     test.rest();
     assert_eq!(view(&test), all);
 }
+
+#[test]
+fn the_name_of_a_file_in_a_notice_leads_to_it() {
+    /// From notices.rs in `ui`.
+    const LINK: u64 = 3 << 34;
+    let Some(mut test) = Test::with_pixels() else {
+        return;
+    };
+    let all = test.viewer.view().zoom;
+    test.shared.report_problem("4.jpg cannot be read");
+    test.rest();
+    let link = test.card() + LINK;
+    test.tap_control(Touch, link);
+    test.until("the photo is open", |t| t.viewer.focused().is_some());
+    test.rest();
+    assert!(test.viewer.view().zoom > all * 2.0);
+    assert!(!test.viewer.wants_text(), "no search on the way");
+}
