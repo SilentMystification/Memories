@@ -465,6 +465,8 @@ pub struct Text {
     lines: HashMap<(u32, Style), Known<Arc<Line>>>,
     /// Text that was cut, by its size and the width in bits.
     cut: HashMap<(u32, u32), Known<String>>,
+    /// Text in several lines, by its size, the width in bits and the most lines.
+    wraps: HashMap<(u32, u32, usize), Known<Vec<String>>>,
     remembered: usize,
     letters: Page,
     pictures: Page,
@@ -485,6 +487,7 @@ impl Default for Text {
             glyphs: HashMap::new(),
             lines: HashMap::new(),
             cut: HashMap::new(),
+            wraps: HashMap::new(),
             remembered: 0,
             letters: Page::new(ATLAS, 1),
             pictures: Page::new(PICTURES, 4),
@@ -581,6 +584,7 @@ impl Text {
     fn forget_lines(&mut self) {
         self.lines.clear();
         self.cut.clear();
+        self.wraps.clear();
         self.remembered = 0;
     }
 
@@ -964,6 +968,19 @@ impl Text {
 
     /// Splits text into at most `lines` lines, shortening the last one.
     pub fn wrapped(&mut self, text: &str, size: f32, width: f32, lines: usize) -> Vec<String> {
+        // To find where a line ends takes many tries, and cards and panels ask in each frame.
+        let key = (size.round().max(1.0) as u32, width.to_bits(), lines);
+        if let Some(known) = self.wraps.get(&key).and_then(|known| known.get(text)) {
+            return known.clone();
+        }
+        let made = self.wrap(text, size, width, lines);
+        self.remember();
+        let known = self.wraps.entry(key).or_default();
+        known.insert(text.to_owned(), made.clone());
+        made
+    }
+
+    fn wrap(&mut self, text: &str, size: f32, width: f32, lines: usize) -> Vec<String> {
         let mut out = Vec::new();
         let mut rest = text.trim();
         while !rest.is_empty() {
@@ -1240,6 +1257,11 @@ mod tests {
         assert_eq!(lines[0], "One two");
         assert_eq!(lines.join(" "), long);
         assert!(lines.iter().all(|line| text.width(line, 20.0) <= width));
+        assert_eq!(
+            text.wrapped(long, 20.0, width, 9),
+            lines,
+            "as it is remembered"
+        );
         let two = text.wrapped(long, 20.0, width, 2);
         assert!(two.len() == 2 && two[1].ends_with('…'));
         let path = "C:/without/any/space/in/it";
