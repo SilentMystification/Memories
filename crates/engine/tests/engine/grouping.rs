@@ -496,9 +496,7 @@ fn a_device_is_grouped_under_the_name_that_the_user_gave_it() {
 
     // The group under the name can have a keyword like any other.
     let groups = ui.scene.layout.groups.iter().zip(&ui.scene.labels);
-    let mut groups = groups
-        .zip(0..)
-        .filter(|((_, name), _)| *name == "My phone");
+    let mut groups = groups.zip(0..).filter(|((_, name), _)| *name == "My phone");
     let (_, group) = groups.next().unwrap();
     ui.engine.tag(ui.scene.thing(group).unwrap(), "Holiday");
     ui.until("the keyword", |ui| {
