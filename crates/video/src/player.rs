@@ -2,10 +2,11 @@
 //! the time. Whoever shows it only takes the latest picture, and never waits.
 
 use crate::{OnCard, Picture};
+use std::any::Any;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// How it goes. Times are in milliseconds.
@@ -48,11 +49,18 @@ pub enum Frame {
     Pixels(Picture),
     /// It never left the graphics card.
     OnCard(OnCard),
+    /// What a [`Carry`] made of the pixels.
+    Carried(Box<dyn Any + Send>),
 }
+
+/// Brings pixels to where they are shown. Runs on the thread that decodes, because it takes
+/// milliseconds that whoever shows them does not have.
+pub type Carry = Box<dyn Fn(Picture) -> Frame + Send + Sync>;
 
 struct Common {
     state: Mutex<State>,
     picture: Mutex<Option<Frame>>,
+    carry: OnceLock<Carry>,
     /// Nobody wants it any more.
     closed: AtomicBool,
     /// Called for each new picture and state.
@@ -80,6 +88,7 @@ impl Player {
         let common = Arc::new(Common {
             state: Mutex::default(),
             picture: Mutex::default(),
+            carry: OnceLock::new(),
             closed: AtomicBool::new(false),
             wake: Box::new(wake),
         });
@@ -100,6 +109,11 @@ impl Player {
         });
         started.map_err(|error| error.to_string())?;
         Ok(Self { asks, common })
+    }
+
+    /// From now on, for all pictures that come as pixels. Only the first call counts.
+    pub fn carry_with(&self, carry: Carry) {
+        let _ = self.common.carry.set(carry);
     }
 
     pub fn ask(&self, ask: Ask) {
@@ -164,6 +178,10 @@ impl Stage {
     }
 
     pub fn show_frame(&self, picture: Frame) {
+        let picture = match (picture, self.common.carry.get()) {
+            (Frame::Pixels(picture), Some(carry)) => carry(picture),
+            (picture, _) => picture,
+        };
         let mut latest = self
             .common
             .picture

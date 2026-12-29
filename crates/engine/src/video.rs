@@ -103,7 +103,10 @@ fn read(file: &mut File, (at, length): (u64, u32), longest: u32) -> Option<Pictu
     file.seek(SeekFrom::Start(at)).ok()?;
     let mut jpeg = Vec::new();
     file.take(length.into()).read_to_end(&mut jpeg).ok()?;
-    let image = image::decode_rgba(&with_tables(jpeg), longest).ok()?;
+    // A little fewer pixels cannot be seen, and take a quarter of the time where the next
+    // size is twice as large.
+    let enough = longest - longest / 20;
+    let image = image::decode_rgba(&with_tables(jpeg), enough).ok()?;
     Some(Picture {
         width: image.width,
         height: image.height,

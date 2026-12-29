@@ -101,8 +101,9 @@ pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
 pub use memories_thumbdb::Thumb;
 pub use memories_video::{
-    draw_with as draw_videos_with, Ask as VideoAsk, Card as VideoCard, Frame as VideoFrame,
-    Next as VideoNext, OnCard as VideoOnCard, Player as VideoPlayer, State as VideoState,
+    draw_with as draw_videos_with, Ask as VideoAsk, Card as VideoCard, Carry as VideoCarry,
+    Frame as VideoFrame, Next as VideoNext, OnCard as VideoOnCard, Picture as VideoPicture,
+    Player as VideoPlayer, State as VideoState,
 };
 pub use memory::Shortage;
 pub use near::{Near, CROWDED};

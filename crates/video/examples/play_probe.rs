@@ -25,6 +25,7 @@ fn main() {
                 (size, on_card) = match picture {
                     Frame::Pixels(own) => ([own.width, own.height], false),
                     Frame::OnCard(own) => ([own.width, own.height], true),
+                    Frame::Carried(_) => continue,
                 };
             }
             state = player.state().unwrap_or(state);

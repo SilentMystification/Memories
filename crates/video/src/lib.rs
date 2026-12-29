@@ -30,7 +30,7 @@ mod windows;
 pub use avi::Frames;
 pub use card::{draw_with, Card, OnCard, Shared};
 pub use picture::{is_dark, Failure, Picture, LATER};
-pub use player::{Ask, Frame, Next, Player, Stage, State};
+pub use player::{Ask, Carry, Frame, Next, Player, Stage, State};
 
 use source::Source;
 use std::io::{Read, Seek};

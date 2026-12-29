@@ -894,7 +894,7 @@ impl Shared {
                 Event::Video(photo, opened) => {
                     let mut windows = windows.iter_mut();
                     if let Some(window) = windows.find(|window| window.watches(photo)) {
-                        window.video_opened(photo, opened);
+                        window.video_opened(&self.gpu, photo, opened);
                     }
                 }
                 Event::Unreadable(photo) => self.photos.set_unreadable(photo),

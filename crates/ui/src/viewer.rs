@@ -710,8 +710,8 @@ impl Viewer {
         index.is_some_and(|index| self.scene.photo_at(index) == Some(video))
     }
 
-    pub(crate) fn video_opened(&mut self, video: PhotoId, opened: Opened) {
-        self.screen.opened(video, opened);
+    pub(crate) fn video_opened(&mut self, gpu: &memories_gpu::Gpu, video: PhotoId, opened: Opened) {
+        self.screen.opened(gpu, video, opened);
     }
 
     /// The window or tab is not in front any more. Nobody should hear a video then.

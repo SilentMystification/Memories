@@ -7,11 +7,13 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::Rect;
 use memories_engine::{
-    Opened, PhotoId, VideoAsk, VideoFrame, VideoOnCard, VideoPlayer, VideoState,
+    Opened, PhotoId, VideoAsk, VideoCarry, VideoFrame, VideoOnCard, VideoPicture, VideoPlayer,
+    VideoState,
 };
 use memories_gpu::{wgpu, Gpu};
 use memories_log::info;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
 
 const PLAY: Id = crate::widgets::Id(1500);
 const TIME: Id = crate::widgets::Id(1501);
@@ -65,6 +67,96 @@ pub(crate) fn length(milliseconds: u32) -> String {
     match hours {
         0 => format!("{minutes}:{seconds:02}"),
         _ => format!("{hours}:{minutes:02}:{seconds:02}"),
+    }
+}
+
+/// Most buffers that a video keeps: one is filled, one waits and one is read by the card.
+const MOST_BOATS: usize = 3;
+
+type Harbor = Arc<Mutex<Vec<wgpu::Buffer>>>;
+
+/// The pixels of a picture in memory that the card can read. They were copied there on the
+/// thread of the video, which takes 7 ms for one of 4K.
+struct Boat {
+    buffer: wgpu::Buffer,
+    size: [u32; 2],
+    /// Where the buffer goes once the card has read it.
+    harbor: Harbor,
+}
+
+/// Bytes from one row to the next, as the card wants them.
+fn row_in_buffer(width: u32) -> u32 {
+    (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+}
+
+impl Boat {
+    fn fleet(gpu: Gpu) -> VideoCarry {
+        let harbor = Harbor::default();
+        Box::new(move |picture| match Self::load(&gpu, &harbor, &picture) {
+            Some(boat) => VideoFrame::Carried(Box::new(boat)),
+            None => VideoFrame::Pixels(picture),
+        })
+    }
+
+    fn load(gpu: &Gpu, harbor: &Harbor, picture: &VideoPicture) -> Option<Self> {
+        let size = [picture.width, picture.height];
+        let own = size[0] as usize * 4;
+        let row = row_in_buffer(size[0]) as usize;
+        let bytes = row as u64 * size[1] as u64;
+        let whole = picture.rgba.len() == own * size[1] as usize;
+        if bytes == 0 || !whole || bytes > gpu.device.limits().max_buffer_size {
+            return None;
+        }
+        let mut free = harbor.lock().unwrap_or_else(PoisonError::into_inner);
+        free.retain(|buffer| buffer.size() == bytes);
+        let known = free.pop();
+        drop(free);
+        let buffer = known.unwrap_or_else(|| {
+            gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("video"),
+                size: bytes,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::COPY_SRC,
+                mapped_at_creation: true,
+            })
+        });
+        let mut there = buffer.slice(..).get_mapped_range_mut().ok()?;
+        for (i, from) in picture.rgba.chunks_exact(own).enumerate() {
+            there.slice(i * row..i * row + own).copy_from_slice(from);
+        }
+        drop(there);
+        buffer.unmap();
+        Some(Self {
+            buffer,
+            size,
+            harbor: harbor.clone(),
+        })
+    }
+
+    fn unload(self, gpu: &Gpu, texture: &wgpu::Texture) {
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let from = wgpu::TexelCopyBufferInfo {
+            buffer: &self.buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(row_in_buffer(self.size[0])),
+                rows_per_image: None,
+            },
+        };
+        let extent = wgpu::Extent3d {
+            width: self.size[0],
+            height: self.size[1],
+            depth_or_array_layers: 1,
+        };
+        encoder.copy_buffer_to_texture(from, texture.as_image_copy(), extent);
+        gpu.queue.submit([encoder.finish()]);
+        let Self { buffer, harbor, .. } = self;
+        let back = buffer.clone();
+        buffer.map_async(wgpu::MapMode::Write, .., move |result| {
+            let mut free = harbor.lock().unwrap_or_else(PoisonError::into_inner);
+            if result.is_ok() && free.len() < MOST_BOATS {
+                free.push(back);
+            }
+        });
     }
 }
 
@@ -248,13 +340,14 @@ impl Screen {
         &self.state
     }
 
-    pub fn opened(&mut self, photo: PhotoId, opened: Opened) {
+    pub fn opened(&mut self, gpu: &Gpu, photo: PhotoId, opened: Opened) {
         if self.subject.is_none_or(|(_, own)| own != photo) {
             return;
         }
         match opened {
             Opened::Here(player) => {
                 player.ask(VideoAsk::Volume(self.loudness()));
+                player.carry_with(Boat::fleet(gpu.clone()));
                 self.player = Some(player);
                 self.longest = 0;
             }
@@ -354,7 +447,11 @@ impl Screen {
             }
             self.state = state;
         }
-        match player.picture() {
+        let picture = player.picture();
+        let _scope = picture
+            .is_some()
+            .then(|| memories_profile::scope("frame: video picture"));
+        match picture {
             Some(VideoFrame::Pixels(picture)) => {
                 let (width, height) = (picture.width.max(1), picture.height.max(1));
                 let whole = picture.rgba.len() == width as usize * height as usize * 4;
@@ -364,6 +461,14 @@ impl Screen {
                 }
             }
             Some(VideoFrame::OnCard(picture)) => self.bring(gpu, shrinker, picture),
+            Some(VideoFrame::Carried(boat)) => {
+                let boat = boat.downcast::<Boat>().ok();
+                let texture = boat.as_ref().and_then(|boat| self.texture(gpu, boat.size));
+                if let (Some(boat), Some(texture)) = (boat, texture) {
+                    boat.unload(gpu, &texture);
+                    shrinker.run(gpu, &texture);
+                }
+            }
             None => {}
         }
         let wanted = !self.state.playing || self.idle < PATIENCE || self.dragged.is_some();
