@@ -1,6 +1,6 @@
 //! Android. Photos are read as files, for which one permission is enough.
 
-use jni::objects::{JObject, JString, JValue};
+use jni::objects::{JObject, JObjectArray, JString, JValue};
 use jni::{jni_sig, jni_str, Env, JavaVM};
 use memories_engine::Album;
 use std::path::PathBuf;
@@ -15,19 +15,51 @@ pub const ONE_WINDOW: bool = true;
 /// Android's own would need Java code. The program draws one instead.
 pub const HAS_DIALOGS: bool = false;
 
-/// The storage of the device, and of memory cards as far as they are visible.
+/// The storage of the device, and of the memory cards in it.
 pub fn storage() -> Vec<PathBuf> {
     let mut places = vec![PathBuf::from("/storage/emulated/0")];
-    let cards = std::fs::read_dir("/storage")
-        .into_iter()
-        .flatten()
-        .flatten();
-    // Cards are named after their serial number, such as 1A2B-3C4D.
-    places.extend(cards.map(|card| card.path()).filter(|card| {
-        let name = card.file_name().and_then(|name| name.to_str());
-        name.is_some_and(|name| name.len() == 9 && name.as_bytes()[4] == b'-')
-    }));
+    places.extend(cards());
     places
+}
+
+/// An app may not look into `/storage` itself. Android tells of the cards by the
+/// folder that each has for this app.
+fn cards() -> Vec<PathBuf> {
+    let found = with_activity(|env, activity| {
+        let none = JObject::null();
+        let folders = env
+            .call_method(
+                activity,
+                jni_str!("getExternalFilesDirs"),
+                jni_sig!("(Ljava/lang/String;)[Ljava/io/File;"),
+                &[JValue::Object(&none)],
+            )?
+            .l()?;
+        let folders = env.cast_local::<JObjectArray<JObject>>(folders)?;
+        let mut paths = Vec::new();
+        for i in 0..folders.len(env)? {
+            let folder = folders.get_element(env, i)?;
+            // One that is being taken out.
+            if folder.is_null() {
+                continue;
+            }
+            let path = env
+                .call_method(
+                    &folder,
+                    jni_str!("getAbsolutePath"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            paths.push(env.cast_local::<JString>(path)?.try_to_string(env)?);
+        }
+        Ok(paths)
+    });
+    let roots = found.unwrap_or_default().into_iter().filter_map(|path| {
+        let (root, _) = path.split_once("/Android/")?;
+        (!root.starts_with("/storage/emulated/")).then(|| PathBuf::from(root))
+    });
+    roots.collect()
 }
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
@@ -225,11 +257,9 @@ pub fn pick_backup(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 /// Where cameras and other apps put pictures.
 pub fn photo_folders() -> Vec<PathBuf> {
-    ["DCIM", "Pictures"]
-        .map(|name| PathBuf::from("/storage/emulated/0").join(name))
-        .into_iter()
-        .filter(|folder| folder.is_dir())
-        .collect()
+    let places = storage().into_iter();
+    let folders = places.flat_map(|place| ["DCIM", "Pictures"].map(|name| place.join(name)));
+    folders.filter(|folder| folder.is_dir()).collect()
 }
 
 pub fn ask_for_photos(_: impl Fn() + Send + 'static) -> bool {
