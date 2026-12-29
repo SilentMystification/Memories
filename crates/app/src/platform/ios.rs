@@ -65,6 +65,10 @@ pub fn copy(_: String) -> Result<(), String> {
     Err("not on this device".into())
 }
 
+pub fn paste() -> Result<String, String> {
+    Err("not on this device".into())
+}
+
 pub fn copy_files(_: &[std::path::PathBuf]) -> Result<(), String> {
     Err("not on this device".into())
 }

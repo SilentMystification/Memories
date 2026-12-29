@@ -26,6 +26,8 @@ pub struct Menu {
     page: usize,
     /// Offers new windows besides new tabs, and what was copied from another photo.
     offers: [bool; 3],
+    /// Groups that photos were added to the last time.
+    last: Vec<String>,
     /// It does not depend on the photos.
     fixed: bool,
     fade: Fade,
@@ -39,6 +41,8 @@ enum Entry {
     Button(Id, String, Choice),
     /// Two that belong together, beside each other.
     Pair([Part; 2]),
+    /// The same with as much room for each.
+    Halves([Part; 2]),
     /// Of a photo, and how many it has.
     Stars(usize, u8),
     Colors(usize, Option<u8>),
@@ -65,6 +69,7 @@ pub enum Choice {
     Slides(u32),
     /// Any photo of this group.
     Random(u32),
+    RandomBack,
     OpenLibrary {
         new_window: bool,
     },
@@ -90,6 +95,13 @@ pub enum Choice {
     /// Give a value to a photo, or to all photos of a group.
     AssignPhoto(usize),
     AssignGroup(u32),
+    /// To the groups of the last time.
+    AssignPhotoAgain(usize),
+    AssignGroupAgain(u32),
+    /// Out of the groups of the last time, which it is in.
+    UnassignLast(usize),
+    PeopleInPhoto(usize),
+    PeopleInGroup(u32),
     /// Take a value from a photo.
     Unassign(usize, u32),
     /// Clockwise or back.
@@ -166,6 +178,10 @@ const COPIES: Id = crate::widgets::Id(915);
 const REVIEW: Id = crate::widgets::Id(1413);
 const ASSIGN_PHOTO: Id = crate::widgets::Id(916);
 const ASSIGN_GROUP: Id = crate::widgets::Id(917);
+const PHOTO_AGAIN: Id = crate::widgets::Id(1796);
+const GROUP_AGAIN: Id = crate::widgets::Id(1797);
+const PEOPLE_IN_PHOTO: Id = crate::widgets::Id(1794);
+const PEOPLE_IN_GROUP: Id = crate::widgets::Id(1795);
 const RENAME: Id = crate::widgets::Id(918);
 pub const NEST: Id = crate::widgets::Id(1720);
 pub const MERGE_GROUP: Id = crate::widgets::Id(1729);
@@ -202,6 +218,7 @@ const EXPORT: Id = crate::widgets::Id(956);
 const KEYWORDS: Id = crate::widgets::Id(960);
 pub const SLIDES: Id = crate::widgets::Id(1730);
 pub const RANDOM: Id = crate::widgets::Id(1790);
+pub const RANDOM_BACK: Id = crate::widgets::Id(3346);
 pub const OPEN_LIBRARY: Id = crate::widgets::Id(3340);
 pub const SECOND_WINDOW: Id = crate::widgets::Id(3341);
 pub const USUAL_LIBRARY: Id = crate::widgets::Id(3342);
@@ -263,8 +280,9 @@ impl Menu {
         group: Option<u32>,
         many: usize,
         offers: [bool; 3],
+        last: &[String],
     ) -> Option<Self> {
-        let entries = Self::entries(scene, photo, group, many, offers);
+        let entries = Self::entries(scene, photo, group, many, offers, last);
         (!entries.is_empty()).then_some(Self {
             at,
             area: Rect::default(),
@@ -274,18 +292,23 @@ impl Menu {
             entries,
             page: 0,
             offers,
+            last: last.to_vec(),
             fixed: false,
             fade: Fade::new(OPENING),
         })
     }
 
     /// What concerns the whole program and library. `usual` if there is a usual library
-    /// to go back to.
-    pub fn of_program(at: Point, usual: bool, recent: &[PathBuf]) -> Self {
+    /// to go back to, and `random` if there is a random photo to go back to.
+    pub fn of_program(at: Point, usual: bool, random: bool, recent: &[PathBuf]) -> Self {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
+        if random {
+            let label = "Back to the last random photo";
+            add(RANDOM_BACK, label, Choice::RandomBack);
+        }
         let open = |new_window| Choice::OpenLibrary { new_window };
         // A phone keeps the one library that it has.
         if !cfg!(any(target_os = "android", target_os = "ios")) {
@@ -319,6 +342,7 @@ impl Menu {
             entries,
             page: 0,
             offers: [false; 3],
+            last: Vec::new(),
             fixed: true,
             fade: Fade::new(OPENING),
         }
@@ -353,6 +377,7 @@ impl Menu {
             entries,
             page: 0,
             offers: [false; 3],
+            last: Vec::new(),
             fixed: true,
             fade: Fade::new(OPENING),
         }
@@ -363,7 +388,7 @@ impl Menu {
         if self.fixed {
             return;
         }
-        self.entries = Self::entries(scene, photo, group, self.many, self.offers);
+        self.entries = Self::entries(scene, photo, group, self.many, self.offers, &self.last);
         (self.photo, self.group) = (photo, group);
     }
 
@@ -373,7 +398,16 @@ impl Menu {
         group: Option<u32>,
         many: usize,
         [windows, copied, of_burst]: [bool; 3],
+        last: &[String],
     ) -> Vec<Entry> {
+        // Those that are still there, unless it would change nothing.
+        let known = &scene.snapshot.fields;
+        let last = last
+            .iter()
+            .filter_map(|name| known.with_name(fields::GROUP, name));
+        let last: Vec<_> = last.collect();
+        let names: Vec<&str> = last.iter().map(|value| value.name.as_str()).collect();
+        let names = names.join(", ");
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
@@ -483,8 +517,28 @@ impl Menu {
             let mut add = |id, label: &str, choice| {
                 entries.push(Entry::Button(id, label.to_owned(), choice));
             };
+            let own = scene.photo_id(index);
+            let has = |value: &&memories_engine::Value| value.photos.binary_search(&own).is_ok();
             let choice = Choice::AssignPhoto(index);
-            add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
+            let inside = many < 2 && last.iter().all(has);
+            if last.is_empty() {
+                add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
+            } else {
+                let again = Choice::AssignPhotoAgain(index);
+                let (label, last) = match inside {
+                    true => (format!("Remove from {names}"), Choice::UnassignLast(index)),
+                    false => (format!("Add to {names}"), again),
+                };
+                entries.push(Entry::Halves([
+                    Part(ASSIGN_PHOTO, format!("Add {what} to group…"), choice),
+                    Part(PHOTO_AGAIN, label, last),
+                ]));
+            }
+            let mut add = |id, label: &str, choice| {
+                entries.push(Entry::Button(id, label.to_owned(), choice));
+            };
+            let label = format!("Assign people to {what}…");
+            add(PEOPLE_IN_PHOTO, &label, Choice::PeopleInPhoto(index));
             let label = format!("Edit metadata of {what}…");
             add(METADATA, &label, Choice::Metadata(index));
             let shown = scene.photo_at(index).filter(|_| many < 2);
@@ -547,7 +601,10 @@ impl Menu {
             }
             // Only the groups it is in here, which the user sees.
             let around = values_around(scene, index).into_iter();
-            for (level, value) in around.filter(|_| many < 2).enumerate() {
+            // The button beside "Add to group…" may take it out of them already.
+            let beside = |value: &u32| inside && last.iter().any(|own| own.id == *value);
+            let around = around.filter(|value| many < 2 && !beside(value));
+            for (level, value) in around.enumerate() {
                 let name = scene.snapshot.fields.value(value).map(|v| v.name.as_str());
                 let label = format!("Remove from {}", name.unwrap_or_default());
                 let id = UNASSIGN + level as u64;
@@ -597,7 +654,26 @@ impl Menu {
                 add(GROUP_WINDOW, format!("{name} in new window"), choice);
             }
             let choice = Choice::AssignGroup(index);
-            add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            // Not into itself.
+            let others: Vec<&str> = last
+                .iter()
+                .map(|value| value.name.as_str())
+                .filter(|other| *other != name.as_str())
+                .collect();
+            if others.is_empty() {
+                add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            } else {
+                let label = format!("Add to {}", others.join(", "));
+                entries.push(Entry::Halves([
+                    Part(ASSIGN_GROUP, format!("Add {name} to group…"), choice),
+                    Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
+                ]));
+            }
+            let mut add = |id, label: String, choice| {
+                entries.push(Entry::Button(id, label, choice));
+            };
+            let label = format!("Assign people to {name}…");
+            add(PEOPLE_IN_GROUP, label, Choice::PeopleInGroup(index));
             // A camera has its clock to correct, further down.
             if photo.is_none() && scene.of_device(index).is_none() {
                 let label = format!("Correct the time of {name}…");
@@ -740,9 +816,13 @@ impl Menu {
                         }
                     }
                 }
-                Entry::Pair([first, second]) => {
-                    // The first is what is used more often.
-                    let narrow = ((rect.w - gap) * 0.36).max(row);
+                Entry::Pair([first, second]) | Entry::Halves([first, second]) => {
+                    // The first of a pair is what is used more often.
+                    let share = match entry {
+                        Entry::Halves(_) => 0.5,
+                        _ => 0.36,
+                    };
+                    let narrow = ((rect.w - gap) * share).max(row);
                     let wide = (rect.w - gap - narrow).max(row);
                     let last = area.x + area.w - narrow;
                     let left = Rect::new(rect.x, rect.y, wide, rect.h);

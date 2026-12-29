@@ -2,16 +2,52 @@
 
 use super::*;
 
+/// So many random photos can be gone back to.
+const MOST_RANDOMS: usize = 500;
+
 impl Viewer {
     pub(super) fn choose(&mut self, shared: &mut Shared, choice: Choice) {
         let window = matches!(choice, Choice::PhotoWindow(_) | Choice::GroupWindow(_));
+        if Self::leaves_show(&choice) {
+            self.show = None;
+        }
         match choice {
             Choice::AssignPhoto(index) => self.pick_for_photo(index),
             Choice::AssignGroup(index) => {
                 let photos = self.scene.photos_in(index);
                 let name = &self.scene.labels[index as usize];
                 let title = format!("Add {} photos of {name} to a group", photos.len());
+                let photos = InPhotos::new(photos, false);
                 self.pick(Purpose::Assign(photos), title, String::new());
+            }
+            Choice::AssignPhotoAgain(index) => {
+                let photos = self.acted_on(index);
+                self.do_to_all(shared, photos, Deed::Group(self.last_known()));
+            }
+            Choice::AssignGroupAgain(index) => {
+                let photos = self.scene.photos_in(index);
+                self.do_to_all(shared, photos, Deed::Group(self.last_known()));
+            }
+            Choice::UnassignLast(index) => {
+                let names = self.last_known();
+                let photo = self.scene.photo_id(index);
+                let known = &self.scene.snapshot.fields;
+                for name in &names {
+                    if let Some(value) = known.with_name(fields::GROUP, name) {
+                        shared.engine.unassign(vec![photo], value.id);
+                    }
+                }
+                let title = format!("Photo removed from {}", names.join(", "));
+                shared.notices.confirm_photo(&title, photo);
+                shared.engine.locate(photo);
+            }
+            Choice::PeopleInPhoto(index) => self.pick_people(index),
+            Choice::PeopleInGroup(index) => {
+                let photos = self.scene.photos_in(index);
+                let name = &self.scene.labels[index as usize];
+                let title = format!("People in {} photos of {name}", photos.len());
+                let photos = InPhotos::new(photos, false);
+                self.pick(Purpose::People(photos), title, String::new());
             }
             Choice::Unassign(index, value) => {
                 let photos = vec![self.scene.photo_id(index)];
@@ -29,6 +65,7 @@ impl Viewer {
             }
             Choice::SlidesChosen(_) => self.start_usual_show(shared),
             Choice::Random(index) => self.open_random(Some(index)),
+            Choice::RandomBack => self.random_back(),
             Choice::OpenLibrary { new_window } => {
                 self.actions.push(Action::OpenLibrary { new_window });
             }
@@ -170,6 +207,17 @@ impl Viewer {
             Choice::Stars(index, stars) => self.set_stars(shared, index, stars),
             Choice::Color(index, color) => self.set_color(shared, index, color),
             Choice::Photo(index) => self.open_photo(Some(index)),
+            Choice::PhotoWindow(index) if self.acted_on(index).len() < 2 => {
+                let photo = self.scene.photo_id(index);
+                let view = View {
+                    title: self.photo_text(index),
+                    photos: self.around(index),
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, window);
+                shared.begin_at(photo);
+            }
             Choice::PhotoWindow(index) | Choice::PhotoTab(index) => {
                 let photos = self.acted_on(index);
                 let view = View {
@@ -296,6 +344,22 @@ impl Viewer {
         shared.open_view(id, view);
     }
 
+    /// The photo and those of its group, for a window in which one goes on to them.
+    fn around(&self, index: usize) -> Vec<PhotoId> {
+        /// On each side. Nobody goes further by hand, and a window with a million takes long.
+        const MOST: usize = 2_000;
+        let group = self.scene.base[index].group as usize;
+        let all = self.scene.layout.groups[group].photos.clone();
+        let first = (all.start as usize).max(index.saturating_sub(MOST));
+        let end = (all.end as usize).min(index + MOST);
+        let mut photos: Vec<PhotoId> = (first..end).map(|i| self.scene.photo_id(i)).collect();
+        // One that stands elsewhere for others is still among them.
+        photos.push(self.scene.photo_id(index));
+        photos.sort_unstable();
+        photos.dedup();
+        photos
+    }
+
     pub(super) fn show_group(&mut self, index: u32) {
         let group = &self.scene.layout.groups[index as usize];
         let ([x, y], size) = (self.motion.group(index as usize), group.radius * 2.1);
@@ -333,7 +397,35 @@ impl Viewer {
         if shown.is_some_and(|shown| index >= shown) {
             index += 1;
         }
+        if self.randoms.len() == MOST_RANDOMS {
+            self.randoms.remove(0);
+        }
+        self.randoms.push(self.scene.photo_id(index as usize));
         self.open_photo(Some(index as usize));
+    }
+
+    /// The random photo to go back to: the last one that is shown here and not open now. Its
+    /// place in the list, and in the scene.
+    pub(super) fn random_before(&self) -> Option<(usize, usize)> {
+        let open = self.focused.map(|index| self.scene.photo_id(index));
+        let is_open = open.is_some() && self.randoms.last() == open.as_ref();
+        let last = self.randoms.len() - is_open as usize;
+        let known = self.randoms[..last].iter().enumerate();
+        let places: HashMap<PhotoId, usize> = known.map(|(at, photo)| (*photo, at)).collect();
+        if places.is_empty() {
+            return None;
+        }
+        let all = 0..self.scene.base.len();
+        let found = all.filter_map(|i| Some((*places.get(&self.scene.photo_id(i))?, i)));
+        found.max().filter(|(_, i)| Some(*i) != self.focused)
+    }
+
+    /// Back to the random photo before, and with the next press to the one before that.
+    pub(super) fn random_back(&mut self) {
+        if let Some((at, index)) = self.random_before() {
+            self.randoms.truncate(at + 1);
+            self.open_photo(Some(index));
+        }
     }
 
     /// One level up: from a photo to its group, from a group to its parent.

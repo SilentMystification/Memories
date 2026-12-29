@@ -60,18 +60,47 @@ impl Job {
     }
 }
 
+/// How much can be seen of what is in front of photos, but does not belong to one. It steps
+/// back as a photo comes to fill the window.
+#[derive(Default)]
+pub struct Veil {
+    /// From 0 to 1, now and soon.
+    clear: f32,
+    sight: f32,
+    /// Where it was drawn.
+    pub rect: Option<Rect>,
+}
+
+impl Veil {
+    /// `sight` is how much may be seen of it, as [`sight`] says.
+    pub fn update(&mut self, seconds: f64, sight: Option<f32>, mouse: Option<Point>) {
+        let over = self.rect.zip(mouse).is_some_and(|(r, at)| r.contains(at));
+        self.sight = sight.map_or(0.0, |sight| if over { 1.0 } else { sight });
+        towards(&mut self.clear, self.sight, seconds, STEPS_BACK);
+    }
+
+    pub fn is_moving(&self) -> bool {
+        self.clear != self.sight
+    }
+
+    pub fn clear(&self) -> f32 {
+        self.clear
+    }
+}
+
+/// So faint that a tap is meant for the photo behind it.
+pub fn is_gone(opacity: f32) -> bool {
+    opacity < 0.5 * FAINT
+}
+
 #[derive(Default)]
 pub struct Workers {
     jobs: Vec<Job>,
     unfolded: bool,
-    /// All from 0 to 1: whether it is there, how far it is unfolded, and how much of it can be
-    /// seen where the user is.
+    /// Both from 0 to 1: whether it is there, and how far it is unfolded.
     shown: f32,
     lifted: f32,
-    clear: f32,
-    sight: f32,
-    /// Where it was drawn.
-    rect: Option<Rect>,
+    veil: Veil,
     /// Of the icon.
     angle: f32,
 }
@@ -155,9 +184,7 @@ impl Workers {
             seconds,
             UNFOLDS,
         );
-        let over = self.rect.zip(mouse).is_some_and(|(r, at)| r.contains(at));
-        self.sight = sight.map_or(0.0, |sight| if over { 1.0 } else { sight });
-        towards(&mut self.clear, self.sight, seconds, STEPS_BACK);
+        self.veil.update(seconds, sight, mouse);
         if turning && working {
             // One turn in a little more than a second.
             self.angle = (self.angle + seconds as f32 * 5.5) % std::f32::consts::TAU;
@@ -169,7 +196,7 @@ impl Workers {
         let there = self.shown > 0.0;
         self.shown != self.is_working() as u32 as f32
             || self.lifted != self.unfolded as u32 as f32
-            || there && self.clear != self.sight
+            || there && self.veil.is_moving()
             || there
                 && self
                     .jobs
@@ -187,7 +214,7 @@ impl Workers {
 
     /// Where it was drawn, for tests.
     pub fn rect(&self) -> Option<Rect> {
-        self.rect
+        self.veil.rect
     }
 
     /// Titles, notes and how much is done, for tests.
@@ -199,7 +226,7 @@ impl Workers {
 
     /// How much of it can be seen, from 0 to 1.
     pub fn opacity(&self) -> f32 {
-        ease(self.shown) * self.clear
+        ease(self.shown) * self.veil.clear()
     }
 
     /// Lines around a middle, the brightest of which goes around with the others fading behind it.
@@ -220,14 +247,14 @@ impl Workers {
     /// Draws it with its lower left corner at `corner`.
     pub fn draw(&mut self, ui: &mut Widgets, corner: Point, room: [f32; 2]) -> Option<Rect> {
         if self.shown == 0.0 {
-            self.rect = None;
+            self.veil.rect = None;
             return None;
         }
         let s = ui.scale;
         let (head, row, padding) = (TARGET * s, ROW * s, PADDING * s);
         let width = (WIDTH * s).min(room[0]);
         if width < 3.0 * head {
-            self.rect = None;
+            self.veil.rect = None;
             return None;
         }
         let most = ((room[1] - head) / row).floor().max(0.0) as usize;
@@ -235,13 +262,13 @@ impl Workers {
         let count = jobs.len().min(most);
         let lifted = ease(self.lifted) * (count as f32 * row + padding);
         let rect = Rect::new(corner[0], corner[1] - head - lifted, width, head + lifted);
-        self.rect = Some(rect);
+        self.veil.rect = Some(rect);
         let opacity = self.opacity();
         if opacity == 0.0 {
             // The photo is there, and gets what is done to it.
             return None;
         }
-        let inert = std::mem::replace(&mut ui.inert, opacity < 0.5 * FAINT);
+        let inert = std::mem::replace(&mut ui.inert, is_gone(opacity));
         ui.shapes.effect(Effect {
             opacity,
             ..Effect::NONE

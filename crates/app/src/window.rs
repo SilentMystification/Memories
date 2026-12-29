@@ -116,6 +116,7 @@ struct OpenWindow {
     shift: bool,
     /// Control, or Command on a Mac.
     control: bool,
+    alt: bool,
     /// The system was told that text is wanted.
     typing: bool,
     /// The mouse pointer is hidden, because a slideshow runs.
@@ -688,6 +689,15 @@ impl App {
                         running.shared.report_problem(&text);
                     }
                 }
+                Action::Paste => match platform::paste() {
+                    Ok(text) => {
+                        running.input(id, Input::Paste(text), self.start.elapsed().as_secs_f64())
+                    }
+                    Err(error) => {
+                        let text = format!("There is no text to paste: {error}");
+                        running.shared.report_problem(&text);
+                    }
+                },
                 Action::CopyFiles(files, said) => match platform::copy_files(&files) {
                     Ok(()) => {
                         if let Some(open) = running.window(id) {
@@ -1182,6 +1192,7 @@ impl Running {
             cursor: [0.0; 2],
             shift: false,
             control: false,
+            alt: false,
             typing: false,
             bare: false,
             light: None,
@@ -1983,6 +1994,7 @@ impl ApplicationHandler<UserEvent> for App {
                 let state = modifiers.state();
                 open.shift = state.shift_key();
                 open.control = state.control_key() || state.super_key();
+                open.alt = state.alt_key();
                 let (shift, control) = (open.shift, open.control);
                 running.input(id, Input::TurnKey(state.alt_key()), now);
                 Input::Modifiers { shift, control }
@@ -1990,7 +2002,10 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::Ime(Ime::Commit(text)) if open.viewer().wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 // While a name is typed, letters are letters.
-                let typed = event.text.as_ref().filter(|_| typing);
+                // Not with control, where Windows still tells the letter. But with the right
+                // Alt key, which is both on many keyboards and types signs.
+                let letter = !open.control || open.alt;
+                let typed = event.text.as_ref().filter(|_| typing && letter);
                 let letters = typed.filter(|text| !text.chars().any(char::is_control));
                 if let Some(text) = letters {
                     return running.input(id, Input::Text(text.to_string()), now);
@@ -2001,8 +2016,8 @@ impl ApplicationHandler<UserEvent> for App {
                     key(&event.logical_key, open.shift)
                 };
                 match found {
-                    Some(key) => Input::Key(key),
-                    None => return,
+                    Some(key) if !event.repeat || memories_ui::repeats(key) => Input::Key(key),
+                    _ => return,
                 }
             }
             _ => return,

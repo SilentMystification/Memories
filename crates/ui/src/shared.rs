@@ -116,6 +116,8 @@ pub struct Shared {
     /// The engine has told what the user prefers.
     preferences_known: bool,
     of_bursts: HashSet<ViewId>,
+    /// Windows that were opened for one photo, with the others around it.
+    begins_at: HashMap<ViewId, PhotoId>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
     /// The same for the one that reads text.
@@ -220,6 +222,7 @@ impl Shared {
             frame_modes: [true; 2],
             preferences_known: false,
             of_bursts: HashSet::new(),
+            begins_at: HashMap::new(),
             face_model: None,
             old_dates: [0; 2],
             text_model: None,
@@ -430,6 +433,12 @@ impl Shared {
     pub fn take_system_notices(&mut self) -> Vec<SystemNotice> {
         self.notices
             .take_outbox(self.preferences.notices && self.preferences.system_notices)
+    }
+
+    /// For tests: where the newest notice is.
+    #[doc(hidden)]
+    pub fn notice_rect(&self) -> Option<crate::Rect> {
+        self.notices.newest()
     }
 
     /// What the user is being told, oldest first.
@@ -759,7 +768,7 @@ impl Shared {
             self.engine.save_profile();
         } else {
             memories_profile::start();
-            let note = "Do what is slow. Then press Shift+F4, or the switch in the settings.";
+            let note = "Do what is slow. Then press Shift+F3, or the switch in the settings.";
             self.notices
                 .confirm_with("Recording the speed", note.into());
         }
@@ -805,6 +814,15 @@ impl Shared {
     /// The group of the user that a window was opened for.
     pub(crate) fn bound(&self, view: ViewId) -> Option<u32> {
         self.bound.get(&view).copied()
+    }
+
+    /// The view that was made last begins with this photo.
+    pub(crate) fn begin_at(&mut self, photo: PhotoId) {
+        self.begins_at.insert(self.last_view, photo);
+    }
+
+    pub(crate) fn beginning(&self, view: ViewId) -> Option<PhotoId> {
+        self.begins_at.get(&view).copied()
     }
 
     /// The view that was made last shows all shots of a burst.
@@ -912,6 +930,9 @@ impl Shared {
                     }
                 }
                 Event::Located(photo, path, has_raw) => {
+                    if let Some(name) = path.file_name() {
+                        self.notices.name_photo(photo, &name.to_string_lossy());
+                    }
                     for window in windows.iter_mut() {
                         window.located(photo, &path, has_raw);
                     }

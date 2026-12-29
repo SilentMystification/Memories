@@ -8,9 +8,9 @@ use std::collections::HashSet;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Way {
     /// A line around them.
-    #[default]
     Around,
     /// A rectangle over them.
+    #[default]
     Rectangle,
     /// Painting over them.
     Brush,
@@ -20,6 +20,21 @@ pub enum Way {
 
 impl Way {
     pub const ALL: [Self; 4] = [Self::Around, Self::Rectangle, Self::Brush, Self::Groups];
+
+    /// For the settings of the library.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Around => "around",
+            Self::Rectangle => "rectangle",
+            Self::Brush => "brush",
+            Self::Groups => "groups",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Self {
+        let known = Self::ALL.into_iter().find(|way| way.name() == name);
+        known.unwrap_or_default()
+    }
 
     /// What to do, for the user.
     pub fn text(self) -> &'static str {

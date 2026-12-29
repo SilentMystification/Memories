@@ -33,6 +33,7 @@ use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
 use memories_ui::Rect;
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, Viewer,
+    TYPING_REST,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -244,6 +245,13 @@ impl Test {
         self.viewer.input(&mut self.shared, input);
     }
 
+    /// Whoever waits for something types nothing.
+    fn stop_typing(&mut self) {
+        if self.viewer.is_typing() {
+            self.now += TYPING_REST;
+        }
+    }
+
     fn frame(&mut self) -> bool {
         self.now += self.step;
         let view = self.texture.create_view(&Default::default());
@@ -264,6 +272,7 @@ impl Test {
     }
 
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        self.stop_typing();
         let start = Instant::now();
         // Shorter while one works on a test.
         let most = std::env::var("MEMORIES_WAIT").ok();
@@ -287,6 +296,7 @@ impl Test {
 
     /// Until nothing moves or loads any more.
     fn rest(&mut self) {
+        self.stop_typing();
         let mut quiet = 0;
         let step = self.step;
         // What moves gets there in fewer frames. What waits for a time sees no other one.

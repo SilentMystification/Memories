@@ -107,7 +107,8 @@ impl Viewer {
             }
             Key::Search if self.is_main() => self.open_search(),
             Key::Select if self.choosing.active => self.choosing.stop(),
-            Key::Select => self.choosing.active = !self.is_single(),
+            Key::Select if self.is_single() => self.choosing.active = false,
+            Key::Select => self.start_choosing(shared),
             Key::SelectAll if !self.is_single() => self.choose_all(),
             Key::Invert if !self.is_single() => self.choosing.invert(&self.scene),
             Key::SelectAll | Key::Invert => {}
@@ -151,6 +152,7 @@ impl Viewer {
             Key::Slides => self.start_usual_show(shared),
             Key::Random if !self.is_single() => self.open_random(None),
             Key::Random => {}
+            Key::RandomBack => self.random_back(),
             Key::Map if !self.is_single() => self.open_map_at_photo(shared),
             Key::Map => {}
             Key::Sort if !self.is_single() => self.open_usual_sorter(),
@@ -189,7 +191,7 @@ impl Viewer {
                 self.actions.push(Action::SelectTab(next));
             }
             Key::CloseTab if !self.is_main() => self.actions.push(Action::CloseWindow),
-            Key::Digit(1..) | Key::Backspace | Key::EraseWord => {}
+            Key::Digit(1..) | Key::Backspace | Key::EraseWord | Key::Cut => {}
             Key::NextTab(_) | Key::CloseTab => {}
             Key::Home | Key::Digit(0) => {
                 (self.focused, self.selected) = (None, None);
@@ -209,7 +211,7 @@ impl Viewer {
             Key::Escape if self.timeline.is_marked() => self.timeline.clear(),
             // Back to everything.
             Key::Escape if !self.scene.search.is_empty() && self.shows_all() => {
-                shared.engine.search("");
+                self.search_for(shared, "");
                 self.cleared_search = true;
             }
             Key::Escape if !self.is_main() && self.shows_all() => {

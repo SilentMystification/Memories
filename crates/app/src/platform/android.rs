@@ -408,6 +408,61 @@ pub fn copy(text: String) -> Result<(), String> {
     copied.ok_or_else(|| "Android refused".into())
 }
 
+/// The text that was copied last, here or in another app.
+pub fn paste() -> Result<String, String> {
+    let pasted = with_activity(|env, activity| {
+        let service: JString = env.new_string("clipboard")?;
+        let clipboard = env
+            .call_method(
+                activity,
+                jni_str!("getSystemService"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        let clip = env
+            .call_method(
+                &clipboard,
+                jni_str!("getPrimaryClip"),
+                jni_sig!("()Landroid/content/ClipData;"),
+                &[],
+            )?
+            .l()?;
+        if clip.is_null() {
+            return Ok(String::new());
+        }
+        let item = env
+            .call_method(
+                &clip,
+                jni_str!("getItemAt"),
+                jni_sig!("(I)Landroid/content/ClipData$Item;"),
+                &[JValue::Int(0)],
+            )?
+            .l()?;
+        let text = env
+            .call_method(
+                &item,
+                jni_str!("coerceToText"),
+                jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+                &[JValue::Object(activity)],
+            )?
+            .l()?;
+        if text.is_null() {
+            return Ok(String::new());
+        }
+        let text = env
+            .call_method(
+                &text,
+                jni_str!("toString"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        env.cast_local::<JString>(text)?.try_to_string(env)
+    });
+    pasted.ok_or_else(|| "Android refused".into())
+}
+
 pub fn copy_files(_: &[std::path::PathBuf]) -> Result<(), String> {
     Err("not on this device".into())
 }

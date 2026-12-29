@@ -16,7 +16,7 @@ pub fn run(
     dropped: Vec<PathBuf>,
     file: &Path,
     [width, height]: [u32; 2],
-    keys: &[Key],
+    (search, keys): (&str, &[Key]),
 ) -> Result<(), String> {
     let gpu = Gpu::all().into_iter().next().ok_or("no GPU found")?;
     // Rows of a copied texture are padded to 256 bytes.
@@ -78,6 +78,12 @@ pub fn run(
     settle(&mut shared, &mut viewer)?;
     viewer.dropped(dropped);
     settle(&mut shared, &mut viewer)?;
+    if !search.is_empty() {
+        for input in [Input::Key(Key::Search), Input::Text(search.into())] {
+            viewer.input(&mut shared, input);
+            settle(&mut shared, &mut viewer)?;
+        }
+    }
     for key in keys {
         viewer.input(&mut shared, Input::Key(*key));
         settle(&mut shared, &mut viewer)?;

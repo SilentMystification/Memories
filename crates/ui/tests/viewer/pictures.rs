@@ -237,7 +237,8 @@ fn each_eye_sees_its_own_picture() {
         all.push((same, apart));
         test.open(both);
         test.until("the control", |t| t.viewer.target_rect(EYES).is_some());
-        apart > 60.0 && same < apart / 8.0
+        // The other eye would be as far from it as both are from each other.
+        apart > 60.0 && same < apart / 4.0
     });
     assert!(right, "{all:?}");
 }

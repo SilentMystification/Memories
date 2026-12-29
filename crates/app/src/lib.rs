@@ -32,6 +32,7 @@ Folders given here are added to the library.
                       for ui.perfetto.dev
   --screenshot FILE   Draw one PNG without a window, then quit
   --size WxH          Size of the screenshot (default 1280x800)
+  --search TEXT       Type this into the search before the screenshot
   --keys LIST         Keys to press before the screenshot, separated by commas:
                       enter, escape, home, plus, minus, left, right, up, down,
                       tab, menu, settings, duplicates, debug, search, help,
@@ -48,6 +49,7 @@ struct Arguments {
     log: Levels,
     size: Option<[u32; 2]>,
     keys: Vec<Key>,
+    search: String,
     one_window: bool,
 }
 
@@ -109,6 +111,7 @@ fn parse(mut arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<Argu
                     .filter(|size| size.iter().all(|side| (1..=8192).contains(side)));
                 out.size = Some(size.ok_or("--size must look like 1280x800")?);
             }
+            "--search" => out.search = value()?.to_string_lossy().into_owned(),
             "--one-window" => out.one_window = true,
             "--keys" => {
                 for name in value()?.to_string_lossy().split(',') {
@@ -170,7 +173,7 @@ fn run() -> Result<(), String> {
     };
     memories_profile::start();
     let result = open(arguments);
-    // Shift+F4 may have ended and saved it.
+    // Shift+F3 may have ended and saved it.
     if memories_profile::is_on() {
         memories_profile::stop();
         let saved = memories_profile::collect().save_as(&file);
@@ -215,7 +218,7 @@ fn open(arguments: Arguments) -> Result<(), String> {
             arguments.dropped,
             file,
             arguments.size.unwrap_or([1280, 800]),
-            &arguments.keys,
+            (&arguments.search, &arguments.keys),
         ),
         None => window::run(
             claimed(data_dir, missing, usual),
@@ -275,6 +278,8 @@ mod tests {
         assert_eq!(a.size, Some([300, 200]));
         assert_eq!(a.keys, [Key::Enter, Key::Tab(false), Key::Debug]);
         assert!(a.folders[0].is_absolute() && a.folders[0].ends_with("photos"));
+        let a = arguments(&["--search", "has(person)"]).unwrap();
+        assert_eq!(a.search, "has(person)");
         let a = arguments(&["--profile", "speed.json"]).unwrap();
         assert_eq!(a.profile, Some("speed.json".into()));
         let a = arguments(&["--log", "warn", "--log-file", "TRACE"]).unwrap();

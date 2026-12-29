@@ -24,6 +24,20 @@ mod activity;
 
 pub use activity::Activity;
 
+// How long notifications take. Everything else, also the tests, follows from these.
+
+/// Seconds to appear, and to disappear.
+const OPENING: f64 = 0.12;
+const CLOSING: f64 = 0.16;
+/// Seconds that a card is in view before it goes to the shelf.
+const READING_TIME: f64 = 5.0;
+/// The last of these, in which it fades out, unless the mouse comes to it.
+const FADING: f64 = 1.2;
+/// Without a touch or a move for this long, nobody is taken to be there.
+const AWAY: f64 = 5.0;
+/// Seconds to go up into the shelf.
+const MERGE: f64 = 0.3;
+
 /// Logical pixels.
 const WIDTH: f32 = 360.0;
 /// With less room, cards wait until there is more.
@@ -37,15 +51,6 @@ const NEVER: &str = "Never show again";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
 const NOTE_LINES: usize = 5;
-/// Seconds to appear, and to disappear.
-const OPENING: f64 = 0.24;
-const CLOSING: f64 = 0.16;
-/// Seconds that a card is in view before it goes to the shelf.
-const READING_TIME: f64 = 10.0;
-/// Without a touch or a move for this long, nobody is taken to be there.
-const AWAY: f64 = 5.0;
-/// Seconds to go up into the shelf.
-const MERGE: f64 = 0.3;
 /// More cards than this are not in view by themselves. Older ones go to the shelf at once.
 /// Critical ones and questions are beside this.
 const AT_ONCE: usize = 3;
@@ -346,7 +351,20 @@ impl Card {
 
     fn is_counting(&self) -> bool {
         let there = !self.closing && !self.shelved && !self.leaving;
-        self.visible && there && self.notice.kind != Kind::Critical
+        self.visible && there && !self.stays()
+    }
+
+    /// Until the user has said something about it.
+    fn stays(&self) -> bool {
+        matches!(self.notice.kind, Kind::Critical | Kind::Question)
+    }
+
+    /// How much can be seen of it while its time runs out.
+    fn fading(&self) -> f32 {
+        match self.shelved || self.stays() {
+            true => 1.0,
+            false => ease((self.left / FADING).clamp(0.0, 1.0) as f32),
+        }
     }
 
     /// Goes to the shelf, with a movement if it has been seen.
@@ -501,6 +519,12 @@ impl Notices {
     /// The user has done something, so is there.
     pub fn used(&mut self) {
         self.idle = 0.0;
+    }
+
+    /// For tests: where the newest card in view is.
+    pub fn newest(&self) -> Option<Rect> {
+        let shown = |card: &&Card| card.visible && !card.closing && !card.shelved;
+        self.cards.iter().rev().find(shown).map(|card| card.rect)
     }
 
     /// The pointer is on the open shelf.
@@ -817,6 +841,19 @@ impl Notices {
         }
     }
 
+    /// Says which file it is in what was confirmed about this photo.
+    pub fn name_photo(&mut self, photo: PhotoId, name: &str) {
+        let of = |card: &&mut Card| {
+            card.topic == Topic::Change && card.more == Some(Offer::Photo(photo))
+        };
+        for card in self.cards.iter_mut().filter(of) {
+            if card.notice.note.is_empty() {
+                card.notice.note = name.to_owned();
+                self.changed = true;
+            }
+        }
+    }
+
     pub fn confirm_with(&mut self, title: &str, note: String) {
         self.done(Topic::Change, Kind::Success, title, note, false, None);
     }
@@ -965,21 +1002,26 @@ impl Notices {
         self.told &= !self.active;
         self.idle += seconds;
         // Nothing goes away while the user reads or aims at it, or is not there.
-        let held = !self.active
-            || self.idle >= AWAY
-            || self.cards.iter().any(|card| {
-                let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
-                let used = [interaction.pressed, interaction.focus];
-                let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
-                let used = used.iter().any(|id| own.contains(id));
-                card.visible && (hovered || used)
-            });
+        let is_used = |card: &Card| {
+            let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
+            let used = [interaction.pressed, interaction.focus];
+            let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
+            let used = used.iter().any(|id| own.contains(id));
+            card.visible && (hovered || used)
+        };
+        let held = !self.active || self.cards.iter().any(is_used);
+        let away = self.idle >= AWAY;
         self.scroll.update(seconds);
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
         let mut expired = Vec::new();
         for card in &mut self.cards {
             card.copied = (card.copied + seconds).min(COPIED);
-            if card.is_counting() && !held {
+            // It comes back, with time to read it.
+            if card.is_counting() && card.left < READING_TIME / 2.0 && is_used(card) {
+                card.left = READING_TIME / 2.0;
+            }
+            // What has begun to fade does not stay half visible.
+            if card.is_counting() && !held && (!away || card.left < FADING) {
                 // A frame after a long rest does not count for all of it.
                 card.left -= seconds.min(0.1);
                 if card.left <= 0.0 {
@@ -1038,6 +1080,7 @@ impl Notices {
                 // What has no room does not move visibly.
                 card.closing
                     || card.leaving
+                    || self.active && card.is_counting() && card.left < FADING
                     || card.visible
                         && (card.shown != card.goal() || card.height[0] != card.height[1])
             })
@@ -1122,7 +1165,7 @@ impl Notices {
                 ui.shapes.effect(Effect {
                     origin: [rect.x + rect.w, rect.y],
                     scale: (0.85 + 0.15 * shown) * (1.0 - 0.3 * away),
-                    opacity: shown * (1.0 - away),
+                    opacity: shown * (1.0 - away) * card.fading(),
                     turn: 0.0,
                 });
                 draw_card(ui, card, rect, count, None, &mut out);
@@ -1387,6 +1430,20 @@ fn draw_card(
         Some(Offer::Find(_) | Offer::Photo(_)) if !stacked => file_named(&card.notice.note),
         _ => None,
     };
+    // One without a button for it leads to its photo wherever it is pressed.
+    let whole = !stacked && crossed && matches!(card.more, Some(Offer::Photo(_)));
+    if whole {
+        let place = Rect {
+            w: rect.w - 2.0 * TARGET * s,
+            ..rect
+        };
+        let (clicked, reaction) = ui.target(card.id + LINK, place);
+        let light = alpha(theme.ink, 0.05 * reaction.clamp(0.0, 1.0));
+        ui.shapes.rounded(rect, 14.0 * s, light);
+        if clicked {
+            out.pressed = card.more.clone();
+        }
+    }
     for (i, line) in lines.iter().enumerate() {
         let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
         ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
@@ -1401,7 +1458,7 @@ fn draw_card(
         ui.shapes.clip(view);
         let tall = TARGET * s;
         let place = Rect::new(text_x + before, line_y - tall / 2.0, wide.max(tall), tall);
-        if ui.target(card.id + LINK, place).0 {
+        if !whole && ui.target(card.id + LINK, place).0 {
             out.pressed = card.more.clone();
         }
         ui.shapes.clip(Some(within(rect, view)));
@@ -1877,6 +1934,9 @@ mod tests {
         assert_eq!(told[0].note, "Three");
     }
 
+    /// Enough for whatever goes away by itself.
+    const LONG_AFTER: f64 = 10.0 * (READING_TIME + AWAY);
+
     /// As if all that is not in the shelf had been drawn, for so many seconds.
     fn pass(notices: &mut Notices, seconds: f64, there: bool) {
         for _ in 0..(seconds * 20.0).round() as usize {
@@ -1906,13 +1966,13 @@ mod tests {
     }
 
     #[test]
-    fn a_card_goes_to_the_shelf_after_ten_seconds_with_somebody_there() {
+    fn a_card_goes_to_the_shelf_when_it_has_been_read() {
         let mut notices = Notices::default();
         result(&mut notices, "Done");
         notices.problem("Broken");
-        pass(&mut notices, 9.0, true);
+        pass(&mut notices, READING_TIME / 2.0, true);
         assert_eq!((in_view(&mut notices), shelved(&notices)), (2, 0));
-        pass(&mut notices, 2.0, true);
+        pass(&mut notices, READING_TIME, true);
         assert_eq!((in_view(&mut notices), shelved(&notices)), (0, 2));
         assert_eq!(notices.unseen(Kind::Success), 1);
         assert_eq!(notices.unseen(Kind::Error), 1);
@@ -1921,19 +1981,35 @@ mod tests {
     }
 
     #[test]
+    fn a_question_stays_until_it_is_answered() {
+        let mut notices = Notices::default();
+        let camera = Camera {
+            id: "a".into(),
+            name: "Card".into(),
+            folders: Vec::new(),
+        };
+        notices.camera(camera, 1);
+        pass(&mut notices, LONG_AFTER, true);
+        assert_eq!(in_view(&mut notices), 1);
+        notices.camera_gone("a");
+        assert_eq!(in_view(&mut notices), 0);
+    }
+
+    #[test]
     fn cards_wait_while_nobody_is_there() {
         let mut notices = Notices::default();
         result(&mut notices, "Done");
         // In the background, however much the pointer moves.
         notices.active = false;
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         assert_eq!(in_view(&mut notices), 1);
         // In front, but left alone.
+        pass(&mut notices, AWAY, false);
         notices.active = true;
-        pass(&mut notices, 60.0, false);
+        pass(&mut notices, LONG_AFTER, false);
         assert_eq!(in_view(&mut notices), 1);
         assert!(!notices.is_waiting(), "no frames are drawn for nobody");
-        pass(&mut notices, 11.0, true);
+        pass(&mut notices, READING_TIME * 1.5, true);
         assert_eq!(in_view(&mut notices), 0);
     }
 
@@ -1954,7 +2030,7 @@ mod tests {
             ..Default::default()
         };
         activity.brought(Bring::Copy, &nothing, &mut notices);
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         let left: Vec<Kind> = notices
             .cards
             .iter()
@@ -2003,7 +2079,7 @@ mod tests {
             ..Default::default()
         };
         activity.brought(Bring::Gather, &partly, &mut notices);
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         let critical = |notices: &Notices| {
             let cards = notices.cards.iter().filter(|card| !card.shelved);
             cards.filter(|c| c.notice.kind == Kind::Critical).count()
@@ -2113,6 +2189,35 @@ mod named {
         notices.problem("IMG_1.jpg cannot be read");
         let find = Some(Offer::Find("IMG_1.jpg".into()));
         assert_eq!(notices.cards[0].more, find);
+    }
+
+    /// It fades at the end of its time, unless the mouse comes to it.
+    #[test]
+    fn a_card_fades_out_and_comes_back_under_the_mouse() {
+        let mut notices = Notices {
+            active: true,
+            ..Notices::default()
+        };
+        notices.confirm_photo("Photo added to Rome", PhotoId(7));
+        notices.name_photo(PhotoId(7), "a.jpg");
+        assert_eq!(notices.cards[0].notice.note, "a.jpg");
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        (notices.cards[0].visible, notices.cards[0].rect) = (true, rect);
+        let mut hand = Interaction::default();
+        while notices.cards[0].left > FADING / 2.0 {
+            notices.used();
+            notices.update(0.05, &hand);
+        }
+        assert!(notices.cards[0].fading() < 1.0 && notices.is_moving());
+        hand.hover = Some([50.0, 25.0]);
+        notices.update(0.05, &hand);
+        assert_eq!(notices.cards[0].fading(), 1.0);
+        hand.hover = None;
+        for _ in 0..(2.0 * READING_TIME / 0.05) as usize {
+            notices.used();
+            notices.update(0.05, &hand);
+        }
+        assert!(notices.cards[0].shelved);
     }
 
     #[test]

@@ -263,7 +263,12 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
         );
         // News about the photo before may lie above the question.
         let mut cards = NOTICES..NOTICES + 40;
-        let card = cards.find(|card| test.there(card + ONCE)).unwrap();
+        let card = cards.find(|card| test.there(card + ONCE));
+        let card = card.unwrap_or_else(|| {
+            let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();
+            let notices: Vec<_> = test.shared.notices().collect();
+            panic!("no question {id} in {all:?}, {notices:?}")
+        });
         for button in [ONCE, ALWAYS, IGNORE] {
             let rect = test.viewer.target_rect(card + button).unwrap_or_else(|| {
                 let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();

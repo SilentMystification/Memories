@@ -3,13 +3,24 @@
 use super::*;
 
 impl Viewer {
-    /// How much may be seen of what is going on: less as a photo comes to fill the window, and
+    /// How much may be seen of what is going on, and of the filter: less as a photo comes to fill the window, and
     /// nothing closer than that.
-    pub(super) fn sight_of_workers(&self) -> Option<f32> {
+    pub(super) fn sight_beside_photo(&self) -> Option<f32> {
         let photo = self.focused.or_else(|| self.looked_at());
         // Without one in the middle, as between photos that are very close, a usual one counts.
         let [w, h] = photo.map_or([0.83; 2], |index| self.size_of(index));
         workers::sight((self.camera.view.zoom / self.camera.fit(w, h)) as f32)
+    }
+
+    /// How much can be seen of the filter, for tests.
+    pub fn sight_of_filter(&self) -> f32 {
+        self.veil.clear()
+    }
+
+    /// How much can be seen of the text about a photo: all of it around the size of a
+    /// thumbnail, and less both closer and farther away.
+    pub fn sight_of_photo_text(&self) -> f32 {
+        self.photo_veil.clear() * self.badges_shown()
     }
 
     /// The photo in the middle, if it is as large as an open one, however the user got there.

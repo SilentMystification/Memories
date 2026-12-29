@@ -1,4 +1,5 @@
 use super::*;
+use crate::slideshow::{SLIDE_BACK, SLIDE_NEXT, SLIDE_PAUSE};
 
 /// Identifiers from menu.rs, for a photo inside a group.
 pub(crate) const MENU_PHOTO: u64 = 910;
@@ -68,7 +69,7 @@ fn photos_and_groups_open_in_windows_of_their_own() {
     let Some(mut test) = Test::new() else { return };
     let at = test.viewer.photo_position(2);
     let photo = test.viewer.scene().photo_id(2);
-    for (entry, count) in [(MENU_PHOTO_WINDOW, 1), (MENU_GROUP_WINDOW, 9)] {
+    for (entry, count) in [(MENU_PHOTO_WINDOW, 9), (MENU_GROUP_WINDOW, 9)] {
         test.input(Input::Secondary(at));
         test.frame();
         let position = test.center(entry);
@@ -89,11 +90,54 @@ fn photos_and_groups_open_in_windows_of_their_own() {
     }
     test.rest();
     let single = &mut test.windows[0];
-    assert_eq!(single.scene().photo_id(0), photo);
-    // It fills the window at once, and has no controls of the library.
-    assert_eq!(single.focused(), Some(0));
+    // It fills the window at once, with the others behind it, and has no controls of the library.
+    let open = |own: &Viewer| own.focused().map(|index| own.scene().photo_id(index));
+    assert_eq!(open(single), Some(photo));
     assert!(single.target_rect(SETTINGS).is_none());
-    // Escape closes it, because there is nothing further out.
+    // The controls are those of a slideshow, which begins here and leaves the photo that it has
+    // come to.
+    let press = |test: &mut Test, id: u64| {
+        let single = &mut test.windows[0];
+        single.input(&mut test.shared, Input::Move(Mouse, 7, [300.0, 200.0]));
+        test.step = 0.05;
+        for _ in 0..20 {
+            test.frame();
+        }
+        let single = &mut test.windows[0];
+        let at = single.target_rect(id).unwrap().center();
+        single.input(&mut test.shared, Input::Down(Mouse, 7, at));
+        single.input(&mut test.shared, Input::Up(Mouse, 7, at));
+        for _ in 0..20 {
+            test.frame();
+        }
+    };
+    press(&mut test, SLIDE_PAUSE);
+    assert_eq!(test.windows[0].slide(), Some(photo));
+    press(&mut test, SLIDE_NEXT);
+    let next = test.windows[0].slide();
+    assert!(next.is_some() && next != Some(photo));
+    press(&mut test, SLIDE_PAUSE);
+    assert_eq!(
+        (test.windows[0].slide(), open(&test.windows[0])),
+        (None, next)
+    );
+    press(&mut test, SLIDE_BACK);
+    assert_eq!(open(&test.windows[0]), Some(photo));
+    test.step = 1.0 / 1000.0;
+    let single = &mut test.windows[0];
+    // The menu of the photo is there wherever one clicks, also beside it.
+    single.input(&mut test.shared, Input::Secondary([1.0, 1.0]));
+    test.rest();
+    let single = &mut test.windows[0];
+    assert!(single.target_rect(ASSIGN_PHOTO).is_some());
+    single.input(&mut test.shared, Input::Key(Key::Escape));
+    test.rest();
+    let single = &mut test.windows[0];
+    // Escape goes out to the others, and then closes it.
+    single.input(&mut test.shared, Input::Key(Key::Escape));
+    test.rest();
+    let single = &mut test.windows[0];
+    assert!(single.focused().is_none() && single.take_actions().is_empty());
     single.input(&mut test.shared, Input::Key(Key::Escape));
     assert_eq!(single.take_actions(), [Action::CloseWindow]);
     let closed = test.windows.remove(0);

@@ -42,7 +42,7 @@ use crate::photos::{
     absent, group_at, nearest_photo, photo_at, stored_size, visible_photos, visit_groups, Base,
     Layer, Look, Place, Plan,
 };
-use crate::picker::{Answer, Deed, Picker, Purpose, Target, WrongClock};
+use crate::picker::{Answer, Deed, InPhotos, Picker, Purpose, Target, WrongClock};
 use crate::pointing::Pointing;
 use crate::promise;
 use crate::prompts::{Prompt, Skip};
@@ -63,6 +63,7 @@ use crate::toolbar::{Tool, Toolbar};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
+use crate::workers::{is_gone, Veil};
 use crate::{video, workers, Point, Rect};
 use memories_engine::{
     face_model, fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup,
@@ -154,6 +155,8 @@ pub enum Action {
     OpenRecent(PathBuf),
     /// Put this text where other programs can paste it.
     Copy(String),
+    /// Answer with [`Input::Paste`], if there is a text.
+    Paste,
     /// The same with files, and what to say then.
     CopyFiles(Vec<PathBuf>, String),
     /// Ask for a folder and pass it to [`Shared::folder_picked`]. With an ID, it
@@ -218,24 +221,37 @@ pub enum Action {
 const MANY: usize = 100;
 const CAN_UNDO: &str = "You can undo it with Ctrl+Z or in the settings";
 
+fn confirm_added(shared: &mut Shared, photos: &[PhotoId], to: &str) {
+    match photos {
+        [photo] => {
+            let title = format!("Photo added to {to}");
+            shared.notices.confirm_photo(&title, *photo);
+            // Its name comes later.
+            shared.engine.locate(*photo);
+        }
+        _ => shared
+            .notices
+            .confirm(&format!("{} photos added to {to}", photos.len())),
+    }
+}
+
 fn do_to(shared: &mut Shared, photos: Vec<PhotoId>, deed: Deed) {
     match deed {
         Deed::Edit(change) => shared.engine.edit(photos, change),
+        Deed::Group(names) => {
+            let all = names.join(", ");
+            confirm_added(shared, &photos, &all);
+            for name in names {
+                shared.engine.assign(photos.clone(), "Group", &name);
+            }
+        }
         Deed::Assign(field, value) => {
             // Stars and the like are seen at once.
             if ["Rating", "Color", fields::FLAG]
                 .iter()
                 .all(|name| field != *name)
             {
-                let what = match photos.len() {
-                    1 => "Photo".to_owned(),
-                    count => format!("{count} photos"),
-                };
-                let title = format!("{what} added to {value}");
-                match photos[..] {
-                    [photo] => shared.notices.confirm_photo(&title, photo),
-                    _ => shared.notices.confirm(&title),
-                }
+                confirm_added(shared, &photos, &value);
             }
             shared.engine.assign(photos, &field, &value);
         }
@@ -251,6 +267,9 @@ const BADGE: f32 = 20.0;
 const BADGES_ON: [f32; 2] = [8.5, 12.0];
 /// A badge that hardly fits on its photo fades in with so many logical pixels of room.
 const FITTING: f32 = 14.0;
+
+/// Seconds without a letter after which the text in the search is searched for.
+pub const TYPING_REST: f64 = 0.5;
 
 /// When a window has to be drawn again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -383,6 +402,13 @@ pub struct Viewer {
     sorter: Option<Sorter>,
     /// A slideshow begins with the first photos.
     show_begins: bool,
+    /// The photo that this window was opened for, until it is there.
+    begins_at: Option<PhotoId>,
+    /// A window for photos and slideshows, with the same controls for both, how long nobody has
+    /// done anything in it, and how much of the controls can be seen.
+    strip: bool,
+    strip_idle: f64,
+    strip_shown: f32,
     /// The group of the user that this window was opened for.
     bound: Option<u32>,
     /// The changes of a photo were copied, see [`Shared::copied`].
@@ -414,6 +440,24 @@ pub struct Viewer {
     selected: Option<usize>,
     /// Photos chosen together. The menu and the keys act on all of them.
     choosing: Choosing,
+    /// A search to be counted, as soon as it is the one that is shown.
+    made: Option<String>,
+    /// The random photos that were opened, the latest last.
+    randoms: Vec<PhotoId>,
+    /// The text in the search that was noted last, and when it is searched for, if it has
+    /// not been yet.
+    typed_search: String,
+    typing: Option<f64>,
+    /// The words of the last one that was counted, until everything is shown again.
+    counted: Option<String>,
+    /// Groups that photos were added to since the question for one was opened.
+    added_to: Vec<String>,
+    /// As the settings have them, for the menu.
+    last_groups: Vec<String>,
+    /// Of the lines that say why not all photos are there.
+    veil: Veil,
+    /// For the text about a photo at the bottom.
+    photo_veil: Veil,
     /// How far the ways to choose have grown out of their button.
     ways_shown: f32,
     /// Shift, and Control or Command, are held down.
@@ -544,6 +588,10 @@ impl Viewer {
             atlas: None,
             sorter: None,
             show_begins: false,
+            begins_at: shared.beginning(id),
+            strip: shared.beginning(id).is_some(),
+            strip_idle: 0.0,
+            strip_shown: 0.0,
             bound: shared.bound(id),
             review_shapes: 0,
             finder: Finder::default(),
@@ -558,6 +606,15 @@ impl Viewer {
             focused: None,
             selected: None,
             choosing: Choosing::default(),
+            made: None,
+            randoms: Vec::new(),
+            typed_search: String::new(),
+            typing: None,
+            counted: None,
+            added_to: Vec::new(),
+            last_groups: Vec::new(),
+            veil: Veil::default(),
+            photo_veil: Veil::default(),
             ways_shown: 0.0,
             held: [false; 2],
             opened_zoom: 0.0,
@@ -953,6 +1010,10 @@ impl Viewer {
             } else {
                 self.camera.show_all();
             }
+            if let Some(photo) = self.begins_at.take() {
+                self.jumping_to = Some(photo);
+                self.arrive_at_photo();
+            }
             if !self.placed {
                 self.camera.jump();
                 self.seen = self.camera.view;
@@ -1037,6 +1098,11 @@ impl Viewer {
         if shared.notices.contains(at) {
             return Some(shared.notices.list());
         }
+        // In front of what it may be a part of.
+        let list = self.picker.as_mut().and_then(|own| own.list_at(at));
+        if list.is_some() {
+            return list;
+        }
         let browsing = self.browsing.as_mut().filter(|own| own.contains(at));
         if let Some(own) = browsing {
             return Some(&mut own.list.scroll);
@@ -1053,6 +1119,12 @@ impl Viewer {
             return None;
         };
         Some(&mut drawer.scroll)
+    }
+
+    /// The pointer is on suggestions that do not all fit.
+    fn over_suggestions(&mut self, at: Point) -> bool {
+        let picker = self.picker.as_mut();
+        picker.is_some_and(|own| own.list_at(at).is_some())
     }
 
     pub fn input(&mut self, shared: &mut Shared, input: Input) {
@@ -1084,6 +1156,7 @@ impl Viewer {
         if let Some(show) = &mut self.show {
             show.stir();
         }
+        self.strip_idle = 0.0;
         match input {
             Input::Down(kind, id, at) => {
                 self.cursor = at;
@@ -1215,6 +1288,17 @@ impl Viewer {
                 self.gesture(shared, Gesture::Twist(self.cursor, by), time);
             }
             Input::TwistEnd => self.end_turn(),
+            Input::Wheel(at, notches) if self.over_suggestions(at) => {
+                let step = -notches * 60.0 * self.scale;
+                if let Some(list) = self.list_at(shared, at) {
+                    list.scroll_by(step);
+                }
+            }
+            Input::Scroll(_, dy) if self.over_suggestions(self.cursor) => {
+                if let Some(list) = self.list_at(shared, self.cursor) {
+                    list.scroll_by(-dy);
+                }
+            }
             Input::Wheel(at, notches) if self.sorter().is_some() => {
                 let (scene, inside, s) = (self.scene.clone(), self.inside(), self.scale);
                 if let Some(sorter) = self.sorter() {
@@ -1291,13 +1375,18 @@ impl Viewer {
                     self.gesture(shared, Gesture::LongPress(at), time);
                 }
             }
-            Input::Modifiers { shift, control } => self.held = [shift, control],
+            Input::Modifiers { shift, control } => {
+                self.held = [shift, control];
+                if let Some(picker) = &mut self.picker {
+                    picker.several = control;
+                }
+            }
             Input::TurnKey(down) => self.turn_key = down,
             Input::Key(key) if self.dialog.as_ref().is_some_and(Dialog::is_open) => {
                 self.dialog_key(shared, key);
             }
             Input::Key(key) if self.wants_text() && self.picker_key(shared, key) => {
-                self.search_as_typed(shared);
+                self.search_after_typing();
             }
             Input::Key(key) if self.browsing.as_ref().is_some_and(Browser::is_open) => {
                 let mut chosen = None;
@@ -1327,6 +1416,13 @@ impl Viewer {
                 self.stops = Stops::default();
                 self.key(shared, key);
             }
+            Input::Paste(text) => {
+                let known = &self.scene.snapshot.fields;
+                if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
+                    picker.paste(&text, known);
+                }
+                self.search_as_typed(shared);
+            }
             Input::Text(text) => {
                 let known = &self.scene.snapshot.fields;
                 self.typed = true;
@@ -1334,7 +1430,7 @@ impl Viewer {
                     picker.typed_with_keys();
                     picker.typed(&text, known);
                 }
-                self.search_as_typed(shared);
+                self.search_after_typing();
             }
         }
     }
@@ -1393,6 +1489,10 @@ impl Viewer {
 
     /// Zooms in on the photo under the mouse or the closest one, and out around the mouse.
     fn wheel(&mut self, mut at: Point, mut factor: f32, time: f64) {
+        if self.strip && self.show.is_some() {
+            // To look closer at a photo, it has to stay.
+            return self.end_show();
+        }
         if self.is_covered() {
             return;
         }
@@ -1460,6 +1560,7 @@ impl Viewer {
         let seconds = (now - self.now).clamp(0.0, longest);
         self.now = now;
         self.has_copied = shared.copied.is_some();
+        self.search_when_typed(shared);
         if let Some(gesture) = self.gestures.tick(now) {
             self.gesture(shared, gesture, now);
         }
@@ -1558,6 +1659,7 @@ impl Viewer {
             busy |= editor.update(seconds, ready);
         }
         self.editor.take_if(|editor| editor.is_gone());
+        self.count_search(shared);
         let finding = self.picker.as_ref().filter(|picker| picker.is_search());
         self.finder.drawer.open = finding.is_some_and(Picker::is_open);
         busy |= self.finder.drawer.update(seconds);
@@ -1588,9 +1690,16 @@ impl Viewer {
         let step = (seconds / 0.2) as f32;
         self.tabs.shown += (goal - self.tabs.shown).clamp(-step, step);
         busy |= self.tabs.shown != goal;
+        self.strip_idle += seconds;
+        let wanted = self.has_strip() && slideshow::strip_wanted(self.strip_idle);
+        let goal = wanted as u32 as f32;
+        let step = (seconds / 0.2) as f32;
+        self.strip_shown += (goal - self.strip_shown).clamp(-step, step);
+        busy |= self.strip_shown != goal;
         // The cursor of the picker blinks.
         // The next photo of a slideshow comes by time.
-        let waiting = self.picker.is_some() || self.show.is_some();
+        let waiting = self.picker.is_some() || self.show.is_some() || self.typing.is_some();
+        let waiting = waiting || wanted;
         // Zoomed out by hand: it is one of many again, and only selected.
         if !self.is_single() && self.camera.target().zoom < self.opened_zoom / 3.0 {
             self.focused = None;
@@ -1620,7 +1729,7 @@ impl Viewer {
         });
         // Smaller ones could not be told apart.
         let aimed = self.camera.view.zoom * 0.83 >= 10.0 * self.scale as f64;
-        let under = at.filter(|_| aimed && self.menu.is_none());
+        let under = at.filter(|_| aimed && self.menu.is_none() && !self.is_covered());
         let under = under.and_then(|at| self.photo_under(at));
         // During a flight no other one is reached.
         let hovered = under.filter(|_| !moving || under == self.motion.hovered());
@@ -1661,10 +1770,15 @@ impl Viewer {
         }
         self.atlas.take_if(|atlas| atlas.is_gone());
         busy |= self.update_screen(shared, seconds, now, moving);
+        if self.last_groups != shared.preferences.last_groups {
+            self.last_groups.clone_from(&shared.preferences.last_groups);
+        }
+        let (sight, mouse) = (self.sight_beside_photo(), self.interaction.hover);
+        self.veil.update(seconds, sight, mouse);
+        self.photo_veil.update(seconds, sight, mouse);
+        busy |= self.veil.is_moving() || self.photo_veil.is_moving();
         if self.is_main() {
             shared.notices.update(seconds, &self.interaction);
-            let sight = self.sight_of_workers();
-            let mouse = self.interaction.hover;
             let turning = shared.preferences.moves();
             let workers = &mut shared.notices.workers;
             workers.update(seconds, sight, mouse, turning);

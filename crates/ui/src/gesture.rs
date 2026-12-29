@@ -47,10 +47,14 @@ pub enum Key {
     Profile,
     /// Fills the window with any of the photos.
     Random,
+    /// Back to the random photo before.
+    RandomBack,
     /// Removes the last letter.
     Backspace,
     /// Removes the last word.
     EraseWord,
+    /// Copies the text that is being typed, and takes it away.
+    Cut,
     /// Adds the open photo to a group.
     AddToGroup,
     /// Shows the keywords of the open photo.
@@ -131,6 +135,8 @@ pub enum Input {
     TurnKey(bool),
     /// Letters, while [`crate::Viewer::wants_text`] is true.
     Text(String),
+    /// From the clipboard, after [`crate::Action::Paste`].
+    Paste(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1775,6 +1775,7 @@ impl Coordinator {
         let side = !undo as usize;
         let result = match action.change {
             Change::Fields(before, after) => {
+                self.people_due = true;
                 let target = if undo { before } else { after };
                 self.catalog.restore_fields(target).wait()
             }

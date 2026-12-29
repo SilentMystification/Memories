@@ -13,15 +13,21 @@
 //! - `near:rome` is within 30 km, and `near:rome,100` within 100 km.
 //! - `import:12`, `import:12..14`, `import:last`, `import:none` for photos from before imports
 //!   were counted, and a date such as `import:2026-12` for when they came.
+//! - `person:`, `location:`, `device:` and so on without a value are photos that have one, also
+//!   with a field of the user. `!person:` are those that have none.
+//! - The same with brackets: `has(person)` is `person:`, and `person(anna or bert)` looks for
+//!   everything inside of them there.
 //! - `is:` one of [`IS`]. `on this day` is the same as `is:onthisday`.
 
-use crate::habits::Habits;
+use crate::habits::{Habit, Habits};
 use crate::reading::{self, folded};
 use crate::things::Facts;
 use memories_catalog::{fields, Condition, NO_DATE, NO_LOCATION};
 use memories_cluster::{Criterion, Level};
 pub(crate) use memories_core::date::days;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> memories_catalog::Paths;
@@ -54,8 +60,8 @@ const TEXT: [&str; 2] = ["text", "says"];
 const DEEPEST: usize = 20;
 /// More words than this are ignored. Each needs a look at every photo.
 const MOST_TERMS: usize = 40;
-/// Values suggested for the last word.
-const MOST_HINTS: usize = 12;
+/// Values suggested for the last word. The list of them can be scrolled.
+const MOST_HINTS: usize = 60;
 const NEAR_KM: f64 = 30.0;
 const DAY: i64 = 86_400;
 
@@ -81,6 +87,8 @@ enum Term {
     Import(Imported),
     /// What the photo shows, according to a model.
     Shows(String),
+    /// A filter without a value: photos that have any.
+    Has(String),
 }
 
 /// Which photos came into the library.
@@ -284,6 +292,107 @@ fn is_sign(word: &str) -> bool {
     word.chars().all(|c| c.is_ascii_punctuation() && c != '*')
 }
 
+/// The text up to the bracket that closes this one, and what comes after it.
+fn closed(text: &str) -> (&str, &str) {
+    let (mut depth, mut quoted) = (0, false);
+    for (at, c) in text.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '(' if !quoted => depth += 1,
+            ')' if !quoted && depth == 0 => return (&text[..at], &text[at + 1..]),
+            ')' if !quoted => depth -= 1,
+            _ => {}
+        }
+    }
+    // It is still being typed.
+    (text, "")
+}
+
+/// What is inside of `person(...)`. Words beside each other are one name there.
+fn inside(scope: &str, text: &str, depth: usize) -> Vec<Token> {
+    fn end(scope: &str, words: &mut Vec<&str>, out: &mut Vec<Token>) {
+        let words = std::mem::take(words);
+        if scope == "has" {
+            let kinds = words
+                .into_iter()
+                .map(|word| plain(word.trim_end_matches(':')));
+            out.extend(kinds.map(|kind| Token::Term(Term::Has(kind))));
+        } else if !words.is_empty() {
+            out.push(Token::Term(term(scope, &words.join(" "), false)));
+        }
+    }
+    let small = text.to_lowercase();
+    // "near(new york, 50km)" is one place.
+    if scope == "near" {
+        let place = small.replace('"', "");
+        let mut out = Vec::new();
+        if !place.trim().is_empty() {
+            out.push(Token::Term(term(scope, place.trim(), false)));
+        }
+        return out;
+    }
+    let mut out = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    let mut rest = small.trim_start();
+    while let Some(first) = rest.chars().next() {
+        let after = &rest[first.len_utf8()..];
+        match first {
+            '|' | ',' => {
+                end(scope, &mut words, &mut out);
+                out.push(Token::Or);
+                rest = after;
+            }
+            '!' | '-' => {
+                end(scope, &mut words, &mut out);
+                out.push(Token::Not);
+                rest = after;
+            }
+            '(' => {
+                end(scope, &mut words, &mut out);
+                let (own, next) = closed(after);
+                if depth < DEEPEST {
+                    out.push(Token::Open);
+                    out.extend(inside(scope, own, depth + 1));
+                    out.push(Token::Close);
+                }
+                rest = next;
+            }
+            ')' => rest = after,
+            '"' => {
+                end(scope, &mut words, &mut out);
+                let (own, next) = after.split_once('"').unwrap_or((after, ""));
+                if !own.trim().is_empty() {
+                    out.push(Token::Term(match scope {
+                        "has" => Term::Has(plain(own.trim())),
+                        _ => term(scope, own.trim(), true),
+                    }));
+                }
+                rest = next;
+            }
+            _ => {
+                let ends = |c: char| c.is_whitespace() || "|,()\"".contains(c);
+                let (word, next) = rest.split_at(rest.find(ends).unwrap_or(rest.len()));
+                match word {
+                    "or" => {
+                        end(scope, &mut words, &mut out);
+                        out.push(Token::Or);
+                    }
+                    "and" => end(scope, &mut words, &mut out),
+                    "not" => {
+                        end(scope, &mut words, &mut out);
+                        out.push(Token::Not);
+                    }
+                    word => words.push(word),
+                }
+                rest = next;
+            }
+        }
+        rest = rest.trim_start();
+    }
+    end(scope, &mut words, &mut out);
+    out
+}
+
 /// Splits `camera:"EOS R5"` into what is before the quotes, inside, and after.
 fn tokens(text: &str) -> Vec<Token> {
     let mut out: Vec<Token> = Vec::new();
@@ -327,6 +436,21 @@ fn tokens(text: &str) -> Vec<Token> {
             (&inside[..end], inside.get(end + 1..).unwrap_or(""))
         });
         let number = last_number.take();
+        // "person(anna or bert)", but not "or(...)".
+        if let Some(own) = after.strip_prefix('(') {
+            let scope = before.trim_end_matches(':').to_lowercase();
+            let is_name = scope.starts_with(char::is_alphabetic)
+                && scope.chars().all(char::is_alphanumeric)
+                && !["and", "or", "not"].contains(&scope.as_str());
+            if is_name {
+                let (own, next) = closed(own);
+                out.push(Token::Open);
+                out.extend(inside(&scope, own, 0));
+                out.push(Token::Close);
+                rest = next.trim_start();
+                continue;
+            }
+        }
         match quoted {
             Some((inside, after)) if before.is_empty() || before.ends_with(':') => {
                 let scope = before.trim_end_matches(':').to_lowercase();
@@ -371,9 +495,12 @@ fn tokens(text: &str) -> Vec<Token> {
                     Some(at) => (&word[..at], word[at..].trim_start_matches(':')),
                     None => ("", word),
                 };
-                // "camera:" while the rest is still being typed.
-                if !value.is_empty() {
+                if scope == "has" && !value.is_empty() {
+                    out.push(Token::Term(Term::Has(plain(value))));
+                } else if !value.is_empty() {
                     out.push(Token::Term(term(scope, value, false)));
+                } else if !scope.is_empty() {
+                    out.push(Token::Term(Term::Has(plain(scope))));
                 }
             }
         }
@@ -479,7 +606,10 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 46] = [
+const FILTERS: [&str; 49] = [
+    "has",
+    "tag",
+    "tags",
     "shows",
     "text",
     "says",
@@ -727,8 +857,75 @@ struct Search<'a> {
     read: Option<memories_catalog::Paths>,
 }
 
+/// Which rows are the same picture, for counting each of them once.
+#[derive(Default)]
+struct Pictures {
+    /// The best row of each picture, and whether there are others. `None` if it is not shown.
+    /// Empty if every row is a picture of its own.
+    best: Vec<Option<(u32, bool)>>,
+}
+
+impl Pictures {
+    fn of(count: usize, once: &[u32], versions: &HashMap<u32, Vec<u32>>) -> Self {
+        let mut best = vec![None; count];
+        for &row in once {
+            best[row as usize] = Some((row, false));
+        }
+        for (row, all) in versions {
+            for one in all {
+                best[*one as usize] = Some((*row, true));
+            }
+        }
+        Self { best }
+    }
+
+    /// How many pictures belong to each of these.
+    fn count<K: Copy + Eq + Hash>(
+        &self,
+        rows: impl IntoIterator<Item = (K, usize)>,
+    ) -> HashMap<K, u32> {
+        let mut out: HashMap<K, u32> = HashMap::new();
+        let mut seen: HashSet<(K, u32)> = HashSet::new();
+        for (kind, row) in rows {
+            let known = match self.best.is_empty() {
+                true => Some((row as u32, false)),
+                false => self.best[row],
+            };
+            let Some((best, several)) = known else {
+                continue;
+            };
+            if !several || seen.insert((kind, best)) {
+                *out.entry(kind).or_default() += 1;
+            }
+        }
+        out
+    }
+
+    fn count_all(&self, rows: impl IntoIterator<Item = usize>) -> u32 {
+        let counts = self.count(rows.into_iter().map(|row| ((), row)));
+        counts.get(&()).copied().unwrap_or(0)
+    }
+}
+
 /// Finds all photos if nothing was typed.
 pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
+    find_with(facts, files, text, Pictures::default)
+}
+
+/// Counts each picture of the hints once: `once` has a row for each that is shown, and
+/// `versions` all rows of those that have several, the best first.
+pub(crate) fn find_once(
+    facts: Facts,
+    files: Files,
+    text: &str,
+    once: &[u32],
+    versions: &HashMap<u32, Vec<u32>>,
+) -> Found {
+    let count = facts.snapshot.photos.len();
+    find_with(facts, files, text, || Pictures::of(count, once, versions))
+}
+
+fn find_with(facts: Facts, files: Files, text: &str, pictures: impl FnOnce() -> Pictures) -> Found {
     let mut search = Search {
         facts,
         files,
@@ -756,7 +953,7 @@ pub(crate) fn find(facts: Facts, files: Files, text: &str) -> Found {
         }
     });
     let hints = match filter.as_ref().or_else(|| last(&query)).filter(|_| typing) {
-        Some(word) => search.hints(word),
+        Some(word) => search.hints(word, &pictures()),
         None => Vec::new(),
     };
     Found { rows, hints }
@@ -778,6 +975,8 @@ pub struct Example {
 
 /// Most of those that the user has searched for, and of those from the library.
 const MOST_HABITS: usize = 12;
+/// So many of them are the most frequent ones, however long ago they were.
+const MOST_FREQUENT: usize = 3;
 const MOST_EXAMPLES: usize = 24;
 /// Ideas with a narrower one, and how many narrower ones are tried for each.
 const MOST_PAIRS: usize = 6;
@@ -826,6 +1025,82 @@ const IDEA_FILTERS: [(&str, &str); 14] = [
     ("hour:22..4", "At night"),
 ];
 
+/// What photos can have, what it is called if they do, and if they do not.
+const KINDS: [(&str, &str, &str); 9] = [
+    ("person", "Somebody is named", "Nobody is named yet"),
+    ("face", "There is a face", "No face was found"),
+    ("tag", "With a keyword", "Without a keyword"),
+    ("group", "In a group", "In no group"),
+    ("color", "With a color", "Without a color"),
+    ("stars", "With stars", "Without stars"),
+    ("location", "A place is known", "No place is known"),
+    ("note", "With a note", "Without a note"),
+    ("caption", "With a caption", "Without a caption"),
+];
+
+/// What ideas with operations are made of.
+struct Stuff {
+    /// Filters with one of their values, and what that is.
+    scoped: Vec<(String, String, String)>,
+    years: Vec<Part>,
+}
+
+/// Each way in which a search can be put together has its own maker of ideas, so that all of
+/// them are shown at times. A new operation needs one here.
+type Maker = fn(&Stuff, &mut Dice) -> Option<Part>;
+const MAKERS: [Maker; 6] = [
+    // has(person)
+    |_, dice| {
+        let (kind, with, _) = KINDS[dice.roll(KINDS.len())];
+        Some((format!("has({kind})"), with.into()))
+    },
+    // !has(person)
+    |_, dice| {
+        let (kind, _, without) = KINDS[dice.roll(KINDS.len())];
+        Some((format!("!has({kind})"), without.into()))
+    },
+    // person(Anna or Bert)
+    |stuff, dice| {
+        let (filter, [one, other], what) = stuff.two(dice)?;
+        let note = format!("{what}, either of them");
+        Some((format!("{filter}({one} or {other})"), note))
+    },
+    // person(Anna) !person(Bert)
+    |stuff, dice| {
+        let (filter, [one, other], what) = stuff.two(dice)?;
+        let text = format!("{filter}({one}) !{filter}({other})");
+        Some((text, format!("{what}, one without the other")))
+    },
+    // person(Anna) !has(location)
+    |stuff, dice| {
+        let (filter, name, what) = stuff.scoped.get(dice.roll(stuff.scoped.len()))?;
+        let (kind, _, without) = KINDS[dice.roll(KINDS.len())];
+        let note = format!("{what}. {without}");
+        Some((format!("{filter}({name}) !has({kind})"), note))
+    },
+    // (person(Anna) or city(Rome)) 2019
+    |stuff, dice| {
+        let mut one = || stuff.scoped.get(dice.roll(stuff.scoped.len()));
+        let (a, b) = one().zip(one()).filter(|(a, b)| a.0 != b.0)?;
+        let year = &dice.of(&stuff.years)?.0;
+        let text = format!("({}({}) or {}({})) {year}", a.0, a.1, b.0, b.1);
+        Some((text, "Either of them, in one year".into()))
+    },
+];
+
+impl Stuff {
+    /// Two values of the same filter.
+    fn two(&self, dice: &mut Dice) -> Option<(&str, [&str; 2], &str)> {
+        let (filter, one, what) = self.scoped.get(dice.roll(self.scoped.len()))?;
+        let others = self.scoped.iter();
+        let others: Vec<_> = others
+            .filter(|(own, name, _)| own == filter && name != one)
+            .collect();
+        let other = &others.get(dice.roll(others.len()))?.1;
+        Some((filter, [one, other], what))
+    }
+}
+
 /// Filters that narrow down something else.
 const NARROWER: [(&str, &str); 6] = [
     ("is:portrait", "upright"),
@@ -835,6 +1110,42 @@ const NARROWER: [(&str, &str); 6] = [
     ("stars>=3", "with three stars or more"),
     ("weekend", "on a weekend"),
 ];
+
+/// The most frequent searches of the user, and then the latest, in the order of [`Habits`].
+/// Those that find the same photos are one, with the words of the latest. They are only put
+/// together here, not where they are kept: with more photos they may find different ones.
+fn alike(search: &mut Search, shown: &[u32], habits: &Habits) -> Vec<Habit> {
+    let started = std::time::Instant::now();
+    let mut order: Vec<usize> = (0..habits.0.len()).collect();
+    // `habits` begin with the most frequent ones.
+    let latest = order.len().min(MOST_FREQUENT);
+    order[latest..].sort_by_key(|i| Reverse(habits.0[*i].last));
+    let mut sets: HashMap<(usize, u64), Habit> = HashMap::new();
+    for habit in order.into_iter().map(|i| &habits.0[i]) {
+        // The others are looked at only to be counted with these.
+        if sets.len() >= MOST_HABITS && started.elapsed() > LONGEST_TRY {
+            break;
+        }
+        let found = search.run(&parse(&habit.text));
+        let mut hasher = std::hash::DefaultHasher::new();
+        let rows = shown.iter().filter(|row| found[**row as usize]);
+        let count = rows.inspect(|row| row.hash(&mut hasher)).count();
+        if count == 0 {
+            continue;
+        }
+        let same = sets.entry((count, hasher.finish()));
+        same.and_modify(|same| same.join(habit))
+            .or_insert_with(|| habit.clone());
+    }
+    let mut out = Habits(sets.into_values().collect());
+    out.sort();
+    let mut rest = out.0.split_off(out.0.len().min(MOST_FREQUENT));
+    rest.sort_by_key(|habit| Reverse(habit.last));
+    rest.truncate(MOST_HABITS - MOST_FREQUENT);
+    out.0.extend(rest);
+    out.sort();
+    out.0
+}
 
 /// What can be searched for: what the user has searched for before, then what there is much
 /// of in the library, and combinations of it, chosen anew by `seed`. Each of them finds
@@ -855,23 +1166,7 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
         let found = search.run(&parse(text));
         shown.iter().any(|row| found[*row as usize])
     };
-    // The most frequent ones, and then the latest, in the order of `habits`.
-    let mut latest: Vec<usize> = (0..habits.0.len()).collect();
-    latest.sort_by_key(|i| std::cmp::Reverse(habits.0[*i].last));
-    let mut chosen: Vec<usize> = Vec::new();
-    for (order, most) in [((0..habits.0.len()).collect(), 3), (latest, MOST_HABITS)] {
-        let order: Vec<usize> = order;
-        for i in order {
-            if chosen.len() >= most {
-                break;
-            }
-            if !chosen.contains(&i) && finds(&mut search, &habits.0[i].text) {
-                chosen.push(i);
-            }
-        }
-    }
-    chosen.sort_unstable();
-    for habit in chosen.into_iter().map(|i| &habits.0[i]) {
+    for habit in alike(&mut search, &shown, habits) {
         out.push(Example {
             text: habit.text.clone(),
             note: match habit.times {
@@ -900,11 +1195,35 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
     places.sort_unstable();
     places.dedup();
     let places = places.into_iter().filter_map(memories_places::name);
-    subjects.extend(places.map(|place| part(name(place), "A place")));
+    // Within brackets, words beside each other are one name.
+    let within = |name: &str| {
+        let mut words = name.split_whitespace();
+        let link = words.any(|word| ["or", "and", "not"].contains(&&*word.to_lowercase()));
+        let plain = |c: char| c.is_alphanumeric() || c == ' ';
+        match link || !name.chars().all(plain) {
+            true => format!("\"{}\"", name.replace('"', " ")),
+            false => name.to_owned(),
+        }
+    };
+    let mut scoped: Vec<(String, String, String)> = Vec::new();
+    for place in places {
+        subjects.push(part(name(place), "A place"));
+        scoped.push(("city".into(), within(place), "A place".into()));
+    }
     let fields = snapshot.fields.fields.iter();
     for field in fields.filter(|field| !field.exclusive) {
         let values = snapshot.fields.values_of(field.id).into_iter();
-        subjects.extend(values.map(|value| part(name(&value.name), &field.name)));
+        // A name of several words cannot be before a bracket.
+        let filter = match plain(&field.name) {
+            own if own == "keyword" => Some("tag".to_owned()),
+            own => Some(own).filter(|own| own.chars().all(char::is_alphanumeric)),
+        };
+        for value in values {
+            subjects.push(part(name(&value.name), &field.name));
+            if let Some(filter) = &filter {
+                scoped.push((filter.clone(), within(&value.name), field.name.clone()));
+            }
+        }
     }
     let devices = shown.iter().map(|row| photos.device[*row as usize]);
     let mut devices: Vec<u32> = devices
@@ -915,7 +1234,10 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
     let devices = devices
         .into_iter()
         .filter_map(|id| snapshot.device_name(id));
-    subjects.extend(devices.map(|device| part(name(device), "A camera")));
+    for device in devices {
+        subjects.push(part(name(device), "A camera"));
+        scoped.push(("camera".into(), within(device), "A camera".into()));
+    }
     let taken = shown.iter().map(|row| photos.taken[*row as usize]);
     let mut years: Vec<_> = taken
         .filter(|taken| *taken != NO_DATE)
@@ -929,6 +1251,10 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
         .collect();
 
     let mut dice = Dice(seed);
+    let stuff = Stuff {
+        scoped,
+        years: years.clone(),
+    };
     let started = std::time::Instant::now();
     let mut tried: std::collections::HashSet<String> =
         out.iter().map(|other| other.text.to_lowercase()).collect();
@@ -936,8 +1262,10 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
         if out.len() >= known + MOST_EXAMPLES || started.elapsed() > LONGEST_TRY {
             break;
         }
-        // In turn words, and something with a filter.
-        let idea = if attempt % 2 == 0 {
+        // In turn words, something with a filter, and something put together.
+        let idea = if attempt % 3 == 2 {
+            MAKERS[dice.roll(MAKERS.len())](&stuff, &mut dice)
+        } else if attempt % 3 == 0 {
             match dice.roll(4) {
                 0 => dice.of(&subjects).cloned(),
                 1 => dice.of(&years).cloned(),
@@ -1090,12 +1418,31 @@ impl Search<'_> {
                 }
                 out
             }
+            // "!near:" while the rest is still being typed.
+            Query::Not(part) if self.asks_nothing(part) => vec![true; count],
             Query::Not(part) => {
                 let mut out = self.run(part);
                 out.iter_mut().for_each(|found| *found = !*found);
                 out
             }
             Query::Term(term) => self.term(term),
+        }
+    }
+
+    /// People say "tag" for a keyword, unless they have a field with that name.
+    fn meant<'b>(&self, scope: &'b str) -> &'b str {
+        let mut own = self.facts.snapshot.fields.fields.iter();
+        let is_tag = ["tag", "tags"].contains(&scope);
+        match is_tag && !own.any(|field| ["tag", "tags"].contains(&&*plain(&field.name))) {
+            true => "keyword",
+            false => scope,
+        }
+    }
+
+    fn asks_nothing(&mut self, query: &Query) -> bool {
+        match query {
+            Query::Term(Term::Has(kind)) => self.missing(kind).is_none(),
+            _ => false,
         }
     }
 
@@ -1107,11 +1454,19 @@ impl Search<'_> {
         let photos = &self.facts.snapshot.photos;
         match term {
             Term::Word(word) => {
-                let found = self.word(word, false);
-                if found.contains(&true) {
-                    found
-                } else {
-                    self.word(word, true)
+                // What nobody can see is no answer.
+                let missing = &self.facts.snapshot.photos.missing;
+                let some = |found: &[bool]| found.iter().zip(missing).any(|(f, m)| *f && !m);
+                let mut found = self.word(word, false);
+                let folders = self.inner_folders(word);
+                found.iter_mut().zip(folders).for_each(|(a, b)| *a |= b);
+                if some(&found) {
+                    return found;
+                }
+                let offered = self.offered(word);
+                match some(&offered) {
+                    true => offered,
+                    false => self.word(word, true),
                 }
             }
             Term::Taken(from, to) => self.rows(|row| (from..to).contains(&&photos.taken[row])),
@@ -1131,6 +1486,10 @@ impl Search<'_> {
                 self.rows(|row| near(photos.location[row]))
             }
             Term::Is(kind) => self.is(kind),
+            Term::Has(kind) => match self.missing(kind) {
+                Some(missing) => missing.into_iter().map(|missing| !missing).collect(),
+                None => vec![true; self.count()],
+            },
             Term::Shows(words) => {
                 let photos = &self.facts.snapshot.photos;
                 let mut out = vec![false; self.count()];
@@ -1215,15 +1574,7 @@ impl Search<'_> {
             }
             out
         };
-        let without = |field: &dyn Fn(u32) -> bool| {
-            let mut out = vec![true; self.count()];
-            for value in snapshot.fields.values.iter().filter(|v| field(v.field)) {
-                self.facts
-                    .rows(value)
-                    .for_each(|row| out[row as usize] = false);
-            }
-            out
-        };
+        let without = |field: &dyn Fn(u32) -> bool| self.without(field);
         // Without a size, as damaged files are, it is none of them.
         let known = |row: usize| photos.width[row] > 0 && photos.height[row] > 0;
         let shape = |row: usize| match known(row) {
@@ -1270,12 +1621,94 @@ impl Search<'_> {
         })
     }
 
+    /// Photos that have nothing of this kind, which is the name of a filter or of a field.
+    /// `None` if there is no such kind.
+    fn missing(&mut self, kind: &str) -> Option<Vec<bool>> {
+        let kind = self.meant(kind);
+        let snapshot = self.facts.snapshot;
+        let photos = &snapshot.photos;
+        let own = snapshot.fields.fields.iter().find(|field| {
+            let own = plain(&field.name);
+            own == kind || format!("{own}s") == kind
+        });
+        let field = match kind {
+            "star" | "stars" | "rating" => Some(fields::RATING),
+            "people" => {
+                let people = snapshot.fields.fields.iter();
+                let mut people = people.filter(|field| field.name == memories_catalog::PERSON);
+                // Nobody is known yet, so nobody is in any photo.
+                Some(people.next().map_or(0, |field| field.id))
+            }
+            _ => own.map(|field| field.id),
+        };
+        if let Some(field) = field {
+            return Some(self.without(&|other| other == field));
+        }
+        let texts =
+            |texts: &memories_catalog::Texts| self.rows(|row| !texts.contains_key(&photos.id[row]));
+        let level = match kind {
+            "town" => Some(1),
+            "city" => Some(2),
+            "state" => Some(3),
+            "country" => Some(4),
+            "continent" => Some(5),
+            _ => None,
+        };
+        if let Some(level) = level {
+            return Some(
+                self.place_keys()[level]
+                    .iter()
+                    .map(Option::is_none)
+                    .collect(),
+            );
+        }
+        Some(match kind {
+            // The field is there with the first of them.
+            "person" | "keyword" | "keywords" => vec![true; self.count()],
+            "face" | "faces" => {
+                let mut out = vec![true; self.count()];
+                let faces = photos.faces.values().filter(|face| !face.told.ignored);
+                let rows = faces.filter_map(|face| photos.position(face.photo));
+                rows.for_each(|row| out[row] = false);
+                out
+            }
+            "location" | "place" | "gps" => self.rows(|row| photos.location[row] == NO_LOCATION),
+            "date" | "taken" | "year" | "time" | "hour" => {
+                self.rows(|row| photos.taken[row] == NO_DATE)
+            }
+            "camera" | "device" => {
+                self.rows(|row| photos.device[row] == memories_catalog::NO_DEVICE)
+            }
+            "lens" => self.rows(|row| photos.lens[row] == 0),
+            "note" | "notes" => texts(&photos.notes),
+            "caption" | "captions" | "title" => texts(&photos.captions),
+            "origin" => texts(&photos.origins),
+            "text" | "says" => {
+                self.rows(|row| !self.facts.words.pages.contains_key(&photos.id[row]))
+            }
+            "import" | "imports" => self.rows(|row| photos.import[row] == 0),
+            _ => return None,
+        })
+    }
+
+    /// Photos without any value of these fields.
+    fn without(&self, field: &dyn Fn(u32) -> bool) -> Vec<bool> {
+        let mut out = vec![true; self.count()];
+        let values = self.facts.snapshot.fields.values.iter();
+        for value in values.filter(|value| field(value.field)) {
+            self.facts
+                .rows(value)
+                .for_each(|row| out[row as usize] = false);
+        }
+        out
+    }
+
     /// `nearly` accepts names with small mistakes.
     fn word(&mut self, word: &Word, nearly: bool) -> Vec<bool> {
         let snapshot = self.facts.snapshot;
         let photos = &snapshot.photos;
         let mut out = vec![false; self.count()];
-        let scope = word.scope.as_str();
+        let scope = self.meant(&word.scope);
         let any = scope.is_empty();
         for field in &snapshot.fields.fields {
             let own = plain(&field.name);
@@ -1394,9 +1827,56 @@ impl Search<'_> {
         out
     }
 
+    /// The photos in all folders inside those of the library whose names a word without a
+    /// filter fits, also before it is typed to its end.
+    fn inner_folders(&mut self, word: &Word) -> Vec<bool> {
+        let mut out = vec![false; self.count()];
+        if !word.scope.is_empty() || word.text.chars().count() < 2 {
+            return out;
+        }
+        let photos = &self.facts.snapshot.photos;
+        let read = self.read.get_or_insert_with(self.files);
+        // There are far fewer folders than photos.
+        let mut known: HashMap<&str, bool> = HashMap::new();
+        for (photo, path) in read.iter() {
+            let Some((folders, _)) = path.rsplit_once('/') else {
+                continue;
+            };
+            let fits = || folders.split('/').any(|name| word.fits(name, false));
+            if *known.entry(folders).or_insert_with(fits) {
+                if let Some(row) = photos.position(*photo) {
+                    out[row] = true;
+                }
+            }
+        }
+        out
+    }
+
+    /// Where [`Search::hints`] looks for a word without a filter, and [`Search::word`] does not:
+    /// kinds such as "video" and the beginning of a year. Nobody understands suggestions for
+    /// a search that finds nothing.
+    fn offered(&mut self, word: &Word) -> Vec<bool> {
+        let mut out = vec![false; self.count()];
+        if !word.scope.is_empty() || word.text.chars().count() < 2 {
+            return out;
+        }
+        for kind in IS.into_iter().filter(|kind| word.fits(kind, false)) {
+            let found = self.is(kind);
+            out.iter_mut().zip(found).for_each(|(a, b)| *a |= b);
+        }
+        let photos = &self.facts.snapshot.photos;
+        if word.text.bytes().all(|b| b.is_ascii_digit()) && word.text.len() <= 4 {
+            for (out, taken) in out.iter_mut().zip(&photos.taken) {
+                let year = || crate::onthisday::civil(taken.div_euclid(DAY)).0.to_string();
+                *out |= *taken != NO_DATE && year().starts_with(&word.text);
+            }
+        }
+        out
+    }
+
     /// What a word that is being typed can be meant to be: values of every filter that fit
     /// it. The most frequent of each filter come first, then the second of each, and so on.
-    fn hints(&mut self, word: &Word) -> Vec<Hint> {
+    fn hints(&mut self, word: &Word, pictures: &Pictures) -> Vec<Hint> {
         let everything = word.text.is_empty() && !word.scope.is_empty();
         if word.text.chars().count() < 2 && word.scope.is_empty() {
             return Vec::new();
@@ -1410,8 +1890,7 @@ impl Search<'_> {
         let mut kinds: Vec<Vec<Hint>> = Vec::new();
 
         let named = |ids: &mut dyn Iterator<Item = &u32>, names: Vec<(u32, &str)>, filter: &str| {
-            let mut counts: HashMap<u32, u32> = HashMap::new();
-            ids.for_each(|id| *counts.entry(*id).or_default() += 1);
+            let counts = pictures.count(ids.enumerate().map(|(row, id)| (*id, row)));
             let found = names.into_iter().filter(|(_, name)| fits(name));
             let found = found.filter_map(|(id, name)| {
                 let count = *counts.get(&id)?;
@@ -1451,7 +1930,8 @@ impl Search<'_> {
                 let mut rows: Vec<u32> = self.facts.rows(value).collect();
                 rows.sort_unstable();
                 rows.dedup();
-                Hint::new(filter, value.name.clone(), rows.len() as u32)
+                let count = pictures.count_all(rows.into_iter().map(|row| row as usize));
+                Hint::new(filter, value.name.clone(), count)
             });
             kinds.push(values.collect());
         }
@@ -1469,10 +1949,9 @@ impl Search<'_> {
         if !levels.is_empty() {
             let mut places: HashMap<&str, u32> = HashMap::new();
             for keys in &self.place_keys()[levels] {
-                let mut counts: HashMap<i64, u32> = HashMap::new();
-                let keys = keys.iter().flatten();
-                keys.for_each(|key| *counts.entry(*key).or_default() += 1);
-                for (key, count) in counts {
+                let keys = keys.iter().enumerate();
+                let keys = keys.filter_map(|(row, key)| Some(((*key)?, row)));
+                for (key, count) in pictures.count(keys) {
                     if let Some(name) = memories_places::name(key).filter(|n| fits(n)) {
                         // The same city has photos at several levels.
                         let known = places.entry(name).or_default();
@@ -1491,7 +1970,7 @@ impl Search<'_> {
             });
             let roots: HashMap<_, String> = roots.collect();
             let read = self.read.get_or_insert_with(self.files);
-            let mut counts: HashMap<&str, u32> = HashMap::new();
+            let mut inside_of: Vec<(&str, usize)> = Vec::new();
             for (photo, path) in read.iter() {
                 let Some(row) = photos.position(*photo) else {
                     continue;
@@ -1503,31 +1982,33 @@ impl Search<'_> {
                     // A photo counts once for each name.
                     if !name.is_empty() && !last.contains(&name) {
                         last.push(name);
-                        *counts.entry(name).or_default() += 1;
+                        inside_of.push((name, row));
                     }
                 }
             }
-            let found = counts.into_iter().filter(|(name, _)| fits(name));
+            let found = pictures
+                .count(inside_of)
+                .into_iter()
+                .filter(|(name, _)| fits(name));
             kinds.push(found.map(|(n, c)| Hint::new("folder", n, c)).collect());
         }
         if asked(&["origin"]) {
-            let mut counts: HashMap<&str, u32> = HashMap::new();
-            for (photo, path) in photos.origins.iter() {
-                let name = path.trim_end_matches('/').rsplit('/').next();
-                if let Some(name) = name.filter(|_| photos.position(*photo).is_some()) {
-                    *counts.entry(name).or_default() += 1;
-                }
-            }
-            let found = counts.into_iter().filter(|(name, _)| fits(name));
+            let names = photos.origins.iter().filter_map(|(photo, path)| {
+                let name = path.trim_end_matches('/').rsplit('/').next()?;
+                Some((name, photos.position(*photo)?))
+            });
+            let found = pictures
+                .count(names)
+                .into_iter()
+                .filter(|(name, _)| fits(name));
             kinds.push(found.map(|(n, c)| Hint::new("origin", n, c)).collect());
         }
         let digits = word.text.bytes().all(|b| b.is_ascii_digit());
         if asked(&["year", "date", "taken"]) && digits && (!any || word.text.len() <= 4) {
-            let mut years: HashMap<i64, u32> = HashMap::new();
-            for &taken in photos.taken.iter().filter(|taken| **taken != NO_DATE) {
-                let year = crate::onthisday::civil(taken.div_euclid(DAY)).0;
-                *years.entry(year).or_default() += 1;
-            }
+            let dated = photos.taken.iter().enumerate();
+            let dated = dated.filter(|(_, taken)| **taken != NO_DATE);
+            let year = |taken: i64| crate::onthisday::civil(taken.div_euclid(DAY)).0;
+            let years = pictures.count(dated.map(|(row, taken)| (year(*taken), row)));
             let years = years.into_iter();
             let years = years.map(|(year, count)| (year.to_string(), count));
             let years = years.filter(|(year, _)| year.starts_with(&word.text));
@@ -1535,8 +2016,9 @@ impl Search<'_> {
         }
         if asked(&["is"]) {
             let found = IS.into_iter().filter(|kind| fits(kind)).map(|kind| {
-                let count = self.is(kind).iter().filter(|found| **found).count();
-                Hint::new("is", kind, count as u32)
+                let found = self.is(kind);
+                let count = pictures.count_all((0..found.len()).filter(|row| found[*row]));
+                Hint::new("is", kind, count)
             });
             kinds.push(found.collect());
         }
@@ -1545,16 +2027,12 @@ impl Search<'_> {
             let wanted = folded(&word.text);
             let pages = self.facts.words.pages.iter();
             let pages = pages.filter(|(_, page)| reading::has(page.plain(), &wanted, word.phrase));
-            let count = pages
-                .filter(|(id, _)| photos.position(**id).is_some())
-                .count();
-            kinds.push(vec![Hint::new("text", word.text.clone(), count as u32)]);
+            let count = pictures.count_all(pages.filter_map(|(id, _)| photos.position(*id)));
+            kinds.push(vec![Hint::new("text", word.text.clone(), count)]);
             for (texts, filter) in [(&photos.notes, "note"), (&photos.captions, "caption")] {
                 let found = texts.iter().filter(|(_, text)| word.fits(text, false));
-                let count = found
-                    .filter(|(id, _)| photos.position(**id).is_some())
-                    .count();
-                kinds.push(vec![Hint::new(filter, word.text.clone(), count as u32)]);
+                let count = pictures.count_all(found.filter_map(|(id, _)| photos.position(*id)));
+                kinds.push(vec![Hint::new(filter, word.text.clone(), count)]);
             }
         }
 
@@ -1730,8 +2208,12 @@ mod tests {
     }
 
     fn run_in(snapshot: &Snapshot, text: &str) -> Found {
+        let names = ["2019/Trip/IMG_1234.jpg", "b.jpg", "c.jpg", "Scans/old.jpg"];
+        run_among(snapshot, names, text)
+    }
+
+    fn run_among(snapshot: &Snapshot, names: [&str; 4], text: &str) -> Found {
         let files = || {
-            let names = ["2019/Trip/IMG_1234.jpg", "b.jpg", "c.jpg", "Scans/old.jpg"];
             let ids = (1..).map(PhotoId);
             Arc::new(ids.zip(names.map(str::to_owned)).collect())
         };
@@ -1745,6 +2227,83 @@ mod tests {
             today: TODAY,
         };
         find(facts, &files, text)
+    }
+
+    /// Searches that find the same are one, with the latest words and all the times.
+    #[test]
+    fn searches_that_find_the_same_are_counted_together() {
+        let snapshot = library();
+        let all = ["berlin", "city:berlin", "is:video", "nothing like it"];
+        let rows = |text: &str| run_in(&snapshot, text).rows;
+        assert_eq!(rows(all[0]), rows(all[1]));
+        let mut habits = Habits::default();
+        let texts = [all[0], all[0], all[1], all[3], all[2]];
+        for (text, now) in texts.into_iter().zip(10..) {
+            habits.add(text, now);
+        }
+        assert_eq!(habits.0.len(), 4, "each is kept as it was typed");
+        let facts = Facts {
+            snapshot: &snapshot,
+            words: &Default::default(),
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+            today: TODAY,
+        };
+        let files = || Arc::new(Vec::new());
+        let found = examples(facts, &files, &habits, 1).into_iter();
+        let found = found.filter(|example| example.times > 0);
+        let found: Vec<_> = found.map(|example| (example.text, example.times)).collect();
+        let mut expected = vec![("city:berlin".to_owned(), 3)];
+        if rows("is:video").iter().any(|found| *found) {
+            expected.push(("is:video".to_owned(), 1));
+        }
+        assert_eq!(found, expected);
+    }
+
+    /// Whatever can be asked for is shown as an idea at times, and can be read again.
+    #[test]
+    fn all_operations_are_among_the_ideas() {
+        let place = |filter: &str, name: &str| (filter.into(), name.into(), "What".into());
+        let stuff = Stuff {
+            scoped: vec![
+                place("city", "Rome"),
+                place("city", "Berlin"),
+                place("camera", "\"EOS-R5\""),
+                place("camera", "iphone 15"),
+            ],
+            years: vec![("2019".into(), "A year".into())],
+        };
+        for (number, maker) in MAKERS.iter().enumerate() {
+            let ideas = (1..200).filter_map(|seed| maker(&stuff, &mut Dice(seed * 7919)));
+            let ideas: Vec<_> = ideas.collect();
+            assert!(!ideas.is_empty(), "{number}");
+            let finds = |(text, _): &Part| !rows(text).is_empty();
+            assert!(ideas.iter().any(finds), "{number}: {ideas:?}");
+        }
+        assert!(MAKERS[0](&stuff, &mut Dice(1))
+            .unwrap()
+            .0
+            .starts_with("has("));
+        // Also in what is offered for a library.
+        let snapshot = library();
+        let facts = Facts {
+            snapshot: &snapshot,
+            words: &Default::default(),
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+            today: TODAY,
+        };
+        let files = || Arc::new(Vec::new());
+        let offered = |seed| examples(facts, &files, &Habits::default(), seed);
+        let texts = (1..40).flat_map(|seed| offered(seed * 7919));
+        let texts: Vec<String> = texts.map(|example| example.text).collect();
+        for sign in ["has(", "!has(", " or ", ") !", ") 20"] {
+            assert!(texts.iter().any(|text| text.contains(sign)), "{sign}");
+        }
     }
 
     /// A filter that does not exist finds nothing, and each that exists is told as one.
@@ -1834,6 +2393,39 @@ mod tests {
             ("is:picked", &[1]),
             ("is:unrated", &[1, 3]),
             ("is:untagged", &[1, 3]),
+            // Without a value: whatever there is, and with a sign before it nothing at all.
+            ("camera:", &[0, 1, 2]),
+            ("!location:", &[3]),
+            ("!device: -date: !city:", &[3]),
+            ("NOT Camera:", &[3]),
+            ("!stars:", &[1, 3]),
+            ("person:", &[2]),
+            ("!person: berlin", &[1]),
+            ("!people:", &[0, 1, 3]),
+            ("!person:anna", &[0, 1, 3]),
+            // The same with brackets, and other ways to say it.
+            ("has(person)", &[2]),
+            ("has:person !has(tag)", &[2]),
+            ("has(person or tag)", &[0, 2]),
+            ("has(tag, location) !has(person)", &[0, 1]),
+            ("!has(group)", &[0, 1, 2, 3]),
+            ("person(anna may)", &[2]),
+            ("person(\"anna may\" or bert)", &[2]),
+            ("!person(anna)", &[0, 1, 3]),
+            ("tag:holiday", &[0]),
+            ("city(rome or berlin) !camera(canon)", &[1]),
+            ("city(!rome) has(city)", &[1, 2]),
+            ("camera:(canon or iphone)", &[0, 1, 2]),
+            ("stars(1..3)", &[2]),
+            ("near(potsdam, 60km)", &[1, 2]),
+            ("not(rome or berlin)", &[3]),
+            ("person(ann", &[2]),
+            ("city((rome", &[0]),
+            ("has()", &[0, 1, 2, 3]),
+            ("!(rome or berlin)", &[3]),
+            // Nothing is asked for yet.
+            ("!near:", &[0, 1, 2, 3]),
+            ("rome mp:", &[0]),
             ("is:portrait", &[3]),
             ("is:unlocated is:undated", &[3]),
             ("1234", &[0]),
@@ -1851,6 +2443,117 @@ mod tests {
             ("xyzzy", &[]),
         ] {
             assert_eq!(rows(text), expected, "{text}");
+        }
+    }
+
+    /// Whatever is offered for a word is also found without its filter.
+    #[test]
+    fn a_word_finds_what_its_hints_offer() {
+        for text in [
+            "video", "portrait", "picke", "unrat", "trip", "20", "202", "scans",
+        ] {
+            let found = run(text);
+            let hints = found.hints.iter().any(|hint| hint.count > 0);
+            assert_eq!(
+                found.rows.contains(&true),
+                hints,
+                "{text}: {:?}",
+                found.hints
+            );
+        }
+        assert_eq!(rows("portrait"), [3]);
+        assert_eq!(rows("trip"), [0]);
+        assert_eq!(rows("202"), [1, 2]);
+        assert_eq!(rows("berlin portrait"), []);
+        // The photos of all folders that fit are there before a name is complete, also
+        // beside something else that fits.
+        let names = [
+            "2019/Berlinale/a.jpg",
+            "Zugspitze 2019/b.jpg",
+            "x/Zugspitze 2020/c.jpg",
+            "d.jpg",
+        ];
+        let rows = |text: &str| {
+            let found = run_among(&library(), names, text).rows;
+            let rows = found.iter().enumerate().filter(|(_, found)| **found);
+            rows.map(|(row, _)| row).collect::<Vec<_>>()
+        };
+        for text in ["zug", "zugs", "zugspitze", "folder:zugs"] {
+            assert_eq!(rows(text), [1, 2], "{text}");
+        }
+        assert_eq!(rows("zugspitze 2020"), [2]);
+        assert!(rows("berlin").contains(&0));
+    }
+
+    /// The numbers of the hints are those of what is found: each picture once.
+    #[test]
+    fn copies_are_not_counted_in_the_hints() {
+        let snapshot = library();
+        let words = Default::default();
+        let facts = Facts {
+            snapshot: &snapshot,
+            words: &words,
+            places: &Vec::new(),
+            searches: &Searches::new(),
+            trips: &Trips::default(),
+            spots: &Default::default(),
+            today: TODAY,
+        };
+        let files = || {
+            let ids = (1..=4).map(PhotoId);
+            Arc::new(ids.map(|id| (id, "Trip/a.jpg".to_owned())).collect())
+        };
+        // 2 is a copy of 0, and 3 is hidden.
+        let (once, versions) = ([0, 1], HashMap::from([(0, vec![0, 2])]));
+        for (text, name, count) in [
+            ("camera:", "Canon EOS R5", 1),
+            ("folder:trip", "Trip", 2),
+            ("city:", "Berlin", 2),
+            ("is:portr", "portrait", 0),
+        ] {
+            let hints = find_once(facts, &files, text, &once, &versions).hints;
+            let hint = hints.iter().find(|hint| hint.name == name);
+            assert_eq!(hint.map_or(0, |hint| hint.count), count, "{text} {hints:?}");
+        }
+    }
+
+    /// Groups are filters like all others, in brackets, turned around and one inside another.
+    #[test]
+    fn groups_go_together_with_every_filter() {
+        let mut snapshot = library();
+        let known = Arc::make_mut(&mut snapshot.fields);
+        for (id, name, photos) in [(30, "Alps", [1, 2]), (31, "Best of all", [2, 3])] {
+            known.values.push(Value {
+                id,
+                field: fields::GROUP,
+                name: name.into(),
+                photos: Arc::new(photos.map(PhotoId).into()),
+                things: Default::default(),
+                color: 0,
+                unions: Default::default(),
+            });
+        }
+        for (text, expected) in [
+            ("group:alps", &[0, 1][..]),
+            ("group:alps group:best", &[1]),
+            ("group:alps and group:\"best of all\"", &[1]),
+            ("group:alps or group:best", &[0, 1, 2]),
+            ("group:alps !group:best", &[0]),
+            ("!(group:alps group:best)", &[0, 2, 3]),
+            ("!(group:alps | group:best)", &[3]),
+            (
+                "(group:alps !group:best) or (group:best !group:alps)",
+                &[0, 2],
+            ),
+            ("(group:alps or person:anna) !camera:iphone", &[0, 2]),
+            ("group:best (stars:1 or is:picked) city:berlin", &[1, 2]),
+            ("!(group:alps or (person: !location:rome))", &[3]),
+            ("!!group:alps", &[0, 1]),
+            ("!group:", &[3]),
+        ] {
+            let found = run_in(&snapshot, text).rows;
+            let found: Vec<usize> = (0..found.len()).filter(|row| found[*row]).collect();
+            assert_eq!(found, expected, "{text}");
         }
     }
 
@@ -2412,7 +3115,8 @@ mod tests {
             "-", "rome or", "(rome", "rome)", "\"rome", "camera:", "rome -", "()", "rome (",
         ] {
             let expected: &[usize] = match text {
-                "-" | "camera:" | "()" => &[0, 1, 2, 3],
+                "-" | "()" => &[0, 1, 2, 3],
+                "camera:" => &[0, 1, 2],
                 _ => &[0],
             };
             assert_eq!(rows(text), expected, "{text}");

@@ -38,6 +38,10 @@ const FLAGS: Id = crate::widgets::Id(1150);
 const ON_THIS_DAY: Id = crate::widgets::Id(1650);
 const CLOSE: Id = crate::widgets::Id(1155);
 const CLEAR: Id = crate::widgets::Id(1156);
+const COPY: Id = crate::widgets::Id(1157);
+const PASTE: Id = crate::widgets::Id(1158);
+/// The program cannot use the clipboard there yet.
+const CLIPBOARD: bool = !cfg!(target_os = "ios");
 
 /// Words that say whether a photo was picked or rejected, or has no stars.
 const FLAG_WORDS: [(&str, &str); 3] = [
@@ -56,6 +60,9 @@ pub enum Find {
     /// Search for this instead.
     Text(String),
     Answer(Answer),
+    /// Copy the search, or put a copied one there.
+    Copy,
+    Paste,
 }
 
 #[derive(Default)]
@@ -216,14 +223,27 @@ impl Finder {
             width: if two { half } else { inner },
             y: top + gap,
         };
+        let mut lowest = column.y;
         if let Some(picker) = picker {
             let known = &snapshot.fields;
-            let (answer, end) = picker.draw_search(ui, column.left, column.y, column.width, known);
+            // Beside the filters it has all of the height and stays where it is, and only its
+            // suggestions are scrolled. Where not even a few of them fit, all moves together.
+            let least = picker.least_height(column.width, s);
+            let stays = two && view.h - gap >= least;
+            let height = match (two, stays) {
+                (true, true) => Some(view.h - gap),
+                (true, false) => Some(least),
+                (false, _) => None,
+            };
+            let y = if stays { view.y + gap } else { column.y };
+            let at = [column.left, y, column.width];
+            let (answer, end) = picker.draw_search(ui, at, height, view, known);
             find = answer.map(Find::Answer);
             column.y = end;
+            // For the height of the window.
+            lowest = if stays { top + gap + least } else { end };
         }
         // The groups and what to show only are beside it, if there is room.
-        let mut lowest = column.y;
         if two {
             column = Column {
                 left: area.x + padding + half + 2.0 * padding,
@@ -253,6 +273,21 @@ impl Finder {
             let clear = Rect::new(area.x + padding, y, wide, target);
             if ui.button(CLEAR, clear, None, "Show all", false) {
                 find = Some(Find::Text(String::new()));
+            }
+        }
+        // At the right, for those without a keyboard.
+        if CLIPBOARD && room >= 2.0 * target + gap {
+            let paste = Rect::new(area.x + area.w - padding - target, y, target, target);
+            let copy = Rect::new(paste.x - gap - target, y, target, target);
+            let named = ui.called("Paste a search");
+            if named.plain_button(PASTE, paste, Icon::Paste) {
+                find = Some(Find::Paste);
+            }
+            if !text.trim().is_empty() {
+                let named = ui.called("Copy this search");
+                if named.plain_button(COPY, copy, Icon::Copy) {
+                    find = Some(Find::Copy);
+                }
             }
         }
         ui.inert = false;

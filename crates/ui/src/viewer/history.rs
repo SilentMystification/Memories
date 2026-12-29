@@ -72,7 +72,7 @@ impl Viewer {
         if !self.arrive_at_photo() {
             match self.scene.search.is_empty() {
                 true => self.jumping_to = None,
-                false => shared.engine.search(""),
+                false => self.search_for(shared, ""),
             }
         }
     }
@@ -126,7 +126,7 @@ impl Viewer {
         let [focused, selected, editor] = [place.focused, place.selected, place.editor].map(find);
         self.close_menu();
         if let Some(found) = found {
-            shared.engine.search(&found);
+            self.search_for(shared, &found);
         }
         (self.focused, self.selected) = (focused, selected);
         self.camera.fly_view(place.view);

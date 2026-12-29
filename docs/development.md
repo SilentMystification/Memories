@@ -23,7 +23,7 @@ The text that new users see is in `crates/ui/src/welcome.txt`. It is a placehold
 ```
 cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys settings
 ```
-This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
+`--search TEXT` types into the search first. This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
 
 ## Random tests
 Some tests do random things and check what must always be true: `chaos.rs` in `catalog` and `engine`, `whatever_the_user_does_nothing_is_lost` in `prune.rs`, and those in `unions.rs`. `MEMORIES_CHAOS=10 cargo test -p memories-engine --test engine chaos` tries ten times as much. A failure names its seed. After a change to what they cover, run them with more.
@@ -102,11 +102,11 @@ A crash is written to the file even if everything is off. Lines of `wgpu` arrive
 **Never log coordinates or the words of a search**, because logs are sent to others. Names of files are in it.
 
 ## Finding what is slow
-**Inside the program.** Press Shift+F4, do what is slow, press Shift+F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
+**Inside the program.** Press Shift+F3, do what is slow, press Shift+F3 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
 - The `.json` file is a time line of all threads. Drag it into https://ui.perfetto.dev, which reads it in the browser, or `chrome://tracing`.
 - The `.txt` file beside it is a table: how often each part ran, its total, mean and longest time, and "own", which leaves out the parts inside it.
 
-`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. Shift+F4 ends and saves such a recording early, in the folder of the library.
+`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. Shift+F3 ends and saves such a recording early, in the folder of the library.
 
 Any build can do it. Measure speed with `--release`. While nothing is recorded, a measured part costs less than a nanosecond, and about 70 while it is, on the cloud machine. A recording contains the names of parts of the program, thread names, times and numbers, but no names of files, places or people, so it can be sent to others.
 
@@ -171,6 +171,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |
 | Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | F5, A |
 | A random photo of those of the window | the button with a die, or long press a group | the die, or right click a group | F4 |
+| Back to the random photo before, and so on | "Back to the last random photo" in the menu with three dots | the same | Shift+F4 |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
 | Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | the comma key, then Tab |
@@ -194,7 +195,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O (import: Ctrl+I), Ctrl+R, D |
 | Full screen | | | F11 or F |
 | Debug overlay | "System" in the settings | the same | F3 |
-| Record the speed; the same again saves it | "System" in the settings | the same | Shift+F4 |
+| Record the speed; the same again saves it | "System" in the settings | the same | Shift+F3 |
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.

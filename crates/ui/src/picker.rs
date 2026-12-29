@@ -1,6 +1,6 @@
 //! Asks for the name of a group or tag, and suggests those that exist.
 
-use crate::appear::Fade;
+use crate::appear::{Fade, Scroll};
 use crate::counted::counted;
 use crate::icons::Icon;
 use crate::shape::Effect;
@@ -9,12 +9,13 @@ use crate::text::Style;
 use crate::text::{erase_last, erase_word};
 use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
-use crate::Rect;
+use crate::{Point, Rect};
 use memories_engine::{
     complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
     EditChange, EraseFaces, Example, Fields, FolderId, Forget, Hint, PhotoId, Removal, Scene,
     Telling, Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
 };
+use std::cmp::Reverse;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -23,11 +24,13 @@ const WIDTH: f32 = 440.0;
 const PADDING: f32 = 12.0;
 const GAP: f32 = 6.0;
 const MOST_ROWS: usize = 6;
-/// Of the search before anything is typed.
-const MOST_SEARCH_ROWS: usize = 12;
+/// Of the search before anything is typed, where the filters are below it.
+const MOST_SEARCH_ROWS: usize = 8;
+/// The search never has fewer than these, or one could not see that it goes on.
+const FEWEST_ROWS: usize = 3;
 /// Height of the line that says where the suggestions begin.
 const DIVIDER: f32 = 24.0;
-/// Of all that fit. More can be reached with the arrow keys, or by typing more.
+/// Of all that fit. More can be reached by typing more.
 const MOST_LENSES: usize = 50;
 /// Seconds to appear.
 const OPENING: f64 = 0.2;
@@ -36,16 +39,26 @@ const OPENING: f64 = 0.2;
 const CLOSE: Id = crate::widgets::Id(3000);
 const FIELD: Id = crate::widgets::Id(3001);
 const ROWS: Id = crate::widgets::Id(3010);
+/// From the row on whose number would be that of a key.
+const LATER_ROWS: Id = crate::widgets::Id(1 << 36);
+/// Beside each row for a group: into this one and others.
+const MORE_ROWS: Id = crate::widgets::Id(1 << 37);
 const KEYS: Id = crate::widgets::Id(3100);
 /// Longest text that can be typed, in characters.
 const LONGEST: usize = 80;
+/// Of a search, which can be pasted.
+const LONGEST_SEARCH: usize = 500;
 
 /// What the name is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
-    Assign(Vec<PhotoId>),
+    /// Puts these photos into a group, or into several of them.
+    Assign(InPhotos),
     /// Choosing one that is there already takes it away.
     Keywords(Target),
+    /// Who is in these photos. As `Keywords`, but one that only some of them have goes to
+    /// the others too.
+    People(InPhotos),
     Rename(u32),
     /// The right time of a photo, whose camera had another one.
     Clock(Box<WrongClock>),
@@ -100,8 +113,38 @@ pub enum Deed {
     Edit(EditChange),
     /// A field and a value of it.
     Assign(String, String),
+    /// Into all of these groups.
+    Group(Vec<String>),
     Unassign(u32),
     Clear(u32),
+}
+
+/// Photos that people or groups are assigned to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InPhotos {
+    /// Sorted.
+    files: Vec<PhotoId>,
+    /// They are all files of one photo.
+    same: bool,
+}
+
+impl InPhotos {
+    pub fn new(mut files: Vec<PhotoId>, same: bool) -> Self {
+        files.sort_unstable();
+        files.dedup();
+        Self { files, same }
+    }
+
+    /// How many of them have this value.
+    fn with(&self, value: &Value) -> usize {
+        // A person can be in very many photos, and so can be chosen.
+        let (few, many) = match self.files.len() < value.photos.len() {
+            true => (&self.files[..], &value.photos[..]),
+            false => (&value.photos[..], &self.files[..]),
+        };
+        let both = few.iter().filter(|file| many.binary_search(file).is_ok());
+        both.count()
+    }
 }
 
 /// What gets a keyword.
@@ -131,9 +174,15 @@ pub enum Answer {
         photos: Vec<PhotoId>,
         field: String,
         value: String,
+        /// Others follow, so the question stays.
+        more: bool,
     },
+    /// Takes a value from these photos, and stays.
+    Unassign(Vec<PhotoId>, u32),
     AddKeyword(Target, String),
     RemoveKeyword(Target, u32),
+    AddPerson(Vec<PhotoId>, String),
+    RemovePerson(Vec<PhotoId>, u32),
     /// Keep what was found, and close.
     Found,
     /// Go on with this text.
@@ -241,8 +290,17 @@ pub struct Picker {
     purpose: Purpose,
     title: String,
     pub text: String,
+    /// All of the text is selected, so that the next letter replaces it.
+    all: bool,
     suggestions: Vec<Suggestion>,
     selected: usize,
+    list: Scroll,
+    /// Where the suggestions were drawn that can be scrolled.
+    list_area: Rect,
+    /// The selected one is to be scrolled into view.
+    follow: bool,
+    /// The Control key is held: whatever is chosen, the question stays for more.
+    pub several: bool,
     /// Opened by a finger, so there may be no keyboard.
     keyboard: bool,
     /// The keyboard of the system is to be shown again.
@@ -251,8 +309,6 @@ pub struct Picker {
     examples: Arc<Vec<Example>>,
     /// Which of the ideas are shown, for as long as this is open.
     seed: u64,
-    /// The search that was counted already.
-    counted: Option<String>,
     terms: Terms,
     fade: Fade,
     /// Seconds since the last letter, for the blinking cursor.
@@ -284,7 +340,7 @@ fn fit(label: &str, value: &str, typed: &str) -> Option<u8> {
     label.contains(typed).then_some(2)
 }
 
-fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
+fn suggest(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
     let typed = text.trim().to_lowercase();
     let mut found: Vec<(u8, Suggestion)> = Vec::new();
     for field in &known.fields {
@@ -296,6 +352,8 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
             let Some(fit) = fit(&label, &value.name, &typed) else {
                 continue;
             };
+            // They stay in their places, so that several can be chosen one after the other.
+            let given = !photos.files.is_empty() && photos.with(value) == photos.files.len();
             found.push((
                 fit,
                 Suggestion {
@@ -303,7 +361,7 @@ fn suggest(known: &Fields, text: &str) -> Vec<Suggestion> {
                     field: field.name.clone(),
                     value: value.name.clone(),
                     new: false,
-                    given: None,
+                    given: given.then_some(value.id),
                     note: String::new(),
                     answer: None,
                     divided: false,
@@ -483,6 +541,7 @@ fn suggest_status(
         photos: photos.to_vec(),
         field: name.into(),
         value: value.into(),
+        more: false,
     };
     let values = known.values_of(field);
     let same = values
@@ -552,7 +611,7 @@ fn suggest_people(known: &Fields, faces: &[u32], text: &str) -> Vec<Suggestion> 
     let field = known.fields.iter().find(|field| field.name == PEOPLE_FIELD);
     let mut people = field.map_or(Vec::new(), |field| known.values_of(field.id));
     // Who is in many photos is in more of them.
-    people.sort_by_key(|value| std::cmp::Reverse(value.photos.len()));
+    people.sort_by_key(|value| Reverse(value.photos.len()));
     let mut found: Vec<(u8, &str)> = people
         .iter()
         .filter_map(|value| Some((fit(&value.name, &value.name, &small)?, value.name.as_str())))
@@ -570,6 +629,56 @@ fn suggest_people(known: &Fields, faces: &[u32], text: &str) -> Vec<Suggestion> 
         // A name that is typed in full is meant, even if longer ones begin with it.
         let new = Suggestion::of(typed.into(), "New person", answer(typed));
         out.push(new);
+    }
+    out
+}
+
+/// Those who are in all of the photos come first, then who is in many photos.
+fn suggest_people_in(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let field = known.fields.iter().find(|field| field.name == PEOPLE_FIELD);
+    let people = field.map_or(Vec::new(), |field| known.values_of(field.id));
+    let exists = people
+        .iter()
+        .any(|value| value.name.to_lowercase() == small);
+    let mut found = Vec::new();
+    for value in people {
+        let Some(fit) = fit(&value.name, &value.name, &small) else {
+            continue;
+        };
+        let (with, all) = (photos.with(value), photos.files.len());
+        let given = with > 0 && (photos.same || with == all);
+        let note = match with > 0 && !given {
+            true => format!("In {with} of these {all} photos"),
+            false => String::new(),
+        };
+        let suggestion = Suggestion {
+            label: value.name.clone(),
+            field: PEOPLE_FIELD.into(),
+            value: value.name.clone(),
+            new: false,
+            given: given.then_some(value.id),
+            note,
+            answer: None,
+            divided: false,
+        };
+        let order = (!given, fit, with == 0, Reverse(value.photos.len()));
+        found.push((order, suggestion));
+    }
+    found.sort_by_key(|(order, _)| *order);
+    let mut out: Vec<Suggestion> = found.into_iter().map(|(_, s)| s).collect();
+    if !exists && !typed.is_empty() {
+        out.push(Suggestion {
+            label: String::new(),
+            field: PEOPLE_FIELD.into(),
+            value: typed.to_owned(),
+            new: true,
+            given: None,
+            note: String::new(),
+            answer: None,
+            divided: false,
+        });
     }
     out
 }
@@ -669,6 +778,17 @@ fn seed() -> u64 {
     })
 }
 
+/// What of an area can be seen.
+fn within(rect: Rect, view: Option<Rect>) -> Rect {
+    let Some(view) = view else {
+        return rect;
+    };
+    let (x, y) = (rect.x.max(view.x), rect.y.max(view.y));
+    let right = (rect.x + rect.w).min(view.x + view.w);
+    let low = (rect.y + rect.h).min(view.y + view.h);
+    Rect::new(x, y, (right - x).max(0.0), (low - y).max(0.0))
+}
+
 /// A line across with a small word in its middle.
 fn divider(ui: &mut Widgets, left: f32, middle: f32, width: f32) {
     let s = ui.scale;
@@ -705,14 +825,18 @@ impl Picker {
             purpose,
             title,
             text,
+            all: false,
             suggestions: Vec::new(),
             selected: 0,
+            list: Scroll::default(),
+            list_area: Rect::default(),
+            follow: false,
+            several: false,
             keyboard: touch && !SYSTEM_KEYBOARD,
             summon: false,
             results: Results::default(),
             examples: Default::default(),
             seed: seed(),
-            counted: None,
             terms: Terms::new(known),
             fade: Fade::new(OPENING),
             idle: 0.0,
@@ -735,21 +859,6 @@ impl Picker {
     /// None are shown now.
     pub fn needs_examples(&self) -> bool {
         self.examples.is_empty() || !self.text.trim().is_empty()
-    }
-
-    /// The text of a search that is complete and has found something.
-    pub fn completed(&self) -> Option<&str> {
-        let found = self.is_search() && self.results.text == self.text;
-        (found && self.results.photos > 0 && !self.text.trim().is_empty()).then_some(&self.text)
-    }
-
-    /// Whether this search is now to be counted as one that the user has made. Once for each.
-    pub fn count(&mut self, text: &str) -> bool {
-        let new = self.counted.as_deref() != Some(text);
-        if new {
-            self.counted = Some(text.to_owned());
-        }
-        new
     }
 
     /// Whether this is one of those that are offered, not a step while typing.
@@ -782,7 +891,7 @@ impl Picker {
             out.push(of(last, format!("Your last search · {}", last.note)));
         }
         // They are in the order of how often they came.
-        out.extend(used.iter().take(3).map(|e| of(e, e.note.clone())));
+        out.extend(used.iter().map(|e| of(e, e.note.clone())));
 
         let ideas: Vec<&Example> = all.iter().filter(|e| e.times == 0).collect();
         let pick = |from: &[&Example], seed: u64| {
@@ -816,6 +925,11 @@ impl Picker {
                 out.push(of(idea, format!("{kind} · {}", idea.note)));
             }
         }
+        // All others are there for those who go on.
+        let shown = [simple.copied(), complex.as_ref(), random.as_ref()];
+        let shown: Vec<&str> = shown.iter().flatten().map(|e| e.text.as_str()).collect();
+        let more = ideas.iter().filter(|e| !shown.contains(&e.text.as_str()));
+        out.extend(more.map(|e| of(e, e.note.clone())));
         if let Some(first) = out.get_mut(begin) {
             first.divided = true;
         }
@@ -826,7 +940,8 @@ impl Picker {
         out
     }
 
-    /// So many rows can be seen at once, if the window has room for them.
+    /// So many rows can be seen at once, if the window has room for them. The others are
+    /// scrolled to.
     fn most_rows(&self) -> usize {
         match self.is_search() && self.text.trim().is_empty() {
             true => MOST_SEARCH_ROWS,
@@ -869,7 +984,7 @@ impl Picker {
             with.map(|example| example.times).sum()
         };
         let mut names: Vec<&Hint> = self.results.names.iter().collect();
-        names.sort_by_key(|hint| std::cmp::Reverse(used(&hint.name)));
+        names.sort_by_cached_key(|hint| Reverse(used(&hint.name)));
         // A filter that begins like the last word.
         let start = self.text.rfind(|c: char| !c.is_alphanumeric());
         let start = start.map_or(0, |at| {
@@ -886,8 +1001,7 @@ impl Picker {
             let label = format!("{name}:");
             out.push(Suggestion::of(label, note, Answer::Search(text)));
         }
-        let room = (MOST_SEARCH_ROWS - 1).saturating_sub(out.len());
-        for hint in names.into_iter().filter(|_| known).take(room) {
+        for hint in names.into_iter().filter(|_| known) {
             let text = complete_search(&self.text, &hint.filter, &hint.name);
             let filter = match hint.filter.as_str() {
                 "" => String::new(),
@@ -912,8 +1026,9 @@ impl Picker {
     /// The text or the known names have changed.
     pub fn renew(&mut self, known: &Fields) {
         self.suggestions = match &self.purpose {
-            Purpose::Assign(_) => suggest(known, &self.text),
+            Purpose::Assign(photos) => suggest(known, photos, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
+            Purpose::People(photos) => suggest_people_in(known, photos, &self.text),
             Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
             Purpose::Camera(photos, names, told) => {
                 suggest_cameras(photos, names, *told, &self.text)
@@ -956,14 +1071,19 @@ impl Picker {
     /// Returns whether it is still moving.
     pub fn update(&mut self, seconds: f64) -> bool {
         self.idle += seconds;
-        self.fade.update(seconds)
+        let coasting = self.list.update(seconds);
+        self.fade.update(seconds) || coasting
     }
 
     pub fn typed(&mut self, text: &str, known: &Fields) {
+        if self.all {
+            self.text.clear();
+        }
         let letters = text.chars().filter(|c| !c.is_control());
         self.text.extend(letters);
         let longest = match self.purpose {
             Purpose::Note(_) => LONGEST_NOTE,
+            Purpose::Search => LONGEST_SEARCH,
             _ => LONGEST,
         };
         self.text = self.text.chars().take(longest).collect();
@@ -971,12 +1091,18 @@ impl Picker {
     }
 
     pub fn erase(&mut self, known: &Fields) {
-        erase_last(&mut self.text);
+        match self.all {
+            true => self.text.clear(),
+            false => erase_last(&mut self.text),
+        }
         self.edited(known);
     }
 
     pub fn erase_word(&mut self, known: &Fields) {
-        erase_word(&mut self.text);
+        match self.all {
+            true => self.text.clear(),
+            false => erase_word(&mut self.text),
+        }
         self.edited(known);
     }
 
@@ -992,8 +1118,26 @@ impl Picker {
     }
 
     fn edited(&mut self, known: &Fields) {
-        (self.selected, self.idle) = (0, 0.0);
+        (self.selected, self.idle, self.all) = (0, 0.0, false);
+        self.list.rewind();
         self.renew(known);
+    }
+
+    /// The suggestions, if this is on them and not all of them fit.
+    pub fn list_at(&mut self, at: Point) -> Option<&mut Scroll> {
+        let on_it = self.is_open() && self.list_area.contains(at) && self.list.can_move();
+        on_it.then_some(&mut self.list)
+    }
+
+    /// Selects all of the text, or nothing.
+    pub fn select_text(&mut self, all: bool) {
+        self.all = all && !self.text.is_empty();
+    }
+
+    /// Puts a text there that may have several lines.
+    pub fn paste(&mut self, text: &str, known: &Fields) {
+        let words: Vec<&str> = text.split(char::is_control).collect();
+        self.typed(words.join(" ").trim(), known);
     }
 
     /// Moves the selection by one.
@@ -1001,6 +1145,7 @@ impl Picker {
         let count = self.suggestions.len().max(1);
         let step = if down { 1 } else { count - 1 };
         self.selected = (self.selected + step) % count;
+        self.follow = true;
     }
 
     /// Takes over the selected suggestion as text.
@@ -1048,13 +1193,23 @@ impl Picker {
     }
 
     fn answer_with(&self, row: usize) -> Option<Answer> {
+        self.answer_for(row, self.several)
+    }
+
+    /// `more` if others follow. Then one that is there already is taken away.
+    fn answer_for(&self, row: usize, more: bool) -> Option<Answer> {
         match &self.purpose {
             Purpose::Assign(photos) => {
                 let chosen = self.suggestions.get(row)?;
-                Some(Answer::Assign {
-                    photos: photos.clone(),
-                    field: chosen.field.clone(),
-                    value: chosen.value.clone(),
+                let photos = photos.files.clone();
+                Some(match chosen.given.filter(|_| more) {
+                    Some(value) => Answer::Unassign(photos, value),
+                    None => Answer::Assign {
+                        photos,
+                        field: chosen.field.clone(),
+                        value: chosen.value.clone(),
+                        more,
+                    },
                 })
             }
             Purpose::Keywords(target) => {
@@ -1063,6 +1218,14 @@ impl Picker {
                 Some(match chosen.given {
                     Some(value) => Answer::RemoveKeyword(target, value),
                     None => Answer::AddKeyword(target, chosen.value.clone()),
+                })
+            }
+            Purpose::People(photos) => {
+                let chosen = self.suggestions.get(row)?;
+                let files = photos.files.clone();
+                Some(match chosen.given {
+                    Some(value) => Answer::RemovePerson(files, value),
+                    None => Answer::AddPerson(files, chosen.value.clone()),
                 })
             }
             Purpose::Search
@@ -1103,7 +1266,7 @@ impl Picker {
         if matches!(self.purpose, Purpose::Clock(_) | Purpose::Taken(..)) {
             "0123456789-:"
         } else if self.is_search() {
-            "abcdefghijklmnopqrstuvwxyz0123456789:-.,<>()★"
+            "abcdefghijklmnopqrstuvwxyz0123456789:-!.,<>()★"
         } else {
             "abcdefghijklmnopqrstuvwxyz0123456789:"
         }
@@ -1122,27 +1285,40 @@ impl Picker {
         (columns, rows)
     }
 
-    /// The search as a part of something else. Returns what was chosen by tapping, and
-    /// where it ends.
+    fn keys_height(&self, inner: f32, s: f32) -> f32 {
+        self.key_grid(inner, s).1 as f32 * (TARGET + 4.0) * s
+    }
+
+    /// What the search needs of the height, with a few of the suggestions.
+    pub fn least_height(&self, inner: f32, s: f32) -> f32 {
+        let pinned = self.pinned().is_some() as usize;
+        let rows = 1 + self.suggestions.len().min(FEWEST_ROWS + pinned);
+        rows as f32 * (TARGET + GAP) * s + DIVIDER * s + self.keys_height(inner, s)
+    }
+
+    /// The search as a part of something else, in this height or as high as it is usually.
+    /// Nothing outside of `view` is visible. Returns what was chosen by tapping, and where
+    /// it ends.
     pub fn draw_search(
         &mut self,
         ui: &mut Widgets,
-        left: f32,
-        y: f32,
-        inner: f32,
+        [left, y, inner]: [f32; 3],
+        height: Option<f32>,
+        view: Rect,
         known: &Fields,
     ) -> (Option<Answer>, f32) {
         let s = ui.scale;
-        let (gap, row) = (GAP * s, TARGET * s);
-        self.draw_field(ui, Rect::new(left, y, inner, row));
-        let y = y + row + gap;
-        let visible = self.suggestions.len().min(self.most_rows());
-        let answer = self.draw_rows(ui, left, y, inner, visible);
-        let lines = self.suggestions.iter().filter(|s| s.divided).count();
-        let y = y + visible as f32 * (row + gap) + lines as f32 * DIVIDER * s;
+        let row = (TARGET + GAP) * s;
+        self.draw_field(ui, Rect::new(left, y, inner, TARGET * s));
+        let room = match height {
+            Some(height) => height - row - self.keys_height(inner, s),
+            None => self.most_rows() as f32 * row,
+        };
+        let y = y + row;
+        let (answer, used) = self.draw_rows(ui, [left, y, inner], room, Some(view));
+        let y = y + used;
         self.draw_keys(ui, left, y, inner, known);
-        let (_, rows) = self.key_grid(inner, s);
-        (answer, y + rows as f32 * (row + 4.0 * s))
+        (answer, y + self.keys_height(inner, s))
     }
 
     /// Whether the keyboard of the system was asked for since the last call.
@@ -1195,6 +1371,7 @@ impl Picker {
                 Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::ForgetSearches => "Choose how far back",
                 Purpose::Keywords(_) => "Keyword",
+                Purpose::People(_) => "Name, also a new one",
                 Purpose::Clock(_) => "Date and time",
                 Purpose::Camera(..) => "Name of the camera",
                 Purpose::Nest(..) => "Name of the group around it",
@@ -1208,6 +1385,18 @@ impl Picker {
                 Purpose::Assign(_) => "Name, or for example Person: Anna",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
+        }
+        if self.all {
+            let wide = match search {
+                true => self.terms.width(ui.text, shown_text, size, s),
+                false => end,
+            };
+            let edge = 3.0 * s;
+            let wide = (wide + 2.0 * edge).min(field.x + field.w - text_x);
+            let back = Rect::new(text_x - edge, middle - 13.0 * s, wide, 26.0 * s);
+            ui.shapes.rounded(back, 4.0 * s, alpha(theme.accent, 0.35));
+        }
+        if shown_text.is_empty() {
         } else if search {
             let at = [text_x, middle];
             let x = self.terms.draw(ui, shown_text, at, 16.0, room + 8.0 * s);
@@ -1230,90 +1419,150 @@ impl Picker {
         }
     }
 
-    /// As many suggestions as are visible, always with the selected one.
+    /// The last row, if it does something else than the others. It stays below them, so that
+    /// nobody has to scroll to it.
+    fn pinned(&self) -> Option<usize> {
+        let last = self.suggestions.last()?;
+        let other = matches!(last.answer, Some(Answer::ClearHistory | Answer::AskName(_)));
+        (other && self.is_search()).then(|| self.suggestions.len() - 1)
+    }
+
+    /// The suggestions in this height, or in less if that is enough. More of them can be
+    /// scrolled. Also returns the height.
     fn draw_rows(
         &mut self,
         ui: &mut Widgets,
-        left: f32,
-        mut y: f32,
-        inner: f32,
-        visible: usize,
-    ) -> Option<Answer> {
+        [left, y, inner]: [f32; 3],
+        room: f32,
+        view: Option<Rect>,
+    ) -> (Option<Answer>, f32) {
         let s = ui.scale;
         let (gap, row) = (GAP * s, TARGET * s);
-        let rename = self.is_alone();
-        let mut answer = None;
-        let first = (self.selected + 1).saturating_sub(visible);
-        let count = self.suggestions.len();
-        let pinned = self
-            .suggestions
-            .last()
-            .is_some_and(|last| last.answer == Some(Answer::ClearHistory));
-        for i in 0..visible {
-            // Clearing the history can be reached in a small window too.
-            let at = match pinned && i + 1 == visible && first + visible < count {
-                true => count - 1,
-                false => first + i,
-            };
-            if !rename && self.suggestions[at].divided {
-                divider(ui, left, y + DIVIDER * s / 2.0 - gap / 2.0, inner);
-                y += DIVIDER * s;
-            }
-            let rect = Rect::new(left, y, inner, row);
-            let id = ROWS + i as u64;
-            let clicked = if rename {
-                let saving = !matches!(self.purpose, Purpose::Rename(_));
-                let label = if saving { "Save" } else { "Rename" };
-                ui.button(id, rect, None, label, true)
-            } else {
-                let suggestion = &self.suggestions[at];
-                let label = match suggestion {
-                    s if s.given.is_some() => format!("✓  {}", s.label),
-                    s if !s.new || s.answer.is_some() => s.label.clone(),
-                    s if ["Group", fields::KEYWORD].contains(&s.field.as_str()) => {
-                        format!("Create “{}”", s.value)
-                    }
-                    s => format!("Create “{}” in “{}”", s.value, s.field),
-                };
-                let icon = suggestion.new.then_some(Icon::Plus);
-                let search = matches!(suggestion.answer, Some(Answer::Search(_)));
-                if search && self.is_search() {
-                    // As it looks where it is typed.
-                    let (clicked, reaction) = ui.target(id, rect);
-                    let (rect, highlight) = ui.alive(rect, reaction);
-                    let fill = alpha(ui.theme.ink, 0.08 + highlight);
-                    let line = if at == self.selected { 1.5 * s } else { 0.0 };
-                    ui.shapes
-                        .bordered(rect, 12.0 * s, fill, line, ui.theme.accent);
-                    let (x, room) = (rect.x + 14.0 * s, rect.w - 28.0 * s);
-                    let center = rect.center()[1];
-                    let up = if suggestion.note.is_empty() {
-                        0.0
-                    } else {
-                        9.0 * s
-                    };
-                    self.terms.draw(ui, &label, [x, center - up], 14.0, room);
-                    if !suggestion.note.is_empty() {
-                        ui.label(&suggestion.note, x, center + 13.0 * s, room, 11.0, 0.7);
-                    }
-                    if clicked {
-                        answer = self.answer_with(at);
-                    }
-                    y += row + gap;
-                    continue;
-                }
-                if suggestion.note.is_empty() {
-                    ui.button(id, rect, icon, &label, at == self.selected)
-                } else {
-                    ui.choice(id, rect, &label, &suggestion.note)
-                }
-            };
-            if clicked {
-                answer = self.answer_with(at);
-            }
-            y += row + gap;
+        self.list_area = Rect::default();
+        if self.is_alone() {
+            let saving = !matches!(self.purpose, Purpose::Rename(_));
+            let label = if saving { "Save" } else { "Rename" };
+            let clicked = ui.button(ROWS, Rect::new(left, y, inner, row), None, label, true);
+            let answer = clicked.then(|| self.answer_with(0)).flatten();
+            return (answer, row + gap);
         }
-        answer
+        let pinned = self.pinned();
+        let count = pinned.unwrap_or(self.suggestions.len());
+        let extra = |one: &Suggestion| if one.divided { DIVIDER * s } else { 0.0 };
+        // Where each of them ends.
+        let mut content = 0.0;
+        let ends: Vec<f32> = self.suggestions[..count]
+            .iter()
+            .map(|one| {
+                content += row + gap + extra(one);
+                content
+            })
+            .collect();
+        let below = if pinned.is_some() { row + gap } else { 0.0 };
+        let window = content.min((room - below).max(row + gap));
+        self.list.fit(content, window);
+        if std::mem::take(&mut self.follow) {
+            if let Some(end) = ends.get(self.selected) {
+                self.list.show(end - row - gap, *end, window);
+            }
+        }
+        let start = self.list.start(y);
+        let area = Rect::new(left, y, inner, window);
+        self.list_area = area;
+        let moves = self.list.can_move();
+        if moves {
+            // With what a row grows when it is hovered.
+            let edge = 4.0 * s;
+            let around = Rect::new(left - edge, y - gap / 2.0, inner + 2.0 * edge, window);
+            ui.clip(Some(within(around, view)));
+        }
+        let mut answer = None;
+        for (at, end) in ends.iter().enumerate() {
+            let top = start + end - row - gap;
+            let above = extra(&self.suggestions[at]);
+            // Those that only a line of would be visible cannot be tapped either.
+            if top + row <= y || top - above >= y + window - gap {
+                continue;
+            }
+            if above > 0.0 {
+                divider(ui, left, top - above / 2.0 - gap / 2.0, inner);
+            }
+            answer = answer.or(self.draw_row(ui, at, Rect::new(left, top, inner, row)));
+        }
+        if moves {
+            let (from, to) = self.list.part(content, window);
+            let edge = left + inner + 1.0 * s;
+            let bar = Rect::new(edge, y + from * window, 3.0 * s, (to - from) * window);
+            ui.shapes.rounded(bar, 1.5 * s, alpha(ui.theme.ink, 0.35));
+            ui.clip(view);
+        }
+        if let Some(at) = pinned {
+            let rect = Rect::new(left, y + window, inner, row);
+            answer = answer.or(self.draw_row(ui, at, rect));
+        }
+        (answer, window + below)
+    }
+
+    /// Returns what it stands for, if it was tapped.
+    fn draw_row(&mut self, ui: &mut Widgets, at: usize, rect: Rect) -> Option<Answer> {
+        let s = ui.scale;
+        let id = match ROWS + at as u64 {
+            id if id.0 < KEYS.0 => id,
+            _ => LATER_ROWS + at as u64,
+        };
+        // The same as with the Control key, for a finger.
+        let mut rect = rect;
+        if matches!(self.purpose, Purpose::Assign(_)) {
+            let side = TARGET * s;
+            rect.w -= side + GAP * s;
+            let own = Rect::new(rect.x + rect.w + GAP * s, rect.y, side, side);
+            let given = self.suggestions[at].given.is_some();
+            let icon = if given { Icon::Check } else { Icon::Plus };
+            if ui.icon_field(MORE_ROWS + at as u64, own, icon) {
+                return self.answer_for(at, true);
+            }
+        }
+        let suggestion = &self.suggestions[at];
+        let label = match suggestion {
+            s if s.given.is_some() => format!("✓  {}", s.label),
+            s if !s.new || s.answer.is_some() => s.label.clone(),
+            s if ["Group", fields::KEYWORD].contains(&s.field.as_str()) => {
+                format!("Create “{}”", s.value)
+            }
+            s if matches!(self.purpose, Purpose::People(_)) => {
+                format!("New person “{}”", s.value)
+            }
+            s => format!("Create “{}” in “{}”", s.value, s.field),
+        };
+        let icon = suggestion.new.then_some(Icon::Plus);
+        let search = matches!(suggestion.answer, Some(Answer::Search(_)));
+        if search && self.is_search() {
+            // As it looks where it is typed.
+            let (clicked, reaction) = ui.target(id, rect);
+            let (rect, highlight) = ui.alive(rect, reaction);
+            let fill = alpha(ui.theme.ink, 0.08 + highlight);
+            let line = if at == self.selected { 1.5 * s } else { 0.0 };
+            ui.shapes
+                .bordered(rect, 12.0 * s, fill, line, ui.theme.accent);
+            let (x, room) = (rect.x + 14.0 * s, rect.w - 28.0 * s);
+            let center = rect.center()[1];
+            let up = if suggestion.note.is_empty() {
+                0.0
+            } else {
+                9.0 * s
+            };
+            self.terms.draw(ui, &label, [x, center - up], 14.0, room);
+            if !suggestion.note.is_empty() {
+                ui.label(&suggestion.note, x, center + 13.0 * s, room, 11.0, 0.7);
+            }
+            return clicked.then(|| self.answer_with(at)).flatten();
+        }
+        let clicked = if suggestion.note.is_empty() {
+            ui.button(id, rect, icon, &label, at == self.selected)
+        } else {
+            ui.choice(id, rect, &label, &suggestion.note)
+        };
+        clicked.then(|| self.answer_with(at)).flatten()
     }
 
     /// Letters to tap.
@@ -1373,8 +1622,7 @@ impl Picker {
         let room = ((h - 2.0 * padding - top - keys) / (row + gap))
             .floor()
             .max(1.0) as usize;
-        let rename = matches!(self.purpose, Purpose::Rename(_) | Purpose::SaveSearch(_));
-        let visible = if rename {
+        let visible = if self.is_alone() {
             1
         } else {
             self.suggestions.len().min(room).min(self.most_rows())
@@ -1407,8 +1655,12 @@ impl Picker {
         let field = Rect::new(left, y, inner, row);
         self.draw_field(ui, field);
         y += row + gap;
-        let answer = self.draw_rows(ui, left, y, inner, visible);
-        y += visible as f32 * (row + gap);
+        let rows = visible as f32 * (row + gap);
+        let answer = match visible {
+            0 => None,
+            _ => self.draw_rows(ui, [left, y, inner], rows, None).0,
+        };
+        y += rows;
 
         self.draw_keys(ui, left, y, inner, known);
         ui.shapes.effect(Effect::NONE);
@@ -1540,19 +1792,13 @@ mod tests {
         // What was never searched for is only an example.
         picker.set_text("is:por".into(), &known);
         assert_eq!(picker.rest(), None);
-        // Only complete searches that have found something count.
-        assert_eq!(picker.completed(), None);
-        picker.results.text = "is:por".into();
-        assert_eq!(picker.completed(), None);
-        picker.results.photos = 3;
-        assert_eq!(picker.completed(), Some("is:por"));
     }
 
     #[test]
     fn typing_selecting_and_completing() {
         let known = known();
         let photos = vec![PhotoId(5)];
-        let purpose = Purpose::Assign(photos.clone());
+        let purpose = Purpose::Assign(InPhotos::new(photos.clone(), false));
         let mut picker = Picker::new(purpose, "Add".into(), String::new(), &known, false);
         picker.typed("ro\nx", &known);
         picker.erase(&known);
@@ -1563,6 +1809,7 @@ mod tests {
                 photos: photos.clone(),
                 field: field.into(),
                 value: value.into(),
+                more: false,
             })
         };
         assert_eq!(picker.answer(), assign("Person", "Roman"));

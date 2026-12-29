@@ -762,7 +762,7 @@ pub(crate) fn build(
         let search::Found {
             rows: found,
             hints: names,
-        } = search::find(facts, files, &search);
+        } = search::find_once(facts, files, &search, &once, versions);
         hints = names;
         let rows = |row: &u32| versions.get(row).cloned().unwrap_or(vec![*row]);
         once.retain(|row| rows(row).iter().any(|&row| found[row as usize]));

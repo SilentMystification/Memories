@@ -3,7 +3,7 @@
 use super::*;
 use crate::importing::{Importing, Source};
 use crate::metadata::{Line, Metadata};
-use memories_engine::{Bring, Camera};
+use memories_engine::{Bring, Camera, PEOPLE_FIELD};
 
 impl Viewer {
     /// Letters go to [`Input::Text`] now instead of being shortcuts.
@@ -37,11 +37,54 @@ impl Viewer {
         found
     }
 
-    /// Shows what the text finds, while it is typed.
+    /// For tests: whether what was typed in the search waits for more letters.
+    #[doc(hidden)]
+    pub fn is_typing(&self) -> bool {
+        self.typing.is_some()
+    }
+
+    /// Shows what the text in the search finds.
     pub(super) fn search_as_typed(&mut self, shared: &Shared) {
         let picker = self.picker.as_ref().filter(|picker| picker.is_search());
         if let Some(picker) = picker.filter(|picker| picker.is_open()) {
-            shared.engine.search(&picker.text);
+            let text = picker.text.clone();
+            self.search_for(shared, &text);
+        }
+    }
+
+    /// Shows what this finds, and forgets what is being typed.
+    pub(super) fn search_for(&mut self, shared: &Shared, text: &str) {
+        self.typing = None;
+        self.typed_search = text.to_owned();
+        shared.engine.search(text);
+    }
+
+    /// Notes a change of the text in the search. It is searched for once nothing has been
+    /// typed for [`TYPING_REST`], because each letter would find something else.
+    pub(super) fn search_after_typing(&mut self) {
+        let picker = self.picker.as_ref().filter(|picker| picker.is_search());
+        if let Some(picker) = picker.filter(|picker| picker.is_open()) {
+            if picker.text != self.typed_search {
+                self.typed_search = picker.text.clone();
+                self.typing = Some(self.now.max(self.input_time) + TYPING_REST);
+            }
+        }
+    }
+
+    /// Searches for what was typed, once it is time or when the search has closed.
+    pub(super) fn search_when_typed(&mut self, shared: &Shared) {
+        let open = |own: &Picker| own.is_search() && own.is_open();
+        let open = self.picker.as_ref().is_some_and(open);
+        if self.typing.is_some_and(|due| self.now >= due || !open) {
+            self.finish_typing(shared);
+        }
+    }
+
+    /// Does not wait any longer.
+    fn finish_typing(&mut self, shared: &Shared) {
+        if self.typing.is_some() {
+            let text = self.typed_search.clone();
+            self.search_for(shared, &text);
         }
     }
 
@@ -52,6 +95,7 @@ impl Viewer {
     pub(super) fn open_search_with(&mut self, text: String) {
         self.close_panels();
         self.close_menu();
+        (self.typing, self.typed_search) = (None, self.scene.search.clone());
         self.pick(Purpose::Search, "Search".into(), text);
         if let Some(picker) = &mut self.picker {
             picker.show_examples(self.examples.clone(), &self.scene.snapshot.fields);
@@ -310,6 +354,17 @@ impl Viewer {
             Key::Backspace => picker.erase(known),
             Key::EraseWord => picker.erase_word(known),
             Key::Up | Key::Down => picker.select(key == Key::Down),
+            Key::SelectAll => picker.select_text(true),
+            // All of the text, also without selecting it first.
+            Key::CopyFile | Key::Cut => {
+                if !picker.text.is_empty() {
+                    self.actions.push(Action::Copy(picker.text.clone()));
+                }
+                if key == Key::Cut {
+                    picker.clear(known);
+                }
+            }
+            Key::PasteEdit => self.actions.push(Action::Paste),
             // To the other controls, unless there is a word to complete.
             Key::Tab(backwards)
                 if picker.is_search()
@@ -333,6 +388,7 @@ impl Viewer {
                     self.answer(shared, answer);
                 }
             }
+            Key::Left | Key::Right => picker.select_text(false),
             // Would do something behind it.
             _ => {}
         }
@@ -369,17 +425,27 @@ impl Viewer {
         }
         if let Answer::Search(text) = answer {
             // To choose one that is offered is to search for it, with or without Enter.
-            let chosen = self.picker.as_mut();
-            let chosen = chosen.filter(|picker| picker.is_offered(&text));
-            if chosen.is_some_and(|picker| picker.count(&text)) {
-                self.count_search(shared, &text);
+            let picker = self.picker.as_ref();
+            if picker.is_some_and(|picker| picker.is_offered(&text)) {
+                self.made = Some(text.clone());
             }
             if let Some(picker) = &mut self.picker {
                 picker.set_text(text, &self.scene.snapshot.fields);
             }
             return self.search_as_typed(shared);
         }
-        if let Answer::AddKeyword(..) | Answer::RemoveKeyword(..) = answer {
+        self.finish_typing(shared);
+        if let Answer::Assign { more: true, .. } | Answer::Unassign(..) = answer {
+            // The list stays where it is, unless it is only what fits a name.
+            let picker = self.picker.as_mut();
+            if let Some(picker) = picker.filter(|picker| !picker.text.is_empty()) {
+                picker.clear(&self.scene.snapshot.fields);
+            }
+        } else if let Answer::AddKeyword(..)
+        | Answer::RemoveKeyword(..)
+        | Answer::AddPerson(..)
+        | Answer::RemovePerson(..) = answer
+        {
             // Stays open for more of them, and shows what there is.
             if let Some(picker) = &mut self.picker {
                 picker.clear(&self.scene.snapshot.fields);
@@ -389,17 +455,8 @@ impl Viewer {
         }
         self.close_dialog();
         match answer {
-            Answer::Found => {
-                let picker = self.picker.as_mut();
-                let text = picker.and_then(|picker| {
-                    let text = picker.completed()?.to_owned();
-                    picker.count(&text).then_some(text)
-                });
-                if let Some(text) = text {
-                    self.count_search(shared, &text);
-                }
-            }
-            Answer::Search(_) => {}
+            // It is counted once the search has closed.
+            Answer::Found | Answer::Search(_) => {}
             Answer::ClearHistory => {
                 let title = "Clear search history".to_owned();
                 self.pick(Purpose::ForgetSearches, title, String::new());
@@ -495,12 +552,33 @@ impl Viewer {
             Answer::RemoveKeyword(Target::Thing(thing), value) => {
                 shared.engine.untag(thing, value);
             }
+            Answer::Unassign(files, value) => {
+                let known = self.scene.snapshot.fields.value(value);
+                let name = known.map_or("", |known| known.name.as_str());
+                self.added_to.retain(|other| other != name);
+                self.remember_groups(shared);
+                self.do_to_all(shared, files, Deed::Unassign(value));
+            }
+            Answer::AddPerson(files, name) => {
+                let deed = Deed::Assign(PEOPLE_FIELD.into(), name);
+                self.do_to_all(shared, files, deed);
+            }
+            Answer::RemovePerson(files, value) => {
+                self.do_to_all(shared, files, Deed::Unassign(value));
+            }
             Answer::Assign {
                 photos,
                 field,
                 value,
+                more,
             } => {
-                if let Some(sorter) = &mut self.sorter {
+                if field == "Group" {
+                    self.added_to.retain(|other| *other != value);
+                    self.added_to.push(value.clone());
+                    self.remember_groups(shared);
+                }
+                // It goes on to the next photo after the last group.
+                if let Some(sorter) = self.sorter.as_mut().filter(|_| !more) {
                     sorter.grouped(&self.scene, &value);
                 }
                 self.do_to_all(shared, photos, Deed::Assign(field, value));
@@ -529,9 +607,34 @@ impl Viewer {
                             .unless(Prompt::Merge);
                         self.ask(shared, ask);
                     }
-                    None => shared.engine.rename_value(value, &name, merge),
+                    None => {
+                        let mut new = shared.preferences.clone();
+                        if field == fields::GROUP && new.last_groups.iter().any(|one| one == old) {
+                            new.last_groups.retain(|one| one != old && *one != name);
+                            new.last_groups.push(name.clone());
+                            shared.set_preferences(new);
+                        }
+                        shared.engine.rename_value(value, &name, merge);
+                    }
                 }
             }
+        }
+    }
+
+    /// The groups of the last time as the menu names them, without those that are gone.
+    pub(super) fn last_known(&self) -> Vec<String> {
+        let names = self.last_groups.iter();
+        names
+            .filter_map(|name| self.taken(fields::GROUP, name))
+            .collect()
+    }
+
+    /// The menu offers them for the next photo.
+    fn remember_groups(&self, shared: &mut Shared) {
+        if !self.added_to.is_empty() && self.added_to != shared.preferences.last_groups {
+            let mut new = shared.preferences.clone();
+            new.last_groups.clone_from(&self.added_to);
+            shared.set_preferences(new);
         }
     }
 
@@ -668,6 +771,7 @@ impl Viewer {
             Deed::Edit(EditChange::Reset) => format!("Take back the changes of {count} photos"),
             Deed::Edit(_) => format!("Paste the changes to {count} photos"),
             Deed::Assign(_, value) => format!("{value} for {count} photos"),
+            Deed::Group(names) => format!("{} for {count} photos", names.join(", ")),
             Deed::Unassign(value) => {
                 let name = known.value(*value).map_or("", |value| value.name.as_str());
                 format!("Take {name} from {count} photos")
@@ -693,6 +797,7 @@ impl Viewer {
 
     pub(super) fn pick(&mut self, purpose: Purpose, title: String, text: String) {
         let known = &self.scene.snapshot.fields;
+        self.added_to.clear();
         self.picker = Some(Picker::new(
             purpose,
             title,
@@ -940,6 +1045,7 @@ impl Viewer {
             1 => "Add photo to a group".into(),
             count => format!("Add {count} photos to a group"),
         };
+        let photos = InPhotos::new(photos, false);
         self.pick(Purpose::Assign(photos), title, String::new());
     }
 
@@ -1014,6 +1120,21 @@ impl Viewer {
         };
         let target = Target::Photo(files);
         self.pick(Purpose::Keywords(target), title, String::new());
+    }
+
+    /// Asks who is in a photo, or in all that are chosen.
+    pub(super) fn pick_people(&mut self, index: usize) {
+        let (photos, title) = match self.acted_on(index) {
+            photos if photos.len() > 1 => {
+                let title = format!("People in {} photos", photos.len());
+                (InPhotos::new(photos, false), title)
+            }
+            _ => {
+                let files = self.scene.copies_of(index);
+                (InPhotos::new(files, true), "People in this photo".into())
+            }
+        };
+        self.pick(Purpose::People(photos), title, String::new());
     }
 
     /// Picks or rejects photos. `None` takes both away.

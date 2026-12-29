@@ -402,3 +402,40 @@ fn photos_are_drawn_where_they_are_said_to_be() {
     }
     assert!(tilts.iter().any(|tilt| *tilt > 0.08), "{tilts:?}");
 }
+
+/// Shift+F4 and the menu for fingers go back through the random photos, one at a time.
+#[test]
+fn random_photos_are_gone_back_to() {
+    const MORE: u64 = 4314;
+    const BACK: u64 = 3346;
+    let Some(mut test) = Test::new() else { return };
+    let open = |t: &Test| {
+        let scene = t.viewer.scene();
+        t.viewer.focused().map(|index| scene.photo_id(index))
+    };
+    test.input(Input::Key(Key::RandomBack));
+    assert_eq!(open(&test), None, "there is none yet");
+    let mut seen = Vec::new();
+    for _ in 0..4 {
+        test.input(Input::Key(Key::Random));
+        test.rest();
+        seen.push(open(&test).unwrap());
+    }
+    assert!(seen.windows(2).all(|two| two[0] != two[1]), "{seen:?}");
+    // After looking elsewhere, the last one comes first.
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    for photo in seen.iter().rev() {
+        test.input(Input::Key(Key::RandomBack));
+        test.rest();
+        assert_eq!(open(&test), Some(*photo), "{seen:?}");
+    }
+    test.input(Input::Key(Key::RandomBack));
+    assert_eq!(open(&test), Some(seen[0]), "the first one stays");
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    test.tap_control(Touch, MORE);
+    test.rest();
+    test.tap_control(Touch, BACK);
+    assert_eq!(open(&test), Some(seen[0]));
+}

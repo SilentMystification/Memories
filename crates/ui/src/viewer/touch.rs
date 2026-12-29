@@ -4,6 +4,9 @@ use super::*;
 
 impl Viewer {
     pub(super) fn gesture(&mut self, shared: &mut Shared, gesture: Gesture, now: f64) {
+        if self.show.is_some() {
+            return self.show_gesture(gesture);
+        }
         if self.sorter().is_some() {
             let asked = self.wants_text();
             if asked && matches!(gesture, Gesture::Tap(_)) {
@@ -393,7 +396,10 @@ impl Viewer {
     pub(super) fn open_menu(&mut self, at: Point) {
         self.camera.settle();
         let canvas = self.camera.to_canvas(at);
+        // The one that its window is for is meant also beside it.
         let photo = photo_at(&self.scene, &self.motion, canvas);
+        let photo = photo.or(self.is_single().then_some(0));
+        let photo = photo.or(self.focused.filter(|_| self.strip));
         // All chosen photos together, unless this is about another one.
         let known = photo.is_none_or(|i| self.choosing.contains(self.scene.photo_id(i)));
         if let Some(index) = self.first_chosen().filter(|_| known) {
@@ -401,18 +407,42 @@ impl Viewer {
         }
         // A group of everything would only repeat this window.
         let group = group_at(&self.scene, &self.motion, canvas).filter(|index| *index > 0);
-        self.menu = Menu::new(at, &self.scene, photo, group, 0, self.offers());
+        let (offers, last) = (self.offers(), &self.last_groups);
+        self.menu = Menu::new(at, &self.scene, photo, group, 0, offers, last);
         self.interaction.focus = None;
     }
 
     pub(super) fn open_menu_for_chosen(&mut self, at: Point, index: usize) {
         let many = self.choosing.len();
-        self.menu = Menu::new(at, &self.scene, Some(index), None, many, self.offers());
+        let (offers, last) = (self.offers(), &self.last_groups);
+        self.menu = Menu::new(at, &self.scene, Some(index), None, many, offers, last);
         self.interaction.focus = None;
     }
 
-    pub(super) fn count_search(&mut self, shared: &Shared, text: &str) {
-        shared.engine.searched(text);
+    /// Counts a search that the user has made and that has found something: once when the
+    /// search is closed, however often it is opened and closed again without a change.
+    pub(super) fn count_search(&mut self, shared: &Shared) {
+        let closed = self.picker.as_ref().filter(|own| own.is_search());
+        if let Some(picker) = closed.filter(|own| !own.is_open()) {
+            self.made = Some(picker.text.clone());
+        }
+        let now = self.scene.search.trim();
+        if now.is_empty() {
+            // The next one is a new one, also with the same words.
+            self.counted = None;
+        }
+        // What is found may still be that of the text before.
+        let made = self.made.take_if(|made| made.trim() == now);
+        let Some(text) = made.filter(|_| !now.is_empty() && !self.scene.base.is_empty()) else {
+            return;
+        };
+        let words: Vec<String> = text.split_whitespace().map(str::to_lowercase).collect();
+        let words = Some(words.join(" "));
+        if self.counted == words {
+            return;
+        }
+        self.counted = words;
+        shared.engine.searched(&text);
         // Those that are known are old now. The new ones are asked for after it.
         self.examples = Default::default();
         self.wants_examples = true;

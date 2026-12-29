@@ -11,12 +11,12 @@ use std::collections::HashMap;
 
 /// Names of the same filter share a line. Their order is that of the colors.
 const USUAL: [&[&str]; 33] = [
-    &["is"],
+    &["is", "has"],
     &["flag"],
     &["stars", "star", "rating"],
     &["color"],
     &["status"],
-    &["keyword"],
+    &["keyword", "tag", "tags"],
     &["mp", "megapixels"],
     &["mb", "size"],
     &["width"],

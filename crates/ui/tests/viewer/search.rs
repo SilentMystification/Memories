@@ -1,5 +1,119 @@
 use super::*;
 
+/// As many names as fit are shown, the others are scrolled to. What is typed can be selected.
+#[test]
+fn suggestions_fill_the_search_and_are_scrolled() {
+    const CLOSE: u64 = 1155;
+    const COPY: u64 = 1157;
+    const PASTE: u64 = 1158;
+    const COUNT: usize = 30;
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(0);
+    test.tap(Mouse, test.viewer.photo_position(0));
+    test.input(Input::Key(Key::Keywords));
+    for i in 0..COUNT {
+        test.write(&format!("Word {i:02}"));
+        test.input(Input::Key(Key::Enter));
+    }
+    test.input(Input::Key(Key::Escape));
+    test.until("the words", |t| t.values(photo).len() == COUNT);
+    for kind in [Mouse, Touch] {
+        test.input(Input::Key(Key::Search));
+        test.write("keyword:");
+        test.until("the search", |t| t.viewer.scene().search == "keyword:");
+        test.rest();
+        let rows = |t: &Test| -> Vec<u64> {
+            let all = ROWS + 1..ROWS + 1 + COUNT as u64;
+            all.filter(|id| t.there(*id)).collect()
+        };
+        let before = rows(&test);
+        assert!(before.len() > 3 && before.len() < COUNT, "{before:?}");
+        // Down to the end, but for the row that stays below them.
+        let last = test.viewer.target_rect(before[before.len() - 1]).unwrap();
+        let end = test.viewer.target_rect(CLOSE).unwrap().y;
+        assert!(end - last.y - last.h < 80.0, "{last:?} {end}");
+        let at = test.center(before[1]);
+        for _ in 0..24 {
+            match kind {
+                Mouse => test.input(Input::Wheel(at, -4.0)),
+                Touch => {
+                    test.input(Input::Down(kind, 7, at));
+                    test.input(Input::Move(kind, 7, [at[0], at[1] - 90.0]));
+                    test.input(Input::Up(kind, 7, [at[0], at[1] - 90.0]));
+                }
+            }
+            test.rest();
+        }
+        let after = rows(&test);
+        assert!(after[after.len() - 1] >= ROWS + COUNT as u64, "{after:?}");
+        assert!(!after.contains(&before[0]));
+        // All of the text is replaced.
+        test.input(Input::Key(Key::SelectAll));
+        test.write("mp<1");
+        test.until("the other one", |t| t.viewer.scene().search == "mp<1");
+        // Out with the keys or a button, and in again.
+        let copied = [Action::Copy("mp<1".into())];
+        match kind {
+            Mouse => test.input(Input::Key(Key::Cut)),
+            Touch => {
+                test.tap_control(kind, COPY);
+                assert_eq!(test.viewer.take_actions(), copied);
+                test.input(Input::Key(Key::SelectAll));
+                test.input(Input::Key(Key::Backspace));
+                test.tap_control(kind, PASTE);
+            }
+        }
+        test.until("everything", |t| t.viewer.scene().search.is_empty());
+        let asked = test.viewer.take_actions();
+        assert_eq!(
+            asked,
+            if kind == Mouse {
+                copied
+            } else {
+                [Action::Paste]
+            }
+        );
+        test.input(Input::Paste("mp<1\r\n".into()));
+        test.until("it again", |t| t.viewer.scene().search == "mp<1");
+        test.input(Input::Key(Key::Cut));
+        test.viewer.take_actions();
+        test.until("nothing", |t| t.viewer.scene().search.is_empty());
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    }
+}
+
+/// The filter steps back in front of a photo, as the running work does. So does the text about
+/// the photo, which is not there far away either.
+#[test]
+fn the_filter_makes_room_for_a_photo() {
+    let Some(mut test) = Test::new() else { return };
+    test.shared.search("mp<1");
+    test.until("the filter", |t| t.there(LEAVE_SEARCH));
+    test.rest();
+    assert_eq!(test.viewer.sight_of_filter(), 1.0);
+    test.open(0);
+    test.rest();
+    let faint = test.viewer.sight_of_filter();
+    assert!(faint < 0.5, "{faint}");
+    let text = test.viewer.sight_of_photo_text();
+    assert!(text < 0.5, "{text}");
+    // The mouse brings it back.
+    let at = test.center(LEAVE_SEARCH);
+    test.input(Input::Move(Mouse, 7, at));
+    test.rest();
+    assert_eq!(test.viewer.sight_of_filter(), 1.0);
+
+    let mut seen = Vec::new();
+    for _ in 0..30 {
+        test.input(Input::Wheel([400.0, 300.0], -2.0));
+        test.rest();
+        seen.push(test.viewer.sight_of_photo_text());
+    }
+    assert!(seen.iter().any(|sight| *sight > 0.9), "{seen:?}");
+    assert_eq!(seen.last(), Some(&0.0), "{seen:?}");
+}
+
 #[test]
 fn a_search_shows_what_fits_while_it_is_typed() {
     let Some(mut test) = Test::with_pixels() else {
@@ -42,14 +156,31 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     assert_eq!(test.shown(), 9);
 
     // With a letter too many, and not finished. What fits is shown at once.
-    test.write("hollid");
+    // It is searched for once nothing more is typed, and each letter begins the wait again.
+    for (text, pause, waits) in [("hol", 0.5, true), ("lid", 0.75, true), ("", 0.5, false)] {
+        if !text.is_empty() {
+            test.write(text);
+        }
+        test.now += pause * TYPING_REST;
+        test.frame();
+        assert_eq!(test.viewer.is_typing(), waits, "{text}");
+    }
     test.until("two", |t| t.shown() == 2);
     test.write("ay or winter");
-    test.until("three", |t| t.shown() == 3);
+    // Enter does not wait.
     test.input(Input::Key(Key::Enter));
+    assert!(!test.viewer.is_typing());
+    test.until("three", |t| t.shown() == 3);
     test.rest();
     assert!(!test.viewer.wants_text());
     assert_eq!(test.shown(), 3, "it stays");
+    // Opened and closed without a change, it is still the same search.
+    for _ in 0..2 {
+        test.input(Input::Key(Key::Search));
+        test.rest();
+        test.input(Input::Key(Key::Enter));
+        test.rest();
+    }
     // The button brings all back.
     test.tap_control(Touch, LEAVE_SEARCH);
     test.until("all", |t| t.shown() == 9);
@@ -118,11 +249,9 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     }
     test.input(Input::Key(Key::Tab(false)));
     // The one that was searched for before, although others have more photos.
-    test.until("a keyword", |t| {
-        t.viewer.scene().search == "keyword:Winter "
-    });
+    test.until("a keyword", |t| t.viewer.scene().search == "keyword:Winter");
     test.until("one", |t| t.shown() == 1);
-    test.write("not camera:x near:rome");
+    test.write(" not camera:x near:rome");
     for _ in 0..40 {
         test.frame();
     }
@@ -193,9 +322,14 @@ fn photos_are_picked_and_rejected() {
 
 #[test]
 fn many_photos_are_chosen_by_drawing_around_them() {
+    const LASSO: u64 = 4320;
     let Some(mut test) = Test::new() else { return };
     for kind in [Touch, Mouse] {
         test.tap_control(kind, SELECT);
+        // A rectangle at first, and then what was used the last time.
+        if kind == Touch {
+            test.tap_control(kind, LASSO);
+        }
         let view = test.viewer.view();
         // Around the left half.
         let line = [[20.0, 130.0], [400.0, 130.0], [400.0, 580.0], [20.0, 580.0]];

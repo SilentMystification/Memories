@@ -22,6 +22,17 @@ pub(crate) struct Habit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Habits(pub Vec<Habit>);
 
+impl Habit {
+    /// Counts another one with this, and takes its words if they are later.
+    pub fn join(&mut self, other: &Self) {
+        self.times = self.times.saturating_add(other.times);
+        if other.last > self.last {
+            self.last = other.last;
+            self.text.clone_from(&other.text);
+        }
+    }
+}
+
 impl Habits {
     /// From one line for each.
     pub fn read(text: &str) -> Self {
@@ -111,7 +122,7 @@ impl Habits {
         self.sort();
     }
 
-    fn sort(&mut self) {
+    pub fn sort(&mut self) {
         self.0
             .sort_by_key(|habit| std::cmp::Reverse((habit.times, habit.last)));
     }

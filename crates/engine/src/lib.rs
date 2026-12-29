@@ -254,6 +254,10 @@ pub struct Preferences {
     pub screen_on: bool,
     /// Also without work, as long as a window can be seen.
     pub screen_always_on: bool,
+    /// How photos were chosen the last time, as the program with the windows names it.
+    pub choosing: String,
+    /// Names of the groups that photos were added to the last time, all in one go.
+    pub last_groups: Vec<String>,
     /// Whether the bar with all months is shown, if the user has chosen that. Otherwise
     /// windows that are wide enough show it.
     pub timeline: Option<bool>,
@@ -384,6 +388,8 @@ impl Default for Preferences {
             // Phones stop programs when it goes off. Computers go on.
             screen_on: cfg!(any(target_os = "android", target_os = "ios")),
             screen_always_on: false,
+            choosing: String::new(),
+            last_groups: Vec::new(),
             timeline: None,
             silenced: Vec::new(),
             screens: Vec::new(),

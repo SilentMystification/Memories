@@ -178,13 +178,23 @@ pub fn copy(text: String) -> Result<(), String> {
     with_clipboard(|clipboard| clipboard.set_text(text))
 }
 
-/// The same with files. Only their names are there: whoever pastes them copies them then.
+/// The text that was copied last, here or elsewhere.
+pub fn paste() -> Result<String, String> {
+    let mut text = String::new();
+    with_clipboard(|clipboard| {
+        text = clipboard.get_text()?;
+        Ok(())
+    })?;
+    Ok(text)
+}
+
+/// Puts files where other programs can paste them. Only their names are there: whoever pastes them copies them then.
 pub fn copy_files(files: &[PathBuf]) -> Result<(), String> {
     with_clipboard(|clipboard| clipboard.set().file_list(files))
 }
 
 fn with_clipboard(
-    put: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+    act: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
 ) -> Result<(), String> {
     use std::cell::RefCell;
     thread_local! {
@@ -198,7 +208,7 @@ fn with_clipboard(
         let Some(clipboard) = kept else {
             return Err("there is none".into());
         };
-        put(clipboard).map_err(|error| error.to_string())
+        act(clipboard).map_err(|error| error.to_string())
     })
 }
 

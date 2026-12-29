@@ -116,7 +116,7 @@ impl Viewer {
                 self.pick(Purpose::Faces(faces), "Who is this?".into(), String::new());
             }
             Some(people::Order::Fetch) => shared.go_on_with_face_model(),
-            Some(people::Order::Search(text)) => shared.engine.search(&text),
+            Some(people::Order::Search(text)) => self.search_for(shared, &text),
             Some(people::Order::Rename(value)) => self.pick_name(value),
             Some(people::Order::Same(value)) => {
                 let title = format!("Who is the same person as {}?", name(value));
@@ -320,7 +320,8 @@ impl Viewer {
             }
             sorting::Act::AskGroup(photo) => {
                 let title = "Add photo to a group".into();
-                self.pick(Purpose::Assign(vec![photo]), title, String::new());
+                let photo = InPhotos::new(vec![photo], false);
+                self.pick(Purpose::Assign(photo), title, String::new());
             }
             sorting::Act::Undo => shared.engine.undo(),
             sorting::Act::Show(photos, title) => {

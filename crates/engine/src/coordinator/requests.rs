@@ -558,6 +558,8 @@ impl Coordinator {
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             Command::Assign(photos, field, value) => {
+                // Who is in a photo says something about its faces.
+                self.people_due |= field == crate::PEOPLE_FIELD;
                 let photos = self.all_versions(photos);
                 // Such as "Conventions/Magfest".
                 let names: Vec<&str> = value.split('/').map(str::trim).collect();
@@ -605,6 +607,7 @@ impl Coordinator {
                 self.after(result);
             }
             Command::Unassign(photos, value) => {
+                self.people_due = true;
                 let photos = self.all_versions(photos);
                 let result = self.catalog.unassign(photos, value).wait();
                 self.after(result);

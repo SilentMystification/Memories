@@ -173,6 +173,8 @@ impl Test {
 
 #[test]
 fn a_slideshow_is_controlled_with_fingers_mouse_and_keys() {
+    const EDIT_PHOTO: u64 = 1710;
+    const ADD_TO_GROUP: u64 = ASSIGN_PHOTO;
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Key(Key::Slides));
     test.rest();
@@ -212,6 +214,29 @@ fn a_slideshow_is_controlled_with_fingers_mouse_and_keys() {
         assert_eq!(test.viewer.slide(), here, "it stays");
         test.press_in_show(kind, SLIDE_PAUSE);
         assert!(test.viewer.keeps_awake());
+        // The menu of the photo comes up as in the library, and the photo waits for it.
+        for closes in [true, false] {
+            test.menu(kind, [300.0, 200.0]);
+            assert!(test.there(EDIT_PHOTO) && test.there(ADD_TO_GROUP));
+            test.step = 0.5;
+            for _ in 0..40 {
+                test.frame();
+            }
+            test.step = 1.0 / 60.0;
+            assert_eq!(test.viewer.slide(), here, "it waits");
+            if closes {
+                test.tap(kind, [2.0, 2.0]);
+                test.rest();
+                assert!(!test.there(EDIT_PHOTO) && test.viewer.slide().is_some());
+            }
+        }
+        // Questions are in front of it as well.
+        test.tap_control(kind, ADD_TO_GROUP);
+        test.rest();
+        assert!(test.viewer.wants_text() && test.viewer.slide() == here);
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+        assert!(!test.viewer.wants_text() && test.viewer.slide() == here);
         test.press_in_show(kind, SLIDE_FULL);
         assert_eq!(test.viewer.take_actions(), [Action::ToggleFullscreen]);
         test.press_in_show(kind, SLIDE_CLOSE);
@@ -222,6 +247,15 @@ fn a_slideshow_is_controlled_with_fingers_mouse_and_keys() {
     }
     test.input(Input::Key(Key::Space));
     assert!(!test.viewer.keeps_awake());
+    // What needs the whole window ends it.
+    test.menu(Mouse, [300.0, 200.0]);
+    test.tap_control(Mouse, EDIT_PHOTO);
+    test.rest();
+    assert!(test.viewer.slide().is_none() && test.viewer.editor().is_some());
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Slides));
+    test.rest();
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(test.viewer.slide().is_none());

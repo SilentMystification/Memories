@@ -240,7 +240,8 @@ fn a_missing_original_is_looked_for_in_moved_folders() {
     for i in 0..4 {
         write_photo(&old.join(format!("{i}.jpg")), i, 1 + i as u32);
     }
-    let mut ui = Ui::start(&dir.path().join("data"));
+    // Not on the real drives, which can be large and slow.
+    let (_disks, mut ui) = Disks::start(dir.path());
     ui.engine.add_folder(old.clone());
     ui.until_imported(4);
     let photo = ui.scene.photo_id(0);

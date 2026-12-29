@@ -22,8 +22,13 @@ impl Viewer {
             }
             Tool::Search => self.open_search(),
             Tool::Choose if self.choosing.active => self.choosing.stop(),
-            Tool::Choose => self.choosing.active = true,
-            Tool::Way(way) => self.choosing.way = way,
+            Tool::Choose => self.start_choosing(shared),
+            Tool::Way(way) => {
+                self.choosing.way = way;
+                let mut new = shared.preferences.clone();
+                new.choosing = way.name().into();
+                shared.set_preferences(new);
+            }
             Tool::Minus => self.choosing.minus = !self.choosing.minus,
             Tool::People => self.open_people(shared, None),
             Tool::ChooseAll => self.choose_all(),
@@ -33,8 +38,8 @@ impl Viewer {
                     self.open_menu_for_chosen(at, index);
                 }
             }
-            Tool::LeaveSearch => shared.engine.search(""),
-            Tool::SearchFor(text) => shared.engine.search(&text),
+            Tool::LeaveSearch => self.search_for(shared, ""),
+            Tool::SearchFor(text) => self.search_for(shared, &text),
             Tool::LeaveDuplicates => shared.engine.show_all_photos(),
             Tool::Review => self.open_review(shared, None),
             Tool::Resolve => self.open_resolving(),
@@ -43,9 +48,23 @@ impl Viewer {
             Tool::Settings => self.toggle_settings(),
             Tool::More(at) => {
                 self.close_panels();
-                self.menu = Some(Menu::of_program(at, shared.place.is_some(), &shared.recent));
+                let (usual, random) = (shared.place.is_some(), self.random_before().is_some());
+                self.menu = Some(Menu::of_program(at, usual, random, &shared.recent));
             }
         }
+    }
+
+    /// As it is typed, or as it is shown.
+    fn search_text(&self) -> String {
+        let picker = self.picker.as_ref().filter(|picker| picker.is_search());
+        let text = picker.map_or(&self.scene.search, |picker| &picker.text);
+        text.trim().to_owned()
+    }
+
+    /// In the way of the last time.
+    pub(super) fn start_choosing(&mut self, shared: &Shared) {
+        self.choosing.way = Way::from_name(&shared.preferences.choosing);
+        self.choosing.active = true;
     }
 
     pub(super) fn draw_controls(&mut self, shared: &mut Shared) {
@@ -56,6 +75,7 @@ impl Viewer {
         if self.described.as_ref().map(|(index, _)| *index) != subject {
             self.described = subject.map(|index| (index, self.photo_text(index)));
         }
+        let about_photo = self.sight_of_photo_text();
         let photo_text = self.described.as_ref().map(|(_, text)| text.clone());
         let failed = shared.fatal.is_some();
         // An empty library, not one that is still being read.
@@ -240,14 +260,63 @@ impl Viewer {
             if own.covers() {
                 ui.shapes.clear();
             }
-            ui.block(window);
             let black = [0.0, 0.0, 0.0, own.shown()];
             ui.shapes.rounded(window, 0.0, black);
             self.review_shapes = ui.shapes.list.len() as u32;
             let inside = Rect::new(left, top, w - left - right, h - top - below);
             let wish = own.draw(&mut ui, inside);
+            let paused = own.paused;
             ui.inert = false;
+            // The answer to what was chosen in the menu.
+            if let Some((text, _)) = &self.message {
+                let wide = ui.text.width(text, 14.0 * s).min(inside.w - 4.0 * target);
+                let high = 40.0 * s;
+                let x = inside.x + (inside.w - wide) / 2.0;
+                let y = inside.y + margin;
+                let rect = Rect::new(x - 16.0 * s, y, wide + 32.0 * s, high);
+                ui.surface(rect, high / 2.0 / s);
+                ui.label(text, x, y + high / 2.0, wide + 1.0, 14.0, 1.0);
+            }
+            // The menu and its questions are in front of it.
+            let menu = self.menu.as_mut();
+            let choice = menu.and_then(|menu| menu.draw(&mut ui, inside));
+            let metadata = self.metadata.as_mut();
+            let line =
+                metadata.and_then(|own| own.draw(&mut ui, window, inside, &self.scene.snapshot));
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut();
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            let mut switched = false;
+            let answer = match &mut self.dialog {
+                Some(dialog) => {
+                    let before = dialog.switches();
+                    let other = dialog.draw(&mut ui, window, inside);
+                    switched = dialog.switches() != before;
+                    other.or(answer)
+                }
+                None => answer,
+            };
             ui.finish();
+            if self.strip && paused {
+                // It stays, and can be moved and enlarged like any other.
+                self.end_show();
+            }
+            if switched {
+                self.renew_dialog(shared);
+            }
+            if let Some(answer) = answer {
+                self.answer(shared, answer);
+            }
+            if let Some(line) = line {
+                self.edit_line(line);
+            }
+            if self.picker.as_mut().is_some_and(Picker::take_summon) {
+                self.actions.push(Action::ShowKeyboard);
+            }
+            if let Some(choice) = choice {
+                self.close_menu();
+                self.choose(shared, choice);
+            }
             if let Some(wish) = wish {
                 self.show_wish(shared, wish);
             }
@@ -364,15 +433,17 @@ impl Viewer {
             },
             duplicates: (self.scene.duplicates)
                 .then(|| self.scene.layout.groups.len().saturating_sub(1)),
+            clear: self.veil.clear(),
             finding: self.finder.drawer.open,
             panel_open: self.panel.is_open(),
             // Turns slowly, like the cloud.
             angle: (self.clock * 0.15 % std::f64::consts::TAU) as f32,
         };
-        let tool = toolbar.draw(
+        let (tool, lines) = toolbar.draw(
             &mut ui,
             Rect::new(left, top, w - left - right, h - top - bottom),
         );
+        self.veil.rect = lines;
         // The question about new files needs the same place.
         if main && !failed && (empty || setup) && self.arrival.is_none() {
             let first = top + 2.0 * margin + target;
@@ -416,17 +487,38 @@ impl Viewer {
         let row = Rect::new(area.x, h - bottom, area.w, strip);
         let act = self.timeline.draw(&mut ui, row, &self.scene);
 
-        // One line at the bottom: errors first, then messages, then the photo.
+        // One line at the bottom: errors first, then messages, then the photo. What is known of
+        // the photo is only there while that is about as large as a thumbnail.
         let message = self.message.as_ref().map(|(text, _)| text.clone());
         let line = shared
             .fatal
             .clone()
             .or(message)
-            .or(photo_text.filter(|_| !setup));
+            .or(photo_text.filter(|_| !setup && !is_gone(about_photo)));
         let (fatal, message_shown) = (shared.fatal.is_some(), self.message.is_some());
         let can_copy = line.is_some() && (fatal || message_shown);
         let fails = fatal || message_shown && self.message_fails;
         let mut line_at = Vec::new();
+        // The controls of a window for photos are below all else, and that makes room.
+        let strip = self.strip_shown;
+        let raised = if strip > 0.0 {
+            slideshow::STRIP * s
+        } else {
+            0.0
+        };
+        let press = slideshow::draw_strip(
+            &mut ui,
+            Rect::new(left, top, w - left - right, h - top - bottom),
+            slideshow::Strip {
+                opacity: ease(strip),
+                playing: false,
+                shuffled: shared.preferences.slides.shuffled,
+                seconds: shared.preferences.slides.seconds,
+                alone: self.scene.base.len() < 2,
+            },
+        );
+        let bottom = bottom + raised;
+        self.photo_veil.rect = None;
         let crowded = line.is_some() && w < 1000.0 * s;
         if let Some(text) = line {
             let padding = 16.0 * s;
@@ -440,6 +532,10 @@ impl Viewer {
             let up = self.library.lift([x, x + whole], 8.0 * s);
             let high = if can_copy { target } else { 40.0 * s };
             let rect = Rect::new(x, h - bottom - margin - high - up, whole, high);
+            if !can_copy {
+                self.photo_veil.rect = Some(rect);
+                ui.shapes.effect(faded(about_photo));
+            }
             ui.surface(rect, high / 2.0 / s);
             if fails {
                 let (clear, red) = (alpha(theme.surface, 0.0), theme.alarm());
@@ -463,6 +559,7 @@ impl Viewer {
                 14.0,
                 1.0,
             );
+            ui.shapes.effect(Effect::NONE);
         }
 
         let mut lines = line_at;
@@ -658,6 +755,9 @@ impl Viewer {
             ui.label(text, left, h - bottom - 0.14 * h, wide + 1.0, 20.0, shown);
         }
         ui.finish();
+        if let Some(press) = press {
+            self.strip_pressed(shared, press);
+        }
         if let Some(index) = edit {
             self.open_editor(shared, index);
         }
@@ -677,12 +777,14 @@ impl Viewer {
             Some(Find::Preferences(new)) => shared.set_preferences(*new),
             Some(Find::Text(text)) => answer = Some(Answer::Search(text)),
             Some(Find::Answer(found)) => answer = Some(found),
+            Some(Find::Copy) => self.actions.push(Action::Copy(self.search_text())),
+            Some(Find::Paste) => self.actions.push(Action::Paste),
         }
         if let Some(answer) = answer {
             self.answer(shared, answer);
         } else {
             // Something was typed with the keys on the screen.
-            self.search_as_typed(shared);
+            self.search_after_typing();
         }
         if let Some(line) = line {
             self.edit_line(line);
@@ -711,7 +813,7 @@ impl Viewer {
                 let search = &self.scene.search;
                 let text = with_word(search, timeline::is_dates, word.as_deref());
                 self.timeline.clear();
-                shared.engine.search(&text);
+                self.search_for(shared, &text);
             }
         }
         match arrived {

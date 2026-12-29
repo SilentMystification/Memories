@@ -1,6 +1,8 @@
 //! Guesses who faces are, from those that the user has confirmed. Nothing is trained: every
 //! confirmed face is one more example of a person, so it gets better with each. Guesses never
-//! count as examples, or a mistake would feed itself.
+//! count as examples, or a mistake would feed itself. If the user has only said who is in a
+//! photo, a face that can be nobody else is an example too, if it is like the others of that
+//! person.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -34,6 +36,8 @@ pub struct One<'a> {
     pub face: u32,
     pub numbers: &'a [i8],
     pub person: Option<u32>,
+    /// The only one it can be, by what the user has said about the photo.
+    pub likely: Option<u32>,
     pub not: Vec<u32>,
 }
 
@@ -79,6 +83,35 @@ fn like_person(face: &[f32], examples: &[&[f32]]) -> f32 {
     }
 }
 
+/// Those of the faces that are really of one person, as far as one can tell. Somebody can be
+/// assigned to all photos of a party, also to those with others in them.
+fn believed<'a>(likely: &[&'a [f32]], known: &[&[f32]], same: f32) -> Vec<&'a [f32]> {
+    if !known.is_empty() {
+        let fits = likely
+            .iter()
+            .filter(|face| like_person(face, known) >= same);
+        return fits.copied().collect();
+    }
+    // Most of them have to be alike, or nobody knows which of them it is.
+    let step = likely.len().div_ceil(2 * EXAMPLES).max(1);
+    let some: Vec<&[f32]> = likely.iter().step_by(step).copied().collect();
+    let fits = |face: &&&'a [f32]| {
+        let like = some.iter().filter(|other| alike(face, other) >= same);
+        2 * like.count() > some.len()
+    };
+    some.iter().filter(fits).copied().collect()
+}
+
+/// `count` of them, evenly chosen.
+fn thin_out(faces: &mut Vec<&[f32]>, count: usize) {
+    if faces.len() > count {
+        let step = faces.len() as f32 / count.max(1) as f32;
+        *faces = (0..count)
+            .map(|i| faces[(i as f32 * step) as usize])
+            .collect();
+    }
+}
+
 /// `same` is what the makers of the model say, see [`crate::Describer::same`].
 /// `stop` is asked again and again; if it says so, there is no result.
 pub fn guess(all: &[One], same: f32, stop: &dyn Fn() -> bool) -> Option<Guesses> {
@@ -90,13 +123,27 @@ pub fn guess(all: &[One], same: f32, stop: &dyn Fn() -> bool) -> Option<Guesses>
         }
     }
     for own in examples.values_mut() {
-        if own.len() > EXAMPLES {
-            let step = own.len() as f32 / EXAMPLES as f32;
-            *own = (0..EXAMPLES)
-                .map(|i| own[(i as f32 * step) as usize])
-                .collect();
+        thin_out(own, EXAMPLES);
+    }
+    let mut likely: BTreeMap<u32, Vec<&[f32]>> = BTreeMap::new();
+    for (one, unit) in all.iter().zip(&units) {
+        let person = one.likely.filter(|person| !one.not.contains(person));
+        let person = person.filter(|_| one.person.is_none());
+        if let (Some(person), Some(unit)) = (person, unit) {
+            likely.entry(person).or_default().push(unit);
         }
     }
+    for (person, faces) in likely {
+        if stop() {
+            return None;
+        }
+        let known = examples.entry(person).or_default();
+        let mut more = believed(&faces, known, same);
+        // Confirmed ones count first.
+        thin_out(&mut more, EXAMPLES - known.len());
+        known.extend(more);
+    }
+    examples.retain(|_, own| !own.is_empty());
     // Each person has a limit of their own, which rises with every "this is not Anna".
     let mut limits: HashMap<u32, f32> = HashMap::new();
     for (one, unit) in all.iter().zip(&units) {
@@ -283,6 +330,7 @@ mod tests {
                 face: face as u32,
                 numbers,
                 person: None,
+                likely: None,
                 not: Vec::new(),
             })
             .collect()
@@ -335,6 +383,33 @@ mod tests {
         let shares = [1, 3, 10, 25].map(found);
         assert!(shares.is_sorted(), "{shares:?}");
         assert!(shares[3] > shares[0] + 0.1, "{shares:?}");
+    }
+
+    /// Somebody who was only assigned to photos is found in others too.
+    #[test]
+    fn who_is_in_a_photo_helps_to_find_the_face() {
+        let faces = crowd(6, 30, 0.80, 31);
+        let found = |all: &[One]| run(all).maybe.remove(&7).unwrap_or_default();
+        let anna = |face: u32| face.is_multiple_of(6);
+        let mut all = ones(&faces);
+        for one in all.iter_mut().take(30).filter(|one| anna(one.face)) {
+            one.likely = Some(7);
+        }
+        let own = found(&all);
+        assert!(own.len() > 15, "{}", own.len());
+        assert!(own.iter().all(|(face, _)| anna(*face)));
+        // To everybody at a party: they are not all Anna, and nobody knows who is.
+        all.iter_mut().take(60).for_each(|one| one.likely = Some(7));
+        assert_eq!(found(&all), []);
+        // With one confirmed face it is clear which of them are.
+        all[0].person = Some(7);
+        let own = found(&all);
+        assert!(own.len() > 15, "{}", own.len());
+        assert!(own.iter().all(|(face, _)| anna(*face)));
+        // What was denied counts more.
+        let mut all = ones(&faces);
+        (all[0].likely, all[0].not) = (Some(7), vec![7]);
+        assert_eq!(found(&all), []);
     }
 
     #[test]

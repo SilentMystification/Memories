@@ -83,8 +83,10 @@ const SETTINGS: &[Setting] = &[
     flag!("screen_on", screen_on),
     flag!("screen_always_on", screen_always_on),
     text!("theme", theme),
+    text!("choosing", choosing),
     text!("font", font),
     text!("drawing_gpu", drawing_gpu),
+    list!("last_groups", last_groups),
     list!("silenced", silenced),
     list!("screens", screens),
     list!("skipped", skipped),
@@ -257,6 +259,7 @@ mod tests {
         let mut other = Preferences {
             spacing: Preferences::SPACINGS[0],
             theme: "Paper".into(),
+            choosing: "brush".into(),
             bursts: false,
             screen_on: true,
             screen_always_on: true,
@@ -264,6 +267,7 @@ mod tests {
             looks: true,
             timeline: Some(false),
             silenced: vec!["one".into(), "two".into()],
+            last_groups: vec!["Alps, 2024".into(), "Best".into()],
             library: Some("photos".into()),
             ..Preferences::default()
         };

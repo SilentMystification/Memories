@@ -68,6 +68,8 @@ pub enum Icon {
     Person,
     /// Two sheets, one in front of the other.
     Copy,
+    /// A sheet on a board with a clip.
+    Paste,
     /// Two corners that cut something out.
     Crop,
     /// A needle, for which way is up.
@@ -124,6 +126,7 @@ impl Icon {
             Self::Tag => "Tag",
             Self::Person => "People",
             Self::Copy => "Copy the text",
+            Self::Paste => "Paste the text",
             Self::Crop => "Crop, turn and colors",
             Self::Compass => "Turn the view back",
         }
@@ -308,6 +311,25 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 [0.35, -0.85],
                 [0.35, -0.6],
             ]);
+        }
+        Icon::Paste => {
+            path(&[
+                [-0.35, -0.7],
+                [-0.75, -0.7],
+                [-0.75, 0.9],
+                [0.75, 0.9],
+                [0.75, -0.7],
+                [0.35, -0.7],
+            ]);
+            path(&[
+                [-0.35, -0.9],
+                [0.35, -0.9],
+                [0.35, -0.5],
+                [-0.35, -0.5],
+                [-0.35, -0.9],
+            ]);
+            path(&[[-0.35, 0.0], [0.35, 0.0]]);
+            path(&[[-0.35, 0.45], [0.35, 0.45]]);
         }
         Icon::Star => {
             let points = (0..=10).map(|i| {

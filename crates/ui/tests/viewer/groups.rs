@@ -78,6 +78,20 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     test.until("the group", |t| t.values(photo) == ["Rome"]);
     assert!(!test.viewer.wants_text());
     assert_eq!(test.titles(), ["Photo added to Rome"]);
+    // It names the file, and leads to it wherever it is pressed.
+    test.until("its name", |t| {
+        let note = t.shared.notices().next().map(|notice| notice.note.clone());
+        note.is_some_and(|note| memories_engine::is_photo(&note))
+    });
+    test.rest();
+    let card = test.shared.notice_rect().unwrap();
+    test.tap(Mouse, [card.x + 60.0, card.center()[1]]);
+    test.until("the photo", |t| {
+        let open = t.viewer.focused();
+        open.is_some_and(|index| t.viewer.scene().photo_id(index) == photo)
+    });
+    test.input(Input::Key(Key::Home));
+    test.rest();
 
     // With fingers only, on the keys of the window.
     let other = test.viewer.scene().photo_id(5);
@@ -211,6 +225,130 @@ fn photos_get_stars_and_colors() {
     test.input(Input::Key(Key::Digit(0)));
     test.until("only the color", |t| mark(t) == Some((0, Some(1))));
     assert_eq!(test.viewer.focused(), Some(open));
+}
+
+/// From the menu of one photo, of chosen ones and of a group: new people and known ones.
+/// With the Control key, or the button beside each group, the question stays for another one.
+#[test]
+fn a_photo_goes_into_several_groups_at_once() {
+    const ADD_TO_GROUP: Key = Key::AddToGroup;
+    const MORE: u64 = 1 << 37;
+    const PHOTO_AGAIN: u64 = 1796;
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let groups = |t: &Test| {
+        let mut all = t.values(photo);
+        all.sort();
+        all
+    };
+    let control = |test: &mut Test, control| {
+        let shift = false;
+        test.input(Input::Modifiers { shift, control });
+    };
+    test.tap(Mouse, test.viewer.photo_position(2));
+    test.input(Input::Key(ADD_TO_GROUP));
+    control(&mut test, true);
+    for name in ["Alps", "Best", "City"] {
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        test.until(name, |t| groups(t).contains(&name.into()));
+        assert!(test.viewer.wants_text());
+    }
+    // All of them are there now. One is taken away, and comes back by a finger.
+    test.rest();
+    test.tap_control(Mouse, ROWS + 1);
+    test.until("two", |t| groups(t) == ["Alps", "City"]);
+    control(&mut test, false);
+    test.rest();
+    test.tap_control(Touch, MORE + 1);
+    test.until("three", |t| groups(t) == ["Alps", "Best", "City"]);
+    test.rest();
+    test.tap_control(Touch, MORE);
+    test.until("without the first", |t| groups(t) == ["Best", "City"]);
+    assert!(test.viewer.wants_text());
+    // Without the key it is the last one.
+    test.rest();
+    test.tap_control(Mouse, ROWS);
+    test.until("all", |t| groups(t).len() == 3);
+    test.rest();
+    assert!(!test.viewer.wants_text());
+
+    // The menu offers those of the last time, also at once for the same photo.
+    let again = |test: &mut Test, kind, i| {
+        test.menu(kind, test.viewer.photo_position(i));
+        assert!(test.there(ASSIGN_PHOTO), "another one can be chosen");
+        test.tap_control(kind, PHOTO_AGAIN);
+        test.rest();
+    };
+    for (kind, i) in [(Mouse, 5), (Touch, 6)] {
+        let other = test.viewer.scene().photo_id(i);
+        again(&mut test, kind, i);
+        test.until("the same groups", |t| {
+            let mut all = t.values(other);
+            all.sort();
+            all == ["Alps", "Best", "City"]
+        });
+    }
+    // Where it is in them already, the same button takes it out, and puts it back.
+    for (kind, count) in [(Mouse, 0), (Touch, 3)] {
+        again(&mut test, kind, 2);
+        test.until("out or in", |t| groups(t).len() == count);
+    }
+    // "Add to group…" is the one on the left.
+    test.menu(Mouse, test.viewer.photo_position(2));
+    assert!(test.center(ASSIGN_PHOTO)[0] < test.center(PHOTO_AGAIN)[0]);
+}
+
+#[test]
+fn people_are_assigned_from_the_menu() {
+    const PEOPLE_IN_PHOTO: u64 = 1794;
+    const PEOPLE_IN_GROUP: u64 = 1795;
+    let Some(mut test) = Test::new() else { return };
+    let photo = |t: &Test, i: usize| t.viewer.scene().photo_id(i);
+    let photos: Vec<_> = (0..9).map(|i| photo(&test, i)).collect();
+    let open = |test: &mut Test, kind, id| {
+        test.menu(kind, test.viewer.photo_position(2));
+        test.tap_control(kind, id);
+        assert!(test.viewer.wants_text());
+    };
+    let close = |test: &mut Test| {
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    };
+    // Two new ones, one after the other.
+    open(&mut test, Touch, PEOPLE_IN_PHOTO);
+    for (name, count) in [("Anna", 1), ("Bert", 2)] {
+        test.write(name);
+        test.rest();
+        test.tap_control(Touch, ROWS);
+        test.until(name, |t| t.values(photos[2]).len() == count);
+    }
+    close(&mut test);
+    // A known one for all of the group. That one of them has her already takes her from nobody.
+    open(&mut test, Mouse, PEOPLE_IN_GROUP);
+    test.write("ann");
+    test.input(Input::Key(Key::Enter));
+    let with = |t: &Test, name: &str| {
+        let all = photos
+            .iter()
+            .filter(|p| t.values(**p).contains(&name.into()));
+        all.count()
+    };
+    test.until("all of them", |t| with(t, "Anna") == 9);
+    assert_eq!(with(&test, "Bert"), 1);
+    close(&mut test);
+    // Those that all chosen photos have are taken away from them.
+    test.input(Input::Key(Key::SelectAll));
+    test.rest();
+    open(&mut test, Mouse, PEOPLE_IN_PHOTO);
+    test.write("anna");
+    test.input(Input::Key(Key::Enter));
+    test.until("nobody", |t| with(t, "Anna") == 0);
+    assert_eq!(with(&test, "Bert"), 1);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Undo));
+    test.until("she is back", |t| with(t, "Anna") == 9);
 }
 
 pub(crate) const TAG_GROUP: u64 = 951;
@@ -485,7 +623,8 @@ fn changing_very_many_photos_asks_first() {
     test.input(Input::Wheel([400.0, 330.0], -3.0));
     test.rest();
     test.input(Input::Key(Key::Select));
-    let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
+    // A rectangle takes the first and the last of them.
+    let corners = [[2.0, 70.0], [798.0, 70.0], [2.0, 598.0], [798.0, 598.0]];
     test.input(Input::Down(Mouse, 7, corners[0]));
     for corner in corners {
         test.input(Input::Move(Mouse, 7, corner));

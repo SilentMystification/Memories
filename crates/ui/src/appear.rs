@@ -177,6 +177,29 @@ impl Scroll {
         top - self.at
     }
 
+    /// Tells the height of the content before it is drawn, and how high the window is.
+    pub fn fit(&mut self, content: f32, window: f32) {
+        // Not for what rounding leaves.
+        let over = content - window;
+        self.overflow = if over > 0.5 { over } else { 0.0 };
+    }
+
+    /// Whether there is more than fits.
+    pub fn can_move(&self) -> bool {
+        self.overflow > 0.0
+    }
+
+    /// Moves as little as it takes to show this part.
+    pub fn show(&mut self, from: f32, to: f32, window: f32) {
+        self.speed = 0.0;
+        self.at = self.at.min(from).max(to - window);
+    }
+
+    /// Which part of the content is visible, from 0 to 1.
+    pub fn part(&self, content: f32, window: f32) -> (f32, f32) {
+        (self.at / content, (self.at + window) / content)
+    }
+
     /// Tells where the content ended, and how high the window is.
     pub fn end(&mut self, y: f32, window: f32) {
         self.overflow = (y + self.at - window).max(0.0);

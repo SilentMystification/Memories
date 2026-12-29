@@ -8,6 +8,7 @@ use crate::shape::Effect;
 use crate::terms::{split, without, Terms};
 use crate::theme::{alpha, mix, readable_on, FILTER};
 use crate::widgets::{Id, Widgets, TARGET};
+use crate::workers::is_gone;
 use crate::{Key, Point, Rect};
 use memories_engine::CAN_REMOVE;
 
@@ -157,6 +158,8 @@ pub struct Toolbar<'a> {
     pub duplicates: Option<usize>,
     /// Pairs that may be the same picture.
     pub possible: usize,
+    /// How much can be seen of the lines that say why not all photos are there.
+    pub clear: f32,
     /// Covered by what slides in from above.
     pub finding: bool,
     pub panel_open: bool,
@@ -165,10 +168,11 @@ pub struct Toolbar<'a> {
 }
 
 impl Toolbar<'_> {
-    /// `inside` is the part of the window that nothing else covers.
-    pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> Option<Tool> {
+    /// `inside` is the part of the window that nothing else covers. Also returns where the
+    /// lines are that step back in front of a photo.
+    pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> (Option<Tool>, Option<Rect>) {
         if self.setup || self.finding {
-            return None;
+            return (None, None);
         }
         let s = ui.scale;
         let (margin, target) = (MARGIN * s, TARGET * s);
@@ -332,6 +336,8 @@ impl Toolbar<'_> {
         let possible = possible.map(|n| format!("Possible duplicates: {n}…"));
         let duplicates = duplicates.map(|sets| format!("{sets} duplicated  ·  Show all photos"));
         let below = [line.x, line.y + target];
+        let mut lines: Option<Rect> = None;
+        let inert = ui.inert;
         for (label, id, main, what) in [
             (choosing, CHOSEN, true, Tool::Chosen(below)),
             (search, LEAVE_SEARCH, false, Tool::LeaveSearch),
@@ -340,6 +346,18 @@ impl Toolbar<'_> {
             (possible, RESOLVE, false, Tool::Resolve),
         ] {
             let Some(label) = label else { continue };
+            // What is chosen is what the user works with, and stays.
+            let stays = id == CHOSEN;
+            if !stays {
+                if self.clear == 0.0 {
+                    continue;
+                }
+                ui.inert = inert || is_gone(self.clear);
+                ui.shapes.effect(Effect {
+                    opacity: self.clear,
+                    ..Effect::NONE
+                });
+            }
             if let Some(text) = self.search.filter(|_| id == LEAVE_SEARCH) {
                 // Not all photos are there, which must not be overlooked.
                 // Wider than the others, and below the buttons if there is more room.
@@ -359,8 +377,8 @@ impl Toolbar<'_> {
                 line.y = own.y;
                 let (what, height) = self.filter_box(ui, own, text);
                 tool = what.or(tool);
-                line.y += height - target;
-                line.y += target + margin;
+                lines = Some(Rect { h: height, ..own });
+                line.y += height + margin;
                 continue;
             }
             ui.surface(line, 14.0);
@@ -378,9 +396,18 @@ impl Toolbar<'_> {
             } else if ui.button(id, line, None, &label, main) {
                 tool = Some(what);
             }
+            if !stays {
+                // They are below each other.
+                let all = lines.unwrap_or(line);
+                let (left, right) = (all.x.min(line.x), (all.x + all.w).max(line.x + line.w));
+                let low = line.y + line.h;
+                lines = Some(Rect::new(left, all.y, right - left, low - all.y));
+            }
             line.y += target + margin;
         }
-        tool
+        ui.shapes.effect(Effect::NONE);
+        ui.inert = inert;
+        (tool, lines)
     }
 
     /// The ways to choose photos, which grow down from the button `from`. Returns where they
