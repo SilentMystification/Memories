@@ -3,6 +3,9 @@
 //! The media engine of Windows does a jump on its own threads. It says only a little later that
 //! it is on its way, and another one that begins before that can get lost. A finger on the line
 //! sends many. So only one is on its way, the newest one follows, and the arrival is checked.
+//!
+//! A player that was paused a moment before can still go on by a picture after it has arrived.
+//! So it is brought back as long as it stands still.
 
 use std::time::{Duration, Instant};
 
@@ -24,6 +27,8 @@ struct Going {
 pub struct Jumps {
     wanted: Option<(u32, u32)>,
     going: Option<Going>,
+    /// Where the last jump led, and how often it was tried, until it plays from there.
+    stands: Option<(u32, u32)>,
 }
 
 /// What the player says about itself.
@@ -49,6 +54,7 @@ pub enum Step {
 impl Jumps {
     pub fn ask(&mut self, at: u32) {
         self.wanted = Some((at, 1));
+        self.stands = None;
     }
 
     /// The player has reported an arrival.
@@ -63,8 +69,18 @@ impl Jumps {
     }
 
     pub fn step(&mut self, now: &Now) -> Step {
+        if now.playing {
+            self.stands = None;
+        }
         if !self.is_busy() {
-            return Step::Nothing;
+            let (at, tries) = match self.stands {
+                Some(stands) if !now.seeking => stands,
+                _ => return Step::Nothing,
+            };
+            if tries >= MOST_TRIES || is_there(at, now, 0) {
+                return Step::Nothing;
+            }
+            self.wanted = Some((at, tries + 1));
         }
         if now.seeking {
             return Step::Wait;
@@ -75,20 +91,18 @@ impl Jumps {
             if !going.arrived && passed < PATIENCE {
                 return Step::Wait;
             }
-            let goal = match now.duration {
-                0 => going.at,
-                end => going.at.min(end),
-            };
             let further = if now.playing {
                 passed.as_millis() as u32
             } else {
                 0
             };
-            let latest = goal.saturating_add(further).saturating_add(NEAR);
-            let there = now.position.saturating_add(NEAR) >= goal && now.position <= latest;
-            if !there && self.wanted.is_none() && going.tries < MOST_TRIES {
+            if !is_there(going.at, now, further)
+                && self.wanted.is_none()
+                && going.tries < MOST_TRIES
+            {
                 self.wanted = Some((going.at, going.tries + 1));
             }
+            self.stands = (!now.playing).then_some((going.at, going.tries));
             self.going = None;
             ended = true;
         }
@@ -106,6 +120,16 @@ impl Jumps {
             None => Step::Nothing,
         }
     }
+}
+
+/// `further` is what it may have played since then.
+fn is_there(at: u32, now: &Now, further: u32) -> bool {
+    let goal = match now.duration {
+        0 => at,
+        end => at.min(end),
+    };
+    let latest = goal.saturating_add(further).saturating_add(NEAR);
+    now.position.saturating_add(NEAR) >= goal && now.position <= latest
 }
 
 #[cfg(test)]
@@ -143,6 +167,28 @@ mod tests {
         jumps.arrived();
         assert_eq!(jumps.step(&at(start, 620, false, 0)), Step::Arrived);
         assert_eq!(jumps.step(&at(start, 630, false, 0)), Step::Nothing);
+    }
+
+    /// Windows does so if it was paused just before.
+    #[test]
+    fn one_that_goes_on_after_it_has_arrived_is_brought_back() {
+        let start = Instant::now();
+        let mut jumps = Jumps::default();
+        jumps.ask(0);
+        assert_eq!(jumps.step(&at(start, 0, false, 0)), Step::Go(0));
+        jumps.arrived();
+        assert_eq!(jumps.step(&at(start, 4, false, 0)), Step::Arrived);
+        assert_eq!(jumps.step(&at(start, 30, false, 300)), Step::Go(0));
+        jumps.arrived();
+        assert_eq!(jumps.step(&at(start, 60, false, 0)), Step::Arrived);
+        assert_eq!(jumps.step(&at(start, 90, false, 0)), Step::Nothing);
+        // Once it plays, it may go anywhere, and stays where it is paused.
+        let playing = Now {
+            playing: true,
+            ..at(start, 120, false, 10)
+        };
+        assert_eq!(jumps.step(&playing), Step::Nothing);
+        assert_eq!(jumps.step(&at(start, 900, false, 800)), Step::Nothing);
     }
 
     #[test]

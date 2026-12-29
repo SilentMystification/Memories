@@ -40,6 +40,8 @@ const MOST_OTHERS: usize = 3;
 const STAYING: f64 = 0.1;
 /// Seconds until a player has surely done what it was told.
 const ANSWER: f64 = 1.0;
+/// The same for one that is still opening its file, which can take long.
+const OPENING: f64 = 20.0;
 /// Once a video has shrunk to this share of where it began to play, it begins again if it
 /// grows.
 const LEFT: f32 = 0.8;
@@ -336,7 +338,9 @@ impl Screen {
         };
         if let Some(mut state) = player.state() {
             self.told_to_play = self.told_to_play.and_then(|(on, left)| {
-                let left = left - seconds;
+                let is_open = state.duration > 0;
+                let share = if is_open { 1.0 } else { ANSWER / OPENING };
+                let left = left - seconds * share;
                 (state.playing != on && state.error.is_none() && left > 0.0).then_some((on, left))
             });
             if let Some((on, _)) = self.told_to_play {
@@ -791,7 +795,7 @@ mod tests {
             || {},
             move |stage| {
                 let _ = wait.recv();
-                stage.tell(|state| state.playing = true);
+                stage.tell(|state| (state.playing, state.duration) = (true, 3000));
                 while stage.next(std::time::Duration::from_secs(9))
                     != memories_engine::VideoNext::End
                 {}
@@ -808,8 +812,8 @@ mod tests {
         let shrinker = Shrinker::new(&gpu);
         screen.toggle();
         for _ in 0..5 {
-            screen.update(&gpu, &shrinker, 100.0, 0.01, true);
-            assert!(screen.plays(), "it was only told a moment ago");
+            screen.update(&gpu, &shrinker, 100.0, 1.0, true);
+            assert!(screen.plays(), "it is still opening the file");
         }
         go.send(()).unwrap();
         while screen.told_to_play.is_some() {

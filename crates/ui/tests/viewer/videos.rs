@@ -137,7 +137,8 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
 
     // Another one ends it, and has no controls if it cannot be played here.
     test.watch(other);
-    assert!(!test.viewer.video().playing);
+    // While it is being opened, it counts as playing.
+    test.until("it cannot be played", |t| !t.viewer.video().playing);
     if !cfg!(windows) {
         test.until("the button", |t| t.there(VIDEO_ELSEWHERE));
         assert!(!test.there(VIDEO_PLAY));
