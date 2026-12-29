@@ -1754,6 +1754,32 @@ mod tests {
         assert_eq!(titles(&notices), ["4 photos added"]);
     }
 
+    /// A photo that was changed gets new thumbnails, and a card would lie on top of it.
+    #[test]
+    fn thumbnails_made_again_are_only_told_after_long_work() {
+        for (seconds, expected) in [(3.0, &[][..]), (LONG, &["Thumbnails are ready"][..])] {
+            let (mut activity, mut notices) = started();
+            let making = Progress {
+                thumbs_left: 1,
+                ..IDLE
+            };
+            let done = Progress {
+                thumbs_done: IDLE.thumbs_done + 1,
+                ..IDLE
+            };
+            for (now, progress) in [
+                (10.0, &making),
+                (10.0 + seconds, &making),
+                (10.0 + seconds, &done),
+                (10.0 + seconds + SETTLE, &done),
+            ] {
+                activity.update(now, progress, &mut notices);
+            }
+            assert_eq!(titles(&notices), expected, "after {seconds} s");
+            assert!(working(&notices).is_empty());
+        }
+    }
+
     #[test]
     fn an_empty_result_is_only_told_to_those_who_asked() {
         let (mut activity, mut notices) = started();

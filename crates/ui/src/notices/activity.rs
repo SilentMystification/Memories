@@ -81,6 +81,11 @@ impl Activity {
         import.idle_since = None;
     }
 
+    /// An import goes on, or has ended and was not told yet.
+    pub fn is_importing(&self) -> bool {
+        self.import.is_some()
+    }
+
     /// Something else is reported instead of an empty result.
     pub fn failed(&mut self) {
         if let Some(import) = &mut self.import {
@@ -409,11 +414,13 @@ impl Activity {
         self.photos_told = self.photos_told.map(|_| self.photos);
         let thumbs = progress.thumbs_done > self.thumbs_told;
         self.thumbs_told = progress.thumbs_done;
+        let lasted = now - import.started.unwrap_or(now);
         let title = if added > 0 {
             format!("{} added", counted(added, "photo"))
         } else if import.asked {
             "No new photos found".into()
-        } else if import.shown && thumbs {
+        } else if import.shown && thumbs && (lasted >= LONG || progress.failed > 0) {
+            // Not for the one photo that the user has just changed and looks at.
             "Thumbnails are ready".into()
         } else {
             return notices.dismiss(Topic::Import);
@@ -422,7 +429,6 @@ impl Activity {
             0 => String::new(),
             failed => format!("{} could not be read", counted(failed, "file")),
         };
-        let lasted = now - import.started.unwrap_or(now);
         let important = import.asked || lasted >= LONG;
         let name = (!import.asked).then_some(IMPORTS);
         let kind = match added {

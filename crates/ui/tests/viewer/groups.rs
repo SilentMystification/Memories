@@ -17,6 +17,8 @@ impl Test {
     /// Until no card can cover a photo any more.
     pub(crate) fn quiet(&mut self) {
         let step = std::mem::replace(&mut self.step, 0.2);
+        // Its result is told a moment after it, and would lie over the photos.
+        self.until("the news of the import", |t| !t.shared.is_importing());
         self.shared.dismiss_notices();
         self.rest();
         // What goes on is told in a card as well, which stays a little longer.

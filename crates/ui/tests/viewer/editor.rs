@@ -45,8 +45,7 @@ impl Test {
             t.shared.progress().is_idle() && t.shared.is_original_current(photo, t.now)
         });
         // They lie over the photo, and one more or less depends on how busy the computer is.
-        self.shared.dismiss_notices();
-        self.rest();
+        self.quiet();
     }
 }
 
@@ -351,11 +350,8 @@ fn colored_edges_are_the_same_in_the_editor() {
     writer.write_image_data(&rings).unwrap();
     writer.finish().unwrap();
     test.input(Input::Key(Key::Rescan));
-    // Its notice comes last, and would cover the photo.
     test.until("one more", |t| {
-        t.viewer.scene().base.len() == 10
-            && t.shared.progress().is_idle()
-            && t.titles().contains(&"1 photo added")
+        t.viewer.scene().base.len() == 10 && t.shared.progress().is_idle()
     });
     test.quiet();
     let scene = test.viewer.scene();

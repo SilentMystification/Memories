@@ -409,6 +409,12 @@ impl Shared {
         self.notices.close_all();
     }
 
+    /// For tests: whether an import goes on, or has ended and its notice is still to come.
+    #[doc(hidden)]
+    pub fn is_importing(&self) -> bool {
+        self.activity.is_importing()
+    }
+
     /// The user has done something with the program, so is there to see notices.
     pub fn used(&mut self) {
         self.notices.used();
