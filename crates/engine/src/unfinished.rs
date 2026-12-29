@@ -250,7 +250,7 @@ fn parse(text: &str) -> Vec<Entry> {
                 continue;
             }
             "remove" => number().map(|process| (process, Asked::Remove(Vec::new()))),
-            "show" | "copy" | "move" | "gather" => {
+            "show" | "copy" | "camera" | "move" | "gather" => {
                 let how = match word {
                     "show" => Bring::Reference,
                     "copy" => Bring::Copy,
@@ -372,6 +372,25 @@ mod tests {
             second.done(id);
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn every_way_to_bring_photos_is_read_again() {
+        for how in [
+            Bring::Reference,
+            Bring::Copy,
+            Bring::Camera,
+            Bring::Move,
+            Bring::Gather,
+        ] {
+            let task = Asked::Bring(vec!["/card/a.jpg".into()], how, "/photos".into());
+            let entry = Entry {
+                id: 1,
+                process: 7,
+                task,
+            };
+            assert_eq!(parse(&write(std::slice::from_ref(&entry))), [entry]);
+        }
     }
 
     #[test]

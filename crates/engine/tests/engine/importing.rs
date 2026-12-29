@@ -594,6 +594,47 @@ fn moving_goes_on_after_a_crash() {
 }
 
 #[test]
+fn copying_from_a_card_goes_on_after_a_crash() {
+    let dir = tempfile::tempdir().unwrap();
+    let (data, card, into) = (
+        dir.path().join("data"),
+        dir.path().join("card/DCIM"),
+        dir.path().join("photos"),
+    );
+    for seed in 0..5 {
+        write_photo(&card.join(format!("{seed}.jpg")), seed, 1);
+    }
+    fs::create_dir_all(&into).unwrap();
+    let before = listing(&card);
+    let process = std::process::id() + 1;
+    let (to, from) = (into.display(), card.display());
+    let text = format!("camera {process}\ninto {to}\nfrom {from}\n");
+    leave_unfinished(&data, &text);
+    let mut ui = Ui::start(&data);
+    ui.until("the rest", |ui| !ui.brought.is_empty());
+    assert_eq!(ui.resumed, [[1, 0]]);
+    let (how, result) = &ui.brought[0];
+    assert_eq!((*how, result.photos), (Bring::Camera, 5));
+    assert_eq!(result.failed, 0, "{:?}", result.error);
+    ui.until_imported(5);
+    assert_eq!(listing(&card), before);
+    drop(ui);
+    assert!(!data.join("unfinished.txt").exists());
+
+    // The card was taken out: this is told, and not tried at every start.
+    leave_unfinished(&data, &text);
+    fs::remove_dir_all(dir.path().join("card")).unwrap();
+    let mut ui = Ui::start(&data);
+    ui.until("the news", |ui| !ui.problems.is_empty());
+    assert!(ui.problems[0].contains("not there"), "{:?}", ui.problems);
+    ui.until("the end of it", |_| !data.join("unfinished.txt").exists());
+    assert!(ui.brought.is_empty());
+    ui.until_imported(5);
+    drop(ui);
+    assert!(!data.join("unfinished.txt").exists());
+}
+
+#[test]
 fn closing_in_the_middle_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (data, card) = (dir.path().join("data"), dir.path().join("card"));

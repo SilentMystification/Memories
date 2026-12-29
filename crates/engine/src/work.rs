@@ -583,6 +583,19 @@ impl Context {
                         )));
                         paths.clear();
                     }
+                    // A card that was taken out, for example. What waits of a phone is ours.
+                    let away =
+                        |path: &PathBuf| !path.exists() && !phones::is_staged(&self.library, path);
+                    if *how != Bring::Reference {
+                        if let Some(gone) = paths.iter().find(|path| away(path)) {
+                            self.event(Event::Problem(format!(
+                                "Adding photos was interrupted, and cannot go on with {} \
+                                 because it is not there. Please add it again",
+                                gone.display()
+                            )));
+                        }
+                        paths.retain(|path| !away(path));
+                    }
                 }
                 let paths = paths.as_slice();
                 if *how == Bring::Reference {
