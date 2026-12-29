@@ -246,6 +246,8 @@ const TEXTS: Id = crate::widgets::Id(1665);
 const FORGET_TEXTS: Id = crate::widgets::Id(1667);
 /// One for each part of `Frames`.
 const FRAMES: Id = crate::widgets::Id(4370);
+const SCREEN_ON: Id = crate::widgets::Id(4376);
+const SCREEN_ALWAYS_ON: Id = crate::widgets::Id(4377);
 const LOOKS: Id = crate::widgets::Id(1672);
 const LOOK_MODEL: Id = crate::widgets::Id(1673);
 const FORGET_LOOKS: Id = crate::widgets::Id(1674);
@@ -663,6 +665,28 @@ impl Panel {
                     }
                     y += toggle.h + gap;
                 }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = match cfg!(any(target_os = "android", target_os = "ios")) {
+                    true => "During long work, which can stop when it goes off",
+                    false => "During long work, such as an import",
+                };
+                let (on, always) = (preferences.screen_on, preferences.screen_always_on);
+                let name = "Keep the screen on";
+                if always {
+                    ui.disabled_toggle(toggle, name, note, true);
+                } else if ui.toggle(SCREEN_ON, toggle, name, note, on) {
+                    set(&|new| new.screen_on = !on);
+                }
+                y += toggle.h + gap;
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let (name, note) = (
+                    "Always keep the screen on",
+                    "As long as Memories can be seen. Uses more power",
+                );
+                if ui.toggle(SCREEN_ALWAYS_ON, toggle, name, note, always) {
+                    set(&|new| new.screen_always_on = !always);
+                }
+                y += toggle.h + gap;
                 heading(ui, &mut y, "Ask me before");
                 for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
                     let toggle = Rect::new(left, y, width, 56.0 * s);

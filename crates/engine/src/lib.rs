@@ -250,6 +250,10 @@ pub struct Preferences {
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
+    /// The screen stays on during long work. Only the program with the windows interprets it.
+    pub screen_on: bool,
+    /// Also without work, as long as a window can be seen.
+    pub screen_always_on: bool,
     /// Whether the bar with all months is shown, if the user has chosen that. Otherwise
     /// windows that are wide enough show it.
     pub timeline: Option<bool>,
@@ -377,6 +381,9 @@ impl Default for Preferences {
             frames: Frames::default(),
             notices: true,
             system_notices: false,
+            // Phones stop programs when it goes off. Computers go on.
+            screen_on: cfg!(any(target_os = "android", target_os = "ios")),
+            screen_always_on: false,
             timeline: None,
             silenced: Vec::new(),
             screens: Vec::new(),

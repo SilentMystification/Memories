@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::platform::android::activity::AndroidApp;
+use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 use winit::window::{Window, WindowAttributes};
 
 pub const ONE_WINDOW: bool = true;
@@ -519,5 +519,15 @@ pub fn album() -> Option<Arc<dyn Album>> {
 /// Call before looking for a GPU.
 pub fn prepare_gpu() {}
 
-/// The app is in front then, and Android keeps the screen on only for a while.
-pub fn keep_awake(_: bool) {}
+/// Asks the system not to switch the screen off, or lets it again. It counts only while the
+/// app is in front, and needs no permission.
+pub fn keep_awake(on: bool) {
+    if let Some(app) = app() {
+        let (flag, none) = (
+            WindowManagerFlags::KEEP_SCREEN_ON,
+            WindowManagerFlags::empty(),
+        );
+        let (add, remove) = if on { (flag, none) } else { (none, flag) };
+        app.set_window_flags(add, remove);
+    }
+}

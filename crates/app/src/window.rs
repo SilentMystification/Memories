@@ -1,5 +1,6 @@
 //! The windows: translates between the system and the viewer.
 
+use crate::awake::Work;
 use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
 use crate::{place, platform, trial};
@@ -285,6 +286,7 @@ struct Running {
     windows: Vec<OpenWindow>,
     /// The system was told not to switch the screen off.
     awake: bool,
+    work: Work,
     /// Still in front of the first window.
     start_screen: Option<StartScreen>,
 }
@@ -629,6 +631,7 @@ impl App {
             library: opening.library,
             windows: Vec::new(),
             awake: false,
+            work: Work::default(),
             start_screen: Some(opening.start_screen),
         };
         if let Some(fonts) = opening.fonts {
@@ -1247,15 +1250,23 @@ impl Running {
         }
     }
 
-    /// The screen stays on while a slideshow runs.
-    fn stay_awake(&mut self) {
-        let mut windows = self.windows.iter();
-        let on =
-            windows.any(|open| !open.is_hidden() && open.tabs[open.active].viewer.keeps_awake());
+    /// The screen stays on while a slideshow runs, and during long work or always if the user
+    /// wants that. Returns when to ask again if nothing happens before.
+    fn stay_awake(&mut self, now: Instant) -> Option<Instant> {
+        let (wanted, always) = {
+            let preferences = self.shared.preferences();
+            (preferences.screen_on, preferences.screen_always_on)
+        };
+        let mut seen = self.windows.iter().filter(|open| !open.is_hidden());
+        let shows = seen.any(|open| always || open.tabs[open.active].viewer.keeps_awake());
+        // Also counted while it is not wanted, so that it helps at once when it is.
+        let (works, next) = self.work.look(self.shared.progress(), now);
+        let on = shows || works && wanted;
         if on != self.awake {
             self.awake = on;
             platform::keep_awake(on);
         }
+        next
     }
 
     fn window(&mut self, id: WindowId) -> Option<&mut OpenWindow> {
@@ -1986,7 +1997,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = &mut self.running {
             let hidden = running.windows.iter().all(OpenWindow::is_hidden);
             running.shared.set_hidden(hidden);
-            running.stay_awake();
+            if let Some(at) = running.stay_awake(now) {
+                wake = Some(wake.map_or(at, |wake| wake.min(at)));
+            }
             let time = self.start.elapsed().as_secs_f64();
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);

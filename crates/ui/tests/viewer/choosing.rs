@@ -147,6 +147,27 @@ fn how_frames_are_shown_is_chosen_in_the_settings() {
 }
 
 #[test]
+fn the_screen_stays_on_if_the_user_wants_it() {
+    const SCREEN_ON: u64 = 4376;
+    const ALWAYS: u64 = 4377;
+    let Some(mut test) = Test::new() else { return };
+    let mut on = test.shared.preferences().screen_on;
+    for kind in [Mouse, Touch] {
+        test.tap_control(kind, SETTINGS);
+        test.tap_control(kind, SCREEN_ON);
+        on = !on;
+        assert_eq!(test.shared.preferences().screen_on, on);
+        test.tap_control(kind, ALWAYS);
+        assert!(test.shared.preferences().screen_always_on);
+        assert!(!test.there(SCREEN_ON), "always is also during work");
+        test.tap_control(kind, ALWAYS);
+        assert!(!test.shared.preferences().screen_always_on);
+        assert_eq!(test.shared.preferences().screen_on, on);
+        test.tap_control(kind, CLOSE);
+    }
+}
+
+#[test]
 fn graphics_cards_are_chosen_in_the_settings() {
     const DRAWING: u64 = 1 << 24;
     const COMPUTING: u64 = DRAWING + 1000;

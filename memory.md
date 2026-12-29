@@ -315,3 +315,4 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Work on the graphics card** (user, 2026-12-29): "everything that can be done on the gpu that's more performant there should be done on the gpu. Don't make the cpu do gpu work". So measure both. Whole JPEG pictures of videos were not faster there.
 - **Done on 2026-12-29:** HEIC speed, zooming into videos, recognition again for the whole library. Entries above that call them open are old. Numbers are in `docs/handoff.md`.
 - **Memory cards on Android** (user, 2026-12-29): importing from them has to work, also with access to all files.
+- **Screen on** (user, 2026-12-29): "a keep screen on option when doing large tasks", above all on phones, and "a second option that lets us permanently keep the screen on regardless of background work". Chosen for them: during work is on by default on phones only; always counts while a window can be seen.

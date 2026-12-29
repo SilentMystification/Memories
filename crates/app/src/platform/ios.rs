@@ -137,4 +137,10 @@ pub fn prepare_gpu() {
     }
 }
 
-pub fn keep_awake(_: bool) {}
+/// Asks the system not to switch the screen off, or lets it again.
+pub fn keep_awake(on: bool) {
+    // The events of windows come on that thread.
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        objc2_ui_kit::UIApplication::sharedApplication(main).setIdleTimerDisabled(on);
+    }
+}

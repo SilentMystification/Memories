@@ -260,7 +260,7 @@ pub fn explain(message: &str) {
 pub fn prepare_gpu() {}
 
 /// Asks the system not to switch the screen off, or lets it again. If that is not possible,
-/// only the slideshow is dark after a while.
+/// the screen is dark after a while.
 #[cfg(windows)]
 pub fn keep_awake(on: bool) {
     #[link(name = "kernel32")]
@@ -296,7 +296,11 @@ pub fn keep_awake(on: bool) {
         command
     } else {
         let mut command = Command::new("systemd-inhibit");
-        command.args(["--what=idle", "--who=Memories", "--why=Slideshow"]);
+        command.args([
+            "--what=idle",
+            "--who=Memories",
+            "--why=Slideshow or long work",
+        ]);
         // Ends when this program does, however that happens.
         command.args(["tail", "--pid", &own, "-f", "/dev/null"]);
         command

@@ -220,6 +220,8 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 - `Preferences::slides` has the seconds, the order, and which group was on which screen. The app (`keep_slides`, `start_slides` in `window.rs`) finds the screens again by name and place, and leaves out those that are not there.
 - While one runs, its window is also drawn behind other programs, and the system is asked to leave the screen on (`keep_awake` in `platform`).
 
+**Long work and the screen.** Phones stop programs soon after the screen goes off. So it stays on during long work (`Preferences::screen_on`, on by default on phones only). `Work` (`awake.rs` in `app`) decides from `Progress`: after 5 seconds of work, until 10 seconds after its end, and no longer than 10 minutes without news, because work that is stuck must not empty a battery. With `screen_always_on` it stays on as long as a window can be seen, also without work.
+
 **Marks.** A color label is an outline of that color, and stars are a golden glow that reaches further with each star. Both are drawn by the shader, from three bits each beside the size of the 8 px image. They fade while zooming in and are gone when the original takes the place of the largest thumbnail. Up close, small labels in the corners of a photo tell how many files show the same picture, the stars and the color, and the types of all of its files, such as JPG and ARW.
 
 **Files of one shot.** A RAW file, a file for 3D and a picture belong together if they have the same name, second and camera, wherever they are (`Shots` in `scene.rs`), and are one photo. Duplicates are only files with the same role: two pictures, two RAW files or two for 3D. Whatever removes duplicates one day has to keep the best file of each role.

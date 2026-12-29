@@ -2,6 +2,7 @@
 //! because Android starts it that way.
 
 #[cfg_attr(any(target_os = "android", target_os = "ios"), allow(dead_code))]
+mod awake;
 mod place;
 mod platform;
 mod screenshot;
