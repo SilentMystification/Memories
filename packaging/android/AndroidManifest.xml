@@ -1,12 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.memories">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
-    <!-- To read photos. The app never asks for access to change them. -->
+    <!-- To read photos. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
+    <!-- For memory cards in a USB reader, which Android shows to no app without it. The
+         user is asked when there is a card, and everything else works without it. Files of
+         the user are only changed after they confirmed it, as everywhere. -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-feature android:name="android.hardware.vulkan.version" android:version="0x400000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
     <!-- No Java code: Android starts the library directly. -->

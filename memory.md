@@ -312,3 +312,6 @@ See `docs/handoff.md`: decisions of 2026-12-24, what is missing and what was nev
 - **Back and forward** (2026-12-29): the forward button returns to where back began.
 - **Notices about photos** (2026-12-29): one that mentions a photo leads to it; failures can be tried again.
 - **Frame time** (2026-12-29): high refresh rates count, not only 60: "Hitting 120+fps on a giant library should also be a target". Then: "8.3ms per frame isn't really a target, the target is getting a frametime as low as possible". Measured with `crates/ui/examples/crowd_speed.rs`.
+- **Work on the graphics card** (user, 2026-12-29): "everything that can be done on the gpu that's more performant there should be done on the gpu. Don't make the cpu do gpu work". So measure both. Whole JPEG pictures of videos were not faster there.
+- **Done on 2026-12-29:** HEIC speed, zooming into videos, recognition again for the whole library. Entries above that call them open are old. Numbers are in `docs/handoff.md`.
+- **Memory cards on Android** (user, 2026-12-29): importing from them has to work, also with access to all files.

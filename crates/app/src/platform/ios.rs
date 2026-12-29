@@ -20,6 +20,11 @@ pub fn storage() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Only Android asks for them.
+pub fn ask_for_cards() -> bool {
+    false
+}
+
 pub fn window_attributes(_: Option<LogicalSize<f64>>) -> WindowAttributes {
     // Any size given here would be taken literally.
     Window::default_attributes()

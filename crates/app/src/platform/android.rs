@@ -1,9 +1,10 @@
-//! Android. Photos are read as files, for which one permission is enough.
+//! Android. Photos are read as files, for which one permission is enough, except on cards.
 
 use jni::objects::{JObject, JObjectArray, JString, JValue};
 use jni::{jni_sig, jni_str, Env, JavaVM};
 use memories_engine::Album;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use winit::dpi::{LogicalSize, PhysicalSize};
@@ -15,11 +16,180 @@ pub const ONE_WINDOW: bool = true;
 /// Android's own would need Java code. The program draws one instead.
 pub const HAS_DIALOGS: bool = false;
 
-/// The storage of the device, and of the memory cards in it.
+const DEVICE: &str = "/storage/emulated/0";
+
+/// The storage of the device, and of all memory cards, also those in a reader.
 pub fn storage() -> Vec<PathBuf> {
-    let mut places = vec![PathBuf::from("/storage/emulated/0")];
-    places.extend(cards());
+    let mut places = vec![PathBuf::from(DEVICE)];
+    for card in cards().into_iter().chain(connected()) {
+        if !places.contains(&card) {
+            places.push(card);
+        }
+    }
     places
+}
+
+/// Opens the page of the system where the user allows access to all files, if there is a card
+/// that needs it. Once, so that everything else can be used without.
+pub fn ask_for_cards() -> bool {
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    // Before Android 11 there is no such thing, and cards are read like photos.
+    if AndroidApp::sdk_version() < 30 || sees_all_files() || connected().is_empty() {
+        return false;
+    }
+    if ASKED.swap(true, Relaxed) {
+        return false;
+    }
+    let opened = with_activity(|env, activity| {
+        let package: JString = env.new_string("package:app.memories")?;
+        let package = env
+            .call_static_method(
+                jni_str!("android/net/Uri"),
+                jni_str!("parse"),
+                jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+                &[JValue::Object(&package)],
+            )?
+            .l()?;
+        let page: JString =
+            env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
+            &[JValue::Object(&page), JValue::Object(&package)],
+        )?;
+        env.call_method(
+            activity,
+            jni_str!("startActivity"),
+            jni_sig!("(Landroid/content/Intent;)V"),
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    });
+    opened.is_some()
+}
+
+fn sees_all_files() -> bool {
+    let sees = with_activity(|env, _| {
+        env.call_static_method(
+            jni_str!("android/os/Environment"),
+            jni_str!("isExternalStorageManager"),
+            jni_sig!("()Z"),
+            &[],
+        )?
+        .z()
+    });
+    sees.unwrap_or(false)
+}
+
+/// All cards and drives that are connected, also in a reader at the USB port, for which
+/// [`cards`] has nothing. Only from Android 11 on.
+fn connected() -> Vec<PathBuf> {
+    if AndroidApp::sdk_version() < 30 {
+        return Vec::new();
+    }
+    let found = with_activity(|env, activity| {
+        let service: JString = env.new_string("storage")?;
+        let manager = env
+            .call_method(
+                activity,
+                jni_str!("getSystemService"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        let volumes = env
+            .call_method(
+                &manager,
+                jni_str!("getStorageVolumes"),
+                jni_sig!("()Ljava/util/List;"),
+                &[],
+            )?
+            .l()?;
+        let count = env
+            .call_method(&volumes, jni_str!("size"), jni_sig!("()I"), &[])?
+            .i()?;
+        let mut found = Vec::new();
+        for i in 0..count {
+            let volume = env
+                .call_method(
+                    &volumes,
+                    jni_str!("get"),
+                    jni_sig!("(I)Ljava/lang/Object;"),
+                    &[JValue::Int(i)],
+                )?
+                .l()?;
+            // That of the device.
+            if env
+                .call_method(&volume, jni_str!("isPrimary"), jni_sig!("()Z"), &[])?
+                .z()?
+            {
+                continue;
+            }
+            let state = env
+                .call_method(
+                    &volume,
+                    jni_str!("getState"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let state = env.cast_local::<JString>(state)?.try_to_string(env)?;
+            if !state.starts_with("mounted") {
+                continue;
+            }
+            let id = env
+                .call_method(
+                    &volume,
+                    jni_str!("getUuid"),
+                    jni_sig!("()Ljava/lang/String;"),
+                    &[],
+                )?
+                .l()?;
+            let id = match id.is_null() {
+                true => None,
+                false => Some(env.cast_local::<JString>(id)?.try_to_string(env)?),
+            };
+            let folder = env
+                .call_method(
+                    &volume,
+                    jni_str!("getDirectory"),
+                    jni_sig!("()Ljava/io/File;"),
+                    &[],
+                )?
+                .l()?;
+            let folder = match folder.is_null() {
+                true => None,
+                false => {
+                    let path = env
+                        .call_method(
+                            &folder,
+                            jni_str!("getAbsolutePath"),
+                            jni_sig!("()Ljava/lang/String;"),
+                            &[],
+                        )?
+                        .l()?;
+                    Some(env.cast_local::<JString>(path)?.try_to_string(env)?)
+                }
+            };
+            found.push((folder, id));
+        }
+        Ok(found)
+    });
+    let all = found.unwrap_or_default().into_iter();
+    all.filter_map(|(folder, id)| card_folder(folder, id))
+        .collect()
+}
+
+/// Where a card can be read. Android has a folder for each at one of these places, and does not
+/// always tell which one. If none can be read now, the likeliest.
+fn card_folder(told: Option<String>, id: Option<String>) -> Option<PathBuf> {
+    let told = told.filter(|path| path != "/dev/null");
+    let usual = id.iter().flat_map(|id| {
+        ["/storage", "/mnt/media_rw"].map(|place| PathBuf::from(place).join(id.as_str()))
+    });
+    let places: Vec<PathBuf> = told.map(PathBuf::from).into_iter().chain(usual).collect();
+    let readable = places.iter().find(|place| std::fs::read_dir(place).is_ok());
+    readable.or(places.first()).cloned()
 }
 
 /// An app may not look into `/storage` itself. Android tells of the cards by the
@@ -257,7 +427,8 @@ pub fn pick_backup(_: &Window, _: impl FnOnce(PathBuf) + Send + 'static) {}
 
 /// Where cameras and other apps put pictures.
 pub fn photo_folders() -> Vec<PathBuf> {
-    let places = storage().into_iter();
+    // Not a card in a reader, which is there to import from.
+    let places = std::iter::once(PathBuf::from(DEVICE)).chain(cards());
     let folders = places.flat_map(|place| ["DCIM", "Pictures"].map(|name| place.join(name)));
     folders.filter(|folder| folder.is_dir()).collect()
 }

@@ -685,6 +685,24 @@ impl App {
                         running.shared.report_problem(&text);
                     }
                 },
+                Action::PickFolder(_) | Action::PickImport if platform::ask_for_cards() => {
+                    if let Some(open) = running.window(id) {
+                        let text =
+                            "To use memory cards, allow access to all files. Then choose again";
+                        open.viewer().show_message(text.into());
+                    }
+                }
+                Action::PickImport if !platform::HAS_DIALOGS => {
+                    if let Some(open) = running
+                        .windows
+                        .iter_mut()
+                        .find(|open| open.window.id() == id)
+                    {
+                        let top = platform::storage();
+                        open.viewer().choose_import(&running.shared, top);
+                        open.window.request_redraw();
+                    }
+                }
                 Action::PickFolder(target) if !platform::HAS_DIALOGS => {
                     if let Some(open) = running
                         .windows

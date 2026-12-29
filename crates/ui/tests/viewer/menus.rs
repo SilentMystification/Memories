@@ -721,6 +721,16 @@ fn a_folder_is_chosen_without_a_window_of_the_system() {
         folders.iter().any(|folder| folder.path.ends_with("A"))
     });
     test.until("the chooser is gone", |t| !t.there(USE));
+
+    // To import from it, such as from a memory card, is asked about first.
+    let before = test.viewer.scene().snapshot.folders.len();
+    test.viewer.choose_import(&test.shared, vec![top.clone()]);
+    test.until("its folders are listed", |t| t.there(ROWS + 1));
+    test.rest();
+    test.tap_control(Touch, USE);
+    test.rest();
+    assert!(test.viewer.is_asked_about_files());
+    assert_eq!(test.viewer.scene().snapshot.folders.len(), before);
     std::fs::remove_dir_all(&top).unwrap();
 }
 

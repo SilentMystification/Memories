@@ -64,6 +64,14 @@ impl Viewer {
         self.screen.state()
     }
 
+    /// For tests: the question what to do with files that were dropped or chosen.
+    #[doc(hidden)]
+    pub fn is_asked_about_files(&self) -> bool {
+        self.arrival
+            .as_ref()
+            .is_some_and(|arrival| arrival.is_open())
+    }
+
     /// For tests: where the control for pictures for 3D is.
     #[doc(hidden)]
     pub fn eyes_rect(&self) -> Option<Rect> {

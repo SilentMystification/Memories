@@ -38,6 +38,8 @@ pub enum Chosen {
 pub struct Browser {
     /// The folder that is chosen anew, or `None` for another one.
     pub target: Option<FolderId>,
+    /// Photos come from it, and it does not become a part of the library.
+    pub imports: bool,
     /// The places of the device. Nothing above them can be reached.
     top: Vec<PathBuf>,
     /// The folder that is looked at, or `None` for the list of places.
@@ -59,6 +61,7 @@ impl Browser {
         };
         let browser = Self {
             target,
+            imports: false,
             top,
             at: at.clone(),
             folders: None,

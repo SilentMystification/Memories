@@ -983,6 +983,14 @@ impl Viewer {
         self.screen.stir();
     }
 
+    /// The same for [`crate::Action::PickImport`].
+    pub fn choose_import(&mut self, shared: &Shared, top: Vec<PathBuf>) {
+        self.choose_folder(shared, None, top);
+        if let Some(own) = &mut self.browsing {
+            own.imports = true;
+        }
+    }
+
     pub(crate) fn folder_listed(&mut self, folder: &std::path::Path, names: &[String]) {
         if let Some(own) = &mut self.browsing {
             own.listed(folder, names);
@@ -992,6 +1000,9 @@ impl Viewer {
     fn browsed(&mut self, shared: &mut Shared, chosen: Option<Chosen>) {
         match chosen {
             Some(Chosen::List(folder)) => shared.engine.list_folder(folder),
+            Some(Chosen::Folder(folder)) if self.browsing.as_ref().is_some_and(|b| b.imports) => {
+                self.dropped(vec![folder]);
+            }
             Some(Chosen::Folder(folder)) => {
                 let target = self.browsing.as_ref().and_then(|own| own.target);
                 shared.folder_picked(target, folder);

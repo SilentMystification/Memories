@@ -70,7 +70,7 @@ cargo run --release -p memories-codec --example stereo_speed -- PICTURE.mpo
 cargo run --release -p memories-ui --example large_library -- 1000000
 ```
 
-`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. Both make synthetic photos if given none. `stereo_speed` times the search for distances in a picture for 3D, and with `--maps FOLDER` writes them as pictures. To look for errors in the 3D mode, `cargo run --profile quick -p memories-ui --example stereo_views -- FOLDER_WITH_MPO_FILES FOLDER_FOR_THE_PICTURES` draws each picture from six places.
+`load_speed` times the steps of loading one original. `zoom_speed` runs the viewer without a window at 60 frames per second and times opening and zooming in, from the command until the original shows. `video_speed` times frames while a playing video is opened and zoomed, and counts the pictures that reach the screen; give it a file, or it makes videos of JPEGs. Both make synthetic photos if given none. `stereo_speed` times the search for distances in a picture for 3D, and with `--maps FOLDER` writes them as pictures. To look for errors in the 3D mode, `cargo run --profile quick -p memories-ui --example stereo_views -- FOLDER_WITH_MPO_FILES FOLDER_FOR_THE_PICTURES` draws each picture from six places.
 
 ## The log
 All logging goes through the crate `log` (`memories_log`). Nothing else may write to the console or to a log file, except measurements and tests.

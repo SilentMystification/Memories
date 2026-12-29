@@ -19,6 +19,11 @@ pub fn storage() -> Vec<PathBuf> {
     Vec::new()
 }
 
+/// Only Android asks for them.
+pub fn ask_for_cards() -> bool {
+    false
+}
+
 /// `screen` is the size of the screen in logical pixels, if it is known.
 pub fn window_attributes(screen: Option<LogicalSize<f64>>) -> WindowAttributes {
     Window::default_attributes()
