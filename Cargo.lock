@@ -1045,7 +1045,7 @@ dependencies = [
 
 [[package]]
 name = "memories-app"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "arboard",
  "block2 0.6.2",
@@ -1073,7 +1073,7 @@ dependencies = [
 
 [[package]]
 name = "memories-catalog"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-core",
  "memories-log",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "memories-cluster"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-core",
  "memories-places",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "memories-codec"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jpeg-encoder",
  "memories-core",
@@ -1108,11 +1108,11 @@ dependencies = [
 
 [[package]]
 name = "memories-core"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "memories-duplicates"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jpeg-encoder",
  "memories-codec",
@@ -1121,7 +1121,7 @@ dependencies = [
 
 [[package]]
 name = "memories-engine"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "blake3",
  "libc",
@@ -1158,7 +1158,7 @@ dependencies = [
 
 [[package]]
 name = "memories-faces"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-gpu",
  "memories-nets",
@@ -1168,7 +1168,7 @@ dependencies = [
 
 [[package]]
 name = "memories-gpu"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ash",
  "memories-log",
@@ -1179,7 +1179,7 @@ dependencies = [
 
 [[package]]
 name = "memories-ingest"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "kamadak-exif",
  "memories-catalog",
@@ -1192,11 +1192,11 @@ dependencies = [
 
 [[package]]
 name = "memories-lenses"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "memories-lightroom"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rusqlite",
  "tempfile",
@@ -1204,7 +1204,7 @@ dependencies = [
 
 [[package]]
 name = "memories-log"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "log",
  "memories-core",
@@ -1214,7 +1214,7 @@ dependencies = [
 
 [[package]]
 name = "memories-looking"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rten",
  "rten-tensor",
@@ -1222,7 +1222,7 @@ dependencies = [
 
 [[package]]
 name = "memories-nets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-core",
  "memories-gpu",
@@ -1234,7 +1234,7 @@ dependencies = [
 
 [[package]]
 name = "memories-online"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "memories-faces",
@@ -1248,25 +1248,25 @@ dependencies = [
 
 [[package]]
 name = "memories-phone"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "memories-places"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "memories-profile"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "tempfile",
 ]
 
 [[package]]
 name = "memories-reading"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-gpu",
  "memories-nets",
@@ -1276,14 +1276,14 @@ dependencies = [
 
 [[package]]
 name = "memories-scheduler"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-core",
 ]
 
 [[package]]
 name = "memories-testkit"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "jpeg-encoder",
  "png",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "memories-thumbdb"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "crc32fast",
  "memories-core",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "memories-ui"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "fontdb",
  "memories-catalog",
@@ -1328,7 +1328,7 @@ dependencies = [
 
 [[package]]
 name = "memories-video"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "memories-core",
  "memories-log",
