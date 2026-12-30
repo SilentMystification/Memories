@@ -183,7 +183,9 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: memories-android
-          path: memories-android.apk*
+          path: |
+            memories-android.apk
+            memories-android.apk.txt
           if-no-files-found: error
 
   # Starts it on an emulated phone and takes pictures of it.

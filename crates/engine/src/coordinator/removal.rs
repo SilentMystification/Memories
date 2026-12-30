@@ -119,17 +119,12 @@ impl Coordinator {
         // Not through a saved search: that finds photos by what they are.
         let spots = things::spots(&snapshot);
         let places = things::place_keys(&snapshot, &spots, [].iter());
-        let trips = match things::needs_trips(&spots, [].iter()) {
-            true => Trips::find(photos),
-            false => Trips::default(),
-        };
         let words = self.desk.words(self.gallery.looks());
         let facts = Facts {
             snapshot: &snapshot,
             words: &words,
             places: &places,
             searches: &Searches::new(),
-            trips: &trips,
             spots: &spots,
             today: self.today,
         };

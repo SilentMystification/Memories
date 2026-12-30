@@ -49,7 +49,6 @@ mod things;
 mod timeline;
 mod tiny;
 mod travel;
-mod trips;
 mod unfinished;
 mod video;
 mod volumes;
@@ -144,7 +143,6 @@ pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
 pub use travel::{AboutTrip, TripConflict, TripDevice};
-pub use trips::Trips;
 pub use video::Opened;
 
 pub use memories_catalog::backup::{Backup, Reason};

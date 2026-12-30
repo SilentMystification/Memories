@@ -179,7 +179,7 @@ fn bursts_are_shown_as_one_photo() {
 }
 
 #[test]
-fn trips_are_groups_and_can_have_keywords() {
+fn trips_are_what_the_user_made_and_can_have_keywords() {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     for day in 1..=9 {
@@ -194,8 +194,20 @@ fn trips_are_groups_and_can_have_keywords() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(photos.clone());
     ui.until_imported(9);
+    // Days far from home are none by themselves.
     group_by(&mut ui, &[Criterion::Trip]);
-    let expected = [("Not on a trip", 6), ("Paris, June 2024", 3)];
+    assert_eq!(sizes(&ui.scene, 1), [("Not on a trip", 9)]);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.to_vec();
+    ui.engine.assign(ids[5..8].to_vec(), "Group", "Paris");
+    let paris = |ui: &Ui| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.with_name(fields::GROUP, "Paris").map(|v| v.id)
+    };
+    ui.until("the group", |ui| paris(ui).is_some());
+    let trip = memories_engine::Trip::default();
+    ui.engine.set_trip(paris(&ui).unwrap(), Some(trip));
+    ui.until("the trip", |ui| ui.scene.labels.len() == 3);
+    let expected = [("Not on a trip", 6), ("Paris", 3)];
     assert_eq!(sizes(&ui.scene, 1), expected);
     let trip = ui.scene.labels.iter().position(|l| l.starts_with("Paris"));
     let thing = ui.scene.thing(trip.unwrap() as u32).unwrap();

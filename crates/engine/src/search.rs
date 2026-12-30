@@ -2437,7 +2437,6 @@ pub fn complete(text: &str, filter: &str, name: &str) -> String {
 mod tests {
     use super::*;
     use crate::things::Searches;
-    use crate::trips::Trips;
     use memories_catalog::{Columns, Device, Field, Folder, Snapshot, Value};
     use memories_core::FolderId;
     use memories_core::PhotoId;
@@ -2576,7 +2575,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -2604,7 +2602,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -2650,7 +2647,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -2834,7 +2830,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -2944,7 +2939,6 @@ mod tests {
             words: &words,
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -3449,7 +3443,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };
@@ -3751,7 +3744,6 @@ mod tests {
             words: &Default::default(),
             places: &Vec::new(),
             searches: &Searches::new(),
-            trips: &Trips::default(),
             spots: &Default::default(),
             today: TODAY,
         };

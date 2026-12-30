@@ -26,7 +26,6 @@ use crate::search;
 use crate::stats::Sampler;
 use crate::stereo;
 use crate::things::{place_keys, spots, Facts, Searches};
-use crate::trips::Trips;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
@@ -839,7 +838,6 @@ impl Context {
                     words: &words,
                     places: &place_keys(snapshot, &spots, std::iter::empty()),
                     searches: &Searches::new(),
-                    trips: &Trips::find(&snapshot.photos),
                     spots: &spots,
                     today: *today,
                 };

@@ -4,12 +4,9 @@ use crate::near::Near;
 use crate::nest;
 use crate::reading::{self, Words};
 use crate::things::{named_devices, NAMED};
-use crate::things::{
-    needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
-};
+use crate::things::{place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots};
 use crate::timeline::{self, Timeline};
 use crate::travel::with_guesses;
-use crate::trips::Trips;
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::TextLine;
@@ -148,7 +145,6 @@ pub struct Scene {
     /// Where photos were taken, as far as groups and keywords need it.
     pub places: Arc<PlaceKeys>,
     pub searches: Arc<Searches>,
-    pub trips: Arc<Trips>,
     pub spots: Arc<Spots>,
     /// What was searched for. Only what was found is shown then.
     pub search: String,
@@ -427,7 +423,6 @@ impl Scene {
             words: &self.words,
             places: &self.places,
             searches: &self.searches,
-            trips: &self.trips,
             spots: &self.spots,
             today: self.today,
         }
@@ -466,6 +461,12 @@ impl Scene {
             let own = match *self.criteria.get(level)? {
                 Criterion::Inner(..) if group.key == NO_KEY => None,
                 Criterion::Inner(field, _) => Some((Criterion::Field(field), group.key)),
+                // It is a group, and that is what things are said about.
+                Criterion::Trip => {
+                    let id = (group.key != NO_KEY).then_some(group.key as u32)?;
+                    let field = self.snapshot.fields.value(id)?.field;
+                    Some((Criterion::Field(field), id.into()))
+                }
                 other => Some((other, group.key)),
             };
             // Of groups inside each other, the innermost says all.
@@ -764,12 +765,7 @@ pub(crate) fn build(
     let step = scope("layout: places and trips");
     let spots = Arc::new(spots(&snapshot));
     let located = Arc::new(place_keys(&snapshot, &spots, used()));
-    let trips = Arc::new(if needs_trips(&spots, used()) {
-        Trips::find(&photos)
-    } else {
-        Trips::default()
-    });
-    let trip_keys = trip_keys(&criteria, &trips, &photos.taken);
+    let trip_keys = trip_keys(&criteria, &snapshot);
     drop(step);
     let step = scope("layout: saved searches");
     let mut facts = Facts {
@@ -777,7 +773,6 @@ pub(crate) fn build(
         words: &words,
         places: &located,
         searches: &Searches::new(),
-        trips: &trips,
         spots: &spots,
         today,
     };
@@ -827,7 +822,6 @@ pub(crate) fn build(
         scene.places = located.clone();
         scene.words = words.clone();
         scene.searches = searches.clone();
-        scene.trips = trips.clone();
         scene.spots = spots.clone();
         scene.today = today;
         set_marks(scene, marks.clone(), grouped.clone(), last.as_deref());
@@ -1170,7 +1164,10 @@ fn view_scene(
         .filter(|(level, _)| view.criteria.contains(&Criterion::Location(*level)))
         .map(|(level, keys)| (*level, pick(keys, &rows)))
         .collect();
-    let trip_keys = trip_keys(&view.criteria, facts.trips, &taken);
+    let mut trip_keys = trip_keys(&view.criteria, snapshot);
+    if !trip_keys.is_empty() {
+        trip_keys = pick(&trip_keys, &rows);
+    }
     let imports = pick(&photos.import, &rows);
     let created = pick(&photos.created, &rows);
     let directory = pick(&photos.directory, &rows);
@@ -1399,17 +1396,29 @@ fn looks(photos: &Columns, row: usize) -> Option<Looks> {
     sure.then_some((size, taken, photos.device[row], width, height))
 }
 
-/// Keys for [`Photos::trips`], if they are needed.
-fn trip_keys<'a>(
-    criteria: &[Criterion],
-    trips: &Trips,
-    taken: impl IntoIterator<Item = &'a i64>,
-) -> Vec<i64> {
-    if criteria.contains(&Criterion::Trip) {
-        taken.into_iter().map(|&taken| trips.key(taken)).collect()
-    } else {
-        Vec::new()
+/// Keys for [`Photos::trips`], if they are needed: the trips that the user has made, in the
+/// order of their first days. Of several trips of a photo, the one with the fewest photos.
+fn trip_keys(criteria: &[Criterion], snapshot: &Snapshot) -> Vec<i64> {
+    if !criteria.contains(&Criterion::Trip) {
+        return Vec::new();
     }
+    let photos = &snapshot.photos;
+    let values = snapshot.fields.values.iter();
+    let mut trips: Vec<&Value> = values.filter(|value| value.trip.is_some()).collect();
+    trips.sort_by_key(|value| (std::cmp::Reverse(value.photos.len()), value.id));
+    let mut keys = vec![NO_KEY; photos.id.len()];
+    for value in trips {
+        let rows = value.photos.iter().filter_map(|id| photos.position(*id));
+        let rows: Vec<usize> = rows.collect();
+        let dates = rows.iter().map(|&row| photos.taken[row]);
+        let first = dates.filter(|taken| *taken != NO_DATE).min();
+        // Those without any date come last.
+        let day = first.map_or(i32::MAX as i64 - 1, |first| first.div_euclid(86_400));
+        for row in rows {
+            keys[row] = day << 32 | value.id as i64;
+        }
+    }
+    keys
 }
 
 /// Most seconds between two photos of a burst, and the fewest photos in one.
@@ -1658,7 +1667,6 @@ fn assemble(
         places: Default::default(),
         words: Default::default(),
         searches: Default::default(),
-        trips: Default::default(),
         spots: Default::default(),
         search: String::new(),
         hints: Vec::new(),
@@ -1757,7 +1765,10 @@ pub fn import_label(import: &memories_catalog::Import) -> String {
 fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
     let snapshot = facts.snapshot;
     let name = match criterion {
-        Criterion::Trip => facts.trips.name(key).map(str::to_owned),
+        Criterion::Trip if key != NO_KEY => {
+            let value = snapshot.fields.value(key as u32);
+            value.map(|value| value.name.clone())
+        }
         Criterion::Import => {
             let mut known = snapshot.imports.iter();
             let known = known.rfind(|import| import.id as i64 == key);

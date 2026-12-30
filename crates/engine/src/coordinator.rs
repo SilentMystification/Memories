@@ -28,7 +28,6 @@ use crate::search;
 use crate::stats::{self, Memory, Sampler, Stats};
 use crate::things::{self, Facts, Searches};
 use crate::tiny::TinyAtlas;
-use crate::trips::Trips;
 use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{
