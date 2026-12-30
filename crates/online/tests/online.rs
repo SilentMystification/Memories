@@ -278,12 +278,31 @@ fn patiently<T>(mut ask: impl FnMut() -> Result<T, Error>) -> Result<T, Error> {
 fn github_answers_as_expected() {
     let online = Online::new();
     for track in Track::ALL {
-        let Ok(Looked::New(release)) = patiently(|| online.newer("0.0.1", track)) else {
-            panic!("nothing for {track:?}");
+        // Only alphas need the part of GitHub that answers each address so many times an hour.
+        // Its own computers share addresses, so nothing is wrong if they have used that up.
+        let spent = |found: &Result<Looked, Error>| {
+            let text = format!("{found:?}");
+            track == Track::Alpha
+                && ["answer 403", "answer 429"]
+                    .iter()
+                    .any(|no| text.contains(no))
+        };
+        let first = online.newer("0.0.1", track);
+        if spent(&first) {
+            println!("{track:?}: GitHub answers no more questions for now");
+            continue;
+        }
+        let first = first.or_else(|_| patiently(|| online.newer("0.0.1", track)));
+        let Ok(Looked::New(release)) = first else {
+            panic!("nothing for {track:?}: {first:?}");
         };
         assert!(release.version.split('.').count() == 3, "{release:?}");
         println!("{track:?}: {release:?}");
-        let last = patiently(|| online.newer("999.0.0", track));
+        let last = online.newer("999.0.0", track);
+        if spent(&last) {
+            continue;
+        }
+        let last = last.or_else(|_| patiently(|| online.newer("999.0.0", track)));
         // For some days there may be no alpha builds.
         assert!(matches!(last, Ok(Looked::Nothing | Looked::NoAlphas)));
     }
