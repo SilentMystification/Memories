@@ -143,7 +143,9 @@ fn logs_are_turned_on_and_get_what_the_user_chose() {
     const LEVELS: u64 = 4970;
     const DEBUG: u64 = 4;
     let _alone = LOG_LEVELS.write().unwrap_or_else(|all| all.into_inner());
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let before = memories_log::levels();
     memories_log::set_levels(memories_log::Levels::OFF);
     test.tap_control(Mouse, SETTINGS);
@@ -292,7 +294,9 @@ fn photos_are_chosen_in_several_ways() {
 
 #[test]
 fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let photo = test.viewer.scene().photo_id(0);
     let taken = |t: &Test| {
         let photos = &t.viewer.scene().snapshot.photos;

@@ -813,6 +813,25 @@ impl Engine {
         Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 
+    /// For tests: everything is in memory. The library begins with what these have, and photos
+    /// are only those of an album. The folder does not have to be there, and is only made for
+    /// what a test does beyond that. No two engines may share it.
+    #[doc(hidden)]
+    pub fn in_memory(
+        data_dir: PathBuf,
+        library: (Arc<memories_catalog::Catalog>, memories_thumbdb::ThumbDb),
+        album: Arc<dyn Album>,
+        waker: Waker,
+    ) -> Self {
+        let outside = coordinator::Outside {
+            album: Some(album),
+            volumes: Arc::new(Vec::new),
+            library: Some(library),
+            ..coordinator::Outside::pretended()
+        };
+        Self::with(data_dir, GpuImport::Off, outside, waker)
+    }
+
     /// For tests: with disks that can be exchanged.
     #[doc(hidden)]
     pub fn with_volumes(
@@ -834,15 +853,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_phones(data_dir: PathBuf, phones: Arc<dyn Phones>, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
             phones,
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -851,16 +863,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_bin(data_dir: PathBuf, gpus: GpuImport, bin: OpenBin, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            // Nothing that is connected to this computer.
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
             bin,
-            faces: people::real_models(),
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -869,15 +873,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_faces(data_dir: PathBuf, gpus: GpuImport, faces: OpenFaces, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
             faces,
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -887,15 +884,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_looker(data_dir: PathBuf, looker: OpenLooker, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
-            reader: reading::real_reader(),
             looker,
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -904,15 +894,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_reader(data_dir: PathBuf, reader: OpenReader, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
             reader,
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -937,6 +920,7 @@ impl Engine {
             faces: people::real_models(),
             reader: reading::real_reader(),
             looker: looking::real_looker(),
+            library: None,
         };
         Self::with(data_dir, gpus, outside, waker)
     }

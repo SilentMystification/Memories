@@ -7,7 +7,7 @@ pub(crate) const ARRIVALS_CARDS: u64 = 4210;
 
 #[test]
 fn an_import_is_shown_and_completed() {
-    let Some(mut test) = Test::for_pictures() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     // It does not open by itself in a small window, or for what was there before.

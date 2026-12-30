@@ -540,7 +540,7 @@ fn the_buttons_are_a_column_in_a_tall_window() {
 #[test]
 fn photos_are_shown_in_a_grid_and_in_the_cloud_again() {
     const GRID: u64 = 4382;
-    let Some(mut test) = Test::for_pictures() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     test.add_places(&[[41.9, 12.5], [48.85, 2.35]]);

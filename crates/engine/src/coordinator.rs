@@ -665,6 +665,8 @@ struct Coordinator {
     questions: Vec<u64>,
     /// See [`Command::PretendHeld`].
     held: bool,
+    /// Nothing is there to be copied into a backup.
+    in_memory: bool,
     looks_due: [bool; 2],
     /// The next look for missing drives, and what the last one has seen.
     drives_at: Instant,
@@ -720,6 +722,26 @@ pub(crate) struct Outside {
     pub faces: OpenFaces,
     pub reader: OpenReader,
     pub looker: OpenLooker,
+    /// One that is only in memory, instead of the files in the folder.
+    pub library: Option<(Arc<Catalog>, ThumbDb)>,
+}
+
+impl Outside {
+    /// For tests: nothing that is connected to this computer.
+    pub fn pretended() -> Self {
+        Self {
+            album: None,
+            volumes: crate::volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
+            watch: false,
+            bin: crate::prune::of_this_computer(),
+            faces: crate::people::real_models(),
+            reader: crate::reading::real_reader(),
+            looker: crate::looking::real_looker(),
+            library: None,
+        }
+    }
 }
 
 pub(crate) fn run(
@@ -737,7 +759,8 @@ pub(crate) fn run(
     let last = known.iter().find(|b| b.reason == backup::Reason::Usual);
     // The clock may have been wrong.
     let age = last.map_or(BACKUP_INTERVAL, |b| b.made.elapsed().unwrap_or_default());
-    let opened = open(&data_dir);
+    let in_memory = outside.library.is_some();
+    let opened = outside.library.map_or_else(|| open(&data_dir), Ok);
     events.send(Event::Backups(
         backup::backups(&data_dir.join(BACKUPS)),
         false,
@@ -746,7 +769,6 @@ pub(crate) fn run(
         Ok(opened) => opened,
         Err(message) => return events.send(Event::Fatal(message)),
     };
-    let catalog = Arc::new(catalog);
     let reader = db.reader();
     let preferences = settings::load(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
@@ -769,7 +791,9 @@ pub(crate) fn run(
         warn!("thumbnails were repaired: {recovery:?}");
     }
     events.send(Event::Preferences(Box::new(preferences.clone())));
-    FirstLook::keep(&data_dir, &preferences);
+    if !in_memory {
+        FirstLook::keep(&data_dir, &preferences);
+    }
 
     let mut scheduler = Scheduler::new();
     let own = commands.clone();
@@ -1045,6 +1069,7 @@ pub(crate) fn run(
         looking_for_cameras: false,
         questions: Vec::new(),
         held: false,
+        in_memory,
         looks_due: [false; 2],
         drives_at: Instant::now(),
         looking_for_drives: false,
@@ -1064,7 +1089,7 @@ pub(crate) fn run(
     info!("library closed");
 }
 
-fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
+fn open(data_dir: &Path) -> Result<(Arc<Catalog>, ThumbDb), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|error| format!("Cannot create {}: {error}", data_dir.display()))?;
     // The thumbnail database is locked first, so a second instance of the app
@@ -1082,7 +1107,7 @@ fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
         backup::tidy(&folder);
     }
     let catalog = Catalog::open(&path).map_err(|error| error.to_string())?;
-    Ok((catalog, db))
+    Ok((Arc::new(catalog), db))
 }
 
 fn read_thumbs(
@@ -1965,7 +1990,9 @@ impl Coordinator {
             // Not waited for. A lost preference is not worth a message.
             self.catalog.save_setting(name.into(), value);
         }
-        FirstLook::keep(&self.data, new);
+        if !self.in_memory {
+            FirstLook::keep(&self.data, new);
+        }
         if old.criteria != new.criteria
             || old.spacing != new.spacing
             || old.grid != new.grid

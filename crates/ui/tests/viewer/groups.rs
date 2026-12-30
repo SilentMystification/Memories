@@ -615,7 +615,9 @@ fn actions_are_undone_with_keys_fingers_and_mouse() {
 
 #[test]
 fn changing_very_many_photos_asks_first() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     for i in 9..200 {
         let file = jpeg(&JpegSpec {
             // Of other shapes, or they would be taken for copies of each other.

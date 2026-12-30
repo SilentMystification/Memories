@@ -16,6 +16,7 @@ use rusqlite::{params, Connection, OpenFlags, OptionalExtension};
 use std::collections::{BTreeMap, HashMap};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
@@ -320,6 +321,21 @@ impl Catalog {
     /// The format that this version writes.
     pub const FORMAT: i64 = FORMAT;
 
+    /// Without any file, and with all that another one has now. For tests.
+    #[doc(hidden)]
+    pub fn in_memory(like: Option<&Self>) -> Result<Self, Error> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        // SQLite keeps it as long as somebody has it open.
+        let at = format!("file:/{}?vfs=memdb", NEXT.fetch_add(1, Relaxed));
+        let mut db = Connection::open(&at)?;
+        if let Some(like) = like {
+            let like = like.reader.lock().unwrap_or_else(PoisonError::into_inner);
+            let copy = rusqlite::backup::Backup::new(&like, &mut db)?;
+            copy.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+        }
+        Self::open(Path::new(&at))
+    }
+
     pub fn open(path: &Path) -> Result<Self, Error> {
         let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
@@ -375,7 +391,8 @@ impl Catalog {
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
         }
-        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let read_only = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI;
+        let reader = Connection::open_with_flags(path, read_only)?;
         reader.busy_timeout(Duration::from_secs(5))?;
 
         let state = load(&db)?;

@@ -90,7 +90,9 @@ fn photos_are_exported_from_the_menu() {
     const EXPORT: u64 = 956;
     const FOLDER: u64 = 84;
     const EACH_TIME: u64 = 85;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let out = test.photos.with_file_name("out");
     std::fs::create_dir(&out).unwrap();
     let files = |ending: &str| {
@@ -191,7 +193,7 @@ impl Test {
 
 #[test]
 fn each_eye_sees_its_own_picture() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let [both, _] = test.add_stereo();

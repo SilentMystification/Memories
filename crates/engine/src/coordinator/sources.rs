@@ -148,7 +148,11 @@ impl Coordinator {
     /// Making thumbnails is also what hashes photos. Whoever goes back to a backup without the
     /// hashes waits for all of that again.
     pub(super) fn next_backup(&self) -> Option<Instant> {
-        if self.backing_up || !self.is_settled() || self.scene.snapshot.photos.id.is_empty() {
+        if self.in_memory
+            || self.backing_up
+            || !self.is_settled()
+            || self.scene.snapshot.photos.id.is_empty()
+        {
             return None;
         }
         let arranging = self.layout_needed || self.layout_running;

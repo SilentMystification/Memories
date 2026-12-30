@@ -1,10 +1,9 @@
-use crate::files::read_at;
+use crate::files::Pack;
 use crate::format::{Kind, Location, Meta, CHECKSUM, TINY};
 use crate::table::Table;
 use crate::Error;
 use memories_core::{PhotoId, ThumbSize};
 use std::collections::HashMap;
-use std::fs::File;
 use std::sync::{Arc, PoisonError, RwLock};
 
 /// Nearby thumbnails are read together when the gap costs less than a seek.
@@ -49,22 +48,22 @@ impl Entry {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Contents {
     pub entries: Table,
-    pub small: HashMap<u32, Arc<File>>,
-    pub large: HashMap<u32, Arc<File>>,
+    pub small: HashMap<u32, Arc<dyn Pack>>,
+    pub large: HashMap<u32, Arc<dyn Pack>>,
 }
 
 impl Contents {
-    pub fn packs(&mut self, kind: Kind) -> &mut HashMap<u32, Arc<File>> {
+    pub fn packs(&mut self, kind: Kind) -> &mut HashMap<u32, Arc<dyn Pack>> {
         match kind {
             Kind::Small => &mut self.small,
             Kind::Large => &mut self.large,
         }
     }
 
-    fn pack(&self, kind: Kind, pack: u32) -> Option<&Arc<File>> {
+    fn pack(&self, kind: Kind, pack: u32) -> Option<&Arc<dyn Pack>> {
         match kind {
             Kind::Small => self.small.get(&pack),
             Kind::Large => self.large.get(&pack),
@@ -80,7 +79,7 @@ pub struct Reader(pub(crate) Arc<RwLock<Contents>>);
 /// One image to read, with everything needed after the lock is released.
 struct Wanted {
     index: usize,
-    file: Arc<File>,
+    file: Arc<dyn Pack>,
     key: (bool, u32),
     offset: u64,
     meta: Meta,
@@ -186,7 +185,7 @@ impl Reader {
             let (group, others) = rest.split_at(count);
             rest = others;
             let mut buffer = vec![0; (end - first.offset) as usize];
-            let read = read_at(&first.file, &mut buffer, first.offset);
+            let read = first.file.read(&mut buffer, first.offset);
             for item in group {
                 results[item.index] = match &read {
                     Ok(()) => {
@@ -211,7 +210,7 @@ impl Reader {
 
 fn read_alone(item: &Wanted) -> Result<Thumb, Error> {
     let mut buffer = vec![0; (item.end() - item.offset) as usize];
-    match read_at(&item.file, &mut buffer, item.offset) {
+    match item.file.read(&mut buffer, item.offset) {
         Ok(()) => extract(item, &buffer),
         Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => Err(Error::Corrupt),
         Err(error) => Err(Error::Io(error)),

@@ -63,7 +63,7 @@ impl Test {
 
 #[test]
 fn a_video_plays_pauses_and_goes_to_any_time() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let [film, other] = test.add_videos();
@@ -99,7 +99,9 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         let rect = test.viewer.target_rect(id).unwrap();
         assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
     }
-    let start = middle(&test);
+    // How bright the first picture is, see `add_videos_of`. Not what is seen now: that can still
+    // be a later picture, because nobody tells when the one after a jump is there.
+    let start = 20;
 
     for kind in BY_TOUCH {
         // Near its end, with a tap on the line.
@@ -137,9 +139,12 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     test.input(Input::Key(Key::Space));
     test.until("the end", |t| t.viewer.video().ended);
     test.input(Input::Key(Key::Space));
-    test.until("again from the start", |t| {
-        t.viewer.video().playing && t.viewer.video().position < 1500
-    });
+    // At once. How far it is a moment later depends on the computer.
+    let state = test.viewer.video();
+    assert!(
+        state.playing && !state.ended && state.position == 0,
+        "{state:?}"
+    );
     // Nothing comes to rest while a film goes on.
     test.input(Input::Key(Key::Space));
     test.until("it stands", |t| !t.viewer.video().playing);
@@ -164,7 +169,7 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
 
 #[test]
 fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
-    let Some(mut test) = Test::for_pictures() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     let gray = |i: u8| {

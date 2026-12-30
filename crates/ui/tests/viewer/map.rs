@@ -71,7 +71,9 @@ impl Test {
 
 #[test]
 fn the_map_opens_at_a_photo_and_follows_the_search() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     test.input(Input::Key(Key::Map));
     test.rest();
     assert_eq!(test.counts(), [0; 0], "no photo has a location");

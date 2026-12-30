@@ -7,7 +7,7 @@ pub(crate) const FILES: u64 = 1760;
 
 #[test]
 fn files_are_copied_to_the_clipboard() {
-    let Some(mut test) = Test::for_pictures() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     let copied = |t: &mut Test| -> Vec<std::path::PathBuf> {
@@ -287,7 +287,9 @@ fn originals_are_turned_as_their_orientation_says() {
 /// The photos that were viewed last stay in memory, with all of their pixels.
 #[test]
 fn coming_back_to_a_photo_reads_nothing_again() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let known: Vec<_> = (0..9).map(|i| test.viewer.scene().photo_id(i)).collect();
     let file = jpeg(&JpegSpec {
         width: 3000,
@@ -426,7 +428,9 @@ pub(crate) fn try_everything(test: &mut Test) {
 
 #[test]
 fn none_one_and_two_photos() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let file = |i: usize| test.photos.join(format!("{i}.jpg"));
     let files: Vec<_> = (0..9).map(file).collect();
     // From nine down to one, while everything is tried.
@@ -476,7 +480,9 @@ fn none_one_and_two_photos() {
 /// Opens every part of the interface in windows of all shapes.
 #[test]
 fn everything_fits_into_every_window() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     test.add_places(&[[41.9, 12.5]]);
     test.step = 0.2;
     let sizes = [

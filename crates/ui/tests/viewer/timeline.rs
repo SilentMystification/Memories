@@ -42,7 +42,7 @@ impl Test {
 
     /// Two photos of May 2019, three of August 2019 and one of January 2021.
     pub(crate) fn with_months() -> Option<Self> {
-        let mut test = Self::new()?;
+        let mut test = Self::with_files()?;
         test.add_dated(&[
             ("2019:05:03 10:00:00", "One"),
             ("2019:05:20 10:00:00", "Two"),

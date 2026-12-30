@@ -4,6 +4,45 @@ use crate::format::{file_header, read_file_header, Kind, FILE_HEADER, PACK_MAGIC
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+/// Where thumbnails are appended and read from any place.
+pub trait Pack: Send + Sync {
+    fn read(&self, buffer: &mut [u8], offset: u64) -> io::Result<()>;
+    /// Returns once it would survive a power loss.
+    fn append(&self, bytes: &[u8]) -> io::Result<()>;
+}
+
+impl Pack for File {
+    fn read(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+        read_at(self, buffer, offset)
+    }
+
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        let mut file = self;
+        io::Write::write_all(&mut file, bytes)?;
+        self.sync_data()
+    }
+}
+
+/// For a database without files.
+impl Pack for Mutex<Vec<u8>> {
+    fn read(&self, buffer: &mut [u8], offset: u64) -> io::Result<()> {
+        let bytes = self.lock().unwrap_or_else(PoisonError::into_inner);
+        let part = bytes
+            .get(offset as usize..)
+            .and_then(|b| b.get(..buffer.len()));
+        buffer.copy_from_slice(part.ok_or(io::ErrorKind::UnexpectedEof)?);
+        Ok(())
+    }
+
+    fn append(&self, bytes: &[u8]) -> io::Result<()> {
+        self.lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .extend(bytes);
+        Ok(())
+    }
+}
 
 #[cfg(unix)]
 pub fn read_at(file: &File, buffer: &mut [u8], offset: u64) -> io::Result<()> {

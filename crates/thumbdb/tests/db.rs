@@ -334,3 +334,19 @@ fn measure_parallel_reads() {
         println!("{threads:2} threads, batches of {batch:3}: {ms:6.1} ms, cold cache: {cold}");
     }
 }
+
+#[test]
+fn one_in_memory_shares_nothing_that_is_written_later() {
+    let mut first = ThumbDb::in_memory(None);
+    put(&mut first, 1, 1);
+    first.commit().unwrap();
+    let mut second = ThumbDb::in_memory(Some(&first.reader()));
+    put(&mut second, 1, 2);
+    put(&mut second, 2, 1);
+    second.commit().unwrap();
+    put(&mut first, 3, 1);
+    first.commit().unwrap();
+    let versions = |db: &ThumbDb| [1, 2, 3].map(|photo| intact(db, photo));
+    assert_eq!(versions(&first), [Some(1), None, Some(1)]);
+    assert_eq!(versions(&second), [Some(2), Some(1), None]);
+}

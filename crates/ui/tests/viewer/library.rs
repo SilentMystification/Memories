@@ -7,7 +7,9 @@ fn backups_are_made_and_restored_from_the_settings() {
     const FOLDER: u64 = 72;
     const RESTORE: u64 = 1 << 23;
     const YES: u64 = 3011;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let second = test.photos.with_file_name("second");
     test.input(Input::Key(Key::Settings));
     test.rest();
@@ -180,7 +182,9 @@ fn a_lightroom_catalog_is_imported_once_or_linked() {
     const ONCE: u64 = 3201;
     const LINK: u64 = 3202;
     const LINKED: u64 = 1 << 22;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let catalog = test.photos.with_file_name("My photos.lrcat");
     let sample = Sample::new(&catalog);
     sample.root(1, &format!("{}/", test.photos.display()), None);

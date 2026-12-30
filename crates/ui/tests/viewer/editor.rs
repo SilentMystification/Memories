@@ -45,7 +45,7 @@ impl Test {
 
 #[test]
 fn a_photo_is_changed_in_the_editor() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let before = std::fs::read(test.photos.join("4.jpg")).unwrap();

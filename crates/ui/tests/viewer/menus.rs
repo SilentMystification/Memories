@@ -159,7 +159,9 @@ fn photos_and_groups_open_in_windows_of_their_own() {
 
 #[test]
 fn an_open_menu_survives_changes_of_the_library() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let photo = test.viewer.scene().photo_id(5);
     let at = test.viewer.photo_position(5);
     test.input(Input::Secondary(at));

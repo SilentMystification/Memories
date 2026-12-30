@@ -1,5 +1,5 @@
 use crate::files::{
-    create_pack, has_pack_header, list_packs, open_pack, pack_path, read_at, sync_dir,
+    create_pack, has_pack_header, list_packs, open_pack, pack_path, read_at, sync_dir, Pack,
 };
 use crate::format::*;
 use crate::read::{Contents, Entry, Reader};
@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -50,15 +50,16 @@ const RECORDS_READ: usize = 4096;
 #[derive(Default)]
 struct Tail {
     /// Pack number, file and length. `None` starts a new pack on the next write.
-    current: Option<(u32, Arc<File>, u64)>,
+    current: Option<(u32, Arc<dyn Pack>, u64)>,
     next_pack: u32,
 }
 
 /// The single writer. Use [`ThumbDb::reader`] to read, from any thread.
 pub struct ThumbDb {
-    dir: PathBuf,
+    /// `None` if everything is only in memory.
+    dir: Option<PathBuf>,
     options: Options,
-    index: File,
+    index: Option<File>,
     index_len: u64,
     contents: Arc<RwLock<Contents>>,
     tails: [Tail; 2],
@@ -68,7 +69,7 @@ pub struct ThumbDb {
     recovery: Recovery,
     broken: bool,
     /// Held while open, so two processes never append to the same files.
-    _lock: File,
+    _lock: Option<File>,
 }
 
 enum Pending {
@@ -187,9 +188,9 @@ impl ThumbDb {
         }
 
         Ok(Self {
-            dir: dir.to_owned(),
+            dir: Some(dir.to_owned()),
             options,
-            index,
+            index: Some(index),
             index_len,
             contents: Arc::new(RwLock::new(contents)),
             tails,
@@ -198,8 +199,39 @@ impl ThumbDb {
             pending_bytes: 0,
             recovery,
             broken: false,
-            _lock: lock,
+            _lock: Some(lock),
         })
+    }
+
+    /// Without any file, and with what another one has now. Neither sees what is written to the
+    /// other from now on.
+    pub fn in_memory(like: Option<&Reader>) -> Self {
+        let contents = like.map_or_else(Contents::default, |like| {
+            like.0
+                .read()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+        // Those of the other one get nothing more from here.
+        let next = |packs: &HashMap<u32, Arc<dyn Pack>>| Tail {
+            current: None,
+            next_pack: packs.keys().max().map_or(0, |last| last + 1),
+        };
+        let tails = [next(&contents.small), next(&contents.large)];
+        Self {
+            dir: None,
+            options: Options::default(),
+            index: None,
+            index_len: 0,
+            contents: Arc::new(RwLock::new(contents)),
+            tails,
+            next_sequence: 1 << 32,
+            pending: Vec::new(),
+            pending_bytes: 0,
+            recovery: Recovery::default(),
+            broken: false,
+            _lock: None,
+        }
     }
 
     pub fn recovery(&self) -> Recovery {
@@ -314,14 +346,13 @@ impl ThumbDb {
             };
             record.encode(&mut bytes);
         }
-        let written = self
-            .index
-            .write_all(&bytes)
-            .and_then(|()| self.index.sync_data());
-        if let Err(error) = written {
-            // Part of a record would misalign all later ones.
-            self.broken = cut(&mut self.index, self.index_len).is_err();
-            return Err(error.into());
+        if let Some(index) = &mut self.index {
+            let written = index.write_all(&bytes).and_then(|()| index.sync_data());
+            if let Err(error) = written {
+                // Part of a record would misalign all later ones.
+                self.broken = cut(index, self.index_len).is_err();
+                return Err(error.into());
+            }
         }
         self.index_len += bytes.len() as u64;
 
@@ -387,8 +418,14 @@ impl ThumbDb {
                 let pack = tail.next_pack;
                 // Never reuse the number, even if creating it fails half way.
                 tail.next_pack += 1;
-                let file = Arc::new(create_pack(&self.dir, kind, pack)?);
-                sync_dir(&self.dir)?;
+                let file: Arc<dyn Pack> = match &self.dir {
+                    Some(dir) => {
+                        let file = create_pack(dir, kind, pack)?;
+                        sync_dir(dir)?;
+                        Arc::new(file)
+                    }
+                    None => Arc::new(Mutex::new(file_header(PACK_MAGIC))),
+                };
                 self.contents
                     .write()
                     .unwrap_or_else(PoisonError::into_inner)
@@ -414,8 +451,7 @@ impl ThumbDb {
             .current
             .as_mut()
             .expect("a pack is open while its buffer is not empty");
-        (&**file).write_all(buffer)?;
-        file.sync_data()?;
+        file.append(buffer)?;
         *length += buffer.len() as u64;
         buffer.clear();
         Ok(())

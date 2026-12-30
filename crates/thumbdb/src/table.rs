@@ -7,14 +7,14 @@ use std::collections::HashMap;
 
 const PAGE: u64 = 1024;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Page {
     /// Empty places are `None`. As long as the last photo needs.
     entries: Vec<Option<Entry>>,
     count: usize,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Table {
     pages: HashMap<u64, Page>,
     len: usize,

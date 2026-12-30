@@ -31,6 +31,7 @@ use memories_gpu::{wgpu, Gpu};
 use memories_lightroom::sample::Sample;
 use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, mpo, JpegSpec, Views};
+use memories_thumbdb::ThumbDb;
 use memories_ui::Rect;
 use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, Viewer,
@@ -38,7 +39,7 @@ use memories_ui::{
 };
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, LazyLock, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 use PointerKind::{Mouse, Touch};
 
@@ -207,22 +208,115 @@ fn finished_library() -> &'static [(PathBuf, Vec<u8>, SystemTime)] {
     })
 }
 
+/// Nine photos that are only in memory, as those of a phone are not files either.
+struct NinePhotos([memories_codec::image::Image; 9]);
+
+impl NinePhotos {
+    /// When the first one was taken, and each other one a second later.
+    const TAKEN: i64 = 1_600_000_000;
+
+    fn shared() -> Arc<Self> {
+        static ALL: LazyLock<Arc<NinePhotos>> = LazyLock::new(|| {
+            Arc::new(NinePhotos(std::array::from_fn(|seed| {
+                let spec = JpegSpec {
+                    width: 900,
+                    height: 600,
+                    seed: seed as u64,
+                    ..Default::default()
+                };
+                memories_codec::image::decode(&jpeg(&spec)).unwrap()
+            })))
+        });
+        ALL.clone()
+    }
+}
+
+impl memories_engine::Album for NinePhotos {
+    fn root(&self) -> &Path {
+        Path::new("photos")
+    }
+
+    fn list(&self) -> Option<Vec<memories_engine::AlbumPhoto>> {
+        let photo = |i: usize| memories_engine::AlbumPhoto {
+            id: format!("{i}.jpg"),
+            modified: Self::TAKEN + i as i64,
+            taken: None,
+            location: None,
+            width: 900,
+            height: 600,
+        };
+        Some((0..9).map(photo).collect())
+    }
+
+    fn image(&self, id: &str, longest: u32, _: bool) -> Option<memories_codec::image::Image> {
+        let number: usize = id.strip_suffix(".jpg")?.parse().ok()?;
+        let image = self.0.get(number)?;
+        Some(match longest {
+            900.. => image.clone(),
+            _ => image.shrunk(longest, longest * 2 / 3),
+        })
+    }
+}
+
 impl Test {
-    /// For tests that do not look at the pixels.
+    /// For tests that do not look at the pixels. Nothing of it is a file: whoever needs files
+    /// asks for [`Test::with_files`].
     fn new() -> Option<Self> {
+        Self::in_memory(UNSEEN)
+    }
+
+    /// Every test begins with the same library, which was made once, and gets a copy of its own.
+    fn in_memory(pixels: [u32; 2]) -> Option<Self> {
+        static READY: LazyLock<(Arc<Catalog>, memories_thumbdb::Reader)> = LazyLock::new(|| {
+            let catalog = Arc::new(Catalog::in_memory(None).unwrap());
+            let thumbs = ThumbDb::in_memory(None);
+            let ready = (catalog.clone(), thumbs.reader());
+            let photos = NinePhotos::shared();
+            let dir = tempfile::tempdir().unwrap();
+            let data = dir.path().join("data");
+            let engine = Engine::in_memory(data, (catalog, thumbs), photos.clone(), waker());
+            engine.add_folder(memories_engine::Album::root(&*photos).to_owned());
+            let gpu = Test::graphics(UNSEEN).expect("a pretended card");
+            let mut test = Test::made(gpu, UNSEEN, dir, engine);
+            test.until("import", |t| t.viewer.scene().base.len() == 9);
+            // The library keeps its notices, and no test asked for this one.
+            test.step = 0.2;
+            test.until("notice", |t| t.titles() == ["9 photos added"]);
+            test.shared.dismiss_notices();
+            test.come_to_rest(9);
+            ready
+        });
+        let library = Catalog::in_memory(Some(&READY.0)).unwrap();
+        let library = (Arc::new(library), ThumbDb::in_memory(Some(&READY.1)));
+        let gpu = Self::graphics(pixels)?;
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("data");
+        let engine = Engine::in_memory(data, library, NinePhotos::shared(), waker());
+        let mut test = Self::made(gpu, pixels, dir, engine);
+        test.until("the library", |t| t.viewer.scene().base.len() == 9);
+        test.come_to_rest(9);
+        Some(test)
+    }
+
+    fn with_files() -> Option<Self> {
         Self::drawing(UNSEEN)
+    }
+
+    /// The same for tests that call [`Test::pixels`].
+    fn with_files_and_pixels() -> Option<Self> {
+        Self::drawing(SIZE)
     }
 
     /// For tests that call [`Test::pixels`].
     fn with_pixels() -> Option<Self> {
-        Self::drawing(SIZE)
+        Self::in_memory(SIZE)
     }
 
     /// For tests that only call [`Test::picture`], for somebody who wants to see it.
     fn for_pictures() -> Option<Self> {
         match std::env::var_os("MEMORIES_PICTURES") {
-            Some(_) => Self::drawing(SIZE),
-            None => Self::drawing(UNSEEN),
+            Some(_) => Self::in_memory(SIZE),
+            None => Self::in_memory(UNSEEN),
         }
     }
 
