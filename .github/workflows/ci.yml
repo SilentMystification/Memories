@@ -33,7 +33,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.next.outputs.version }}
-      format: ${{ steps.next.outputs.format }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,9 +77,7 @@ jobs:
             # Not a release, so another number tells which build it is.
             *) version=$(packaging/version.sh release)-dev.$GITHUB_RUN_NUMBER ;;
           esac
-          format=$(sed -n 's/.*const FORMAT: i64 = \([0-9]*\);/\1/p' crates/catalog/src/writer.rs)
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "format=${format:?}" >> "$GITHUB_OUTPUT"
 
   tests:
     needs: version
@@ -261,9 +258,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
-          FORMAT: ${{ needs.version.outputs.format }}
         run: |
-          printf '\nLibrary format: %s. This version upgrades older libraries. Older versions cannot open a library after an upgrade to a newer format.\n' "$FORMAT" >> notes.md
           title="Memories v$VERSION" kind=(--latest)
           if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
             title+=" beta" kind=(--prerelease)

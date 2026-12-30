@@ -17,8 +17,6 @@ fn finds_photos_again_after_everything_moved() {
     ui.until("thumbnails", |ui| ui.progress.thumbs_done == 8);
     ui.until_imported(8);
     let before = ui.scene.clone();
-    // On a slow computer the first import may have made some of them twice.
-    let made = ui.progress.thumbs_done;
 
     // Another structure and other names. One is also copied.
     for i in 0..8 {
@@ -37,11 +35,19 @@ fn finds_photos_again_after_everything_moved() {
         ui.scene.base.len() == 8
             && ui.scene.copies.iter().sum::<u32>() == 9
             && ui.progress.is_idle()
-            && ui.progress.thumbs_done == made + 1
     });
     let known = &ui.scene.snapshot.photos;
     assert_eq!(known.len(), 9, "eight moved photos and one real copy");
-    assert_eq!(known.id.to_vec()[..8], before.snapshot.photos.id.to_vec());
+    // Thumbnails are stored under both, so the old ones are still good. How many were made says
+    // less: a slow computer may make one twice.
+    let keys = |scene: &Scene| {
+        let photos = &scene.snapshot.photos;
+        let keys = photos.id.iter().zip(photos.source_key.iter());
+        keys.take(8)
+            .map(|(id, key)| (*id, *key))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&ui.scene), keys(&before));
     assert!(known.missing.iter().all(|missing| !missing));
 
     // The root gets a new name, and the user says where it is.
@@ -67,9 +73,9 @@ fn finds_photos_again_after_everything_moved() {
     });
     assert_eq!(ui.scene.snapshot.photos.len(), 9);
     assert_eq!(
-        ui.progress.thumbs_done,
-        made + 1,
-        "no thumbnail was made again"
+        keys(&ui.scene),
+        keys(&before),
+        "their thumbnails are still good"
     );
     // Originals open from the new place.
     let photo = ui.scene.snapshot.photos.id[3];
