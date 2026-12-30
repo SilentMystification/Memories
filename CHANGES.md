@@ -9,7 +9,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This version adds update tracks and a search in the settings. Android plays videos and gets updates.
+This beta makes the filters of the search available on phones. It also makes the settings shorter.
 
 ## Features
 - SFace is now the default model for faces. Your library keeps the model that it uses now.
