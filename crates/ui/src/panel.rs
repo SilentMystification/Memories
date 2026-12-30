@@ -1301,7 +1301,7 @@ impl Panel {
                     heading(ui, &mut y, "Place of the library");
                     let button = 104.0 * s;
                     let middle = y + target / 2.0;
-                    let note = "Groups, stars, keywords and thumbnails, not your photos";
+                    let note = "Groups, stars, tags and thumbnails, not your photos";
                     let room = width - button - gap;
                     ui.two_lines(left, middle, room, &place.display().to_string(), note);
                     let rect = Rect::new(left + width - button, y, button, target);
@@ -1675,7 +1675,7 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Trip => "Trip",
         Criterion::Import => "Import",
         Criterion::Field(id) | Criterion::Inner(id, _) => {
-            snapshot.fields.field(id).map_or("", |field| &field.name)
+            snapshot.fields.field(id).map_or("", |field| field.shown())
         }
     }
 }

@@ -57,7 +57,7 @@ impl Line {
             Self::Lens => "Lens",
             Self::Status => "Status",
             Self::Note => "Note",
-            Self::Keywords => "Keywords",
+            Self::Keywords => "Tags",
         }
     }
 }

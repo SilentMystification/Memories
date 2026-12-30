@@ -184,8 +184,8 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | A color for the title of a group; the same again takes it away | dots in its menu | the same | |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
 | All shortcuts | | button with ? | F1 |
-| Date, device, lens, status, note and keywords of a photo or of all chosen ones, in one window | long press, "Edit metadata" | right click, the same | |
-| Keywords | long press, "Edit metadata", "Keywords" | right click, the same | K |
+| Date, device, lens, status, note and tags of a photo or of all chosen ones, in one window | long press, "Metadata" | right click, the same | |
+| Tags | long press, "Tags" | right click, the same | K |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |

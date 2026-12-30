@@ -108,6 +108,7 @@ pub enum Choice {
     PeopleInPhoto(usize),
     PeopleInGroup(u32),
     CategoryOfPhoto(usize),
+    TagPhoto(usize),
     CategoryOfGroup(u32),
     NewCategory,
     /// Take a value from a photo.
@@ -186,6 +187,7 @@ const COPIES: Id = crate::widgets::Id(915);
 const REVIEW: Id = crate::widgets::Id(1413);
 const ASSIGN_PHOTO: Id = crate::widgets::Id(916);
 const ASSIGN_GROUP: Id = crate::widgets::Id(917);
+const TAG_PHOTO: Id = crate::widgets::Id(1789);
 const CATEGORY_OF_PHOTO: Id = crate::widgets::Id(1798);
 const CATEGORY_OF_GROUP: Id = crate::widgets::Id(1799);
 const PHOTO_AGAIN: Id = crate::widgets::Id(1796);
@@ -563,11 +565,13 @@ impl Menu {
                     Choice::CategoryOfPhoto(index),
                 ),
             ]));
+            entries.push(Entry::Halves([
+                Part(TAG_PHOTO, "Tags…".into(), Choice::TagPhoto(index)),
+                Part(METADATA, "Metadata…".into(), Choice::Metadata(index)),
+            ]));
             let mut add = |id, label: &str, choice| {
                 entries.push(Entry::Button(id, label.to_owned(), choice));
             };
-            let label = format!("Edit metadata of {what}…");
-            add(METADATA, &label, Choice::Metadata(index));
             let shown = scene.photo_at(index).filter(|_| many < 2);
             if shown.is_some_and(|photo| !faces_in(scene, photo).is_empty()) {
                 add(FACES, "Who is in this photo…", Choice::Faces(index));
@@ -722,7 +726,7 @@ impl Menu {
                 }
             }
             if scene.thing(index).is_some() {
-                let label = "Keywords of folder…".into();
+                let label = "Tags of folder…".into();
                 add(TAG_GROUP, label, Choice::TagGroup(index));
                 let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
                 for (id, value) in (0..).map(|i| GROUP_KEYWORDS + i).zip(keywords) {

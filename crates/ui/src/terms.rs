@@ -36,7 +36,7 @@ pub const MEANINGS: [(&str, &str); 23] = [
     ("place", "Category: which place"),
     ("city", "Category: which city"),
     ("country", "Category: which country"),
-    ("keyword", "Category: only keywords"),
+    ("tag", "Category: only tags"),
     ("group", "Category: only groups"),
     ("origin", "The folder that a photo was copied from"),
     ("folder", "Category: which folder"),

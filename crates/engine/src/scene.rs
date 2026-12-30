@@ -1787,7 +1787,7 @@ fn label(facts: Facts, criterion: Criterion, key: i64) -> String {
             Criterion::Inner(..) => "Others",
             Criterion::Import => "Before imports were counted",
             Criterion::Field(id) => {
-                let field = snapshot.fields.field(id).map(|f| f.name.to_lowercase());
+                let field = snapshot.fields.field(id).map(|f| f.shown().to_lowercase());
                 return format!("No {}", field.unwrap_or_default());
             }
             _ => "Unknown date",

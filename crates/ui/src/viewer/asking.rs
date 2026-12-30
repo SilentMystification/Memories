@@ -906,7 +906,7 @@ impl Viewer {
                 format!("Take {name} from {count} photos")
             }
             Deed::Clear(field) => {
-                let name = known.field(*field).map_or("", |field| field.name.as_str());
+                let name = known.field(*field).map_or("", |field| field.shown());
                 format!("Take the {} from {count} photos", name.to_lowercase())
             }
         };
@@ -1239,10 +1239,10 @@ impl Viewer {
     pub(super) fn pick_keywords(&mut self, index: usize) {
         let (files, title) = match self.acted_on(index) {
             photos if photos.len() > 1 => {
-                let title = format!("Keywords of {} photos", photos.len());
+                let title = format!("Tags of {} photos", photos.len());
                 (photos, title)
             }
-            _ => (self.scene.copies_of(index), "Keywords of this photo".into()),
+            _ => (self.scene.copies_of(index), "Tags of this photo".into()),
         };
         let target = Target::Photo(files);
         self.pick(Purpose::Keywords(target), title, String::new());

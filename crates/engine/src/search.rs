@@ -1182,7 +1182,7 @@ const IDEA_FILTERS: [(&str, &str); 14] = [
     ("5 stars", "Five stars"),
     ("is:picked", "Everything that you have picked"),
     ("is:rejected", "Everything that you have rejected"),
-    ("is:untagged", "No keyword yet"),
+    ("is:untagged", "No tag yet"),
     ("is:ungrouped", "In no group yet"),
     ("is:portrait", "Upright photos"),
     ("is:landscape", "Photos that are wider than high"),
@@ -1198,7 +1198,7 @@ const IDEA_FILTERS: [(&str, &str); 14] = [
 const KINDS: [(&str, &str, &str); 9] = [
     ("person", "Somebody is named", "Nobody is named yet"),
     ("face", "There is a face", "No face was found"),
-    ("tag", "With a keyword", "Without a keyword"),
+    ("tag", "With a tag", "Without a tag"),
     ("group", "In a group", "In no group"),
     ("color", "With a color", "Without a color"),
     ("stars", "With stars", "Without stars"),
@@ -1394,9 +1394,13 @@ pub(crate) fn examples(facts: Facts, files: Files, habits: &Habits, seed: u64) -
             own => Some(own).filter(|own| own.chars().all(char::is_alphanumeric)),
         };
         for value in values {
-            subjects.push(part(name(&value.name), &field.name));
+            subjects.push(part(name(&value.name), field.shown()));
             if let Some(filter) = &filter {
-                scoped.push((filter.clone(), within(&value.name), field.name.clone()));
+                scoped.push((
+                    filter.clone(),
+                    within(&value.name),
+                    field.shown().to_owned(),
+                ));
             }
         }
     }
@@ -2149,8 +2153,11 @@ impl Search<'_> {
             if !(any || scoped) || field.id == fields::RATING {
                 continue;
             }
+            // "tag" is what users see, unless they have a category with that name.
+            let tag = own == "keyword" && usual_name(&snapshot.fields, "tag") == own;
             // A name of several words cannot be before a colon.
             let filter = match own.chars().all(char::is_alphanumeric) {
+                _ if tag => "tag",
                 true => own.as_str(),
                 false => "",
             };

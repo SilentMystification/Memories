@@ -9,9 +9,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta gives groups their own colors, and lets you make your own categories. Older versions cannot open the library after this update.
+This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
+- Keywords are now called tags. "Tags…" in the menu of a photo, or the K key, adds as many as you want.
+- The search accepts `tag:` and `keyword:`.
 - Make your own category, such as `cosplayer:`. Use "New category…" in the menu, or type its name in the search.
 - "Category…" in the menu of a photo or folder gives it a name in a category. The search then finds it.
 - The search now says "category" for words such as `person:` and `camera:`.

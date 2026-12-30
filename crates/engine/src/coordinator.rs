@@ -1484,7 +1484,7 @@ impl Coordinator {
                 format!("{} taken from {}", known(value), count(photos))
             }
             Command::Clear(photos, field) => {
-                let name = fields.field(*field).map_or("Value", |f| f.name.as_str());
+                let name = fields.field(*field).map_or("Value", |f| f.shown());
                 format!("{name} taken from {}", count(photos))
             }
             Command::Tag(_, keyword) => format!("{keyword} for a group"),

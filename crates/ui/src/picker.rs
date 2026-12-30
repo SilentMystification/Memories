@@ -342,6 +342,10 @@ pub fn parse(text: &str) -> Option<(String, String)> {
         name.contains(char::is_alphabetic) && !name.contains(char::is_numeric) && !value.is_empty()
     };
     let (name, value) = split.filter(field).unwrap_or(("Group", text));
+    let name = match name.to_lowercase().as_str() {
+        "tag" | "tags" => fields::KEYWORD,
+        _ => name,
+    };
     (!value.is_empty()).then(|| (name.to_owned(), value.to_owned()))
 }
 
@@ -381,7 +385,7 @@ fn suggest(known: &Fields, photos: &InPhotos, recent: &[String], text: &str) -> 
         for value in known.values_of(field.id) {
             let label = match field.id {
                 fields::GROUP => value.name.clone(),
-                _ => format!("{}: {}", field.name, value.name),
+                _ => format!("{}: {}", field.shown(), value.name),
             };
             let Some(fit) = fit(&label, &value.name, &typed) else {
                 continue;
@@ -1494,9 +1498,9 @@ impl Picker {
             let hint = match self.purpose {
                 Purpose::Rename(_) => "New name",
                 Purpose::SaveSearch(_) => "Name of the group",
-                Purpose::Search => "Places, dates, cameras, keywords, stars…",
+                Purpose::Search => "Places, dates, cameras, tags, stars…",
                 Purpose::ForgetSearches => "Choose how far back",
-                Purpose::Keywords(_) => "Keyword",
+                Purpose::Keywords(_) => "Tag, also a new one",
                 Purpose::People(_) | Purpose::InCategory(..) => "Name, also a new one",
                 Purpose::Category(Some(_)) => "Category, also a new one",
                 Purpose::Category(None) => "One word, such as Cosplayer",

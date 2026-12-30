@@ -49,6 +49,7 @@ impl Viewer {
                 let photos = InPhotos::new(photos, false);
                 self.pick(Purpose::People(photos), title, String::new());
             }
+            Choice::TagPhoto(index) => self.pick_keywords(index),
             Choice::NewCategory => self.pick_category(None),
             Choice::CategoryOfPhoto(index) => {
                 let photos = self.acted_on(index);
@@ -153,7 +154,7 @@ impl Viewer {
                 self.ask_shift(photos, first);
             }
             Choice::TagGroup(index) => {
-                let title = format!("Keywords of {}", self.scene.labels[index as usize]);
+                let title = format!("Tags of {}", self.scene.labels[index as usize]);
                 if let Some(thing) = self.scene.thing(index) {
                     let purpose = Purpose::Keywords(Target::Thing(thing));
                     self.pick(purpose, title, String::new());

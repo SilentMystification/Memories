@@ -214,7 +214,7 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     test.input(Input::Key(Key::Enter));
     test.rest();
     test.until("the filter and the whole word", |t| {
-        t.viewer.scene().search == "keyword:Winter "
+        t.viewer.scene().search == "tag:Winter "
     });
     assert_eq!(test.shown(), 1);
 
@@ -249,7 +249,9 @@ fn a_search_shows_what_fits_while_it_is_typed() {
     }
     test.input(Input::Key(Key::Tab(false)));
     // The one that was searched for before, although others have more photos.
-    test.until("a keyword", |t| t.viewer.scene().search == "keyword:Winter");
+    test.until("a keyword", |t| {
+        t.viewer.scene().search.trim_end() == "keyword:Winter"
+    });
     test.until("one", |t| t.shown() == 1);
     test.write(" not camera:x near:rome");
     for _ in 0..40 {

@@ -79,6 +79,16 @@ pub struct Field {
     pub exclusive: bool,
 }
 
+impl Field {
+    /// How the user sees it. Keywords are called tags on the screen.
+    pub fn shown(&self) -> &str {
+        match self.name.as_str() {
+            KEYWORD => "Tag",
+            name => name,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Value {
     pub id: u32,

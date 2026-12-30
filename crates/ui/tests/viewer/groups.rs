@@ -420,6 +420,21 @@ pub(crate) const GROUP_KEYWORDS: u64 = 970;
 #[test]
 fn photos_and_groups_get_keywords() {
     let Some(mut test) = Test::new() else { return };
+    // Any number of them, from the menu.
+    let other = test.viewer.scene().photo_id(7);
+    test.menu(Touch, test.viewer.photo_position(7));
+    test.tap_control(Touch, 1789);
+    for (tag, count) in [("beach", 1), ("sunset", 2), ("dog", 3)] {
+        test.write(tag);
+        test.input(Input::Key(Key::Enter));
+        test.until(tag, |t| t.values(other).len() == count);
+    }
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    for count in [2, 1, 0] {
+        test.input(Input::Key(Key::Undo));
+        test.until("one less", |t| t.values(other).len() == count);
+    }
     let names = |values: Vec<&memories_engine::Value>| -> Vec<String> {
         values.iter().map(|value| value.name.clone()).collect()
     };

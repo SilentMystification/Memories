@@ -53,7 +53,7 @@ fn everything_can_have_keywords() {
     // the grouping of the moment.
     let field = ui.scene.snapshot.fields.keywords().unwrap();
     group_by(&mut ui, &[Criterion::Field(field)]);
-    let expected = [("Holiday", 2), ("Home", 2), ("No keyword", 1)];
+    let expected = [("Holiday", 2), ("Home", 2), ("No tag", 1)];
     assert_eq!(sizes(&ui.scene, 1), expected);
 
     // All that have one, also those that come later.
