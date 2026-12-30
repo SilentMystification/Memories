@@ -1,5 +1,6 @@
 //! How photos were exposed, and with which lens.
 
+use crate::writer::change;
 use crate::{Device, Error};
 use memories_core::{PhotoId, Shot};
 use rusqlite::{params, Connection, Row};
@@ -7,10 +8,11 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Format 23. Photos with a camera are looked at again, because their files say it.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE lens (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE lens (id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;
          -- As in `Shot`. 0 if the file does not say it.
          ALTER TABLE photo ADD COLUMN exposure INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE photo ADD COLUMN aperture INTEGER NOT NULL DEFAULT 0;
@@ -19,9 +21,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
          ALTER TABLE photo ADD COLUMN focal INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE photo ADD COLUMN bracket INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE photo ADD COLUMN lens INTEGER REFERENCES lens(id);
-         UPDATE photo SET located = 0 WHERE device IS NOT NULL AND duration = 0;
-         PRAGMA user_version = 23;
-         COMMIT;",
+         UPDATE photo SET located = 0 WHERE device IS NOT NULL AND duration = 0;",
     )?;
     Ok(())
 }

@@ -1,24 +1,24 @@
 //! Which one of several cameras of one model took a photo, by the serial number that its file
 //! says. The user gives each a name; new photos of that camera get the same one.
 
+use crate::writer::change;
 use crate::writer::Writer;
 use crate::{fields, Error};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
 
 /// Format 31.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         -- `value` is the name, a value of the field for device names.
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "-- `value` is the name, a value of the field for device names.
          CREATE TABLE body (
              device INTEGER NOT NULL REFERENCES device(id) ON DELETE CASCADE,
              serial TEXT NOT NULL,
              value INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
              PRIMARY KEY (device, serial)
-         ) STRICT;
-         PRAGMA user_version = 31;
-         COMMIT;",
+         ) STRICT;",
     )?;
     Ok(())
 }

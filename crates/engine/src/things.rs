@@ -249,9 +249,8 @@ pub(crate) fn place_keys<'a>(
         .collect();
     levels.sort_unstable();
     levels.dedup();
-    let locations = &snapshot.photos.location;
     let keys = |level| {
-        let keys = memories_places::keys(locations.iter().copied(), level);
+        let keys = crate::travel::keys(&snapshot.photos, level).into_iter();
         keys.map(|key| key.unwrap_or(NO_KEY)).collect()
     };
     levels

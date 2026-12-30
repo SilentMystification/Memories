@@ -1,6 +1,7 @@
 //! Which photos came into the library together. One request of the user is one import, and
 //! so is what a scan finds later in a folder that is known.
 
+use crate::writer::change;
 use crate::{Catalog, Error, Reply};
 use memories_core::FolderId;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -62,17 +63,13 @@ CREATE TABLE import (
 ALTER TABLE photo ADD COLUMN import INTEGER NOT NULL DEFAULT 0;
 ";
 
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} PRAGMA user_version = 19; COMMIT;"
-    ))?;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{SCHEMA}"))?;
     Ok(())
 }
 
-pub(crate) fn add_ends(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN; ALTER TABLE import ADD COLUMN ended INTEGER; PRAGMA user_version = 29; COMMIT;",
-    )?;
+pub(crate) fn add_ends(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, "ALTER TABLE import ADD COLUMN ended INTEGER;")?;
     Ok(())
 }
 

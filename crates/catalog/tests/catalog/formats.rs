@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 9] = [
+const RELEASED: [(i64, u64); 10] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
@@ -30,6 +30,7 @@ const RELEASED: [(i64, u64); 9] = [
     (30, 0x20faace7616375b2),
     (31, 0x45421d8f0b9437a2),
     (32, 0x5f8c5ecb7bca85f2),
+    (33, 0xae0beb1ea5054359),
 ];
 
 /// FNV-1a.
@@ -127,6 +128,7 @@ fn fill(path: &Path) {
 
     c.color_value(magfest, 3).wait().unwrap();
     c.emblem_value(magfest, 5).wait().unwrap();
+    c.set_trip(boston, Some(trip())).wait().unwrap();
 
     c.tell_same(ids[0], ids[1], Some(false)).wait().unwrap();
 
@@ -182,6 +184,13 @@ fn fill(path: &Path) {
     c.came_from(vec![("/photos/e.jpg".into(), "/card/DCIM".into())])
         .wait()
         .unwrap();
+}
+
+fn trip() -> Trip {
+    Trip {
+        finest: Some(Finest::State),
+        master: Some(1),
+    }
 }
 
 /// All of a database as text.
@@ -358,6 +367,9 @@ fn check(catalog: &Catalog, format: i64) {
     assert!(others.iter().all(|(_, number)| *number == 0));
     if format >= 33 {
         assert_eq!(group("Magfest").emblem, 5);
+    }
+    if format >= 34 {
+        assert_eq!(group("Anime Boston").trip, Some(trip()));
     }
     if format >= 24 {
         assert_eq!(

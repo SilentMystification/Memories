@@ -281,6 +281,7 @@ pub(crate) enum Command {
     /// The number of a group, and its color.
     ColorValue(u32, u8),
     EmblemValue(u32, u8),
+    SetTrip(u32, Option<memories_catalog::Trip>),
     RemoveValue(u32),
     /// A group, and the name of the one that it goes into.
     Nest(u32, Option<String>),
@@ -1471,6 +1472,7 @@ impl Coordinator {
                 | Command::ChangeMerges(..)
                 | Command::ColorValue(..)
                 | Command::EmblemValue(..)
+                | Command::SetTrip(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
         );
@@ -1504,6 +1506,7 @@ impl Coordinator {
             Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
             Command::ColorValue(value, _) => format!("Color of {}", known(value)),
             Command::EmblemValue(value, _) => format!("Emblem of {}", known(value)),
+            Command::SetTrip(value, _) => format!("Trip {}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
             Command::Nest(value, None) => format!("{} taken out", known(value)),

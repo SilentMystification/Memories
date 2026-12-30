@@ -48,6 +48,7 @@ mod stereo;
 mod things;
 mod timeline;
 mod tiny;
+mod travel;
 mod trips;
 mod unfinished;
 mod video;
@@ -77,8 +78,8 @@ pub use lightroom::Lightroom;
 pub use looking::{Looks, OpenLooker};
 pub use memories_catalog::TextLine;
 pub use memories_catalog::{
-    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Kind, Snapshot, Step,
-    Thing, Union, Value, NO_DATE,
+    fields, Came, Clock, Column, Columns, Field, Fields, Finest, Folder, Import, Kind, Snapshot,
+    Step, Thing, Trip, Union, Value, NO_DATE,
 };
 pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
 pub use memories_cluster::{
@@ -142,6 +143,7 @@ pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
+pub use travel::{AboutTrip, TripConflict, TripDevice};
 pub use trips::Trips;
 pub use video::Opened;
 
@@ -1377,6 +1379,11 @@ impl Engine {
     /// Gives a group a color, see [`Value::color`]. 0 takes it away.
     pub fn color_group(&self, value: u32, color: u8) {
         self.send(Command::ColorValue(value, color));
+    }
+
+    /// Makes a trip of a group, or with `None` an ordinary one again. See [`AboutTrip`].
+    pub fn set_trip(&self, value: u32, trip: Option<Trip>) {
+        self.send(Command::SetTrip(value, trip));
     }
 
     /// Gives a group an emblem, see [`Value::emblem`]. 0 for the one that it has by itself.

@@ -140,6 +140,7 @@ mod tests {
             color,
             number,
             emblem: 0,
+            trip: None,
             unions: Default::default(),
         }
     }

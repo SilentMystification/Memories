@@ -444,6 +444,7 @@ fn upgrades_the_first_format() {
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", false).unwrap();
+    Catalog::back_to(&db, memories_testkit::old::FROM).unwrap();
     db.execute_batch(memories_testkit::old::TO_FORMAT_12)
         .unwrap();
     db.execute_batch(
@@ -521,6 +522,7 @@ fn upgrades_a_library_without_locations_and_keywords() {
         drop(catalog);
         let db = rusqlite::Connection::open(&path).unwrap();
         db.pragma_update(None, "foreign_keys", false).unwrap();
+        Catalog::back_to(&db, memories_testkit::old::FROM).unwrap();
         db.execute_batch(memories_testkit::old::TO_FORMAT_12)
             .unwrap();
         db.pragma_update(None, "foreign_keys", true).unwrap();
@@ -778,6 +780,7 @@ fn texts_become_things() {
     drop(catalog);
     let db = rusqlite::Connection::open(&path).unwrap();
     db.pragma_update(None, "foreign_keys", false).unwrap();
+    Catalog::back_to(&db, memories_testkit::old::FROM).unwrap();
     db.execute_batch(memories_testkit::old::TO_FORMAT_12)
         .unwrap();
     let none = i64::MAX;
@@ -1173,6 +1176,7 @@ fn positions_are_kept_by_an_upgrade_and_take_less_room() {
     let size = || std::fs::metadata(&path).unwrap().len();
 
     let db = rusqlite::Connection::open(&path).unwrap();
+    Catalog::back_to(&db, memories_testkit::old::FROM).unwrap();
     db.execute_batch(memories_testkit::old::SLOTS_OF_FORMAT_16)
         .unwrap();
     db.execute_batch("ALTER TABLE photo DROP COLUMN created; PRAGMA user_version = 16; VACUUM;")

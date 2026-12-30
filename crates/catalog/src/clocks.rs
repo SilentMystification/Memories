@@ -1,6 +1,7 @@
 //! Corrections for cameras whose clock was wrong. The catalog keeps the time that is in the
 //! file of a photo; what is loaded is the corrected one.
 
+use crate::writer::change;
 use crate::writer::{Catalog, Reply};
 use crate::{Error, NO_DATE, NO_DEVICE};
 use memories_core::PhotoId;
@@ -82,10 +83,8 @@ pub(crate) fn load(db: &Connection) -> Result<Vec<Clock>, Error> {
 }
 
 /// Upgrades format 13, which took every clock for right.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} PRAGMA user_version = 14; COMMIT;"
-    ))?;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{SCHEMA}"))?;
     Ok(())
 }
 

@@ -5,17 +5,18 @@
 //! group is deleted or merged. So it is the same again after an undo.
 
 use crate::fields::{Fields, GROUP};
-use crate::writer::Reply;
+use crate::writer::{change, Reply};
 use crate::{Catalog, Error};
 use rusqlite::{params, Connection};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Format 33.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         -- Has no reference to the thing, because it outlives that.
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "-- Has no reference to the thing, because it outlives that.
          CREATE TABLE badge (
              value INTEGER PRIMARY KEY,
              -- From 1.
@@ -29,9 +30,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
              INSERT INTO badge (value, number)
                  SELECT new.id, (SELECT COALESCE(MAX(number), 0) + 1 FROM badge)
                  WHERE NOT EXISTS (SELECT 1 FROM badge WHERE value = new.id);
-         END;
-         PRAGMA user_version = 33;
-         COMMIT;",
+         END;",
     )?;
     Ok(())
 }

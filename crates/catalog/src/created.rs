@@ -2,7 +2,7 @@
 //! for those of older libraries, so that no import waits for it. A copy of a file is made
 //! anew, so this can be much later than the day the photo was taken.
 
-use crate::writer::Reply;
+use crate::writer::{change, Reply};
 use crate::{Catalog, Error, NO_DATE};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection};
@@ -10,11 +10,9 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 /// Format 32.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
     // Without a value nobody has looked yet.
-    db.execute_batch(
-        "BEGIN; ALTER TABLE photo ADD COLUMN created INTEGER; PRAGMA user_version = 32; COMMIT;",
-    )?;
+    change(db, to, "ALTER TABLE photo ADD COLUMN created INTEGER;")?;
     Ok(())
 }
 

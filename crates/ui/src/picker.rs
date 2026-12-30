@@ -1911,6 +1911,7 @@ mod tests {
             color: 0,
             number: 0,
             emblem: 0,
+            trip: None,
             unions: Default::default(),
         };
         Fields {
@@ -1960,6 +1961,7 @@ mod tests {
                 color: 0,
                 number: 0,
                 emblem: 0,
+                trip: None,
                 unions: Default::default(),
             });
         }

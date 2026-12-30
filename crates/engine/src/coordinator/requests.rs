@@ -672,6 +672,10 @@ impl Coordinator {
                 let result = self.catalog.emblem_value(value, emblem).wait();
                 self.after(result);
             }
+            Command::SetTrip(value, trip) => {
+                let result = self.catalog.set_trip(value, trip).wait();
+                self.after(result);
+            }
             Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
             Command::RemoveValue(value) => {
                 // Groups inside of it go one step out.

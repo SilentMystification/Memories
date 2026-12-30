@@ -1803,7 +1803,12 @@ impl Search<'_> {
                     at != NO_LOCATION
                         && centers.any(|center| memories_places::kilometers(at, *center) <= *km)
                 };
-                self.rows(|row| near(photos.location[row]))
+                // Somewhere in a country is not near its largest city.
+                let vague = |row: usize| {
+                    let guess = photos.guessed.get(&photos.id[row]);
+                    guess.is_some_and(|finest| *finest > memories_catalog::Finest::City)
+                };
+                self.rows(|row| near(photos.location[row]) && !vague(row))
             }
             Term::Is(kind) => self.is(kind),
             Term::Has(kind) => match self.missing(kind) {
@@ -1935,10 +1940,7 @@ impl Search<'_> {
     fn place_keys(&mut self) -> &[Vec<Option<i64>>] {
         let photos = &self.facts.snapshot.photos;
         self.places.get_or_insert_with(|| {
-            let keys = |level| {
-                let locations = photos.location.iter().copied();
-                memories_places::keys(locations, level).collect()
-            };
+            let keys = |level| crate::travel::keys(photos, level);
             Level::ALL.map(keys).into()
         })
     }
@@ -2458,6 +2460,7 @@ mod tests {
             color: 0,
             number: 0,
             emblem: 0,
+            trip: None,
             unions: Default::default(),
         };
         let field = |id, name: &str| Field {
@@ -2522,6 +2525,7 @@ mod tests {
                 faces: Default::default(),
                 captions: Default::default(),
                 origins: Default::default(),
+                guessed: Default::default(),
             }),
             fields: Arc::new(Fields {
                 fields: vec![
@@ -2977,6 +2981,7 @@ mod tests {
                 color: 0,
                 number: 0,
                 emblem: 0,
+                trip: None,
                 unions: Default::default(),
             });
         }
@@ -3229,6 +3234,7 @@ mod tests {
                 color: 0,
                 number: 0,
                 emblem: 0,
+                trip: None,
                 unions: Default::default(),
             })
         };

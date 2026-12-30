@@ -6,7 +6,7 @@ use crate::directories::directory_of;
 use crate::imports::Batch;
 use crate::{
     clocks, created, edits, faces, facts, fields, graph, imports, marks, origins, pairs, serials,
-    shots, sources, texts, unions, Error,
+    shots, sources, texts, trips, unions, Error,
 };
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
@@ -22,7 +22,49 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 33;
+pub(crate) const FORMAT: i64 = STEPS.len() as i64 + 1;
+
+/// What changes a library of one format into one of the next, given the number of that. The
+/// first one is for format 1. **A new format is a new line at the end, and nothing else has a
+/// number to change.**
+const STEPS: &[fn(&Connection, i64) -> Result<(), Error>] = &[
+    add_hashes,
+    add_raw_files,
+    add_pictures,
+    add_conditions,
+    add_fields,
+    add_places,
+    add_single_files,
+    add_volumes,
+    add_locations,
+    add_flags,
+    add_sources,
+    graph::upgrade,
+    clocks::upgrade,
+    read_again,
+    add_durations,
+    shrink_slots,
+    edits::upgrade,
+    imports::upgrade,
+    facts::upgrade,
+    fields::add_colors,
+    pairs::upgrade,
+    shots::upgrade,
+    texts::upgrade,
+    unions::upgrade,
+    unions::keep_holders,
+    faces::upgrade,
+    edits::colored_edges,
+    imports::add_ends,
+    origins::upgrade,
+    serials::upgrade,
+    created::upgrade,
+    marks::upgrade,
+    trips::upgrade,
+];
+
+/// The format of [`SCHEMA`], from which new libraries go through the later steps.
+const SCHEMA_FORMAT: i64 = 12;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -285,42 +327,76 @@ fn create(db: &mut Connection) -> Result<(), Error> {
     Ok(())
 }
 
+/// Goes on from this format to the latest one.
+fn upgrade(db: &Connection, from: i64) -> Result<(), Error> {
+    for (format, step) in (1..).zip(STEPS).skip(from as usize - 1) {
+        step(db, format + 1)?;
+    }
+    Ok(())
+}
+
+/// Makes the changes of one step completely or not at all, with the number of the format that
+/// they lead `to`.
+pub(crate) fn change(db: &Connection, to: i64, sql: &str) -> Result<(), Error> {
+    db.execute_batch(&format!(
+        "BEGIN; {sql}; PRAGMA user_version = {to}; COMMIT;"
+    ))?;
+    Ok(())
+}
+
 fn make_tables(db: &Connection) -> Result<(), Error> {
+    make_base(db)?;
+    upgrade(db, SCHEMA_FORMAT)
+}
+
+fn make_base(db: &Connection) -> Result<(), Error> {
     db.pragma_update(None, "foreign_keys", true)?;
     db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = 12; COMMIT;",
+        "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = {SCHEMA_FORMAT}; COMMIT;",
         fields::SCHEMA,
         fields::KEYWORDS,
         fields::FLAGS,
         sources::SCHEMA
     ))?;
-    graph::upgrade(db)?;
-    clocks::upgrade(db)?;
-    read_again(db)?;
-    add_durations(db)?;
-    shrink_slots(db)?;
-    edits::upgrade(db)?;
-    imports::upgrade(db)?;
-    facts::upgrade(db)?;
-    fields::add_colors(db)?;
-    pairs::upgrade(db)?;
-    shots::upgrade(db)?;
-    texts::upgrade(db)?;
-    unions::upgrade(db)?;
-    unions::keep_holders(db)?;
-    faces::upgrade(db)?;
-    edits::colored_edges(db)?;
-    imports::add_ends(db)?;
-    origins::upgrade(db)?;
-    serials::upgrade(db)?;
-    created::upgrade(db)?;
-    marks::upgrade(db)?;
     Ok(())
 }
 
 impl Catalog {
     /// The format that this version writes.
     pub const FORMAT: i64 = FORMAT;
+
+    /// Takes away the tables, triggers and columns that formats after this one have added, for
+    /// tests of upgrades. They need not know what is new.
+    #[doc(hidden)]
+    pub fn back_to(db: &Connection, format: i64) -> Result<(), Error> {
+        let old = Connection::open_in_memory()?;
+        make_base(&old)?;
+        for (next, step) in (2..=format).zip(STEPS).skip(SCHEMA_FORMAT as usize - 1) {
+            step(&old, next)?;
+        }
+        let list = |db: &Connection, sql: &str| -> Result<Vec<String>, Error> {
+            let mut select = db.prepare(sql)?;
+            let names = select.query_map([], |r| r.get(0))?;
+            Ok(names.collect::<Result<_, _>>()?)
+        };
+        for kind in ["trigger", "table"] {
+            let sql = format!("SELECT name FROM sqlite_schema WHERE type = '{kind}'");
+            let known = list(&old, &sql)?;
+            for name in list(db, &sql)? {
+                if !known.contains(&name) {
+                    db.execute_batch(&format!("DROP {kind} \"{name}\""))?;
+                } else if kind == "table" {
+                    let sql = format!("SELECT name FROM pragma_table_info('{name}')");
+                    let known = list(&old, &sql)?;
+                    for column in list(db, &sql)?.iter().filter(|c| !known.contains(c)) {
+                        db.execute_batch(&format!("ALTER TABLE \"{name}\" DROP COLUMN {column}"))?;
+                    }
+                }
+            }
+        }
+        db.pragma_update(None, "user_version", format)?;
+        Ok(())
+    }
 
     /// Without any file, and with all that another one has now. For tests.
     #[doc(hidden)]
@@ -351,44 +427,8 @@ impl Catalog {
                 create(&mut db)?;
             }
             1..FORMAT => {
-                let steps = [
-                    add_hashes,
-                    add_raw_files,
-                    add_pictures,
-                    add_conditions,
-                    add_fields,
-                    add_places,
-                    add_single_files,
-                    add_volumes,
-                    add_locations,
-                    add_flags,
-                    add_sources,
-                    graph::upgrade,
-                    clocks::upgrade,
-                    read_again,
-                    add_durations,
-                    shrink_slots,
-                    edits::upgrade,
-                    imports::upgrade,
-                    facts::upgrade,
-                    fields::add_colors,
-                    pairs::upgrade,
-                    shots::upgrade,
-                    texts::upgrade,
-                    unions::upgrade,
-                    unions::keep_holders,
-                    faces::upgrade,
-                    edits::colored_edges,
-                    imports::add_ends,
-                    origins::upgrade,
-                    serials::upgrade,
-                    created::upgrade,
-                    marks::upgrade,
-                ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
-                for upgrade in &steps[format as usize - 1..] {
-                    upgrade(&db)?;
-                }
+                upgrade(&db, format)?;
             }
             FORMAT => {}
             newer => return Err(Error::NewerFormat(newer)),
@@ -1573,50 +1613,49 @@ pub fn source_key(file_size: u64, modified: i64) -> u64 {
 }
 
 /// Upgrades format 2, which only had the path of a RAW file.
-fn add_raw_files(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN raw_folder INTEGER REFERENCES folder(id) ON DELETE SET NULL;
+fn add_raw_files(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE photo ADD COLUMN raw_folder INTEGER REFERENCES folder(id) ON DELETE SET NULL;
          ALTER TABLE photo ADD COLUMN raw_size INTEGER;
          ALTER TABLE photo ADD COLUMN raw_modified INTEGER;
          ALTER TABLE photo ADD COLUMN raw_hash BLOB;
          -- The next scan finds them again, with all that is needed now.
          UPDATE photo SET raw_path = NULL;
-         CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;
-         PRAGMA user_version = 3;
-         COMMIT;",
+         CREATE INDEX photo_raw ON photo(raw_size) WHERE raw_hash IS NOT NULL;",
     )?;
     Ok(())
 }
 
 /// Upgrades format 3, which did not remember copies.
-fn add_pictures(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN fingerprint BLOB;
-         ALTER TABLE photo ADD COLUMN picture INTEGER;
-         PRAGMA user_version = 4;
-         COMMIT;",
+fn add_pictures(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE photo ADD COLUMN fingerprint BLOB;
+         ALTER TABLE photo ADD COLUMN picture INTEGER;",
     )?;
     Ok(())
 }
 
 /// Upgrades format 4, which did not know about damaged files.
-fn add_conditions(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN condition INTEGER NOT NULL DEFAULT 0;
-         PRAGMA user_version = 5;
-         COMMIT;",
+fn add_conditions(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE photo ADD COLUMN condition INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }
 
 /// Upgrades format 5, in which only the photos themselves said something.
-fn add_fields(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN;
-         {}
+fn add_fields(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        &format!(
+            "{}
          CREATE TABLE new_slot (
              layout TEXT NOT NULL,
              photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
@@ -1627,106 +1666,94 @@ fn add_fields(db: &Connection) -> Result<(), Error> {
          INSERT INTO new_slot SELECT layout, photo, 0, slot FROM slot;
          DROP TABLE slot;
          ALTER TABLE new_slot RENAME TO slot;
-         CREATE INDEX slot_photo ON slot(photo);
-         PRAGMA user_version = 6;
-         COMMIT;",
-        fields::SCHEMA
-    ))?;
+         CREATE INDEX slot_photo ON slot(photo);",
+            fields::SCHEMA
+        ),
+    )?;
     Ok(())
 }
 
 /// Upgrades format 6, in which groups could end up anywhere.
-fn add_places(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!("BEGIN; {PLACES} PRAGMA user_version = 7; COMMIT;"))?;
+fn add_places(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, PLACES)?;
     Ok(())
 }
 
 /// Upgrades format 7, in which a folder always belonged to the library as a whole.
-fn add_single_files(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE folder ADD COLUMN only TEXT;
-         PRAGMA user_version = 8;
-         COMMIT;",
-    )?;
+fn add_single_files(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, "ALTER TABLE folder ADD COLUMN only TEXT;")?;
     Ok(())
 }
 
 /// Upgrades format 8, in which only the path told where a folder is. Scans fill in
 /// the rest.
-fn add_volumes(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE folder ADD COLUMN volume TEXT;
-         ALTER TABLE folder ADD COLUMN volume_path TEXT;
-         PRAGMA user_version = 9;
-         COMMIT;",
+fn add_volumes(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE folder ADD COLUMN volume TEXT;
+         ALTER TABLE folder ADD COLUMN volume_path TEXT;",
     )?;
     Ok(())
 }
 
 /// Upgrades format 9, which knew neither where photos were taken nor keywords of
 /// anything but photos. The locations are read from the files later.
-fn add_locations(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN latitude INTEGER;
+fn add_locations(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        &format!(
+            "ALTER TABLE photo ADD COLUMN latitude INTEGER;
          ALTER TABLE photo ADD COLUMN longitude INTEGER;
          ALTER TABLE photo ADD COLUMN located INTEGER NOT NULL DEFAULT 0;
-         {}
-         PRAGMA user_version = 10;
-         COMMIT;",
-        fields::KEYWORDS
-    ))?;
+         {}",
+            fields::KEYWORDS
+        ),
+    )?;
     Ok(())
 }
 
 /// Upgrades format 10, in which photos could not be picked or rejected.
-fn add_flags(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {} PRAGMA user_version = 11; COMMIT;",
-        fields::FLAGS
-    ))?;
+fn add_flags(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{}", fields::FLAGS))?;
     Ok(())
 }
 
 /// Upgrades format 11, which knew no other programs.
-fn add_sources(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {} PRAGMA user_version = 12; COMMIT;",
-        sources::SCHEMA
-    ))?;
+fn add_sources(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{}", sources::SCHEMA))?;
     Ok(())
 }
 
 /// Upgrades format 14, which had the size of the small preview for RAW files of Sony cameras.
 /// They are looked at again, together with those whose location is not known yet.
-fn read_again(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         UPDATE photo SET located = 0 WHERE path LIKE '%.arw';
-         PRAGMA user_version = 15;
-         COMMIT;",
+fn read_again(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "UPDATE photo SET located = 0 WHERE path LIKE '%.arw';",
     )?;
     Ok(())
 }
 
 /// Upgrades format 15, in which there were only photos.
-fn add_durations(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN duration INTEGER NOT NULL DEFAULT 0;
-         PRAGMA user_version = 16;
-         COMMIT;",
+fn add_durations(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE photo ADD COLUMN duration INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }
 
 /// Upgrades format 16, in which each position had the whole name of its layout, twice.
-fn shrink_slots(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN;
-         ALTER TABLE slot RENAME TO old_slot;
+fn shrink_slots(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        &format!(
+            "ALTER TABLE slot RENAME TO old_slot;
          DROP INDEX slot_photo;
          {SLOTS}
          -- The days on which they were used are not known, so none is forgotten soon.
@@ -1736,10 +1763,9 @@ fn shrink_slots(db: &Connection) -> Result<(), Error> {
          INSERT INTO slot
              SELECT layout.id, photo, place, slot
              FROM old_slot JOIN layout ON layout.name = old_slot.layout;
-         DROP TABLE old_slot;
-         PRAGMA user_version = 17;
-         COMMIT;"
-    ))?;
+         DROP TABLE old_slot;"
+        ),
+    )?;
     // Gives the space back. The upgrade is done without it, as on a full disk.
     if let Err(error) = db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE)") {
         info!("the library keeps its size: {error}");
@@ -1798,21 +1824,20 @@ pub(crate) fn unicode(path: &Path) -> Result<&str, Error> {
 }
 
 /// Upgrades format 1, which had no hashes and computed `source_key` when loading.
-fn add_hashes(db: &Connection) -> Result<(), Error> {
+fn add_hashes(db: &Connection, to: i64) -> Result<(), Error> {
     db.create_scalar_function(
         "source_key",
         2,
         FunctionFlags::SQLITE_DETERMINISTIC,
         |values| Ok(source_key(values.get::<i64>(0)? as u64, values.get(1)?) as i64),
     )?;
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE photo ADD COLUMN source_key INTEGER NOT NULL DEFAULT 0;
+    change(
+        db,
+        to,
+        "ALTER TABLE photo ADD COLUMN source_key INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE photo ADD COLUMN hash BLOB;
          UPDATE photo SET source_key = source_key(file_size, modified);
-         CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;
-         PRAGMA user_version = 2;
-         COMMIT;",
+         CREATE INDEX photo_size ON photo(file_size) WHERE hash IS NOT NULL;",
     )?;
     Ok(())
 }

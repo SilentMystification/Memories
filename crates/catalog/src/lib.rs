@@ -28,6 +28,7 @@ mod serials;
 mod shots;
 mod sources;
 mod texts;
+mod trips;
 mod unions;
 mod writer;
 
@@ -50,6 +51,7 @@ pub use pairs::{Pair, Pairs};
 pub use sights::{SeenPhoto, Sights};
 pub use sources::{Given, Source};
 pub use texts::{Texts, LONGEST_NOTE};
+pub use trips::{Finest, Trip};
 pub use unions::{Step, Union};
 pub use writer::{
     source_key, Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, Paths, RawFile,

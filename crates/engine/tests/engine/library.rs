@@ -177,6 +177,7 @@ fn an_older_library_learns_where_its_photos_were_taken() {
 
     let db = rusqlite::Connection::open(data.join("catalog.db")).unwrap();
     db.pragma_update(None, "foreign_keys", false).unwrap();
+    memories_catalog::Catalog::back_to(&db, memories_testkit::old::FROM).unwrap();
     db.execute_batch(memories_testkit::old::TO_FORMAT_12)
         .unwrap();
     db.pragma_update(None, "foreign_keys", true).unwrap();

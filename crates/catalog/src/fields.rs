@@ -2,10 +2,11 @@
 //! are values of a field, and all fields work the same.
 
 use crate::graph::{self, Thing};
-use crate::marks;
 use crate::unions::{self, Step, Union};
+use crate::writer::change;
 use crate::writer::{Catalog, Reply, Writer};
 use crate::Error;
+use crate::{marks, trips};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
@@ -107,6 +108,8 @@ pub struct Value {
     /// Of groups: that the user has chosen, from 1. 0 for the one that follows from the number.
     /// Only the UI knows how they look.
     pub emblem: u8,
+    /// Of groups that are trips.
+    pub trip: Option<crate::Trip>,
     /// What was merged into it, the oldest first.
     pub unions: Arc<Vec<Union>>,
 }
@@ -450,6 +453,9 @@ impl Writer {
             if old.as_ref().is_some_and(|old| old.emblem != value.emblem) {
                 marks::set_emblem(db, value.id, value.emblem)?;
             }
+            if old.as_ref().and_then(|old| old.trip) != value.trip {
+                trips::store(db, value.id, value.trip)?;
+            }
             let photos = old.map(|old| old.photos).unwrap_or_default();
             let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
             for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
@@ -597,6 +603,7 @@ impl Writer {
                 color: 0,
                 number: 0,
                 emblem: 0,
+                trip: None,
                 unions: Default::default(),
             });
         }
@@ -615,12 +622,11 @@ impl Writer {
 }
 
 /// Format 21.
-pub(crate) fn add_colors(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE thing ADD COLUMN color INTEGER NOT NULL DEFAULT 0;
-         PRAGMA user_version = 21;
-         COMMIT;",
+pub(crate) fn add_colors(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE thing ADD COLUMN color INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }
@@ -648,6 +654,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
                 color: r.get(3)?,
                 number: 0,
                 emblem: 0,
+                trip: None,
                 unions: Default::default(),
             })
         })?
@@ -668,6 +675,7 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
     unions::load(db, &mut values)?;
     let mut fields = Fields { fields, values };
     marks::load(db, &mut fields)?;
+    trips::load(db, &mut fields)?;
     Ok(fields)
 }
 

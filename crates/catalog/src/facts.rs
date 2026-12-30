@@ -3,6 +3,7 @@
 //! `photo`, and comes back when this is taken away.
 
 use crate::clocks::corrected;
+use crate::writer::change;
 use crate::{Catalog, Columns, Device, Error, Reply, NO_DATE, NO_DEVICE};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -37,10 +38,8 @@ impl Columns {
     }
 }
 
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} PRAGMA user_version = 20; COMMIT;"
-    ))?;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{SCHEMA}"))?;
     Ok(())
 }
 

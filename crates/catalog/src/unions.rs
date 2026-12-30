@@ -4,6 +4,7 @@
 
 use crate::fields::{add, remove, Fields, Value, GROUP};
 use crate::graph::{self, Thing};
+use crate::writer::change;
 use crate::writer::{Catalog, Reply};
 use crate::Error;
 use memories_core::PhotoId;
@@ -212,6 +213,7 @@ impl Value {
             // `Writer::restore_fields` knows them.
             number: 0,
             emblem: 0,
+            trip: None,
             unions: Arc::new(union.inner),
         };
         Some((value, union.held))
@@ -577,10 +579,11 @@ impl Catalog {
 }
 
 /// Format 25.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         -- Groups that have become part of others.
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "-- Groups that have become part of others.
          CREATE TABLE merged (
              id INTEGER PRIMARY KEY,
              target INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
@@ -603,19 +606,18 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
              shared INTEGER NOT NULL,
              PRIMARY KEY (merged, photo)
          ) STRICT, WITHOUT ROWID;
-         CREATE INDEX merged_photo_photo ON merged_photo(photo);
-         PRAGMA user_version = 25;
-         COMMIT;",
+         CREATE INDEX merged_photo_photo ON merged_photo(photo);",
     )?;
     Ok(())
 }
 
 /// Format 26. One that was merged into another is no part of it for the database, because
 /// that only follows such parts for a limited number of steps.
-pub(crate) fn keep_holders(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE new_merged (
+pub(crate) fn keep_holders(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE new_merged (
              id INTEGER PRIMARY KEY,
              target INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
              -- It was part of this one, which was merged later.
@@ -646,9 +648,7 @@ pub(crate) fn keep_holders(db: &Connection) -> Result<(), Error> {
          ALTER TABLE new_merged RENAME TO merged;
          ALTER TABLE new_merged_photo RENAME TO merged_photo;
          CREATE INDEX merged_target ON merged(target);
-         CREATE INDEX merged_photo_photo ON merged_photo(photo);
-         PRAGMA user_version = 26;
-         COMMIT;",
+         CREATE INDEX merged_photo_photo ON merged_photo(photo);",
     )?;
     Ok(())
 }
@@ -824,6 +824,7 @@ mod tests {
             color: 0,
             number: 0,
             emblem: 0,
+            trip: None,
             unions: Default::default(),
         }
     }

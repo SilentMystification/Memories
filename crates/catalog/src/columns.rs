@@ -200,6 +200,9 @@ pub struct Columns {
     pub captions: Texts,
     /// The directory that a photo came from, if the program has copied or moved it.
     pub origins: Texts,
+    /// Photos whose location is only a guess, and how fine. The engine fills it in; the catalog
+    /// has none.
+    pub guessed: std::collections::HashMap<PhotoId, crate::Finest>,
 }
 
 pub(crate) struct Row {

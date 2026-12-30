@@ -317,10 +317,10 @@ pub(crate) fn load(db: &Connection) -> Result<Vec<(u32, Thing)>, Error> {
 }
 
 /// Upgrades format 12, in which values had a table and all other things were texts.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
     // Tables that others refer to are replaced. The references are checked at the end.
     db.pragma_update(None, "foreign_keys", false)?;
-    let done = convert(db);
+    let done = convert(db, to);
     if done.is_err() {
         let _ = db.execute_batch("ROLLBACK");
     }
@@ -328,7 +328,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
     done
 }
 
-fn convert(db: &Connection) -> Result<(), Error> {
+fn convert(db: &Connection, to: i64) -> Result<(), Error> {
     db.execute_batch(&format!(
         "BEGIN; {SCHEMA}
          INSERT INTO thing (id, kind, field, name) SELECT id, 1, field, name FROM value;
@@ -374,6 +374,6 @@ fn convert(db: &Connection) -> Result<(), Error> {
     if broken {
         return Err(Error::Database("the library could not be converted".into()));
     }
-    db.execute_batch("PRAGMA user_version = 13; COMMIT;")?;
+    db.execute_batch(&format!("PRAGMA user_version = {to}; COMMIT;"))?;
     Ok(())
 }

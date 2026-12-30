@@ -2,6 +2,7 @@
 //!
 //! In [`Columns`], the width and height of a photo are those that it is shown with.
 
+use crate::writer::change;
 use crate::{Catalog, Columns, Error, Reply};
 use memories_core::{Edit, PhotoId};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -88,17 +89,15 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
 }
 
 /// Upgrades format 17, in which photos could not be changed.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} PRAGMA user_version = 18; COMMIT;"
-    ))?;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, &format!("{SCHEMA}"))?;
     Ok(())
 }
 
 /// Format 28. Edits can have the numbers for colored edges, which older programs would take
 /// for damage.
-pub(crate) fn colored_edges(db: &Connection) -> Result<(), Error> {
-    db.pragma_update(None, "user_version", 28)?;
+pub(crate) fn colored_edges(db: &Connection, to: i64) -> Result<(), Error> {
+    db.pragma_update(None, "user_version", to)?;
     Ok(())
 }
 

@@ -8,6 +8,7 @@ use crate::things::{
     needs_trips, place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots,
 };
 use crate::timeline::{self, Timeline};
+use crate::travel::with_guesses;
 use crate::trips::Trips;
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
@@ -214,7 +215,7 @@ impl Copies {
         let (once, versions) = without_copies(&snapshot, &shown);
         let from = snapshot.photos.clone();
         let folders = snapshot.folders.iter().cloned().collect();
-        let snapshot = with_borrowed_facts(snapshot, &versions);
+        let snapshot = with_guesses(with_borrowed_facts(snapshot, &versions));
         let copies = Self {
             from,
             folders,
@@ -1943,6 +1944,7 @@ mod tests {
             faces: Default::default(),
             captions: Default::default(),
             origins: Default::default(),
+            guessed: Default::default(),
         };
         Snapshot {
             photos: Arc::new(photos),
