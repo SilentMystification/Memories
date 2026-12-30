@@ -61,7 +61,7 @@ fn everything_the_user_does_can_be_undone() {
         .as_deref()
         .unwrap()
         .contains("renamed to Italy"));
-    assert_eq!(ui.steps.last().unwrap(), "Done again: Search saved as Home");
+    assert_eq!(ui.steps.last().unwrap(), "Redo: Search saved as Home");
     // Something new takes the place of what was undone.
     ui.engine.assign(vec![ids[4]], "Group", "Other");
     ui.until("the new one", |ui| ui.history[1].is_none());

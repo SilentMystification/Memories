@@ -642,10 +642,13 @@ fn actions_are_undone_with_keys_fingers_and_mouse() {
     test.input(Input::Key(Key::Undo));
     test.until("three again", |t| stars(t) == 3);
     test.until("the news", |t| {
-        t.titles().contains(&"Undone: ★★★★★ for one photo")
+        t.titles().contains(&"Undo: ★★★★★ for one photo")
     });
     test.input(Input::Key(Key::Redo));
     test.until("five again", |t| stars(t) == 5);
+    test.until("the news", |t| {
+        t.titles().contains(&"Redo: ★★★★★ for one photo")
+    });
     test.quiet();
     // The buttons, which also undo what is set beside them.
     for kind in [Touch, Mouse] {

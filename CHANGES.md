@@ -12,6 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
+- The notices for Ctrl+Z and Ctrl+Y now begin with "Undo" and "Redo".
 - Keywords are now called tags. "Tags…" in the menu of a photo, or the K key, adds as many as you want.
 - The search accepts `tag:` and `keyword:`.
 - Make your own category, such as `cosplayer:`. Use "New category…" in the menu, or type its name in the search.

@@ -2343,7 +2343,7 @@ mod tests {
             ("3 photos are damaged", Some("3 photos")),
             ("Lens corrected in 1 photo", Some("1 photo")),
             ("moved to the bin: 12 files, first a.jpg", Some("12 files")),
-            ("Undone: Lens corrected: one photo", Some("one photo")),
+            ("Undo: Lens corrected: one photo", Some("one photo")),
             ("5 new photos on a card", Some("5 new photos")),
             ("2 folders are not connected", None),
             ("1 other file left where it was", None),

@@ -1958,7 +1958,7 @@ impl Coordinator {
         };
         let done = match result {
             Ok(()) => {
-                let what = if undo { "Undone" } else { "Done again" };
+                let what = if undo { "Undo" } else { "Redo" };
                 Some(format!("{what}: {}", action.name))
             }
             // The folder may be gone. The rest can still be undone.
