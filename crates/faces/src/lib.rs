@@ -151,7 +151,7 @@ pub const MODELS: [Model; 3] = [
     Model {
         id: "sface-2021dec-w8",
         name: "SFace, small",
-        note: "A smaller download. Nearly the same results",
+        note: "A lighterweight model for lower end computers",
         file: "sface-small.onnx",
         address: "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/sface-small.onnx",
         hash: "be61b4b78fd3afc0c9045d21ae2fb674012e08b096a32f6628256ebd0ac28552",
