@@ -64,10 +64,15 @@ fn write_photo_at(path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
 fn rename(from: &Path, to: &Path) {
     let start = Instant::now();
     while let Err(error) = fs::rename(from, to) {
-        assert!(start.elapsed() < Duration::from_secs(10), "{error}");
+        assert!(start.elapsed() < HANGS, "{error}");
         std::thread::sleep(Duration::from_millis(20));
     }
 }
+
+/// Nothing takes that long, however slow the computer is. Only to end a test that hangs.
+const HANGS: Duration = Duration::from_secs(300);
+/// With all work done, what a test waits for does not come any more.
+const AT_REST: Duration = Duration::from_secs(20);
 
 /// Collects what a UI would remember.
 struct Ui {
@@ -128,7 +133,10 @@ impl Ui {
         let waker = Arc::new(move || {
             let _ = sender.send(());
         });
-        Self::with_engine(Engine::start(data.to_owned(), gpus, waker), woken)
+        Self::with_engine(
+            Engine::undisturbed(data.to_owned(), gpus, None, waker),
+            woken,
+        )
     }
 
     fn with_engine(engine: Engine, woken: Receiver<()>) -> Self {
@@ -180,12 +188,32 @@ impl Ui {
         }
     }
 
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`Ui::during`].
     fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
-        // Counts from the last progress: a slow computer needs long, but it gets on.
-        let mut start = Instant::now();
-        let all = |p: &Progress| [p.found, p.thumbs_done, p.thumbs_left, p.files_left];
+        let mut rested: Option<Instant> = None;
         loop {
-            let before = all(&self.progress);
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(
+                since.elapsed() < AT_REST,
+                "it is not so: {what}; {:?}",
+                self.progress
+            );
+            let _ = self.woken.recv_timeout(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let start = Instant::now();
+        loop {
             while let Some(event) = self.engine.poll() {
                 match event.without_photos() {
                     Event::About(..) | Event::PhotosOf(..) => {}
@@ -257,10 +285,7 @@ impl Ui {
             if condition(self) {
                 return;
             }
-            if all(&self.progress) != before {
-                start = Instant::now();
-            }
-            let waited = start.elapsed() < Duration::from_secs(30);
+            let waited = start.elapsed() < HANGS;
             assert!(waited, "timed out: {what}; {:?}", self.progress);
             let _ = self.woken.recv_timeout(Duration::from_millis(50));
         }
@@ -269,9 +294,7 @@ impl Ui {
     /// Until all that was asked for is done, and cameras and drives were looked for again. What
     /// has not happened by then does not happen.
     fn settle(&mut self) {
-        self.asked += 1;
-        self.engine.tell_when_done(self.asked);
-        self.until("everything is done", |ui| ui.done == ui.asked);
+        self.until("everything is done", |_| true);
     }
 
     fn until_imported(&mut self, count: usize) {
@@ -441,6 +464,10 @@ struct FakeAlbum {
     photos: Mutex<Vec<AlbumPhoto>>,
     /// Longest sides asked for as originals.
     originals: Mutex<Vec<u32>>,
+    /// All that were asked for, in this order.
+    asked: Mutex<Vec<String>>,
+    /// Nothing is given while a test has this.
+    held: Mutex<()>,
 }
 
 impl Album for FakeAlbum {
@@ -454,6 +481,8 @@ impl Album for FakeAlbum {
     }
 
     fn image(&self, id: &str, longest: u32, original: bool) -> Option<Image> {
+        self.asked.lock().unwrap().push(id.into());
+        drop(self.held.lock());
         let photos = self.photos.lock().unwrap();
         let photo = photos.iter().find(|photo| photo.id == id)?;
         if original {

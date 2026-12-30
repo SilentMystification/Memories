@@ -8,6 +8,7 @@
 //! Without the variable, the tests do nothing.
 #![cfg(unix)]
 
+use crate::{AT_REST, HANGS};
 use memories_engine::{
     Bring, Brought, Engine, Event, ExportFormat, Exported, GpuImport, LowSpace, PhotoId, Progress,
     Scene, MAIN_VIEW,
@@ -128,7 +129,7 @@ struct Ui {
 impl Ui {
     fn start(data: &Path) -> Self {
         Self {
-            engine: Engine::start(data.to_owned(), GpuImport::Off, Arc::new(|| {})),
+            engine: Engine::undisturbed(data.to_owned(), GpuImport::Off, None, Arc::new(|| {})),
             scene: Default::default(),
             progress: Default::default(),
             problems: Vec::new(),
@@ -160,14 +161,38 @@ impl Ui {
         }
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`Ui::during`].
+    fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let mut rested: Option<Instant> = None;
+        loop {
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.fatal || t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(
+                since.elapsed() < AT_REST,
+                "it is not so: {what}; {:?} {:?}",
+                self.progress,
+                self.problems
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         loop {
             self.poll();
             if done(self) {
                 return;
             }
-            let waited = start.elapsed() < Duration::from_secs(60);
+            let waited = start.elapsed() < HANGS;
             let (shown, problems) = (self.scene.base.len(), &self.problems);
             assert!(waited, "{what}: {shown} {:?} {problems:?}", self.progress);
             std::thread::sleep(Duration::from_millis(5));
@@ -176,9 +201,7 @@ impl Ui {
 
     /// Until all that was asked for is done, or nothing can be.
     fn finish(&mut self) {
-        self.asked += 1;
-        self.engine.tell_when_done(self.asked);
-        self.until("everything is done", |ui| ui.fatal || ui.done == ui.asked);
+        self.until("everything is done", |_| true);
     }
 
     /// Pictures that look alike are shown as one, so files are counted.

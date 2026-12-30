@@ -253,7 +253,7 @@ fn another_shot_stands_for_a_burst() {
             std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
         }
     };
-    let start = |dir: &Path| Engine::start(dir.join("data"), GpuImport::Off, waker());
+    let start = |dir: &Path| Engine::undisturbed(dir.join("data"), GpuImport::Off, None, waker());
     // Two pictures of six photos.
     let Some(mut test) = Test::with_shown(UNSEEN, [6, 2], write, start) else {
         return;

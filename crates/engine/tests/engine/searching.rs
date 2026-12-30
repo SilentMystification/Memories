@@ -438,7 +438,6 @@ fn text_in_photos_is_read_and_found() {
 
     // It is there after a start, also if no more is read.
     ui.engine.recognize_again();
-    ui.until("nothing is read", |ui| ui.scene.words.read == 0);
     ui.until("all is read again", |ui| ui.scene.words.read == 5);
     new.texts = false;
     ui.engine.set_preferences(new);

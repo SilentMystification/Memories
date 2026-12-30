@@ -7,9 +7,11 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-const WAIT: Duration = Duration::from_secs(20);
-/// When a job that hangs is given up.
-const SOON: Duration = Duration::from_millis(150);
+/// Nothing takes that long, however slow the computer is. Only to end a test that hangs.
+const WAIT: Duration = Duration::from_secs(300);
+/// When a job is given up that hangs until the test lets it go. No other job has so little time,
+/// or a slow computer would look like one that hangs.
+const SOON: Duration = Duration::from_millis(50);
 
 /// A lane whose handler reports each batch, then waits for permission to go on.
 struct Gated {
@@ -273,8 +275,8 @@ fn every_job_runs_once_or_is_cancelled() {
     assert_eq!(lane.stats().queued, [0; 4]);
 }
 
-/// A lane with these workers that notices stuck jobs quickly. Jobs up to 9 hang until the
-/// sender is dropped, 10 panics, and others are done at once. Returns what was answered for
+/// A lane with these workers. Jobs up to 9 hang until the sender is dropped, and only they are
+/// given up soon. 10 panics, and others are done at once. Returns what was answered for
 /// which job, and what was done.
 struct Fragile {
     scheduler: Scheduler,
@@ -284,7 +286,7 @@ struct Fragile {
     release: Vec<Sender<()>>,
 }
 
-fn fragile(workers: usize, give_up: Duration) -> Fragile {
+fn fragile(workers: usize) -> Fragile {
     let mut scheduler = Scheduler::new();
     let (answer, answers) = channel();
     let (report, done) = channel();
@@ -307,7 +309,7 @@ fn fragile(workers: usize, give_up: Duration) -> Fragile {
     let lane = scheduler.add_watched_lane(config, handler, move |item| {
         let (item, answer) = (*item, answer.clone());
         Fallback {
-            give_up,
+            give_up: if item < 10 { SOON } else { WAIT },
             answer: Box::new(move |trouble| {
                 let _ = answer.send((item, trouble));
             }),
@@ -332,7 +334,7 @@ impl Fragile {
 
 #[test]
 fn a_stuck_job_is_replaced_and_answered_for() {
-    let mut own = fragile(2, SOON);
+    let mut own = fragile(2);
     // Both workers hang, and all others have to wait for them.
     own.submit(Visible, &[1, 2, 20, 21]);
     let mut done: Vec<_> = (0..2)
@@ -359,8 +361,7 @@ fn a_stuck_job_is_replaced_and_answered_for() {
 
 #[test]
 fn a_job_that_panics_is_answered_for_once() {
-    // It is not given up before, however busy the computer is.
-    let own = fragile(1, WAIT);
+    let own = fragile(1);
     own.submit(Visible, &[10, 20]);
     assert_eq!(own.done.recv_timeout(WAIT).unwrap(), (20, false));
     // Everything has ended with it.

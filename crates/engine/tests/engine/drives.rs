@@ -100,11 +100,7 @@ fn a_disconnected_drive_is_replaced_for_a_while() {
     let best = ui.scene.photo_id(0);
     let away = dir.path().join("away");
     // Windows refuses while the folder is being read.
-    let start = Instant::now();
-    while let Err(error) = fs::rename(&drive, &away) {
-        assert!(start.elapsed() < Duration::from_secs(20), "{error}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    rename(&drive, &away);
     ui.engine.want(vec![want(best, Source::Original(600))]);
     ui.until("the substitute", |ui| !ui.originals.is_empty());
     assert_eq!(ui.originals[0].width, 300);

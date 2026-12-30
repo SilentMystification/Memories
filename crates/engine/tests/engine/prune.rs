@@ -1,6 +1,7 @@
 //! Removing duplicates, with a folder in place of the recycle bin of the system.
 #![cfg(not(any(target_os = "android", target_os = "ios")))]
 
+use crate::{AT_REST, HANGS};
 use memories_engine::{
     Bin, Bring, Brought, Engine, Event, GpuImport, OpenBin, PhotoId, Preferences, Progress,
     Refusal, Removed, Review, Scene, Spread, MAIN_VIEW,
@@ -142,7 +143,30 @@ impl Test {
         *self.hook.lock().unwrap() = Box::new(hook);
     }
 
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`Test::during`].
     fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let mut rested: Option<Instant> = None;
+        loop {
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(
+                since.elapsed() < AT_REST,
+                "it is not so: {what}; {:?}",
+                self.progress
+            );
+            let _ = self.woken.recv_timeout(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         loop {
             while let Some(event) = self.engine.poll() {
@@ -167,7 +191,7 @@ impl Test {
             if condition(self) {
                 return;
             }
-            let waited = start.elapsed() < Duration::from_secs(60);
+            let waited = start.elapsed() < HANGS;
             let photos = &self.scene.snapshot.photos;
             let state = (self.scene.base.len(), &photos.content, &photos.kinds);
             assert!(waited, "timed out: {what}; {state:?} {:?}", self.progress);
@@ -191,9 +215,7 @@ impl Test {
 
     /// Until all that was asked for is done. What has not happened by then does not happen.
     fn finish(&mut self, what: &str) {
-        self.asked += 1;
-        self.engine.tell_when_done(self.asked);
-        self.until(what, |t| t.done == t.asked);
+        self.until(what, |_| true);
     }
 
     fn settle(&mut self, pictures: usize) {
@@ -210,7 +232,8 @@ impl Test {
     fn review(&mut self) -> Arc<Review> {
         let before = self.reviews.len();
         self.engine.review_duplicates(None);
-        self.until("the review", |t| t.reviews.len() > before);
+        // Some ask while a removal is held in the middle.
+        self.during("the review", |t| t.reviews.len() > before);
         self.reviews.last().unwrap().clone()
     }
 
@@ -280,7 +303,7 @@ fn a_folder_of_copies_goes_and_its_pictures_stay() {
     let pictures = review.pictures.iter();
     let chosen = pictures.flat_map(|p| p.removals(&p.proposed())).collect();
     test.engine.remove_duplicates(chosen, false);
-    test.until("the news", |t| !t.begun.is_empty());
+    test.during("the news", |t| !t.begun.is_empty());
     drop(go);
     let result = test.result();
     let expected = Removed {
@@ -588,7 +611,7 @@ fn it_can_be_stopped() {
         .iter()
         .flat_map(|p| p.removals(&p.proposed()));
     test.engine.remove_duplicates(files.collect(), true);
-    first.recv_timeout(Duration::from_secs(30)).unwrap();
+    first.recv_timeout(HANGS).unwrap();
     test.engine.stop_removing();
     // Commands are taken in their order.
     test.review_begun();
@@ -831,7 +854,7 @@ fn stopping_the_removal_of_duplicates_moves_nothing() {
         Err(Refusal::Skip("not now".into()))
     });
     test.engine.consolidate(test.path("library"), true);
-    told.recv_timeout(Duration::from_secs(60)).unwrap();
+    told.recv_timeout(HANGS).unwrap();
     test.engine.stop_removing();
     // Once this is answered, the engine knows of the stop as well.
     test.review();

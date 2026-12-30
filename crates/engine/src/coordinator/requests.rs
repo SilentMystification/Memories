@@ -780,6 +780,7 @@ impl Coordinator {
                 self.pretended = Some(memory);
                 self.memory_at = None;
             }
+            Command::PretendHeld(held) => self.held = held,
             Command::TellWhenDone(number) => {
                 self.questions.push(number);
                 self.looks_due = [true; 2];

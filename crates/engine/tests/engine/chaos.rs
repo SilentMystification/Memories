@@ -1,6 +1,7 @@
 //! Random things that a user does, taken back and done again. Everything must be exactly as
 //! it was each time. `MEMORIES_CHAOS=10` tries more.
 
+use crate::{AT_REST, HANGS};
 use memories_catalog::Fact;
 use memories_engine::{
     fields, AboutFaces, Clock, Edit, EditChange, Engine, Event, Face, Fields, Flip, GpuImport,
@@ -65,7 +66,26 @@ impl User {
         }
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`User::during`].
+    fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let mut rested: Option<Instant> = None;
+        loop {
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(since.elapsed() < AT_REST, "it is not so: {what}");
+            let _ = self.woken.recv_timeout(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         loop {
             self.poll();
@@ -73,10 +93,7 @@ impl User {
                 return;
             }
             let _ = self.woken.recv_timeout(Duration::from_millis(20));
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "timed out: {what}"
-            );
+            assert!(start.elapsed() < HANGS, "timed out: {what}");
         }
     }
 

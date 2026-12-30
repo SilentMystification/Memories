@@ -614,7 +614,7 @@ fn closing_in_the_middle_loses_nothing() {
     let start = Instant::now();
     let copied = || fs::read_dir(into.join("card")).map_or(0, |all| all.count());
     while copied() == 0 {
-        assert!(start.elapsed() < Duration::from_secs(20));
+        assert!(start.elapsed() < HANGS);
         std::thread::sleep(Duration::from_millis(1));
     }
     drop(ui);
@@ -643,21 +643,38 @@ fn an_import_without_its_target_does_not_go_on() {
     assert!(card.join("a.jpg").exists() && !into.exists());
 }
 
+/// The photos are held back until the engine knows what the user looks at. So this does not
+/// depend on how fast they are made.
 #[test]
 fn what_the_user_looks_at_is_made_first() {
+    const COUNT: usize = 300;
     let dir = tempfile::tempdir().unwrap();
-    let photos = dir.path().join("photos");
-    const COUNT: u64 = 500;
-    for seed in 0..COUNT {
-        write_photo(&photos.join(format!("{seed:03}.jpg")), seed, 1);
-    }
-    let mut ui = Ui::start(&dir.path().join("data"));
-    ui.engine.add_folder(photos);
-    ui.until("all photos", |ui| ui.scene.base.len() == COUNT as usize);
-    let left = |ui: &Ui| ui.progress.thumbs_left;
-    ui.until("the start", |ui| {
-        left(ui) > 0 || ui.progress.thumbs_done > 0
+    let album = Arc::new(FakeAlbum::default());
+    *album.photos.lock().unwrap() = (0..COUNT)
+        .map(|i| AlbumPhoto {
+            id: format!("photo {i:03}"),
+            modified: 1,
+            taken: Some(i as i64 * 86_400),
+            location: None,
+            width: 60,
+            height: 40,
+        })
+        .collect();
+    album
+        .allowed
+        .store(true, std::sync::atomic::Ordering::Relaxed);
+    let (sender, woken) = channel();
+    let waker = Arc::new(move || {
+        let _ = sender.send(());
     });
+    let data = dir.path().join("data");
+    let engine = Engine::undisturbed(data, GpuImport::Off, Some(album.clone()), waker);
+    let mut ui = Ui::with_engine(engine, woken);
+    ui.engine.pretend_held(true);
+    let held = album.held.lock().unwrap();
+    ui.engine.add_folder(album.root().to_owned());
+    ui.until("all photos", |ui| ui.scene.base.len() == COUNT);
+
     // The whole library, in any order, and then some of it. The last ones that are
     // asked for come first.
     let want = |photo: PhotoId, rank| Want {
@@ -672,14 +689,20 @@ fn what_the_user_looks_at_is_made_first() {
     let some: Vec<PhotoId> = ids.iter().rev().take(20).copied().collect();
     ui.engine
         .want(some.iter().map(|&photo| want(photo, 1)).collect());
-    ui.until("those", |ui| {
-        some.iter().all(|photo| ui.thumbs.contains_key(photo))
-    });
-    let done = ui.progress.thumbs_done;
-    assert!(done < COUNT as usize * 3 / 4, "{done} were made before");
-    ui.until("the rest", |ui| ui.progress.thumbs_done >= COUNT as usize);
-    ui.until("the end", |ui| ui.progress.is_idle());
-    assert_eq!(ui.progress.thumbs_done, COUNT as usize, "none twice");
+    ui.settle();
+    let names = |ids: &[PhotoId]| -> Vec<String> {
+        let paths = ids.iter().map(|id| id.0 as usize - 1);
+        paths.map(|i| format!("photo {i:03}")).collect()
+    };
+    let some = names(&some);
+    ui.engine.pretend_held(false);
+    drop(held);
+    ui.settle();
+    let asked = album.asked.lock().unwrap();
+    let last = asked.iter().rposition(|id| some.contains(id)).unwrap();
+    assert!(last < COUNT / 2, "{last} were made before: {asked:?}");
+    assert_eq!(asked.len(), COUNT, "none twice");
+    assert!(ui.progress.is_idle() && ui.progress.thumbs_done == COUNT);
 }
 
 #[test]

@@ -49,11 +49,7 @@ impl Test {
     /// Until the engine has done all that it was asked for. What it has not done by then, it
     /// does not do.
     pub(crate) fn finish(&mut self) {
-        // This sends what the last input has led to.
-        self.frame();
-        self.shared.ask_when_done();
-        self.until("everything is done", |t| t.shared.is_done());
-        self.frame();
+        self.until("everything is done", |_| true);
     }
 }
 

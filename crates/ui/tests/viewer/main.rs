@@ -86,6 +86,11 @@ fn wait_for_news() {
     });
 }
 
+/// Nothing takes that long, however slow the computer is. Only to end a test that hangs.
+const HANGS: Duration = Duration::from_secs(300);
+/// With all work done, what a test waits for does not come any more.
+const AT_REST: Duration = Duration::from_secs(20);
+
 struct Test {
     photos: std::path::PathBuf,
     shared: Shared,
@@ -169,7 +174,7 @@ impl Test {
         Self::with_photos(pixels, 9, write, move |dir| {
             let data = dir.join("data");
             if !binned {
-                return Engine::start(data, GpuImport::Off, waker());
+                return Engine::undisturbed(data, GpuImport::Off, None, waker());
             }
             // Never the one of this computer.
             let bin = dir.join("bin");
@@ -310,15 +315,42 @@ impl Test {
         busy
     }
 
+    /// Until the engine has done all of its work and this is so. What is so for a moment only,
+    /// while work goes on, is not enough: how long that lasts differs between computers. See
+    /// [`Test::during`].
     fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         self.stop_typing();
+        let mut rested: Option<Instant> = None;
+        loop {
+            // This sends what the last input has led to.
+            self.frame();
+            self.shared.ask_when_done();
+            self.during(what, |t| t.shared.is_done());
+            self.frame();
+            if done(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(
+                since.elapsed() < AT_REST,
+                "it is not so: {what}, with {} photos, {:?}, {:?}, {:?}",
+                self.viewer.scene().base.len(),
+                self.shared.notices().collect::<Vec<_>>(),
+                self.viewer.video(),
+                self.shared.progress()
+            );
+            wait_for_news();
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        self.stop_typing();
         let start = Instant::now();
-        // Shorter while one works on a test.
-        let most = std::env::var("MEMORIES_WAIT").ok();
-        let most = most.and_then(|most| most.parse().ok()).unwrap_or(120);
         while !done(self) {
             assert!(
-                start.elapsed() < Duration::from_secs(most),
+                start.elapsed() < HANGS,
                 "timed out: {what}, with {} photos, {:?}, {:?}, {:?}",
                 self.viewer.scene().base.len(),
                 self.shared.notices().collect::<Vec<_>>(),
@@ -330,16 +362,38 @@ impl Test {
         }
     }
 
-    /// Until nothing moves or loads any more.
+    /// Until nothing moves, and the engine has answered and done all that this has led to.
     fn rest(&mut self) {
+        loop {
+            self.stand_still();
+            self.shared.ask_when_done();
+            let start = Instant::now();
+            let mut moved = false;
+            while !self.shared.is_done() {
+                assert!(start.elapsed() < HANGS, "{:?}", self.shared.progress());
+                moved |= self.frame();
+                if !self.shared.is_done() {
+                    wait_for_news();
+                }
+            }
+            // The answers may have moved something.
+            if !moved && !self.frame() {
+                return;
+            }
+        }
+    }
+
+    /// Until nothing moves on the screen, whatever the engine still does.
+    fn stand_still(&mut self) {
         self.stop_typing();
         let mut quiet = 0;
         let step = self.step;
         // What moves gets there in fewer frames. What waits for a time sees no other one.
-        let start = Instant::now();
+        let (start, mut rested) = (Instant::now(), Instant::now());
         let mut frames = 0;
-        // A video goes on in the real time, however many frames there are.
-        while frames < 2000 || start.elapsed() < Duration::from_secs(15) {
+        // A video goes on in the real time, however many frames there are. Work of the engine
+        // takes as long as it takes.
+        while frames < 2000 || rested.elapsed() < AT_REST && start.elapsed() < HANGS {
             frames += 1;
             self.step = if quiet == 0 { step.max(0.05) } else { step };
             quiet = if self.frame() { 0 } else { quiet + 1 };
@@ -349,6 +403,7 @@ impl Test {
             }
             // Without work in the engine, the time of the test is all that passes.
             if !self.shared.progress().is_idle() {
+                rested = Instant::now();
                 wait_for_news();
             }
         }

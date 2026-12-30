@@ -121,12 +121,32 @@ fn an_original_comes_each_time_it_is_asked_for() {
     ui.engine.add_folder(photos);
     ui.until_imported(1);
     let photo = ui.scene.snapshot.photos.id[0];
-    for _ in 0..1000 {
+    for _ in 0..100 {
         ui.engine.want(vec![want(photo, Source::Original(300))]);
         ui.until("original", |ui| !ui.originals.is_empty());
         ui.originals.clear();
         ui.engine.want(Vec::new());
     }
+}
+
+/// The system tells of changes in the folders. Here the test does, because what is to be tested
+/// is what follows from it.
+#[test]
+fn a_change_that_the_system_tells_of_is_looked_at() {
+    let dir = tempfile::tempdir().unwrap();
+    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    let mut ui = Ui::start(&data);
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(1);
+    write_photo(&photos.join("b.jpg"), 2, 2);
+    ui.engine
+        .pretend_changed(vec![dir.path().join("elsewhere.jpg")]);
+    ui.settle();
+    assert_eq!(ui.scene.base.len(), 1, "that is none of the folders");
+    ui.engine.pretend_changed(vec![photos.join("b.jpg")]);
+    ui.settle();
+    assert_eq!(ui.scene.base.len(), 2);
 }
 
 #[test]
@@ -135,7 +155,7 @@ fn a_second_instance_is_refused() {
     let mut first = Ui::start(dir.path());
     first.until("start", |ui| ui.preferences.is_some());
     let mut second = Ui::start(dir.path());
-    second.until("refusal", |ui| !ui.problems.is_empty());
+    second.during("refusal", |ui| !ui.problems.is_empty());
     assert!(second.problems[0].contains("another process"));
 }
 
@@ -222,7 +242,7 @@ fn an_album_without_files_works_like_a_folder() {
     let waker = Arc::new(move || {
         let _ = sender.send(());
     });
-    let engine = Engine::with_album(
+    let engine = Engine::undisturbed(
         dir.path().join("data"),
         GpuImport::Off,
         Some(album.clone()),

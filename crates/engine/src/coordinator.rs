@@ -301,6 +301,8 @@ pub(crate) enum Command {
     PretendMemory(Memory),
     /// For tests, see [`crate::Engine::tell_when_done`].
     TellWhenDone(u64),
+    /// For tests, see [`crate::Engine::pretend_held`].
+    PretendHeld(bool),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -658,6 +660,8 @@ struct Coordinator {
     /// Who waits until everything is done, and whether a look for cameras and one for drives
     /// have to begin first.
     questions: Vec<u64>,
+    /// See [`Command::PretendHeld`].
+    held: bool,
     looks_due: [bool; 2],
     /// The next look for missing drives, and what the last one has seen.
     drives_at: Instant,
@@ -1036,6 +1040,7 @@ pub(crate) fn run(
         cameras_at: Instant::now(),
         looking_for_cameras: false,
         questions: Vec::new(),
+        held: false,
         looks_due: [false; 2],
         drives_at: Instant::now(),
         looking_for_drives: false,
@@ -1220,7 +1225,9 @@ impl Coordinator {
             && !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1])
             && !(self.layout_needed || self.layout_running || self.tiny_changed)
             && self.progress == self.reported
-            && self.work.is_idle()
+            // A change that the system told of waits a little for more of them.
+            && self.scan_at.is_empty()
+            && (self.held || self.work.is_idle())
             && self.headers.is_idle()
             && self.reads.is_idle()
             && self.gpus.is_idle()

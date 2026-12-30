@@ -108,7 +108,7 @@ fn photos_are_exported_outside_the_library_only() {
         ui.engine.export(good.clone(), format, folder.into());
         let start = Instant::now();
         loop {
-            assert!(start.elapsed() < Duration::from_secs(30), "no answer");
+            assert!(start.elapsed() < HANGS, "no answer");
             match ui.engine.poll().map(Event::without_photos) {
                 Some(Event::Exported(_, result)) => return result,
                 Some(_) => {}

@@ -18,7 +18,7 @@ fn files_are_copied_to_the_clipboard() {
                 Some(other) => panic!("{other:?}"),
                 None => t.frame(),
             };
-            assert!(start.elapsed() < Duration::from_secs(20));
+            assert!(start.elapsed() < HANGS);
             std::thread::sleep(Duration::from_millis(1));
         }
     };

@@ -376,8 +376,8 @@ fn photos_are_drawn_where_they_are_said_to_be() {
         };
         for i in 0..9 {
             let [x, y] = test.viewer.photo_position(i);
-            // The buttons are above it.
-            if y < 80.0 {
+            // The buttons are above it, and in the small window the card about the library below.
+            if y < 80.0 || shrink > 1.0 && y > 90.0 {
                 continue;
             }
             let photo = test.viewer.scene().base[i];

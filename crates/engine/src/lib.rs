@@ -754,6 +754,19 @@ impl Engine {
         self.send(Command::TellWhenDone(number));
     }
 
+    /// For tests: as if the system had told that these files have changed.
+    #[doc(hidden)]
+    pub fn pretend_changed(&self, paths: Vec<PathBuf>) {
+        self.send(Command::DiskChanged(paths));
+    }
+
+    /// For tests that hold back what photos are made of: [`Engine::tell_when_done`] does not
+    /// wait for that.
+    #[doc(hidden)]
+    pub fn pretend_held(&self, held: bool) {
+        self.send(Command::PretendHeld(held));
+    }
+
     /// One without a library. It does nothing and has no news.
     pub fn idle() -> Self {
         Self {
@@ -780,6 +793,20 @@ impl Engine {
     ) -> Self {
         let volumes = volumes::of_this_computer();
         let outside = (volumes, volumes::removable_ones(), true);
+        Self::with_outside(data_dir, gpus, album, outside, waker)
+    }
+
+    /// For tests: like [`Engine::with_album`], but nothing happens that the test has not asked
+    /// for. Folders are not watched, and what is connected to this computer is not there.
+    #[doc(hidden)]
+    pub fn undisturbed(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        waker: Waker,
+    ) -> Self {
+        let none = Arc::new(Vec::new) as ListVolumes;
+        let outside = (volumes::of_this_computer(), none, false);
         Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 

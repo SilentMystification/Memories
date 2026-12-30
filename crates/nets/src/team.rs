@@ -416,10 +416,7 @@ mod tests {
     impl Try {
         fn new(cards: Vec<Pretended>) -> Self {
             // Never taken for stuck, however busy the computer is.
-            Self::patient(cards, 60_000 * MS)
-        }
-
-        fn patient(cards: Vec<Pretended>, most: Duration) -> Self {
+            let most = 300_000 * MS;
             let cards: Vec<_> = cards.into_iter().map(Arc::new).collect();
             let members = cards.iter().map(|card| Box::new(card.clone()) as Box<_>);
             let patience = Patience {
@@ -509,10 +506,13 @@ mod tests {
                 ..Default::default()
             };
             // As long as it takes until nobody waits any more.
-            let all = Try::patient(vec![stuck], 300 * MS);
+            let mut all = Try::new(vec![stuck]);
             if from > 0 {
                 all.many(1, 3);
             }
+            // Only from here on, where the card is stuck until the end. Before, a slow computer
+            // would look the same.
+            (all.team.patience.trial, all.team.patience.run) = (50 * MS, 50 * MS);
             std::thread::scope(|scope| {
                 scope.spawn(|| all.once(7.0));
                 while all.used()[0] <= from {
