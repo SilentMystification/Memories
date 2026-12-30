@@ -133,6 +133,56 @@ impl Viewer {
         }
     }
 
+    /// The middle button was pressed. On a button or a list it does nothing.
+    pub(super) fn grab(&mut self, at: Point, now: f64) {
+        let busy = self.gestures.is_active() || self.ui_pointer.is_some();
+        if busy || self.turning.is_some() || self.interaction.covers(at) {
+            return;
+        }
+        self.close_menu();
+        self.grabbed = Some(vec![(now, at)]);
+        self.move_view(Gesture::Touch);
+    }
+
+    /// The mouse moved while the middle button is held.
+    pub(super) fn drag_view(&mut self, at: Point, now: f64) {
+        let Some(trail) = &mut self.grabbed else {
+            return;
+        };
+        let from = trail.last().map_or(at, |(_, last)| *last);
+        follow(trail, at, now);
+        self.move_view(Gesture::Pan(at[0] - from[0], at[1] - from[1]));
+    }
+
+    /// Moves whatever is shown, and never chooses, draws or tilts anything.
+    pub(super) fn move_view(&mut self, gesture: Gesture) {
+        if self.show.is_some() {
+            return;
+        }
+        if self.sorter().is_some() {
+            // A flick would sort the photo.
+            if !matches!(gesture, Gesture::Fling(..)) {
+                self.sort_gesture(gesture);
+            }
+            return;
+        }
+        if let Some(atlas) = self.map() {
+            match gesture {
+                Gesture::Pan(dx, dy) => atlas.pan(dx, dy),
+                Gesture::Fling(vx, vy) => atlas.fling(vx, vy),
+                _ => atlas.hold(),
+            }
+            return;
+        }
+        self.first_tap = None;
+        self.zooming_on = None;
+        match gesture {
+            Gesture::Pan(dx, dy) => self.camera.pan(dx, dy),
+            Gesture::Fling(vx, vy) => self.camera.fling(vx, vy),
+            _ => self.camera.settle(),
+        }
+    }
+
     /// With the key for it held, the mouse turns the view around the middle of the window.
     /// Returns whether it does.
     pub(super) fn begin_turning(&mut self, id: u64, at: Point) -> bool {

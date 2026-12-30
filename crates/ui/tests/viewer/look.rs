@@ -271,6 +271,31 @@ fn the_mouse_turns_the_view_with_a_key() {
 }
 
 #[test]
+fn the_middle_button_moves_the_view() {
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Magnify([400.0, 300.0], 3.0));
+    test.rest();
+    let moved = |test: &mut Test| {
+        let before = test.viewer.view();
+        test.input(Input::Grab([400.0, 300.0]));
+        test.input(Input::Move(Mouse, 9, [401.0, 300.0]));
+        test.input(Input::Move(Mouse, 9, [430.0, 310.0]));
+        let after = test.viewer.view();
+        assert_eq!(after.zoom, before.zoom);
+        let by = [before.x - after.x, before.y - after.y].map(|by| by * after.zoom);
+        test.input(Input::Cancel);
+        test.input(Input::Move(Mouse, 9, [500.0, 300.0]));
+        assert_eq!(test.viewer.view(), after, "it was let go");
+        by.map(f64::round)
+    };
+    assert_eq!(moved(&mut test), [30.0, 10.0]);
+    // Also while the left button draws around photos, which chooses none.
+    test.input(Input::Key(Key::Select));
+    assert_eq!(moved(&mut test), [30.0, 10.0]);
+    assert!(test.viewer.chosen().is_empty());
+}
+
+#[test]
 fn a_finger_that_the_system_takes_away_is_gone() {
     let Some(mut test) = Test::new() else { return };
     test.input(Input::Magnify([400.0, 300.0], 3.0));

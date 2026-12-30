@@ -134,6 +134,10 @@ const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
 const FACES_NEW: usize = 24;
 /// The search knows new texts after so many photos.
 const TEXTS_NEW: usize = 200;
+/// The setting with the version of the search for copies that has looked at all photos, and that
+/// of this program. A better one looks at all of them again.
+const SEARCHED: &str = "copies_searched";
+const SEARCH_VERSION: &str = "2";
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
 /// The notices that are not dismissed, as the window wrote them.
@@ -787,6 +791,8 @@ pub(crate) fn run(
         snapshot.folders.len(),
         started.elapsed()
     );
+    let searched = catalog.setting(SEARCHED).ok().flatten();
+    let search_due = !snapshot.photos.is_empty() && searched.as_deref() != Some(SEARCH_VERSION);
     drop(snapshot);
     let recovery = db.recovery();
     if recovery != Default::default() {
@@ -961,7 +967,7 @@ pub(crate) fn run(
         show_found: false,
         consolidating: None,
         emptied: Vec::new(),
-        search_due: false,
+        search_due,
         merging: 0,
         search_wide: false,
         last_search: None,

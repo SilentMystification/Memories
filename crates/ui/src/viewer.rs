@@ -371,6 +371,8 @@ pub struct Viewer {
     turn_key: bool,
     /// The pointer that turns it, and where that was last.
     turning: Option<(u64, Point)>,
+    /// The middle button moves the view: where the mouse was, most recent last.
+    grabbed: Option<Vec<(f64, Point)>>,
     /// Where the mouse was in the last frame.
     hovered_at: Option<Point>,
     /// The photo that the wheel zooms in on, and where the mouse was. It stays the
@@ -589,6 +591,7 @@ impl Viewer {
             compass: 0.0,
             turn_key: false,
             turning: None,
+            grabbed: None,
             hovered_at: None,
             zooming_on: None,
             input_time: 0.0,
@@ -1221,6 +1224,7 @@ impl Viewer {
             | Input::Scroll(..)
             | Input::Magnify(..)
             | Input::Secondary(..)
+            | Input::Grab(..)
             | Input::Text(..)
             | Input::Key(..) => self.ahead.clear(),
             _ => {}
@@ -1282,6 +1286,9 @@ impl Viewer {
             Input::Move(kind, id, at) => {
                 self.cursor = at;
                 self.interaction.hover = (kind == PointerKind::Mouse).then_some(at);
+                if kind == PointerKind::Mouse && self.grabbed.is_some() {
+                    return self.drag_view(at, time);
+                }
                 if self.turning.is_some_and(|(own, _)| own == id) {
                     return self.turn_with(at);
                 }
@@ -1359,7 +1366,19 @@ impl Viewer {
             {
                 self.interaction.hover = None;
             }
+            Input::Grab(at) => {
+                self.cursor = at;
+                self.touch = false;
+                self.grab(at, time);
+            }
+            Input::Release => {
+                let trail = self.grabbed.take();
+                if let Some([x, y]) = trail.and_then(|trail| flick(&trail, time)) {
+                    self.move_view(Gesture::Fling(x, y));
+                }
+            }
             Input::Cancel | Input::Lost(_) => {
+                self.grabbed = None;
                 self.end_turn();
                 self.choosing.line = None;
                 self.eyes.release();

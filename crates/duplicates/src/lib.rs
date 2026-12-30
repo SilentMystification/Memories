@@ -5,16 +5,20 @@
 //! 1. Equal content hashes are exact copies.
 //! 2. A [`Fingerprint`] of 128 brightness comparisons barely changes when a
 //!    picture is resized or recompressed. Similar fingerprints are candidates.
-//! 3. [`same_picture`] compares the pixels of two candidates and decides.
+//!    So are similar colors of a [`Small`] picture, which also holds in flat areas.
+//! 3. [`same_picture`] compares the pixels of two candidates and decides. [`same_parts`] looks
+//!    closer, for pairs of which less is certain.
 //!
 //! Everything works on thumbnails, so originals are not read again.
 
 mod possible;
+mod small;
 
 pub use possible::{
     changed_prints, compare, confidence, same_name, Comparison, Evidence, Index, Part, Time,
     LEAST_CONFIDENCE,
 };
+pub use small::{near, Small};
 
 use memories_codec::image::Image;
 use std::collections::HashMap;
@@ -106,7 +110,21 @@ pub fn candidates(fingerprints: &[Fingerprint]) -> Vec<(u32, u32)> {
 }
 
 /// Whether two sizes can be the same picture, allowing for rounding.
-pub fn same_shape((w1, h1): (u32, u32), (w2, h2): (u32, u32)) -> bool {
+pub fn same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let (apart, _) = rounded(a, b);
+    apart <= 1.5
+}
+
+/// Also true if the sides of the copy were rounded to a multiple of 16, as some programs do:
+/// 640 x 416 instead of 640 x 427.
+pub fn nearly_same_shape(a: (u32, u32), b: (u32, u32)) -> bool {
+    let (apart, share) = rounded(a, b);
+    apart <= 1.5 || apart < 16.0 && share <= 0.03
+}
+
+/// By how many pixels a side of the smaller differs from that of an exact copy, and which
+/// share of the side that is.
+fn rounded((w1, h1): (u32, u32), (w2, h2): (u32, u32)) -> (f64, f64) {
     let (w1, h1, w2, h2) = (w1 as f64, h1 as f64, w2 as f64, h2 as f64);
     // Scale the larger to the width of the smaller: heights differ by rounding.
     let (small, large) = if w1 <= w2 {
@@ -116,7 +134,8 @@ pub fn same_shape((w1, h1): (u32, u32), (w2, h2): (u32, u32)) -> bool {
     };
     let expected_h = large.1 * small.0 / large.0;
     let expected_w = large.0 * small.1 / large.1;
-    (expected_h - small.1).abs() <= 1.5 || (expected_w - small.0).abs() <= 1.5
+    let (h, w) = ((expected_h - small.1).abs(), (expected_w - small.0).abs());
+    (h.min(w), (h / small.1).min(w / small.0))
 }
 
 /// Compares two thumbnails of up to 256 pixels or so. Compression changes all
@@ -135,6 +154,30 @@ pub fn is_same((mean, worst): (f32, f32)) -> bool {
 pub fn is_same_but_for_a_spot((mean, _): (f32, f32)) -> bool {
     mean <= MEAN_LIMIT
 }
+
+/// Whether the same parts of both are brighter than the rest. Two pages of text or two pictures
+/// of a sky hardly differ in [`difference`], because most of them is empty: this looks at what
+/// is not. False if there is nothing to see.
+pub fn same_parts(a: &Image, b: &Image) -> bool {
+    // Cells of about 4 pixels.
+    let (w, h) = (a.width.min(b.width), a.height.min(b.height));
+    let (columns, rows) = ((w as usize / 4).max(1), (h as usize / 4).max(1));
+    let [a, b] = [a, b].map(|image| {
+        let mut cells = grid(image, columns, rows);
+        let mean = cells.iter().sum::<f32>() / cells.len() as f32;
+        cells.iter_mut().for_each(|cell| *cell -= mean);
+        cells
+    });
+    let sum = |a: &[f32], b: &[f32]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>();
+    let (own, other) = (sum(&a, &a), sum(&b, &b));
+    let least = LEAST_CONTRAST * LEAST_CONTRAST * a.len() as f32;
+    own.min(other) >= least && sum(&a, &b) >= LEAST_IN_COMMON * (own * other).sqrt()
+}
+
+/// Limits for [`same_parts`]. In measurements, copies have at least 0.88 in common, other pages
+/// and a small subject that moved at most 0.78.
+const LEAST_IN_COMMON: f32 = 0.85;
+const LEAST_CONTRAST: f32 = 2.0;
 
 /// Mean and largest difference between averages of 4x4 pixels, of 255.
 pub fn difference(a: &Image, b: &Image) -> (f32, f32) {

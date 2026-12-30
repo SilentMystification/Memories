@@ -1960,6 +1960,8 @@ impl ApplicationHandler<UserEvent> for App {
                     (MouseButton::Left, true) => Input::Down(mouse, MOUSE, cursor),
                     (MouseButton::Left, false) => Input::Up(mouse, MOUSE, cursor),
                     (MouseButton::Right, true) => Input::Secondary(cursor),
+                    (MouseButton::Middle, true) => Input::Grab(cursor),
+                    (MouseButton::Middle, false) => Input::Release,
                     (MouseButton::Back, true) => Input::Key(Key::Escape),
                     (MouseButton::Forward, true) => Input::Key(Key::Forward),
                     _ => return,

@@ -133,6 +133,10 @@ impl Coordinator {
             }
             Command::DuplicatesFound(found) => {
                 self.searching = false;
+                if found.is_some() {
+                    self.catalog
+                        .save_setting(SEARCHED.into(), SEARCH_VERSION.into());
+                }
                 let consolidating = matches!(self.consolidating, Some((_, Stage::Search)));
                 if (self.show_found || consolidating) && self.search_due {
                     return self.search(Priority::Import);

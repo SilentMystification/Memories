@@ -3,7 +3,8 @@
 use jpeg_encoder::{ColorType, Encoder};
 use memories_codec::{bc1, image, image::Image};
 use memories_duplicates::{
-    candidates, changed_prints, compare, confidence, same_picture, Evidence, Fingerprint, Index,
+    candidates, changed_prints, compare, confidence, near, nearly_same_shape, same_parts,
+    same_picture, Evidence, Fingerprint, Index, Small,
 };
 use memories_testkit::Rng;
 use std::collections::BTreeMap;
@@ -107,6 +108,105 @@ fn recognizes_resized_and_recompressed_copies() {
             assert!(is_copy(&original, copy), "scene {seed}: {name}");
         }
     });
+}
+
+/// By the colors of the smallest thumbnails, and a closer look.
+fn is_copy_by_colors(a: &Image, b: &Image) -> bool {
+    let small = [a, b].map(|i| Small::new(&thumb(i, 8)));
+    let shapes = nearly_same_shape((a.width, a.height), (b.width, b.height));
+    let found = near(&small, &[None, Some(5)], |_, _| shapes, &|| false).unwrap();
+    let (a, b) = (thumb(a, 256), thumb(b, 256));
+    !found.is_empty() && same_picture(&a, &b) && same_parts(&a, &b)
+}
+
+/// A hazy sky with some noise and one dark bird.
+fn sky(seed: u64, bird: f32) -> Image {
+    let mut rng = Rng(seed + 1000);
+    let mut out = Image::new(900, 600);
+    for (i, pixel) in out.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
+        let (x, y) = ((i % 900) as f32 / 900.0, (i / 900) as f32 / 600.0);
+        let noise = rng.below(5) as f32 - 2.0;
+        let sky = [100.0 + y * 20.0, 150.0 + y * 14.0, 220.0].map(|v| (v + noise) as u8);
+        *pixel = match (x - bird).hypot(y - 0.4) < 0.02 {
+            true => [60; 3],
+            false => sky,
+        };
+    }
+    out
+}
+
+/// White, with lines of words.
+fn page(seed: u64) -> Image {
+    let mut rng = Rng(seed + 1);
+    let mut out = Image::new(800, 1000);
+    out.rgb.fill(250);
+    for line in 3..46 {
+        let mut x = 60;
+        let end = 400 + rng.below(340) as usize;
+        while x < end {
+            let word = 12 + rng.below(50) as usize;
+            for y in line * 20..line * 20 + 10 {
+                out.rgb[(y * 800 + x) * 3..(y * 800 + x + word) * 3].fill(90);
+            }
+            x += word + 10;
+        }
+    }
+    out
+}
+
+#[test]
+fn recognizes_copies_of_pictures_with_large_empty_areas() {
+    let sizes = [(1.0, 1), (0.7, 16), (0.4, 1)];
+    for seed in 0..3 {
+        for original in [sky(seed, 0.3), page(seed)] {
+            let (w, h) = (original.width, original.height);
+            for (scale, step) in sizes {
+                let side = |side: u32| (side as f32 * scale) as u32 / step * step;
+                let copy = recompressed(&original.shrunk(side(w), side(h)), 45);
+                assert!(is_copy_by_colors(&original, &copy), "{seed} {w} {scale}");
+            }
+        }
+        let moved = recompressed(&sky(seed + 50, 0.33), 90);
+        assert!(!is_copy_by_colors(&sky(seed, 0.3), &moved), "bird {seed}");
+        let other = recompressed(&page(seed + 50), 90);
+        assert!(!is_copy_by_colors(&page(seed), &other), "page {seed}");
+        // Nothing to see, so nothing says that they are the same.
+        let empty = Image::new(900, 600);
+        assert!(!is_copy_by_colors(&empty, &empty.shrunk(450, 300)));
+    }
+}
+
+#[test]
+fn small_pictures_are_compared_if_the_times_allow_it() {
+    let small = [Small::new(&thumb(&scene(1, 300, 200), 8)); 4];
+    let times = [Some(1), Some(2), Some(1), None];
+    let pairs = |can_be: fn(u32, u32) -> bool| near(&small, &times, can_be, &|| false);
+    let expected = [(0, 2), (0, 3), (1, 3), (2, 3)];
+    assert_eq!(pairs(|_, _| true).unwrap(), expected);
+    assert_eq!(pairs(|a, b| a + b == 4).unwrap(), [(1, 3)]);
+    assert_eq!(near(&small, &times, |_, _| true, &|| true), None);
+}
+
+/// Run with: cargo test --release -p memories-duplicates -- --ignored --nocapture
+#[test]
+#[ignore = "measurement"]
+fn measure_a_million_small_pictures() {
+    let mut rng = Rng(5);
+    let real: Vec<Image> = (0..2000)
+        .map(|seed| thumb(&scene(seed, 24, 16), 8))
+        .collect();
+    // Without a time, which is the slowest.
+    let small: Vec<Small> = (0..1_000_000)
+        .map(|_| {
+            let mut image = real[rng.below(2000) as usize].clone();
+            let by = rng.below(60) as u8;
+            image.rgb.iter_mut().for_each(|v| *v = v.saturating_add(by));
+            Small::new(&image)
+        })
+        .collect();
+    let start = std::time::Instant::now();
+    let found = near(&small, &vec![None; small.len()], |_, _| true, &|| false);
+    println!("{} pairs in {:?}", found.unwrap().len(), start.elapsed());
 }
 
 #[test]

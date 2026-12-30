@@ -131,6 +131,9 @@ pub enum Input {
     TwistEnd,
     /// Right mouse button. Does the same as a long press.
     Secondary(Point),
+    /// Middle mouse button: until it is let go, the mouse moves the view and nothing else.
+    Grab(Point),
+    Release,
     Key(Key),
     /// Which of these keys are held down from now on. The second one is Command on a Mac.
     Modifiers {

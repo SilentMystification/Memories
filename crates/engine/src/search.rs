@@ -10,7 +10,8 @@
 //! - Dates: `2023`, `2023-05`, `2023-05-17`, `may`, `monday`, `weekend`, ranges such as
 //!   `2019..2022-05`, `before:2020`, `after:2020-05`, and `hour:18..21`.
 //! - Numbers: `stars`, `mp` (megapixels), `mb`, `width` and `height` with `:`, `>`, `<`,
-//!   `>=`, `<=` or a range. `★★★` means exactly so many, and `stars>=3` at least.
+//!   `>=`, `<=` or a range. `resolution:1920x1080` in either direction, `resolution:4k`, and
+//!   `resolution>=1920x1080` for at least so many pixels. `★★★` means exactly so many, and `stars>=3` at least.
 //! - `near:rome` is within 30 km, and `near:rome,100` within 100 km.
 //! - `import:12`, `import:12..14`, `import:last`, `import:none` for photos from before imports
 //!   were counted, and a date such as `import:2026-12` for when they came.
@@ -113,6 +114,10 @@ enum Number {
     Megabytes,
     Width,
     Height,
+    /// Of the longer side.
+    Longer,
+    /// All of them.
+    Pixels,
     Hour,
 }
 
@@ -267,6 +272,61 @@ fn numbers(text: &str) -> Option<(f64, f64)> {
     }
     let number = number(text.trim_start_matches('='))?;
     Some((number, number))
+}
+
+const RESOLUTION: [&str; 2] = ["resolution", "res"];
+
+/// The two sides that a name for a resolution stands for, such as "1920x1080" or "4k".
+fn sides(text: &str) -> Option<(u32, u32)> {
+    Some(match text {
+        "hd" | "720p" => (1280, 720),
+        "fullhd" | "fhd" | "1080p" => (1920, 1080),
+        "qhd" | "1440p" => (2560, 1440),
+        "uhd" | "4k" | "2160p" => (3840, 2160),
+        "8k" | "4320p" => (7680, 4320),
+        _ => {
+            let (width, height) = text.split_once('x')?;
+            (width.parse().ok()?, height.parse().ok()?)
+        }
+    })
+}
+
+/// "resolution>=4k", also with a range. One without an operator is a word, so that it can be
+/// found and completed while it is typed.
+fn resolution(value: &str) -> Option<Term> {
+    if value.ends_with("mp") {
+        let (from, to) = numbers(value)?;
+        return Some(Term::Number(Number::Megapixels, from, to));
+    }
+    let ends = value
+        .split("..")
+        .map(|end| end.trim_start_matches(['<', '>', '=']));
+    let ends: Vec<&str> = ends.collect();
+    if value == ends[0] {
+        return None;
+    }
+    let mut counted = value.to_owned();
+    let mut pixels = false;
+    for end in ends {
+        if let Some((width, height)) = sides(end) {
+            counted = counted.replace(end, &(width as u64 * height as u64).to_string());
+            pixels = true;
+        }
+    }
+    let kind = if pixels {
+        Number::Pixels
+    } else {
+        Number::Longer
+    };
+    numbers(&counted).map(|(from, to)| Term::Number(kind, from, to))
+}
+
+/// Whether a photo of this size begins with what was typed, in either direction.
+fn begins_with(text: &str, (width, height): (u32, u32)) -> bool {
+    let (long, short) = (width.max(height), width.min(height));
+    long > 0
+        && (format!("{long}x{short}").starts_with(text)
+            || format!("{short}x{long}").starts_with(text))
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -592,6 +652,19 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
         "hour" | "time" => Some(Number::Hour),
         _ => None,
     };
+    if RESOLUTION.contains(&scope) {
+        let mut value = value.to_lowercase().replace(['×', '*'], "x");
+        value.retain(|c| !c.is_whitespace());
+        return resolution(&value).unwrap_or_else(|| {
+            let name = value.trim_start_matches('=');
+            let sides = sides(name).map(|(width, height)| format!("{width}x{height}"));
+            word(
+                RESOLUTION[0],
+                &sides.unwrap_or_else(|| name.to_owned()),
+                phrase,
+            )
+        });
+    }
     if let Some(kind) = kind {
         if let Some((from, to)) = numbers(value) {
             // "hour:22..4" goes over midnight, which is handled where it is compared.
@@ -666,7 +739,7 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 51] = [
+const FILTERS: [&str; 53] = [
     "has",
     "tag",
     "tags",
@@ -682,6 +755,8 @@ const FILTERS: [&str; 51] = [
     "size",
     "width",
     "height",
+    "resolution",
+    "res",
     "hour",
     "time",
     "date",
@@ -1798,6 +1873,8 @@ impl Search<'_> {
             }
             Number::Width => within(width[row].into()),
             Number::Height => within(height[row].into()),
+            Number::Longer => within(width[row].max(height[row]).into()),
+            Number::Pixels => within(width[row] as f64 * height[row] as f64),
             Number::Hour | Number::Stars => {
                 let taken = photos.taken[row];
                 taken != NO_DATE && within((taken.rem_euclid(DAY) / 3600) as f64)
@@ -1912,6 +1989,7 @@ impl Search<'_> {
                 self.rows(|row| photos.device[row] == memories_catalog::NO_DEVICE)
             }
             "lens" => self.rows(|row| photos.lens[row] == 0),
+            "resolution" | "res" => self.rows(|row| photos.width[row] == 0),
             "note" | "notes" => texts(&photos.notes),
             "caption" | "captions" | "title" => texts(&photos.captions),
             "origin" => texts(&photos.origins),
@@ -1942,6 +2020,21 @@ impl Search<'_> {
         let mut out = vec![false; self.count()];
         let scope = self.meant(&word.scope);
         let any = scope.is_empty();
+        if scope == RESOLUTION[0] || any {
+            let exact = sides(&word.text).map(|(a, b)| (a.max(b), a.min(b)));
+            let size = |row: usize| (photos.width[row], photos.height[row]);
+            let same = |(a, b): (u32, u32)| Some((a.max(b), a.min(b))) == exact;
+            if exact.is_some() {
+                out = self.rows(|row| same(size(row)));
+            }
+            if !any {
+                // Until it is typed completely.
+                return match out.contains(&true) {
+                    true => out,
+                    false => self.rows(|row| begins_with(&word.text, size(row))),
+                };
+            }
+        }
         for field in &snapshot.fields.fields {
             let own = plain(&field.name);
             // Also "people:" and "keywords:".
@@ -2170,6 +2263,14 @@ impl Search<'_> {
                 Hint::new(filter, value.name.clone(), count)
             });
             kinds.push(values.collect());
+        }
+        if RESOLUTION.contains(&word.scope.as_str()) {
+            let sizes = photos.width.iter().zip(&photos.height).enumerate();
+            let sizes = sizes.map(|(row, (w, h))| ((*w.max(h), *w.min(h)), row));
+            let fitting = sizes.filter(|(size, _)| begins_with(&word.text, *size));
+            let found = pictures.count(fitting).into_iter();
+            let found = found.map(|((w, h), n)| Hint::new(RESOLUTION[0], format!("{w}x{h}"), n));
+            kinds.push(found.collect());
         }
         // Around cities, and a place at any level.
         let (levels, filter) = match word.scope.as_str() {
@@ -2991,6 +3092,19 @@ mod tests {
             ("height:900", &[3]),
             ("height>900", &[0, 1, 2]),
             ("width:4032..8192", &[0, 1, 2]),
+            ("resolution:4032x3024", &[1]),
+            ("resolution:3024×4032", &[1]),
+            ("res:4032", &[1]),
+            ("4032x3024", &[1]),
+            ("resolution:12mp", &[1]),
+            ("resolution>=4032x3024", &[0, 1, 2]),
+            ("resolution>4032x3024", &[0, 2]),
+            ("resolution<4k", &[3]),
+            ("resolution:4k..4032x3024", &[1]),
+            ("resolution>4032", &[0, 2]),
+            ("resolution:8k", &[]),
+            ("resolution:x", &[]),
+            ("!has(resolution)", &[]),
             ("is:rejected", &[]),
             ("IS:Picked", &[1]),
             ("is:ungrouped", &[0, 1, 2, 3]),

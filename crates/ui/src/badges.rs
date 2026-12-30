@@ -17,7 +17,7 @@ const USUAL: [&[&str]; 33] = [
     &["color", "colour"],
     &["status"],
     &["keyword", "tag", "tags"],
-    &["mp", "megapixels"],
+    &["mp", "megapixels", "resolution", "res"],
     &["mb", "size"],
     &["width"],
     &["height"],

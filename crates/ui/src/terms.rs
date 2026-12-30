@@ -29,7 +29,7 @@ pub enum Piece {
 }
 
 /// Filters to suggest, and what they are for. Others can be typed as well.
-pub const MEANINGS: [(&str, &str); 23] = [
+pub const MEANINGS: [(&str, &str); 24] = [
     ("camera", "Category: which camera"),
     ("lens", "Category: which lens"),
     ("near", "Category: around a place, such as near:paris,50km"),
@@ -53,6 +53,10 @@ pub const MEANINGS: [(&str, &str); 23] = [
     ("after", "Category: taken after a date"),
     ("hour", "Category: time of the day, such as hour:18..21"),
     ("stars", "Category: how many stars"),
+    (
+        "resolution",
+        "Category: size in pixels, such as resolution:1920x1080 or resolution>=4k",
+    ),
     ("color", "Category: which color label, such as color:red"),
     ("import", "Category: which import, such as import:last"),
     ("is", "Category: picked, edited, portrait and more"),
@@ -72,7 +76,9 @@ fn icon(filter: &str) -> Icon {
         "stars" | "star" | "rating" => Icon::Star,
         "has" => Icon::Check,
         "is" | "flag" | "status" => Icon::Check,
-        "mp" | "megapixels" | "mb" | "size" | "width" | "height" => Icon::ShowAll,
+        "mp" | "megapixels" | "mb" | "size" | "width" | "height" | "resolution" | "res" => {
+            Icon::ShowAll
+        }
         "person" | "people" => Icon::Person,
         // Keywords, groups, colors, and what the user has added.
         _ => Icon::Tag,

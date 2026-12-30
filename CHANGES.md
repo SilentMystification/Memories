@@ -12,6 +12,8 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
+- The search accepts `resolution:`, such as `resolution:1920x1080`, `resolution:4k` or `resolution>=12mp`.
+- Hold the middle mouse button and move the mouse to pan. This also works while you choose photos.
 - The notices for Ctrl+Z and Ctrl+Y now say "Undo" and "Redo".
 - Keywords are now called tags. "Tags…" in the menu of a photo, or the K key, adds as many as you want.
 - The search accepts `tag:` and `keyword:`.
@@ -54,6 +56,8 @@ This beta gives groups their own colors, and adds categories and tags of your ow
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- Copies with another resolution or compression are now combined more often, such as photos of a clear sky.
+- The program looks for copies one more time in libraries that it searched before.
 - One Ctrl+Z is sufficient to undo the last group of a photo. Before, some steps did nothing.
 - If a video ends immediately after you press play, the controls show that it ended.
 - The figures of the library no longer go below the buttons at the bottom right.

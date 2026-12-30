@@ -52,6 +52,10 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Enter"], "Open it in the whole window"),
             (&["←", "→"], "Next photo while one is open"),
             (&["Right click", "M"], "Menu"),
+            (
+                &["Middle drag"],
+                "Move the view, also while you choose photos",
+            ),
             (&["0 to 5"], "Stars"),
             (&["6 to 9"], "Color"),
             (&["P"], "Pick, and on to the next one"),

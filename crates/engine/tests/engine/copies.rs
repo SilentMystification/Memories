@@ -9,13 +9,14 @@ fn finds_identical_and_converted_copies() {
     }
     fs::create_dir(photos.join("copies")).unwrap();
     fs::copy(photos.join("1.jpg"), photos.join("copies/same.jpg")).unwrap();
-    // The third photo, saved again as a smaller PNG without its metadata.
+    // The third photo, saved again as a smaller PNG without its metadata, with sides that were
+    // rounded to a multiple of 16.
     let original = memories_codec::image::decode(&fs::read(photos.join("3.jpg")).unwrap());
-    let small = original.unwrap().shrunk(200, 133);
+    let small = original.unwrap().shrunk(220, 144);
     let mut encoder = png::Encoder::new(
         fs::File::create(photos.join("copies/other.png")).unwrap(),
-        200,
-        133,
+        220,
+        144,
     );
     encoder.set_color(png::ColorType::Rgb);
     let mut writer = encoder.write_header().unwrap();
