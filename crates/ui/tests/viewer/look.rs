@@ -439,3 +439,67 @@ fn random_photos_are_gone_back_to() {
     test.tap_control(Touch, BACK);
     assert_eq!(open(&test), Some(seen[0]));
 }
+
+/// Where the window is higher than wide, the buttons are below each other at the left, and
+/// nothing else is there. In a wide window they are in a row.
+#[test]
+fn the_buttons_are_a_column_in_a_tall_window() {
+    const WAYS: std::ops::Range<u64> = 4320..4327;
+    const ALL: u64 = 4325;
+    // In their order, from Import to the settings.
+    const COLUMN: [u64; 11] = [
+        901, 902, 1101, 1609, 4313, 4310, 4311, 1100, 4314, 1110, 900,
+    ];
+    let Some(mut test) = Test::for_pictures() else {
+        return;
+    };
+    test.viewer.resize([420.0, 860.0], 1.0);
+    let places = |t: &Test| -> Vec<Rect> {
+        let rects = COLUMN.iter().filter_map(|id| t.viewer.target_rect(*id));
+        rects.collect()
+    };
+    test.rest();
+    test.picture("column-0");
+    let column = places(&test);
+    assert_eq!(column.len(), COLUMN.len());
+    for two in column.windows(2) {
+        assert!(two[0].x == two[1].x && two[0].y + two[0].h < two[1].y);
+    }
+
+    // The ways to choose come out to the right, and what is said about the photos stays clear
+    // of them and of the buttons.
+    test.tap_control(Touch, SEARCH);
+    test.write("!stars>=4");
+    test.until("searched", |t| !t.viewer.scene().search.is_empty());
+    test.tap_control(Touch, CLOSE_FINDER);
+    test.rest();
+    test.tap_control(Touch, 1101);
+    test.rest();
+    test.tap_control(Touch, ALL);
+    test.rest();
+    test.picture("column-1");
+    let ways: Vec<Rect> = WAYS.filter_map(|id| test.viewer.target_rect(id)).collect();
+    assert_eq!(ways.len(), 7);
+    let lines = [1102, 1103].map(|id| test.viewer.target_rect(id).unwrap());
+    let all: Vec<Rect> = column.iter().chain(&ways).chain(&lines).copied().collect();
+    for (i, one) in all.iter().enumerate() {
+        assert!(one.x >= 0.0 && one.x + one.w <= 420.0, "{one:?}");
+        for other in &all[i + 1..] {
+            let apart = one.x + one.w <= other.x
+                || other.x + other.w <= one.x
+                || one.y + one.h <= other.y
+                || other.y + other.h <= one.y;
+            assert!(apart, "{one:?} {other:?}");
+        }
+    }
+
+    // A low one keeps those that are needed most, and a tiny one has no room for a column.
+    test.viewer.resize([400.0, 480.0], 1.0);
+    test.rest();
+    assert!([901, 1101, 1100, 900].iter().all(|id| test.there(*id)));
+    assert!(!test.there(4310));
+    test.viewer.resize([860.0, 420.0], 1.0);
+    test.rest();
+    let row = places(&test);
+    assert!(row.iter().all(|rect| rect.y == row[0].y));
+}

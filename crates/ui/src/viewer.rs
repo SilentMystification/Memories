@@ -59,7 +59,7 @@ use crate::terms::Terms;
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
-use crate::toolbar::{Tool, Toolbar};
+use crate::toolbar::{column, Tool, Toolbar};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};

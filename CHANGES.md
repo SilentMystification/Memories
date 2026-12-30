@@ -9,9 +9,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta makes the filters of the search available on phones. It also makes the settings shorter.
+This beta moves the buttons to the left side in windows that are higher than wide. A phone now has room for more of them.
 
 ## Features
+- In a window that is higher than wide, the buttons are in a column at the left.
+- Phones in portrait mode also show the buttons for the slideshow, the map and quick sorting.
 - SFace is now the default model for faces. Your library keeps the model that it uses now.
 - Set each log with a switch and a list of levels.
 - The settings have shorter names and descriptions.

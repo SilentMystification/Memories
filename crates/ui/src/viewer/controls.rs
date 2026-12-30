@@ -412,7 +412,14 @@ impl Viewer {
             let action = self.tabs.draw(&mut ui, area, [left, right]);
             self.actions.extend(action);
         }
+        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
+        // What is at the left makes room for the buttons if they are there.
+        let column = match empty {
+            true => 0.0,
+            false => column([w, h], inside, s),
+        };
         let toolbar = Toolbar {
+            column,
             main,
             single,
             setup,
@@ -439,10 +446,7 @@ impl Viewer {
             // Turns slowly, like the cloud.
             angle: (self.clock * 0.15 % std::f64::consts::TAU) as f32,
         };
-        let (tool, lines) = toolbar.draw(
-            &mut ui,
-            Rect::new(left, top, w - left - right, h - top - bottom),
-        );
+        let (tool, lines) = toolbar.draw(&mut ui, inside);
         self.veil.rect = lines;
         // The question about new files needs the same place.
         if main && !failed && (empty || setup) && self.arrival.is_none() {
@@ -474,17 +478,16 @@ impl Viewer {
 
         // What there is, while all of it can be seen. The rest at the bottom makes room.
         // Beside the settings, unless they take nearly the whole window.
-        let start = left + margin;
-        let beside = self.panel.rect([w, h], s).x.min(w - right) - margin - start;
-        let whole = w - left - right - 2.0 * margin;
-        let area = Rect::new(
-            start,
-            top,
-            if beside > whole / 3.0 { beside } else { whole },
-            h - top - bottom - margin,
-        );
+        let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
+        let from = |start: f32| {
+            let (beside, whole) = (end - start, w - right - margin - start);
+            [start, if beside > whole / 3.0 { beside } else { whole }]
+        };
+        let [x, wide] = from(left + column + margin);
+        let area = Rect::new(x, top, wide, h - top - bottom - margin);
         self.library.draw(&mut ui, area, &self.scene.numbers);
-        let row = Rect::new(area.x, h - bottom, area.w, strip);
+        let [x, wide] = from(left + margin);
+        let row = Rect::new(x, h - bottom, wide, strip);
         let act = self.timeline.draw(&mut ui, row, &self.scene);
 
         // One line at the bottom: errors first, then messages, then the photo. What is known of
@@ -568,12 +571,12 @@ impl Viewer {
             let end = self.panel.rect([w, h], s).x.min(w - right) - margin;
             let first = top + margin + target + 8.0 * s;
             let last = h - bottom - 2.0 * margin - 40.0 * s;
-            let start = left + margin;
+            let start = left + column + margin;
             let area = Rect::new(start, first, end - start, last - first);
             let line = (crate::workers::WIDTH * s).min(end - start);
             let up = if crowded { 48.0 * s } else { 0.0 }
                 + self.library.lift([start, start + line], 8.0 * s);
-            let corner = [left + margin, h - bottom - margin - up];
+            let corner = [start, h - bottom - margin - up];
             let room = [end - start, corner[1] - first];
             lines.extend(shared.notices.workers.draw(&mut ui, corner, room));
             silence = shared.notices.draw(&mut ui, area);
@@ -585,7 +588,7 @@ impl Viewer {
             // Above the line with the text of the photo, and below the buttons.
             let first = top + margin + target + 8.0 * s;
             let last = h - bottom - 2.0 * margin - 40.0 * s;
-            let start = left + margin;
+            let start = left + column + margin;
             let area = Rect::new(start, first, w - right - margin - start, last - first);
             let mut originals = shared.photos.originals();
             originals.held += shared.pairs.bytes();
