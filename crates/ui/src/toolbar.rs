@@ -27,6 +27,7 @@ const CHOSEN: Id = crate::widgets::Id(1102);
 const LEAVE_SEARCH: Id = crate::widgets::Id(1103);
 const HELP: Id = crate::widgets::Id(1110);
 pub const TIMELINE: Id = crate::widgets::Id(1609);
+pub const GRID: Id = crate::widgets::Id(4382);
 pub const SLIDES: Id = crate::widgets::Id(4310);
 pub const MAP: Id = crate::widgets::Id(4311);
 pub const SORT: Id = crate::widgets::Id(4312);
@@ -40,12 +41,14 @@ const INVERT: Id = crate::widgets::Id(4326);
 const PEOPLE: Id = crate::widgets::Id(4327);
 
 /// What each button is called, and what the key does that does the same. At the left, those
-/// with function keys come after the others, in the order of their keys.
-pub const BUTTONS: [(Id, &str, Key); 12] = [
+/// with function keys come after the others, in the order of their keys. What only changes how
+/// the library looks is in the lower right corner instead.
+pub const BUTTONS: [(Id, &str, Key); 13] = [
     (ADD_FOLDER, "Import", Key::Import),
     (SHOW_ALL, "Show all photos", Key::Home),
     (CHOOSE, "Choose photos", Key::Select),
     (TIMELINE, "Timeline", Key::Timeline),
+    (GRID, "Grid or cloud", Key::Grid),
     (RANDOM, "A random photo", Key::Random),
     (SLIDES, "Slideshow", Key::Slides),
     (MAP, "Photos on the map", Key::Map),
@@ -57,7 +60,7 @@ pub const BUTTONS: [(Id, &str, Key); 12] = [
 ];
 
 /// Such as "Timeline (T)".
-fn named(id: Id) -> String {
+pub fn named(id: Id) -> String {
     let known = BUTTONS.iter().find(|(own, ..)| *own == id);
     let Some((_, name, key)) = known else {
         return String::new();
@@ -90,7 +93,7 @@ const WIDE_PHONE: f32 = 640.0;
 
 /// In a window that is higher than wide, the buttons are below each other at the left. Of
 /// these, as many as there is room for, and the first ones first.
-const SPARE: [Id; 7] = [MAP, TIMELINE, RANDOM, MORE, SLIDES, SORT, HELP];
+const SPARE: [Id; 6] = [MAP, RANDOM, MORE, SLIDES, SORT, HELP];
 /// All the others, which are always there.
 const NEEDED: usize = 6;
 
@@ -133,8 +136,6 @@ pub enum Tool {
     Invert,
     /// Shows whose faces were found.
     People,
-    /// Shows or hides the bar with all months.
-    Timeline,
     /// Fills the window with any of its photos.
     Random,
     /// Shows the photos of the window one after the other.
@@ -175,8 +176,6 @@ pub struct Toolbar<'a> {
     pub minus: bool,
     /// How far the ways to choose have grown out of their button.
     pub grown: f32,
-    /// The bar with all months is there.
-    pub timeline: bool,
     pub help: bool,
     /// The user wants faces to be recognized.
     pub people: bool,
@@ -219,7 +218,6 @@ impl Toolbar<'_> {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let needed = NEEDED - usize::from(!self.people);
         let spare = SPARE.into_iter().filter(|id| match *id {
-            TIMELINE => self.main && !self.empty,
             // Not on phones, which have no keys.
             MORE | HELP => self.main && !phone,
             _ => photos,
@@ -229,7 +227,7 @@ impl Toolbar<'_> {
             // The last ones are at the right, where it is seen whether there is room.
             false => spare
                 .filter(|id| match *id {
-                    TIMELINE | RANDOM => inside.w >= ROOMY * s,
+                    RANDOM => inside.w >= ROOMY * s,
                     SLIDES | MAP | SORT => inside.w >= if phone { WIDE_PHONE } else { WIDE } * s,
                     _ => true,
                 })
@@ -265,7 +263,6 @@ impl Toolbar<'_> {
             (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
             (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
             (photos, CHOOSE, Icon::Select, Tool::Choose),
-            (fits(TIMELINE), TIMELINE, Icon::Timeline, Tool::Timeline),
             (fits(RANDOM), RANDOM, Icon::Dice, Tool::Random),
             (fits(SLIDES), SLIDES, Icon::Play, Tool::Slides),
             (fits(MAP), MAP, Icon::Pin, Tool::Map),
@@ -288,12 +285,7 @@ impl Toolbar<'_> {
             if ui.called(&named(id)).icon_button(id, rect, icon) {
                 tool = Some(what);
             }
-            let on = match id {
-                CHOOSE => self.way.is_some(),
-                TIMELINE => self.timeline,
-                _ => false,
-            };
-            if on {
+            if id == CHOOSE && self.way.is_some() {
                 ui.outline(rect);
             }
             x += step;

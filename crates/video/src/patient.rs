@@ -166,7 +166,9 @@ mod tests {
         let never = || false;
         assert_eq!(places.run(&[0, 1], LONG, &never, |kind| kind), Ok((0, 0)));
         // It is given back a little after the result.
+        let begun = Instant::now();
         while places.lock()[0].free == 0 {
+            assert!(begun.elapsed() < LONG);
             std::thread::yield_now();
         }
         let mut ends = Vec::new();

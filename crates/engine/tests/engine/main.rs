@@ -36,9 +36,18 @@ fn write_photo(path: &Path, seed: u64, day: u32) {
 }
 
 fn write_photo_at(path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
+    write_photo_of([300, 200], path, seed, day, gps);
+}
+
+/// For tests that need many files and do not look at them.
+fn write_tiny_photo(path: &Path, seed: u64) {
+    write_photo_of([30, 20], path, seed, 1, None);
+}
+
+fn write_photo_of(size: [u16; 2], path: &Path, seed: u64, day: u32, gps: Option<[f64; 2]>) {
     let file = jpeg(&JpegSpec {
-        width: 300,
-        height: 200,
+        width: size[0],
+        height: size[1],
         seed,
         exif: Some(Exif {
             make: "Test",
@@ -70,7 +79,10 @@ fn rename(from: &Path, to: &Path) {
 }
 
 /// Nothing takes that long, however slow the computer is. Only to end a test that hangs.
-const HANGS: Duration = Duration::from_secs(300);
+const HANGS: Duration = Duration::from_secs(match option_env!("CI") {
+    Some(_) => 300,
+    None => 50,
+});
 /// With all work done, what a test waits for does not come any more.
 const AT_REST: Duration = Duration::from_secs(20);
 

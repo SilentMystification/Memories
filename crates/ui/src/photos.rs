@@ -1866,10 +1866,17 @@ pub fn visit_groups(
     while let Some(group) = groups.get(index) {
         let center = camera.to_window(motion.group(index)[0], motion.group(index)[1]);
         let radius = (group.radius * motion.scale(index) * camera.view.zoom) as f32;
-        // Distance from the window to the center of the circle.
+        // Distance from the window to the center of the group.
         let dx = ((center[0] - size[0] / 2.0).abs() - w).max(0.0);
         let dy = ((center[1] - size[1] / 2.0).abs() - h).max(0.0);
-        let visible = dx * dx + dy * dy <= radius * radius;
+        let visible = match scene.layout.blocks.get(index) {
+            Some(block) => {
+                let half = block.half.map(|half| (half * camera.view.zoom) as f32);
+                let [w, h] = camera.box_of(half);
+                dx <= w && dy <= h
+            }
+            None => dx * dx + dy * dy <= radius * radius,
+        };
         index = if visible && visit(index as u32, center, radius) {
             index + 1
         } else {
@@ -1962,7 +1969,8 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
     while let Some(group) = groups.get(index) {
         let [group_x, group_y] = motion.group(index);
         let scale = motion.scale(index);
-        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
+        let from_middle = [(x - group_x) / scale, (y - group_y) / scale];
+        let inside = scene.layout.is_inside(index, from_middle);
         if inside && scene.layout.is_leaf(index as u32) {
             let there = |i: usize| {
                 // Most are far away, and there can be a million.
@@ -2057,9 +2065,18 @@ pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32>
     while let Some(group) = groups.get(index) {
         let [group_x, group_y] = motion.group(index);
         let scale = motion.scale(index);
-        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
+        let from_middle = [(x - group_x) / scale, (y - group_y) / scale];
+        let inside = scene.layout.is_inside(index, from_middle);
         if inside && !group.alone {
             found = Some(index as u32);
+            // In a grid, outer groups can reach into each other. Innermost ones and names do not.
+            if let Some(block) = scene.layout.blocks.get(index) {
+                let above = block.name[1] - from_middle[1];
+                let named = (0.0..=block.name[2]).contains(&above);
+                if index > 0 && named || scene.layout.is_leaf(index as u32) {
+                    return found;
+                }
+            }
         }
         index = if inside {
             index + 1

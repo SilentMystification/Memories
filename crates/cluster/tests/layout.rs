@@ -1,6 +1,6 @@
 use memories_cluster::{
-    layout, layout_name, liveliness, most_tilt, seed, Criterion, Field, Layout, Photos, Places,
-    Slot, DRIFT, NO_KEY, TILT,
+    grid, layout, layout_name, liveliness, most_tilt, seed, Criterion, Field, Layout, Photos,
+    Places, Shape, Slot, DRIFT, NO_KEY, TILT,
 };
 use memories_core::{FolderId, PhotoId};
 use memories_testkit::catalog::synthetic_catalog;
@@ -526,5 +526,103 @@ fn measure_a_million_photos_close_together() {
             let took = start.elapsed();
             println!("{} at {spacing}: {took:?}", layout_name(criteria));
         }
+    }
+}
+
+fn photos_in_first_row(layout: &Layout) -> Vec<f32> {
+    let first = layout.photos[0].y;
+    let row = layout.photos.iter().take_while(|photo| photo.y == first);
+    row.map(|photo| photo.x).collect()
+}
+
+/// Groups are below each other in a grid, whatever their number and size, and all of it is
+/// about as wide as high.
+#[test]
+fn a_grid_has_rows_and_columns_and_a_name_above_each_group() {
+    let library = Library::new(6000);
+    let shown: Vec<u32> = (0..6000).collect();
+    let photos = || library.photos(6000);
+    let shape = Shape {
+        columns: 7,
+        name: 0.05,
+    };
+    for criteria in [&[][..], &[Year], &[Day], &[Year, Month, Device]] {
+        let made = grid(photos(), &shown, criteria, 1.0, shape);
+        let cloud = library.layout(6000, criteria, &[]);
+        // The same groups with the same photos.
+        let groups = |layout: &Layout| -> Vec<_> {
+            let all = layout.groups.iter();
+            all.map(|g| (g.name, g.parent, g.photos.clone(), g.count))
+                .collect()
+        };
+        assert_eq!(groups(&made), groups(&cloud), "{criteria:?}");
+        assert!(made.is_grid() && !cloud.is_grid() && made.new_slots.is_empty());
+
+        let wide = made.blocks[0].half[0];
+        assert!(made.blocks.iter().all(|block| block.half[0] == wide));
+        let row = photos_in_first_row(&made);
+        assert!(row.len() == 7 && ((row[6] - row[0]) as f64) < 2.0 * wide - 0.9);
+        let mut cells = HashSet::new();
+        let mut blocks: Vec<[f64; 4]> = Vec::new();
+        for (i, (group, block)) in made.groups.iter().zip(&made.blocks).enumerate() {
+            let [w, h] = block.half;
+            let [left, below, name] = block.name;
+            // Inside of the one around it.
+            if let Some(around) = made.groups.get(group.parent as usize) {
+                let [aw, ah] = made.blocks[group.parent as usize].half;
+                assert!((group.x - around.x).abs() + w <= aw + 1e-6);
+                assert!((group.y - around.y).abs() + h <= ah + 1e-6);
+                let place = (left + w).abs() < 1e-6 && below > -h;
+                assert!(
+                    group.alone || name > 0.3 && place,
+                    "{:?} in {:?}",
+                    block,
+                    criteria
+                );
+            }
+            if !made.is_leaf(i as u32) {
+                continue;
+            }
+            blocks.push([group.x - w, group.y - h, group.x + w, group.y + h]);
+            let own = &made.photos[group.photos.start as usize..group.photos.end as usize];
+            let taken = |p: &memories_cluster::Placed| library.taken[p.row as usize];
+            assert!(own.is_sorted_by_key(taken), "the oldest first");
+            for photo in own {
+                let (x, y) = (photo.x as f64 - group.x, photo.y as f64 - group.y);
+                assert!(made.is_inside(i, [x, y]));
+                assert!(name == 0.0 || y - 0.46 > below - 1e-2, "below the name");
+                let cell = [photo.x, photo.y].map(|v| (v * 20.0).round() as i64);
+                assert!(cells.insert(cell), "two at one place");
+            }
+        }
+        // One below the other.
+        for two in blocks.windows(2) {
+            assert!((two[0][3] - two[1][1]) < 1e-6, "{two:?}");
+        }
+    }
+    let nothing = grid(photos(), &[], &[Year], 1.0, shape);
+    assert!(nothing.photos.is_empty());
+}
+
+/// For somebody who measures: `cargo test --release -p memories-cluster -- --ignored grid`.
+#[test]
+#[ignore = "a measurement"]
+fn measure_a_grid_of_a_million() {
+    let library = Library::new(1_000_000);
+    let shown: Vec<u32> = (0..1_000_000).collect();
+    for criteria in [&[Year][..], &[Year, Day]] {
+        let start = Instant::now();
+        let made = grid(
+            library.photos(1_000_000),
+            &shown,
+            criteria,
+            1.0,
+            Shape::default(),
+        );
+        eprintln!(
+            "{criteria:?}: {:?}, {:?}",
+            start.elapsed(),
+            made.blocks[0].half
+        );
     }
 }

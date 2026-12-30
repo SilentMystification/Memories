@@ -74,6 +74,9 @@ pub enum Icon {
     Crop,
     /// A needle, for which way is up.
     Compass,
+    /// Photos in rows and columns, and in groups.
+    Grid,
+    Cloud,
 }
 
 impl Icon {
@@ -129,6 +132,8 @@ impl Icon {
             Self::Paste => "Paste the text",
             Self::Crop => "Crop, turn and colors",
             Self::Compass => "Turn the view back",
+            Self::Grid => "Show as a grid",
+            Self::Cloud => "Show as a cloud",
         }
     }
 }
@@ -550,6 +555,25 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
             path(&arc(0.95, 0.0, TAU));
             path(&[[0.0, 0.6], [0.0, -0.6]]);
             path(&[[-0.32, -0.22], [0.0, -0.6], [0.32, -0.22]]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)] {
+                let r = 0.34;
+                path(&[
+                    [x - r, y - r],
+                    [x + r, y - r],
+                    [x + r, y + r],
+                    [x - r, y + r],
+                    [x - r, y - r],
+                ]);
+            }
+        }
+        Icon::Cloud => {
+            for (x, y, r) in [(-0.38, -0.3, 0.52), (0.55, 0.05, 0.36), (-0.2, 0.62, 0.28)] {
+                let around = arc(r, 0.0, TAU).into_iter();
+                let around: Vec<[f32; 2]> = around.map(|[dx, dy]| [x + dx, y + dy]).collect();
+                path(&around);
+            }
         }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);

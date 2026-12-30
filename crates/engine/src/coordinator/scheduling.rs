@@ -39,7 +39,7 @@ impl Coordinator {
         }
 
         if self.count_at <= now {
-            self.count_at = now + COUNT_INTERVAL;
+            self.count_at = now + super::soon(COUNT_INTERVAL);
         }
         self.sample(now);
         self.look_at_memory(now);
@@ -232,14 +232,14 @@ impl Coordinator {
         }
 
         // Quietly, so that every picture is shown once and at its best.
-        let rested = |at: Instant| at.elapsed() >= SEARCH_INTERVAL;
+        let rested = |at: Instant| at.elapsed() >= super::soon(SEARCH_INTERVAL);
         if idle && self.search_due && !self.searching && self.last_search.is_none_or(rested) {
             self.search(Priority::Maintenance);
         }
 
         let long_ago = self
             .last_layout
-            .is_none_or(|at| at.elapsed() >= HASH_INTERVAL);
+            .is_none_or(|at| at.elapsed() >= super::soon(HASH_INTERVAL));
         if self.hashes_new && (idle || long_ago) {
             self.hashes_new = false;
             self.layout_needed = true;
@@ -319,7 +319,7 @@ impl Coordinator {
             let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
             self.progress.file.clone_from(&file);
         }
-        if self.last_report.elapsed() >= REPORT_INTERVAL {
+        if self.last_report.elapsed() >= super::soon(REPORT_INTERVAL) {
             if self.tiny_changed {
                 self.last_report = now;
                 self.send_tiny();
@@ -649,6 +649,8 @@ impl Coordinator {
             snapshot,
             criteria,
             spacing,
+            grid: self.preferences.grid,
+            shapes: self.shapes.clone(),
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,
             duplicates: self.duplicates.clone(),

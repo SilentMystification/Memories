@@ -158,7 +158,7 @@ impl Test {
         std::fs::write(self.photos.join("one.mpo"), picture(22, 320)).unwrap();
         self.shared.look_again();
         self.until("files for 3D", |t| {
-            t.shared.progress().thumbs_done == 11 && t.viewer.scene().base.len() == 11
+            t.shared.progress().is_idle() && t.viewer.scene().base.len() == 11
         });
         self.step = 0.2;
         self.shared.dismiss_notices();

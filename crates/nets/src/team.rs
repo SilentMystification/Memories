@@ -515,7 +515,9 @@ mod tests {
             (all.team.patience.trial, all.team.patience.run) = (50 * MS, 50 * MS);
             std::thread::scope(|scope| {
                 scope.spawn(|| all.once(7.0));
+                let begun = std::time::Instant::now();
                 while all.used()[0] <= from {
+                    assert!(begun.elapsed() < 300_000 * MS, "it was never used");
                     std::thread::sleep(MS);
                 }
                 // If one of these waited for the card, this would never end.

@@ -603,7 +603,7 @@ fn closing_in_the_middle_loses_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (data, card) = (dir.path().join("data"), dir.path().join("card"));
     for seed in 0..150 {
-        write_photo(&card.join(format!("{seed}.jpg")), seed, 1);
+        write_tiny_photo(&card.join(format!("{seed}.jpg")), seed);
     }
     let into = dir.path().join("photos");
     fs::create_dir(&into).unwrap();
@@ -946,7 +946,7 @@ fn a_phone_goes_on_after_a_crash() {
     let library = dir.path().join("photos");
     fs::create_dir_all(&library).unwrap();
     for seed in 0..205 {
-        write_photo(&on_it.join(format!("IMG_{seed:04}.jpg")), seed, 1);
+        write_tiny_photo(&on_it.join(format!("IMG_{seed:04}.jpg")), seed);
     }
     let phone = Arc::new(Pretend {
         photos: on_it.clone(),

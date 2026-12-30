@@ -127,12 +127,15 @@ fn a_photo_is_changed_in_the_editor() {
                 for j in 1..8 {
                     let x = rect.x + rect.w * i as f32 / 8.0;
                     let y = rect.y + rect.h * j as f32 / 8.0;
-                    // A few pixels together, because the size is another one.
-                    let near = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b)));
-                    let sum: f32 = near
-                        .map(|(a, b)| pixels[place([x + a as f32, y + b as f32])] as f32)
-                        .sum();
-                    out.push(sum / 25.0);
+                    // The same part of the picture, however large it is shown. So many pixels in
+                    // one place would be another part of it.
+                    let near = (-4..=4).flat_map(|a| (-4..=4).map(move |b| (a, b)));
+                    let step = [rect.w * 0.01, rect.h * 0.01];
+                    let at = |(a, b): (i32, i32)| {
+                        place([x + a as f32 * step[0], y + b as f32 * step[1]])
+                    };
+                    let sum: f32 = near.map(|near| pixels[at(near)] as f32).sum();
+                    out.push(sum / 81.0);
                 }
             }
             out

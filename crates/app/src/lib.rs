@@ -77,6 +77,7 @@ fn key(name: &str) -> Option<Key> {
         "help" => Key::Help,
         "select" => Key::Select,
         "timeline" => Key::Timeline,
+        "grid" => Key::Grid,
         "map" => Key::Map,
         _ => return None,
     })

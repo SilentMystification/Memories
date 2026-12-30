@@ -447,8 +447,8 @@ fn the_buttons_are_a_column_in_a_tall_window() {
     const WAYS: std::ops::Range<u64> = 4320..4327;
     const ALL: u64 = 4325;
     // In their order, from Import to the settings.
-    const COLUMN: [u64; 12] = [
-        901, 902, 1101, 1609, 4313, 4310, 4311, 4312, 1100, 4314, 1110, 900,
+    const COLUMN: [u64; 11] = [
+        901, 902, 1101, 4313, 4310, 4311, 4312, 1100, 4314, 1110, 900,
     ];
     let Some(mut test) = Test::for_pictures() else {
         return;
@@ -534,4 +534,106 @@ fn the_buttons_are_a_column_in_a_tall_window() {
     test.rest();
     let row = places(&test);
     assert!(row.iter().all(|rect| rect.y == row[0].y));
+}
+
+/// The button in the corner arranges the same groups as a grid, and back.
+#[test]
+fn photos_are_shown_in_a_grid_and_in_the_cloud_again() {
+    const GRID: u64 = 4382;
+    let Some(mut test) = Test::for_pictures() else {
+        return;
+    };
+    test.add_places(&[[41.9, 12.5], [48.85, 2.35]]);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let is_grid = |t: &Test| t.viewer.scene().layout.is_grid();
+    let anchors = |t: &Test| -> Vec<_> {
+        let layout = &t.viewer.scene().layout;
+        layout.photos.iter().map(|p| (p.row, p.x, p.y)).collect()
+    };
+    let before = anchors(&test);
+    test.tap_control(Touch, GRID);
+    test.until("the grid", is_grid);
+    test.rest();
+    test.picture("grid");
+    // As wide as the window, from the top, and nothing moves.
+    let columns = |t: &Test| t.viewer.scene().layout.shape.unwrap().columns;
+    let wide = |t: &Test| {
+        let half = t.viewer.scene().layout.blocks[0].half[0];
+        2.0 * half * t.viewer.view().zoom
+    };
+    assert!((wide(&test) - 800.0).abs() < 1.0);
+    let all = columns(&test);
+    assert_eq!(all, 7);
+    let first = test.viewer.photo_position(0);
+    assert!(
+        first[0] < 120.0 && first[1] > 90.0 && first[1] < 300.0,
+        "{first:?}"
+    );
+    test.frame();
+    assert_eq!(test.viewer.photo_position(0), first);
+
+    // With Ctrl, the wheel makes photos larger, and the one below it stays in its line. Without
+    // it, it scrolls.
+    let control = |t: &mut Test, control: bool| {
+        t.input(Input::Modifiers {
+            shift: false,
+            control,
+        });
+    };
+    control(&mut test, true);
+    test.input(Input::Wheel(first, 1.0));
+    test.until("larger photos", |t| columns(t) < all);
+    test.rest();
+    control(&mut test, false);
+    assert!((wide(&test) - 800.0).abs() < 1.0);
+    let now = test.viewer.photo_position(0);
+    assert!((now[1] - first[1]).abs() < 40.0, "{first:?} {now:?}");
+    test.input(Input::Wheel(first, -1.0));
+    test.rest();
+    assert!(test.viewer.photo_position(0)[1] < now[1] - 50.0);
+    // Fingers can stop anywhere, and the grid fills the window again.
+    for _ in 0..12 {
+        test.input(Input::Magnify([400.0, 300.0], 0.93));
+        test.frame();
+    }
+    test.until("smaller photos", |t| columns(t) > all);
+    test.rest();
+    assert!((wide(&test) - 800.0).abs() < 1.0);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+
+    // A photo opens, where the button is not in the way. Then it is one of the grid again. The
+    // name of a group has the menu of the group.
+    let small = columns(&test);
+    let place = test.viewer.photo_position(0);
+    test.tap(Touch, place);
+    test.rest();
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    assert!(test.viewer.focused().is_some() && !test.there(GRID));
+    assert!(test.viewer.view().zoom > 400.0);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.viewer.focused().is_none() && columns(&test) == small);
+    assert!((wide(&test) - 800.0).abs() < 1.0);
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let layout = test.viewer.scene().layout.clone();
+    let last = layout.groups.len() - 1;
+    let [left, below, high] = layout.blocks[last].name;
+    let group = &layout.groups[last];
+    let place = [group.x + left + 0.2, group.y + below - high / 2.0];
+    let at = test.viewer.canvas_position(place);
+    test.menu(Touch, at);
+    test.rest();
+    assert!(test.there(913), "the menu of a group");
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+
+    // The cloud is as it was.
+    test.input(Input::Key(Key::Grid));
+    test.until("the cloud", |t| !is_grid(t));
+    test.rest();
+    assert_eq!(anchors(&test), before);
 }

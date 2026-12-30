@@ -103,7 +103,8 @@ impl Viewer {
                     let max = shared.preferences.settings.max_thumb.px() as f64;
                     // There is nothing sharper to wait for, so it fills the window at once.
                     let absent = self.scene.is_absent(index);
-                    if absent || self.focused == Some(index) && self.is_enlarged(index, max) {
+                    let whole = absent || self.scrolls();
+                    if whole || self.focused == Some(index) && self.is_enlarged(index, max) {
                         self.open_photo(Some(index));
                     } else {
                         self.enlarge(index, max);
@@ -120,7 +121,7 @@ impl Viewer {
     fn twist(&mut self, at: Point, by: f64) {
         /// In radians. Fingers that pinch turn by up to 20 degrees on the way.
         const CLEAR: f64 = 0.45;
-        if self.is_covered() {
+        if self.is_covered() || self.scrolls() {
             return;
         }
         if self.turns {
@@ -135,7 +136,7 @@ impl Viewer {
     /// With the key for it held, the mouse turns the view around the middle of the window.
     /// Returns whether it does.
     pub(super) fn begin_turning(&mut self, id: u64, at: Point) -> bool {
-        if !self.turn_key || self.is_covered() || self.sorter().is_some() {
+        if !self.turn_key || self.is_covered() || self.scrolls() || self.sorter().is_some() {
             return false;
         }
         self.close_menu();
@@ -327,6 +328,7 @@ impl Viewer {
         self.motion.shake(index, OPENED);
         self.focused = Some(index);
         self.selected = Some(index);
+        self.hold_grid();
         let photo = &self.scene.base[index];
         let size = [photo.width as f64, photo.height as f64];
         let [x, y] = self.motion.photo(&self.scene, index);
@@ -371,6 +373,9 @@ impl Viewer {
             return self.go_out();
         }
         (self.focused, self.selected) = (None, None);
+        if self.scene.layout.is_grid() {
+            return;
+        }
         // The innermost group that is not already as large as the window.
         let mut group = group_at(&self.scene, &self.motion, self.camera.to_canvas(at));
         while let Some(index) = group {

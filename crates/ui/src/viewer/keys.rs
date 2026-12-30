@@ -88,6 +88,10 @@ impl Viewer {
                     self.show_marked();
                 }
             }
+            Key::Plus | Key::Minus if self.scrolls() => {
+                self.close_menu();
+                self.step_grid(shared, center, key == Key::Plus);
+            }
             Key::Plus | Key::Minus => {
                 self.close_menu();
                 let by = if key == Key::Plus { 1.6 } else { 1.0 / 1.6 };
@@ -261,6 +265,8 @@ impl Viewer {
             _ if !self.is_main() => {}
             Key::Settings => self.toggle_settings(),
             Key::Timeline => self.toggle_timeline(shared),
+            Key::Grid if self.is_single() => {}
+            Key::Grid => self.toggle_grid(shared),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Import => self.open_importing(shared),
             Key::People if shared.preferences.people => self.open_people(shared, None),

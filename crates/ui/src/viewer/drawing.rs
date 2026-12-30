@@ -340,6 +340,10 @@ impl Viewer {
 
     /// Soft discs behind each group.
     pub(super) fn draw_groups(&mut self, shared: &mut Shared) {
+        if self.scene.layout.is_grid() {
+            // Their names are above them.
+            return;
+        }
         let theme = shared.theme();
         let ink = theme.ink;
         // The eye sees less of the same difference on a bright background.
@@ -813,10 +817,21 @@ impl Viewer {
         }
     }
 
+    /// The names of the groups. As on a map: from far away in the middle of a cloud and as large
+    /// as it allows, and above it once there is something to see inside. Of what fills the
+    /// window, whose own names are out of sight, all are in one line at the top.
     pub(super) fn draw_labels(&mut self, shared: &mut Shared) {
-        let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
+        let grid = self.scene.layout.is_grid();
+        let first = self.insets[0] + self.column(shared) + 12.0 * s;
+        // Below the buttons.
+        let line = self.insets[1] + 78.0 * s;
+        let middle = [size[0] / 2.0, size[1] / 2.0];
+        let [x, y] = self.camera.to_canvas(middle);
         let mut labels = Vec::new();
+        // How far away their names are from the middle of them, for all around the next one.
+        let mut around: Vec<(u32, f32)> = Vec::new();
+        let photo = self.camera.view.zoom as f32 / s;
         visit_groups(
             &self.scene,
             &self.motion,
@@ -824,57 +839,295 @@ impl Viewer {
             size,
             0.0,
             |index, at, radius| {
-                if radius < 34.0 * s {
+                if radius < if grid { 4.0 } else { 34.0 } * s {
                     return false;
                 }
-                if index > 0 && !self.scene.layout.groups[index as usize].alone {
-                    labels.push((index, at, radius));
+                let layout = &self.scene.layout;
+                let group = &layout.groups[index as usize];
+                if index == 0 || group.alone {
+                    return true;
                 }
+                while around.last().is_some_and(|(end, _)| *end <= index) {
+                    around.pop();
+                }
+                let shown = around.last().map_or(1.0, |(_, apart)| *apart);
+                let inner = (!grid && !layout.is_leaf(index)).then(|| {
+                    let all = layout.children(index);
+                    let largest = all.map(|i| layout.groups[i as usize].radius);
+                    (largest.fold(0.0, f64::max) / group.radius) as f32 * radius / s
+                });
+                let apart = if grid { 1.0 } else { apart(photo, inner) };
+                around.push((group.end, shown * apart));
+                let [gx, gy] = self.motion.group(index as usize);
+                let inside = match grid {
+                    true => layout.is_inside(index as usize, [x - gx, y - gy]),
+                    false => (middle[0] - at[0]).hypot(middle[1] - at[1]) < radius,
+                };
+                labels.push((index, at, radius, [shown, apart], inside));
                 true
             },
         );
         // Large groups first: they win where labels would overlap.
         labels.sort_by(|a, b| b.2.total_cmp(&a.2));
+        // Of all that is around the middle of the window, the outermost first.
+        let mut path: Vec<u32> = Vec::new();
+        labels.retain(|&(index, at, radius, [_, apart], inside)| {
+            let above = inside && apart > 0.5 && self.place_of(index, at, radius).2 < line;
+            if above {
+                path.push(index);
+            }
+            !above
+        });
         let mut occupied: Vec<Rect> = Vec::new();
-        for (index, at, radius) in labels {
+        if self.focused.is_none() && self.show.is_none() {
+            occupied.extend(self.draw_path(shared, path, [first, line]));
+        }
+        for (index, at, radius, [shown, apart], _) in labels {
             let group = &self.scene.layout.groups[index as usize];
+            let count = group.count.to_string();
+            let name = self.scene.labels[index as usize].clone();
+            let (place, height, y) = self.place_of(index, at, radius);
+            // From far away, in the middle.
+            if apart < 1.0 && shown > 0.0 {
+                let room = radius * 1.7;
+                let height = (radius * 0.34).clamp(LEAST_NAME * s, 46.0 * s);
+                let text = self.fit_name(shared, &name, &count, height, room);
+                let left = at[0] - text.width / 2.0;
+                self.draw_name(
+                    shared,
+                    index,
+                    &text,
+                    [left, at[1]],
+                    shown * (1.0 - apart),
+                    true,
+                );
+            }
+            let strength = shown * apart;
+            if y < 0.0 || y > size[1] || strength <= 0.0 {
+                continue;
+            }
+            let room = match place {
+                Some((_, [across, _])) => across,
+                None => radius * 2.4,
+            };
+            let text = self.fit_name(shared, &name, &count, height, room);
+            let left = match place {
+                // It stays in the window as long as something of the group is there.
+                Some(([left, _], [across, _])) => {
+                    let last = (left + across - text.width).max(left);
+                    first.clamp(left, last).round()
+                }
+                None => at[0] - text.width / 2.0,
+            };
+            let rect = Rect::new(left, y - height * 0.6, text.width, height * 1.2);
+            if occupied.iter().any(|other| other.overlaps(&rect)) {
+                continue;
+            }
+            self.draw_name(shared, index, &text, [left, y], strength, false);
+            if strength > 0.5 {
+                occupied.push(rect);
+            }
+        }
+    }
+
+    /// Where the name of a group begins and how much room it has, if it is in a grid, how high
+    /// it can be, and where the middle of it is above the group.
+    fn place_of(&self, index: u32, at: Point, radius: f32) -> (Option<Room>, f32, f32) {
+        let s = self.scale;
+        let Some(block) = self.scene.layout.blocks.get(index as usize) else {
             let height = (radius * 0.16).clamp(12.0 * s, 26.0 * s);
-            let y = at[1] - radius - height * 0.8;
-            if y < 0.0 || y > size[1] {
-                continue;
+            return (None, height, at[1] - radius - height * 0.8);
+        };
+        let [left, below, room] = block.name;
+        let [x, y] = self.motion.group(index as usize);
+        let zoom = self.camera.view.zoom;
+        let at = self.camera.to_window(x + left, y + below);
+        let room = [2.0 * block.half[0], room].map(|v| (v * zoom) as f32);
+        let height = (room[1] * 0.68).min(30.0 * s);
+        (Some((at, room)), height, at[1] - 0.8 * height)
+    }
+
+    /// The names of the groups in which the middle of the window is, as "2023 › August".
+    fn draw_path(
+        &mut self,
+        shared: &mut Shared,
+        path: Vec<u32>,
+        [first, y]: Point,
+    ) -> Option<Rect> {
+        let last = path.last()?;
+        let theme = shared.theme();
+        let (s, height) = (self.scale, 15.0 * self.scale);
+        let names: Vec<&str> = path
+            .iter()
+            .map(|index| self.scene.labels[*index as usize].as_str())
+            .collect();
+        let count = self.scene.layout.groups[*last as usize].count.to_string();
+        let end = self.size[0] - self.insets[2] - 12.0 * s;
+        let most = end - first - 28.0 * s;
+        let text = self.fit_name(shared, &names.join(" › "), &count, height, most);
+        let wide = text.width + 28.0 * s;
+        let left = ((first + end - wide) / 2.0).round();
+        let back = Rect::new(left, y - 15.0 * s, wide, 30.0 * s);
+        self.shapes
+            .rounded(back, 15.0 * s, alpha(theme.surface, 0.82));
+        self.draw_name(shared, *last, &text, [left + 14.0 * s, y], 1.0, false);
+        Some(back)
+    }
+
+    /// Makes a name smaller to fit, but never too small to be read, and then leaves out the
+    /// count, and cuts it at last.
+    fn fit_name(
+        &self,
+        shared: &mut Shared,
+        name: &str,
+        count: &str,
+        height: f32,
+        room: f32,
+    ) -> Name {
+        let text = &mut shared.text;
+        let least = height.min(LEAST_NAME * self.scale);
+        let mut made = |name: String, count: &str, height: f32| {
+            let mut wide = text.styled_width(&name, height, Style::Bold);
+            let mut width = wide;
+            if !count.is_empty() {
+                wide += height * 0.5;
+                width = wide + text.styled_width(count, height, Style::Italic);
             }
-            let count = group.count;
-            let name = &self.scene.labels[index as usize];
-            let count = count.to_string();
-            let wide = shared.text.styled_width(name, height, Style::Bold) + height * 0.5;
-            let width = wide + shared.text.styled_width(&count, height, Style::Italic);
-            let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
-            if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
-                continue;
+            let count = count.to_owned();
+            Name {
+                name,
+                count,
+                height,
+                wide,
+                width,
             }
-            // One of the user's own color has a thin outline, to be read on everything.
-            let own = color_of(&self.scene, index).map(|color| theme.readable(color));
-            let color = own.unwrap_or(alpha(theme.ink, 0.88));
-            let moving = shared.preferences.smooth;
-            let pieces = [
-                (name.as_str(), rect.x, Style::Bold),
-                (&count, rect.x + wide, Style::Italic),
-            ];
+        };
+        for count in [count, ""] {
+            let whole = made(name.to_owned(), count, height);
+            if whole.width <= room {
+                return whole;
+            }
+            let smaller = height * room / whole.width;
+            if smaller >= least {
+                return made(name.to_owned(), count, smaller);
+            }
+        }
+        // Bold letters are wider than those that it is measured with.
+        let cut = shared.text.fitted(name, least, room / 1.12);
+        let width = shared.text.styled_width(&cut, least, Style::Bold);
+        Name {
+            name: cut,
+            count: String::new(),
+            height: least,
+            wide: width,
+            width,
+        }
+    }
+
+    /// `at` is the left end, and the middle of its height. With an edge around the letters, it
+    /// can be read on photos.
+    fn draw_name(
+        &mut self,
+        shared: &mut Shared,
+        index: u32,
+        text: &Name,
+        [x, y]: Point,
+        strength: f32,
+        edge: bool,
+    ) {
+        let theme = shared.theme();
+        let height = text.height;
+        // One of the user's own color has a thin outline, to be read on everything.
+        let own = color_of(&self.scene, index).map(|color| theme.readable(color));
+        let faint = |color: Color| alpha(color, color[3] * strength);
+        let color = faint(own.unwrap_or(alpha(theme.ink, if edge { 1.0 } else { 0.88 })));
+        let moving = shared.preferences.smooth;
+        let pieces = [
+            (&text.name, x, Style::Bold),
+            (&text.count, x + text.wide, Style::Italic),
+        ];
+        // The edge of the second piece is not to cover the first one.
+        let share = if edge { 0.07 } else { 0.045 };
+        let (width, line) = ((share * height).max(1.0), faint(theme.text_outline()));
+        for outline in [true, false] {
             for (text, x, style) in pieces {
                 let shapes = &mut self.shapes;
-                let (width, line) = ((0.045 * height).max(1.0), theme.text_outline());
-                for step in (0..8).filter(|_| own.is_some()) {
-                    let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    let at = [x + width * cos, y + width * sin];
+                let steps = match outline {
+                    true if own.is_some() || edge => 8,
+                    true => 0,
+                    false => 1,
+                };
+                for step in 0..steps {
+                    let (at, color) = if outline {
+                        let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        ([x + width * cos, y + width * sin], line)
+                    } else {
+                        ([x, y], color)
+                    };
+                    let moving = moving || outline;
                     shared
                         .text
-                        .draw_styled(shapes, text, at, height, line, style, true);
+                        .draw_styled(shapes, text, at, height, color, style, moving);
                 }
-                shared
-                    .text
-                    .draw_styled(shapes, text, [x, y], height, color, style, moving);
             }
-            occupied.push(rect);
         }
+    }
+}
+
+/// Logical pixels from one photo to the next, between which the name of a group moves from the
+/// middle of its cloud to above it: there are only dots, and one can see what is on them.
+const SEEN: [f32; 2] = [11.0, 15.0];
+/// The same for a group around others: the radius of the largest one inside.
+const INSIDE: [f32; 2] = [46.0, 56.0];
+/// Logical pixels: smaller names cannot be read.
+const LEAST_NAME: f32 = 11.0;
+
+/// The lower left corner, and the width and height.
+type Room = (Point, [f32; 2]);
+
+/// Where the name of a cloud is: 0 in the middle of it, 1 above it. By the size of a photo, or
+/// of the largest group inside, whose own name is then in the middle of that.
+fn apart(photo: f32, inner: Option<f32>) -> f32 {
+    match inner {
+        None => smooth(photo, SEEN),
+        // As soon as the names of those inside can be read.
+        Some(radius) => smooth(radius, INSIDE),
+    }
+}
+
+/// From 0 to 1 between two values.
+fn smooth(value: f32, [from, to]: [f32; 2]) -> f32 {
+    let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The name of a group as it is drawn, and how many photos there are.
+struct Name {
+    name: String,
+    /// Empty if there is no room for it.
+    count: String,
+    height: f32,
+    /// Where the count begins, and where it ends.
+    wide: f32,
+    width: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_cloud_is_where_it_can_be_seen() {
+        // Dots, and then photos on which one can see something.
+        assert_eq!([8.0, 20.0].map(|photo| apart(photo, None)), [0.0, 1.0]);
+        // A year stays in the middle until its days have names, however large photos are.
+        assert_eq!(apart(20.0, Some(40.0)), 0.0);
+        assert_eq!(apart(5.0, Some(60.0)), 1.0);
+        // It never jumps from one to the other.
+        let steps = (0..=200).map(|i| apart(5.0 + i as f32 / 10.0, None));
+        let steps: Vec<f32> = steps.collect();
+        assert!(steps
+            .windows(2)
+            .all(|two| (0.0..0.1).contains(&(two[1] - two[0]))));
     }
 }

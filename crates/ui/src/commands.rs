@@ -62,6 +62,7 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("`", Key::Search),
     ("/", Key::Search),
     ("t", Key::Timeline),
+    ("v", Key::Grid),
     ("o", Key::AddFolder),
     ("Ctrl+i", Key::Import),
     ("Ctrl+r", Key::Rescan),

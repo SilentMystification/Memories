@@ -24,6 +24,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl 0"], "Fill the window with a photo"),
             (&["Drag", "Arrows"], "Move"),
             (&["Home"], "Show everything"),
+            (&["V"], "Grid or cloud"),
             (&["Alt drag"], "Turn the view, as two fingers do"),
             (&["Esc"], "Back out, close what is open"),
             (&["F", "F11"], "Full screen"),

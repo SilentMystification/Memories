@@ -65,7 +65,7 @@ ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 rten = { version = "0.28", default-features = false, features = ["onnx_format", "random"] }
 rten-tensor = "0.28"
-rusqlite = { version = "0.44", features = ["bundled", "functions"] }
+rusqlite = { version = "0.44", features = ["backup", "bundled", "functions"] }
 swash = "0.2"
 tauri-winrt-notification = "0.8"
 tempfile = "3"

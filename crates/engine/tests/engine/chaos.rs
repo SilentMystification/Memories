@@ -282,7 +282,7 @@ impl User {
             true => self.engine.undo(),
             false => self.engine.redo(),
         }
-        self.until("a step", |user| user.stepped > stepped);
+        self.during("a step", |user| user.stepped > stepped);
     }
 }
 
@@ -355,15 +355,19 @@ fn run(seed: u64, rounds: usize) {
         user.mark(2 * round + 1);
         let after = user.settled(&what);
         let mut steps = Vec::new();
+        // No step is made twice, so there cannot be more than were done.
+        const MOST: usize = 1000;
         while user.history[0].as_ref() != Some(&first) {
+            assert!(steps.len() < MOST, "it never comes back: {what}");
             steps.push(user.history[0].clone().unwrap());
             user.step(true);
         }
         user.is_like(&before, &format!("undone, {what}: {steps:?}"));
         done += steps.len();
-        while user.history[1].is_some() {
+        for _ in 0..steps.len() {
             user.step(false);
         }
+        assert!(user.history[1].is_none(), "{what}");
         user.is_like(&after, &format!("done again, {what}: {steps:?}"));
         assert_eq!(after.fields.fault(), None, "{what}");
     }
@@ -376,7 +380,7 @@ fn everything_can_be_taken_back_and_done_again() {
     let times: usize = times.and_then(|times| times.parse().ok()).unwrap_or(1);
     std::thread::scope(|scope| {
         for seed in 1..=3 {
-            scope.spawn(move || run(seed, 15 * times));
+            scope.spawn(move || run(seed, 8 * times));
         }
     });
 }

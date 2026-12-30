@@ -2465,7 +2465,10 @@ mod named {
         let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
         (notices.cards[0].visible, notices.cards[0].rect) = (true, rect);
         let mut hand = Interaction::default();
-        while notices.cards[0].left > FADING / 2.0 {
+        for _ in 0..1000 {
+            if notices.cards[0].left <= FADING / 2.0 {
+                break;
+            }
             notices.used();
             notices.update(0.05, &hand);
         }

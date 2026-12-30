@@ -157,7 +157,11 @@ fn bob(seed: u32, time: f64) -> [f64; 3] {
 }
 
 fn share(scene: &Scene) -> f64 {
-    liveliness(scene.spacing as f64 / 100.0)
+    match scene.layout.is_grid() {
+        // Nothing drifts or leans there.
+        true => 0.0,
+        false => liveliness(scene.spacing as f64 / 100.0),
+    }
 }
 
 /// A photo that answers to the user.
@@ -462,7 +466,11 @@ impl Motion {
                 None => (1.0, [group.x, group.y]),
             };
             // The outermost one is as large as the window.
-            let part = if group.depth == 0 { 0.2 } else { 1.0 };
+            let part = match group.depth {
+                _ if scene.layout.is_grid() => 0.0,
+                0 => 0.2,
+                _ => 1.0,
+            };
             let drift = group_drift(group.name, clocks[0]);
             let [dx, dy] = drift.map(|v| v * group.radius * scale * part);
             self.groups.push([x + dx, y + dy]);

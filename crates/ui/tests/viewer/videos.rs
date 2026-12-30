@@ -202,20 +202,28 @@ fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
         let [x, y] = t.viewer.photo_position(films[1]);
         (60.0..740.0).contains(&x) && (100.0..500.0).contains(&y)
     };
-    while !seen(&test) {
+    for _ in 0..40 {
+        if seen(&test) {
+            break;
+        }
         test.input(Input::Wheel([400.0, 300.0], -1.0));
         frames(&mut test, 30);
     }
+    assert!(seen(&test));
     assert_eq!(test.viewer.videos(), 1, "it goes on");
     let longest = |t: &Test, i: usize| {
         let base = &t.viewer.scene().base[films[i]];
         base.width.max(base.height) as f64 * t.viewer.view().zoom
     };
-    while longest(&test, 1) < 310.0 {
+    for _ in 0..40 {
+        if longest(&test, 1) >= 310.0 {
+            break;
+        }
         let at = test.viewer.photo_position(films[1]);
         test.input(Input::Wheel(at, 1.0));
         frames(&mut test, 30);
     }
+    assert!(longest(&test, 1) >= 310.0);
     let [x, y] = test.viewer.photo_position(films[0]);
     let away = longest(&test, 0) as f32 * 0.7;
     let out = x < -away || y < -away || x > 800.0 + away || y > 600.0 + away;

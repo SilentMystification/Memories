@@ -16,6 +16,7 @@ mod asking;
 mod choosing_in_menu;
 mod controls;
 mod drawing;
+mod grid;
 mod history;
 mod keys;
 mod shows;
@@ -59,7 +60,7 @@ use crate::terms::Terms;
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
-use crate::toolbar::{column, Tool, Toolbar};
+use crate::toolbar::{self, column, Tool, Toolbar, GRID, TIMELINE};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
@@ -453,6 +454,7 @@ pub struct Viewer {
     film_opened: Option<PhotoId>,
     /// Labels in the corners of that photo.
     corners: Vec<Rect>,
+    grid: grid::GridView,
     cursor: Point,
 
     scene: Arc<Scene>,
@@ -626,6 +628,7 @@ impl Viewer {
             others: Vec::new(),
             film_opened: None,
             corners: Vec::new(),
+            grid: Default::default(),
             cursor: [size[0] / 2.0, size[1] / 2.0],
             scene: Default::default(),
             placed: false,
@@ -954,7 +957,14 @@ impl Viewer {
         if !Arc::ptr_eq(&self.scene.base, &scene.base) {
             self.base.set_scene(&shared.gpu, &scene);
         }
-        self.camera.extent = scene.layout.groups.first().map_or(1.0, |g| g.radius);
+        // From the cloud to the grid or back. What was in the middle stays there.
+        let changed = scene.layout.is_grid() != self.scene.layout.is_grid();
+        // The same in a grid, for the photo below the fingers that changed its size.
+        let kept = changed || self.scene.layout.is_grid();
+        let pivot = self.grid.pivot.take();
+        let middle = (kept && !all_shown && self.focused.is_none())
+            .then(|| pivot.or_else(|| self.pivot(self.size.map(|side| side / 2.0))));
+        self.camera.extent = scene.layout.extent();
         // Keep the photo that was opened, wherever it is now.
         let find = |(photo, group): (PhotoId, Option<u64>)| {
             let places = |photo: PhotoId| {
@@ -974,6 +984,8 @@ impl Viewer {
         let place = |photo: PhotoId| find((photo, None));
         self.screen.follow(place);
         self.others.retain_mut(|own| own.follow(place));
+        let middle = middle.flatten();
+        let middle = middle.and_then(|(photo, at)| Some((find(photo)?, at)));
         self.focused = focused.and_then(find);
         self.selected = selected.and_then(find);
         let old = &self.scene;
@@ -1028,6 +1040,8 @@ impl Viewer {
             sorter.follow(&self.scene);
         }
         self.motion.place(&self.scene);
+        self.hold_grid();
+        let grid = self.scene.layout.is_grid();
         if self.scene.base.is_empty() {
             // What is found next comes from where the view is.
             self.placed &= !self.scene.search.is_empty();
@@ -1048,11 +1062,31 @@ impl Viewer {
             self.placed = true;
         } else if regrouped {
             self.open_photo(self.focused);
-        } else if let (true, Some(index), Some([x, y])) = (respaced, self.focused, open_at) {
+        } else if let (true, Some(index), Some([x, y])) =
+            (respaced || changed || grid, self.focused, open_at)
+        {
             // It stays where it is in the window, and the others move.
             let [new_x, new_y] = self.motion.photo(&self.scene, index);
             self.camera.follow(1.0, [new_x - x, new_y - y]);
-        } else if respaced && all_shown {
+        } else if self.focused.is_none() && grid {
+            // Its rows are other ones, but what was looked at is still there.
+            match middle {
+                Some((index, at)) => {
+                    let [_, y] = self.motion.photo(&self.scene, index);
+                    self.camera.scroll_to(y, at[1]);
+                }
+                None => self.camera.show_all(),
+            }
+            self.camera.jump();
+            self.camera.turn_upright();
+            self.seen = self.camera.view;
+        } else if let (true, Some((index, _))) = (changed, middle) {
+            let [x, y] = self.motion.photo(&self.scene, index);
+            let zoom = self.camera.target().zoom;
+            self.camera.fly_view(crate::camera::View { x, y, zoom });
+            self.camera.jump();
+            self.seen = self.camera.view;
+        } else if respaced && all_shown || changed {
             self.camera.show_all();
         } else if respaced {
             // The same part of the library stays in the middle.
@@ -1367,6 +1401,8 @@ impl Viewer {
                     self.help.drawer.scroll_by(-notches * 60.0 * self.scale);
                 } else if self.over_arrivals(at) {
                     self.arrivals.drawer.scroll_by(-notches * 60.0 * self.scale);
+                } else if self.scrolls() && !self.is_covered() && !self.strip {
+                    self.wheel_in_grid(shared, at, notches);
                 } else {
                     self.wheel(at, 1.25f32.powf(notches), time);
                 }
@@ -1492,6 +1528,9 @@ impl Viewer {
 
     /// Fingers are followed exactly, until one of the stops of the photo below them.
     fn pinch(&mut self, at: Point, factor: f32, time: f64) {
+        if self.scrolls() {
+            return self.pinch_grid(at, factor);
+        }
         self.close_menu();
         let zoom = self.camera.target().zoom;
         let lets = match self.gestures.count() > 1 {
@@ -1610,8 +1649,12 @@ impl Viewer {
             pixels: self.scene.photo_size(0).0 as f64,
         });
         let column = self.column(shared);
-        self.camera.set_column(column, self.focused.is_some());
+        let grid = self.scene.layout.is_grid();
+        self.camera
+            .set_column(column, grid || self.focused.is_some());
+        self.hold_grid();
         let mut busy = self.while_fitting(|camera| camera.update(seconds));
+        self.keep_grid(shared, busy);
         busy |= self.arriving.is_some();
         let moving = busy;
         self.library.open = self.is_main()
@@ -1737,7 +1780,10 @@ impl Viewer {
         let waiting = self.picker.is_some() || self.show.is_some() || self.typing.is_some();
         let waiting = waiting || wanted;
         // Zoomed out by hand: it is one of many again, and only selected.
-        if !self.is_single() && self.camera.target().zoom < self.opened_zoom / 3.0 {
+        if !self.is_single()
+            && !(grid && !self.gestures.is_active())
+            && self.camera.target().zoom < self.opened_zoom / 3.0
+        {
             self.focused = None;
         }
         // Nothing moves away from a finger. It goes on during a zoom, because it would be seen
@@ -1748,8 +1794,8 @@ impl Viewer {
         let steady = steady.filter(|index| *index < self.scene.base.len());
         let steady = steady.or_else(|| self.looked_at());
         let open_at = steady.map(|i| self.motion.photo(&self.scene, i));
-        self.motion.calm = !shared.preferences.moves();
-        self.motion.breathing = shared.preferences.breathes();
+        self.motion.calm = grid || !shared.preferences.moves();
+        self.motion.breathing = !grid && shared.preferences.breathes();
         let drifting =
             self.motion
                 .update(&self.scene, &self.camera, self.scale, seconds, held, steady);

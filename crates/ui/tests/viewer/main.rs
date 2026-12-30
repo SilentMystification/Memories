@@ -25,6 +25,7 @@ use people::*;
 use sorting::*;
 use timeline::*;
 
+use memories_catalog::Catalog;
 use memories_engine::{fields, Criterion, Engine, GpuImport, Original, Release, Track, Update};
 use memories_gpu::{wgpu, Gpu};
 use memories_lightroom::sample::Sample;
@@ -35,9 +36,10 @@ use memories_ui::{
     Absence, Action, Fonts, Input, Key, Layer, More, Next, Point, PointerKind, Shared, Viewer,
     TYPING_REST,
 };
-use std::path::Path;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use PointerKind::{Mouse, Touch};
 
 /// Identifiers from viewer.rs and panel.rs.
@@ -86,10 +88,29 @@ fn wait_for_news() {
     });
 }
 
-/// Nothing takes that long, however slow the computer is. Only to end a test that hangs.
-const HANGS: Duration = Duration::from_secs(300);
+/// Nothing takes that long, however slow or busy the computer is. Only to end a test that hangs,
+/// and to say where.
+const HANGS: Duration = Duration::from_secs(match option_env!("CI") {
+    Some(_) => 300,
+    None => 50,
+});
 /// With all work done, what a test waits for does not come any more.
-const AT_REST: Duration = Duration::from_secs(20);
+const AT_REST: Duration = Duration::from_secs(3);
+
+thread_local! {
+    /// When the test of this thread began its latest library. With one thread for all tests, it
+    /// is the same thread for all of them.
+    static BEGAN: Cell<Instant> = Cell::new(Instant::now());
+}
+
+/// Everything that a test does draws frames, so this ends any test that never comes to an end.
+fn has_time_left() {
+    let long = BEGAN.get().elapsed() >= HANGS;
+    assert!(
+        !long,
+        "this test has no end, or waits for what does not come"
+    );
+}
 
 struct Test {
     photos: std::path::PathBuf,
@@ -132,6 +153,60 @@ impl memories_engine::Bin for Folder {
     }
 }
 
+/// The file of the library in its folder.
+const CATALOG: &str = "catalog.db";
+
+/// All files of a library with nine photos, and of these photos, as the first test made them.
+fn finished_library() -> &'static [(PathBuf, Vec<u8>, SystemTime)] {
+    static FILES: std::sync::OnceLock<Vec<(PathBuf, Vec<u8>, SystemTime)>> =
+        std::sync::OnceLock::new();
+    FILES.get_or_init(|| {
+        let write = |photos: &Path| {
+            for seed in 0..9 {
+                let spec = JpegSpec {
+                    width: 900,
+                    height: 600,
+                    seed,
+                    ..Default::default()
+                };
+                let path = photos.join(format!("{seed}.jpg"));
+                std::fs::write(&path, jpeg(&spec)).unwrap();
+                // One after the other. Otherwise their order would be that in which the threads
+                // are done with them.
+                let taken = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000 + seed);
+                let file = std::fs::File::options().write(true).open(path).unwrap();
+                file.set_modified(taken).unwrap();
+            }
+        };
+        let start =
+            |dir: &Path| Engine::undisturbed(dir.join("data"), GpuImport::Off, None, waker());
+        let test = Test::with_photos(UNSEEN, 9, write, start).expect("a pretended card");
+        let Test {
+            shared,
+            viewer,
+            _dir: dir,
+            ..
+        } = test;
+        // Everything is on the disk once the engine is gone.
+        drop((viewer, shared));
+        let mut files = Vec::new();
+        let mut folders = vec![dir.path().to_owned()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let modified = path.metadata().unwrap().modified().unwrap();
+                let name = path.strip_prefix(dir.path()).unwrap().to_owned();
+                files.push((name, std::fs::read(&path).unwrap(), modified));
+            }
+        }
+        files
+    })
+}
+
 impl Test {
     /// For tests that do not look at the pixels.
     fn new() -> Option<Self> {
@@ -155,33 +230,44 @@ impl Test {
         Self::with(pixels, false)
     }
 
+    /// With nine photos that were imported before. They are only imported once, by the first
+    /// test, and every other one begins with a copy of that library.
     fn with(pixels: [u32; 2], binned: bool) -> Option<Self> {
-        let write = |photos: &Path| {
-            static FILES: std::sync::OnceLock<Vec<Vec<u8>>> = std::sync::OnceLock::new();
-            let files = FILES.get_or_init(|| {
-                let spec = |seed| JpegSpec {
-                    width: 900,
-                    height: 600,
-                    seed,
-                    ..Default::default()
-                };
-                (0..9).map(|seed| jpeg(&spec(seed))).collect()
-            });
-            for (seed, file) in files.iter().enumerate() {
-                std::fs::write(photos.join(format!("{seed}.jpg")), file).unwrap();
-            }
-        };
-        Self::with_photos(pixels, 9, write, move |dir| {
-            let data = dir.join("data");
-            if !binned {
-                return Engine::undisturbed(data, GpuImport::Off, None, waker());
-            }
+        let gpu = Self::graphics(pixels)?;
+        let dir = tempfile::tempdir().unwrap();
+        for (path, bytes, modified) in finished_library() {
+            let path = dir.path().join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let mut file = std::fs::File::create(path).unwrap();
+            std::io::Write::write_all(&mut file, bytes).unwrap();
+            file.set_modified(*modified).unwrap();
+        }
+        let data = dir.path().join("data");
+        let catalog = Catalog::open(&data.join(CATALOG)).unwrap();
+        let folder = catalog.snapshot().folders[0].id;
+        let moved = catalog.move_folder(folder, dir.path().join("photos"));
+        moved.wait().unwrap();
+        drop(catalog);
+        let engine = if binned {
             // Never the one of this computer.
-            let bin = dir.join("bin");
+            let bin = dir.path().join("bin");
             std::fs::create_dir(&bin).unwrap();
             let bin: memories_engine::OpenBin = Arc::new(move || Ok(Box::new(Folder(bin.clone()))));
             Engine::with_bin(data, GpuImport::Off, bin, waker())
-        })
+        } else {
+            Engine::undisturbed(data, GpuImport::Off, None, waker())
+        };
+        let mut test = Self::made(gpu, pixels, dir, engine);
+        test.until("the library", |t| t.viewer.scene().base.len() == 9);
+        test.come_to_rest(9);
+        Some(test)
+    }
+
+    fn graphics(pixels: [u32; 2]) -> Option<Gpu> {
+        match pixels == SIZE {
+            true => Gpu::for_test(),
+            false => Gpu::pretend(),
+        }
     }
 
     /// `write` makes so many photos in a folder.
@@ -201,14 +287,34 @@ impl Test {
         write: impl Fn(&Path),
         start: impl Fn(&Path) -> Engine,
     ) -> Option<Self> {
-        let gpu = match pixels == SIZE {
-            true => Gpu::for_test()?,
-            false => Gpu::pretend()?,
-        };
+        let gpu = Self::graphics(pixels)?;
         let dir = tempfile::tempdir().unwrap();
         let photos = dir.path().join("photos");
         std::fs::create_dir(&photos).unwrap();
         write(&photos);
+        let engine = start(dir.path());
+        engine.add_folder(photos);
+        let mut test = Self::made(gpu, pixels, dir, engine);
+        test.until("import", |t| {
+            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == shown
+        });
+        // The notice about the result comes, and is not needed.
+        test.step = 0.2;
+        if count > 0 {
+            let title = format!("{count} photos added");
+            test.until("notice", |t| t.titles() == [title.as_str()]);
+        }
+        test.shared.dismiss_notices();
+        test.come_to_rest(shown);
+        Some(test)
+    }
+
+    fn made(gpu: Gpu, pixels: [u32; 2], dir: tempfile::TempDir, engine: Engine) -> Self {
+        // Looking for them takes as long as many a test.
+        static FONTS: std::sync::OnceLock<Fonts> = std::sync::OnceLock::new();
+        Engine::hurry();
+        BEGAN.set(Instant::now());
+        let photos = dir.path().join("photos");
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: None,
             size: wgpu::Extent3d {
@@ -224,17 +330,14 @@ impl Test {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        Engine::hurry();
-        let engine = start(dir.path());
-        engine.add_folder(photos.clone());
         let size = SIZE.map(|side| side as f32);
         let mut shared = Shared::new(gpu.clone(), engine, texture.format());
-        shared.set_fonts(Fonts::load(""));
+        shared.set_fonts(FONTS.get_or_init(|| Fonts::load("")).clone());
         // Where photos go unless a test says else. Never into the folder of the sources.
         shared.set_usual_library(dir.path().join("library"));
         shared.any_space = true;
         let viewer = Viewer::new(&shared, size, 1.0);
-        let mut test = Self {
+        Self {
             photos,
             shared,
             viewer,
@@ -246,31 +349,23 @@ impl Test {
             // end of the import, and the notice comes with fewer photos.
             step: 1.0 / 1000.0,
             _dir: dir,
-        };
-        test.until("import", |t| {
-            t.shared.progress().thumbs_done == count && t.viewer.scene().base.len() == shown
-        });
-        // The notice about the result comes, and is not needed.
-        test.step = 0.2;
-        if count > 0 {
-            let title = format!("{count} photos added");
-            test.until("notice", |t| t.titles() == [title.as_str()]);
         }
-        test.shared.dismiss_notices();
-        test.step = 1.0 / 60.0;
+    }
+
+    /// Until the photos stay where they are and have pictures.
+    fn come_to_rest(&mut self, shown: usize) {
         // New photos still move for some seconds, which pass here in few frames.
-        test.step = 0.2;
+        self.step = 0.2;
         (0..50).for_each(|_| {
-            test.frame();
+            self.frame();
         });
-        test.step = 1.0 / 60.0;
+        self.step = 1.0 / 60.0;
         // The thumbnails come from the threads of the engine.
-        test.until("thumbnails", |t| {
+        self.until("thumbnails", |t| {
             t.shared.progress().is_idle()
                 && (0..shown).all(|i| !matches!(t.viewer.layers(i)[..], [(Layer::Tiny, _)]))
         });
-        test.rest();
-        Some(test)
+        self.rest();
     }
 
     /// Saves what is drawn, for somebody who wants to see it.
@@ -297,6 +392,7 @@ impl Test {
     }
 
     fn frame(&mut self) -> bool {
+        has_time_left();
         self.now += self.step;
         let view = self.texture.create_view(&Default::default());
         let mut all: Vec<&mut Viewer> = self.windows.iter_mut().collect();

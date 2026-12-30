@@ -183,11 +183,15 @@ fn a_slideshow_is_controlled_with_fingers_mouse_and_keys() {
     let mut seen = vec![first];
     test.input(Input::Key(Key::Right));
     test.rest();
-    while test.viewer.slide() != Some(first) {
+    for _ in 0..9 {
+        if test.viewer.slide() == Some(first) {
+            break;
+        }
         seen.extend(test.viewer.slide());
         test.input(Input::Key(Key::Right));
         test.rest();
     }
+    assert_eq!(test.viewer.slide(), Some(first));
     seen.sort();
     seen.dedup();
     assert_eq!(seen.len(), 9);

@@ -241,7 +241,7 @@ impl More {
 }
 
 /// Finding and loading them reads the disk, so do it off the UI thread.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Fonts {
     /// The interface font, then those for characters it lacks.
     fonts: Vec<Font>,

@@ -80,8 +80,8 @@ pub use memories_catalog::{
 };
 pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
 pub use memories_cluster::{
-    liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
-    MOST_CRITERIA, ROCKING, TILT,
+    liveliness, tilt, Block, Criterion, Group, Layout, Level, Placed, Shape, DRIFT, GROUP_DRIFT,
+    MAX_LEVELS, MOST_CRITERIA, ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
@@ -210,6 +210,8 @@ pub struct Preferences {
     /// Distance between photos in percent of the usual one. One of
     /// [`Preferences::SPACINGS`].
     pub spacing: u8,
+    /// Photos are in rows and columns, and not in a cloud.
+    pub grid: bool,
     /// Looking for faces keeps at most this share of the processors busy, in percent.
     pub processor_limit: u8,
     /// And recognition lets a graphics card work at most this share of the time.
@@ -372,6 +374,7 @@ impl Default for Preferences {
             settings: Settings::default(),
             criteria: vec![Criterion::Year, Criterion::Day],
             spacing: 100,
+            grid: false,
             processor_limit: 90,
             card_limit: 90,
             theme: "Midnight".into(),
@@ -740,8 +743,8 @@ impl Engine {
         memories_online::forbid();
     }
 
-    /// For tests that wait for a drive, a camera or a changed folder: every engine of this
-    /// process looks for them ten times as often.
+    /// For tests: every engine of this process looks for drives, cameras and changed folders,
+    /// arranges photos and reports much more often. Each test calls it, so all have the same.
     pub fn hurry() {
         coordinator::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -1246,6 +1249,11 @@ impl Engine {
     pub fn open_view(&self, id: ViewId, view: View) {
         debug_assert_ne!(id, MAIN_VIEW);
         self.send(Command::OpenView(id, view));
+    }
+
+    /// How many photos are in a row of the grid of a window. It gets a new scene.
+    pub fn shape_grid(&self, id: ViewId, shape: Shape) {
+        self.send(Command::ShapeGrid(id, shape));
     }
 
     pub fn close_view(&self, id: ViewId) {

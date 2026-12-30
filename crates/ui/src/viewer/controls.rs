@@ -44,7 +44,6 @@ impl Viewer {
             Tool::Review => self.open_review(shared, None),
             Tool::Resolve => self.open_resolving(),
             Tool::Help => self.toggle_help(),
-            Tool::Timeline => self.toggle_timeline(shared),
             Tool::Settings => self.toggle_settings(),
             Tool::More(at) => {
                 self.close_panels();
@@ -426,7 +425,6 @@ impl Viewer {
             minus: self.choosing.minus,
             grown: ease(self.ways_shown),
             people: shared.preferences.people,
-            timeline: has_timeline && strip > 0.0,
             help: self.help.is_open(),
             search: Some(self.scene.search.trim()).filter(|text| main && !text.is_empty()),
             found: self.scene.layout.groups.first().map_or(0, |all| all.count),
@@ -598,6 +596,8 @@ impl Viewer {
         let mut original = None;
         let mut edit = None;
         let mut turn_back = false;
+        let (mut regrid, mut retime) = (false, false);
+        let grid = shared.preferences.grid;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
             let area = Rect::new(left, top, w - left - right, last - top);
@@ -605,8 +605,14 @@ impl Viewer {
             taken.extend(self.overlay);
             taken.extend(lines);
             taken.push(self.library.rect());
-            // In the lower right corner: what can be done with the open photo, and the compass as
-            // long as the view is turned.
+            // In the lower right corner: what changes how the library looks, what can be done with
+            // the open photo, and the compass as long as the view is turned. From there they go up
+            // in a high window, and to the left in a wide one.
+            let tall = h > w;
+            let next = |corner: &mut Rect| match tall {
+                true => corner.y -= target + 8.0 * s,
+                false => corner.x -= target + 8.0 * s,
+            };
             let side = self.panel.rect([w, h], s).x.min(w - right) - margin - target;
             let up = if crowded { 48.0 * s } else { 0.0 }
                 + self.library.lift([side, side + target], 8.0 * s);
@@ -617,7 +623,27 @@ impl Viewer {
                         edit = editable;
                     }
                     taken.push(corner);
-                    corner.y -= target + 8.0 * s;
+                    next(&mut corner);
+                }
+                // Not in front of an open photo.
+                if !empty && !single && self.focused.is_none() && self.show.is_none() {
+                    let icon = if grid { Icon::Cloud } else { Icon::Grid };
+                    regrid = ui
+                        .called(&toolbar::named(GRID))
+                        .icon_button(GRID, corner, icon);
+                    taken.push(corner);
+                    next(&mut corner);
+                    if main {
+                        let name = toolbar::named(TIMELINE);
+                        retime = ui
+                            .called(&name)
+                            .icon_button(TIMELINE, corner, Icon::Timeline);
+                        if has_timeline {
+                            ui.outline(corner);
+                        }
+                        taken.push(corner);
+                        next(&mut corner);
+                    }
                 }
                 if turn != 0.0 {
                     turn_back = ui.turning_button(TURN_BACK, corner, Icon::Compass, turn);
@@ -764,6 +790,12 @@ impl Viewer {
         }
         if let Some(index) = edit {
             self.open_editor(shared, index);
+        }
+        if retime {
+            self.toggle_timeline(shared);
+        }
+        if regrid {
+            self.toggle_grid(shared);
         }
         if turn_back {
             self.turn_upright();

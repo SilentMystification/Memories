@@ -113,7 +113,7 @@ fn photos_are_sorted_quickly_with_keys_fingers_and_mouse() {
     assert_eq!(test.now(), photo, "only back to all of it");
 
     // To the end, where it says what there is, and through the rest.
-    while test.viewer.sorting().is_some() {
+    for _ in 0..9 {
         test.input(Input::Key(Key::Right));
     }
     test.rest();
@@ -125,7 +125,10 @@ fn photos_are_sorted_quickly_with_keys_fingers_and_mouse() {
     assert_eq!(title, "Picked");
     test.tap_control(Mouse, SORT_OTHERS);
     let mut open = 0;
-    while let Some(photo) = test.viewer.sorting() {
+    for _ in 0..9 {
+        let Some(photo) = test.viewer.sorting() else {
+            break;
+        };
         assert_eq!(test.mark(photo).picked, None);
         test.input(Input::Key(Key::Flag(false)));
         open += 1;
@@ -195,7 +198,10 @@ fn photos_are_sorted_into_groups_by_number() {
     test.menu(Touch, at);
     test.tap_control(Touch, MENU_SORT);
     let mut seen = Vec::new();
-    while let Some(photo) = test.viewer.sorting() {
+    for _ in 0..9 {
+        let Some(photo) = test.viewer.sorting() else {
+            break;
+        };
         seen.push(photo);
         test.input(Input::Key(Key::Right));
     }

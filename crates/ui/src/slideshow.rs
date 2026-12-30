@@ -516,6 +516,7 @@ mod tests {
         assert_eq!(own.slides().len(), 2, "both during the change");
         let mut both = Vec::new();
         while own.before.is_some() {
+            assert!(both.len() < 1000);
             both.push(own.slides().iter().map(|slide| slide.opacity).collect());
             own.update(0.05, true, true, false);
         }

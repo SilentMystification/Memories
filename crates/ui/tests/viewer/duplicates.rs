@@ -13,7 +13,7 @@ impl Test {
         // They can only be compared once they were read.
         test.until("copies", |t| {
             let known = t.viewer.scene().snapshot.photos.len() == 12;
-            known && t.shared.progress().thumbs_done == 12 && t.shared.progress().is_idle()
+            known && t.shared.progress().is_idle()
         });
         test.input(Input::Key(Key::FindDuplicates));
         test.until("duplicates", |t| t.viewer.scene().duplicates);

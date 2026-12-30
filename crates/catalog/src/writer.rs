@@ -262,12 +262,66 @@ pub(crate) struct Writer {
     pub(crate) changed: bool,
 }
 
+/// Fills a file that is still empty with the tables of a library. They are made in memory and
+/// written at once: all the steps that led to this format would be as many writes to the disk.
+fn create(db: &mut Connection) -> Result<(), Error> {
+    static EMPTY: Mutex<Option<Connection>> = Mutex::new(None);
+    let known: i64 = db.query_row("SELECT COUNT(*) FROM sqlite_schema", [], |r| r.get(0))?;
+    if known > 0 {
+        // Copying replaces everything, and this belongs to something else.
+        return Err(Error::Database("the file is not a library".into()));
+    }
+    let mut empty = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+    if empty.is_none() {
+        let new = Connection::open_in_memory()?;
+        make_tables(&new)?;
+        *empty = Some(new);
+    }
+    if let Some(empty) = &*empty {
+        let copy = rusqlite::backup::Backup::new(empty, db)?;
+        copy.run_to_completion(i32::MAX, Duration::ZERO, None)?;
+    }
+    Ok(())
+}
+
+fn make_tables(db: &Connection) -> Result<(), Error> {
+    db.pragma_update(None, "foreign_keys", true)?;
+    db.execute_batch(&format!(
+        "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = 12; COMMIT;",
+        fields::SCHEMA,
+        fields::KEYWORDS,
+        fields::FLAGS,
+        sources::SCHEMA
+    ))?;
+    graph::upgrade(db)?;
+    clocks::upgrade(db)?;
+    read_again(db)?;
+    add_durations(db)?;
+    shrink_slots(db)?;
+    edits::upgrade(db)?;
+    imports::upgrade(db)?;
+    facts::upgrade(db)?;
+    fields::add_colors(db)?;
+    pairs::upgrade(db)?;
+    shots::upgrade(db)?;
+    texts::upgrade(db)?;
+    unions::upgrade(db)?;
+    unions::keep_holders(db)?;
+    faces::upgrade(db)?;
+    edits::colored_edges(db)?;
+    imports::add_ends(db)?;
+    origins::upgrade(db)?;
+    serials::upgrade(db)?;
+    created::upgrade(db)?;
+    Ok(())
+}
+
 impl Catalog {
     /// The format that this version writes.
     pub const FORMAT: i64 = FORMAT;
 
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let db = Connection::open(path)?;
+        let mut db = Connection::open(path)?;
         db.busy_timeout(Duration::from_secs(5))?;
         db.pragma_update(None, "journal_mode", "WAL")?;
         // With WAL this can lose the last commits in a power cut, but cannot
@@ -277,33 +331,7 @@ impl Catalog {
         let format: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match format {
             0 => {
-                db.execute_batch(&format!(
-                    "BEGIN; {SCHEMA} {} {} {} {} {PLACES} PRAGMA user_version = 12; COMMIT;",
-                    fields::SCHEMA,
-                    fields::KEYWORDS,
-                    fields::FLAGS,
-                    sources::SCHEMA
-                ))?;
-                graph::upgrade(&db)?;
-                clocks::upgrade(&db)?;
-                read_again(&db)?;
-                add_durations(&db)?;
-                shrink_slots(&db)?;
-                edits::upgrade(&db)?;
-                imports::upgrade(&db)?;
-                facts::upgrade(&db)?;
-                fields::add_colors(&db)?;
-                pairs::upgrade(&db)?;
-                shots::upgrade(&db)?;
-                texts::upgrade(&db)?;
-                unions::upgrade(&db)?;
-                unions::keep_holders(&db)?;
-                faces::upgrade(&db)?;
-                edits::colored_edges(&db)?;
-                imports::add_ends(&db)?;
-                origins::upgrade(&db)?;
-                serials::upgrade(&db)?;
-                created::upgrade(&db)?;
+                create(&mut db)?;
             }
             1..FORMAT => {
                 let steps = [

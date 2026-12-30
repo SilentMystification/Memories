@@ -9,9 +9,15 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta shows the button for the map on phones again. It also corrects menus and other screens in portrait mode.
+This beta adds a grid as a second way to show the library. The names of groups are easier to see from all distances.
 
 ## Features
+- From far away, the name of a group is in the middle of its cloud.
+- If the name of a group is out of sight, a line at the top shows it.
+- Buttons for the view, such as the timeline, are now at the bottom right.
+- A button at the bottom right, or the V key, changes between the cloud and a grid.
+- The grid is as wide as the window, and you scroll it. Pinch, or use Ctrl and the wheel, to change the size.
+- In the grid, each group starts on a new line below its name.
 - In a window that is higher than wide, the buttons are in a column at the left.
 - The column becomes faint in front of an open photo. Groups stay beside it.
 - Phones in portrait mode also show the buttons for the slideshow, the map and quick sorting.

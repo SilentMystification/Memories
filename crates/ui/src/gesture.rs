@@ -77,6 +77,8 @@ pub enum Key {
     Invert,
     /// Shows or hides the bar with all months.
     Timeline,
+    /// From the cloud to the grid, or back.
+    Grid,
     /// Turns a photo by a quarter, clockwise with `true`.
     Turn(bool),
     /// Begins or ends a slideshow.

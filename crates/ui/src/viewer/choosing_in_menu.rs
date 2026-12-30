@@ -372,6 +372,9 @@ impl Viewer {
     }
 
     pub(super) fn show_group(&mut self, index: u32) {
+        if self.scene.layout.is_grid() {
+            return self.show_group_in_grid(index as usize);
+        }
         let group = &self.scene.layout.groups[index as usize];
         let ([x, y], size) = (self.motion.group(index as usize), group.radius * 2.1);
         self.camera.fly_to_round(x, y, size);
@@ -380,6 +383,7 @@ impl Viewer {
     pub(super) fn open_photo(&mut self, index: Option<usize>) {
         self.focused = index;
         self.selected = index;
+        self.hold_grid();
         if let Some(photo) = index.and_then(|i| self.scene.base.get(i)) {
             let [x, y] = self.motion.photo(&self.scene, index.unwrap_or(0));
             self.camera
@@ -441,6 +445,12 @@ impl Viewer {
 
     /// One level up: from a photo to its group, from a group to its parent.
     pub(super) fn go_out(&mut self) {
+        if self.scene.layout.is_grid() && !self.is_single() {
+            return match self.focused {
+                Some(_) => self.leave_photo(),
+                None => self.camera.show_all(),
+            };
+        }
         let target = self.camera.target();
         if self.focused.take().is_some() {
             if let Some(group) = group_at(&self.scene, &self.motion, [target.x, target.y]) {
@@ -462,6 +472,9 @@ impl Viewer {
 
     /// There is nothing further out to go to.
     pub(super) fn shows_all(&self) -> bool {
+        if self.scrolls() {
+            return self.camera.is_at_top();
+        }
         let target = self.camera.target();
         let window = self.size[0].min(self.size[1]) as f64 / target.zoom;
         self.scene.base.len() <= 1 || self.camera.extent * 2.0 <= window * 1.05

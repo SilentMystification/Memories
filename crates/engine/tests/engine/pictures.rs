@@ -488,11 +488,15 @@ fn photos_are_changed_without_changing_their_files() {
     ui.until("undone", |ui| {
         shown(ui) == (1200, 800) || shown(ui) == (600, 400)
     });
-    while shown(&ui) != (800, 1200) {
+    for _ in 0..10 {
         let now = shown(&ui);
+        if now == (800, 1200) {
+            break;
+        }
         ui.engine.undo();
         ui.until("one step back", |ui| shown(ui) != now);
     }
+    assert_eq!(shown(&ui), (800, 1200));
     ui.engine.redo();
     ui.until("turned again", |ui| shown(ui) == (1200, 800));
     ui.settle();

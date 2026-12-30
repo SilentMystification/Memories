@@ -230,7 +230,16 @@ impl Coordinator {
                 self.views.push((id, Arc::new(view)));
                 self.changed_by_user();
             }
-            Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::CloseView(id) => {
+                self.views.retain(|(other, _)| *other != id);
+                self.shapes.remove(&id);
+            }
+            Command::ShapeGrid(id, shape) => {
+                let before = self.shapes.insert(id, shape);
+                if self.preferences.grid && before != Some(shape) {
+                    self.changed_by_user();
+                }
+            }
             Command::Edit(photos, change) => self.edit(photos, change),
             Command::Note(photos, text) => self.note(photos, &text),
             Command::FindOriginal(photo) => {

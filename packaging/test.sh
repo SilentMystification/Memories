@@ -1,7 +1,6 @@
 #!/bin/bash
-# Builds and runs all tests, with all test programs side by side: under a minute on a usual
-# computer once they are built. `cargo test` runs one program after another, which takes
-# several times as long.
+# Builds and runs all tests: the two largest programs first, which keep all processors busy
+# on their own, then the others side by side. More at a time only makes each of them slower.
 #   packaging/test.sh            everything
 #   packaging/test.sh viewer     only the test programs with these names
 # Shows the output of what failed, and how long each of the slowest programs took.
@@ -22,7 +21,7 @@ elif [ "$(wc -l < "$out/all")" -lt 25 ]; then
   echo "the list of test programs is too short"; exit 1
 fi
 [ -s "$out/all" ] || { echo "there is no such test program"; exit 1; }
-# The longest ones first, so that nothing waits for them in the end.
+# These two come first and alone.
 for name in viewer engine; do grep "^$name|" "$out/all"; done > "$out/list"
 grep -vE '^(viewer|engine)\|' "$out/all" >> "$out/list"
 
@@ -33,13 +32,13 @@ run() {
   mkdir -p "$out/tmp$number"
   local temp="$out/tmp$number"
   if command -v cygpath > /dev/null; then temp=$(cygpath -w "$temp"); program=$(cygpath -u "$program"); fi
-  # These mostly wait: for the disk, for the graphics card and for each other.
-  local threads=$((2 * $(getconf _NPROCESSORS_ONLN)))
+  local threads; threads=$(getconf _NPROCESSORS_ONLN)
   # Each of these has windows of its own, for which a small graphics card has no memory.
   if [ "$name" = viewer ] && [ $threads -gt 16 ]; then threads=16; fi
   case $name in viewer | engine) export RUST_TEST_THREADS=$threads ;; esac
-  # One that hangs ends the run, where the system has a command for that.
-  local limit=(); if command -v timeout > /dev/null; then limit=(timeout 900); fi
+  # One that hangs ends the run, where the system has a command for that. All of them together
+  # take less than a minute, but not on the computers of GitHub.
+  local limit=(); if command -v timeout > /dev/null; then limit=(timeout "$([ -n "${CI:-}" ] && echo 900 || echo 60)"); fi
   start=$SECONDS
   (cd "${manifest%/Cargo.toml}" && TMPDIR=$temp TEMP=$temp TMP=$temp ${limit[@]+"${limit[@]}"} "$program") \
     > "$out/$number.log" 2>&1 || code=$?
@@ -56,7 +55,9 @@ export out
 programs=$(($(getconf _NPROCESSORS_ONLN) * 3 / 8))
 [ $programs -ge 2 ] || programs=2
 SECONDS=0
-seq "$(wc -l < "$out/list")" | xargs -P "$programs" -I{} bash -c 'run {}'
+alone=$(grep -cE '^(viewer|engine)\|' "$out/list")
+for ((n = 1; n <= alone; n++)); do run $n; done
+seq $((alone + 1)) "$(wc -l < "$out/list")" | xargs -r -P "$programs" -I{} bash -c 'run {}'
 echo "--- the slowest:"; sort -rn "$out/times" | head -8
 passed=$(cat "$out"/*.log | sed -n 's/^test result:.* \([0-9]*\) passed.*/\1/p' | awk '{n += $1} END {print n}')
 echo "--- $passed tests passed in $SECONDS s"

@@ -46,7 +46,7 @@ use memories_catalog::{
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
 use memories_catalog::{Snapshot, PERSON};
-use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
+use memories_cluster::{layout_name, Criterion, Places, Shape, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter};
@@ -86,12 +86,12 @@ const PARALLEL_EXPORTS: usize = 2;
 const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 /// Between two looks whether missing drives are back.
 const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
-/// Whether the looks at drives, cameras and watched folders come ten times as often. For tests.
+/// Whether nothing is spread over time to leave the computer to others. For tests.
 pub(crate) static HURRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 fn soon(usual: Duration) -> Duration {
     match HURRY.load(std::sync::atomic::Ordering::Relaxed) {
-        true => usual / 10,
+        true => (usual / 50).min(Duration::from_millis(60)),
         false => usual,
     }
 }
@@ -187,6 +187,7 @@ pub(crate) enum Command {
     StopRemoving,
     ShowAllPhotos,
     OpenView(ViewId, View),
+    ShapeGrid(ViewId, Shape),
     CloseView(ViewId),
     Locate(PhotoId),
     Stereo(Vec<PhotoId>),
@@ -500,6 +501,8 @@ struct Coordinator {
     duplicates: Option<Arc<Vec<DuplicateSet>>>,
     /// Shown in windows of their own.
     views: Vec<(ViewId, Arc<View>)>,
+    /// How large photos are in the grid of each window.
+    shapes: HashMap<ViewId, Shape>,
     searching: bool,
     /// The user asked for the result, so show it.
     show_found: bool,
@@ -927,6 +930,7 @@ pub(crate) fn run(
         epoch: 1,
         duplicates: None,
         views: Vec::new(),
+        shapes: HashMap::new(),
         searching: false,
         show_found: false,
         consolidating: None,
@@ -1112,6 +1116,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Grouping"
     } else if old.spacing != new.spacing {
         "Photo Density"
+    } else if old.grid != new.grid {
+        "Grid or cloud"
     } else if old.theme != new.theme {
         "Background"
     } else if old.font != new.font {
@@ -1223,6 +1229,7 @@ impl Coordinator {
         let looks = [self.may_find_cameras(), self.misses_drives()];
         !self.questions.is_empty()
             && !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1])
+            && (self.held || !(self.search_due || self.hashes_new))
             && !(self.layout_needed || self.layout_running || self.tiny_changed)
             && self.progress == self.reported
             // A change that the system told of waits a little for more of them.
@@ -1366,10 +1373,10 @@ impl Coordinator {
             deadlines.extend(self.last_layout.map(|at| at + soon(LAYOUT_INTERVAL)));
         }
         if self.search_due && !self.searching {
-            deadlines.extend(self.last_search.map(|at| at + SEARCH_INTERVAL));
+            deadlines.extend(self.last_search.map(|at| at + soon(SEARCH_INTERVAL)));
         }
         if self.tiny_changed || self.progress != self.reported {
-            deadlines.push(self.last_report + REPORT_INTERVAL);
+            deadlines.push(self.last_report + soon(REPORT_INTERVAL));
         }
         if self.is_counting() {
             deadlines.push(self.count_at);
@@ -1961,6 +1968,7 @@ impl Coordinator {
         FirstLook::keep(&self.data, new);
         if old.criteria != new.criteria
             || old.spacing != new.spacing
+            || old.grid != new.grid
             || old.bursts != new.bursts
             || old.settings.max_thumb != new.settings.max_thumb
         {
@@ -1979,7 +1987,8 @@ impl Coordinator {
             self.last_arranged = Some(scene.clone());
         }
         let places_name = work::places_name(&scene.criteria, scene.spacing);
-        let (places, new) = if same {
+        // Nor has a grid anything to remember.
+        let (places, new) = if same || scene.layout.is_grid() {
             (places, Vec::new())
         } else {
             let places = self.keep_places(&places_name, &scene, places);

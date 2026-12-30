@@ -38,6 +38,16 @@ impl Viewer {
         shared.set_preferences(new);
     }
 
+    /// From the cloud to the grid, or back.
+    pub(super) fn toggle_grid(&mut self, shared: &mut Shared) {
+        let mut new = shared.preferences.clone();
+        new.grid = !new.grid;
+        if new.grid {
+            self.shape_grid(shared);
+        }
+        shared.set_preferences(new);
+    }
+
     /// Goes to the photos of the marked months.
     pub(super) fn show_marked(&mut self) {
         let Some(span) = self.timeline.span() else {

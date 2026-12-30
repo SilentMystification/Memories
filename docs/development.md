@@ -144,7 +144,10 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Remove duplicates | "Remove duplicates…" beside the duplicates that were found, or in the menu of a photo with copies | the same | in the review: left and right for the picture, 1 to 9 for its files, Enter to choose, Delete to move, Esc to close |
 | Correct the clock of a camera | "Edit metadata" in the menu of a photo, then "Date taken"; "Correct the time of …" in the menu of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |
-| Show or hide the timeline | the button with bars; in small windows "Timeline" in the settings | the same | T |
+| Change between the cloud and a grid | the button in the lower right corner | the same | V |
+| In the grid: scroll | drag | wheel, or drag | Up, Down |
+| In the grid: larger or smaller photos | pinch | Ctrl and wheel | +, - |
+| Show or hide the timeline | the button with bars in the lower right corner, or "Timeline" in the settings | the same | T |
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
 | Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |

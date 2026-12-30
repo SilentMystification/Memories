@@ -16,7 +16,8 @@ use memories_catalog::{
     NO_LOCATION,
 };
 use memories_cluster::{
-    layout, layout_with, Criterion, Field, Layout, Photos, Places, Slot, NO_KEY,
+    grid, layout, layout_with, Criterion, Field, Layout, Photos, Places, Shape, Slot, GRID_PHOTO,
+    NO_KEY,
 };
 use memories_core::{FolderId, PhotoId, ThumbSize};
 use memories_profile::scope;
@@ -33,7 +34,7 @@ pub struct BasePhoto {
     /// Center relative to that of its group, in photo units.
     pub x: f32,
     pub y: f32,
-    /// Size. The diagonal is 1.
+    /// Size. The diagonal is 1, or a little more in a grid.
     pub width: f32,
     pub height: f32,
     /// Position of the 8 px image. See [`crate::TinyLines`].
@@ -523,6 +524,10 @@ pub(crate) struct Request {
     pub snapshot: Snapshot,
     pub criteria: Vec<Criterion>,
     pub spacing: u8,
+    /// In rows and columns, and not as a cloud.
+    pub grid: bool,
+    /// How large photos are in it, for each window that has said so.
+    pub shapes: HashMap<ViewId, Shape>,
     pub epoch: u32,
     pub max: ThumbSize,
     /// Shows only these.
@@ -574,9 +579,12 @@ impl Sum {
         named: &[u32],
         shown: &[u32],
         criteria: &[Criterion],
-        spacing: u8,
+        (spacing, grid): (u8, Option<Shape>),
     ) -> u64 {
-        let mut sum = Self(spacing as u64 + 1);
+        let mut sum = Self((spacing as u64 + 1) | (grid.is_some() as u64) << 8);
+        if let Some(Shape { columns, name }) = grid {
+            sum.all([columns as u64, name.to_bits()].into_iter());
+        }
         for criterion in criteria {
             sum.all(
                 criterion
@@ -696,6 +704,8 @@ pub(crate) fn build(
         snapshot,
         criteria,
         spacing,
+        grid: in_grid,
+        shapes,
         epoch,
         max,
         duplicates,
@@ -786,22 +796,32 @@ pub(crate) fn build(
     };
     let step = scope("layout: arrange").of(once.len());
     let mut arranged = 0;
+    let left_out = || {
+        let copies = versions.values().flat_map(|rows| &rows[1..]);
+        let mut copies: Vec<u32> = copies.chain(others.iter()).copied().collect();
+        copies.sort_unstable();
+        copies
+    };
+    let shape = |id: ViewId| in_grid.then(|| shapes.get(&id).copied().unwrap_or_default());
+    let own = shape(crate::MAIN_VIEW);
+    let style = (share, own);
     let layout = match duplicates {
         // Close together, and without a trace in the places that are remembered.
         None if searching => Default::default(),
         None => {
             let other = (&fields[..], &*located, &trip_keys[..]);
             let named = devices.as_deref().unwrap_or_default();
-            arranged = Sum::of(&photos, other, named, once, &criteria, spacing);
+            arranged = Sum::of(&photos, other, named, once, &criteria, (spacing, own));
             match last.as_ref().filter(|last| last.arranged == arranged) {
                 Some(last) => last.layout.clone(),
-                None => {
+                None => 'made: {
                     let whole = whole();
                     let mut input = whole.photos(&fields, &located, &trip_keys);
-                    let copies = versions.values().flat_map(|rows| &rows[1..]);
-                    let mut copies: Vec<u32> = copies.chain(others.iter()).copied().collect();
-                    copies.sort_unstable();
+                    let copies = left_out();
                     input.copies = &copies;
+                    if let Some(shape) = own {
+                        break 'made Arc::new(grid(input, once, &criteria, share, shape));
+                    }
                     // The user waits for it.
                     let crew = memories_scheduler::Crew::take(2);
                     let run: memories_cluster::Run = &|count, run| match &crew {
@@ -816,7 +836,7 @@ pub(crate) fn build(
         Some(sets) => {
             let whole = whole();
             let input = whole.photos(&fields, &located, &trip_keys);
-            Arc::new(duplicate_layout(input, shown, sets, share))
+            Arc::new(duplicate_layout(input, shown, sets, style))
         }
     };
     drop(step);
@@ -824,7 +844,14 @@ pub(crate) fn build(
     let views = views
         .iter()
         .map(|(id, view)| {
-            let mut scene = view_scene(facts, shown, &best, view, (epoch, None), spacing);
+            let mut scene = view_scene(
+                facts,
+                shown,
+                &best,
+                view,
+                (epoch, None),
+                (share, shape(*id)),
+            );
             finish(&mut scene);
             (*id, Arc::new(scene))
         })
@@ -858,14 +885,7 @@ pub(crate) fn build(
             value: None,
             criteria,
         };
-        view_scene(
-            facts,
-            shown,
-            &best,
-            &found,
-            (epoch, Some(&timeline)),
-            spacing,
-        )
+        view_scene(facts, shown, &best, &found, (epoch, Some(&timeline)), style)
     } else {
         let same = |last: &&Arc<Scene>| {
             arranged > 0 && last.arranged == arranged && last.timeline.first == timeline.first
@@ -1057,7 +1077,7 @@ fn view_scene(
     best: &HashMap<u32, u32>,
     view: &View,
     drawing: (u32, Option<&Timeline>),
-    spacing: u8,
+    style: (f64, Option<Shape>),
 ) -> Scene {
     let snapshot = facts.snapshot;
     let photos = &snapshot.photos;
@@ -1117,21 +1137,28 @@ fn view_scene(
         copies: &[],
     };
     let all: Vec<u32> = (0..rows.len() as u32).collect();
-    let mut layout = layout(
-        input,
-        &all,
-        &view.criteria,
-        &[],
-        &Places::new(),
-        spacing as f64 / 100.0,
-    );
-    layout.new_slots.clear();
+    let mut layout = passing(input, &all, &view.criteria, style);
     for placed in &mut layout.photos {
         placed.row = rows[placed.row as usize];
     }
     let criteria = view.criteria.clone();
     let layout = Arc::new(layout);
     assemble(facts, criteria, layout, None, None, &view.title, drawing)
+}
+
+/// An arrangement of which nothing is remembered: a grid, or a cloud with this spacing.
+fn passing(
+    photos: Photos,
+    shown: &[u32],
+    criteria: &[Criterion],
+    (spacing, shape): (f64, Option<Shape>),
+) -> Layout {
+    if let Some(shape) = shape {
+        return grid(photos, shown, criteria, spacing, shape);
+    }
+    let mut layout = layout(photos, shown, criteria, &[], &Places::new(), spacing);
+    layout.new_slots.clear();
+    layout
 }
 
 /// Leaves one photo of each picture that has several files, and gives all rows
@@ -1520,7 +1547,11 @@ fn assemble(
                 let (group, placed) = (&layout.groups[i], &layout.photos[photo]);
                 let row = placed.row as usize;
                 let (w, h) = (photos.width[row].max(1), photos.height[row].max(1));
-                let diagonal = (w as f32).hypot(h as f32);
+                // In a grid, all photos are equally long.
+                let diagonal = match layout.is_grid() {
+                    true => w.max(h) as f32 / GRID_PHOTO as f32,
+                    false => (w as f32).hypot(h as f32),
+                };
                 let (tiny_w, tiny_h) = ThumbSize::MIN.fit(w, h);
                 let month = timeline.map_or(0, |all| all.number(photos.taken[row]));
                 BasePhoto {
@@ -1579,7 +1610,12 @@ fn assemble(
 }
 
 /// One group per set. Positions are not saved, because sets come and go.
-fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacing: f64) -> Layout {
+fn duplicate_layout(
+    photos: Photos,
+    shown: &[u32],
+    sets: &[DuplicateSet],
+    style: (f64, Option<Shape>),
+) -> Layout {
     let mut set_of = vec![u32::MAX; photos.id.len()];
     for (i, set) in sets.iter().enumerate() {
         for photo in &set.photos {
@@ -1602,16 +1638,7 @@ fn duplicate_layout(photos: Photos, shown: &[u32], sets: &[DuplicateSet], spacin
         device: &set_of,
         ..photos
     };
-    let mut layout = layout(
-        photos,
-        &rows,
-        &[Criterion::Device],
-        &[],
-        &Places::new(),
-        spacing,
-    );
-    layout.new_slots.clear();
-    layout
+    passing(photos, &rows, &[Criterion::Device], style)
 }
 
 /// The way to a directory from its folder of the library, whose own name stands for the

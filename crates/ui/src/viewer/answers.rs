@@ -39,6 +39,12 @@ impl Viewer {
         self.camera.to_window(x, y + 0.96 * radius)
     }
 
+    /// For tests: where a place on the canvas is in the window.
+    #[doc(hidden)]
+    pub fn canvas_position(&self, [x, y]: [f64; 2]) -> Point {
+        self.camera.to_window(x, y)
+    }
+
     /// For tests: where a photo is in the window.
     #[doc(hidden)]
     pub fn photo_position(&self, index: usize) -> Point {

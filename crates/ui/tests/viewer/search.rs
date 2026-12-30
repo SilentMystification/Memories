@@ -331,15 +331,20 @@ fn many_photos_are_chosen_by_drawing_around_them() {
             test.tap_control(kind, LASSO);
         }
         let view = test.viewer.view();
-        // Around the left half.
-        let line = [[20.0, 130.0], [400.0, 130.0], [400.0, 580.0], [20.0, 580.0]];
-        let inside: Vec<usize> = (0..9)
-            .filter(|&i| {
-                let [x, y] = test.viewer.photo_position(i);
-                x < 396.0 && (134.0..576.0).contains(&y)
-            })
-            .collect();
-        assert!((1..9).contains(&inside.len()), "{inside:?}");
+        // Around those at the left, with the line where most room is between photos.
+        let places: Vec<Point> = (0..9).map(|i| test.viewer.photo_position(i)).collect();
+        let mut across: Vec<f32> = places.iter().map(|[x, _]| *x).collect();
+        across.sort_by(f32::total_cmp);
+        let gaps = across.windows(2).map(|two| [two[1] - two[0], two[0]]);
+        let [gap, left] = gaps.max_by(|a, b| a[0].total_cmp(&b[0])).unwrap();
+        let edge = left + gap / 2.0;
+        let high = |pick: fn(f32, f32) -> f32| places.iter().map(|[_, y]| *y).reduce(pick).unwrap();
+        assert!(
+            gap > 20.0 && high(f32::min) > 140.0 && high(f32::max) < 570.0,
+            "{places:?}"
+        );
+        let line = [[20.0, 130.0], [edge, 130.0], [edge, 580.0], [20.0, 580.0]];
+        let inside: Vec<usize> = (0..9).filter(|&i| places[i][0] < edge).collect();
         test.input(Input::Down(kind, 7, line[0]));
         for pair in line.windows(2) {
             for step in 1..=20 {

@@ -168,6 +168,8 @@ const SETTINGS: &[Setting] = &[
             p.spacing = spacing;
         }
     }),
+    setting!("grid", |p| (p.grid as u8).to_string(), |p, value| p.grid =
+        value == "1"),
     setting!(
         "processor_limit",
         |p| p.processor_limit.to_string(),
@@ -271,6 +273,7 @@ mod tests {
         assert_eq!(kept(&Preferences::default()), Preferences::default());
         let mut other = Preferences {
             spacing: Preferences::SPACINGS[0],
+            grid: true,
             theme: "Paper".into(),
             choosing: "brush".into(),
             bursts: false,

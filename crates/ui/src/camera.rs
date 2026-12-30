@@ -47,6 +47,8 @@ pub struct Camera {
     pub extent: f64,
     /// Around a single photo, if that is all there is to see.
     pub frame: Option<Frame>,
+    /// As wide as the window, if photos are in a grid.
+    pub strip: Option<Strip>,
     size: [f32; 2],
     /// What everything is fitted into, around the middle, if that is not the whole window.
     room: Option<[f32; 2]>,
@@ -84,6 +86,17 @@ pub struct Frame {
     pub size: [f64; 2],
     /// Width in pixels of what is inside.
     pub pixels: f64,
+}
+
+/// Something as wide as the window, around the origin, which is scrolled up and down.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Strip {
+    /// Half of its width and height, in photo units.
+    pub half: [f64; 2],
+    /// What stays free above and below it at its ends, in pixels.
+    pub ends: [f32; 2],
+    /// One of its photos is open, and can be anywhere in the window.
+    pub open: bool,
 }
 
 /// Window pixels per pixel of a photo at the closest.
@@ -128,6 +141,7 @@ impl Camera {
             fling: [0.0; 2],
             extent: 1.0,
             frame: None,
+            strip: None,
             size,
             room: None,
             margin: None,
@@ -170,6 +184,10 @@ impl Camera {
     pub fn set_column(&mut self, column: f32, photo: bool) {
         let aside = if photo { 0.0 } else { column };
         if (self.column, self.aside) == (column, aside) {
+            return;
+        }
+        if self.strip.is_some() {
+            (self.column, self.aside) = (column, aside);
             return;
         }
         let all = self.fit_round(self.extent * 2.0);
@@ -294,6 +312,10 @@ impl Camera {
             return (fit * 0.5, closest.max(fit * 4.0));
         }
         let shortest = self.size[0].min(self.size[1]).max(1.0) as f64;
+        if let Some(whole) = self.fit_strip() {
+            let closest = (shortest * 5.0).max(self.exact * MAGNIFIED);
+            return (whole * 0.4, closest.max(whole * 2.0));
+        }
         let all = shortest / (2.2 * self.extent.max(0.5));
         // Closest: a photo four times as large as the window, or far beyond its own pixels.
         let closest = (shortest * 5.0).max(self.exact * MAGNIFIED);
@@ -508,6 +530,11 @@ impl Camera {
 
     /// Everything there is can be seen, and nothing of it is cut off.
     pub fn sees_all(&self) -> bool {
+        if let (Some(strip), None) = (self.strip, self.frame) {
+            let free = self.size[1] - strip.ends[0] - strip.ends[1];
+            let wide = strip.half[0] * 2.0 * self.view.zoom <= self.size[0] as f64 * 1.001;
+            return wide && strip.half[1] * 2.0 * self.view.zoom <= free as f64;
+        }
         let radius = self.extent * self.view.zoom;
         let (middle, [cx, cy]) = (self.to_window(0.0, 0.0), self.center());
         let fits = |at: f32, from: f64, half: f64| (at as f64 - from).abs() + radius <= half;
@@ -540,7 +567,42 @@ impl Camera {
         }
     }
 
+    /// The zoom at which a grid is as wide as the window.
+    pub fn fit_strip(&self) -> Option<f64> {
+        let strip = self.strip?;
+        Some(self.size[0].max(1.0) as f64 / (2.0 * strip.half[0]).max(1e-9))
+    }
+
+    /// Scrolls a grid until this height of it is so far down in the window.
+    pub fn scroll_to(&mut self, y: f64, at: f32) {
+        let Some(zoom) = self.fit_strip() else { return };
+        let y = y - (at - self.size[1] / 2.0) as f64 / zoom;
+        self.fly_view(self.near_middle(View { x: 0.0, y, zoom }));
+        self.flying = false;
+    }
+
+    /// Makes a grid as wide as the window again, around a place in it.
+    pub fn fill_strip(&mut self, at: Point) {
+        let [_, y] = self.to_canvas(at);
+        self.scroll_to(y, at[1]);
+    }
+
+    /// A grid is scrolled to its beginning, or is on the way there.
+    pub fn is_at_top(&self) -> bool {
+        let top = View {
+            y: f64::MIN / 4.0,
+            ..self.target
+        };
+        let away = (self.near_middle(top).y - self.target.y).abs() * self.target.zoom;
+        self.strip.is_some_and(|strip| !strip.open) && away < 2.0
+    }
+
     pub fn show_all(&mut self) {
+        if let Some(strip) = &mut self.strip {
+            strip.open = false;
+            let (top, at) = (-strip.half[1], strip.ends[0]);
+            return self.scroll_to(top, at);
+        }
         self.fly_to_round(0.0, 0.0, self.extent * 2.0);
     }
 
@@ -715,6 +777,19 @@ impl Camera {
     /// be. So zooming out always ends with everything in the middle of the window, and
     /// it gets there on the way.
     fn near_middle(&self, mut view: View) -> View {
+        if let Some(strip) = self.strip {
+            let [w, h] = strip.half;
+            let [across, down] = self.size.map(|side| side as f64 / 2.0 / view.zoom);
+            let [above, below] = strip.ends.map(|end| end as f64 / view.zoom);
+            let (x, top, bottom) = match strip.open {
+                true => (w, -h, h),
+                false => (w - across, down - h - above, h - down + below),
+            };
+            view.x = view.x.clamp(-x.max(0.0), x.max(0.0));
+            // What is lower than the window begins at the top.
+            view.y = view.y.min(bottom).max(top);
+            return view;
+        }
         let away = LEEWAY * (1.0 - self.fit_round(self.extent * 2.0) / view.zoom);
         let reach = self.extent * away.clamp(0.0, 1.0);
         let distance = view.x.hypot(view.y);
@@ -772,10 +847,11 @@ mod tests {
         let mut before = off(&camera);
         assert!(before > 100.0);
         let at = camera.to_window(photo[0], photo[1]);
-        while {
+        for _ in 0..100 {
             // The mouse stays where it was, over the photo.
-            camera.zoom_on(at, photo, [0.8, 0.6], 1.25)
-        } {
+            if !camera.zoom_on(at, photo, [0.8, 0.6], 1.25) {
+                break;
+            }
             finish(&mut camera);
             assert!(off(&camera) <= before + 0.01);
             before = off(&camera);
@@ -945,7 +1021,12 @@ mod tests {
                 assert!(x >= low[0] && x <= high[0] && y >= low[1] && y <= high[1]);
             }
             // Zooming in on a photo leads it to the middle.
-            while camera.zoom_on([630.0, 330.0], place, [0.8, 0.6], 1.25) {
+            let closer =
+                |camera: &mut Camera| camera.zoom_on([630.0, 330.0], place, [0.8, 0.6], 1.25);
+            for _ in 0..100 {
+                if !closer(&mut camera) {
+                    break;
+                }
                 finish(&mut camera);
             }
             same(&camera, [500.0, 400.0]);
