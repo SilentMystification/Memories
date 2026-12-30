@@ -166,6 +166,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["O"], "Show a folder where it is"),
             (&["F7"], "People, with Facial Recognition"),
             (&["F9"], "All groups"),
+            (&["J"], "Trips"),
             (&["Ctrl R"], "Look for new and changed files"),
             (&["Ctrl Tab"], "Next tab"),
             (&["Ctrl W"], "Close the tab"),

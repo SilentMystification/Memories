@@ -21,6 +21,8 @@ pub struct Pin {
     /// The middle of all of them, from 0 to 1.
     pub at: [f64; 2],
     pub count: usize,
+    /// So many of them have a place that is only guessed.
+    pub guessed: usize,
     /// Of the places in [`Pins::photos`].
     pub ranges: Vec<Range<usize>>,
 }
@@ -33,6 +35,8 @@ pub struct Pins {
     pub photos: Vec<PhotoId>,
     /// Of all positions before each photo, and one more at the end.
     sums: Vec<[f64; 2]>,
+    /// How many of the photos before each one, and of all at the end, have a guessed place.
+    guesses: Vec<usize>,
     /// Photos of the window that have no location.
     pub without: usize,
 }
@@ -65,7 +69,18 @@ impl Pins {
     pub fn new(scene: &Scene) -> Self {
         let photos = &scene.snapshot.photos;
         let rows = scene.layout.photos.iter().map(|photo| photo.row as usize);
-        Self::of(rows.map(|row| (photos.id[row], photos.location[row])))
+        let mut out = Self::of(rows.map(|row| (photos.id[row], photos.location[row])));
+        if !photos.guessed.is_empty() {
+            let mut count = 0;
+            let before = out.photos.iter().map(|photo| {
+                let now = count;
+                count += usize::from(photos.guessed.contains_key(photo));
+                now
+            });
+            out.guesses = before.collect();
+            out.guesses.push(count);
+        }
+        out
     }
 
     fn of(photos: impl Iterator<Item = (PhotoId, [i32; 2])>) -> Self {
@@ -94,6 +109,7 @@ impl Pins {
             codes: all.iter().map(|(code, ..)| *code).collect(),
             photos: all.iter().map(|(_, photo, _)| *photo).collect(),
             sums,
+            guesses: Vec::new(),
             without: nowhere.len(),
         }
     }
@@ -153,12 +169,17 @@ impl Pins {
                 out.push(Pin {
                     at,
                     count: range.len(),
+                    guessed: 0,
                     ranges: vec![range],
                 });
             }
         }
         for pin in &mut out {
             pin.at = self.middle(&pin.ranges);
+            if !self.guesses.is_empty() {
+                let of = |range: &Range<usize>| self.guesses[range.end] - self.guesses[range.start];
+                pin.guessed = pin.ranges.iter().map(of).sum();
+            }
         }
         out
     }

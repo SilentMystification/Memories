@@ -453,8 +453,8 @@ impl Writer {
             if old.as_ref().is_some_and(|old| old.emblem != value.emblem) {
                 marks::set_emblem(db, value.id, value.emblem)?;
             }
-            if old.as_ref().and_then(|old| old.trip) != value.trip {
-                trips::store(db, value.id, value.trip)?;
+            if old.as_ref().and_then(|old| old.trip.as_ref()) != value.trip.as_ref() {
+                trips::store(db, value.id, value.trip.as_ref())?;
             }
             let photos = old.map(|old| old.photos).unwrap_or_default();
             let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();

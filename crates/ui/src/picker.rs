@@ -50,11 +50,19 @@ const LONGEST: usize = 80;
 /// Of a search, which can be pasted.
 const LONGEST_SEARCH: usize = 500;
 
+/// Suggested for the beginning of a name.
+const MOST_TOWNS: usize = 30;
+
 /// What the name is for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Purpose {
     /// Puts these photos into a group, or into several of them.
     Assign(InPhotos),
+    /// Puts these photos into a trip. Without any, only makes a trip of a group.
+    Trip(InPhotos),
+    /// Where these photos were taken. With the names of places that are likely, why they are,
+    /// and where, and whether the user has said it before.
+    Place(Vec<PhotoId>, Vec<(String, String, [i32; 2])>, bool),
     /// Choosing one that is there already takes it away.
     Keywords(Target),
     /// Who is in these photos. As `Keywords`, but one that only some of them have goes to
@@ -182,6 +190,8 @@ pub enum Answer {
         /// Others follow, so the question stays.
         more: bool,
     },
+    /// The name of the trip, which can be new or that of a group.
+    AddToTrip(Vec<PhotoId>, String),
     /// Takes a value from these photos, and stays.
     Unassign(Vec<PhotoId>, u32),
     AddKeyword(Target, String),
@@ -864,6 +874,77 @@ fn shift_input(by: i64) -> String {
     format!("{sign}{}s", by.unsigned_abs())
 }
 
+/// Trips first, and then groups that would become one.
+fn suggest_trips(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
+    let name = text.trim();
+    let typed = name.to_lowercase();
+    let answer = |name: &str| Answer::AddToTrip(photos.files.clone(), name.to_owned());
+    let mut found = Vec::new();
+    for value in known.values_of(fields::GROUP) {
+        let Some(fit) = fit(&value.name, &value.name, &typed) else {
+            continue;
+        };
+        let trip = value.trip.is_some();
+        // Without photos, there is nothing to do with a trip.
+        if trip && photos.files.is_empty() {
+            continue;
+        }
+        let note = if trip {
+            "Trip"
+        } else {
+            "Group, becomes a trip"
+        };
+        let last = std::cmp::Reverse(value.id);
+        let suggestion = Suggestion::of(value.name.clone(), note, answer(&value.name));
+        found.push(((!trip, fit, last), suggestion));
+    }
+    found.sort_by_key(|(order, _)| *order);
+    let mut out: Vec<Suggestion> = found.into_iter().map(|(_, one)| one).collect();
+    let exists = known.with_name(fields::GROUP, name).is_some();
+    if !name.is_empty() && !exists && !photos.files.is_empty() {
+        let label = format!("New trip “{name}”");
+        out.push(Suggestion::of(label, "", answer(name)));
+    }
+    if out.is_empty() {
+        let label = match photos.files.is_empty() {
+            true => "Choose photos first, and add them to a trip in their menu",
+            false => "Type a name for the first trip",
+        };
+        out.push(Suggestion::of(label.into(), "", Answer::Nothing));
+    }
+    out
+}
+
+fn suggest_towns(
+    photos: &[PhotoId],
+    near: &[(String, String, [i32; 2])],
+    told: bool,
+    text: &str,
+) -> Vec<Suggestion> {
+    let give = |at: Option<[i32; 2]>| Answer::Tell(photos.to_vec(), Telling::Place(at));
+    let mut out: Vec<Suggestion> = Vec::new();
+    if !text.trim().is_empty() {
+        let towns = memories_engine::find_towns(text, MOST_TOWNS).into_iter();
+        out.extend(towns.map(|(name, at)| Suggestion::of(name, "", give(Some(at)))));
+        if out.is_empty() {
+            let label = "No town begins like this".into();
+            out.push(Suggestion::of(label, "", Answer::Search(text.into())));
+        }
+        return out;
+    }
+    if told {
+        let label = "Not what I said before".into();
+        out.push(Suggestion::of(label, "", give(None)));
+    }
+    let near = near.iter();
+    out.extend(near.map(|(name, why, at)| Suggestion::of(name.clone(), why, give(Some(*at)))));
+    if out.is_empty() {
+        let label = "Type the name of a town".into();
+        out.push(Suggestion::of(label, "", Answer::Search(String::new())));
+    }
+    out
+}
+
 fn suggest_dates(photos: &[PhotoId], told: bool, text: &str) -> Vec<Suggestion> {
     let mut out = Vec::new();
     if let Some(by) = parse_shift(text) {
@@ -1181,6 +1262,8 @@ impl Picker {
     pub fn renew(&mut self, known: &Fields) {
         self.suggestions = match &self.purpose {
             Purpose::Assign(photos) => suggest(known, photos, &self.recent, &self.text),
+            Purpose::Trip(photos) => suggest_trips(known, photos, &self.text),
+            Purpose::Place(photos, near, told) => suggest_towns(photos, near, *told, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
             Purpose::People(photos) => suggest_in(known, photos, PEOPLE_FIELD, &self.text),
             Purpose::Category(photos) => suggest_categories(known, photos, &self.text),
@@ -1404,6 +1487,8 @@ impl Picker {
                 })
             }
             Purpose::Search
+            | Purpose::Trip(_)
+            | Purpose::Place(..)
             | Purpose::Category(_)
             | Purpose::ForgetSearches
             | Purpose::Clock(_)
@@ -1575,6 +1660,9 @@ impl Picker {
                 Purpose::Time(..) => "The right time, or a shift such as +1h",
                 Purpose::Status(..) => "Name, also a new one",
                 Purpose::DeviceName(..) => "Such as Anna's iPhone 13",
+                Purpose::Trip(ref photos) if photos.files.is_empty() => "Name of the group",
+                Purpose::Trip(_) => "Name of the trip, also a new one",
+                Purpose::Place(..) => "Name of a town",
                 Purpose::Assign(_) => "Name of the group, also a new one",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);

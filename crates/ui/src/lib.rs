@@ -59,6 +59,7 @@ mod text;
 pub mod theme;
 mod timeline;
 mod toolbar;
+mod trips;
 mod versions;
 mod video;
 mod viewer;

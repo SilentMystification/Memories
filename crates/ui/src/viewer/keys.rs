@@ -33,6 +33,9 @@ impl Viewer {
         if self.groups.as_ref().is_some_and(GroupsView::is_open) {
             return self.groups_key(shared, key);
         }
+        if self.trips.as_ref().is_some_and(TripsView::is_open) {
+            return self.trips_key(shared, key);
+        }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
         }
@@ -275,6 +278,7 @@ impl Viewer {
             Key::Grid => self.toggle_grid(shared),
             Key::GroupColors => self.toggle_group_colors(shared),
             Key::Groups => self.open_groups(None),
+            Key::Trips => self.open_trips(shared, None),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Import => self.open_importing(shared),
             Key::People if shared.preferences.people => self.open_people(shared, None),

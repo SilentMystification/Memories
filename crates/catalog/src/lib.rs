@@ -32,7 +32,7 @@ mod trips;
 mod unions;
 mod writer;
 
-pub use clocks::{with as with_clock, Clock};
+pub use clocks::{corrected, original, with as with_clock, Clock};
 pub use column::Column;
 pub use columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Role, Snapshot, NO_DATE,

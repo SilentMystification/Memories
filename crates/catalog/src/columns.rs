@@ -263,6 +263,7 @@ impl Columns {
         row.device = fact.device.unwrap_or(row.device);
         row.taken = fact.taken.unwrap_or(row.taken);
         row.lens = fact.lens.unwrap_or(row.lens);
+        row.location = fact.place.unwrap_or(row.location);
         match self.position(row.id) {
             Some(i) => {
                 self.folder.set(i, row.folder);

@@ -64,6 +64,7 @@ use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
 use crate::toolbar::{self, column, Tool, Toolbar, GRID, GROUP_COLORS, TIMELINE};
+use crate::trips::{self, TripsView};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
@@ -425,6 +426,9 @@ pub struct Viewer {
     /// What was merged into a group, in front of everything.
     merges: Option<Merges>,
     groups: Option<GroupsView>,
+    trips: Option<TripsView>,
+    /// A trip with this name is opened as soon as there is one.
+    new_trip: Option<String>,
     legend: Legend,
     /// Photos have the colors of their groups, and not of their labels.
     by_group: bool,
@@ -621,6 +625,8 @@ impl Viewer {
             resolving: None,
             merges: None,
             groups: None,
+            trips: None,
+            new_trip: None,
             legend: Legend::default(),
             by_group: false,
             people: None,
@@ -1043,6 +1049,18 @@ impl Viewer {
         if let Some(own) = &mut self.groups {
             own.renew(&scene);
         }
+        if let Some(own) = &mut self.trips {
+            own.renew(&scene);
+            let fields = &scene.snapshot.fields;
+            let trip = |name: &mut String| {
+                let value = fields.with_name(fields::GROUP, name);
+                value.is_some_and(|value| value.trip.is_some())
+            };
+            if let Some(name) = self.new_trip.take_if(trip) {
+                let value = fields.with_name(fields::GROUP, &name).map(|value| value.id);
+                own.open(&scene, value);
+            }
+        }
         if let Some(own) = &mut self.people {
             own.renew(&scene);
         }
@@ -1188,6 +1206,9 @@ impl Viewer {
         if let Some(own) = &mut self.groups {
             return own.contains(at).then_some(&mut own.list);
         }
+        if let Some(own) = &mut self.trips {
+            return own.list_at(at);
+        }
         if self.legend.contains(at) {
             return Some(&mut self.legend.list);
         }
@@ -1212,7 +1233,13 @@ impl Viewer {
     /// The pointer is on suggestions that do not all fit, or on a list of groups.
     fn over_suggestions(&mut self, at: Point) -> bool {
         let groups = self.groups.as_ref().is_some_and(|own| own.contains(at));
-        if groups || self.groups.is_none() && self.legend.contains(at) {
+        let trips = self
+            .trips
+            .as_mut()
+            .and_then(|own| own.list_at(at))
+            .is_some();
+        let open = self.groups.is_some() || self.trips.is_some();
+        if groups || trips || !open && self.legend.contains(at) {
             return true;
         }
         let picker = self.picker.as_mut();
@@ -1778,6 +1805,10 @@ impl Viewer {
             busy |= own.update(seconds);
         }
         self.groups.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.trips {
+            busy |= own.update(seconds);
+        }
+        self.trips.take_if(|own| own.is_gone());
         busy |= self.legend.list.update(seconds);
         self.by_group = shared.preferences.group_colors;
         if let Some(own) = &mut self.people {
@@ -2027,13 +2058,23 @@ impl Viewer {
                 .photos
                 .plan_slides(&shared.gpu, &places, &self.loading, max, now);
         }
+        let there = |own: &&TripsView| own.covers() && shared.absence.is_none();
+        let trips = self.trips.as_ref().filter(there);
+        if let Some(own) = trips {
+            let max = shared.preferences.settings.max_thumb;
+            plan = shared
+                .photos
+                .plan_slides(&shared.gpu, &own.places, &self.loading, max, now);
+        }
+        let trips = trips.is_some();
         let negative = resolving.and_then(Resolving::quad);
         let there = |own: &&GroupsView| own.covers() && shared.absence.is_none();
         let groups = self.groups.as_ref().filter(there).is_some();
         if groups {
             plan.draw_nothing();
         }
-        let resolving = resolving.is_some() || merges.is_some() || people.is_some() || groups;
+        let resolving =
+            resolving.is_some() || merges.is_some() || people.is_some() || groups || trips;
         let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
         let editing = edited.and_then(Editor::quad);
         if edited.is_some_and(Editor::covers) {

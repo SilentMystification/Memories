@@ -281,6 +281,10 @@ pub(crate) enum Command {
     ColorValue(u32, u8),
     EmblemValue(u32, u8),
     SetTrip(u32, Option<memories_catalog::Trip>),
+    /// Puts photos into the trip with this name.
+    AddToTrip(Vec<PhotoId>, String),
+    /// The clock of a device goes so many seconds later during a trip.
+    TripClock(u32, u32, i64),
     RemoveValue(u32),
     /// A group, and the name of the one that it goes into.
     Nest(u32, Option<String>),
@@ -1472,6 +1476,7 @@ impl Coordinator {
                 | Command::ColorValue(..)
                 | Command::EmblemValue(..)
                 | Command::SetTrip(..)
+                | Command::AddToTrip(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
         );
@@ -1505,6 +1510,8 @@ impl Coordinator {
             Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
             Command::ColorValue(value, _) => format!("Color of {}", known(value)),
             Command::EmblemValue(value, _) => format!("Emblem of {}", known(value)),
+            Command::AddToTrip(photos, name) if photos.is_empty() => format!("Trip {name}"),
+            Command::AddToTrip(photos, name) => format!("{name} for {}", count(photos)),
             Command::SetTrip(value, _) => format!("Trip {}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
@@ -1718,6 +1725,7 @@ impl Coordinator {
                 Telling::Camera(_) => "Camera",
                 Telling::Taken(_) | Telling::Later(_) => "Date",
                 Telling::Lens(_) => "Lens",
+                Telling::Place(_) => "Place",
             };
             let name = match count {
                 1 => format!("{what} of one photo"),

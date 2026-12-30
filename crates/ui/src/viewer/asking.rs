@@ -701,6 +701,22 @@ impl Viewer {
                 }
                 self.do_to_all(shared, photos, Deed::Assign(field, value));
             }
+            Answer::AddToTrip(photos, name) => {
+                shared.engine.add_to_trip(photos.clone(), &name);
+                if self.trips.as_ref().is_some_and(|own| own.trip().is_none()) {
+                    self.new_trip = Some(name.clone());
+                }
+                if !photos.is_empty() {
+                    let title = match photos.len() {
+                        1 => format!("Photo added to the trip {name}"),
+                        count => format!("{count} photos added to the trip {name}"),
+                    };
+                    shared.notices.confirm_photos(&title, &photos);
+                    // The next ones go there with one press.
+                    self.added_to = vec![name];
+                    self.remember_groups(shared);
+                }
+            }
             Answer::CorrectClock(photo, taken, only_day) => {
                 shared.engine.correct_clock(photo, taken, only_day);
             }
@@ -1041,6 +1057,7 @@ impl Viewer {
                 self.pick_time(index);
             }
             Line::Taken => self.pick_shift(index),
+            Line::Place => self.pick_place(self.acted_on(index), Vec::new()),
             Line::Device => self.pick_device_name(index),
             Line::Lens => self.pick_lens(index),
             Line::Status => self.pick_status(index),
@@ -1163,6 +1180,33 @@ impl Viewer {
             title,
             String::new(),
         );
+    }
+
+    pub(super) fn pick_trip(&mut self, photos: Vec<PhotoId>) {
+        let title = match photos.len() {
+            0 => "Make a trip of a group".into(),
+            1 => "Add photo to a trip".into(),
+            count => format!("Add {count} photos to a trip"),
+        };
+        let photos = InPhotos::new(photos, false);
+        self.pick(Purpose::Trip(photos), title, String::new());
+    }
+
+    /// `near` are likely places: a name, why, and where.
+    pub(super) fn pick_place(
+        &mut self,
+        photos: Vec<PhotoId>,
+        near: Vec<(String, String, [i32; 2])>,
+    ) {
+        let known = &self.scene.snapshot.photos;
+        let told = photos
+            .iter()
+            .any(|photo| known.fact(*photo).place.is_some());
+        let title = match photos.len() {
+            1 => "Where was this photo taken?".into(),
+            count => format!("Where were these {count} photos taken?"),
+        };
+        self.pick(Purpose::Place(photos, near, told), title, String::new());
     }
 
     pub(super) fn pick_for_photo(&mut self, index: usize) {

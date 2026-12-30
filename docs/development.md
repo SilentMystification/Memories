@@ -186,6 +186,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | All shortcuts | | button with ? | F1 |
 | Date, device, lens, status, note and tags of a photo or of all chosen ones, in one window | long press, "Metadata" | right click, the same | |
 | Tags | long press, "Tags" | right click, the same | K |
+| Trips: make one, places, clocks, photos from the same days | "Trips…" in the menu with three dots; "Add … to trip…" in the menu of a photo or group | the same | J |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |

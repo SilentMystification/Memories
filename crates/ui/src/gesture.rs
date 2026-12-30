@@ -83,6 +83,8 @@ pub enum Key {
     GroupColors,
     /// Shows the list of all groups.
     Groups,
+    /// Shows the trips.
+    Trips,
     /// Turns a photo by a quarter, clockwise with `true`.
     Turn(bool),
     /// Begins or ends a slideshow.

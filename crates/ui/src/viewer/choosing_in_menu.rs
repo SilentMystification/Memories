@@ -70,6 +70,17 @@ impl Viewer {
             Choice::ColorGroup(value, color) => shared.engine.color_group(value, color),
             Choice::EmblemGroup(value, emblem) => shared.engine.emblem_of_group(value, emblem),
             Choice::Groups(value) => self.open_groups(value),
+            Choice::Trips(value) => {
+                if let Some(own) = &mut self.groups {
+                    own.close();
+                }
+                self.open_trips(shared, value);
+            }
+            Choice::PhotoToTrip(index) => {
+                let photos = self.acted_on(index);
+                self.pick_trip(photos);
+            }
+            Choice::GroupToTrip(index) => self.pick_trip(self.scene.photos_in(index)),
             Choice::SortChosen(_) => self.open_usual_sorter(),
             Choice::Sort(index) => {
                 let name = self.scene.layout.groups[index as usize].name;
@@ -506,6 +517,7 @@ impl Viewer {
             let minutes = taken.rem_euclid(86_400) / 60;
             parts.push(format!("{day} {:02}:{:02}", minutes / 60, minutes % 60));
         }
+        parts.extend(metadata::place_of(photos, row));
         parts.extend(snapshot.device_name(photos.device[row]).map(str::to_owned));
         parts.push(format!("{} × {}", photos.width[row], photos.height[row]));
         parts.extend(exposure(&photos.shot[row]));

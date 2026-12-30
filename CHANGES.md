@@ -9,9 +9,20 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
+You can now make trips, which find places for photos without GPS and adjust the clocks of cameras. Older versions cannot open the library after this update.
 
 ## Features
+- Trips are here. A trip is a group with places and clocks. Use "Trips…" in the menu, or the J key.
+- Add photos to a trip from the menu of a photo or a group. The trip also shows other photos from the same days.
+- Photos of a trip without GPS get the place of the photo nearest in time. Select city, state or country for each trip.
+- Select which devices give their places to the other photos. A phone and a camera can both do this.
+- If two devices were in different places at the same time, the trip shows this. You select which one to use.
+- Set the place of photos by hand. The trip shows photos with a known place from before and after them.
+- Adjust the clock of a camera for one trip, by hours or with two photos of the same moment.
+- When new photos fit a trip, the program asks you to add them.
+- The map and the metadata of a photo show which places are guesses.
+- The search accepts `is:guessed` and `has:trip`.
+- The view by trips shows the trips that you made. The program does not make trips by itself.
 - The button to choose photos shows the selector that you use. Click it to select a different one.
 - The S key starts the selector that you used last.
 - The app looks for a new version at each start. You can stop the notices for one version or for all future versions.

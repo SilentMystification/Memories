@@ -2,6 +2,13 @@
 
 Written 2026-12-24. The task was the engine; the user then asked to continue to a buildable UI, so `ingest`, `engine`, `ui` and `app` are here too.
 
+## Trips and the release 0.5.0, 2026-12-31
+From the branch `keep-screen-on`; the reasons are in `memory.md`, how trips work is in `architecture.md`.
+- **Trips** are groups that the user makes. The program finds none by itself any more. Tried with made-up photos of two devices, in landscape and portrait (`ui/tests/viewer/trips.rs`), **not with a real trip**: whether the clues are enough to find out where photos were taken is for the user to say. The limits of a conflict (`APART_KM`) and how long a place counts (`REACH`) are guesses.
+- **Formats 35 and 36** of the library: several masters, the last question, and places by hand. `36.sql` is the library of this release. When the next format comes, add 36 to `RELEASED` in `crates/catalog/tests/catalog/formats.rs`.
+- **Colors and emblems of groups, categories, tags, `resolution:`** and a better search for copies came with the betas before.
+- **Updates inside the app** on Android have not run on a phone.
+
 ## Not tried on a phone yet, 2026-12-30
 Written without a phone; only the compiler has checked it for Android (`cargo clippy -p memories-video --target aarch64-linux-android`):
 - **Videos in the app** (`video/src/android.rs`): pictures and colors, upright videos, sound together with the pictures, also over Bluetooth, jumps, the end, and 4K at 60 pictures a second. Colors become pixels on the processor; if 4K lags, the way is an `AHardwareBuffer` that the graphics card reads. Thumbnails of videos are not made on Android.
@@ -254,7 +261,7 @@ Written 2026-12-25 in the cloud. The catalog has format 13 now: **an older versi
 - Paths of real catalogs on Windows and macOS, above all names with accents on macOS, which can be written in two ways.
 - A recording of the speed on a real computer. The files were made and checked on Linux, but not looked at in Perfetto.
 - Choosing a library folder with the dialog of the system, and copying a library from inside the running program. The parts are tested, and the program itself was started with a missing library and with one in another folder, on Linux in a virtual screen.
-- Bursts and trips with real photos. Their limits (`BURST_GAP`, `BURST_PHOTOS` in `scene.rs`, constants in `trips.rs`) are guesses. Moving house during a year makes the shorter of both a trip.
+- Bursts with real photos. Their limits (`BURST_GAP`, `BURST_PHOTOS` in `scene.rs`) are guesses.
 - The tilde key on real keyboards. On some it is a dead key, where / and Ctrl+F work.
 - Search with 1M real photos at many different places. The first one looks up all places, about 0.7 s for 40,000 spots.
 - With more than 5,000 chosen photos in view, only that many get a line, but all are chosen.

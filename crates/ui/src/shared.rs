@@ -76,6 +76,8 @@ pub struct Shared {
     /// What can be undone, and done again.
     pub(crate) history: [Option<String>; 2],
     pub(crate) progress: Progress,
+    /// Photos may fit a trip, and the user was not asked yet.
+    later_due: bool,
     pub(crate) notices: Notices,
     pub(crate) overlay: Overlay,
     /// A recording of the speed has ended and is being written.
@@ -101,7 +103,7 @@ pub struct Shared {
     /// The folder whose disk is watched.
     watched: Option<PathBuf>,
     /// What the main window shows.
-    library: Arc<Scene>,
+    pub(crate) library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
     /// What makes thumbnails, if not simply the processor.
     pub(crate) importer: Option<String>,
@@ -201,6 +203,7 @@ impl Shared {
             recent: Vec::new(),
             history: Default::default(),
             progress: Progress::default(),
+            later_due: false,
             notices: Notices::default(),
             overlay: Overlay::default(),
             saving_recording: false,
@@ -592,6 +595,14 @@ impl Shared {
     pub fn search(&self, text: &str) {
         self.engine.search(text);
     }
+    /// For tests: what the user says about photos.
+    pub fn tell(&self, photos: Vec<PhotoId>, telling: memories_engine::Telling) {
+        self.engine.tell(photos, telling);
+    }
+    #[doc(hidden)]
+    pub fn set_trip(&self, group: u32, trip: memories_engine::Trip) {
+        self.engine.set_trip(group, Some(trip));
+    }
 
     #[doc(hidden)]
     pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
@@ -925,6 +936,7 @@ impl Shared {
                             self.pairs.forget_failures();
                         }
                         self.activity.library(&scene.snapshot);
+                        self.later_due |= old.later != scene.later;
                     }
                     if again {
                         self.want_again();
@@ -1166,6 +1178,17 @@ impl Shared {
             if let Some(photos) = about {
                 self.notices.about(&photos);
             }
+        }
+        // Not for each photo of an import.
+        if self.later_due && self.progress.is_idle() {
+            self.later_due = false;
+            let library = self.library.clone();
+            let fields = &library.snapshot.fields;
+            let trips = library.later.iter().filter_map(|(value, photos)| {
+                let name = fields.value(*value)?.name.as_str();
+                Some((*value, name, photos.len()))
+            });
+            self.notices.later(&trips.collect::<Vec<_>>());
         }
         self.activity.update(now, &self.progress, &mut self.notices);
         self.keep_notices();

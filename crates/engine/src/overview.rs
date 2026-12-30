@@ -106,6 +106,8 @@ pub enum Telling {
     /// number is below zero. So the time between them stays. A photo without a date stays
     /// without one.
     Later(i64),
+    /// Where they were taken, in millionths of a degree. `None` for what the files say.
+    Place(Option<[i32; 2]>),
     /// The name of a lens. `None` for what the files say.
     Lens(Option<String>),
 }
@@ -150,6 +152,10 @@ pub(crate) fn plan(
                         ..before
                     }
                 }
+                Telling::Place(at) => Fact {
+                    place: *at,
+                    ..before
+                },
                 Telling::Lens(_) => Fact {
                     lens: named,
                     ..before

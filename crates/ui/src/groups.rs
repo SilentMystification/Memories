@@ -24,6 +24,7 @@ const NEST: Id = crate::widgets::Id(6004);
 const MERGE: Id = crate::widgets::Id(6005);
 const MERGED: Id = crate::widgets::Id(6006);
 pub const DELETE: Id = crate::widgets::Id(6007);
+pub const TRIP: Id = crate::widgets::Id(6008);
 /// The color that follows from the number of the group, and then one for each other color.
 pub const COLORS: Id = crate::widgets::Id(6010);
 /// One for each of [`EMBLEMS`].
@@ -286,6 +287,11 @@ fn draw_details(ui: &mut Widgets, value: &Value, count: usize, area: Rect) -> (O
         (RENAME, "Rename…", Choice::Rename(id)),
         (NEST, "Put into another one…", Choice::Nest(id)),
     ];
+    let label = match value.trip {
+        Some(_) => "Clocks and places…",
+        None => "Make a trip of it…",
+    };
+    buttons.push((TRIP, label, Choice::Trips(Some(id))));
     if count > 1 {
         buttons.push((MERGE, "Merge into another one…", Choice::MergeGroup(id)));
     }

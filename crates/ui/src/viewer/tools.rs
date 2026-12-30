@@ -131,6 +131,103 @@ impl Viewer {
         }
     }
 
+    /// Shows the trips, or one of them. A group that is none becomes one.
+    pub(super) fn open_trips(&mut self, shared: &Shared, value: Option<u32>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.new_trip = None;
+        let known = value.and_then(|value| self.scene.snapshot.fields.value(value));
+        if let Some(group) = known.filter(|value| value.trip.is_none()) {
+            shared.engine.add_to_trip(Vec::new(), &group.name);
+            self.new_trip = Some(group.name.clone());
+        }
+        self.trips = Some(TripsView::new(&self.scene, value));
+    }
+
+    pub(super) fn trips_act(&mut self, shared: &mut Shared, act: trips::Act) {
+        self.interaction.focus = None;
+        let Some(own) = &mut self.trips else {
+            return;
+        };
+        match act {
+            trips::Act::Close => own.close(),
+            trips::Act::Back => drop(own.back(&self.scene)),
+            trips::Act::Open(value) => own.open(&self.scene, Some(value)),
+            trips::Act::New => {
+                // Whatever is chosen is probably what it is for.
+                let photos = self.choosing.photos();
+                self.pick_trip(photos);
+            }
+            trips::Act::Show(value) => {
+                own.close();
+                self.search_for_group(shared, value, false);
+            }
+            trips::Act::View(photos, title) => {
+                let view = View {
+                    title,
+                    photos,
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, false);
+            }
+            trips::Act::Rename(value) => self.choose(shared, Choice::Rename(value)),
+            trips::Act::Set(value, trip) => shared.engine.set_trip(value, trip),
+            trips::Act::Tab(beside) => own.tab(beside),
+            trips::Act::Clock(value, device, by) => {
+                shared.engine.move_trip_clock(value, device, by);
+            }
+            trips::Act::Match(device) => own.match_photos(&self.scene, device),
+            trips::Act::Choose(other, photo) => own.choose(other, photo),
+            trips::Act::Apply => {
+                if let (Some(value), Some((device, by))) = (own.trip(), own.matched()) {
+                    shared.engine.move_trip_clock(value, device, by);
+                }
+            }
+            trips::Act::Ask(photos) => {
+                let near = own.clues(&photos);
+                self.pick_place(photos, near);
+            }
+            trips::Act::Tell(photos, at) => {
+                let place = memories_engine::Telling::Place(Some(at));
+                shared.engine.tell(photos, place);
+            }
+            trips::Act::Add(photos, name) => shared.engine.add_to_trip(photos, &name),
+            trips::Act::Remove(photos, value) => shared.engine.unassign(photos, value),
+        }
+    }
+
+    pub(super) fn trips_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(own) = &mut self.trips else {
+            return;
+        };
+        let step = 120.0 * self.scale;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
+            Key::Escape => {
+                if !own.back(&self.scene) {
+                    own.close();
+                }
+            }
+            Key::Trips => own.close(),
+            Key::Enter | Key::Space => {
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+            }
+            Key::Up => own.main_list().scroll_by(-step),
+            Key::Down => own.main_list().scroll_by(step),
+            Key::Undo => shared.engine.undo(),
+            Key::Redo => shared.engine.redo(),
+            _ => {}
+        }
+    }
+
     /// Goes to the photos of the marked months.
     pub(super) fn show_marked(&mut self) {
         let Some(span) = self.timeline.span() else {
@@ -335,6 +432,7 @@ impl Viewer {
     pub(super) fn is_covered(&self) -> bool {
         let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
         let map = map || self.merges.is_some() || self.people.is_some() || self.groups.is_some();
+        let map = map || self.trips.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 

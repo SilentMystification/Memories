@@ -340,6 +340,44 @@ pub fn named(fits: impl Fn(&str) -> bool) -> Vec<[i32; 2]> {
     found.map(|(_, at)| at).collect()
 }
 
+/// A town with a name that somebody looks for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Town {
+    pub name: &'static str,
+    pub state: Option<&'static str>,
+    pub country: Option<&'static str>,
+    pub at: [i32; 2],
+    large: bool,
+}
+
+/// Towns whose name fits, large ones first and then by name, at most so many.
+pub fn towns(fits: impl Fn(&str) -> bool, most: usize) -> Vec<Town> {
+    let mut found = Vec::new();
+    for cell in 0..form::CELLS {
+        for index in first_place(cell)..first_place(cell + 1) {
+            let place = place(index, cell);
+            let Some(name) = name_at(place.name).filter(|name| fits(name)) else {
+                continue;
+            };
+            if place.kind & form::PART != 0 {
+                continue;
+            }
+            let (_, home, state_name) = state(place.state);
+            found.push(Town {
+                name,
+                state: name_at(state_name),
+                country: name_at(country(home).2),
+                at: [place.latitude, place.longitude].map(|v| (v * 1e6) as i32),
+                large: place.kind & form::LARGE != 0,
+            });
+        }
+    }
+    // Short names are closer to what was typed.
+    found.sort_by_key(|town| (!town.large, town.name.len(), town.name, town.at));
+    found.truncate(most);
+    found
+}
+
 /// Between two locations.
 pub fn kilometers(a: [i32; 2], b: [i32; 2]) -> f64 {
     let [a, b] = [a, b].map(|at| at.map(|v| v as f64 / 1e6));

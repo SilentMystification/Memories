@@ -198,6 +198,7 @@ impl Viewer {
                 | Choice::Sort(_)
                 | Choice::Merges(_)
                 | Choice::Groups(_)
+                | Choice::Trips(_)
                 | Choice::Review(_)
                 | Choice::ExportPhoto(..)
                 | Choice::ExportGroup(..)

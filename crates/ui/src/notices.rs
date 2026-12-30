@@ -199,6 +199,7 @@ const IMPORTS: &str = "import";
 const FOLDERS: &str = "folders";
 const ON_THIS_DAY: &str = "onthisday";
 const LOW_SPACE: &str = "lowspace";
+const LATER: &str = "latertrip";
 
 /// There is one card per topic, whose text changes. Those of one kind can be stacked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -227,6 +228,8 @@ enum Topic {
     OnThisDay,
     /// A camera or memory card, by a number for its identifier.
     Camera(u64),
+    /// Photos that came later fit a trip, by the number of its group.
+    Later(u32),
     /// A disk is nearly full.
     Space,
     /// What the user has just changed.
@@ -257,6 +260,8 @@ pub enum Offer {
     Restart,
     /// The new version is on a page of GitHub.
     Page,
+    /// Photos that fit this trip are put into it.
+    AddToTrip(u32),
 }
 
 impl Offer {
@@ -275,6 +280,7 @@ impl Offer {
             Self::Install => ("Install", 84.0),
             Self::Restart => ("Restart", 84.0),
             Self::Page => ("Open", 72.0),
+            Self::AddToTrip(_) => ("Add", 72.0),
             _ => ("Show", 72.0),
         }
     }
@@ -283,7 +289,7 @@ impl Offer {
     fn shows(&self) -> bool {
         !matches!(
             self,
-            Self::Again | Self::Install | Self::Restart | Self::Page
+            Self::Again | Self::Install | Self::Restart | Self::Page | Self::AddToTrip(_)
         )
     }
 }
@@ -495,6 +501,8 @@ pub struct Notices {
     pub pressed: Option<Offer>,
     /// What the user has said about a camera.
     pub answered: Option<(Camera, CameraAnswer)>,
+    /// The user does not want photos in this trip.
+    pub declined: Option<u32>,
     /// The shelf is open.
     open: bool,
     /// Where it was drawn.
@@ -567,6 +575,7 @@ impl Default for Notices {
             active: true,
             pressed: None,
             answered: None,
+            declined: None,
             open: false,
             area: Rect::default(),
             scroll: Scroll::default(),
@@ -905,6 +914,34 @@ impl Notices {
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
             card.more = Some(Offer::Search("is:onthisday"));
+        }
+    }
+
+    /// So many photos that came later fit each of these trips. Every one is asked about in a
+    /// notice of its own, which closes when there are none any more.
+    pub fn later(&mut self, trips: &[(u32, &str, usize)]) {
+        let topics = self.cards.iter().filter(|card| !card.closing);
+        let topics: Vec<Topic> = topics.map(|card| card.topic).collect();
+        for topic in topics {
+            if matches!(topic, Topic::Later(v) if !trips.iter().any(|trip| trip.0 == v)) {
+                self.close_topic(topic);
+            }
+        }
+        if self.is_silenced(LATER) {
+            return;
+        }
+        for (value, name, count) in trips {
+            let title = match count {
+                1 => format!("1 new photo fits {name}"),
+                count => format!("{count} new photos fit {name}"),
+            };
+            let note = "They are from its days and its devices. Add them to the trip?";
+            let topic = Topic::Later(*value);
+            self.show(topic, Kind::Info, &title, note.into(), &[LATER.into()]);
+            let mut cards = self.cards.iter_mut();
+            if let Some(card) = cards.find(|card| card.topic == topic && !card.closing) {
+                card.more = Some(Offer::AddToTrip(*value));
+            }
         }
     }
 
@@ -1330,6 +1367,10 @@ impl Notices {
         }
         self.pressed = out.pressed.or_else(|| self.pressed.take());
         if let Some(id) = out.closed {
+            let card = self.cards.iter().find(|card| card.id == id);
+            if let (Some(Topic::Later(value)), None) = (card.map(|c| c.topic), &self.pressed) {
+                self.declined = Some(value);
+            }
             self.close_stack(id);
         }
         if let Some(kind) = out.kind {

@@ -47,6 +47,7 @@ const KEYS: &[Key] = &[
     Key::Grid,
     Key::GroupColors,
     Key::Groups,
+    Key::Trips,
     Key::Turn(true),
     Key::Turn(false),
     Key::Slides,

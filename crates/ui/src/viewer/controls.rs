@@ -271,6 +271,42 @@ impl Viewer {
             }
             return;
         }
+        if let Some(own) = &mut self.trips {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            ui.shapes.effect(Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.shown(),
+                turn: 0.0,
+            });
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            self.review_shapes = ui.shapes.list.len() as u32;
+            // Questions about a trip are in front of it.
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut();
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            let dialog = self.dialog.as_mut();
+            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
+            ui.finish();
+            if self.picker.as_mut().is_some_and(Picker::take_summon) {
+                self.actions.push(Action::ShowKeyboard);
+            }
+            if let Some(answer) = answer.or(other) {
+                self.answer(shared, answer);
+            }
+            if let Some(act) = act {
+                self.trips_act(shared, act);
+            }
+            return;
+        }
         if let Some(own) = &mut self.people {
             own.model.clone_from(&shared.face_model);
             own.model_size = face_model(&shared.preferences.face_model).bytes;
@@ -968,6 +1004,26 @@ impl Viewer {
             shared.set_preferences(new);
         }
         let mut pressed = shared.notices.pressed.take();
+        if let Some(value) = shared.notices.declined.take() {
+            let library = shared.library.clone();
+            let mut later = library.later.iter();
+            let photos = later.find(|(other, _)| *other == value).map(|own| &own.1);
+            let trip = library.snapshot.fields.value(value);
+            let trip = trip.and_then(|value| value.trip.clone());
+            if let Some((photos, mut trip)) = photos.zip(trip) {
+                trip.asked = trip.asked.max(photos.iter().max().copied());
+                shared.engine.set_trip(value, Some(trip));
+            }
+        }
+        if let Some(Offer::AddToTrip(value)) = pressed {
+            pressed = None;
+            let library = shared.library.clone();
+            let mut later = library.later.iter();
+            let photos = later.find(|(other, _)| *other == value).map(|own| &own.1);
+            if let Some((photos, trip)) = photos.zip(library.snapshot.fields.value(value)) {
+                shared.engine.add_to_trip(photos.clone(), &trip.name);
+            }
+        }
         if let Some(Offer::Install | Offer::Restart | Offer::Page) = pressed {
             pressed = None;
             self.go_on_with_update(shared);

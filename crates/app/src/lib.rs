@@ -80,6 +80,7 @@ fn key(name: &str) -> Option<Key> {
         "grid" => Key::Grid,
         "group-colors" => Key::GroupColors,
         "groups" => Key::Groups,
+        "trips" => Key::Trips,
         "map" => Key::Map,
         _ => return None,
     })

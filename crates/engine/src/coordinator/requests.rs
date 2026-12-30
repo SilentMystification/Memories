@@ -633,8 +633,19 @@ impl Coordinator {
             Command::Unassign(photos, value) => {
                 self.people_due = true;
                 let photos = self.all_versions(photos);
+                let newest = photos.iter().max().copied();
                 let result = self.catalog.unassign(photos, value).wait();
                 self.after(result);
+                // The program does not ask whether they belong to it.
+                let fields = self.catalog.snapshot().fields;
+                let trip = fields.value(value).and_then(|value| value.trip.clone());
+                if let Some(mut trip) = trip {
+                    if trip.asked < newest {
+                        trip.asked = newest;
+                        let result = self.catalog.set_trip(value, Some(trip)).wait();
+                        self.after(result);
+                    }
+                }
             }
             Command::Clear(photos, field) => {
                 let photos = self.all_versions(photos);
@@ -675,6 +686,34 @@ impl Coordinator {
             Command::SetTrip(value, trip) => {
                 let result = self.catalog.set_trip(value, trip).wait();
                 self.after(result);
+            }
+            Command::AddToTrip(photos, name) => {
+                if !photos.is_empty() {
+                    self.act(Command::Assign(photos, "Group".into(), name.clone()));
+                }
+                let snapshot = self.catalog.snapshot();
+                // As for a group: the last part of "Travel/Rome".
+                let fields = &snapshot.fields;
+                let last = || name.rsplit('/').next().map(str::trim);
+                let known = fields
+                    .with_name(fields::GROUP, &name)
+                    .or_else(|| fields.with_name(fields::GROUP, last()?));
+                let Some(value) = known.filter(|value| value.trip.is_none()) else {
+                    return;
+                };
+                let trip = memories_catalog::Trip {
+                    finest: Some(memories_catalog::Finest::City),
+                    // Those that are there already can be seen beside the trip.
+                    asked: snapshot.photos.id.last().copied(),
+                    ..Default::default()
+                };
+                self.act(Command::SetTrip(value.id, Some(trip)));
+            }
+            Command::TripClock(value, device, by) => {
+                let snapshot = self.catalog.snapshot();
+                if let Some(clock) = crate::travel::clock(&snapshot, value, device, by) {
+                    self.set_clock(clock);
+                }
             }
             Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
             Command::RemoveValue(value) => {

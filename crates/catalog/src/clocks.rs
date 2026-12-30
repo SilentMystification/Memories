@@ -57,6 +57,15 @@ pub fn corrected(clocks: &[Clock], device: u32, taken: i64) -> i64 {
     })
 }
 
+/// What the file of a photo says that was taken then after all corrections: the other way round of
+/// [`corrected`].
+pub fn original(clocks: &[Clock], device: u32, taken: i64) -> i64 {
+    let own = clocks.iter().rev().filter(|clock| clock.device == device);
+    let before = own.map(|clock| taken.saturating_sub(clock.shift));
+    let fits = |own: &i64| corrected(clocks, device, *own) == taken;
+    before.into_iter().find(fits).unwrap_or(taken)
+}
+
 /// Adds a correction. Those that it covers completely are not needed any more.
 pub fn with(clocks: &[Clock], new: Clock) -> Vec<Clock> {
     let covered =
@@ -160,6 +169,10 @@ mod tests {
             [149, 107, 206, 250]
         );
         assert_eq!(at(2, 100), 100, "another camera");
+        // Two times of the clock can have become the same one: 99 and 142.
+        for own in [100, 199, 200] {
+            assert_eq!(original(&all, 1, at(1, own)), own);
+        }
         assert_eq!(at(1, NO_DATE), NO_DATE);
         assert_eq!(at(NO_DEVICE, 100), 100);
         assert_eq!(

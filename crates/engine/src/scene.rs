@@ -6,7 +6,7 @@ use crate::reading::{self, Words};
 use crate::things::{named_devices, NAMED};
 use crate::things::{place_keys, run_searches, spots, Facts, PlaceKeys, Searches, Spot, Spots};
 use crate::timeline::{self, Timeline};
-use crate::travel::with_guesses;
+use crate::travel::{self, with_guesses, AboutTrip, Trips};
 use crate::Numbers;
 use crate::{search, DuplicateSet, ViewId};
 use memories_catalog::TextLine;
@@ -164,6 +164,9 @@ pub struct Scene {
     pub timeline: Timeline,
     /// Only duplicates are shown, one group per picture.
     pub duplicates: bool,
+    /// Photos that came later and seem to belong to a trip, by the number of its group. Empty for
+    /// a window of its own.
+    pub later: Arc<Vec<(u32, Vec<PhotoId>)>>,
     /// Changes when the meaning of [`BasePhoto::slot`] does.
     pub epoch: u32,
     /// In days since 1970, for the searches.
@@ -185,6 +188,7 @@ pub struct Made {
 #[derive(Debug)]
 struct Copies {
     from: Arc<Columns>,
+    trips: Trips,
     folders: Vec<Folder>,
     /// Those of the folders that are not hidden.
     shown: Vec<u32>,
@@ -199,8 +203,11 @@ impl Copies {
         let known = last
             .and_then(|last| last.made.as_ref())
             .map(|made| &made.copies);
+        let trips = travel::trips(&snapshot);
         let same = |known: &&Arc<Self>| {
-            Arc::ptr_eq(&known.from, &snapshot.photos) && known.folders[..] == snapshot.folders[..]
+            Arc::ptr_eq(&known.from, &snapshot.photos)
+                && known.folders[..] == snapshot.folders[..]
+                && known.trips == trips
         };
         if let Some(known) = known.filter(same) {
             let mut snapshot = snapshot;
@@ -214,6 +221,7 @@ impl Copies {
         let snapshot = with_guesses(with_borrowed_facts(snapshot, &versions));
         let copies = Self {
             from,
+            trips,
             folders,
             shown,
             once,
@@ -301,6 +309,12 @@ impl Series {
 
 impl Scene {
     /// Whether it is known where the photo was taken.
+    /// What is known about a trip, by the number of its group.
+    pub fn trip(&self, value: u32) -> Option<AboutTrip> {
+        let once = self.made.as_ref().map(|made| &made.copies.once[..]);
+        AboutTrip::of(&self.snapshot, once.unwrap_or_default(), value)
+    }
+
     pub fn has_location(&self, index: usize) -> bool {
         let photo = self.layout.photos.get(index);
         photo.is_some_and(|photo| self.snapshot.photos.location[photo.row as usize] != NO_LOCATION)
@@ -935,6 +949,7 @@ pub(crate) fn build(
         None => timeline::order(&photos, &scene.layout),
     };
     scene.timeline = timeline;
+    scene.later = Arc::new(travel::later(&scene.snapshot, &copies.once));
     finish(&mut scene);
     scene.search = if searching { search } else { String::new() };
     (scene.hints, scene.partly) = (hints, partly);
@@ -1652,6 +1667,7 @@ fn assemble(
         copies: vec![1; layout.photos.len()],
         versions: HashMap::new(),
         timeline: Timeline::default(),
+        later: Arc::default(),
         marks: Default::default(),
         grouped: Default::default(),
         colored: Default::default(),

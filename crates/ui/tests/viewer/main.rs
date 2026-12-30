@@ -17,6 +17,7 @@ mod search;
 mod slideshow;
 mod sorting;
 mod timeline;
+mod trips;
 mod videos;
 
 use groups::*;
@@ -703,7 +704,7 @@ impl Test {
 pub(crate) const METADATA: u64 = 1791;
 pub(crate) const METADATA_CLOSE: u64 = 3300;
 pub(crate) const TAKEN_LINE: u64 = 3301;
-pub(crate) const LENS_LINE: u64 = 3303;
-pub(crate) const STATUS_LINE: u64 = 3304;
-pub(crate) const NOTE_LINE: u64 = 3305;
-pub(crate) const KEYWORDS_LINE: u64 = 3306;
+pub(crate) const LENS_LINE: u64 = 3304;
+pub(crate) const STATUS_LINE: u64 = 3305;
+pub(crate) const NOTE_LINE: u64 = 3306;
+pub(crate) const KEYWORDS_LINE: u64 = 3307;

@@ -35,7 +35,7 @@ use std::hash::{Hash, Hasher};
 /// Gives the paths of all photos. Reads the disk, so only if they are needed.
 pub(crate) type Files<'a> = &'a dyn Fn() -> memories_catalog::Paths;
 
-pub const IS: [&str; 18] = [
+pub const IS: [&str; 19] = [
     "written",
     "noted",
     "captioned",
@@ -51,6 +51,7 @@ pub const IS: [&str; 18] = [
     "photo",
     "damaged",
     "unlocated",
+    "guessed",
     "undated",
     "edited",
     "onthisday",
@@ -137,10 +138,14 @@ struct Word {
 
 /// Letters as people type them who do not have the accents.
 pub(crate) fn plain(text: &str) -> String {
-    let lower = text.to_lowercase();
-    let mut out = String::with_capacity(lower.len());
-    for letter in lower.chars() {
-        out.push(match letter {
+    plain_letters(text).collect()
+}
+
+/// The same without a new text, to look through very many.
+pub(crate) fn plain_letters(text: &str) -> impl Iterator<Item = char> + '_ {
+    let lower = text.chars().flat_map(char::to_lowercase);
+    lower.filter_map(|letter| {
+        Some(match letter {
             'à'..='å' | 'ā' | 'ă' | 'ą' => 'a',
             'ç' | 'ć' | 'č' => 'c',
             'ď' | 'đ' => 'd',
@@ -156,11 +161,10 @@ pub(crate) fn plain(text: &str) -> String {
             'ý' | 'ÿ' => 'y',
             'ź' | 'ż' | 'ž' => 'z',
             // Left over from some capital letters.
-            '\u{307}' => continue,
+            '\u{307}' => return None,
             other => other,
-        });
-    }
-    out
+        })
+    })
 }
 
 const MONTHS: [&str; 12] = [
@@ -1927,6 +1931,7 @@ impl Search<'_> {
             "video" => self.rows(|row| photos.is_video(row)),
             "photo" => self.rows(|row| !photos.is_video(row)),
             "damaged" => self.rows(|row| photos.condition[row] >= Condition::Damaged),
+            "guessed" => self.rows(|row| photos.guessed.contains_key(&photos.id[row])),
             "unlocated" => self.rows(|row| photos.location[row] == NO_LOCATION),
             "edited" => self.rows(|row| photos.edited.contains_key(&photos.id[row])),
             "onthisday" => {
@@ -1980,6 +1985,15 @@ impl Search<'_> {
                 let mut out = vec![true; self.count()];
                 let faces = photos.faces.values().filter(|face| !face.told.ignored);
                 let rows = faces.filter_map(|face| photos.position(face.photo));
+                rows.for_each(|row| out[row] = false);
+                out
+            }
+            "trip" | "trips" => {
+                let mut out = vec![true; self.count()];
+                let values = snapshot.fields.values.iter();
+                let trips = values.filter(|value| value.trip.is_some());
+                let rows = trips.flat_map(|value| value.photos.iter());
+                let rows = rows.filter_map(|photo| photos.position(*photo));
                 rows.for_each(|row| out[row] = false);
                 out
             }
@@ -3390,6 +3404,7 @@ mod tests {
                     "photo" => return ("is:photo".into(), Box::new(|_| true)),
                     "damaged" => return ("is:damaged".into(), Box::new(|p| p.damaged)),
                     "unlocated" => return ("is:unlocated".into(), Box::new(|p| p.place.is_none())),
+                    "guessed" => return ("is:guessed".into(), Box::new(|_| false)),
                     "edited" => return ("is:edited".into(), Box::new(|_| false)),
                     "noted" => return ("is:noted".into(), Box::new(|_| false)),
                     "captioned" => return ("is:captioned".into(), Box::new(|_| false)),

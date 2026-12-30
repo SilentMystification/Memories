@@ -92,6 +92,11 @@ pub enum Choice {
     EmblemGroup(u32, u8),
     /// The list of all groups, and what can be done with one of them.
     Groups(Option<u32>),
+    /// The trips, or one of them. A group that is none becomes one.
+    Trips(Option<u32>),
+    /// Puts a photo, or all chosen ones, or those of a group into a trip.
+    PhotoToTrip(usize),
+    GroupToTrip(u32),
     SortChosen(usize),
     SlidesChosen(usize),
     Group(u32),
@@ -238,6 +243,10 @@ pub const BACK_UP: Id = crate::widgets::Id(3343);
 pub const RESCAN: Id = crate::widgets::Id(3344);
 pub const DUPLICATES: Id = crate::widgets::Id(3345);
 pub const GROUPS: Id = crate::widgets::Id(3348);
+pub const TRIPS: Id = crate::widgets::Id(6600);
+pub const PHOTO_TO_TRIP: Id = crate::widgets::Id(6601);
+pub const GROUP_TO_TRIP: Id = crate::widgets::Id(6602);
+pub const TRIP_OF_GROUP: Id = crate::widgets::Id(6603);
 pub const NEW_CATEGORY: Id = crate::widgets::Id(3349);
 pub const EMBLEM: Id = crate::widgets::Id(3347);
 /// And the numbers after it, one for each recent library.
@@ -348,6 +357,7 @@ impl Menu {
             add(Id(RECENT + i as u64), &label, Choice::Recent(i));
         }
         add(GROUPS, "All groups…", Choice::Groups(None));
+        add(TRIPS, "Trips…", Choice::Trips(None));
         add(NEW_CATEGORY, "New category…", Choice::NewCategory);
         add(BACK_UP, "Back up the library now", Choice::BackUp);
         add(RESCAN, "Look for new and changed files", Choice::Rescan);
@@ -553,6 +563,9 @@ impl Menu {
                     Part(PHOTO_AGAIN, label, last),
                 ]));
             }
+            let label = format!("Add {what} to trip…");
+            let choice = Choice::PhotoToTrip(index);
+            entries.push(Entry::Button(PHOTO_TO_TRIP, label, choice));
             entries.push(Entry::Halves([
                 Part(
                     PEOPLE_IN_PHOTO,
@@ -677,11 +690,17 @@ impl Menu {
             }
             add(SORT, "Sort folder…".into(), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
-            add(GROUP_TAB, "Folder in new tab".into(), choice);
-            if windows {
-                let choice = Choice::GroupWindow(index);
-                add(GROUP_WINDOW, "Folder in new window".into(), choice);
-            }
+            let tab = Part(GROUP_TAB, "Folder in new tab".into(), choice);
+            entries.push(match windows {
+                true => {
+                    let choice = Choice::GroupWindow(index);
+                    Entry::Pair([tab, Part(GROUP_WINDOW, "New window".into(), choice)])
+                }
+                false => Entry::Button(tab.0, tab.1, tab.2),
+            });
+            let mut add = |id, label: String, choice| {
+                entries.push(Entry::Button(id, label, choice));
+            };
             let choice = Choice::AssignGroup(index);
             // Not into itself.
             let others: Vec<&str> = last
@@ -697,6 +716,12 @@ impl Menu {
                     Part(ASSIGN_GROUP, "Add folder to group…".into(), choice),
                     Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
                 ]));
+            }
+            // Beside a photo, the menu is long enough without it.
+            if photo.is_none() {
+                let label = "Add folder to trip…".into();
+                let choice = Choice::GroupToTrip(index);
+                entries.push(Entry::Button(GROUP_TO_TRIP, label, choice));
             }
             entries.push(Entry::Halves([
                 Part(
@@ -743,16 +768,23 @@ impl Menu {
                 let color = known.map_or(0, |known| known.color);
                 entries.push(Entry::Title(value, color, 0));
                 entries.push(Entry::Title(value, color, 5));
+                let field = scene.snapshot.fields.value(value).map(|value| value.field);
+                if field == Some(fields::GROUP) {
+                    let trip = match known.is_some_and(|known| known.trip.is_some()) {
+                        true => "Its trip…",
+                        false => "Make a trip…",
+                    };
+                    let label = "Emblem and color…".into();
+                    entries.push(Entry::Halves([
+                        Part(EMBLEM, label, Choice::Groups(Some(value))),
+                        Part(TRIP_OF_GROUP, trip.into(), Choice::Trips(Some(value))),
+                    ]));
+                    let label = "Put group into another one…".into();
+                    entries.push(Entry::Button(NEST, label, Choice::Nest(value)));
+                }
                 let mut add = |id, label: String, choice| {
                     entries.push(Entry::Button(id, label, choice));
                 };
-                let field = scene.snapshot.fields.value(value).map(|value| value.field);
-                if field == Some(fields::GROUP) {
-                    let label = "Emblem and color of group…".into();
-                    add(EMBLEM, label, Choice::Groups(Some(value)));
-                    let label = "Put group into another one…".into();
-                    add(NEST, label, Choice::Nest(value));
-                }
                 let others = |field| scene.snapshot.fields.values_of(field).len() > 1;
                 if field.is_some_and(others) {
                     let label = "Merge group into another one…".into();

@@ -1328,6 +1328,7 @@ fn the_user_can_say_what_a_file_does_not() {
         device: Some(camera),
         taken: Some(777),
         lens: Some(lens),
+        place: Some([5, 6]),
     };
     let only = Fact {
         taken: Some(5),
@@ -1340,6 +1341,7 @@ fn the_user_can_say_what_a_file_does_not() {
         let photos = &snapshot.photos;
         assert_eq!((photos.device[0], photos.taken[0]), (camera, 777));
         assert_eq!((photos.lens[0], photos.lens[1]), (lens, 0));
+        assert_eq!(photos.location[0], [5, 6]);
         assert!(snapshot
             .lenses
             .iter()

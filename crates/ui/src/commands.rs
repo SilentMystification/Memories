@@ -65,6 +65,7 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("v", Key::Grid),
     ("h", Key::GroupColors),
     ("F9", Key::Groups),
+    ("j", Key::Trips),
     ("o", Key::AddFolder),
     ("Ctrl+i", Key::Import),
     ("Ctrl+r", Key::Rescan),
@@ -174,7 +175,7 @@ mod tests {
         assert_eq!(key_for("Left", true, false), Some(Key::Tilt(false)));
         assert_eq!(key_for("Esc", true, false), Some(Key::Escape));
         assert_eq!(key_for("g", false, true), None);
-        assert_eq!(key_for("j", false, false), None);
+        assert_eq!(key_for("j", false, false), Some(Key::Trips));
         for (shift, back) in [(false, Key::Random), (true, Key::RandomBack)] {
             assert_eq!(key_for("F4", shift, false), Some(back));
             assert!(!repeats(back) && repeats(Key::Right));

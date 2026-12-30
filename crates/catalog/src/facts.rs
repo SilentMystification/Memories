@@ -1,10 +1,10 @@
 //! What the user says about photos whose files do not say it: with which camera a photo was
-//! taken, and when. The files stay as they are, and so does what they say: it is in the table
+//! taken, when and where. The files stay as they are, and so does what they say: it is in the table
 //! `photo`, and comes back when this is taken away.
 
 use crate::clocks::corrected;
 use crate::writer::change;
-use crate::{Catalog, Columns, Device, Error, Reply, NO_DATE, NO_DEVICE};
+use crate::{Catalog, Columns, Device, Error, Reply, NO_DATE, NO_DEVICE, NO_LOCATION};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::BTreeMap;
@@ -27,6 +27,8 @@ pub struct Fact {
     pub taken: Option<i64>,
     /// See [`crate::Snapshot::lenses`].
     pub lens: Option<u32>,
+    /// See [`Columns::location`].
+    pub place: Option<[i32; 2]>,
 }
 
 pub type Facts = Arc<BTreeMap<PhotoId, Fact>>;
@@ -43,8 +45,21 @@ pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
     Ok(())
 }
 
+/// Format 36.
+pub(crate) fn add_places(db: &Connection, to: i64) -> Result<(), Error> {
+    let sql = "ALTER TABLE fact ADD COLUMN latitude INTEGER;
+         ALTER TABLE fact ADD COLUMN longitude INTEGER;";
+    change(db, to, sql)
+}
+
+fn place_of(row: &rusqlite::Row, first: usize) -> rusqlite::Result<Option<[i32; 2]>> {
+    let both = row.get::<_, Option<i32>>(first)?.zip(row.get(first + 1)?);
+    Ok(both.map(|(latitude, longitude)| [latitude, longitude]))
+}
+
 pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
-    let mut select = db.prepare("SELECT photo, device, taken, lens FROM fact")?;
+    let mut select =
+        db.prepare("SELECT photo, device, taken, lens, latitude, longitude FROM fact")?;
     let mut rows = select.query([])?;
     let mut all = BTreeMap::new();
     while let Some(row) = rows.next()? {
@@ -53,6 +68,7 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
             device: row.get(1)?,
             taken: row.get(2)?,
             lens: row.get(3)?,
+            place: place_of(row, 4)?,
         };
         if let Some(at) = photos.position(photo) {
             photos
@@ -60,6 +76,9 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
                 .set(at, fact.device.unwrap_or(photos.device[at]));
             photos.taken.set(at, fact.taken.unwrap_or(photos.taken[at]));
             photos.lens.set(at, fact.lens.unwrap_or(photos.lens[at]));
+            photos
+                .location
+                .set(at, fact.place.unwrap_or(photos.location[at]));
             all.insert(photo, fact);
         }
     }
@@ -89,11 +108,12 @@ impl Catalog {
     /// Replaces what the user has said about these photos. Those that are gone are skipped.
     pub fn set_facts(&self, facts: Vec<(PhotoId, Fact)>) -> Reply<()> {
         self.command(move |w| {
-            let mut select =
-                w.db.prepare_cached("SELECT device, taken, lens FROM photo WHERE id = ?1")?;
+            let mut select = w.db.prepare_cached(
+                "SELECT device, taken, lens, latitude, longitude FROM photo WHERE id = ?1",
+            )?;
             let mut insert = w.db.prepare_cached(
-                "INSERT OR REPLACE INTO fact (photo, device, taken, lens)
-                 VALUES (?1, ?2, ?3, ?4)",
+                "INSERT OR REPLACE INTO fact (photo, device, taken, lens, latitude, longitude)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             )?;
             let mut delete = w.db.prepare_cached("DELETE FROM fact WHERE photo = ?1")?;
             let mut done = Vec::with_capacity(facts.len());
@@ -102,20 +122,27 @@ impl Catalog {
                 let own = select
                     .query_row([id], |r| {
                         let lens = r.get::<_, Option<u32>>(2)?.unwrap_or(0);
-                        Ok((r.get::<_, Option<u32>>(0)?, r.get(1)?, lens))
+                        Ok((
+                            r.get::<_, Option<u32>>(0)?,
+                            r.get(1)?,
+                            lens,
+                            place_of(r, 3)?,
+                        ))
                     })
                     .optional()?;
-                let Some((device, taken, lens)) = own else {
+                let Some((device, taken, lens, place)) = own else {
                     continue;
                 };
+                let [latitude, longitude] = [0, 1].map(|i| fact.place.map(|at| at[i]));
+                let said = params![id, fact.device, fact.taken, fact.lens, latitude, longitude];
                 match fact == Fact::default() {
                     true => delete.execute([id])?,
-                    false => insert.execute(params![id, fact.device, fact.taken, fact.lens])?,
+                    false => insert.execute(said)?,
                 };
                 let device = device.unwrap_or(NO_DEVICE);
                 let taken: Option<i64> = taken;
                 let taken = corrected(&w.state.clocks, device, taken.unwrap_or(NO_DATE));
-                done.push((photo, fact, device, taken, lens));
+                done.push((photo, fact, device, taken, lens, place));
             }
             let photos = Arc::make_mut(&mut w.state.photos);
             let all = Arc::make_mut(&mut photos.facts);
@@ -125,11 +152,13 @@ impl Catalog {
                     false => all.insert(*photo, *fact),
                 };
             }
-            for (photo, fact, device, taken, lens) in done {
+            for (photo, fact, device, taken, lens, place) in done {
                 if let Some(at) = photos.position(photo) {
                     photos.device.set(at, fact.device.unwrap_or(device));
                     photos.taken.set(at, fact.taken.unwrap_or(taken));
                     photos.lens.set(at, fact.lens.unwrap_or(lens));
+                    let place = fact.place.or(place).unwrap_or(NO_LOCATION);
+                    photos.location.set(at, place);
                 }
             }
             Ok(())

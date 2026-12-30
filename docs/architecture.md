@@ -169,7 +169,14 @@ A search can be saved as a group. The catalog then keeps its words (`search:…`
 
 **Bursts.** Three or more photos of the same camera, folder and size with at most one second between them are shown as one, unless that is turned off: a picked one, else the one with the most stars, else the one in the middle. Which shot is the best is for the user to say, so nothing judges them. "Show this one for the burst" in the menu, among all its shots, picks that one instead of any other. What is done to it is done to that photo only. Hidden shots give up their places like copies do, so they leave no holes.
 
-**Trips.** `trips.rs`: home is where most days of a calendar year were spent. Two or more days in a row, with gaps of at most two days, over 80 km from there are a trip, named after its main city, state, country or continent and its month. Photos without a location belong to it by their date.
+**Trips.** A trip is a group of the user with more facts (`Trip` in `trips.rs` of `catalog`). None are found by the program. `travel.rs` of `engine` works out the rest each time from the photos, and nothing of it is stored:
+- A photo without GPS gets the place of the photo of the trip that is nearest in time, as city, state or country. In `Columns` it has a location like any other, so the search, the map and the groups work with it, and `guessed` marks it. `near:` leaves out guesses coarser than a city.
+- With masters, only those devices give their places to others. There can be several, such as a phone and a camera that gets its location from the phone. Two devices that were further apart than somebody can travel in the time between (`APART_KM`) are a conflict: until the user says who counts, neither does.
+- What the user said about a photo (`Fact::place`) comes before its GPS and always counts for those around it.
+- Clocks are corrections of a device for the time of the trip, see "Wrong clocks". The user changes them by whole hours, or by choosing two photos of the same moment.
+- `later` finds photos that came after the last question (`Trip::asked`), of a device of the trip and within its time. `notices.rs` asks about them.
+
+The screen is `trips.rs` of `ui`: the list and the trip beside each other, or one after the other in a narrow window.
 
 **One photo in a window.** It loads all pixels, up to the largest texture of the GPU, and can be enlarged to eight window pixels per pixel of the photo. The middle of the window always stays on the photo, so at least half of the window shows it beside an edge and a quarter at a corner.
 

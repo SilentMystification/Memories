@@ -79,6 +79,9 @@ impl Viewer {
         if let Some(own) = &mut self.groups {
             own.close();
         }
+        if let Some(own) = &mut self.trips {
+            own.close();
+        }
         if let Some(own) = &mut self.atlas {
             own.close();
         }

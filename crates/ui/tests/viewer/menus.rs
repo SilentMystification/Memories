@@ -268,9 +268,9 @@ fn one_window_edits_everything_about_the_chosen_photos() {
     test.edit_line(Mouse, NOTE_LINE);
     test.write("Frame it");
     test.input(Input::Key(Key::Enter));
-    test.until("the note", |t| t.viewer.metadata_lines()[4] == "Frame it");
+    test.until("the note", |t| t.viewer.metadata_lines()[5] == "Frame it");
     test.rest();
-    assert_eq!(test.viewer.metadata_lines()[3], "None");
+    assert_eq!(test.viewer.metadata_lines()[4], "None");
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(test.viewer.metadata_lines().is_empty());
@@ -281,8 +281,8 @@ fn one_window_edits_everything_about_the_chosen_photos() {
         test.menu(kind, test.viewer.photo_position(1));
         test.tap_control(kind, METADATA);
         let lines = test.viewer.metadata_lines();
-        assert!(lines[4].starts_with("Varies"), "{lines:?}");
-        assert_eq!(lines[3], "None", "{lines:?}");
+        assert!(lines[5].starts_with("Varies"), "{lines:?}");
+        assert_eq!(lines[4], "None", "{lines:?}");
         test.tap_control(kind, METADATA_CLOSE);
         test.input(Input::Key(Key::Escape));
         test.rest();
@@ -296,7 +296,7 @@ fn one_window_edits_everything_about_the_chosen_photos() {
     test.write("All of them");
     test.input(Input::Key(Key::Enter));
     test.until("one note", |t| {
-        t.viewer.metadata_lines()[4] == "All of them"
+        t.viewer.metadata_lines()[5] == "All of them"
     });
     let notes = &test.viewer.scene().snapshot.photos.notes;
     assert!([first, second]

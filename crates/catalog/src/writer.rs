@@ -63,6 +63,8 @@ const STEPS: &[Step] = &[
     created::upgrade,
     marks::upgrade,
     trips::upgrade,
+    trips::add_masters,
+    facts::add_places,
 ];
 
 /// The format of [`SCHEMA`], from which new libraries go through the later steps.
@@ -1227,7 +1229,9 @@ impl Catalog {
             }
             let known = &w.state.photos;
             let changes = |found: &Located, row: usize| {
-                let moved = found.location.is_some_and(|at| at != known.location[row]);
+                // What the user has said about one photo counts more.
+                let place = known.fact(found.photo).place.or(found.location);
+                let moved = place.is_some_and(|at| at != known.location[row]);
                 let size = known.whole(row);
                 moved || found.size.is_some_and(|new| new != size)
             };
@@ -1239,7 +1243,8 @@ impl Catalog {
             if !new.is_empty() {
                 let photos = Arc::make_mut(&mut w.state.photos);
                 for (row, found) in new {
-                    if let Some(at) = found.location {
+                    let place = photos.fact(found.photo).place.or(found.location);
+                    if let Some(at) = place {
                         photos.location.set(row, at);
                     }
                     if let Some(size) = found.size {

@@ -455,7 +455,7 @@ fn photos_and_groups_get_keywords() {
     test.until("one less", |t| words(t, 2) == ["Beach: north"]);
     test.input(Input::Key(Key::Escape));
     test.rest();
-    assert_eq!(test.viewer.metadata_lines()[5], "Beach: north");
+    assert_eq!(test.viewer.metadata_lines()[6], "Beach: north");
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.viewer.wants_text());

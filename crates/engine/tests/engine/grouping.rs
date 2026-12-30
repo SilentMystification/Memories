@@ -219,6 +219,88 @@ fn trips_are_what_the_user_made_and_can_have_keywords() {
 }
 
 #[test]
+fn a_trip_guesses_places_and_corrects_a_clock() {
+    use memories_engine::{Telling, TripPlace, NO_DEVICE};
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    for day in 1..=4 {
+        let at = (day % 2 == 1).then_some(PARIS);
+        write_photo_at(&photos.join(format!("{day}.jpg")), day as u64, day, at);
+    }
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(4);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.to_vec();
+    let trip = |ui: &Ui| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.with_name(fields::GROUP, "Paris").map(|v| v.id)
+    };
+    ui.engine.assign(ids[..3].to_vec(), "Group", "Paris");
+    ui.until("the group", |ui| trip(ui).is_some());
+    let value = trip(&ui).unwrap();
+    assert!(ui.scene.trip(value).is_none(), "an ordinary group");
+    // The places come at once, although no file has changed.
+    ui.engine.add_to_trip(Vec::new(), "Paris");
+    ui.until("the guess", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 1
+    });
+    ui.engine.add_to_trip(ids[3..].to_vec(), "Paris");
+    ui.until("the other one", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 2
+    });
+    ui.engine.search("is:guessed");
+    ui.until("both", |ui| ui.scene.base.len() == 2);
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 4);
+
+    // Its clock was wrong during the trip.
+    let device = ui.scene.snapshot.photos.device[0];
+    assert_ne!(device, NO_DEVICE);
+    let taken = ui.scene.snapshot.photos.taken[0];
+    for hours in [1, 2] {
+        ui.engine.move_trip_clock(value, device, 3600);
+        ui.until("the clock", |ui| {
+            ui.scene.snapshot.photos.taken[0] == taken + hours * 3600
+        });
+    }
+    assert_eq!(ui.scene.trip(value).unwrap().devices[0].shift, Some(7200));
+    ui.engine.undo();
+    ui.until("one step back", |ui| {
+        ui.scene.snapshot.photos.taken[0] == taken + 3600
+    });
+
+    // The user knows better where one of them was taken, and can take it back.
+    let tell = |at| Telling::Place(at);
+    ui.engine.tell(
+        vec![ids[1]],
+        tell(Some(KREUZBERG.map(|v| (v * 1e6) as i32))),
+    );
+    ui.until("the place", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 1
+    });
+    let about = ui.scene.trip(value).unwrap();
+    assert!(about.parts.iter().any(|p| p.place == TripPlace::Told));
+    ui.engine.tell(vec![ids[1]], tell(None));
+    ui.until("the guess", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 2
+    });
+
+    // Later photos of the same days are offered, until the user has decided.
+    let at = photos.join("new.jpg");
+    write_photo_at(&at, 9, 2, None);
+    ui.engine.add_folder(photos.clone());
+    ui.until("the offer", |ui| ui.scene.later.len() == 1);
+    let new = ui.scene.later[0].1.clone();
+    assert_eq!((ui.scene.later[0].0, new.len()), (value, 1));
+    ui.engine.add_to_trip(new.clone(), "Paris");
+    ui.until("no offer", |ui| ui.scene.later.is_empty());
+    // One that was taken out is not offered again.
+    ui.engine.unassign(new, value);
+    ui.until("four again", |ui| ui.scene.trip(value).unwrap().photos == 4);
+    assert!(ui.scene.later.is_empty());
+}
+
+#[test]
 fn groups_are_inside_other_groups() {
     use memories_engine::{group_path, groups_around};
     let dir = tempfile::tempdir().unwrap();

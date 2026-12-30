@@ -373,7 +373,12 @@ impl Atlas {
         if !ranges.is_empty() {
             let count = ranges.iter().map(Range::len).sum();
             let at = before.at;
-            self.chosen = Some(self.describe(&Pin { at, count, ranges }));
+            self.chosen = Some(self.describe(&Pin {
+                at,
+                count,
+                guessed: 0,
+                ranges,
+            }));
         }
     }
 
@@ -592,8 +597,23 @@ impl Atlas {
         let photos = pins.photos_of(pin);
         let count = photos.len();
         let title = counted(count, "photo");
+        let mut note = self.dates(&photos);
+        if let Some(scene) = &self.asked {
+            let guesses = &scene.snapshot.photos.guessed;
+            let guessed = photos.iter().filter(|photo| guesses.contains_key(photo));
+            let guessed = guessed.count();
+            if guessed > 0 {
+                let of = if guessed == count {
+                    "Only".into()
+                } else {
+                    guessed.to_string()
+                };
+                let dot = if note.is_empty() { "" } else { "  ·  " };
+                note += &format!("{dot}{of} guessed");
+            }
+        }
         Chosen {
-            note: self.dates(&photos),
+            note,
             photos,
             ranges: pin.ranges.clone(),
             at: pin.at,
@@ -836,8 +856,14 @@ impl Atlas {
             };
             let around = pin.rect.inset(-width);
             ui.shapes.bordered(around, 6.0 * s, [0.0; 4], width, color);
-            if pin.pin.count > 1 {
-                let text = short(pin.pin.count);
+            // Nobody knows it for sure if all of them are guessed.
+            let guess = pin.pin.guessed == pin.pin.count;
+            if pin.pin.count > 1 || guess {
+                let text = match (guess, pin.pin.count) {
+                    (true, 1) => "?".to_owned(),
+                    (true, count) => format!("{}?", short(count)),
+                    (false, count) => short(count),
+                };
                 let wide = ui.text.width(&text, 12.0 * s) + 12.0 * s;
                 let (x, y) = (around.x + around.w, around.y);
                 let badge = Rect::new(x - 0.6 * wide, y - 9.0 * s, wide.max(20.0 * s), 20.0 * s);

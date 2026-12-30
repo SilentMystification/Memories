@@ -80,7 +80,7 @@ pub use memories_catalog::{
     fields, Came, Clock, Column, Columns, Field, Fields, Finest, Folder, Import, Kind, Snapshot,
     Step, Thing, Trip, Union, Value, NO_DATE,
 };
-pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
+pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE, NO_DEVICE};
 pub use memories_cluster::{
     liveliness, tilt, Block, Criterion, Group, Layout, Level, Placed, Shape, DRIFT, GROUP_DRIFT,
     MAX_LEVELS, MOST_CRITERIA, ROCKING, TILT,
@@ -142,7 +142,9 @@ pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
-pub use travel::{AboutTrip, TripConflict, TripDevice};
+pub use travel::{
+    find_towns, place_name, AboutTrip, TripClue, TripConflict, TripDevice, TripPart, TripPlace,
+};
 pub use video::Opened;
 
 pub use memories_catalog::backup::{Backup, Reason};
@@ -1386,6 +1388,17 @@ impl Engine {
     /// Makes a trip of a group, or with `None` an ordinary one again. See [`AboutTrip`].
     pub fn set_trip(&self, value: u32, trip: Option<Trip>) {
         self.send(Command::SetTrip(value, trip));
+    }
+
+    /// Puts photos into a group and makes a trip of it if it is none. Without photos, only that.
+    pub fn add_to_trip(&self, photos: Vec<PhotoId>, name: &str) {
+        self.send(Command::AddToTrip(photos, name.to_owned()));
+    }
+
+    /// The clock of a device showed `by` seconds too little during the days of a trip, besides
+    /// what is corrected already. No file is changed.
+    pub fn move_trip_clock(&self, value: u32, device: u32, by: i64) {
+        self.send(Command::TripClock(value, device, by));
     }
 
     /// Gives a group an emblem, see [`Value::emblem`]. 0 for the one that it has by itself.
