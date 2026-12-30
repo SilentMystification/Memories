@@ -42,6 +42,33 @@ const MOST_OTHERS: usize = 3;
 const STAYING: f64 = 0.1;
 /// Seconds until a player has surely done what it was told.
 const ANSWER: f64 = 1.0;
+
+/// Whether it should play, which the player has not answered yet.
+#[derive(Clone, Copy)]
+struct Told {
+    on: bool,
+    /// Seconds.
+    left: f64,
+    /// It stood at its end, which the player says until it has begun anew.
+    had_ended: bool,
+}
+
+impl Told {
+    /// What was asked for counts as the state, until the player says the same, or that the
+    /// video has ended since then.
+    fn until_answered(mut self, state: &mut VideoState, seconds: f64) -> Option<Self> {
+        let is_open = state.duration > 0;
+        self.left -= seconds * if is_open { 1.0 } else { ANSWER / OPENING };
+        self.had_ended &= state.ended;
+        let ended = state.ended && !self.had_ended;
+        let answered = state.playing == self.on || state.error.is_some() || ended;
+        if answered || self.left <= 0.0 {
+            return None;
+        }
+        (state.playing, state.ended) = (self.on, state.ended && !self.on);
+        Some(self)
+    }
+}
 /// The same for one that is still opening its file, which can take long.
 const OPENING: f64 = 20.0;
 /// Once a video has shrunk to this share of where it began to play, it begins again if it
@@ -189,7 +216,7 @@ pub struct Screen {
     state: VideoState,
     /// The player was told to play or to stop, and has not done so yet. For so many seconds,
     /// that counts more than what it says.
-    told_to_play: Option<(bool, f64)>,
+    told_to_play: Option<Told>,
     frame: Option<Frame>,
     /// Textures of the decoder that were opened, by their number.
     opened: Vec<(u64, wgpu::Texture)>,
@@ -375,14 +402,19 @@ impl Screen {
         if !self.is_ready() {
             return;
         }
-        if self.state.ended {
+        let had_ended = self.state.ended;
+        if had_ended {
             self.ask(VideoAsk::Seek(0));
             (self.state.ended, self.state.position) = (false, 0);
         }
         let on = !self.state.playing;
         // At once, so that a second tap does the opposite.
         self.state.playing = on;
-        self.told_to_play = Some((on, ANSWER));
+        self.told_to_play = Some(Told {
+            on,
+            left: ANSWER,
+            had_ended,
+        });
         self.ask(VideoAsk::Play(on));
     }
 
@@ -430,15 +462,8 @@ impl Screen {
             return false;
         };
         if let Some(mut state) = player.state() {
-            self.told_to_play = self.told_to_play.and_then(|(on, left)| {
-                let is_open = state.duration > 0;
-                let share = if is_open { 1.0 } else { ANSWER / OPENING };
-                let left = left - seconds * share;
-                (state.playing != on && state.error.is_none() && left > 0.0).then_some((on, left))
-            });
-            if let Some((on, _)) = self.told_to_play {
-                (state.playing, state.ended) = (on, state.ended && !on);
-            }
+            let told = self.told_to_play.take();
+            self.told_to_play = told.and_then(|told| told.until_answered(&mut state, seconds));
             if !state.decoder.is_empty() && state.decoder != self.state.decoder {
                 info!("a video is decoded by {}", state.decoder);
             }
@@ -697,4 +722,38 @@ pub(crate) fn write(gpu: &Gpu, texture: &wgpu::Texture, rgba: &[u8]) {
             depth_or_array_layers: 1,
         },
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_that_was_told_to_play_can_have_ended_since() {
+        let says = |playing, ended| VideoState {
+            duration: 3000,
+            playing,
+            ended,
+            ..Default::default()
+        };
+        let told = |had_ended| Told {
+            on: true,
+            left: ANSWER,
+            had_ended,
+        };
+        // It has not begun yet, but looks as if it had.
+        let mut state = says(false, false);
+        let told_still = told(false).until_answered(&mut state, 0.01);
+        assert!(state.playing);
+        // The first answer can be that it is over already.
+        let mut state = says(false, true);
+        let after = told_still.unwrap().until_answered(&mut state, 0.01);
+        assert!(after.is_none() && state.ended && !state.playing);
+        // The end before that is old news, until it has left it.
+        let mut state = says(false, true);
+        let again = told(true).until_answered(&mut state, 0.01).unwrap();
+        assert!(state.playing && !state.ended);
+        let again = again.until_answered(&mut says(false, false), 0.01).unwrap();
+        assert!(again.until_answered(&mut says(false, true), 0.01).is_none());
+    }
 }

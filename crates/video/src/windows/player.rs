@@ -641,12 +641,7 @@ fn play_on(
     // Even then it does so now and then for the first picture. So often it is asked again,
     // and after that the video does begin with black.
     let mut black_left = BLACK_TRIES;
-    // It was seen before its end since it began to play, so being there means that it has ended.
-    let mut goes_on = false;
-    // That was told before Windows did.
-    let mut told = false;
     loop {
-        let mut over = false;
         let waiting = wishes.playing || jumps.is_busy();
         let wait = if waiting { PLAYING } else { STILL };
         let next = stage.next(wait);
@@ -659,7 +654,6 @@ fn play_on(
                 Next::End => return Outcome::End,
                 Next::Time => {}
                 Next::Ask(Ask::Play(on)) => {
-                    goes_on = false;
                     wishes.playing = on;
                     let done = if on { player.Play() } else { player.Pause() };
                     if let Err(error) = done {
@@ -676,7 +670,6 @@ fn play_on(
                     });
                 }
                 Next::Ask(Ask::Seek(at)) => {
-                    goes_on = false;
                     wishes.at = at;
                     jumps.ask(at);
                     stage.tell(|state| (state.position, state.ended) = (at, false));
@@ -753,35 +746,24 @@ fn play_on(
                     jumps.arrived();
                 }
                 if event == MF_MEDIA_ENGINE_EVENT_ENDED.0 as u32 {
-                    over = !std::mem::take(&mut told);
+                    wishes.playing = false;
+                    if let Some(sound) = &sound {
+                        // SAFETY: no conditions.
+                        let at = sound.engine.0.GetCurrentTime();
+                        info!("our sound of a video was at {at:.2} s when the pictures ended");
+                        sound.play(false);
+                    }
+                    stage.tell(|state| {
+                        (state.playing, state.ended) = (false, true);
+                        // The last picture began before.
+                        state.position = state.position.max(state.duration);
+                    });
                 }
             }
             if native.contains(&0) {
                 continue;
             }
             let position = (player.GetCurrentTime().max(0.0) * 1000.0) as u32;
-            // Windows does not always tell the end.
-            if wishes.playing && !jumps.is_busy() && !player.IsSeeking().as_bool() {
-                let at_end = player.IsEnded().as_bool() || duration > 0 && position >= duration;
-                if at_end && goes_on && !over {
-                    (over, told) = (true, true);
-                }
-                goes_on |= !at_end;
-            }
-            if over {
-                goes_on = false;
-                wishes.playing = false;
-                if let Some(sound) = &sound {
-                    let at = sound.engine.0.GetCurrentTime();
-                    info!("our sound of a video was at {at:.2} s when the pictures ended");
-                    sound.play(false);
-                }
-                stage.tell(|state| {
-                    (state.playing, state.ended) = (false, true);
-                    // The last picture began before.
-                    state.position = state.position.max(state.duration);
-                });
-            }
             let step = jumps.step(&Now {
                 time: Instant::now(),
                 seeking: player.IsSeeking().as_bool(),

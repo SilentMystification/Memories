@@ -12,7 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
-- The notices for Ctrl+Z and Ctrl+Y now begin with "Undo" and "Redo".
+- The notices for Ctrl+Z and Ctrl+Y now say "Undo" and "Redo".
 - Keywords are now called tags. "Tags…" in the menu of a photo, or the K key, adds as many as you want.
 - The search accepts `tag:` and `keyword:`.
 - Make your own category, such as `cosplayer:`. Use "New category…" in the menu, or type its name in the search.
@@ -55,7 +55,7 @@ This beta gives groups their own colors, and adds categories and tags of your ow
 
 ## Fixes
 - One Ctrl+Z is sufficient to undo the last group of a photo. Before, some steps did nothing.
-- The end of a video is no longer missed if Windows does not report it.
+- If a video ends immediately after you press play, the controls show that it ended.
 - The figures of the library no longer go below the buttons at the bottom right.
 - The menu of a photo no longer shortens its entries in a narrow window. "More…" shows the other entries.
 - In a narrow window, quick sorting shows all five stars.
