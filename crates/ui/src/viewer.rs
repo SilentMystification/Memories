@@ -1457,6 +1457,8 @@ impl Viewer {
             Input::Text(text) => {
                 let known = &self.scene.snapshot.fields;
                 self.typed = true;
+                // To see what is suggested for it.
+                self.finder.filtering = false;
                 if let Some(picker) = self.picker.as_mut().filter(|p| p.is_open()) {
                     picker.typed_with_keys();
                     picker.typed(&text, known);
@@ -1696,6 +1698,7 @@ impl Viewer {
         busy |= self.finder.drawer.update(seconds);
         // The search stays until what it is in has slid away.
         let sliding = self.finder.drawer.is_visible();
+        self.finder.filtering &= sliding;
         self.picker
             .take_if(|picker| picker.is_gone() && !(picker.is_search() && sliding));
         if let Some(arrival) = &mut self.arrival {

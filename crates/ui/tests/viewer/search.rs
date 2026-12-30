@@ -444,3 +444,56 @@ fn views_open_as_tabs_with_a_bar_to_switch() {
     test.rest();
     assert!(test.viewer.target_rect(TABS).is_none());
 }
+
+/// In a window as high as that of a phone there is no room for the filters beside the
+/// suggestions. A finger reaches all of them.
+#[test]
+fn a_narrow_search_has_its_filters_behind_a_tab() {
+    const SUGGESTIONS: u64 = 1163;
+    const FILTERS: u64 = 1164;
+    const MONTH: u64 = 11;
+    const ON_THIS_DAY: u64 = 1650;
+    let Some(mut test) = Test::for_pictures() else {
+        return;
+    };
+    test.viewer.resize([420.0, 600.0], 1.0);
+    test.rest();
+    test.tap_control(Touch, SEARCH);
+    test.rest();
+    test.picture("search-narrow-0");
+    assert!(test.there(ROWS) && !test.there(MONTH));
+    test.tap_control(Touch, FILTERS);
+    test.rest();
+    assert!(!test.there(ROWS) && test.there(MONTH));
+    test.picture("search-narrow-1");
+    let criteria = test.shared.preferences().criteria.clone();
+    test.tap_control(Touch, MONTH);
+    assert_ne!(test.shared.preferences().criteria, criteria);
+    // The last one is further down.
+    let whole = |t: &Test| {
+        let rect = t.viewer.target_rect(ON_THIS_DAY);
+        rect.is_some_and(|rect| rect.h > 47.0)
+    };
+    for _ in 0..12 {
+        if !whole(&test) {
+            test.input(Input::Down(Touch, 7, [210.0, 400.0]));
+            test.input(Input::Move(Touch, 7, [210.0, 310.0]));
+            test.input(Input::Up(Touch, 7, [210.0, 310.0]));
+            test.rest();
+        }
+    }
+    assert!(whole(&test));
+    test.picture("search-narrow-2");
+    test.tap_control(Touch, ON_THIS_DAY);
+    test.until("this day", |t| {
+        t.viewer.scene().search.trim() == "is:onthisday"
+    });
+    test.tap_control(Touch, SUGGESTIONS);
+    test.rest();
+    assert!(test.there(ROWS) && !test.there(ON_THIS_DAY));
+    // Whoever types wants to see what is suggested.
+    test.tap_control(Touch, FILTERS);
+    test.write("x");
+    test.rest();
+    assert!(!test.there(MONTH));
+}

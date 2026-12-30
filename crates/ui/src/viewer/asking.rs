@@ -7,10 +7,12 @@ use memories_engine::{Bring, Camera, PEOPLE_FIELD};
 
 impl Viewer {
     /// There is a text box now, and the system may compose letters for it. On a phone that shows
-    /// its keyboard, so there the settings only want it once their text box was tapped.
+    /// its keyboard, so there the settings only want it once their text box was tapped, and the
+    /// search does not want it over the filters.
     pub fn wants_text(&self) -> bool {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
-        self.is_picking() || self.finds_settings() && (self.panel.filter.active || !phone)
+        self.is_picking() && !(phone && self.finder.filtering)
+            || self.finds_settings() && (self.panel.filter.active || !phone)
     }
 
     /// These letters go to [`Input::Text`] now instead of being shortcuts.

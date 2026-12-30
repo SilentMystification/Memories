@@ -1331,25 +1331,39 @@ impl Picker {
         rows as f32 * (TARGET + GAP) * s + DIVIDER * s + self.keys_height(inner, s)
     }
 
-    /// The search as a part of something else, in this height or as high as it is usually.
+    /// The suggestions are not drawn now, so nothing can scroll them.
+    pub fn hide_suggestions(&mut self) {
+        self.list_area = Rect::default();
+    }
+
+    /// The search as a part of something else, in this height.
     /// Nothing outside of `view` is visible. Returns what was chosen by tapping, and where
     /// it ends.
     pub fn draw_search(
         &mut self,
         ui: &mut Widgets,
         [left, y, inner]: [f32; 3],
-        height: Option<f32>,
+        height: f32,
         view: Rect,
         known: &Fields,
     ) -> (Option<Answer>, f32) {
         let s = ui.scale;
         let row = (TARGET + GAP) * s;
         self.draw_field(ui, Rect::new(left, y, inner, TARGET * s));
-        let room = match height {
-            Some(height) => height - row - self.keys_height(inner, s),
-            None => self.most_rows() as f32 * row,
-        };
-        let y = y + row;
+        self.draw_suggestions(ui, [left, y + row, inner], height - row, view, known)
+    }
+
+    /// The same without the text box, which [`Picker::draw_field`] draws at another place.
+    pub fn draw_suggestions(
+        &mut self,
+        ui: &mut Widgets,
+        [left, y, inner]: [f32; 3],
+        height: f32,
+        view: Rect,
+        known: &Fields,
+    ) -> (Option<Answer>, f32) {
+        let s = ui.scale;
+        let room = height - self.keys_height(inner, s);
         let (answer, used) = self.draw_rows(ui, [left, y, inner], room, Some(view));
         let y = y + used;
         self.draw_keys(ui, left, y, inner, known);
@@ -1366,11 +1380,12 @@ impl Picker {
         self.keyboard = false;
     }
 
-    /// Where text is typed.
-    fn draw_field(&mut self, ui: &mut Widgets, field: Rect) {
+    /// Where text is typed. Returns whether it was tapped.
+    pub fn draw_field(&mut self, ui: &mut Widgets, field: Rect) -> bool {
         let s = ui.scale;
         let (left, inner) = (field.x, field.w);
-        if ui.target(FIELD, field).0 {
+        let tapped = ui.target(FIELD, field).0;
+        if tapped {
             if SYSTEM_KEYBOARD {
                 self.summon = true;
             } else {
@@ -1452,6 +1467,7 @@ impl Picker {
             let line = Rect::new(text_x + end + s, middle - 10.0 * s, 2.0 * s, 20.0 * s);
             ui.shapes.rounded(line, s, theme.accent);
         }
+        tapped
     }
 
     /// The last row, if it does something else than the others. It stays below them, so that
