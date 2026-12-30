@@ -321,7 +321,7 @@ The user turns screens on in the settings ("System"); with two or more, F11 uses
 ## Going online
 Two things, both only if the user wants them: looking for new versions, and downloading a model. All of it goes through `crates/online`, which allows only the hosts of GitHub, limits every size, and checks the SHA-256 of a file before it gets its name. Nothing about the user or the library is in a request.
 
-- **New versions** (`update.rs`): asks GitHub once a day, tells the user, and installs after one click. The program is replaced only by a complete file with the right hash, a backup of the library is made first, and it is used from the next start on. On phones the system does that.
+- **New versions** (`update.rs`): asks GitHub at each start and once a day, tells the user, and installs after one click. The program is replaced only by a complete file with the right hash, a backup of the library is made first, and it is used from the next start on. On Android the installer of the system does that with the downloaded package, and on iOS only the page of the version is opened.
 
 ## Lightroom
 A catalog (`.lrcat`) can be imported once or stay linked. The user chooses. Photos, stars, color labels, flags, keywords and collections are taken over; collections become groups.

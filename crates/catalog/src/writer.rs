@@ -24,10 +24,12 @@ use std::time::{Duration, Instant};
 
 pub(crate) const FORMAT: i64 = STEPS.len() as i64 + 1;
 
+type Step = fn(&Connection, i64) -> Result<(), Error>;
+
 /// What changes a library of one format into one of the next, given the number of that. The
 /// first one is for format 1. **A new format is a new line at the end, and nothing else has a
 /// number to change.**
-const STEPS: &[fn(&Connection, i64) -> Result<(), Error>] = &[
+const STEPS: &[Step] = &[
     add_hashes,
     add_raw_files,
     add_pictures,
@@ -1716,13 +1718,13 @@ fn add_locations(db: &Connection, to: i64) -> Result<(), Error> {
 
 /// Upgrades format 10, in which photos could not be picked or rejected.
 fn add_flags(db: &Connection, to: i64) -> Result<(), Error> {
-    change(db, to, &format!("{}", fields::FLAGS))?;
+    change(db, to, fields::FLAGS)?;
     Ok(())
 }
 
 /// Upgrades format 11, which knew no other programs.
 fn add_sources(db: &Connection, to: i64) -> Result<(), Error> {
-    change(db, to, &format!("{}", sources::SCHEMA))?;
+    change(db, to, sources::SCHEMA)?;
     Ok(())
 }
 

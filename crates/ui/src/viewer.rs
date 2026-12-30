@@ -221,6 +221,8 @@ pub enum Action {
     OpenFile(PathBuf),
     /// Open this page of GitHub in the browser.
     OpenPage(String),
+    /// Hands the new version that was downloaded to the system. Only on Android.
+    InstallPackage,
 }
 
 /// Changing more photos than this at once has to be confirmed.
@@ -497,6 +499,8 @@ pub struct Viewer {
     photo_veil: Veil,
     /// How far the ways to choose have grown out of their button.
     ways_shown: f32,
+    /// The ways to choose photos are open, which hang from their button.
+    ways_open: bool,
     /// Shift, and Control or Command, are held down.
     held: [bool; 2],
     /// The first-time setup is shown although there are photos.
@@ -659,6 +663,7 @@ impl Viewer {
             veil: Veil::default(),
             photo_veil: Veil::default(),
             ways_shown: 0.0,
+            ways_open: false,
             held: [false; 2],
             opened_zoom: 0.0,
             stops: Stops::default(),
@@ -1806,7 +1811,7 @@ impl Viewer {
         let step = (seconds / 0.25) as f32;
         self.opened += (goal - self.opened).clamp(-step, step);
         busy |= self.opened != goal;
-        let goal = self.choosing.active as u32 as f32;
+        let goal = self.ways_open as u32 as f32;
         let step = (seconds / 0.18) as f32;
         self.ways_shown += (goal - self.ways_shown).clamp(-step, step);
         busy |= self.ways_shown != goal;

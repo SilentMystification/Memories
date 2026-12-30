@@ -683,6 +683,10 @@ impl App {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
                 Action::OpenPage(page) => platform::open_page(&page),
+                Action::InstallPackage => {
+                    #[cfg(target_os = "android")]
+                    platform::install_package();
+                }
                 Action::ShowFile(path) => platform::show_file(&path),
                 Action::Copy(text) => {
                     if let Err(error) = platform::copy(text) {

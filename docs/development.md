@@ -154,7 +154,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
 | Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
-| Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it and a finger; they add | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
+| Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it, and a finger; they add. The button shows the way that is used | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
 | Choose single photos, or a range | tap them while the button is on | Ctrl+click; Shift+click from the last one | |
 | Take photos away; choose all; the others instead | buttons below the one for choosing | the same | Ctrl+A, Ctrl+Shift+I |
 | What a button does | hold a finger on it | rest on it | |

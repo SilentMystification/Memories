@@ -127,7 +127,7 @@ const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const GREETED: &str = "on_this_day";
 /// Until the first look for a new version after the start, between two looks, and after one
 /// without an answer.
-const UPDATE_FIRST: Duration = Duration::from_secs(20);
+const UPDATE_FIRST: Duration = Duration::from_secs(3);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// People are guessed after so many batches of photos with new faces.

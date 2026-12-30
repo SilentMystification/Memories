@@ -176,10 +176,14 @@ jobs:
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           VERSION_NAME: ${{ needs.version.outputs.version }}
+      # The app downloads new versions itself, and checks them with this.
+      - run: |
+          hash=$(sha256sum < memories-android.apk | cut -d' ' -f1)
+          echo "$hash $(stat -c %s memories-android.apk)" | tee memories-android.apk.txt
       - uses: actions/upload-artifact@v4
         with:
           name: memories-android
-          path: memories-android.apk
+          path: memories-android.apk*
           if-no-files-found: error
 
   # Starts it on an emulated phone and takes pictures of it.

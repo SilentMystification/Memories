@@ -4,6 +4,7 @@ use crate::appear::Drawer;
 use crate::counted::counted;
 use crate::filter::{Filter, Parts};
 use crate::icons::Icon;
+use crate::notices::{NOT_LATER, NOT_THIS};
 use crate::prompts::Prompt;
 use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
@@ -238,6 +239,7 @@ const FORGET: Id = crate::widgets::Id(1764);
 const REMEMBER: Id = crate::widgets::Id(1765);
 const UPDATES: Id = crate::widgets::Id(1766);
 const UPDATE: Id = crate::widgets::Id(1767);
+const PASSED: Id = crate::widgets::Id(4353);
 /// Followed by one for each track.
 const TRACKS: Id = crate::widgets::Id(4350);
 const PEOPLE: Id = crate::widgets::Id(1768);
@@ -922,17 +924,30 @@ impl Panel {
                     }
                 }
 
-                // Apple allows none from elsewhere.
-                if !cfg!(target_os = "ios") {
+                {
                     heading(ui, &mut y, "New Versions");
                     let toggle = Rect::new(left, y, width, 56.0 * s);
-                    let (name, note) = ("Automatic Updater", "Checks for app updates daily");
-                    if ui.toggle(UPDATES, toggle, name, note, preferences.updates) {
+                    let note = "Then the app does not check for updates by itself";
+                    if ui.toggle(UPDATES, toggle, NOT_LATER, note, !preferences.updates) {
                         let mut new = preferences.clone();
                         new.updates = !new.updates;
                         change = Some(Change::Preferences(new.into()));
                     }
                     y += toggle.h + gap;
+                    if let Some(Update::Found(found)) = &shared.update {
+                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        let note = format!("Memories {}", found.version);
+                        let on = preferences.passed_version == found.version;
+                        if ui.toggle(PASSED, toggle, NOT_THIS, &note, on) {
+                            let mut new = preferences.clone();
+                            new.passed_version = match on {
+                                true => String::new(),
+                                false => found.version.clone(),
+                            };
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += toggle.h + gap;
+                    }
                     let wide = (width - 2.0 * gap) / 3.0;
                     for (i, track) in Track::ALL.into_iter().enumerate() {
                         let rect = Rect::new(left + i as f32 * (wide + gap), y, wide, target);
@@ -963,7 +978,7 @@ impl Panel {
                         Some(Update::Found(new)) if new.page.is_some() => {
                             let label = match new.is_alpha() {
                                 true => format!("Open Memories {} on GitHub", new.version),
-                                false => format!("Download Memories {}", new.version),
+                                false => format!("Open the page of Memories {}", new.version),
                             };
                             (label, true)
                         }
@@ -976,6 +991,9 @@ impl Panel {
                         }
                         Some(Update::Loading(share)) => {
                             (format!("Downloading: {:.0} %. Stop", share * 100.0), false)
+                        }
+                        Some(Update::Ready(version)) if cfg!(target_os = "android") => {
+                            (format!("Install Memories {version}"), true)
                         }
                         Some(Update::Ready(version)) => {
                             (format!("Start again with Memories {version}"), true)

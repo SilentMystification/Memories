@@ -211,10 +211,23 @@ fn photos_are_chosen_in_several_ways() {
     let [a, b, c, ..] = free[..] else {
         panic!("{free:?}")
     };
+    let pick = |t: &mut Test, kind, way: u64| {
+        t.tap_control(kind, SELECT);
+        t.rest();
+        t.tap_control(kind, way);
+        t.rest();
+    };
     for kind in [Touch, Mouse] {
         assert!(!test.there(WAYS));
+        // The button only opens them, and a tap beside them closes them.
         test.tap_control(kind, SELECT);
-        test.tap_control(kind, WAYS + 1);
+        test.rest();
+        assert!(test.there(WAYS));
+        test.tap(kind, [790.0, 300.0]);
+        test.rest();
+        assert!(!test.there(WAYS) && count(&test) == 0);
+        pick(&mut test, kind, WAYS + 1);
+        assert!(!test.there(WAYS));
         let view = test.viewer.view();
         for (photo, expected) in [(a, 1), (b, if kind == Touch { 2 } else { 1 })] {
             let (from, to) = around(&test, photo);
@@ -223,20 +236,20 @@ fn photos_are_chosen_in_several_ways() {
             assert_eq!(count(&test), expected, "{kind:?}");
         }
         assert_eq!(test.viewer.view(), view);
-        test.tap_control(kind, ALL);
+        pick(&mut test, kind, ALL);
         assert_eq!(count(&test), 9);
-        test.tap_control(kind, MINUS);
+        pick(&mut test, kind, MINUS);
         let (from, to) = around(&test, a);
         drag(&mut test, kind, from, to);
         assert_eq!(count(&test), 8);
-        test.tap_control(kind, MINUS);
-        test.tap_control(kind, INVERT);
+        pick(&mut test, kind, MINUS);
+        pick(&mut test, kind, INVERT);
         let first = test.viewer.scene().photo_id(a);
         assert_eq!(test.viewer.chosen(), [first]);
         // The brush goes over two of them.
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, WAYS + 2);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, WAYS + 2);
         let (from, to) = (test.viewer.photo_position(b), test.viewer.photo_position(c));
         test.picture("ways");
         drag(&mut test, kind, from, to);
@@ -245,17 +258,20 @@ fn photos_are_chosen_in_several_ways() {
             assert!(chosen.contains(&test.viewer.scene().photo_id(photo)));
         }
         // One tap takes the whole day, and another one takes it away.
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, WAYS + 3);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, WAYS + 3);
         let at = test.viewer.photo_position(a);
         test.tap(kind, at);
         assert_eq!(count(&test), 9);
         test.tap(kind, at);
         assert_eq!(count(&test), 0);
-        test.tap_control(kind, WAYS);
-        test.tap_control(kind, SELECT);
-        test.rest();
-        assert!(!test.there(WAYS));
+        // S goes on in the way of the last time, and the same way once more ends it.
+        test.input(Input::Key(Key::Escape));
+        test.input(Input::Key(Key::Select));
+        test.tap(kind, at);
+        assert_eq!(count(&test), 9);
+        pick(&mut test, kind, WAYS + 3);
+        assert_eq!(count(&test), 0);
     }
     // With keys, without the buttons.
     let tap = |t: &mut Test, i: usize| {

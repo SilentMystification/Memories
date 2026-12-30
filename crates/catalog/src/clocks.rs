@@ -84,7 +84,7 @@ pub(crate) fn load(db: &Connection) -> Result<Vec<Clock>, Error> {
 
 /// Upgrades format 13, which took every clock for right.
 pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
-    change(db, to, &format!("{SCHEMA}"))?;
+    change(db, to, SCHEMA)?;
     Ok(())
 }
 

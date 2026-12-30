@@ -90,7 +90,7 @@ pub(crate) fn load(db: &Connection, photos: &mut Columns) -> Result<(), Error> {
 
 /// Upgrades format 17, in which photos could not be changed.
 pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
-    change(db, to, &format!("{SCHEMA}"))?;
+    change(db, to, SCHEMA)?;
     Ok(())
 }
 

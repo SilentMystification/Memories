@@ -50,6 +50,8 @@ const TITLE_LINE: f32 = 22.0;
 const DISMISS: f32 = 88.0;
 const ALL_WIDTH: f32 = 116.0;
 const NEVER: &str = "Never show again";
+pub(crate) const NOT_THIS: &str = "Do not notify me about this version";
+pub(crate) const NOT_LATER: &str = "Do not notify me about future versions";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
 const NOTE_LINES: usize = 5;
@@ -266,6 +268,17 @@ impl Offer {
         }
     }
 
+    /// What its button is called, and how wide that is.
+    fn button(&self) -> (&'static str, f32) {
+        match self {
+            Self::Again => ("Try again", 96.0),
+            Self::Install => ("Install", 84.0),
+            Self::Restart => ("Restart", 84.0),
+            Self::Page => ("Open", 72.0),
+            _ => ("Show", 72.0),
+        }
+    }
+
     /// It leads to photos.
     fn shows(&self) -> bool {
         !matches!(
@@ -329,6 +342,8 @@ struct Card {
     copied: f64,
     /// It offers to try once more.
     again: bool,
+    /// The new version that it is about.
+    version: Option<String>,
 }
 
 /// The first photo or video file that a text names, without its folders.
@@ -387,6 +402,7 @@ impl Card {
             more,
             also: None,
             again: false,
+            version: None,
             camera: None,
             shown: 0.0,
             closing: false,
@@ -466,6 +482,11 @@ pub struct Notices {
     off: bool,
     /// Names of notices that are not wanted.
     pub silenced: Vec<String>,
+    /// The version that the user does not want to be told about again, and whether that is so
+    /// for all later ones.
+    pub(crate) passed: (String, bool),
+    /// What the user has just said about that.
+    pub(crate) passing: Option<(String, bool)>,
     /// Those of closed cards that are not wanted any more, until they are in the settings.
     unwanted: Vec<String>,
     /// A window of the app is in front.
@@ -540,6 +561,8 @@ impl Default for Notices {
             told: false,
             off: false,
             silenced: Vec::new(),
+            passed: Default::default(),
+            passing: None,
             unwanted: Vec::new(),
             active: true,
             pressed: None,
@@ -851,13 +874,15 @@ impl Notices {
         }
     }
 
-    /// A new version of the program, or one that was installed.
-    pub fn new_version(&mut self, title: &str, note: &str, more: Option<Offer>) {
+    /// A new version of the program, or one that was installed. With `version`, the user can
+    /// say that it was enough to tell it once.
+    pub fn new_version(&mut self, title: &str, note: &str, more: Offer, version: Option<&str>) {
         self.tell_system(title, note);
         self.show(Topic::Update, Kind::News, title, note.into(), &[]);
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::Update && !card.closing) {
-            card.more = more;
+            card.more = Some(more);
+            card.version = version.map(str::to_owned);
         }
     }
 
@@ -1114,7 +1139,7 @@ impl Notices {
         let is_used = |card: &Card| {
             let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
             let used = [interaction.pressed, interaction.focus];
-            let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
+            let own = [0, SILENCE, SHOW, COPY, ALWAYS].map(|part| Some(card.id + part));
             let used = used.iter().any(|id| own.contains(id));
             card.visible && (hovered || used)
         };
@@ -1277,7 +1302,7 @@ impl Notices {
                     opacity: shown * (1.0 - away) * card.fading(),
                     turn: 0.0,
                 });
-                draw_card(ui, card, rect, count, None, &mut out);
+                draw_card(ui, card, rect, count, None, &self.passed, &mut out);
                 // Those below move up while it disappears.
                 let edges = if count > 1 { EDGES } else { 0 };
                 y += (card.height[0] + (edges as f32 * EDGE + GAP) * s) * shown * (1.0 - away);
@@ -1296,6 +1321,9 @@ impl Notices {
             let cards = self.cards.iter().filter(|card| ids.contains(&card.id));
             let texts: Vec<String> = cards.map(Card::text).collect();
             self.to_copy = Some(texts.join("\n"));
+        }
+        if out.passing.is_some() {
+            self.passing = out.passing;
         }
         if let Some(answer) = out.answered {
             self.answered = Some(answer);
@@ -1411,7 +1439,7 @@ impl Notices {
                     opacity: if card.closing { ease(card.shown) } else { 1.0 },
                     turn: 0.0,
                 });
-                draw_card(ui, card, rect, 1, Some(view), out);
+                draw_card(ui, card, rect, 1, Some(view), &self.passed, out);
             }
             y += height + gap;
         }
@@ -1431,6 +1459,7 @@ struct Drawn {
     kind: Option<Kind>,
     pressed: Option<Offer>,
     answered: Option<(Camera, CameraAnswer)>,
+    passing: Option<(String, bool)>,
 }
 
 /// The part of `rect` that is inside of the view.
@@ -1507,6 +1536,8 @@ fn parts(ui: &mut Widgets, card: &Card, count: usize, width: f32) -> (Vec<String
     let button = match card.camera {
         _ if stacked => TARGET + GAP,
         Some(_) => 2.0 * (TARGET + GAP),
+        None if card.version.is_some() => 3.0 * (TARGET + GAP),
+        None if card.topic == Topic::Update && card.more.is_some() => TARGET + GAP,
         None if card.names.is_empty() => 0.0,
         None => TARGET + GAP,
     };
@@ -1531,6 +1562,7 @@ fn draw_card(
     rect: Rect,
     count: usize,
     view: Option<Rect>,
+    passed: &(String, bool),
     out: &mut Drawn,
 ) {
     let s = ui.scale;
@@ -1689,6 +1721,30 @@ fn draw_card(
         if ui.plain_button(card.id, close, Icon::Close) {
             out.closed = Some(card.id);
         }
+        if let Some(more) = card.more.clone().filter(|_| card.topic == Topic::Update) {
+            let (gap, inside) = (GAP * s, PADDING * s);
+            let low = rect.y + rect.h - inside - target;
+            let (name, wide) = more.button();
+            let place = Rect::new(rect.x + rect.w - inside - wide * s, low, wide * s, target);
+            if ui.button(card.id + SHOW, place, None, name, true) {
+                out.pressed = Some(more);
+                out.closed = Some(card.id);
+            }
+            if let Some(version) = &card.version {
+                let row = |up: f32| {
+                    let y = low - up * (target + gap);
+                    Rect::new(rect.x + inside, y, rect.w - 2.0 * inside, target)
+                };
+                let (this, later) = (passed.0 == *version, passed.1);
+                if ui.small_switch(card.id + SILENCE, row(2.0), NOT_THIS, this) {
+                    let told = if this { String::new() } else { version.clone() };
+                    out.passing = Some((told, later));
+                }
+                if ui.small_switch(card.id + ALWAYS, row(1.0), NOT_LATER, later) {
+                    out.passing = Some((passed.0.clone(), !later));
+                }
+            }
+        }
         if let Some(camera) = &card.camera {
             let (gap, inside) = (GAP * s, PADDING * s);
             let (left, wide) = (rect.x + inside, rect.w - 2.0 * inside);
@@ -1727,13 +1783,7 @@ fn draw_card(
             out.closed = Some(card.id);
         }
         if let Some(more) = card.more.clone() {
-            let (name, wide) = match more {
-                Offer::Again => ("Try again", 96.0),
-                Offer::Install => ("Install", 84.0),
-                Offer::Restart => ("Restart", 84.0),
-                Offer::Page => ("Open", 72.0),
-                _ => ("Show", 72.0),
-            };
+            let (name, wide) = more.button();
             if ui.button(card.id + SHOW, place(wide), None, name, true) {
                 out.pressed = Some(more);
                 out.closed = Some(card.id);

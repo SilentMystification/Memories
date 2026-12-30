@@ -67,7 +67,9 @@ const SETTINGS: &[Setting] = &[
     flag!("ask_cameras", ask_cameras),
     flag!("group_bursts", bursts),
     flag!("remember_searches", habits),
-    flag!("look_for_updates", updates),
+    // Not `look_for_updates` any more, which was off until the user wanted it.
+    flag!("tell_versions", updates),
+    text!("passed_version", passed_version),
     setting!("update_track", |p| p.track.name().to_owned(), |p, value| {
         if let Some(track) = memories_online::update::Track::ALL
             .into_iter()

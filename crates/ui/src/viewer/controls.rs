@@ -5,6 +5,8 @@ use crate::shared::Absence;
 
 impl Viewer {
     pub(super) fn use_tool(&mut self, shared: &mut Shared, tool: Tool) {
+        // Also what is chosen there closes them.
+        let ways_open = std::mem::take(&mut self.ways_open);
         match tool {
             // Phones keep all photos in one place already.
             Tool::AddFolder if cfg!(any(target_os = "android", target_os = "ios")) => {
@@ -21,15 +23,25 @@ impl Viewer {
                 self.camera.turn_upright();
             }
             Tool::Search => self.open_search(),
-            Tool::Choose if self.choosing.active => self.choosing.stop(),
-            Tool::Choose => self.start_choosing(shared),
+            Tool::Choose => {
+                self.close_menu();
+                self.ways_open = !ways_open;
+            }
+            Tool::Way(way) if self.choosing.active && self.choosing.way == way => {
+                self.choosing.stop();
+            }
             Tool::Way(way) => {
-                self.choosing.way = way;
+                (self.choosing.way, self.choosing.active) = (way, true);
                 let mut new = shared.preferences.clone();
                 new.choosing = way.name().into();
                 shared.set_preferences(new);
             }
-            Tool::Minus => self.choosing.minus = !self.choosing.minus,
+            Tool::Minus => {
+                if !self.choosing.active {
+                    self.start_choosing(shared);
+                }
+                self.choosing.minus = !self.choosing.minus;
+            }
             Tool::People => self.open_people(shared, None),
             Tool::ChooseAll => self.choose_all(),
             Tool::Invert => self.choosing.invert(&self.scene),
@@ -64,6 +76,7 @@ impl Viewer {
     pub(super) fn start_choosing(&mut self, shared: &Shared) {
         self.choosing.way = Way::from_name(&shared.preferences.choosing);
         self.choosing.active = true;
+        self.ways_open = false;
     }
 
     pub(super) fn draw_controls(&mut self, shared: &mut Shared) {
@@ -460,6 +473,11 @@ impl Viewer {
             empty,
             choosing: self.choosing.is_on().then(|| self.choosing.len()),
             way: self.choosing.active.then_some(self.choosing.way),
+            usual_way: match self.choosing.active {
+                true => self.choosing.way,
+                false => Way::from_name(&shared.preferences.choosing),
+            },
+            ways: self.ways_open,
             minus: self.choosing.minus,
             grown: ease(self.ways_shown),
             people: shared.preferences.people,
@@ -943,6 +961,11 @@ impl Viewer {
         }
         if let Some((camera, answer)) = shared.notices.answered.take() {
             shared.answer_camera(camera, answer);
+        }
+        if let Some((version, off)) = shared.notices.passing.take() {
+            let mut new = shared.preferences.clone();
+            (new.passed_version, new.updates) = (version, !off);
+            shared.set_preferences(new);
         }
         let mut pressed = shared.notices.pressed.take();
         if let Some(Offer::Install | Offer::Restart | Offer::Page) = pressed {

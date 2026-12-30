@@ -113,7 +113,10 @@ impl Viewer {
                 }
             }
             Key::Search if self.is_main() => self.open_search(),
-            Key::Select if self.choosing.active => self.choosing.stop(),
+            Key::Select if self.choosing.active => {
+                self.ways_open = false;
+                self.choosing.stop();
+            }
             Key::Select if self.is_single() => self.choosing.active = false,
             Key::Select => self.start_choosing(shared),
             Key::SelectAll if !self.is_single() => self.choose_all(),

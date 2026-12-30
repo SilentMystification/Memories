@@ -65,8 +65,11 @@ A fix for a release that is out takes the same way: a beta with only that fix, a
 - The program itself only offers alphas and betas to those who chose them in the settings, under "New Versions". Everybody begins with releases.
 
 ## The updater
+The program looks for a new version at each start and once a day. The notice and the settings have two switches: not to be told about this version again, and not about future ones. With the second one, the program only asks GitHub when the user presses the button.
+
 Settings, "New Versions": Release, Beta or Alpha.
 - **Release** asks for the latest release, **Beta** also for pre-releases. Both are installed by the program.
 - **Alpha** also looks at the artifacts. GitHub gives their files only to those who are signed in, so the program opens the page of the build in the browser. Once they are older than a week there are none, and it says so.
 - Going back to a calmer track installs nothing older. The next version of that track comes when it is newer.
-- **Android** installs programs itself: the button opens the APK in the browser, and the user opens the downloaded file. An APK from any track can be installed over any older one, because all have the same key. iOS has no updater.
+- **Android**: the program downloads the APK, compares it with the hash in `memories-android.apk.txt` of the release, backs up the library, and hands the file to the installer of Android, which asks the user. This needs Android 10 or later. On older ones, and for alphas, the browser opens. An APK from any track can be installed over any older one, because all have the same key.
+- **iOS** lets no program install itself. The program tells that there is a new version, and opens its page.

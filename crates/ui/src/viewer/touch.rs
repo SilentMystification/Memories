@@ -28,6 +28,11 @@ impl Viewer {
             }
             return;
         }
+        // Beside the ways to choose, a tap only closes them.
+        let tapped = matches!(gesture, Gesture::Tap(_) | Gesture::DoubleTap(_));
+        if gesture != Gesture::Touch && std::mem::take(&mut self.ways_open) && tapped {
+            return;
+        }
         // Shift and Control choose at any time, as in other programs.
         let held = self.held != [false; 2] && !self.touch && !self.is_single();
         if self.choosing.active || held || self.choosing.line.is_some() {
@@ -517,6 +522,6 @@ impl Viewer {
         if let Some(menu) = open {
             menu.close();
         }
-        found
+        found | std::mem::take(&mut self.ways_open)
     }
 }

@@ -348,6 +348,23 @@ fn the_user_chooses_which_versions_to_hear_of() {
     test.shared.show_update(Update::Found(alpha.clone()));
     test.rest();
     assert_eq!(test.titles(), ["Memories 0.4.2-7 is there"]);
+    // Whoever has heard enough of it, or of all later ones, is not told again. The settings
+    // still have it.
+    const PASSED: u64 = 4353;
+    const UPDATES: u64 = 1766;
+    for control in [PASSED, UPDATES] {
+        test.tap_control(Touch, control);
+        // Another track takes the notice away.
+        test.tap_control(Touch, TRACKS);
+        test.tap_control(Touch, TRACKS + 2);
+        test.shared.show_update(Update::Found(alpha.clone()));
+        test.rest();
+        assert_eq!(test.titles(), [""; 0]);
+        test.tap_control(Touch, control);
+    }
+    test.shared.show_update(Update::Found(alpha.clone()));
+    test.rest();
+    assert_eq!(test.titles(), ["Memories 0.4.2-7 is there"]);
     // GitHub only gives it to those who are signed in, so the browser fetches it.
     test.tap_control(Touch, UPDATE);
     let page = alpha.page.clone().unwrap();

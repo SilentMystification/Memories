@@ -327,10 +327,12 @@ fn many_photos_are_chosen_by_drawing_around_them() {
     const LASSO: u64 = 4320;
     let Some(mut test) = Test::new() else { return };
     for kind in [Touch, Mouse] {
-        test.tap_control(kind, SELECT);
-        // A rectangle at first, and then what was used the last time.
+        // The key takes what was used the last time.
         if kind == Touch {
+            test.tap_control(kind, SELECT);
             test.tap_control(kind, LASSO);
+        } else {
+            test.input(Input::Key(Key::Select));
         }
         let view = test.viewer.view();
         // Around those at the left, with the line where most room is between photos.

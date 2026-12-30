@@ -649,6 +649,7 @@ impl Shared {
             self.notices.confirm_system();
         }
         self.notices.silenced = new.silenced.clone();
+        self.notices.passed = (new.passed_version.clone(), !new.updates);
         self.notices.allow(new.notices);
         self.photos.set_memory(new.settings.photo_memory);
         let found = matches!(
@@ -894,6 +895,8 @@ impl Shared {
                 Event::Preferences(preferences) => {
                     self.preferences_known = true;
                     self.notices.silenced = preferences.silenced.clone();
+                    let passed = preferences.passed_version.clone();
+                    self.notices.passed = (passed, !preferences.updates);
                     self.notices.allow(preferences.notices);
                     // What was asked for at the start of the program counts more.
                     if self.preferences.log != preferences.log && !self.log_is_given {
@@ -1216,24 +1219,37 @@ impl Shared {
     /// Also for tests, which ask nobody.
     #[doc(hidden)]
     pub fn show_update(&mut self, news: Update) {
+        let phone = cfg!(target_os = "android");
         match &news {
+            // The settings show it all the same, for those who look for it.
+            Update::Found(release)
+                if !self.preferences.updates
+                    || self.preferences.passed_version == release.version => {}
             Update::Found(release) if release.page.is_some() => {
                 let title = format!("Memories {} is there", release.version);
                 let note = match release.is_alpha() {
                     true => "An alpha build, for which GitHub wants you to sign in",
-                    false => "Open the file once it is downloaded, to install it",
+                    false => "Its page on GitHub has the file to install",
                 };
-                self.notices.new_version(&title, note, Some(Offer::Page));
+                let version = Some(release.version.as_str());
+                self.notices.new_version(&title, note, Offer::Page, version);
             }
             Update::Found(release) if release.file.is_some() => {
                 let title = format!("Memories {} is there", release.version);
                 let note = "The library is backed up before it is installed";
-                self.notices.new_version(&title, note, Some(Offer::Install));
+                let version = Some(release.version.as_str());
+                self.notices
+                    .new_version(&title, note, Offer::Install, version);
+            }
+            Update::Ready(version) if phone => {
+                let title = format!("Memories {version} is downloaded");
+                let note = "Android asks you once more, and starts the new version after that";
+                self.notices.new_version(&title, note, Offer::Install, None);
             }
             Update::Ready(version) => {
                 let title = format!("Memories {version} is installed");
                 let note = "It is used from the next start on";
-                self.notices.new_version(&title, note, Some(Offer::Restart));
+                self.notices.new_version(&title, note, Offer::Restart, None);
             }
             Update::Failed(why) => {
                 let text = format!("Nothing was updated, because {why}");
@@ -1263,7 +1279,10 @@ impl Shared {
             }
             Some(Update::Ready(version)) => {
                 self.update = Some(Update::Ready(version));
-                return Some(Action::StartAgain);
+                return Some(match cfg!(target_os = "android") {
+                    true => Action::InstallPackage,
+                    false => Action::StartAgain,
+                });
             }
             _ => self.engine.look_for_update(),
         }

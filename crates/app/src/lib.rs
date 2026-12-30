@@ -152,18 +152,22 @@ fn default_data_dir() -> Option<PathBuf> {
 }
 
 /// The file of this program, as it was called at the start: a new version renames it. On Android
-/// nothing is done with it, because the system installs programs. `None` where there are no
-/// updates.
+/// it is where a new version is downloaded to, because the system installs it. On iOS nothing is
+/// done with it.
 fn program() -> Option<PathBuf> {
     static FILE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
     if cfg!(target_os = "ios") {
-        return None;
+        return Some(PathBuf::new());
     }
-    FILE.get_or_init(|| std::env::current_exe().ok()).clone()
+    #[cfg(target_os = "android")]
+    let file = platform::package;
+    #[cfg(not(target_os = "android"))]
+    let file = || std::env::current_exe().ok();
+    FILE.get_or_init(file).clone()
 }
 
 fn run() -> Result<(), String> {
-    if let Some(file) = program().filter(|_| !cfg!(target_os = "android")) {
+    if let Some(file) = program().filter(|_| !cfg!(any(target_os = "android", target_os = "ios"))) {
         memories_engine::clear_up_after_update(&file);
     }
 

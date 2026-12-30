@@ -39,7 +39,7 @@ impl Columns {
 }
 
 pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
-    change(db, to, &format!("{SCHEMA}"))?;
+    change(db, to, SCHEMA)?;
     Ok(())
 }
 

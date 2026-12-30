@@ -93,11 +93,12 @@ const WIDE: f32 = 900.0;
 /// On phones that lie on their side, where all are beside each other and lines are below them.
 const WIDE_PHONE: f32 = 640.0;
 
-/// In a window that is higher than wide, the buttons are below each other at the left. Of
-/// these, as many as there is room for, and the first ones first.
-const SPARE: [Id; 6] = [MAP, RANDOM, MORE, SLIDES, SORT, HELP];
-/// All the others, which are always there.
-const NEEDED: usize = 6;
+/// In a window that is higher than wide, the buttons at the left are below each other. Of
+/// these, as many as there is room for, and the first ones first. The search and those at the
+/// right stay at the top.
+const SPARE: [Id; 4] = [MAP, RANDOM, SLIDES, SORT];
+/// All the others of the column, which are always there.
+const NEEDED: usize = 4;
 
 /// Between buttons below each other, at least. They move together before one is left out.
 const LEAST_GAP: f32 = 2.0;
@@ -128,9 +129,9 @@ pub enum Tool {
     AddFolder,
     ShowAll,
     Search,
-    /// Begin or end choosing photos.
+    /// Show or hide the ways to choose photos.
     Choose,
-    /// Choose them like this.
+    /// Choose them like this, or no longer if that is so already.
     Way(Way),
     /// Take photos away, or add them again.
     Minus,
@@ -175,6 +176,10 @@ pub struct Toolbar<'a> {
     pub choosing: Option<usize>,
     /// Fingers and mouse choose, and how.
     pub way: Option<Way>,
+    /// How they do it, or did the last time.
+    pub usual_way: Way,
+    /// The ways to choose are shown.
+    pub ways: bool,
     pub minus: bool,
     /// How far the ways to choose have grown out of their button.
     pub grown: f32,
@@ -219,11 +224,7 @@ impl Toolbar<'_> {
         let photos = !self.single && !self.empty;
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         let needed = NEEDED - usize::from(!self.people);
-        let spare = SPARE.into_iter().filter(|id| match *id {
-            // Not on phones, which have no keys.
-            MORE | HELP => self.main && !phone,
-            _ => photos,
-        });
+        let spare = SPARE.into_iter().filter(|_| photos);
         let spare: Vec<Id> = match tall {
             true => spare.take(rows(inside, s).saturating_sub(needed)).collect(),
             // The last ones are at the right, where it is seen whether there is room.
@@ -249,7 +250,7 @@ impl Toolbar<'_> {
 
         // In a row they are above most photos, and in a column in front of them.
         let faint = Effect {
-            opacity: if tall && self.way.is_none() {
+            opacity: if tall && self.way.is_none() && !self.ways {
                 self.faint
             } else {
                 1.0
@@ -259,12 +260,13 @@ impl Toolbar<'_> {
         ui.shapes.effect(faint);
 
         // From the left, or from above. Those with a function key are last, in the order of the keys.
-        let mut x = inside.x + margin;
+        let mut x = inside.x + margin + if tall { step } else { 0.0 };
         let mut chooser = None;
+        let chooser_icon = Icon::Chooser(self.usual_way, self.way.is_some() && self.minus);
         let left = [
             (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
             (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
-            (photos, CHOOSE, Icon::Select, Tool::Choose),
+            (photos, CHOOSE, chooser_icon, Tool::Choose),
             (fits(RANDOM), RANDOM, Icon::Dice, Tool::Random),
             (fits(SLIDES), SLIDES, Icon::Play, Tool::Slides),
             (fits(MAP), MAP, Icon::Pin, Tool::Map),
@@ -281,6 +283,9 @@ impl Toolbar<'_> {
                 true => next(),
                 false => Rect::new(x, top, target, target),
             };
+            if !tall {
+                x += step;
+            }
             if id == CHOOSE {
                 chooser = Some(rect);
             }
@@ -290,24 +295,25 @@ impl Toolbar<'_> {
             if id == CHOOSE && self.way.is_some() {
                 ui.outline(rect);
             }
-            x += step;
         }
+        // Not on phones, which have no keys.
+        let extras = self.main && !phone;
 
         // What slides in from above hangs in the middle, or beside the others if there is
         // no room for it.
         let mut middle = None;
         if self.main && !self.empty {
             let center = inside.x + (inside.w - target) / 2.0;
-            let free = center >= x && center + 3.0 * step <= inside.x + inside.w;
+            // In a column, what is at the right makes room if it has to.
+            let right = if tall && !extras { 1.0 } else { 3.0 };
+            let free = center >= x && (tall || center + right * step <= inside.x + inside.w);
             let at = if free { center } else { x };
-            let rect = match tall {
-                true => next(),
-                false => Rect::new(at, top, target, target),
-            };
+            let rect = Rect::new(at, top, target, target);
             if free {
                 middle = Some(center);
-            } else {
-                x += step;
+            }
+            if tall || !free {
+                x = at + step;
             }
             if ui
                 .called(&named(SEARCH))
@@ -317,25 +323,14 @@ impl Toolbar<'_> {
             }
         }
 
-        // From the right, or last in the column.
+        // From the right.
         let gear = Rect::new(inside.x + inside.w - margin - target, top, target, target);
         let question = Rect::new(gear.x - step, top, target, target);
         let more = Rect::new(question.x - step, top, target, target);
-        let (has_more, has_question) = match tall {
-            true => (fits(MORE), fits(HELP)),
-            // Not where there is no room for it.
-            false => (fits(MORE) && more.x >= x, fits(HELP) && question.x >= x),
-        };
+        // Not where there is no room for it.
+        let (has_more, has_question) = (extras && more.x >= x, extras && question.x >= x);
         // Where the lines end that are beside the buttons.
         let end = middle.unwrap_or(more.x - margin);
-        let (more, question, gear) = match tall {
-            true => (
-                if has_more { next() } else { more },
-                if has_question { next() } else { question },
-                next(),
-            ),
-            false => (more, question, gear),
-        };
         if self.main && !self.panel_open {
             if ui.called(&named(SETTINGS)).turning_button(
                 SETTINGS,
@@ -360,10 +355,7 @@ impl Toolbar<'_> {
                     .called("Library and program")
                     .icon_button(MORE, more, Icon::More)
             {
-                tool = Some(Tool::More(match tall {
-                    true => [more.x + step, more.y],
-                    false => [more.x, more.y + target],
-                }));
+                tool = Some(Tool::More([more.x, more.y + target]));
             }
         }
 
@@ -377,7 +369,9 @@ impl Toolbar<'_> {
         let beside = end - margin - start;
         let mut line = if tall {
             let x = inside.x + self.column + margin;
-            Rect::new(x, top, (right - x).min(LINE[0] * s), target)
+            // Below the search and the gear, where they are.
+            let y = top + if self.main { target + margin } else { 0.0 };
+            Rect::new(x, y, (right - x).min(LINE[0] * s), target)
         } else if beside >= LINE[1] * s {
             Rect::new(start, top, beside.min(LINE[0] * s), target)
         } else {
@@ -424,7 +418,7 @@ impl Toolbar<'_> {
                     ..Effect::NONE
                 });
             }
-            if let Some(ways) = ways.filter(|_| tall && id != CHOSEN) {
+            if let Some(ways) = ways.filter(|ways| tall && line.y + line.h > ways.y) {
                 // These are where the ways to choose come out, and make room.
                 let free = ways.y + ways.h + margin;
                 line.y += (free - line.y).max(0.0) * self.grown;
@@ -522,7 +516,7 @@ impl Toolbar<'_> {
         let across = ((inside.x + inside.w - from.x - from.w) / step).floor() as usize;
         let across = across.max(1);
         let inert = ui.inert;
-        ui.inert |= self.way.is_none();
+        ui.inert |= !self.ways;
         let grown = self.grown;
         let mut area = from;
         // The last ones come out from behind the others.

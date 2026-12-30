@@ -159,7 +159,7 @@ pub enum Update {
     Found(Release),
     /// How much of it is there, from 0 to 1.
     Loading(f32),
-    /// It runs from the next start on.
+    /// It runs from the next start on. On Android the system has to install it now.
     Ready(String),
     Stopped,
     /// Why it was not possible. Everything is as it was.
@@ -239,8 +239,11 @@ pub struct Preferences {
     pub look_model: String,
     /// The ID of one of [`FACE_MODELS`].
     pub face_model: String,
-    /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
+    /// Looks for a new version at each start and once a day, which asks GitHub. Without it, only
+    /// when the user presses the button.
     pub updates: bool,
+    /// The version that the user does not want to be told about again.
+    pub passed_version: String,
     /// Which versions it looks for.
     pub track: Track,
     /// Remembers what the user searches for, to suggest it. Only in the library.
@@ -401,7 +404,8 @@ impl Default for Preferences {
             font: String::new(),
             bursts: true,
             habits: true,
-            updates: false,
+            updates: true,
+            passed_version: String::new(),
             track: Track::Release,
             people: false,
             texts: false,

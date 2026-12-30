@@ -12,6 +12,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
+- The button to choose photos shows the selector that you use. Click it to select a different one.
+- The S key starts the selector that you used last.
+- The app looks for a new version at each start. You can stop the notices for one version or for all future versions.
+- On Android 10 and later, the app downloads and installs new versions without the browser.
+- On iPhone and iPad, the app tells you about new versions.
 - After `resolution:`, the search shows the places for the width and the height. Press space between them.
 - The search accepts `resolution:`, such as `resolution:1920x1080`, `resolution:4k` or `resolution>=12mp`.
 - Hold the middle mouse button and move the mouse to pan. This also works while you choose photos.
@@ -57,6 +62,8 @@ This beta gives groups their own colors, and adds categories and tags of your ow
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- In portrait mode, the search, the settings, the help and the menu button stay at the top.
+- The notice about a new version has its Install button.
 - Copies with another resolution or compression are now combined more often, such as photos of a clear sky.
 - The program looks for copies one more time in libraries that it searched before.
 - One Ctrl+Z is sufficient to undo the last group of a photo. Before, some steps did nothing.

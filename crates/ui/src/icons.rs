@@ -1,5 +1,6 @@
 //! Icons as strokes. `r` is half the icon's size, `angle` turns it clockwise.
 
+use crate::choosing::Way;
 use crate::shape::Shapes;
 use crate::theme::Color;
 use crate::Point;
@@ -28,7 +29,8 @@ pub enum Icon {
     /// Three dots: what else there is.
     More,
     /// Choose several photos.
-    Select,
+    /// How photos are chosen, with a check mark, or a minus if they are taken away.
+    Chooser(Way, bool),
     /// Ways to choose: a free line, a rectangle, a brush, whole groups.
     Lasso,
     Area,
@@ -104,7 +106,7 @@ impl Icon {
             Self::Dice => "Chance",
             Self::Bell => "Notifications",
             Self::More => "More",
-            Self::Select => "Choose photos",
+            Self::Chooser(..) => "Choose photos",
             Self::Lasso => "Draw around photos",
             Self::Area => "Rectangle",
             Self::Brush => "Brush",
@@ -148,6 +150,17 @@ impl Icon {
 }
 
 pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, color: Color) {
+    if let Icon::Chooser(way, _) = icon {
+        let shape = match way {
+            Way::Around => Some(Icon::Lasso),
+            Way::Rectangle => Some(Icon::Area),
+            Way::Brush => Some(Icon::Brush),
+            Way::Groups => None,
+        };
+        if let Some(shape) = shape {
+            draw(shapes, shape, center, r, angle, color);
+        }
+    }
     let (sin, cos) = angle.sin_cos();
     let width = (r * 0.2).max(1.2);
     let mut path = |points: &[[f32; 2]]| {
@@ -488,13 +501,26 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 path(&[[at, at - 0.03], [at, at + 0.03]]);
             }
         }
-        Icon::Select => {
-            // A line around something, with gaps.
-            for i in 0..8 {
-                let from = i as f32 / 8.0 * TAU;
-                path(&arc(0.85, from, from + 0.055 * TAU));
+        Icon::Chooser(way, minus) => {
+            if way == Way::Groups {
+                path(&arc(0.9, 0.0, TAU));
             }
-            path(&[[-0.35, 0.0], [-0.08, 0.27], [0.38, -0.27]]);
+            // Inside of the shape. The brush has its free corner for it.
+            let ([x, y], size) = match way {
+                Way::Around => ([0.0, -0.15], 0.75),
+                Way::Rectangle => ([0.0, 0.0], 1.0),
+                Way::Brush => ([-0.5, -0.55], 0.95),
+                Way::Groups => ([0.0, 0.0], 1.15),
+            };
+            let mark: &[[f32; 2]] = match minus {
+                true => &[[-0.35, 0.0], [0.35, 0.0]],
+                false => &[[-0.36, 0.0], [-0.09, 0.27], [0.37, -0.27]],
+            };
+            let mark: Vec<_> = mark
+                .iter()
+                .map(|[u, v]| [x + u * size, y + v * size])
+                .collect();
+            path(&mark);
         }
         Icon::Lasso => {
             let line = arc(0.8, -0.6 * PI, 1.1 * PI);

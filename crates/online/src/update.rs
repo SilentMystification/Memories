@@ -49,7 +49,7 @@ pub struct Release {
     pub version: String,
     /// `None` if this kind cannot replace itself, or its file is not there yet.
     pub file: Option<Packed>,
-    /// What the browser has to open instead: Android installs programs itself, and GitHub
+    /// What the browser has to open instead: on iOS no program can install itself, and GitHub
     /// gives alpha builds only to those who are signed in.
     pub page: Option<String>,
 }
@@ -75,6 +75,8 @@ fn file_name() -> Option<&'static str> {
         Some("update-linux-x64.gz")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("update-macos-arm64.gz")
+    } else if cfg!(target_os = "android") {
+        Some("memories-android.apk")
     } else {
         None
     }
@@ -196,11 +198,10 @@ impl Online {
             Some(name) => self.packed(version, name)?,
             None => None,
         };
-        // Each release has it, or it would not be there.
-        let page = cfg!(target_os = "android").then(|| {
-            let home = &self.home;
-            format!("{home}/releases/download/v{version}/memories-android.apk")
-        });
+        // Versions up to 0.4 say nothing about the file for Android.
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let page =
+            (phone && file.is_none()).then(|| format!("{}/releases/tag/v{version}", self.home));
         Ok(Release {
             version: version.to_owned(),
             file,
@@ -233,20 +234,24 @@ impl Online {
     }
 
     /// Fetches a version and puts it in the place of `program`, which can be running. The new
-    /// one is used from the next start on.
+    /// one is used from the next start on. On Android `program` is where the package is put, and
+    /// the system does the rest.
     pub fn install(
         &self,
         packed: &Packed,
         program: &Path,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), Error> {
-        let [new, fetched] = ["new", "gz"].map(|ending| beside(program, ending));
-        // Before anything is fetched: can it be replaced at all?
-        std::fs::File::create(&new).map_err(disk)?;
         let wanted = Wanted {
             hash: &packed.hash,
             bytes: packed.bytes,
         };
+        if cfg!(target_os = "android") {
+            return self.file(&packed.path, wanted, program, progress);
+        }
+        let [new, fetched] = ["new", "gz"].map(|ending| beside(program, ending));
+        // Before anything is fetched: can it be replaced at all?
+        std::fs::File::create(&new).map_err(disk)?;
         let done = self
             .file(&packed.path, wanted, &fetched, progress)
             .and_then(|()| unpack(&fetched, &new))
