@@ -39,7 +39,10 @@ pub(crate) struct Watched {
 
 fn clock() -> u64 {
     static START: OnceLock<Instant> = OnceLock::new();
-    START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    let now = START.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    #[cfg(test)]
+    let now = tests::NOW.get().unwrap_or(now);
+    now
 }
 
 impl Watched {
@@ -126,4 +129,40 @@ pub fn alive() {
 /// What it finds now would be a second answer.
 pub fn is_given_up() -> bool {
     current(Watched::is_over).unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::sync::mpsc::channel;
+
+    thread_local! {
+        /// The time, in place of the real one.
+        pub static NOW: Cell<Option<u64>> = const { Cell::new(None) };
+    }
+
+    #[test]
+    fn a_job_is_given_up_once_it_shows_no_sign_for_long_enough() {
+        NOW.set(Some(1_000));
+        let (answer, answers) = channel();
+        let fallback = Fallback {
+            give_up: Duration::from_millis(150),
+            answer: Box::new(move |trouble| answer.send(trouble).unwrap()),
+        };
+        let job = Arc::new(Watched::new(vec![fallback], false));
+        job.begin();
+        // Far longer than the limit, but it shows that it goes on.
+        for now in [1_100, 1_200, 1_300, 1_400] {
+            NOW.set(Some(now));
+            assert!(!job.give_up());
+            alive();
+        }
+        NOW.set(Some(1_549));
+        assert!(!job.give_up() && !is_given_up());
+        NOW.set(Some(1_550));
+        assert!(job.give_up() && is_given_up());
+        assert!(job.give_up(), "nothing is left to do");
+        assert_eq!(answers.try_iter().collect::<Vec<_>>(), [Trouble::Stuck]);
+    }
 }

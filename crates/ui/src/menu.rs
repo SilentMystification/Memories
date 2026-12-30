@@ -2,6 +2,7 @@
 //! or the menu key.
 
 use crate::appear::Fade;
+use crate::emblem;
 use crate::icons::Icon;
 use crate::overlay::bytes;
 use crate::people::faces_in;
@@ -26,6 +27,8 @@ pub struct Menu {
     page: usize,
     /// Offers new windows besides new tabs, and what was copied from another photo.
     offers: [bool; 3],
+    /// Groups that photos were added to the last time.
+    last: Vec<String>,
     /// It does not depend on the photos.
     fixed: bool,
     fade: Fade,
@@ -39,6 +42,8 @@ enum Entry {
     Button(Id, String, Choice),
     /// Two that belong together, beside each other.
     Pair([Part; 2]),
+    /// The same with as much room for each.
+    Halves([Part; 2]),
     /// Of a photo, and how many it has.
     Stars(usize, u8),
     Colors(usize, Option<u8>),
@@ -65,6 +70,7 @@ pub enum Choice {
     Slides(u32),
     /// Any photo of this group.
     Random(u32),
+    RandomBack,
     OpenLibrary {
         new_window: bool,
     },
@@ -82,6 +88,15 @@ pub enum Choice {
     Sort(u32),
     /// A color for the title of a group, or 0.
     ColorGroup(u32, u8),
+    /// One of the emblems from 1.
+    EmblemGroup(u32, u8),
+    /// The list of all groups, and what can be done with one of them.
+    Groups(Option<u32>),
+    /// The trips, or one of them. A group that is none becomes one.
+    Trips(Option<u32>),
+    /// Puts a photo, or all chosen ones, or those of a group into a trip.
+    PhotoToTrip(usize),
+    GroupToTrip(u32),
     SortChosen(usize),
     SlidesChosen(usize),
     Group(u32),
@@ -90,6 +105,17 @@ pub enum Choice {
     /// Give a value to a photo, or to all photos of a group.
     AssignPhoto(usize),
     AssignGroup(u32),
+    /// To the groups of the last time.
+    AssignPhotoAgain(usize),
+    AssignGroupAgain(u32),
+    /// Out of the groups of the last time, which it is in.
+    UnassignLast(usize),
+    PeopleInPhoto(usize),
+    PeopleInGroup(u32),
+    CategoryOfPhoto(usize),
+    TagPhoto(usize),
+    CategoryOfGroup(u32),
+    NewCategory,
     /// Take a value from a photo.
     Unassign(usize, u32),
     /// Clockwise or back.
@@ -166,6 +192,13 @@ const COPIES: Id = crate::widgets::Id(915);
 const REVIEW: Id = crate::widgets::Id(1413);
 const ASSIGN_PHOTO: Id = crate::widgets::Id(916);
 const ASSIGN_GROUP: Id = crate::widgets::Id(917);
+const TAG_PHOTO: Id = crate::widgets::Id(1789);
+const CATEGORY_OF_PHOTO: Id = crate::widgets::Id(1798);
+const CATEGORY_OF_GROUP: Id = crate::widgets::Id(1799);
+const PHOTO_AGAIN: Id = crate::widgets::Id(1796);
+const GROUP_AGAIN: Id = crate::widgets::Id(1797);
+const PEOPLE_IN_PHOTO: Id = crate::widgets::Id(1794);
+const PEOPLE_IN_GROUP: Id = crate::widgets::Id(1795);
 const RENAME: Id = crate::widgets::Id(918);
 pub const NEST: Id = crate::widgets::Id(1720);
 pub const MERGE_GROUP: Id = crate::widgets::Id(1729);
@@ -202,12 +235,20 @@ const EXPORT: Id = crate::widgets::Id(956);
 const KEYWORDS: Id = crate::widgets::Id(960);
 pub const SLIDES: Id = crate::widgets::Id(1730);
 pub const RANDOM: Id = crate::widgets::Id(1790);
+pub const RANDOM_BACK: Id = crate::widgets::Id(3346);
 pub const OPEN_LIBRARY: Id = crate::widgets::Id(3340);
 pub const SECOND_WINDOW: Id = crate::widgets::Id(3341);
 pub const USUAL_LIBRARY: Id = crate::widgets::Id(3342);
 pub const BACK_UP: Id = crate::widgets::Id(3343);
 pub const RESCAN: Id = crate::widgets::Id(3344);
 pub const DUPLICATES: Id = crate::widgets::Id(3345);
+pub const GROUPS: Id = crate::widgets::Id(3348);
+pub const TRIPS: Id = crate::widgets::Id(6600);
+pub const PHOTO_TO_TRIP: Id = crate::widgets::Id(6601);
+pub const GROUP_TO_TRIP: Id = crate::widgets::Id(6602);
+pub const TRIP_OF_GROUP: Id = crate::widgets::Id(6603);
+pub const NEW_CATEGORY: Id = crate::widgets::Id(3349);
+pub const EMBLEM: Id = crate::widgets::Id(3347);
 /// And the numbers after it, one for each recent library.
 pub const RECENT: u64 = 3350;
 pub const METADATA: Id = crate::widgets::Id(1791);
@@ -237,6 +278,8 @@ const CAN_EXPORT: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
+/// Of a column, at least. In a window that is not wide, the others are on another page.
+const LEAST: f32 = 200.0;
 /// Least width of a column in a small window.
 const NARROWEST: f32 = 66.0;
 /// Seconds to open completely.
@@ -263,8 +306,9 @@ impl Menu {
         group: Option<u32>,
         many: usize,
         offers: [bool; 3],
+        last: &[String],
     ) -> Option<Self> {
-        let entries = Self::entries(scene, photo, group, many, offers);
+        let entries = Self::entries(scene, photo, group, many, offers, last);
         (!entries.is_empty()).then_some(Self {
             at,
             area: Rect::default(),
@@ -274,18 +318,23 @@ impl Menu {
             entries,
             page: 0,
             offers,
+            last: last.to_vec(),
             fixed: false,
             fade: Fade::new(OPENING),
         })
     }
 
     /// What concerns the whole program and library. `usual` if there is a usual library
-    /// to go back to.
-    pub fn of_program(at: Point, usual: bool, recent: &[PathBuf]) -> Self {
+    /// to go back to, and `random` if there is a random photo to go back to.
+    pub fn of_program(at: Point, usual: bool, random: bool, recent: &[PathBuf]) -> Self {
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
         };
+        if random {
+            let label = "Back to the last random photo";
+            add(RANDOM_BACK, label, Choice::RandomBack);
+        }
         let open = |new_window| Choice::OpenLibrary { new_window };
         // A phone keeps the one library that it has.
         if !cfg!(any(target_os = "android", target_os = "ios")) {
@@ -307,6 +356,9 @@ impl Menu {
             let label = format!("Open {}", folder.display());
             add(Id(RECENT + i as u64), &label, Choice::Recent(i));
         }
+        add(GROUPS, "All groups…", Choice::Groups(None));
+        add(TRIPS, "Trips…", Choice::Trips(None));
+        add(NEW_CATEGORY, "New category…", Choice::NewCategory);
         add(BACK_UP, "Back up the library now", Choice::BackUp);
         add(RESCAN, "Look for new and changed files", Choice::Rescan);
         add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
@@ -319,6 +371,7 @@ impl Menu {
             entries,
             page: 0,
             offers: [false; 3],
+            last: Vec::new(),
             fixed: true,
             fade: Fade::new(OPENING),
         }
@@ -353,6 +406,7 @@ impl Menu {
             entries,
             page: 0,
             offers: [false; 3],
+            last: Vec::new(),
             fixed: true,
             fade: Fade::new(OPENING),
         }
@@ -363,7 +417,7 @@ impl Menu {
         if self.fixed {
             return;
         }
-        self.entries = Self::entries(scene, photo, group, self.many, self.offers);
+        self.entries = Self::entries(scene, photo, group, self.many, self.offers, &self.last);
         (self.photo, self.group) = (photo, group);
     }
 
@@ -373,7 +427,16 @@ impl Menu {
         group: Option<u32>,
         many: usize,
         [windows, copied, of_burst]: [bool; 3],
+        last: &[String],
     ) -> Vec<Entry> {
+        // Those that are still there, unless it would change nothing.
+        let known = &scene.snapshot.fields;
+        let last = last
+            .iter()
+            .filter_map(|name| known.with_name(fields::GROUP, name));
+        let last: Vec<_> = last.collect();
+        let names: Vec<&str> = last.iter().map(|value| value.name.as_str()).collect();
+        let names = names.join(", ");
         let mut entries = Vec::new();
         let mut add = |id, label: &str, choice| {
             entries.push(Entry::Button(id, label.to_owned(), choice));
@@ -483,10 +546,45 @@ impl Menu {
             let mut add = |id, label: &str, choice| {
                 entries.push(Entry::Button(id, label.to_owned(), choice));
             };
+            let own = scene.photo_id(index);
+            let has = |value: &&memories_engine::Value| value.photos.binary_search(&own).is_ok();
             let choice = Choice::AssignPhoto(index);
-            add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
-            let label = format!("Edit metadata of {what}…");
-            add(METADATA, &label, Choice::Metadata(index));
+            let inside = many < 2 && last.iter().all(has);
+            if last.is_empty() {
+                add(ASSIGN_PHOTO, &format!("Add {what} to group…"), choice);
+            } else {
+                let again = Choice::AssignPhotoAgain(index);
+                let (label, last) = match inside {
+                    true => (format!("Remove from {names}"), Choice::UnassignLast(index)),
+                    false => (format!("Add to {names}"), again),
+                };
+                entries.push(Entry::Halves([
+                    Part(ASSIGN_PHOTO, format!("Add {what} to group…"), choice),
+                    Part(PHOTO_AGAIN, label, last),
+                ]));
+            }
+            let label = format!("Add {what} to trip…");
+            let choice = Choice::PhotoToTrip(index);
+            entries.push(Entry::Button(PHOTO_TO_TRIP, label, choice));
+            entries.push(Entry::Halves([
+                Part(
+                    PEOPLE_IN_PHOTO,
+                    "People…".into(),
+                    Choice::PeopleInPhoto(index),
+                ),
+                Part(
+                    CATEGORY_OF_PHOTO,
+                    "Category…".into(),
+                    Choice::CategoryOfPhoto(index),
+                ),
+            ]));
+            entries.push(Entry::Halves([
+                Part(TAG_PHOTO, "Tags…".into(), Choice::TagPhoto(index)),
+                Part(METADATA, "Metadata…".into(), Choice::Metadata(index)),
+            ]));
+            let mut add = |id, label: &str, choice| {
+                entries.push(Entry::Button(id, label.to_owned(), choice));
+            };
             let shown = scene.photo_at(index).filter(|_| many < 2);
             if shown.is_some_and(|photo| !faces_in(scene, photo).is_empty()) {
                 add(FACES, "Who is in this photo…", Choice::Faces(index));
@@ -547,7 +645,10 @@ impl Menu {
             }
             // Only the groups it is in here, which the user sees.
             let around = values_around(scene, index).into_iter();
-            for (level, value) in around.filter(|_| many < 2).enumerate() {
+            // The button beside "Add to group…" may take it out of them already.
+            let beside = |value: &u32| inside && last.iter().any(|own| own.id == *value);
+            let around = around.filter(|value| many < 2 && !beside(value));
+            for (level, value) in around.enumerate() {
                 let name = scene.snapshot.fields.value(value).map(|v| v.name.as_str());
                 let label = format!("Remove from {}", name.unwrap_or_default());
                 let id = UNASSIGN + level as u64;
@@ -576,42 +677,81 @@ impl Menu {
             let mut add = |id, label: String, choice| {
                 entries.push(Entry::Button(id, label, choice));
             };
+            // Names can be long, and are shown where the menu was opened. What the user has
+            // made is a group: "Delete folder" would sound like files.
             let name = &scene.labels[index as usize];
-            add(GROUP, format!("Show {name}"), Choice::Group(index));
-            add(
-                SLIDES,
-                format!("Slideshow of {name}"),
-                Choice::Slides(index),
-            );
+            add(GROUP, "Show folder".into(), Choice::Group(index));
+            add(SLIDES, "Slideshow of folder".into(), Choice::Slides(index));
             // For fingers in windows too narrow for the button. Beside a photo, the menu
             // is long enough without it.
             if photo.is_none() {
-                let label = format!("A random photo of {name}");
+                let label = "Random photo in folder".into();
                 add(RANDOM, label, Choice::Random(index));
             }
-            add(SORT, format!("Sort {name}…"), Choice::Sort(index));
+            add(SORT, "Sort folder…".into(), Choice::Sort(index));
             let choice = Choice::GroupTab(index);
-            add(GROUP_TAB, format!("{name} in new tab"), choice);
-            if windows {
-                let choice = Choice::GroupWindow(index);
-                add(GROUP_WINDOW, format!("{name} in new window"), choice);
-            }
+            let tab = Part(GROUP_TAB, "Folder in new tab".into(), choice);
+            entries.push(match windows {
+                true => {
+                    let choice = Choice::GroupWindow(index);
+                    Entry::Pair([tab, Part(GROUP_WINDOW, "New window".into(), choice)])
+                }
+                false => Entry::Button(tab.0, tab.1, tab.2),
+            });
+            let mut add = |id, label: String, choice| {
+                entries.push(Entry::Button(id, label, choice));
+            };
             let choice = Choice::AssignGroup(index);
-            add(ASSIGN_GROUP, format!("Add {name} to group…"), choice);
+            // Not into itself.
+            let others: Vec<&str> = last
+                .iter()
+                .map(|value| value.name.as_str())
+                .filter(|other| *other != name.as_str())
+                .collect();
+            if others.is_empty() {
+                add(ASSIGN_GROUP, "Add folder to group…".into(), choice);
+            } else {
+                let label = format!("Add to {}", others.join(", "));
+                entries.push(Entry::Halves([
+                    Part(ASSIGN_GROUP, "Add folder to group…".into(), choice),
+                    Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
+                ]));
+            }
+            // Beside a photo, the menu is long enough without it.
+            if photo.is_none() {
+                let label = "Add folder to trip…".into();
+                let choice = Choice::GroupToTrip(index);
+                entries.push(Entry::Button(GROUP_TO_TRIP, label, choice));
+            }
+            entries.push(Entry::Halves([
+                Part(
+                    PEOPLE_IN_GROUP,
+                    "People…".into(),
+                    Choice::PeopleInGroup(index),
+                ),
+                Part(
+                    CATEGORY_OF_GROUP,
+                    "Category…".into(),
+                    Choice::CategoryOfGroup(index),
+                ),
+            ]));
+            let mut add = |id, label: String, choice| {
+                entries.push(Entry::Button(id, label, choice));
+            };
             // A camera has its clock to correct, further down.
             if photo.is_none() && scene.of_device(index).is_none() {
-                let label = format!("Correct the time of {name}…");
+                let label = "Correct the time of folder…".into();
                 add(GROUP_TIME, label, Choice::CorrectGroupTime(index));
             }
             // Beside a photo, the menu is long enough without it.
             if CAN_EXPORT && photo.is_none() {
                 for (id, format) in (0..).map(|i| EXPORT + i).zip(FORMATS) {
-                    let label = format!("Export {name} as {}", format.name());
+                    let label = format!("Export folder as {}", format.name());
                     add(id, label, Choice::ExportGroup(index, format));
                 }
             }
             if scene.thing(index).is_some() {
-                let label = format!("Keywords of {name}…");
+                let label = "Tags of folder…".into();
                 add(TAG_GROUP, label, Choice::TagGroup(index));
                 let keywords = scene.keywords_of(index).into_iter().take(MOST_KEYWORDS);
                 for (id, value) in (0..).map(|i| GROUP_KEYWORDS + i).zip(keywords) {
@@ -619,37 +759,42 @@ impl Menu {
                 }
             }
             if let Some(photo) = scene.of_device(index).filter(|_| photo.is_none()) {
-                let label = format!("Correct the time of {name}…");
+                let label = "Correct the time of folder…".into();
                 add(GROUP_CLOCK, label, Choice::Clock(photo));
             }
             if let Some(value) = own_value(scene, index) {
-                add(RENAME, format!("Rename {name}…"), Choice::Rename(value));
+                add(RENAME, "Rename group…".into(), Choice::Rename(value));
                 let known = scene.snapshot.fields.value(value);
                 let color = known.map_or(0, |known| known.color);
                 entries.push(Entry::Title(value, color, 0));
                 entries.push(Entry::Title(value, color, 5));
+                let field = scene.snapshot.fields.value(value).map(|value| value.field);
+                if field == Some(fields::GROUP) {
+                    let trip = match known.is_some_and(|known| known.trip.is_some()) {
+                        true => "Its trip…",
+                        false => "Make a trip…",
+                    };
+                    let label = "Emblem and color…".into();
+                    entries.push(Entry::Halves([
+                        Part(EMBLEM, label, Choice::Groups(Some(value))),
+                        Part(TRIP_OF_GROUP, trip.into(), Choice::Trips(Some(value))),
+                    ]));
+                    let label = "Put group into another one…".into();
+                    entries.push(Entry::Button(NEST, label, Choice::Nest(value)));
+                }
                 let mut add = |id, label: String, choice| {
                     entries.push(Entry::Button(id, label, choice));
                 };
-                let field = scene.snapshot.fields.value(value).map(|value| value.field);
-                if field == Some(fields::GROUP) {
-                    let label = format!("Put {name} into another group…");
-                    add(NEST, label, Choice::Nest(value));
-                }
                 let others = |field| scene.snapshot.fields.values_of(field).len() > 1;
                 if field.is_some_and(others) {
-                    let label = format!("Merge {name} into another one…");
+                    let label = "Merge group into another one…".into();
                     add(MERGE_GROUP, label, Choice::MergeGroup(value));
                 }
                 if known.is_some_and(|known| !known.unions.is_empty()) {
-                    let label = format!("What was merged into {name}…");
+                    let label = "What was merged into group…".into();
                     add(MERGES, label, Choice::Merges(value));
                 }
-                add(
-                    DELETE,
-                    format!("Delete group {name}"),
-                    Choice::Delete(value),
-                );
+                add(DELETE, "Delete group".into(), Choice::Delete(value));
             }
         }
         entries
@@ -683,7 +828,9 @@ impl Menu {
         // Beside each other if they do not fit below each other.
         let fitting = ((h - gap) / (row + gap)).floor().max(1.0) as usize;
         // Never narrower than a finger. What does not fit then is on another page.
-        let most = ((w - gap) / (NARROWEST * s + gap)).floor().max(1.0) as usize;
+        // A tiny window has so few rows that words are shortened.
+        let least = if fitting < 5 { NARROWEST } else { LEAST };
+        let most = ((w - gap) / (least * s + gap)).floor().max(1.0) as usize;
         let pages = match count <= fitting * most {
             true => 1,
             false => count.div_ceil((fitting * most - 1).max(1)),
@@ -740,9 +887,13 @@ impl Menu {
                         }
                     }
                 }
-                Entry::Pair([first, second]) => {
-                    // The first is what is used more often.
-                    let narrow = ((rect.w - gap) * 0.36).max(row);
+                Entry::Pair([first, second]) | Entry::Halves([first, second]) => {
+                    // The first of a pair is what is used more often.
+                    let share = match entry {
+                        Entry::Halves(_) => 0.5,
+                        _ => 0.36,
+                    };
+                    let narrow = ((rect.w - gap) * share).max(row);
                     let wide = (rect.w - gap - narrow).max(row);
                     let last = area.x + area.w - narrow;
                     let left = Rect::new(rect.x, rect.y, wide, rect.h);
@@ -913,8 +1064,9 @@ pub fn whole_value(scene: &Scene, group: u32) -> Option<u32> {
     own_value(scene, group)
 }
 
-/// The color that the user gave to a group, or to the closest one around it.
-pub fn color_of(scene: &Scene, group: u32) -> Option<Color> {
+/// The color of a group, or of the closest one around it: that the user gave to it, or also the
+/// one that it has by itself, while these are shown.
+pub fn color_of(scene: &Scene, group: u32, by_group: bool) -> Option<Color> {
     let groups = &scene.layout.groups;
     let mut next = Some(group);
     while let Some(index) = next {
@@ -922,6 +1074,9 @@ pub fn color_of(scene: &Scene, group: u32) -> Option<Color> {
         let color = value.and_then(|value| (value.color as usize).checked_sub(1));
         if let Some(color) = color.and_then(|color| GROUP_COLORS.get(color)) {
             return Some(*color);
+        }
+        if let Some(color) = value.filter(|_| by_group).and_then(emblem::color) {
+            return Some(color);
         }
         let parent = groups.get(index as usize)?.parent;
         next = Some(parent).filter(|parent| (*parent as usize) < groups.len());

@@ -3,13 +3,39 @@
 use super::*;
 
 impl Viewer {
-    /// How much may be seen of what is going on: less as a photo comes to fill the window, and
+    /// How much may be seen of what is going on, and of the filter: less as a photo comes to fill the window, and
     /// nothing closer than that.
-    pub(super) fn sight_of_workers(&self) -> Option<f32> {
+    pub(super) fn sight_beside_photo(&self) -> Option<f32> {
         let photo = self.focused.or_else(|| self.looked_at());
         // Without one in the middle, as between photos that are very close, a usual one counts.
         let [w, h] = photo.map_or([0.83; 2], |index| self.size_of(index));
         workers::sight((self.camera.view.zoom / self.camera.fit(w, h)) as f32)
+    }
+
+    /// What the buttons take at the left of the window. See [`column`].
+    pub(super) fn column(&self, shared: &Shared) -> f32 {
+        let s = self.scale;
+        let [left, top, right, below] = self.insets;
+        let bottom = below + ease(self.tabs.shown) * TAB_BAR * s + self.timeline.height(s);
+        let [w, h] = self.size;
+        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
+        // One photo in a window of its own has hardly any buttons, and gets the room.
+        let empty = shared.is_ready() && shared.folders().is_empty();
+        match empty || !self.is_main() && self.scene.base.len() < 2 {
+            true => 0.0,
+            false => column(self.size, inside, s),
+        }
+    }
+
+    /// How much can be seen of the filter, for tests.
+    pub fn sight_of_filter(&self) -> f32 {
+        self.veil.clear()
+    }
+
+    /// How much can be seen of the text about a photo: all of it around the size of a
+    /// thumbnail, and less both closer and farther away.
+    pub fn sight_of_photo_text(&self) -> f32 {
+        self.photo_veil.clear() * self.badges_shown()
     }
 
     /// The photo in the middle, if it is as large as an open one, however the user got there.
@@ -257,9 +283,9 @@ impl Viewer {
             center: self.photo_position(index),
             size: [base.width * side, base.height * side],
             alpha: 1.0,
-            // The color label.
-            turn: (base.tiny_size >> 16 & 7) << 8,
-            angle: self.motion.angle(&self.scene, index) as f32,
+            // The color label, or that of its group.
+            turn: mark_of(base, self.by_group),
+            angle: self.angle_of(index),
             ..Default::default()
         }
     }
@@ -314,6 +340,10 @@ impl Viewer {
 
     /// Soft discs behind each group.
     pub(super) fn draw_groups(&mut self, shared: &mut Shared) {
+        if self.scene.layout.is_grid() {
+            // Their names are above them.
+            return;
+        }
         let theme = shared.theme();
         let ink = theme.ink;
         // The eye sees less of the same difference on a bright background.
@@ -475,7 +505,7 @@ impl Viewer {
     /// A point on a photo, which may be tilted. `dx` and `dy` are pixels from its
     /// center `at` if it was upright.
     pub(super) fn beside(&self, index: usize, at: Point, dx: f32, dy: f32) -> Point {
-        let (sin, cos) = (self.motion.angle(&self.scene, index) as f32).sin_cos();
+        let (sin, cos) = self.angle_of(index).sin_cos();
         [at[0] + dx * cos - dy * sin, at[1] + dx * sin + dy * cos]
     }
 
@@ -519,9 +549,10 @@ impl Viewer {
             let [right, top] = self.beside(index, [x, y], w / 2.0 - 5.0 * s, 5.0 * s - h / 2.0);
             let pill = Rect::new(right - width, top, width, 22.0 * s);
             let color = alpha(theme.surface, 0.8);
-            self.shapes.effect(faded(shown));
+            let effect = self.on_photo([right, top], shown);
+            self.shapes.effect(effect);
             self.shapes.rounded(pill, 11.0 * s, color);
-            self.note_corner(index, pill);
+            self.note_corner(index, pill, [right, top]);
             let at = pill.x + 7.0 * s;
             let middle = pill.center()[1];
             let smooth = shared.preferences.smooth;
@@ -533,23 +564,27 @@ impl Viewer {
         self.shapes.effect(Effect::NONE);
     }
 
-    /// Stars and color, in the lower left corner of a photo.
+    /// Stars and color, or the emblem of its group, in the lower left corner of a photo.
     pub(super) fn draw_marks(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let s = self.scale;
         let zoom = self.camera.view.zoom as f32;
         let shown = self.badges_shown();
-        if self.scene.marks.is_empty() || shown == 0.0 {
+        let marked = !self.scene.marks.is_empty() || self.by_group;
+        if !marked || shown == 0.0 {
             return;
         }
         let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
         for index in in_view {
-            let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
+            let mark = self.scene.marks.get(&self.scene.photo_id(index)).copied();
+            let group = self.group_shown(index).cloned();
+            if mark.is_none() && group.is_none() {
                 continue;
-            };
+            }
+            let mark = mark.unwrap_or_default();
             let [x, y] = self.photo_position(index);
             let photo = &self.scene.base[index];
-            let (size, dot) = (11.0 * s, 14.0 * s);
+            let (size, dot) = (11.0 * s, if group.is_some() { 18.0 } else { 14.0 } * s);
             let flag = match mark.picked {
                 None => "",
                 Some(true) => "✓",
@@ -558,8 +593,13 @@ impl Viewer {
             let text = format!("{flag}{}", "★".repeat(mark.stars.into()));
             let stars = shared.text.width(&text, size);
             let color = mark.color.and_then(|n| LABELS.get(n as usize));
-            let dots = if color.is_some() { dot } else { 0.0 };
-            let between = if color.is_some() && !text.is_empty() {
+            let color = color.filter(|_| !self.by_group);
+            let dotted = color.is_some() || group.is_some();
+            if !dotted && text.is_empty() {
+                continue;
+            }
+            let dots = if dotted { dot } else { 0.0 };
+            let between = if dotted && !text.is_empty() {
                 3.0 * s
             } else {
                 0.0
@@ -576,14 +616,19 @@ impl Viewer {
             if fits <= 0.0 {
                 continue;
             }
-            self.shapes.effect(faded(shown * fits.min(1.0)));
+            let effect = self.on_photo([left, bottom], shown * fits.min(1.0));
+            self.shapes.effect(effect);
             self.shapes
                 .rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
-            self.note_corner(index, pill);
+            self.note_corner(index, pill, [left, bottom]);
             let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
             if let Some(color) = color {
                 let at = [left + dot / 2.0, middle];
                 self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
+            }
+            if let Some(group) = &group {
+                let at = [left + dot / 2.0, middle];
+                emblem::draw(&mut self.shapes, group, at, 9.0 * s);
             }
             let left = left + dots + between;
             // It moves with its photo, also between two pixels.
@@ -594,6 +639,12 @@ impl Viewer {
                 .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
         self.shapes.effect(Effect::NONE);
+    }
+
+    /// The group whose emblem a photo has, if groups are shown.
+    fn group_shown(&self, index: usize) -> Option<&Value> {
+        let group = self.scene.group_of_photo(index).filter(|_| self.by_group)?;
+        self.scene.snapshot.fields.value(group)
     }
 
     /// Marks the words that were searched for where they are written, as with a pen.
@@ -639,13 +690,19 @@ impl Viewer {
     }
 
     /// The control for 3D keeps clear of the labels of its photo.
-    pub(super) fn note_corner(&mut self, index: usize, pill: Rect) {
+    fn note_corner(&mut self, index: usize, pill: Rect, [x, y]: Point) {
         if self
             .eyes
             .subject
             .is_some_and(|(subject, _)| subject == index)
         {
-            self.corners.push(pill);
+            // The upright room that it takes, turned around the corner of the photo.
+            let (sin, cos) = (self.camera.turn() as f32).sin_cos();
+            let [w, h] = self.camera.box_of([pill.w, pill.h]);
+            let [dx, dy] = [pill.center()[0] - x, pill.center()[1] - y];
+            let middle = [x + dx * cos - dy * sin, y + dx * sin + dy * cos];
+            let around = Rect::new(middle[0] - w / 2.0, middle[1] - h / 2.0, w, h);
+            self.corners.push(around);
         }
     }
 
@@ -667,8 +724,10 @@ impl Viewer {
             let (w, h) = (photo.width * swell, photo.height * swell);
             // The stars and the color have the other half.
             let marked = self.scene.marks.contains_key(&self.scene.photo_id(index));
+            let marked = marked || self.group_shown(index).is_some();
             let mut room = w * if marked { 0.5 } else { 1.0 } - 8.0 * s;
             let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
+            let corner = [right, bottom];
             // From the right, so that the type of the file shown ends up at the left.
             let mut kinds = Vec::new();
             let length = self.scene.duration(index);
@@ -691,24 +750,108 @@ impl Viewer {
             for (kind, width, shown) in kinds.into_iter().rev() {
                 let pill = Rect::new(right - width, bottom - 20.0 * s, width, 20.0 * s);
                 right = pill.x - gap;
+                let effect = self.on_photo(corner, shown);
                 let shapes = &mut self.shapes;
-                shapes.effect(faded(shown));
+                shapes.effect(effect);
                 shapes.rounded(pill, 10.0 * s, alpha(theme.surface, 0.8));
                 let (left, middle) = (pill.x + 5.0 * s, pill.center()[1]);
                 let (at, smooth) = ([left, middle], shared.preferences.smooth);
                 shared
                     .text
                     .draw_styled(shapes, &kind, at, size, theme.ink, Style::Regular, smooth);
-                self.note_corner(index, pill);
+                self.note_corner(index, pill, corner);
             }
         }
         self.shapes.effect(Effect::NONE);
     }
 
+    /// Returns whether the compass comes or goes.
+    pub(super) fn update_compass(&mut self, seconds: f64) -> bool {
+        /// Seconds in which it comes and goes.
+        const TAKES: [f32; 2] = [0.1, 0.3];
+        let step = match self.turns {
+            true => seconds as f32 / TAKES[0],
+            false => -seconds as f32 / TAKES[1],
+        };
+        let before = self.compass;
+        self.compass = (before + step).clamp(0.0, 1.0);
+        self.compass != before
+    }
+
+    /// While the view is turned by hand: which way is up, and how far that is.
+    pub(super) fn draw_compass(&mut self, shared: &mut Shared) {
+        if self.compass == 0.0 {
+            return;
+        }
+        let (s, theme, smooth) = (self.scale, shared.theme(), shared.preferences.smooth);
+        let at = self.size.map(|side| side / 2.0);
+        let r = (92.0 * s).min(at[0].min(at[1]) * 0.6);
+        // Clockwise from the top.
+        let place = |angle: f32, far: f32| [at[0] + far * angle.sin(), at[1] - far * angle.cos()];
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let angle = self.camera.turn() as f32;
+        let shapes = &mut self.shapes;
+        // The photo below stays in sight.
+        shapes.effect(faded(0.6 * self.compass));
+        shapes.circle(at, r, alpha(theme.surface, 0.4), 1.5 * s, theme.ink);
+        // From upright to how it is.
+        let steps = (angle.abs() / 0.05).ceil() as usize;
+        let on_ring = |i: usize| place(angle * i as f32 / steps as f32, r - 7.0 * s);
+        for i in 0..steps {
+            let color = alpha(theme.accent, 0.8);
+            shapes.line(on_ring(i), on_ring(i + 1), 5.0 * s, color);
+        }
+        for tick in 0..24 {
+            let turn = tick as f32 * quarter / 6.0;
+            let (length, line) = if tick % 6 == 0 {
+                (15.0, 3.0)
+            } else {
+                (7.0, 1.5)
+            };
+            let (from, to) = (r - 3.0 * s, r - (3.0 + length) * s);
+            shapes.line(place(turn, from), place(turn, to), line * s, theme.ink);
+        }
+        // The needle points to the top of the photos.
+        let tip = place(angle, r - 14.0 * s);
+        for side in [-0.16, 0.16] {
+            shapes.line(tip, place(angle + side, r - 30.0 * s), 4.0 * s, theme.ink);
+        }
+        shapes.line(tip, place(angle, 30.0 * s), 4.0 * s, theme.ink);
+        let text = format!("{:.0}°", angle.to_degrees());
+        let text = if text == "-0°" { "0°" } else { &text };
+        let size = 24.0 * s;
+        let width = shared.text.styled_width(text, size, Style::Bold);
+        let left = [at[0] - width / 2.0, at[1]];
+        shared
+            .text
+            .draw_styled(shapes, text, left, size, theme.ink, Style::Bold, smooth);
+        shapes.effect(Effect::NONE);
+    }
+
+    /// What is written on a photo turns with the view, around its corner of the photo.
+    fn on_photo(&self, corner: Point, opacity: f32) -> Effect {
+        Effect {
+            origin: corner,
+            turn: self.camera.turn() as f32,
+            ..faded(opacity)
+        }
+    }
+
+    /// The names of the groups. As on a map: from far away in the middle of a cloud and as large
+    /// as it allows, and above it once there is something to see inside. Of what fills the
+    /// window, whose own names are out of sight, all are in one line at the top.
     pub(super) fn draw_labels(&mut self, shared: &mut Shared) {
-        let theme = shared.theme();
         let (s, size) = (self.scale, self.size);
+        let grid = self.scene.layout.is_grid();
+        let first = self.insets[0] + self.column(shared) + 12.0 * s;
+        // Below the buttons.
+        let line = self.insets[1] + 78.0 * s;
+        let middle = [size[0] / 2.0, size[1] / 2.0];
+        let [x, y] = self.camera.to_canvas(middle);
         let mut labels = Vec::new();
+        // How far away their names are from the middle of them, for all around the next one.
+        let mut around: Vec<(u32, f32)> = Vec::new();
+        let photo = self.camera.view.zoom as f32 / s;
         visit_groups(
             &self.scene,
             &self.motion,
@@ -716,57 +859,295 @@ impl Viewer {
             size,
             0.0,
             |index, at, radius| {
-                if radius < 34.0 * s {
+                if radius < if grid { 4.0 } else { 34.0 } * s {
                     return false;
                 }
-                if index > 0 && !self.scene.layout.groups[index as usize].alone {
-                    labels.push((index, at, radius));
+                let layout = &self.scene.layout;
+                let group = &layout.groups[index as usize];
+                if index == 0 || group.alone {
+                    return true;
                 }
+                while around.last().is_some_and(|(end, _)| *end <= index) {
+                    around.pop();
+                }
+                let shown = around.last().map_or(1.0, |(_, apart)| *apart);
+                let inner = (!grid && !layout.is_leaf(index)).then(|| {
+                    let all = layout.children(index);
+                    let largest = all.map(|i| layout.groups[i as usize].radius);
+                    (largest.fold(0.0, f64::max) / group.radius) as f32 * radius / s
+                });
+                let apart = if grid { 1.0 } else { apart(photo, inner) };
+                around.push((group.end, shown * apart));
+                let [gx, gy] = self.motion.group(index as usize);
+                let inside = match grid {
+                    true => layout.is_inside(index as usize, [x - gx, y - gy]),
+                    false => (middle[0] - at[0]).hypot(middle[1] - at[1]) < radius,
+                };
+                labels.push((index, at, radius, [shown, apart], inside));
                 true
             },
         );
         // Large groups first: they win where labels would overlap.
         labels.sort_by(|a, b| b.2.total_cmp(&a.2));
+        // Of all that is around the middle of the window, the outermost first.
+        let mut path: Vec<u32> = Vec::new();
+        labels.retain(|&(index, at, radius, [_, apart], inside)| {
+            let above = inside && apart > 0.5 && self.place_of(index, at, radius).2 < line;
+            if above {
+                path.push(index);
+            }
+            !above
+        });
         let mut occupied: Vec<Rect> = Vec::new();
-        for (index, at, radius) in labels {
+        if self.focused.is_none() && self.show.is_none() {
+            occupied.extend(self.draw_path(shared, path, [first, line]));
+        }
+        for (index, at, radius, [shown, apart], _) in labels {
             let group = &self.scene.layout.groups[index as usize];
+            let count = group.count.to_string();
+            let name = self.scene.labels[index as usize].clone();
+            let (place, height, y) = self.place_of(index, at, radius);
+            // From far away, in the middle.
+            if apart < 1.0 && shown > 0.0 {
+                let room = radius * 1.7;
+                let height = (radius * 0.34).clamp(LEAST_NAME * s, 46.0 * s);
+                let text = self.fit_name(shared, &name, &count, height, room);
+                let left = at[0] - text.width / 2.0;
+                self.draw_name(
+                    shared,
+                    index,
+                    &text,
+                    [left, at[1]],
+                    shown * (1.0 - apart),
+                    true,
+                );
+            }
+            let strength = shown * apart;
+            if y < 0.0 || y > size[1] || strength <= 0.0 {
+                continue;
+            }
+            let room = match place {
+                Some((_, [across, _])) => across,
+                None => radius * 2.4,
+            };
+            let text = self.fit_name(shared, &name, &count, height, room);
+            let left = match place {
+                // It stays in the window as long as something of the group is there.
+                Some(([left, _], [across, _])) => {
+                    let last = (left + across - text.width).max(left);
+                    first.clamp(left, last).round()
+                }
+                None => at[0] - text.width / 2.0,
+            };
+            let rect = Rect::new(left, y - height * 0.6, text.width, height * 1.2);
+            if occupied.iter().any(|other| other.overlaps(&rect)) {
+                continue;
+            }
+            self.draw_name(shared, index, &text, [left, y], strength, false);
+            if strength > 0.5 {
+                occupied.push(rect);
+            }
+        }
+    }
+
+    /// Where the name of a group begins and how much room it has, if it is in a grid, how high
+    /// it can be, and where the middle of it is above the group.
+    fn place_of(&self, index: u32, at: Point, radius: f32) -> (Option<Room>, f32, f32) {
+        let s = self.scale;
+        let Some(block) = self.scene.layout.blocks.get(index as usize) else {
             let height = (radius * 0.16).clamp(12.0 * s, 26.0 * s);
-            let y = at[1] - radius - height * 0.8;
-            if y < 0.0 || y > size[1] {
-                continue;
+            return (None, height, at[1] - radius - height * 0.8);
+        };
+        let [left, below, room] = block.name;
+        let [x, y] = self.motion.group(index as usize);
+        let zoom = self.camera.view.zoom;
+        let at = self.camera.to_window(x + left, y + below);
+        let room = [2.0 * block.half[0], room].map(|v| (v * zoom) as f32);
+        let height = (room[1] * 0.68).min(30.0 * s);
+        (Some((at, room)), height, at[1] - 0.8 * height)
+    }
+
+    /// The names of the groups in which the middle of the window is, as "2023 › August".
+    fn draw_path(
+        &mut self,
+        shared: &mut Shared,
+        path: Vec<u32>,
+        [first, y]: Point,
+    ) -> Option<Rect> {
+        let last = path.last()?;
+        let theme = shared.theme();
+        let (s, height) = (self.scale, 15.0 * self.scale);
+        let names: Vec<&str> = path
+            .iter()
+            .map(|index| self.scene.labels[*index as usize].as_str())
+            .collect();
+        let count = self.scene.layout.groups[*last as usize].count.to_string();
+        let end = self.size[0] - self.insets[2] - 12.0 * s;
+        let most = end - first - 28.0 * s;
+        let text = self.fit_name(shared, &names.join(" › "), &count, height, most);
+        let wide = text.width + 28.0 * s;
+        let left = ((first + end - wide) / 2.0).round();
+        let back = Rect::new(left, y - 15.0 * s, wide, 30.0 * s);
+        self.shapes
+            .rounded(back, 15.0 * s, alpha(theme.surface, 0.82));
+        self.draw_name(shared, *last, &text, [left + 14.0 * s, y], 1.0, false);
+        Some(back)
+    }
+
+    /// Makes a name smaller to fit, but never too small to be read, and then leaves out the
+    /// count, and cuts it at last.
+    fn fit_name(
+        &self,
+        shared: &mut Shared,
+        name: &str,
+        count: &str,
+        height: f32,
+        room: f32,
+    ) -> Name {
+        let text = &mut shared.text;
+        let least = height.min(LEAST_NAME * self.scale);
+        let mut made = |name: String, count: &str, height: f32| {
+            let mut wide = text.styled_width(&name, height, Style::Bold);
+            let mut width = wide;
+            if !count.is_empty() {
+                wide += height * 0.5;
+                width = wide + text.styled_width(count, height, Style::Italic);
             }
-            let count = group.count;
-            let name = &self.scene.labels[index as usize];
-            let count = count.to_string();
-            let wide = shared.text.styled_width(name, height, Style::Bold) + height * 0.5;
-            let width = wide + shared.text.styled_width(&count, height, Style::Italic);
-            let rect = Rect::new(at[0] - width / 2.0, y - height * 0.6, width, height * 1.2);
-            if width > radius * 2.4 || occupied.iter().any(|other| other.overlaps(&rect)) {
-                continue;
+            let count = count.to_owned();
+            Name {
+                name,
+                count,
+                height,
+                wide,
+                width,
             }
-            // One of the user's own color has a thin outline, to be read on everything.
-            let own = color_of(&self.scene, index).map(|color| theme.readable(color));
-            let color = own.unwrap_or(alpha(theme.ink, 0.88));
-            let moving = shared.preferences.smooth;
-            let pieces = [
-                (name.as_str(), rect.x, Style::Bold),
-                (&count, rect.x + wide, Style::Italic),
-            ];
+        };
+        for count in [count, ""] {
+            let whole = made(name.to_owned(), count, height);
+            if whole.width <= room {
+                return whole;
+            }
+            let smaller = height * room / whole.width;
+            if smaller >= least {
+                return made(name.to_owned(), count, smaller);
+            }
+        }
+        // Bold letters are wider than those that it is measured with.
+        let cut = shared.text.fitted(name, least, room / 1.12);
+        let width = shared.text.styled_width(&cut, least, Style::Bold);
+        Name {
+            name: cut,
+            count: String::new(),
+            height: least,
+            wide: width,
+            width,
+        }
+    }
+
+    /// `at` is the left end, and the middle of its height. With an edge around the letters, it
+    /// can be read on photos.
+    fn draw_name(
+        &mut self,
+        shared: &mut Shared,
+        index: u32,
+        text: &Name,
+        [x, y]: Point,
+        strength: f32,
+        edge: bool,
+    ) {
+        let theme = shared.theme();
+        let height = text.height;
+        // One of the user's own color has a thin outline, to be read on everything.
+        let own = color_of(&self.scene, index, self.by_group).map(|color| theme.readable(color));
+        let faint = |color: Color| alpha(color, color[3] * strength);
+        let color = faint(own.unwrap_or(alpha(theme.ink, if edge { 1.0 } else { 0.88 })));
+        let moving = shared.preferences.smooth;
+        let pieces = [
+            (&text.name, x, Style::Bold),
+            (&text.count, x + text.wide, Style::Italic),
+        ];
+        // The edge of the second piece is not to cover the first one.
+        let share = if edge { 0.07 } else { 0.045 };
+        let (width, line) = ((share * height).max(1.0), faint(theme.text_outline()));
+        for outline in [true, false] {
             for (text, x, style) in pieces {
                 let shapes = &mut self.shapes;
-                let (width, line) = ((0.045 * height).max(1.0), theme.text_outline());
-                for step in (0..8).filter(|_| own.is_some()) {
-                    let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
-                    let at = [x + width * cos, y + width * sin];
+                let steps = match outline {
+                    true if own.is_some() || edge => 8,
+                    true => 0,
+                    false => 1,
+                };
+                for step in 0..steps {
+                    let (at, color) = if outline {
+                        let (sin, cos) = (step as f32 * std::f32::consts::FRAC_PI_4).sin_cos();
+                        ([x + width * cos, y + width * sin], line)
+                    } else {
+                        ([x, y], color)
+                    };
+                    let moving = moving || outline;
                     shared
                         .text
-                        .draw_styled(shapes, text, at, height, line, style, true);
+                        .draw_styled(shapes, text, at, height, color, style, moving);
                 }
-                shared
-                    .text
-                    .draw_styled(shapes, text, [x, y], height, color, style, moving);
             }
-            occupied.push(rect);
         }
+    }
+}
+
+/// Logical pixels from one photo to the next, between which the name of a group moves from the
+/// middle of its cloud to above it: there are only dots, and one can see what is on them.
+const SEEN: [f32; 2] = [11.0, 15.0];
+/// The same for a group around others: the radius of the largest one inside.
+const INSIDE: [f32; 2] = [46.0, 56.0];
+/// Logical pixels: smaller names cannot be read.
+const LEAST_NAME: f32 = 11.0;
+
+/// The lower left corner, and the width and height.
+type Room = (Point, [f32; 2]);
+
+/// Where the name of a cloud is: 0 in the middle of it, 1 above it. By the size of a photo, or
+/// of the largest group inside, whose own name is then in the middle of that.
+fn apart(photo: f32, inner: Option<f32>) -> f32 {
+    match inner {
+        None => smooth(photo, SEEN),
+        // As soon as the names of those inside can be read.
+        Some(radius) => smooth(radius, INSIDE),
+    }
+}
+
+/// From 0 to 1 between two values.
+fn smooth(value: f32, [from, to]: [f32; 2]) -> f32 {
+    let t = ((value - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// The name of a group as it is drawn, and how many photos there are.
+struct Name {
+    name: String,
+    /// Empty if there is no room for it.
+    count: String,
+    height: f32,
+    /// Where the count begins, and where it ends.
+    wide: f32,
+    width: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_name_of_a_cloud_is_where_it_can_be_seen() {
+        // Dots, and then photos on which one can see something.
+        assert_eq!([8.0, 20.0].map(|photo| apart(photo, None)), [0.0, 1.0]);
+        // A year stays in the middle until its days have names, however large photos are.
+        assert_eq!(apart(20.0, Some(40.0)), 0.0);
+        assert_eq!(apart(5.0, Some(60.0)), 1.0);
+        // It never jumps from one to the other.
+        let steps = (0..=200).map(|i| apart(5.0 + i as f32 / 10.0, None));
+        let steps: Vec<f32> = steps.collect();
+        assert!(steps
+            .windows(2)
+            .all(|two| (0.0..0.1).contains(&(two[1] - two[0]))));
     }
 }

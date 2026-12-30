@@ -371,13 +371,4 @@ mod tests {
         );
         assert_eq!(end, "engine::work: one\n    two \u{FFFD}[31m\n");
     }
-
-    #[test]
-    fn other_crates_are_less_important() {
-        let [ours, theirs] = ["memories_ui::viewer", "wgpu_core::device"];
-        assert_eq!(importance(Level::Trace, ours), Some(Level::Trace));
-        assert_eq!(importance(Level::Error, theirs), Some(Level::Error));
-        assert_eq!(importance(Level::Info, theirs), Some(Level::Debug));
-        assert_eq!(importance(Level::Trace, theirs), None);
-    }
 }

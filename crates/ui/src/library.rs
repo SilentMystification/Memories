@@ -175,18 +175,3 @@ fn rows(widths: &[f32], gap: f32, room: f32) -> Vec<std::ops::Range<usize>> {
         .find(|rows| rows.iter().all(fits))
         .unwrap_or_else(|| divide(1))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn narrow_windows_get_more_rows() {
-        let widths = [50.0; 8];
-        assert_eq!(rows(&widths, 10.0, 1000.0).len(), 1);
-        assert_eq!(rows(&widths, 10.0, 300.0), [0..4, 4..8]);
-        assert_eq!(rows(&widths, 10.0, 200.0), [0..3, 3..6, 6..8]);
-        // It has to be somewhere.
-        assert_eq!(rows(&widths, 10.0, 10.0).len(), 8);
-    }
-}

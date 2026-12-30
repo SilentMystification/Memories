@@ -8,6 +8,40 @@ use std::path::{Path, PathBuf};
 /// Largest program, unpacked.
 const MOST_BYTES: u64 = 512 * 1024 * 1024;
 
+/// Which versions the user wants to hear of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Track {
+    /// Tested, and meant for everybody.
+    #[default]
+    Release,
+    /// Also those on the way to the next release, which are not tested.
+    Beta,
+    /// Also each build of a change. GitHub keeps them for a week.
+    Alpha,
+}
+
+impl Track {
+    pub const ALL: [Self; 3] = [Self::Release, Self::Beta, Self::Alpha];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Release => "Release",
+            Self::Beta => "Beta",
+            Self::Alpha => "Alpha",
+        }
+    }
+}
+
+/// What came out of looking for a newer version.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Looked {
+    New(Release),
+    /// This one is the latest.
+    Nothing,
+    /// The same, and GitHub has no alpha builds any more.
+    NoAlphas,
+}
+
 /// A newer version, for this kind of computer.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Release {
@@ -15,6 +49,15 @@ pub struct Release {
     pub version: String,
     /// `None` if this kind cannot replace itself, or its file is not there yet.
     pub file: Option<Packed>,
+    /// What the browser has to open instead: on iOS no program can install itself, and GitHub
+    /// gives alpha builds only to those who are signed in.
+    pub page: Option<String>,
+}
+
+impl Release {
+    pub fn is_alpha(&self) -> bool {
+        self.version.contains('-')
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,19 +75,59 @@ fn file_name() -> Option<&'static str> {
         Some("update-linux-x64.gz")
     } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
         Some("update-macos-arm64.gz")
+    } else if cfg!(target_os = "android") {
+        Some("memories-android.apk")
     } else {
         None
     }
 }
 
-fn numbers(version: &str) -> Option<[u32; 3]> {
-    let mut parts = version.split('.').map(|part| part.parse().ok());
-    let out = [parts.next()??, parts.next()??, parts.next()??];
-    parts.next().is_none().then_some(out)
+/// What the builds for this kind of computer are called.
+fn kind() -> Option<&'static str> {
+    if cfg!(target_os = "android") {
+        return Some("android");
+    }
+    let name = file_name()?.trim_start_matches("update-");
+    Some(name.trim_end_matches(".gz"))
 }
 
-/// Whether a version is newer than this one. Those that are no releases, such as
-/// `0.2.5-dev.7`, are never replaced.
+/// An alpha build such as `0.4.2-57` is on the way to `0.4.2`, so that one comes after it.
+fn numbers(version: &str) -> Option<([u32; 3], u32)> {
+    let (version, build) = match version.split_once('-') {
+        Some((version, build)) => (version, build.parse().ok()?),
+        None => (version, u32::MAX),
+    };
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    let out = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some((out, build))
+}
+
+/// The alpha builds in GitHub's list of what its builds have made, for one kind of computer:
+/// their versions, and the numbers of the runs that made them.
+fn alphas(list: &str, kind: &str) -> Vec<(String, u64)> {
+    let list: String = list.split_ascii_whitespace().collect();
+    let end = format!("-{kind}");
+    let alpha = |about: &str| {
+        let number = |name: &str| {
+            let (_, value) = about.split_once(name)?;
+            let digits = value.split(|c: char| !c.is_ascii_digit()).next()?;
+            digits.parse::<u64>().ok()
+        };
+        let (name, _) = about.split_once('"')?;
+        let version = name.strip_suffix(&end)?;
+        numbers(version)?;
+        let (_, expired) = about.split_once("\"expired\":")?;
+        // Anybody can suggest a change from a copy of their own, which is built as well.
+        let ours = number("\"repository_id\":")? == number("\"head_repository_id\":")?;
+        let run = number("\"workflow_run\":{\"id\":")?;
+        (ours && expired.starts_with("false")).then(|| (version.to_owned(), run))
+    };
+    let all = list.split("\"name\":\"memories-alpha-").skip(1);
+    all.filter_map(alpha).collect()
+}
+
+/// Whether a version is newer than this one. Those that are neither releases nor alpha builds,
+/// such as `0.2.5-dev.7`, are never replaced.
 pub fn is_newer(version: &str, this: &str) -> bool {
     match (numbers(version), numbers(this)) {
         (Some(version), Some(this)) => version > this,
@@ -53,23 +136,77 @@ pub fn is_newer(version: &str, this: &str) -> bool {
 }
 
 impl Online {
-    /// The latest release, if it is newer than this version.
-    pub fn newer(&self, this: &str) -> Result<Option<Release>, Error> {
+    /// The latest version of a track, if it is newer than this one.
+    pub fn newer(&self, this: &str, track: Track) -> Result<Looked, Error> {
+        let latest = match track {
+            Track::Release => self.latest_release()?,
+            // Each release comes after its betas.
+            Track::Beta | Track::Alpha => self.latest_beta()?,
+        };
+        let mut none = Looked::Nothing;
+        if let Some(kind) = kind().filter(|_| track == Track::Alpha) {
+            let list = format!("{}/actions/artifacts?per_page=100", self.api);
+            let all = alphas(&self.beginning(&list, 1 << 20)?, kind);
+            if all.is_empty() {
+                none = Looked::NoAlphas;
+            }
+            let last = all.into_iter().max_by_key(|(version, _)| numbers(version));
+            let last = last.filter(|(version, _)| {
+                is_newer(version, this)
+                    && latest
+                        .as_ref()
+                        .is_none_or(|latest| is_newer(version, latest))
+            });
+            if let Some((version, run)) = last {
+                return Ok(Looked::New(Release {
+                    version,
+                    file: None,
+                    page: Some(format!("{}/actions/runs/{run}#artifacts", self.home)),
+                }));
+            }
+        }
+        match latest.filter(|version| is_newer(version, this)) {
+            Some(version) => self.release(&version).map(Looked::New),
+            None => Ok(none),
+        }
+    }
+
+    fn latest_release(&self) -> Result<Option<String>, Error> {
         // It forwards to the page of the latest, whose address has its name.
         let answer = self.ask(&format!("{}/releases/latest", self.home))?;
         let place = Self::forwarded(&answer).ok_or(Error::NotThere)?;
-        let version = place.rsplit_once("/tag/v").map(|(_, version)| version);
-        let Some(version) = version.filter(|version| is_newer(version, this)) else {
-            return Ok(None);
-        };
+        Ok(place
+            .rsplit_once("/tag/v")
+            .map(|(_, version)| version.to_owned()))
+    }
+
+    /// The latest of all betas and releases.
+    fn latest_beta(&self) -> Result<Option<String>, Error> {
+        let list = self.text("releases.atom")?;
+        // Quotes in what was written about a release look different.
+        let link = format!("href=\"{}/releases/tag/v", self.home);
+        let all = list.split(link.as_str()).skip(1);
+        let all = all.filter_map(|rest| rest.split_once('"').map(|(version, _)| version));
+        let all = all.filter(|version| numbers(version).is_some());
+        Ok(all
+            .max_by_key(|version| numbers(version))
+            .map(str::to_owned))
+    }
+
+    fn release(&self, version: &str) -> Result<Release, Error> {
         let file = match file_name() {
             Some(name) => self.packed(version, name)?,
             None => None,
         };
-        Ok(Some(Release {
+        // Versions up to 0.4 say nothing about the file for Android.
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let page =
+            (phone && file.is_none()).then(|| format!("{}/releases/tag/v{version}", self.home));
+        Ok(Release {
             version: version.to_owned(),
             file,
-        }))
+            page,
+        })
     }
 
     fn packed(&self, version: &str, name: &str) -> Result<Option<Packed>, Error> {
@@ -97,20 +234,24 @@ impl Online {
     }
 
     /// Fetches a version and puts it in the place of `program`, which can be running. The new
-    /// one is used from the next start on.
+    /// one is used from the next start on. On Android `program` is where the package is put, and
+    /// the system does the rest.
     pub fn install(
         &self,
         packed: &Packed,
         program: &Path,
         progress: &mut dyn FnMut(u64) -> bool,
     ) -> Result<(), Error> {
-        let [new, fetched] = ["new", "gz"].map(|ending| beside(program, ending));
-        // Before anything is fetched: can it be replaced at all?
-        std::fs::File::create(&new).map_err(disk)?;
         let wanted = Wanted {
             hash: &packed.hash,
             bytes: packed.bytes,
         };
+        if cfg!(target_os = "android") {
+            return self.file(&packed.path, wanted, program, progress);
+        }
+        let [new, fetched] = ["new", "gz"].map(|ending| beside(program, ending));
+        // Before anything is fetched: can it be replaced at all?
+        std::fs::File::create(&new).map_err(disk)?;
         let done = self
             .file(&packed.path, wanted, &fetched, progress)
             .and_then(|()| unpack(&fetched, &new))
@@ -174,6 +315,11 @@ mod tests {
     fn versions_are_compared_by_their_numbers() {
         assert!(is_newer("0.2.10", "0.2.9"));
         assert!(is_newer("1.0.0", "0.9.99"));
+        // An alpha build is on the way to the next beta.
+        assert!(is_newer("0.4.2-9", "0.4.1"));
+        assert!(is_newer("0.4.2-10", "0.4.2-9"));
+        assert!(is_newer("0.4.2", "0.4.2-10"));
+        assert!(!is_newer("0.4.1", "0.4.2-10"));
         for (version, this) in [
             ("0.2.3", "0.2.3"),
             ("0.2.3", "0.2.4"),

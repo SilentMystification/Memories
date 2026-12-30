@@ -13,6 +13,9 @@ pub const TARGET: f32 = 48.0;
 
 /// Height of a switch whose note has two lines.
 pub const LONG_NOTE: f32 = 72.0;
+/// The height of a switch without its note, and of each line of that.
+const NOTE_FROM: f32 = 40.0;
+const NOTE_LINE: f32 = 16.0;
 
 /// Identifies a control between frames.
 /// The number of a control, by which it is told apart from all others. Parts that have a
@@ -254,6 +257,18 @@ pub struct Widgets<'a> {
     called: Option<String>,
     /// The name of the control that the pointer is on, if one cannot read it there.
     name: Option<(Id, String)>,
+    /// Words in small letters that are marked where they are written.
+    words: Vec<String>,
+    /// All that was written while there are such words, also what had no room.
+    texts: String,
+}
+
+/// How much was drawn at a moment, to take away what came after it.
+pub struct Drawn {
+    shapes: usize,
+    targets: usize,
+    sliders: usize,
+    texts: usize,
 }
 
 impl<'a> Widgets<'a> {
@@ -280,6 +295,62 @@ impl<'a> Widgets<'a> {
             behind: Vec::new(),
             called: None,
             name: None,
+            words: Vec::new(),
+            texts: String::new(),
+        }
+    }
+
+    /// Marks these words in what is written from now on, and remembers all texts.
+    pub fn look_for(&mut self, words: Vec<String>) {
+        (self.words, self.texts) = (words, String::new());
+    }
+
+    pub fn drawn(&self) -> Drawn {
+        Drawn {
+            shapes: self.shapes.list.len(),
+            targets: self.targets.len(),
+            sliders: self.interaction.sliders.len(),
+            texts: self.texts.len(),
+        }
+    }
+
+    pub fn texts_since(&self, before: &Drawn) -> &str {
+        &self.texts[before.texts..]
+    }
+
+    /// As if nothing had been drawn since then.
+    pub fn back_to(&mut self, before: &Drawn) {
+        self.shapes.list.truncate(before.shapes);
+        self.targets.truncate(before.targets);
+        self.interaction.sliders.truncate(before.sliders);
+        self.texts.truncate(before.texts);
+    }
+
+    /// `shown` is what there is room for.
+    fn note_text(&mut self, text: &str, shown: &str, [x, y]: [f32; 2], size: f32) {
+        if self.words.is_empty() {
+            return;
+        }
+        self.texts.push_str(text);
+        self.texts.push('\n');
+        let small = shown.to_lowercase();
+        for word in &self.words {
+            let Some(at) = small.find(word.as_str()) else {
+                continue;
+            };
+            // Some signs have another length in small letters.
+            let part = |to: usize| shown.get(..to).unwrap_or(shown);
+            let from = self.text.width(part(at), size);
+            let to = self.text.width(part(at + word.len()), size);
+            let edge = 2.0 * self.scale;
+            let back = Rect::new(
+                x + from - edge,
+                y - 0.7 * size,
+                to - from + 2.0 * edge,
+                1.4 * size,
+            );
+            let color = alpha(self.theme.accent, 0.35);
+            self.shapes.rounded(back, 4.0 * self.scale, color);
         }
     }
 
@@ -630,6 +701,7 @@ impl<'a> Widgets<'a> {
         let width = self.text.width(&label, size) + space;
         let [x, y] = rect.center();
         let left = x - width / 2.0;
+        self.note_text(whole, &label, [left + space, y], size);
         if let Some(icon) = icon {
             let at = [left + 9.0 * self.scale, y];
             icons::draw(self.shapes, icon, at, 8.0 * self.scale, 0.0, ink);
@@ -643,6 +715,13 @@ impl<'a> Widgets<'a> {
         let style = Style::Regular;
         self.text
             .draw_styled(self.shapes, text, at, size, color, style, moving);
+    }
+
+    /// How high a [`Widgets::toggle`] of this width has to be to show all of its note.
+    pub fn toggle_height(&mut self, note: &str, width: f32) -> f32 {
+        let s = self.scale;
+        let lines = self.text.wrapped(note, 12.0 * s, width - 80.0 * s, 6);
+        (NOTE_FROM + NOTE_LINE * lines.len().max(1) as f32) * s
     }
 
     /// A row with a label, a smaller note and a switch.
@@ -671,11 +750,16 @@ impl<'a> Widgets<'a> {
         let width = switch.x - rect.x - 24.0 * s;
         let (left, middle) = (rect.x + 12.0 * s, rect.center()[1]);
         // A high one has room for a longer note.
-        if rect.h >= LONG_NOTE * s {
-            let lines = self.text.wrapped(note, 12.0 * s, width, 2);
-            if let [first, second] = &lines[..] {
-                self.two_lines(left, middle - 8.0 * s, width, label, first);
-                self.label(second, left, middle + 18.0 * s, width, 12.0, 0.7);
+        let room = ((rect.h / s - NOTE_FROM) / NOTE_LINE + 0.01) as usize;
+        if room > 1 {
+            let lines = self.text.wrapped(note, 12.0 * s, width, room);
+            if let [first, more @ ..] = &lines[..] {
+                let top = middle - more.len() as f32 * NOTE_LINE / 2.0 * s;
+                self.two_lines(left, top, width, label, first);
+                for (i, line) in more.iter().enumerate() {
+                    let y = top + (10.0 + (i + 1) as f32 * NOTE_LINE) * s;
+                    self.label(line, left, y, width, 12.0, 0.7);
+                }
                 return clicked;
             }
         }
@@ -908,7 +992,9 @@ impl<'a> Widgets<'a> {
     /// One line of text, shortened to `width`. `size` is in logical pixels.
     pub fn label(&mut self, text: &str, x: f32, y: f32, width: f32, size: f32, opacity: f32) {
         let size = size * self.scale;
+        let whole = text;
         let text = self.text.fitted(text, size, width);
+        self.note_text(whole, &text, [x, y], size);
         let color: Color = alpha(self.theme.ink, opacity);
         self.write(&text, [x, y], size, color);
     }

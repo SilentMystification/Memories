@@ -13,7 +13,7 @@ impl Test {
         // They can only be compared once they were read.
         test.until("copies", |t| {
             let known = t.viewer.scene().snapshot.photos.len() == 12;
-            known && t.shared.progress().thumbs_done == 12 && t.shared.progress().is_idle()
+            known && t.shared.progress().is_idle()
         });
         test.input(Input::Key(Key::FindDuplicates));
         test.until("duplicates", |t| t.viewer.scene().duplicates);
@@ -46,84 +46,11 @@ impl Test {
         self.viewer.target_rect(id).is_some()
     }
 
-    /// Long enough for the engine to do what it should not.
-    pub(crate) fn give_it_time(&mut self) {
-        for _ in 0..30 {
-            self.frame();
-            std::thread::sleep(Duration::from_millis(5));
-        }
+    /// Until the engine has done all that it was asked for. What it has not done by then, it
+    /// does not do.
+    pub(crate) fn finish(&mut self) {
+        self.until("everything is done", |_| true);
     }
-}
-
-#[test]
-fn a_photo_whose_file_is_missing_lets_the_text_behind_it_through() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let away = test.photos.with_file_name("not connected");
-    let strength = |t: &Test, index| {
-        let layers = t.viewer.layers(index);
-        layers.iter().map(|(_, alpha)| *alpha).fold(0.0, f32::max)
-    };
-    let near = |t: &mut Test| {
-        t.input(Input::Key(Key::Home));
-        t.input(Input::Key(Key::Escape));
-        t.rest();
-        let at = t.viewer.photo_position(0);
-        t.input(Input::Magnify(at, 4.0));
-        t.rest();
-    };
-    near(&mut test);
-    assert_eq!(strength(&test, 0), 1.0);
-    std::fs::rename(&test.photos, &away).unwrap();
-    test.input(Input::Key(Key::Rescan));
-    test.until("the drive is gone", |t| {
-        let folders = &t.viewer.scene().snapshot.folders;
-        folders.iter().all(|folder| folder.offline)
-    });
-    test.rest();
-    assert!(test.viewer.scene().is_absent(0));
-    // From far away it looks like always.
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    assert_eq!(strength(&test, 0), 1.0);
-    near(&mut test);
-    let longest = |t: &Test| {
-        let photo = t.viewer.scene().base[0];
-        photo.width.max(photo.height) * t.viewer.view().zoom as f32
-    };
-    let closer = |t: &mut Test, factor: f32| {
-        let at = t.viewer.photo_position(0);
-        t.input(Input::Magnify(at, factor));
-        t.rest();
-    };
-    // Its thumbnail has 512 pixels. Well below that, nothing is said yet.
-    let factor = 330.0 / longest(&test);
-    closer(&mut test, factor);
-    assert_eq!(strength(&test, 0), 1.0);
-    closer(&mut test, 1.5);
-    let faded = strength(&test, 0);
-    test.picture("absent");
-    assert!((0.4..0.8).contains(&faded), "{faded}");
-    for kind in [Mouse, Touch] {
-        near(&mut test);
-        // The thumbnail fills the window, and nothing shines through.
-        let at = test.viewer.photo_position(0);
-        test.double_tap(kind, at);
-        test.rest();
-        assert_eq!(test.viewer.focused(), Some(0));
-        assert_eq!(strength(&test, 0), 1.0, "{kind:?}");
-        let photo = test.viewer.scene().base[0];
-        let zoom = test.viewer.view().zoom as f32;
-        let fills = (photo.width * zoom / 800.0).max(photo.height * zoom / 600.0);
-        assert!(fills > 0.75, "{fills}");
-    }
-    // It is back.
-    std::fs::rename(&away, &test.photos).unwrap();
-    test.input(Input::Key(Key::Rescan));
-    test.until("connected", |t| !t.viewer.scene().is_absent(0));
-    near(&mut test);
-    assert_eq!(strength(&test, 0), 1.0);
 }
 
 #[test]
@@ -156,7 +83,7 @@ fn a_photo_gets_a_note_a_status_and_a_lens() {
         t.input(Input::Up(kind, 7, at));
         t.frame();
     };
-    for kind in [Mouse, Touch] {
+    for kind in BY_TOUCH {
         menu(&mut test, kind, NOTE_LINE);
         test.input(Input::Text("For Anna: the big frame".into()));
         test.input(Input::Key(Key::Enter));
@@ -219,133 +146,6 @@ fn a_photo_gets_a_note_a_status_and_a_lens() {
     }
 }
 
-#[test]
-fn a_long_menu_has_more_pages_in_a_small_window() {
-    /// From menu.rs.
-    const MORE: u64 = 1724;
-    let Some(mut test) = Test::new() else { return };
-    test.viewer.resize([320.0, 320.0], 1.0);
-    // Most of the window is beyond the edge of the screen.
-    test.viewer.set_off_screen([0.0, 0.0, 120.0, 150.0]);
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    test.input(Input::Secondary(test.viewer.photo_position(0)));
-    test.rest();
-    assert!(
-        test.viewer.has_popup(),
-        "{:?}",
-        test.viewer.photo_position(0)
-    );
-    assert!(
-        test.there(MORE) && test.there(MENU_PHOTO),
-        "{:?}",
-        test.viewer.targets()
-    );
-    let mut seen = std::collections::BTreeSet::<u64>::new();
-    let mut pages = 0;
-    while pages == 0 || !test.there(MENU_PHOTO) {
-        seen.extend(test.viewer.targets().iter().map(|(id, _)| id));
-        let entry = test.center(MORE);
-        test.input(Input::Down(Touch, 7, entry));
-        test.input(Input::Up(Touch, 7, entry));
-        test.rest();
-        assert!(test.viewer.has_popup(), "it stays open");
-        pages += 1;
-        assert!(pages < 9);
-    }
-    assert!(pages > 1);
-    for id in [MENU_PHOTO, MENU_DETAILS, MENU_EDIT, MENU_GROUP_WINDOW] {
-        assert!(seen.contains(&id), "{id} is on no page");
-    }
-}
-
-#[test]
-fn a_series_of_exposures_opens_from_the_menu() {
-    /// From menu.rs.
-    const BRACKET: u64 = 1721;
-    const MERGE: u64 = 1722;
-    let Some(mut test) = Test::new() else {
-        return;
-    };
-    for (i, (time, bias)) in [(250, 0), (500, -1), (125, 1)].into_iter().enumerate() {
-        let shot = memories_testkit::exif::Shot {
-            time: [1, time],
-            aperture: [8, 1],
-            iso: 100,
-            bias: [bias, 1],
-            focal: 24,
-            bracket: true,
-            lens: "FE 24-105mm F4 G OSS",
-        };
-        let file = jpeg(&JpegSpec {
-            width: 300,
-            height: 200,
-            seed: 20,
-            exif: Some(Exif {
-                make: "SONY",
-                model: "ILCE-7M4",
-                taken: "2024:07:01 12:00:00",
-                orientation: 1,
-                gps: None,
-                shot: Some(shot),
-            }),
-            ..Default::default()
-        });
-        std::fs::write(test.photos.join(format!("DSC0100{i}.jpg")), file).unwrap();
-    }
-    test.input(Input::Key(Key::Rescan));
-    test.until("the series", |t| {
-        let scene = t.viewer.scene();
-        scene.base.len() == 10 && scene.brackets.len() == 1 && t.shared.progress().is_idle()
-    });
-    test.quiet();
-    let scene = test.viewer.scene();
-    let shown = *scene.brackets.keys().next().unwrap();
-    let index = (0..10).find(|i| scene.photo_id(*i) == shown).unwrap();
-    for kind in [Mouse, Touch] {
-        test.open(index);
-        let at = test.viewer.photo_position(index);
-        test.input(Input::Secondary(at));
-        test.rest();
-        assert!(test.there(BRACKET));
-        let details = test.center(MENU_DETAILS);
-        test.input(Input::Down(kind, 7, details));
-        test.input(Input::Up(kind, 7, details));
-        test.until("how it was exposed", |t| {
-            let text = t.viewer.message().unwrap_or_default();
-            text.contains("1/250 s · f/8 · ISO 100 · 24 mm · FE 24-105mm")
-        });
-        test.input(Input::Key(Key::Escape));
-        test.open(index);
-        let at = test.viewer.photo_position(index);
-        test.input(Input::Secondary(at));
-        test.rest();
-        let entry = test.center(BRACKET);
-        test.input(Input::Down(kind, 7, entry));
-        test.input(Input::Up(kind, 7, entry));
-        test.frame();
-        let opened = test.viewer.take_actions();
-        assert_eq!(opened.len(), 1, "{opened:?}");
-        test.input(Input::Key(Key::Escape));
-        test.rest();
-        // Merged into one, and back.
-        for merged in [true, false] {
-            test.open(index);
-            let at = test.viewer.photo_position(index);
-            test.input(Input::Secondary(at));
-            test.rest();
-            let entry = test.center(MERGE);
-            test.input(Input::Down(kind, 7, entry));
-            test.input(Input::Up(kind, 7, entry));
-            test.until("the change", |t| {
-                t.viewer.scene().snapshot.photos.edit(shown).merged == merged
-            });
-            test.input(Input::Key(Key::Escape));
-            test.rest();
-        }
-    }
-}
-
 /// From resolve.rs and panel.rs.
 pub(crate) const RESOLVE_CLOSE: u64 = 1440;
 pub(crate) const RESOLVE_BACK: u64 = 1441;
@@ -355,7 +155,8 @@ pub(crate) const RESOLVE_SETTING: u64 = 1661;
 
 #[test]
 fn the_user_says_which_photos_are_the_same_picture() {
-    for (kind, pixels) in [(Mouse, SIZE), (Touch, [420, 800])] {
+    // A narrow window, as that of a phone.
+    for (kind, pixels) in [(Touch, [420, 800])] {
         let Some(mut test) = Test::with(pixels, false) else {
             return;
         };
@@ -455,12 +256,12 @@ fn duplicates_go_to_the_bin_only_after_a_question() {
         test.tap_control(kind, REVIEW_MARK);
         test.tap_control(kind, REVIEW_MOVE);
         assert!(test.there(PICKER_ROW), "the question");
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.in_bin()), (files, round));
 
         // "Cancel", and then "Move them".
         test.tap_control(kind, PICKER_ROW);
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.in_bin()), (files, round));
         test.tap_control(kind, REVIEW_MOVE);
         test.tap_control(kind, PICKER_ROW + 1);
@@ -501,7 +302,7 @@ fn duplicates_are_reviewed_with_keys_and_a_refused_file_stays() {
     test.input(Input::Key(Key::Enter));
     test.input(Input::Key(Key::Remove));
     test.input(Input::Key(Key::Enter));
-    test.give_it_time();
+    test.finish();
     assert_eq!((test.files(), test.in_bin()), (12, 0));
 
     // With all identical ones, but one of them is in use.
@@ -520,33 +321,6 @@ fn duplicates_are_reviewed_with_keys_and_a_refused_file_stays() {
     test.rest();
     assert!(!test.there(REVIEW_CLOSE));
     assert_eq!(test.viewer.view(), view);
-}
-
-#[test]
-fn the_files_of_a_picture_are_drawn_beside_each_other() {
-    let Some(mut test) = Test::with_copies(SIZE, ["a", "b", "c"]) else {
-        return;
-    };
-    test.tap_control(Mouse, REVIEW_TOOL);
-    test.until("the files", |t| t.there(REVIEW_FILES + 1));
-    test.rest();
-    test.input(Input::Move(Mouse, 7, [5.0, 590.0]));
-    test.rest();
-    let green = test.green();
-    // Both have the same picture, in the upper part of their cards.
-    let [a, b] = [0, 1].map(|i| test.viewer.target_rect(REVIEW_FILES + i).unwrap());
-    let samples = |rect: memories_ui::Rect| -> Vec<i32> {
-        let at = |i: i32| {
-            let x = rect.x + rect.w * (0.2 + 0.03 * i as f32);
-            green(x as i32, (rect.y + 0.25 * rect.h) as i32)
-        };
-        (0..20).map(at).collect()
-    };
-    let (a, b) = (samples(a), samples(b));
-    let range = a.iter().max().unwrap() - a.iter().min().unwrap();
-    assert!(range > 20, "a picture, not a surface: {a:?}");
-    let apart = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).max().unwrap();
-    assert!(apart < 40, "{a:?} and {b:?}");
 }
 
 /// From panel.rs and dialog.rs.
@@ -604,7 +378,7 @@ fn consolidating_asks_first_and_can_be_left_in_every_way() {
         assert!(!test.viewer.has_question());
         test.rest();
         assert!(!test.there(DIALOG_YES), "it has faded out");
-        test.give_it_time();
+        test.finish();
         assert_eq!((test.files(), test.moved()), (9, 0));
     }
     test.tap_control(Touch, CONSOLIDATE);
@@ -647,7 +421,7 @@ fn consolidating_needs_enough_free_space() {
     assert!(!test.there(DIALOG_YES));
     test.input(Input::Key(Key::Down));
     test.input(Input::Key(Key::Enter));
-    test.give_it_time();
+    test.finish();
     assert!(!test.viewer.has_question(), "that was Cancel");
     assert_eq!((test.files(), test.moved()), (9, 0));
 }

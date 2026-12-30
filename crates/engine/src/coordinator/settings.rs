@@ -67,7 +67,17 @@ const SETTINGS: &[Setting] = &[
     flag!("ask_cameras", ask_cameras),
     flag!("group_bursts", bursts),
     flag!("remember_searches", habits),
-    flag!("look_for_updates", updates),
+    // Not `look_for_updates` any more, which was off until the user wanted it.
+    flag!("tell_versions", updates),
+    text!("passed_version", passed_version),
+    setting!("update_track", |p| p.track.name().to_owned(), |p, value| {
+        if let Some(track) = memories_online::update::Track::ALL
+            .into_iter()
+            .find(|track| track.name() == value)
+        {
+            p.track = track;
+        }
+    }),
     flag!("recognize_people", people),
     flag!("read_text", texts),
     flag!("search_content", looks),
@@ -80,9 +90,14 @@ const SETTINGS: &[Setting] = &[
     flag!("low_latency", frames.low_latency),
     flag!("notices", notices),
     flag!("system_notices", system_notices),
+    flag!("screen_on", screen_on),
+    flag!("screen_always_on", screen_always_on),
     text!("theme", theme),
+    text!("choosing", choosing),
     text!("font", font),
     text!("drawing_gpu", drawing_gpu),
+    list!("last_groups", last_groups),
+    list!("recent_values", recent_values),
     list!("silenced", silenced),
     list!("screens", screens),
     list!("skipped", skipped),
@@ -155,6 +170,13 @@ const SETTINGS: &[Setting] = &[
             p.spacing = spacing;
         }
     }),
+    setting!("grid", |p| (p.grid as u8).to_string(), |p, value| p.grid =
+        value == "1"),
+    setting!(
+        "group_colors",
+        |p| (p.group_colors as u8).to_string(),
+        |p, value| p.group_colors = value == "1"
+    ),
     setting!(
         "processor_limit",
         |p| p.processor_limit.to_string(),
@@ -229,6 +251,10 @@ fn read(get: impl Fn(&str) -> Option<String>) -> Preferences {
             (setting.read)(&mut out, &value);
         }
     }
+    // Its faces were found before there was a choice, and are not looked for again.
+    if out.people && get("face_model").is_none() {
+        out.face_model = memories_faces::FIRST_MODEL.into();
+    }
     out
 }
 
@@ -254,12 +280,19 @@ mod tests {
         assert_eq!(kept(&Preferences::default()), Preferences::default());
         let mut other = Preferences {
             spacing: Preferences::SPACINGS[0],
+            grid: true,
+            group_colors: true,
             theme: "Paper".into(),
+            choosing: "brush".into(),
             bursts: false,
+            screen_on: true,
+            screen_always_on: true,
             people: true,
             looks: true,
             timeline: Some(false),
             silenced: vec!["one".into(), "two".into()],
+            last_groups: vec!["Alps, 2024".into(), "Best".into()],
+            recent_values: vec!["Group: Best".into(), "Cosplay: One, two".into()],
             library: Some("photos".into()),
             ..Preferences::default()
         };
@@ -274,6 +307,23 @@ mod tests {
             low_latency: true,
         };
         assert_eq!(kept(&other), other);
+    }
+
+    #[test]
+    fn a_library_with_faces_keeps_the_model_that_found_them() {
+        let model = |rows: &[(&str, &str)]| {
+            let row = |name: &str| rows.iter().find(|row| row.0 == name);
+            read(|name| row(name).map(|row| row.1.to_owned())).face_model
+        };
+        assert_eq!(model(&[]), "sface-2021dec");
+        let people = ("recognize_people", "true");
+        assert_eq!(model(&[people]), "sface-2021dec-w8");
+        let small = ("face_model", "sface-2021dec-w8");
+        assert_eq!(model(&[small]), "sface-2021dec-w8");
+        assert_eq!(
+            model(&[people, ("face_model", "auraface-v1")]),
+            "auraface-v1"
+        );
     }
 
     /// Each name is in the catalog of users. A second use of one would overwrite the first.

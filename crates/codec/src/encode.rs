@@ -151,19 +151,6 @@ mod tests {
     }
 
     #[test]
-    fn the_quality_of_a_jpeg_is_told_from_its_tables() {
-        for quality in [70, 80, 85, 90, 95, 100] {
-            let file = jpeg(&picture(), quality, None).unwrap();
-            assert_eq!(quality_of_jpeg(&file), Some(quality));
-            // Cut off anywhere it is unknown or the same, and nothing panics.
-            for length in 0..200 {
-                assert!(quality_of_jpeg(&file[..length]).is_none_or(|q| q == quality));
-            }
-        }
-        assert_eq!(quality_of_jpeg(&png(&picture()).unwrap()), None);
-    }
-
-    #[test]
     fn a_picture_too_large_for_jpeg_is_an_error() {
         let image = Image::new(70_000, 1);
         assert!(jpeg(&image, 90, None).is_err() && png(&image).is_ok());

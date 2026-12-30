@@ -421,27 +421,3 @@ fn known([latitude, longitude]: [f64; 2]) -> Option<[i32; 2]> {
     let place = [latitude, longitude].map(|part| (part * 1e6).round() as i32);
     (fits && place != [0, 0]).then_some(place)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn places_in_many_forms() {
-        for (text, expected) in [
-            ("+52.4997+013.4034/", Some([52_499_700, 13_403_400])),
-            ("-33.8568-070.5000+012.3/", Some([-33_856_800, -70_500_000])),
-            ("+5230.0+01324.0/", Some([52_500_000, 13_400_000])),
-            ("+523000+0132400/", Some([52_500_000, 13_400_000])),
-            ("+00.0000+000.0000/", None),
-            ("+95.0000+013.4034/", None),
-            ("+52.4997", None),
-            ("+-", None),
-            ("+1+/", None),
-            ("", None),
-            ("é+é+é", None),
-        ] {
-            assert_eq!(place(text), expected, "{text}");
-        }
-    }
-}

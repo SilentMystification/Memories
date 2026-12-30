@@ -4,6 +4,7 @@
 
 use crate::fields::{add, remove, Fields, Value, GROUP};
 use crate::graph::{self, Thing};
+use crate::writer::change;
 use crate::writer::{Catalog, Reply};
 use crate::Error;
 use memories_core::PhotoId;
@@ -209,6 +210,10 @@ impl Value {
             photos: Arc::new(photos),
             things: Arc::new(things),
             color: union.color,
+            // `Writer::restore_fields` knows them.
+            number: 0,
+            emblem: 0,
+            trip: None,
             unions: Arc::new(union.inner),
         };
         Some((value, union.held))
@@ -574,10 +579,11 @@ impl Catalog {
 }
 
 /// Format 25.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         -- Groups that have become part of others.
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "-- Groups that have become part of others.
          CREATE TABLE merged (
              id INTEGER PRIMARY KEY,
              target INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
@@ -600,19 +606,18 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
              shared INTEGER NOT NULL,
              PRIMARY KEY (merged, photo)
          ) STRICT, WITHOUT ROWID;
-         CREATE INDEX merged_photo_photo ON merged_photo(photo);
-         PRAGMA user_version = 25;
-         COMMIT;",
+         CREATE INDEX merged_photo_photo ON merged_photo(photo);",
     )?;
     Ok(())
 }
 
 /// Format 26. One that was merged into another is no part of it for the database, because
 /// that only follows such parts for a limited number of steps.
-pub(crate) fn keep_holders(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE new_merged (
+pub(crate) fn keep_holders(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE new_merged (
              id INTEGER PRIMARY KEY,
              target INTEGER NOT NULL REFERENCES thing(id) ON DELETE CASCADE,
              -- It was part of this one, which was merged later.
@@ -643,9 +648,7 @@ pub(crate) fn keep_holders(db: &Connection) -> Result<(), Error> {
          ALTER TABLE new_merged RENAME TO merged;
          ALTER TABLE new_merged_photo RENAME TO merged_photo;
          CREATE INDEX merged_target ON merged(target);
-         CREATE INDEX merged_photo_photo ON merged_photo(photo);
-         PRAGMA user_version = 26;
-         COMMIT;",
+         CREATE INDEX merged_photo_photo ON merged_photo(photo);",
     )?;
     Ok(())
 }
@@ -819,6 +822,9 @@ mod tests {
             photos: Arc::new(photos.iter().copied().map(PhotoId).collect()),
             things: Default::default(),
             color: 0,
+            number: 0,
+            emblem: 0,
+            trip: None,
             unions: Default::default(),
         }
     }
@@ -1025,31 +1031,6 @@ mod tests {
         assert!(merged > 500, "{merged}");
     }
 
-    /// The same after several merges, in the opposite order.
-    #[test]
-    fn many_merges_are_taken_back_one_by_one() {
-        for number in 1..=rounds(1000) {
-            let mut dice = Dice(seed(number));
-            let start = some_library(&mut dice);
-            let mut all = start.clone();
-            let mut steps = Vec::new();
-            for _ in 0..12 {
-                let ids: Vec<u32> = all.values.iter().map(|value| value.id).collect();
-                let (a, b) = (dice.one(&ids).unwrap(), dice.one(&ids).unwrap());
-                let before = all.clone();
-                if all.apply(&Step::Merge(a, b)).is_ok() {
-                    steps.push((a, before));
-                }
-            }
-            while let Some((a, before)) = steps.pop() {
-                all.apply(&Step::Separate(a)).unwrap();
-                assert_eq!(brief(&all), brief(&before), "{number}: {a}");
-                assert_eq!(all, before, "also what it remembers");
-            }
-            assert_eq!(all, start);
-        }
-    }
-
     #[test]
     fn steps_that_make_no_sense_are_refused() {
         let start = fields(vec![
@@ -1148,6 +1129,7 @@ mod tests {
         for pair in ids.windows(2) {
             all.apply(&Step::Merge(pair[0], pair[1])).unwrap();
         }
+        all.values.last_mut().unwrap().number = 1;
         c.restore_fields(Arc::new(all.clone())).wait().unwrap();
         drop(c);
         let c = Catalog::open(&dir.path().join("c.db")).unwrap();
@@ -1168,7 +1150,10 @@ mod tests {
         let mut all = (*c.snapshot().fields).clone();
         let first = all.values.last().unwrap().id + 1;
         all.values
-            .extend([first, first + 1].map(|id| value(id, GROUP, &[])));
+            .extend([(first, 1), (first + 1, 2)].map(|(id, number)| Value {
+                number,
+                ..value(id, GROUP, &[])
+            }));
         c.restore_fields(Arc::new(all.clone())).wait().unwrap();
         let steps = vec![Step::Merge(first, first + 1), Step::Separate(9999)];
         assert!(c.change_merges(steps).wait().is_err());

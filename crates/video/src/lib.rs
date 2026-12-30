@@ -5,6 +5,8 @@
 //! Files are untrusted. All that is read of one is limited, whatever it says.
 
 pub mod ac3;
+#[cfg(target_os = "android")]
+mod android;
 mod avi;
 mod card;
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -16,6 +18,8 @@ pub mod heif;
 mod jumps;
 mod mp4;
 mod mts;
+#[cfg(any(target_os = "android", test))]
+mod pace;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod patient;
 mod picture;
@@ -26,6 +30,8 @@ pub use sound::Wav;
 pub mod time;
 #[cfg(windows)]
 mod windows;
+#[cfg(any(target_os = "android", test))]
+mod yuv;
 
 pub use avi::Frames;
 pub use card::{draw_with, Card, OnCard, Shared};
@@ -116,7 +122,7 @@ pub fn still(file: Vec<u8>, stop: &dyn Fn() -> bool) -> Result<heif::Planes, Fai
 }
 
 /// Whether the operating system can be asked to play videos, by [`play`].
-pub const CAN_PLAY: bool = cfg!(windows);
+pub const CAN_PLAY: bool = cfg!(any(windows, target_os = "android"));
 
 /// For tests: as if this computer could not decode sound in Dolby Digital.
 #[doc(hidden)]
@@ -126,7 +132,9 @@ pub static WITHOUT_DOLBY: std::sync::atomic::AtomicBool = std::sync::atomic::Ato
 pub fn play(path: &std::path::Path, stage: &mut Stage) -> Result<(), String> {
     #[cfg(windows)]
     return windows::play(path, stage);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "android")]
+    return android::play(path, stage);
+    #[cfg(not(any(windows, target_os = "android")))]
     {
         let _ = (path, stage);
         Err("this system is not asked to play videos yet".into())

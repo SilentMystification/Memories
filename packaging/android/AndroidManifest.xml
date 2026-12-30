@@ -1,6 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="app.memories">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="35" />
+    <!-- To look for new versions, and to fetch these and models if the user wants it. -->
+    <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To hand a new version of this app to the system, which asks the user. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- To read photos. -->
     <uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />

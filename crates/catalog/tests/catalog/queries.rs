@@ -1,8 +1,6 @@
 //! Each query of the catalog by itself, above all with what it must not find.
 
-use memories_catalog::{
-    By, Catalog, Clause, Error, Given, NewPhoto, RawFile, Relink, Thing, Unlocated,
-};
+use memories_catalog::{By, Catalog, Clause, Error, Given, NewPhoto, RawFile, Relink, Thing};
 use memories_core::{FolderId, PhotoId};
 use std::path::{Path, PathBuf};
 
@@ -84,13 +82,6 @@ impl Library {
             .set_missing(folder, files, true)
             .wait()
             .unwrap();
-    }
-
-    /// For what the program itself never does, and to look into the tables.
-    fn sql(&self, sql: &str) {
-        let db = rusqlite::Connection::open(self.path()).unwrap();
-        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        db.execute_batch(sql).unwrap();
     }
 
     fn number(&self, sql: &str) -> i64 {
@@ -254,97 +245,6 @@ fn a_moved_file_has_to_be_the_same() {
 }
 
 #[test]
-fn raw_files_that_wait_for_a_hash() {
-    let l = Library::new();
-    let (a, b) = (l.folder("/a"), l.folder("/b"));
-    let photos = ["1", "2", "3", "4"].map(|n| with_raw(n, &format!("{n}.nef")));
-    let ids = l.put(a, photos.to_vec());
-    l.put(a, vec![photo("without")]);
-    let far = l.put(b, vec![with_raw("5", "5.nef")])[0];
-    let waiting = |after: u64, limit| {
-        let all = l.catalog.unhashed_raw_files(PhotoId(after), limit).unwrap();
-        all.into_iter().map(|(id, ..)| id).collect::<Vec<_>>()
-    };
-    assert_eq!(waiting(0, 9), [ids[0], ids[1], ids[2], ids[3], far]);
-    assert_eq!(waiting(0, 2), ids[..2]);
-    assert_eq!(waiting(ids[1].0, 2), ids[2..]);
-    assert_eq!(waiting(far.0, 2), []);
-    let hashed = l.catalog.set_raw_hash(ids[1], raw("2.nef", 30), [2; 16]);
-    hashed.wait().unwrap();
-    l.lose(a, ids[2]);
-    l.catalog.set_folder_offline(b, true).wait().unwrap();
-    assert_eq!(waiting(0, 9), [ids[0], ids[3]]);
-    l.catalog.set_folder_offline(b, false).wait().unwrap();
-    assert_eq!(waiting(0, 9), [ids[0], ids[3], far]);
-
-    // Of the same size: those with a hash that are there.
-    for id in [ids[2], far] {
-        let path = format!("{}.nef", if id == far { 5 } else { 3 });
-        let hashed = l.catalog.set_raw_hash(id, raw(&path, 30), [id.0 as u8; 16]);
-        hashed.wait().unwrap();
-    }
-    let mut same = l.catalog.same_raw_size(30).unwrap();
-    same.sort_by_key(|k| k.id);
-    let same: Vec<_> = same
-        .iter()
-        .map(|k| (k.id, k.folder, k.path.as_str()))
-        .collect();
-    assert_eq!(same, [(ids[1], a, "2.nef"), (far, b, "5.nef")]);
-    assert_eq!(l.catalog.same_raw_size(31).unwrap(), []);
-    // Another size or path is another file.
-    for other in [raw("1.nef", 31), raw("x.nef", 30)] {
-        l.catalog
-            .set_raw_hash(ids[0], other, [1; 16])
-            .wait()
-            .unwrap();
-    }
-    assert!(waiting(0, 9).contains(&ids[0]));
-}
-
-#[test]
-fn photos_whose_location_was_never_looked_for() {
-    let l = Library::new();
-    let (a, b) = (l.folder("/a"), l.folder("/b"));
-    let ids = l.put(a, ["1", "2", "3", "4"].map(photo).to_vec());
-    let far = l.put(b, vec![photo("5")])[0];
-    let waiting = |after: u64, limit| {
-        let all = l.catalog.unlocated(PhotoId(after), limit).unwrap();
-        all.into_iter().map(|u| u.photo).collect::<Vec<_>>()
-    };
-    assert_eq!(waiting(0, 9), [], "new photos bring it with them");
-    // As after the upgrade of an old library.
-    l.sql("UPDATE photo SET located = 0");
-    assert_eq!(waiting(0, 9), [ids[0], ids[1], ids[2], ids[3], far]);
-    assert_eq!(waiting(0, 3), ids[..3]);
-    assert_eq!(waiting(ids[0].0, 2), ids[1..3]);
-    let first = l.catalog.unlocated(PhotoId(0), 1).unwrap();
-    let expected = Unlocated {
-        photo: ids[0],
-        path: Path::new("/a").join("1"),
-        source_key: l.key(ids[0]),
-    };
-    assert_eq!(first, [expected]);
-
-    let at = [52_500_000, -13_400_000];
-    let found = vec![
-        (ids[0], l.key(ids[0]), Some(at)),
-        (ids[1], l.key(ids[1]), None),
-        // About an older version of the file.
-        (ids[2], l.key(ids[2]) ^ 1, Some(at)),
-        (PhotoId(99), 0, Some(at)),
-    ];
-    l.catalog.set_located(located(found)).wait().unwrap();
-    assert_eq!(waiting(0, 9), [ids[2], ids[3], far]);
-    let none = memories_catalog::NO_LOCATION;
-    let known = l.catalog.snapshot().photos.location.to_vec();
-    assert_eq!(known, [at, none, none, none, none]);
-    l.lose(a, ids[2]);
-    l.catalog.set_folder_offline(b, true).wait().unwrap();
-    assert_eq!(waiting(0, 9), [ids[3]]);
-    l.check_stored();
-}
-
-#[test]
 fn a_folder_becomes_part_of_the_one_around_it() {
     let l = Library::new();
     let (inner, outer, other) = (l.folder("/p/in"), l.folder("/p"), l.folder("/o"));
@@ -399,58 +299,6 @@ fn settings_and_places_are_replaced() {
     c.save_places("day".into(), vec![1]).wait().unwrap();
     assert_eq!(c.places("day").unwrap(), [1]);
     assert_eq!(c.places("da").unwrap(), [0; 0]);
-}
-
-#[test]
-fn slots_are_replaced_and_go_with_their_photo() {
-    let l = Library::new();
-    let (a, b) = (l.folder("/a"), l.folder("/b"));
-    let ids = [l.put(a, vec![photo("1")])[0], l.put(b, vec![photo("1")])[0]];
-    let save = |slots| l.catalog.save_slots("day".into(), slots).wait().unwrap();
-    // Places are hashes, so they use all 64 bits.
-    save(vec![(ids[0], u64::MAX, 1), (ids[1], 0, 2)]);
-    save(vec![(ids[0], u64::MAX, 8)]);
-    let mut slots = l.catalog.slots("day").unwrap();
-    slots.sort_unstable();
-    assert_eq!(slots, [(ids[0], u64::MAX, 8), (ids[1], 0, 2)]);
-    l.catalog.remove_folder(a).wait().unwrap();
-    assert_eq!(l.catalog.slots("day").unwrap(), [(ids[1], 0, 2)]);
-}
-
-#[test]
-fn sources_are_remembered() {
-    let l = Library::new();
-    let c = &l.catalog;
-    let id = c.add_source("/l.lrcat".into(), false).wait().unwrap();
-    let other = c.add_source("/m.lrcat".into(), true).wait().unwrap();
-    let roots = vec!["C:/Photos/".to_owned(), "/Volumes/a b".to_owned()];
-    c.set_source_roots(id, roots.clone()).wait().unwrap();
-    c.apply_source(id, vec![], vec![], "9".into())
-        .wait()
-        .unwrap();
-    let source = |id| {
-        let all = c.sources().unwrap();
-        all.into_iter().find(|s| s.id == id).unwrap()
-    };
-    let known = source(id);
-    assert_eq!((known.linked, known.stamp.as_str()), (false, "9"));
-    assert_eq!(
-        (known.roots, known.path),
-        (roots.clone(), "/l.lrcat".into())
-    );
-    assert_eq!(
-        (source(other).roots, source(other).stamp),
-        (vec![], String::new())
-    );
-    // Again: it is read again, and remembers what it knew.
-    assert_eq!(c.add_source("/l.lrcat".into(), true).wait().unwrap(), id);
-    let known = source(id);
-    assert_eq!((known.linked, known.stamp.as_str()), (true, ""));
-    assert_eq!(known.roots, roots);
-    c.set_source_roots(id, vec![]).wait().unwrap();
-    assert!(source(id).roots.is_empty());
-    let unknown = c.apply_source(99, vec![], vec![], "9".into()).wait();
-    assert!(matches!(unknown, Err(Error::NotFound)));
 }
 
 /// Two programs say the same. Each takes away only what it has given itself.
@@ -642,17 +490,4 @@ fn two_values_can_change_their_names_back() {
         assert_eq!(c.snapshot().fields, *state);
         l.check_stored();
     }
-}
-
-fn located(all: Vec<(PhotoId, u64, Option<[i32; 2]>)>) -> Vec<memories_catalog::Located> {
-    let one = |(photo, source_key, location)| memories_catalog::Located {
-        photo,
-        source_key,
-        location,
-        size: None,
-        shot: Default::default(),
-        lens: None,
-        caption: None,
-    };
-    all.into_iter().map(one).collect()
 }

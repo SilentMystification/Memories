@@ -4,6 +4,7 @@
 //! photos whose centers are at least 1 apart never overlap.
 
 mod criteria;
+mod grid;
 mod motion;
 mod near;
 mod pack;
@@ -13,6 +14,7 @@ mod settle;
 mod tight;
 
 pub use criteria::{layout_name, Criterion, NO_KEY};
+pub use grid::{Block, Shape, PHOTO as GRID_PHOTO};
 
 /// The year of a time in seconds since 1970.
 pub fn year(seconds: i64) -> i64 {
@@ -143,9 +145,35 @@ pub struct Layout {
     pub photos: Vec<Placed>,
     /// Slots assigned by this call. Save them and pass them in next time.
     pub new_slots: Vec<Slot>,
+    /// For each group if they are in a grid. Empty for a cloud, where they are round.
+    pub blocks: Vec<Block>,
+    /// How they were asked to be, if they are in a grid.
+    pub shape: Option<Shape>,
 }
 
 impl Layout {
+    /// Photos are in rows and columns. See [`grid`].
+    pub fn is_grid(&self) -> bool {
+        self.shape.is_some()
+    }
+
+    /// How far everything reaches from the middle, to each side.
+    pub fn extent(&self) -> f64 {
+        match (self.blocks.first(), self.groups.first()) {
+            (Some(all), _) => all.half[0].max(all.half[1]),
+            (None, Some(all)) => all.radius,
+            (None, None) => 1.0,
+        }
+    }
+
+    /// Whether a place is in a group, that far from its middle.
+    pub fn is_inside(&self, group: usize, [dx, dy]: [f64; 2]) -> bool {
+        match self.blocks.get(group) {
+            Some(Block { half: [w, h], .. }) => dx.abs() <= *w && dy.abs() <= *h,
+            None => dx.hypot(dy) <= self.groups[group].radius,
+        }
+    }
+
     /// Indices of the groups directly inside `group`.
     pub fn children(&self, group: u32) -> impl Iterator<Item = u32> + '_ {
         let end = self.groups[group as usize].end;
@@ -243,6 +271,41 @@ pub fn layout_with(
     criteria: &[Criterion],
     saved: &[Slot],
     places: &Places,
+    spacing: f64,
+    run: Run,
+) -> Layout {
+    let known = (saved, places, false);
+    arrange(photos, shown, criteria, known, spacing, run)
+}
+
+/// The same groups in rows and columns. Nothing is remembered for it: photos are in the order
+/// in which they were taken.
+pub fn grid(
+    photos: Photos,
+    shown: &[u32],
+    criteria: &[Criterion],
+    spacing: f64,
+    shape: Shape,
+) -> Layout {
+    let alone: Run = &|count, run| (0..count).for_each(run);
+    let nothing = Places::new();
+    let mut out = arrange(
+        photos,
+        shown,
+        criteria,
+        (&[], &nothing, true),
+        spacing,
+        alone,
+    );
+    grid::arrange(&mut out, spacing, shape);
+    out
+}
+
+fn arrange(
+    photos: Photos,
+    shown: &[u32],
+    criteria: &[Criterion],
+    (saved, places, grid): (&[Slot], &Places, bool),
     spacing: f64,
     run: Run,
 ) -> Layout {
@@ -356,6 +419,7 @@ pub fn layout_with(
             spacing,
             saved,
             places,
+            grid,
             keys: criteria
                 .iter()
                 .map(|criterion| match criterion {
@@ -377,7 +441,10 @@ pub fn layout_with(
         let filled: Vec<OnceLock<Filled>> = leaves.iter().map(|_| OnceLock::new()).collect();
         run(leaves.len(), &|i| {
             let (members, name) = leaves[i];
-            let _ = filled[i].set(scatter::fill(members, name, members[0].place, &known));
+            let _ = filled[i].set(match grid {
+                true => in_order(members),
+                false => scatter::fill(members, name, members[0].place, &known),
+            });
         });
         let mut filled = filled
             .into_iter()
@@ -385,7 +452,7 @@ pub fn layout_with(
         let place = (0, 0, NO_PARENT);
         build(&mut out, &sorted, &known, place, &mut filled, &mut seen);
     }
-    if out.groups.is_empty() {
+    if out.groups.is_empty() || grid {
         return out;
     }
     // Groups were placed relative to their parent. Parents come first.
@@ -413,6 +480,8 @@ struct Known<'a> {
     spacing: f64,
     saved: &'a [Slot],
     places: &'a Places,
+    /// Only the groups are wanted, and not where they are.
+    grid: bool,
     /// For each level by a field: the key of each value.
     keys: Vec<Option<&'a [i64]>>,
     /// For each level: whether it is inside of groups by the same field.
@@ -426,6 +495,16 @@ struct Filled {
     photos: Vec<Placed>,
     new_slots: Vec<Slot>,
     radius: f64,
+}
+
+/// For the grid, which places them later.
+fn in_order(members: &[Sorted]) -> Filled {
+    let shown = members.iter().filter(|member| member.shown);
+    let (x, y) = (0.0, 0.0);
+    Filled {
+        photos: shown.map(|one| Placed { row: one.row, x, y }).collect(),
+        ..Filled::default()
+    }
 }
 
 /// Around the first group.
@@ -534,8 +613,17 @@ fn build(
             group.photos = first_photo..last_photo;
             return Some(index);
         }
-        settle::settle(&mut circles, &old);
-        let around = pack::enclose_steadily(&circles);
+        let around = match known.grid {
+            true => Circle {
+                x: 0.0,
+                y: 0.0,
+                r: 1.0,
+            },
+            false => {
+                settle::settle(&mut circles, &old);
+                pack::enclose_steadily(&circles)
+            }
+        };
         for (&child, circle) in children.iter().zip(&circles) {
             // As precise as it is saved, so that it is the same after a restart.
             let group = &mut out.groups[child as usize];

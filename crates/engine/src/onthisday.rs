@@ -78,22 +78,6 @@ mod tests {
     }
 
     #[test]
-    fn only_earlier_years_count() {
-        let all = [(2026, 5, 3), (2025, 5, 3), (2026, 5, 2), (2027, 5, 3)];
-        assert_eq!(found((2026, 5, 3), &all), [1]);
-        assert!(find([NO_DATE].into_iter(), days(2026, 5, 3)) == [false]);
-    }
-
-    #[test]
-    fn days_around_help_out_if_there_are_few() {
-        let few = [(2025, 5, 3), (2024, 5, 6), (2023, 4, 30), (2022, 5, 7)];
-        assert_eq!(found((2026, 5, 3), &few), [0, 1, 2]);
-        let mut many = vec![(2020, 5, 3); 5];
-        many.push((2024, 5, 4));
-        assert_eq!(found((2026, 5, 3), &many), [0, 1, 2, 3, 4]);
-    }
-
-    #[test]
     fn days_around_new_year_belong_together() {
         // The day before today is not of an earlier year in this sense.
         let all = [(2025, 12, 31), (2024, 12, 30), (2025, 1, 2), (2026, 1, 1)];

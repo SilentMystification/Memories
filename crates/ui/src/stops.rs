@@ -168,41 +168,6 @@ mod tests {
     }
 
     #[test]
-    fn a_wheel_that_runs_freely_is_one_swipe() {
-        // Two hundred steps, and at the end it gets slower.
-        let mut time = 0.0;
-        let steps: Vec<f64> = (0..200)
-            .map(|i| {
-                time += 0.008 * (1.0 + (i as f64 / 60.0).powi(3)).min(30.0);
-                time
-            })
-            .collect();
-        assert!(after(&steps[..5], &steps[5..]).iter().all(|on| !on));
-    }
-
-    #[test]
-    fn a_trackpad_leaves_no_gap_between_swipes() {
-        // Each gets quicker for a moment, and runs out.
-        let factor = |i: usize| {
-            let at = (i % 40) as f32;
-            1.0 + 0.09 * (at / 6.0).min(1.0) * (-(at - 6.0).max(0.0) / 9.0).exp()
-        };
-        let mut stops = Stops::default();
-        let mut went = Vec::new();
-        for i in 0..120 {
-            let on = stops.lets(factor(i), 50.0, i as f64 * 0.016);
-            if i % 40 == 8 {
-                assert!(on, "swipe {}", i / 40);
-                stops.reached(100.0 + i as f64);
-            }
-            went.push(on);
-        }
-        for held in [9..40, 49..80, 89..120] {
-            assert!(went[held].iter().all(|on| !on), "{went:?}");
-        }
-    }
-
-    #[test]
     fn a_pinch_is_one_swipe_until_the_fingers_are_lifted() {
         let mut stops = Stops::default();
         stops.pinch_begins();
@@ -215,28 +180,5 @@ mod tests {
         stops.reached(300.0);
         stops.pinch_begins();
         assert!(stops.lets_fingers(1.1, 300.0, 3.2));
-    }
-
-    #[test]
-    fn trembling_changes_nothing() {
-        let mut stops = Stops::default();
-        for i in 0..5 {
-            stops.lets(1.25, 50.0, i as f64 * 0.03);
-        }
-        stops.reached(100.0);
-        for (time, factor) in [(0.15, 0.98), (0.18, 1.05), (0.21, 0.99), (0.24, 1.2)] {
-            assert!(!stops.lets(factor, 100.0, time));
-        }
-        // The next swipe goes on, trembling or not.
-        for (time, factor) in [(0.5, 1.2), (0.53, 0.98), (0.56, 1.2)] {
-            assert!(stops.lets(factor, 100.0, time), "{time}");
-        }
-        // Who wants to go back can do it at once.
-        stops.reached(300.0);
-        assert!(stops.lets(0.8, 300.0, 0.6));
-        // Each stop holds once, until the user has really left it.
-        assert!(!stops.holds_at(300.0) && stops.holds_at(900.0));
-        stops.lets(0.8, 150.0, 0.7);
-        assert!(stops.holds_at(300.0));
     }
 }

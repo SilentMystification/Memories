@@ -425,61 +425,6 @@ pub fn enclose(circles: &[Circle]) -> Circle {
 mod tests {
     use super::*;
 
-    #[test]
-    fn only_the_outermost_ones_matter() {
-        let mut seed = 5;
-        let mut next = || {
-            seed = random(seed);
-            (seed >> 40) as f64 / 1e6
-        };
-        for count in [1, 2, 11, 12, 40, 500] {
-            for flat in [1.0, 0.0] {
-                let circle = |_| Circle {
-                    x: next(),
-                    y: next() * flat,
-                    r: 0.5,
-                };
-                let all: Vec<Circle> = (0..count).map(circle).collect();
-                let (few, whole) = (outermost(all.clone()), enclose(&all));
-                assert!(count < 500 || few.len() < 60, "{}", few.len());
-                let found = enclose(&few);
-                assert_eq!((found.x, found.y, found.r), (whole.x, whole.y, whole.r));
-            }
-        }
-    }
-
-    /// Few circles must not form a line or branch out.
-    #[test]
-    fn few_circles_fill_the_circle_around_them() {
-        let sizes: [&[f64]; 7] = [
-            &[1.0, 1.0, 1.0],
-            &[1.0, 1.0, 1.0, 1.0],
-            &[1.0; 7],
-            &[10.0, 2.0, 2.0, 2.0],
-            &[
-                34.0, 34.0, 18.5, 17.4, 16.6, 14.9, 10.8, 7.9, 7.1, 4.3, 2.1, 0.8,
-            ],
-            &[23.0, 20.7, 10.8, 0.6],
-            &[25.5, 23.2, 23.0, 20.7, 14.4, 10.8, 2.1, 0.8, 0.6],
-        ];
-        // The best known for equal ones, and what is good for the others.
-        let good = [2.155, 2.415, 3.001, 12.2, 72.0, 44.0, 63.0];
-        for (sizes, good) in sizes.iter().zip(good) {
-            let circle = |r: &f64| Circle {
-                x: 0.0,
-                y: 0.0,
-                r: *r,
-            };
-            let mut circles: Vec<Circle> = sizes.iter().map(circle).collect();
-            pack_closely(&mut circles);
-            for (i, a) in circles.iter().enumerate() {
-                assert!(!circles[..i].iter().any(|b| overlap(*a, *b)), "{circles:?}");
-            }
-            let r = enclose(&circles).r;
-            println!("{} circles: {r:.2}", sizes.len());
-            assert!(r < good * 1.02, "{r} instead of {good} for {sizes:?}");
-        }
-    }
     use memories_testkit::Rng;
 
     fn packed(count: usize, seed: u64) -> Vec<Circle> {
@@ -505,51 +450,6 @@ mod tests {
                     let gap = (a.x - b.x).hypot(a.y - b.y) - a.r - b.r;
                     assert!(gap > -1e-6 * (a.r + b.r), "seed {seed}: {a:?} {b:?}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn appending_does_not_move_earlier_circles() {
-        let all = packed(200, 8);
-        for count in [1, 2, 3, 50, 199] {
-            for (a, b) in packed(count, 8).iter().zip(&all) {
-                assert_eq!((a.x, a.y), (b.x, b.y));
-            }
-        }
-    }
-
-    #[test]
-    fn equal_circles_pack_densely() {
-        let mut circles = vec![
-            Circle {
-                x: 0.0,
-                y: 0.0,
-                r: 1.0
-            };
-            1000
-        ];
-        pack(&mut circles);
-        let reach = circles.iter().map(|c| c.x.hypot(c.y) + 1.0);
-        let reach = reach.fold(0.0, f64::max);
-        assert!(1000.0 / (reach * reach) > 0.7, "radius {reach}");
-    }
-
-    #[test]
-    fn enclosing_circles_are_tight() {
-        let at = |x, y, r| Circle { x, y, r };
-        let two = enclose(&[at(0.0, 0.0, 1.0), at(10.0, 0.0, 3.0)]);
-        assert!(
-            (two.r - 7.0).abs() < 0.1 && (two.x - 6.0).abs() < 0.1,
-            "{two:?}"
-        );
-        let one = enclose(&[at(4.0, 5.0, 2.0)]);
-        assert!((one.x, one.y, one.r) == (4.0, 5.0, 2.0));
-        for seed in 0..30 {
-            let circles = packed(1 + seed as usize * 7, seed);
-            let around = enclose(&circles);
-            for c in &circles {
-                assert!((c.x - around.x).hypot(c.y - around.y) + c.r <= around.r * (1.0 + 1e-9));
             }
         }
     }

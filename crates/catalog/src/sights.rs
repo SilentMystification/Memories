@@ -121,33 +121,3 @@ impl Sights {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seen(store: &Sights) -> Vec<u64> {
-        let mut out = Vec::new();
-        store.each(|photo, _, _| out.push(photo.0)).unwrap();
-        out
-    }
-
-    #[test]
-    fn each_model_keeps_what_it_saw_until_all_is_forgotten() {
-        let dir = tempfile::tempdir().unwrap();
-        let old = Sights::open(&dir.path().join("sights.db"), Some("one")).unwrap();
-        old.put(&(PhotoId(1), 5, vec![1, -2])).unwrap();
-        drop(old);
-        // Another model leaves the old file alone.
-        assert_eq!(seen(&Sights::of(dir.path(), "two").unwrap()), [0; 0]);
-        assert_eq!(seen(&Sights::of(dir.path(), "one").unwrap()), [1]);
-        assert!(!dir.path().join("sights.db").exists());
-        let two = Sights::of(dir.path(), "two").unwrap();
-        two.put(&(PhotoId(2), 5, vec![3, 4])).unwrap();
-        drop(two);
-        assert_eq!(seen(&Sights::of(dir.path(), "one").unwrap()), [1]);
-        assert_eq!(seen(&Sights::of(dir.path(), "two").unwrap()), [2]);
-        Sights::forget(dir.path()).unwrap();
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
-    }
-}

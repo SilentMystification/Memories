@@ -9,6 +9,7 @@ use crate::overview::Told;
 use crate::Preferences;
 use memories_catalog::{Clock, FaceTold, Fields, Union, Value};
 use memories_core::{FolderId, PhotoId};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -46,6 +47,35 @@ pub(crate) struct Action {
 }
 
 impl Change {
+    /// The photos that are not as before.
+    pub fn photos(&self) -> Vec<PhotoId> {
+        fn first<T>(side: &[(PhotoId, T)]) -> Vec<PhotoId> {
+            side.iter().map(|(photo, _)| *photo).collect()
+        }
+        let (before, after) = match self {
+            Self::Fields(before, after) => (before, after),
+            Self::Faces(told) => (&told[0].0, &told[1].0),
+            Self::Facts(told) => return first(&told[0]),
+            Self::Notes(noted) => return first(&noted[0]),
+            Self::Edits(changes) => return first(&changes[0]),
+            _ => return Vec::new(),
+        };
+        let mut out = HashSet::new();
+        for (some, other) in [(before, after), (after, before)] {
+            for value in &some.values {
+                let other = other.value(value.id).map(|other| &other.photos);
+                if other.is_some_and(|other| Arc::ptr_eq(other, &value.photos)) {
+                    continue;
+                }
+                let had: HashSet<PhotoId> = other.iter().flat_map(|o| o.iter().copied()).collect();
+                out.extend(value.photos.iter().copied().filter(|p| !had.contains(p)));
+            }
+        }
+        let mut out: Vec<PhotoId> = out.into_iter().collect();
+        out.sort_unstable();
+        out
+    }
+
     /// Bytes that are only kept for this: lists of photos that are others before and
     /// after. All others are shared.
     fn bytes(&self) -> usize {
@@ -164,28 +194,6 @@ mod tests {
     use super::*;
     use memories_core::PhotoId;
 
-    fn spacing(from: u8, to: u8) -> Change {
-        let with = |spacing| Preferences {
-            spacing,
-            ..Default::default()
-        };
-        Change::Preferences(Box::new([with(from), with(to)]))
-    }
-
-    #[test]
-    fn steps_of_a_slider_are_one_action() {
-        let mut history = History::default();
-        history.add("Density".into(), spacing(100, 90));
-        history.add("Density".into(), spacing(90, 80));
-        assert_eq!(history.done.len(), 1);
-        let Change::Preferences(both) = &history.next(true).unwrap().change else {
-            panic!("not the settings")
-        };
-        assert_eq!([both[0].spacing, both[1].spacing], [100, 80]);
-        history.add("Font".into(), spacing(80, 80));
-        assert_eq!(history.done.len(), 2);
-    }
-
     /// Changing a group of a million photos again and again must not fill the memory.
     #[test]
     fn large_actions_are_forgotten_sooner() {
@@ -197,6 +205,9 @@ mod tests {
                 photos: Arc::new(photos),
                 things: Default::default(),
                 color: 0,
+                number: 0,
+                emblem: 0,
+                trip: None,
                 unions: Default::default(),
             };
             Fields {

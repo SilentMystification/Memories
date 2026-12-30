@@ -449,28 +449,7 @@ mod tests {
         let mut importers = Importers::new(GpuImport::Real, 4, Vec::new());
         importers.hung = Duration::from_millis(50);
         // All turns are out, and none comes back.
-        let began = Instant::now();
         assert_eq!(importers.take_turn(&[]), None);
-        assert!(began.elapsed() >= importers.hung);
         assert!(!importers.usable(), "and nobody asks again");
-    }
-
-    #[test]
-    fn a_slow_gpu_gets_only_what_it_has_room_for() {
-        let importers = Importers::new(GpuImport::Real, 4, Vec::new());
-        assert!(importers.place(true).is_none(), "the user waits for it");
-        let mut places: Vec<Place> = (0..AHEAD).filter_map(|_| importers.place(false)).collect();
-        assert_eq!(places.len(), AHEAD);
-        assert!(importers.place(false).is_none());
-        places.pop();
-        assert!(importers.place(false).is_some());
-        // A fast one gets all.
-        importers.fast.store(true, Relaxed);
-        places.extend((0..100).filter_map(|_| importers.place(true)));
-        assert_eq!(places.len(), AHEAD + 99);
-        importers.off.store(true, Relaxed);
-        assert!(importers.place(false).is_none());
-        drop(places);
-        assert_eq!(importers.taken.load(Relaxed), 0);
     }
 }

@@ -12,6 +12,9 @@ pub struct Activity {
     /// an import starts: news arrive in batches, and the first photos may come
     /// together with the news of the start.
     photos_told: Option<usize>,
+    /// The library as it is now, and the last photo of it that the user knows about.
+    library: Option<Arc<Columns>>,
+    last_told: PhotoId,
     thumbs_told: usize,
     pub(super) folders: Arc<Vec<Folder>>,
     /// Folders that the user was told are not connected.
@@ -59,6 +62,8 @@ impl Default for Activity {
             import: Some(Import::new(false)),
             photos: 0,
             photos_told: None,
+            library: None,
+            last_told: PhotoId(0),
             thumbs_told: 0,
             folders: Default::default(),
             offline: HashSet::new(),
@@ -81,6 +86,11 @@ impl Activity {
         import.idle_since = None;
     }
 
+    /// An import goes on, or has ended and was not told yet.
+    pub fn is_importing(&self) -> bool {
+        self.import.is_some()
+    }
+
     /// Something else is reported instead of an empty result.
     pub fn failed(&mut self) {
         if let Some(import) = &mut self.import {
@@ -89,6 +99,10 @@ impl Activity {
     }
 
     pub fn library(&mut self, snapshot: &Snapshot) {
+        if self.library.is_none() {
+            self.last_told = last_of(&snapshot.photos);
+        }
+        self.library = Some(snapshot.photos.clone());
         self.count(snapshot.photos.len());
         self.folders = snapshot.folders.clone();
     }
@@ -409,11 +423,13 @@ impl Activity {
         self.photos_told = self.photos_told.map(|_| self.photos);
         let thumbs = progress.thumbs_done > self.thumbs_told;
         self.thumbs_told = progress.thumbs_done;
+        let lasted = now - import.started.unwrap_or(now);
         let title = if added > 0 {
             format!("{} added", counted(added, "photo"))
         } else if import.asked {
             "No new photos found".into()
-        } else if import.shown && thumbs {
+        } else if import.shown && thumbs && (lasted >= LONG || progress.failed > 0) {
+            // Not for the one photo that the user has just changed and looks at.
             "Thumbnails are ready".into()
         } else {
             return notices.dismiss(Topic::Import);
@@ -422,7 +438,16 @@ impl Activity {
             0 => String::new(),
             failed => format!("{} could not be read", counted(failed, "file")),
         };
-        let lasted = now - import.started.unwrap_or(now);
+        let mut about = AboutPhotos {
+            failed: progress.unreadable.to_vec(),
+            ..Default::default()
+        };
+        if let Some(photos) = &self.library {
+            let new = photos.id.iter().zip(&photos.missing);
+            let new = new.filter(|(id, missing)| **id > self.last_told && !**missing);
+            about.done = new.map(|(id, _)| *id).collect();
+            self.last_told = last_of(photos);
+        }
         let important = import.asked || lasted >= LONG;
         let name = (!import.asked).then_some(IMPORTS);
         let kind = match added {
@@ -430,7 +455,9 @@ impl Activity {
             0 => Kind::Info,
             _ => Kind::Success,
         };
+        notices.begin_news();
         notices.done(Topic::Import, kind, &title, note, important, name);
+        notices.about(&about);
     }
 
     fn update_folders(&mut self, notices: &mut Notices) {
@@ -449,6 +476,14 @@ impl Activity {
             let name = path.file_name().unwrap_or(path.as_os_str());
             Some(name.to_string_lossy().into_owned())
         };
+        let photos_in = |ids: &HashSet<FolderId>| {
+            let mut about = AboutPhotos::default();
+            if let Some(photos) = &self.library {
+                let rows = (0..photos.len()).filter(|row| ids.contains(&photos.folder[*row]));
+                about.done = rows.map(|row| photos.id[row]).collect();
+            }
+            about
+        };
         let back: HashSet<FolderId> = old.difference(&self.offline).copied().collect();
         // It can also have been removed from the library.
         if let Some(name) = name(&back) {
@@ -458,6 +493,7 @@ impl Activity {
                 count => format!("{count} folders have returned"),
             };
             let note = "Its photos can be opened again".to_owned();
+            notices.begin_news();
             notices.done(
                 Topic::Returned,
                 Kind::Success,
@@ -466,6 +502,7 @@ impl Activity {
                 true,
                 Some(FOLDERS),
             );
+            notices.about(&photos_in(&back));
         }
         // One drive can hold many folders, so they share a card.
         match self.offline.len() {
@@ -480,12 +517,19 @@ impl Activity {
                 if new {
                     notices.tell_system(&title, note);
                     let names = [FOLDERS.to_owned()];
+                    notices.begin_news();
                     notices.show(Topic::Folders, Kind::Critical, &title, note.into(), &names);
+                    notices.about(&photos_in(&self.offline));
                 }
             }
             _ => {}
         }
     }
+}
+
+/// Later photos have higher numbers.
+fn last_of(photos: &Columns) -> PhotoId {
+    photos.id.iter().copied().max().unwrap_or(PhotoId(0))
 }
 
 /// With the name of the file that is worked on before the rest.

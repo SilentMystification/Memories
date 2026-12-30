@@ -320,7 +320,15 @@ pub(crate) fn clear(folder: &Path, process: u32) {
         let number = names.iter().find_map(|start| name.strip_prefix(&**start));
         let own = number.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
         if own && entry.file_type().is_ok_and(|kind| kind.is_file()) {
-            let _ = fs::remove_file(entry.path());
+            // A scanner for viruses may still be reading it.
+            for _ in 0..20 {
+                match fs::remove_file(entry.path()) {
+                    Err(error) if error.kind() != ErrorKind::NotFound => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
+                    }
+                    _ => break,
+                }
+            }
         }
     }
 }

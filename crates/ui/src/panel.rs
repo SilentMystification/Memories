@@ -2,13 +2,15 @@
 
 use crate::appear::Drawer;
 use crate::counted::counted;
+use crate::filter::{Filter, Parts};
 use crate::icons::Icon;
+use crate::notices::{NOT_LATER, NOT_THIS};
 use crate::prompts::Prompt;
 use crate::screens::Screen;
 use crate::theme::{alpha, Color, Hsv, Own, LABELS, THEMES};
 use crate::widgets::{Id, Widgets, LONG_NOTE, TARGET};
 use crate::Rect;
-use memories_engine::{face_model, FaceModelNews, Update, FACE_MODELS};
+use memories_engine::{face_model, FaceModelNews, Track, Update, FACE_MODELS};
 use memories_engine::{
     Backup, Card, Criterion, ExportChoices, FolderId, ImportFolders, Preferences, Progress, Reason,
     Settings, Snapshot, Spread, ThumbSize,
@@ -145,6 +147,7 @@ impl Tab {
 pub struct Panel {
     pub tab: Tab,
     pub drawer: Drawer,
+    pub filter: Filter,
     /// Parts of the window that the system covers: left, top, right, bottom.
     pub insets: [f32; 4],
     /// Other screens are beside it, which it leaves free.
@@ -157,6 +160,10 @@ pub struct Panel {
     fonts: bool,
     /// The list of graphics cards to draw with is shown.
     cards: bool,
+    /// The lists of what is logged are shown: on the console, in the file.
+    log_lists: [bool; 2],
+    /// What was logged last, for when it is turned on again.
+    log_levels: [Option<LevelFilter>; 2],
     /// The background colors that the user mixed last, to go back to them.
     own: Option<Own>,
     /// The color at the edge is being mixed, not the one in the middle.
@@ -175,6 +182,8 @@ const RECORD: Id = crate::widgets::Id(48);
 const NOTICES: Id = crate::widgets::Id(49);
 /// Two sliders.
 const CLOSE: Id = Id(1);
+/// The text box to look for settings, and the button that empties it.
+const FILTER: [Id; 2] = [Id(4960), Id(4961)];
 /// One for each theme, from here.
 const FIRST_THEME: Id = Id(20);
 const MOTION: Id = Id(25);
@@ -195,6 +204,8 @@ const FIND_DUPLICATES: Id = Id(52);
 const IMPORT_PHOTOS: Id = Id(53);
 const IMPORT_LIGHTROOM: Id = Id(54);
 const LOG: Id = crate::widgets::Id(56);
+/// For each of the two, a button and the list that it opens, ten numbers apart.
+const LOG_LEVELS: Id = crate::widgets::Id(4970);
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = crate::widgets::Id(1 << 20);
 /// Catalogs of Lightroom count up from here.
@@ -228,6 +239,9 @@ const FORGET: Id = crate::widgets::Id(1764);
 const REMEMBER: Id = crate::widgets::Id(1765);
 const UPDATES: Id = crate::widgets::Id(1766);
 const UPDATE: Id = crate::widgets::Id(1767);
+const PASSED: Id = crate::widgets::Id(4353);
+/// Followed by one for each track.
+const TRACKS: Id = crate::widgets::Id(4350);
 const PEOPLE: Id = crate::widgets::Id(1768);
 const LIMIT: Id = crate::widgets::Id(4340);
 const OLD_DATES: Id = crate::widgets::Id(4345);
@@ -246,6 +260,8 @@ const TEXTS: Id = crate::widgets::Id(1665);
 const FORGET_TEXTS: Id = crate::widgets::Id(1667);
 /// One for each part of `Frames`.
 const FRAMES: Id = crate::widgets::Id(4370);
+const SCREEN_ON: Id = crate::widgets::Id(4376);
+const SCREEN_ALWAYS_ON: Id = crate::widgets::Id(4377);
 const LOOKS: Id = crate::widgets::Id(1672);
 const LOOK_MODEL: Id = crate::widgets::Id(1673);
 const FORGET_LOOKS: Id = crate::widgets::Id(1674);
@@ -386,8 +402,10 @@ impl Panel {
         let target = TARGET * s;
         let gap = GAP * s;
 
-        let middle = above + gap + target / 2.0;
-        ui.label("Settings", left, middle, width, 20.0, 1.0);
+        let field = Rect::new(left, above + gap, width - target - gap, target);
+        self.filter.draw(ui, FILTER, field, "Search Settings...");
+        let words = self.filter.words();
+        let searching = !words.is_empty();
         let close = Rect::new(left + width - target, above + gap, target, target);
         if ui
             .called("Close the settings")
@@ -402,8 +420,10 @@ impl Panel {
         for (i, tab) in Tab::ALL.into_iter().enumerate() {
             let x = left + i as f32 * (wide + gap);
             let rect = Rect::new(x, above + target + 2.0 * gap, wide, target);
-            if tab_button(ui, TABS + i as u64, rect, tab, self.tab == tab) {
+            let front = self.tab == tab && !searching;
+            if tab_button(ui, TABS + i as u64, rect, tab, front) {
                 self.tab = tab;
+                self.filter.clear();
                 self.drawer.scroll_by(f32::MIN);
             }
         }
@@ -413,9 +433,85 @@ impl Panel {
         ui.shapes.rounded(stripe, 0.0, tint);
         ui.clip(Some(Rect::new(panel.x, top, panel.w, window[1] - top)));
         let mut y = self.drawer.start(top);
-        ui.label(self.tab.title(), left, y + 14.0 * s, width, 17.0, 1.0);
-        y += 32.0 * s;
-        let heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
+        // All kinds of settings are looked through at once.
+        let (all, one) = (Tab::ALL, [self.tab]);
+        let tabs = if searching { &all[..] } else { &one[..] };
+        let mut parts = Parts::new(ui, words);
+        for tab in tabs {
+            let (before, start, shown) = (ui.drawn(), y, parts.shown);
+            ui.label(tab.title(), left, y + 14.0 * s, width, 17.0, 1.0);
+            y += 32.0 * s;
+            if !searching {
+                change = self.draw_steps(ui, [left, y, width], shared).or(change);
+                y += target;
+            }
+            let page = (*tab, [left, width]);
+            let own = self.draw_tab(
+                ui,
+                page,
+                &mut y,
+                &mut parts,
+                (preferences, snapshot),
+                shared,
+            );
+            change = own.or(change);
+            if searching && parts.shown == shown {
+                ui.back_to(&before);
+                y = start;
+            }
+        }
+        if searching && parts.shown == 0 {
+            ui.label("Nothing found", left, y + target / 2.0, width, 15.0, 0.7);
+            y += target;
+        }
+        ui.look_for(Vec::new());
+        y += gap + below;
+        self.drawer.end(y, window[1]);
+        ui.clip(None);
+        change
+    }
+
+    /// Undo and redo. Always there, or everything below would jump with the first change.
+    fn draw_steps(
+        &self,
+        ui: &mut Widgets,
+        [left, y, width]: [f32; 3],
+        shared: &Shown,
+    ) -> Option<Change> {
+        let (s, target, gap) = (ui.scale, TARGET * ui.scale, GAP * ui.scale);
+        let mut step = None;
+        let half = (width - gap) / 2.0;
+        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(shared.history).enumerate() {
+            let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
+            match what {
+                Some(what) => {
+                    if ui.choice(UNDO + i as u64, rect, name, what) {
+                        step = Some(Change::Step(i == 0));
+                    }
+                }
+                None => ui.label(name, rect.x + 14.0 * s, rect.center()[1], half, 15.0, 0.35),
+            }
+        }
+        step
+    }
+
+    /// Each heading begins a part that can be found, see [`Parts`].
+    fn draw_tab(
+        &mut self,
+        ui: &mut Widgets,
+        (tab, [left, width]): (Tab, [f32; 2]),
+        to: &mut f32,
+        parts: &mut Parts,
+        (preferences, snapshot): (&Preferences, &Snapshot),
+        shared: &Shown,
+    ) -> Option<Change> {
+        let (s, target, gap) = (ui.scale, TARGET * ui.scale, GAP * ui.scale);
+        let tint = tab.color();
+        let mut change = None;
+        let mut y = *to;
+        parts.next(ui, &mut y);
+        let mut heading = |ui: &mut Widgets, y: &mut f32, text: &str| {
+            parts.next(ui, y);
             *y += 14.0 * s;
             let line = Rect::new(left, *y - 5.0 * s, width, s.max(1.0));
             ui.shapes.rounded(line, 0.0, alpha(tint, 0.45));
@@ -439,21 +535,7 @@ impl Panel {
             change = Some(Change::Preferences(new.into()));
         };
 
-        // Always there, or everything below would jump with the first change.
-        let half = (width - gap) / 2.0;
-        for (i, (name, what)) in ["Undo", "Redo"].into_iter().zip(shared.history).enumerate() {
-            let rect = Rect::new(left + i as f32 * (half + gap), y, half, target);
-            match what {
-                Some(what) => {
-                    if ui.choice(UNDO + i as u64, rect, name, what) {
-                        step = Some(Change::Step(i == 0));
-                    }
-                }
-                None => ui.label(name, rect.x + 14.0 * s, rect.center()[1], half, 15.0, 0.35),
-            }
-        }
-        y += target;
-        match self.tab {
+        match tab {
             Tab::Ui => {
                 heading(ui, &mut y, "Photo Density");
                 let note = "How densely packed the Photos in a Cloud are packed";
@@ -599,7 +681,7 @@ impl Panel {
                     (
                         SMOOTH,
                         "Smooth Animation",
-                        "Softer edges and more frames. Uses more power",
+                        "Softer edges, more frames, more power",
                         preferences.smooth,
                         |new| &mut new.smooth,
                     ),
@@ -614,9 +696,8 @@ impl Panel {
                         set(&|new| *switch(new) = !on);
                     }
                 }
-                let toggle = Rect::new(left, y, width, 56.0 * s);
-                let note = "A bar at the bottom to jump to any month or year";
-                if ui.toggle(TIMELINE, toggle, "Timeline", note, self.timeline) {
+                let toggle = Rect::new(left, y, width, target);
+                if ui.toggle(TIMELINE, toggle, "Timeline", "", self.timeline) {
                     set(&|new| new.timeline = Some(!self.timeline));
                 }
                 y += toggle.h + gap;
@@ -644,17 +725,16 @@ impl Panel {
                 }
             }
             Tab::System => {
-                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let toggle = Rect::new(left, y, width, target);
                 let notices = preferences.notices;
-                let note = "What is done, and what went wrong";
-                if ui.toggle(NOTICES, toggle, "Notifications", note, notices) {
+                if ui.toggle(NOTICES, toggle, "Notifications", "", notices) {
                     set(&|new| new.notices = !notices);
                 }
                 y += toggle.h + gap;
                 // Phones have no way to show them yet.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
-                    let toggle = Rect::new(left, y, width, 56.0 * s);
-                    let note = "When Memories is in the background";
+                    let note = "Use notifications when Memories is in the background";
+                    let toggle = Rect::new(left, y, width, ui.toggle_height(note, width));
                     let on = preferences.system_notices;
                     if !notices {
                         ui.disabled_toggle(toggle, "System notifications", note, false);
@@ -663,6 +743,29 @@ impl Panel {
                     }
                     y += toggle.h + gap;
                 }
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let note = match cfg!(any(target_os = "android", target_os = "ios")) {
+                    true => "During long work, which can stop when it goes off",
+                    false => "During long work, such as an import",
+                };
+                let (on, always) = (preferences.screen_on, preferences.screen_always_on);
+                let name = "Keep the screen on";
+                if always {
+                    ui.disabled_toggle(toggle, name, note, true);
+                } else if ui.toggle(SCREEN_ON, toggle, name, note, on) {
+                    set(&|new| new.screen_on = !on);
+                }
+                y += toggle.h + gap;
+                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let (name, note) = ("Always keep the screen on", "While Memories is visible");
+                if ui.toggle(SCREEN_ALWAYS_ON, toggle, name, note, always) {
+                    set(&|new| {
+                        new.screen_always_on = !always;
+                        // It is part of it, and stays on after it.
+                        new.screen_on |= !always;
+                    });
+                }
+                y += toggle.h + gap;
                 heading(ui, &mut y, "Ask me before");
                 for (i, prompt) in Prompt::ALL.into_iter().enumerate() {
                     let toggle = Rect::new(left, y, width, 56.0 * s);
@@ -742,7 +845,7 @@ impl Panel {
                         None if key.is_empty() => format!("Automatic: {}", shared.gpu),
                         None => format!("Not connected. Drawn by {}", shared.gpu),
                     };
-                    ui.label("Draws the windows", left, y + 8.0 * s, width, 13.0, 0.85);
+                    ui.label("UI drawing", left, y + 8.0 * s, width, 13.0, 0.85);
                     y += 22.0 * s;
                     let arrow = [Icon::Down, Icon::Up][self.cards as usize];
                     let button = Rect::new(left, y, width, target);
@@ -769,14 +872,20 @@ impl Panel {
                         ui.label(note, left, y + 6.0 * s, width, 12.0, 0.7);
                         y += 24.0 * s;
                     }
-                    ui.label("Help the processor", left, y + 8.0 * s, width, 13.0, 0.85);
+                    ui.label(
+                        "GPU accelerated compute",
+                        left,
+                        y + 8.0 * s,
+                        width,
+                        13.0,
+                        0.85,
+                    );
                     y += 22.0 * s;
                     for (i, card) in real.iter().enumerate() {
-                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        let toggle = Rect::new(left, y, width, target);
                         y += toggle.h + gap;
                         let on = !preferences.spared_gpus.contains(&card.key);
-                        let note = "Thumbnails, faces and text, where it is faster";
-                        if ui.toggle(COMPUTING + i as u64, toggle, &card.name, note, on) {
+                        if ui.toggle(COMPUTING + i as u64, toggle, &card.name, "", on) {
                             set(&|new| match on {
                                 true => new.spared_gpus.push(card.key.clone()),
                                 false => new.spared_gpus.retain(|key| *key != card.key),
@@ -792,75 +901,87 @@ impl Panel {
                 heading(ui, &mut y, "Frames");
                 let frames = preferences.frames;
                 let [can_triple, can_tear] = shared.frame_modes;
-                let missing = "This graphics card or system does not have it";
                 let vsync = frames.vsync || !can_tear;
                 let triple = vsync && can_triple;
-                let waits = match () {
-                    _ if !can_triple => missing,
-                    _ if vsync => "The newest frame is shown. More fluid, uses more power",
-                    _ => "Only with VSync",
-                };
-                let delay = match triple && frames.triple {
-                    true => "Not together with triple buffering",
-                    false => "Prepares no frame ahead. Slow computers can stutter",
-                };
+                let waits = !(triple && frames.triple);
                 type Part = fn(&mut Preferences) -> &mut bool;
-                let parts: [(&str, &str, bool, bool, Part); 3] = [
-                    (
-                        "VSync",
-                        match can_tear {
-                            true => "No torn pictures. Without it, the delay is shorter",
-                            false => "Always on with this graphics card or system",
-                        },
-                        vsync,
-                        can_tear,
-                        |new| &mut new.frames.vsync,
-                    ),
-                    (
-                        "Triple buffering",
-                        waits,
-                        triple && frames.triple,
-                        triple,
-                        |new| &mut new.frames.triple,
-                    ),
-                    (
-                        "Low latency",
-                        delay,
-                        frames.low_latency && !(triple && frames.triple),
-                        !(triple && frames.triple),
-                        |new| &mut new.frames.low_latency,
-                    ),
+                let parts: [(&str, bool, bool, Part); 3] = [
+                    ("VSync", vsync, can_tear, |new| &mut new.frames.vsync),
+                    ("Triple buffering", !waits, triple, |new| {
+                        &mut new.frames.triple
+                    }),
+                    ("Low latency", frames.low_latency && waits, waits, |new| {
+                        &mut new.frames.low_latency
+                    }),
                 ];
-                for (i, (name, note, on, usable, part)) in parts.into_iter().enumerate() {
-                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                for (i, (name, on, usable, part)) in parts.into_iter().enumerate() {
+                    let toggle = Rect::new(left, y, width, target);
                     y += toggle.h + gap;
                     if !usable {
-                        ui.disabled_toggle(toggle, name, note, on);
-                    } else if ui.toggle(FRAMES + i as u64, toggle, name, note, on) {
+                        ui.disabled_toggle(toggle, name, "", on);
+                    } else if ui.toggle(FRAMES + i as u64, toggle, name, "", on) {
                         set(&|new| *part(new) = !on);
                     }
                 }
 
-                // Phones install programs by themselves.
-                if !cfg!(any(target_os = "android", target_os = "ios")) {
+                {
                     heading(ui, &mut y, "New Versions");
-                    let toggle = Rect::new(left, y, width, LONG_NOTE * s);
-                    let (name, note) = (
-                        "Automatic Updater",
-                        "Checks for updates daily, nothing about you is sent",
-                    );
-                    if ui.toggle(UPDATES, toggle, name, note, preferences.updates) {
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let note = "Then the app does not check for updates by itself";
+                    if ui.toggle(UPDATES, toggle, NOT_LATER, note, !preferences.updates) {
                         let mut new = preferences.clone();
                         new.updates = !new.updates;
                         change = Some(Change::Preferences(new.into()));
                     }
                     y += toggle.h + gap;
+                    if let Some(Update::Found(found)) = &shared.update {
+                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        let note = format!("Memories {}", found.version);
+                        let on = preferences.passed_version == found.version;
+                        if ui.toggle(PASSED, toggle, NOT_THIS, &note, on) {
+                            let mut new = preferences.clone();
+                            new.passed_version = match on {
+                                true => String::new(),
+                                false => found.version.clone(),
+                            };
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                        y += toggle.h + gap;
+                    }
+                    let wide = (width - 2.0 * gap) / 3.0;
+                    for (i, track) in Track::ALL.into_iter().enumerate() {
+                        let rect = Rect::new(left + i as f32 * (wide + gap), y, wide, target);
+                        let now = track == preferences.track;
+                        if ui.button(TRACKS + i as u64, rect, None, track.name(), now) && !now {
+                            let mut new = preferences.clone();
+                            new.track = track;
+                            change = Some(Change::Preferences(new.into()));
+                        }
+                    }
+                    y += target + gap;
+                    let note = match preferences.track {
+                        Track::Release => "Tested versions only",
+                        Track::Beta => "Also versions on the way to a release, not tested",
+                        Track::Alpha => "Also every change, from GitHub's page, not tested",
+                    };
+                    ui.label(note, left, y + 6.0 * s, width, 12.0, 0.6);
+                    y += 20.0 * s + gap;
                     let (label, main) = match shared.update {
                         None => ("Manually Check".into(), false),
                         Some(Update::Latest) => (
                             "You are running the latest version. Check again?".into(),
                             false,
                         ),
+                        Some(Update::NoAlphas) => {
+                            ("There are no alpha builds now. Check again?".into(), false)
+                        }
+                        Some(Update::Found(new)) if new.page.is_some() => {
+                            let label = match new.is_alpha() {
+                                true => format!("Open Memories {} on GitHub", new.version),
+                                false => format!("Open the page of Memories {}", new.version),
+                            };
+                            (label, true)
+                        }
                         Some(Update::Found(new)) if new.file.is_some() => {
                             (format!("Install Memories {}", new.version), true)
                         }
@@ -870,6 +991,9 @@ impl Panel {
                         }
                         Some(Update::Loading(share)) => {
                             (format!("Downloading: {:.0} %. Stop", share * 100.0), false)
+                        }
+                        Some(Update::Ready(version)) if cfg!(target_os = "android") => {
+                            (format!("Install Memories {version}"), true)
                         }
                         Some(Update::Ready(version)) => {
                             (format!("Start again with Memories {version}"), true)
@@ -945,18 +1069,47 @@ impl Panel {
                 let levels = memories_log::levels();
                 let mut chosen = levels;
                 let rows = [
-                    ("Log on the console", &mut chosen.console),
-                    ("Log in a file", &mut chosen.file),
+                    ("Console Logging", &mut chosen.console),
+                    ("Log to a file", &mut chosen.file),
                 ];
                 for (i, (name, level)) in rows.into_iter().enumerate() {
-                    let room = 150.0 * s;
-                    ui.two_lines(left, y + target / 2.0, room, name, level_words(*level));
-                    let slider = Rect::new(left + room, y, (width - room).max(target), target);
-                    let now = memories_log::ALL.iter().position(|other| other == level);
-                    let now = now.unwrap_or(0);
-                    let step = ui.slider(LOG + i as u64, slider, memories_log::ALL.len(), now);
-                    *level = memories_log::ALL[step];
+                    let on = *level != LevelFilter::Off;
+                    if on {
+                        self.log_levels[i] = Some(*level);
+                    }
+                    // What it was before it was turned off.
+                    let usual = self.log_levels[i].unwrap_or(LevelFilter::Info);
+                    let list = 116.0 * s;
+                    let toggle = Rect::new(left, y, width - list - gap, target);
+                    if ui.toggle(LOG + i as u64, toggle, name, "", on) {
+                        *level = if on { LevelFilter::Off } else { usual };
+                    }
+                    let first = LOG_LEVELS + 10 * i as u64;
+                    let open = on && self.log_lists[i];
+                    let button = Rect::new(left + width - list, y, list, target);
                     y += target + gap;
+                    if !on {
+                        ui.blocked_button(button, level_name(usual));
+                    } else {
+                        let arrow = [Icon::Down, Icon::Up][open as usize];
+                        if ui.button(first, button, Some(arrow), level_name(usual), open) {
+                            self.log_lists[i] = !open;
+                        }
+                    }
+                    if open {
+                        let all = memories_log::ALL.into_iter();
+                        let all = all.filter(|other| *other != LevelFilter::Off);
+                        for (row, other) in all.enumerate() {
+                            let rect = Rect::new(left, y, width, target);
+                            y += target + 2.0 * s;
+                            let id = first + 1 + row as u64;
+                            if ui.button(id, rect, None, level_name(other), other == usual) {
+                                *level = other;
+                                self.log_lists[i] = false;
+                            }
+                        }
+                        y += gap;
+                    }
                 }
                 if chosen != levels {
                     change = Some(Change::Log(chosen));
@@ -1097,9 +1250,10 @@ impl Panel {
                     }
                     y += target + gap;
                 }
-                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
                 let name = "Search by content";
-                let note = "Type shows:beach to find beaches. NEVER sends anything to the internet";
+                let note = "Scene awareness to search for things like: shows:beach shows:dog \
+                            shows:cat etc... NEVER sends anything to the internet.";
+                let toggle = Rect::new(left, y, width, ui.toggle_height(note, width));
                 if ui.toggle(LOOKS, toggle, name, note, preferences.looks) {
                     let mut new = preferences.clone();
                     new.looks = !new.looks;
@@ -1165,7 +1319,7 @@ impl Panel {
                     heading(ui, &mut y, "Place of the library");
                     let button = 104.0 * s;
                     let middle = y + target / 2.0;
-                    let note = "Groups, stars, keywords and thumbnails, not your photos";
+                    let note = "Groups, stars, tags and thumbnails, not your photos";
                     let room = width - button - gap;
                     ui.two_lines(left, middle, room, &place.display().to_string(), note);
                     let rect = Rect::new(left + width - button, y, button, target);
@@ -1278,7 +1432,7 @@ impl Panel {
                         }
                         y += target + gap;
                     }
-                    let note = "Which group plays in which window, on which screen";
+                    let note = "Groups, windows and screens";
                     let at = [left, y, width];
                     let texts = ["Remember slideshows", note];
                     if row_button(ui, SLIDES, at, texts, "Remember") {
@@ -1289,7 +1443,7 @@ impl Panel {
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let toggle = Rect::new(left, y, width, 56.0 * s);
                     let label = "Offer to import";
-                    let note = "When a camera or memory card is connected";
+                    let note = "From connected cameras and cards";
                     if ui.toggle(ASK_CAMERAS, toggle, label, note, preferences.ask_cameras) {
                         let mut new = preferences.clone();
                         new.ask_cameras = !new.ask_cameras;
@@ -1384,7 +1538,7 @@ impl Panel {
                         }
                         y += rect.h + 2.0 * s;
                     }
-                    let text = "Folders that you import keep their names. Files keep theirs too";
+                    let text = "Imported folders and files keep their names";
                     ui.label(text, left, y + 8.0 * s, width, 12.0, 0.7);
                     y += 28.0 * s;
                     let rect = Rect::new(left, y, width, target);
@@ -1402,7 +1556,7 @@ impl Panel {
                 let text = last.map_or("No backup yet".into(), |last| {
                     format!("Last one {}", ago(last.made.elapsed().unwrap_or_default()))
                 });
-                let note = "Each day: groups, stars, keywords and settings, not your photos";
+                let note = "Daily, without the photos themselves";
                 ui.two_lines(left, y + target / 2.0, width, &text, note);
                 y += target + gap;
                 let desktop = !cfg!(any(target_os = "android", target_os = "ios"));
@@ -1463,7 +1617,7 @@ impl Panel {
                 heading(ui, &mut y, "Folder");
                 let folder = preferences.export.folder.as_ref();
                 let text = folder.map_or("Ask each time".into(), |path| path.display().to_string());
-                let note = "Outside of the library, or copies would show up as new photos";
+                let note = "A folder outside the library";
                 if row_button(ui, EXPORT, [left, y, width], [&text, note], "Choose…") {
                     step = Some(Change::ExportFolder);
                 }
@@ -1504,7 +1658,7 @@ impl Panel {
                 y += target + gap;
                 let plain = preferences.export.plain;
                 let rect = Rect::new(left, y, width, target);
-                let note = "Crops, turns and colors of your own are in the copies";
+                let note = "Copies have your crops and colors";
                 if ui.toggle(EXPORT_CHANGES, rect, "With your changes", note, !plain) {
                     set(&|new| new.export.plain = !plain);
                 }
@@ -1519,9 +1673,8 @@ impl Panel {
                 }
             }
         }
-        y += gap + below;
-        self.drawer.end(y, window[1]);
-        ui.clip(None);
+        parts.end(ui, &mut y);
+        *to = y;
         step.or(change)
     }
 }
@@ -1540,7 +1693,7 @@ pub fn criterion_name(criterion: Criterion, snapshot: &Snapshot) -> &str {
         Criterion::Trip => "Trip",
         Criterion::Import => "Import",
         Criterion::Field(id) | Criterion::Inner(id, _) => {
-            snapshot.fields.field(id).map_or("", |field| &field.name)
+            snapshot.fields.field(id).map_or("", |field| field.shown())
         }
     }
 }
@@ -1554,13 +1707,13 @@ fn ago(time: Duration) -> String {
     }
 }
 
-fn level_words(level: LevelFilter) -> &'static str {
+fn level_name(level: LevelFilter) -> &'static str {
     match level {
         LevelFilter::Off => "Off",
         LevelFilter::Error => "Errors",
-        LevelFilter::Warn => "And warnings",
-        LevelFilter::Info => "And what happens",
-        LevelFilter::Debug => "And details",
+        LevelFilter::Warn => "Warnings",
+        LevelFilter::Info => "Info",
+        LevelFilter::Debug => "Debug",
         LevelFilter::Trace => "Everything",
     }
 }

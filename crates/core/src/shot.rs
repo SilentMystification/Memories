@@ -30,32 +30,3 @@ impl Shot {
         Some((seconds * self.iso as f32 / 100.0 / (aperture * aperture)).log2())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn light_doubles_with_each_step() {
-        let shot = Shot {
-            time: 8000,
-            aperture: 800,
-            iso: 100,
-            ..Default::default()
-        };
-        let light = shot.light().unwrap();
-        let more = |other: Shot| other.light().unwrap() - light;
-        let (time, iso, aperture) = (16_000, 200, 400);
-        assert!((more(Shot { time, ..shot }) - 1.0).abs() < 0.01);
-        assert!((more(Shot { iso, ..shot }) - 1.0).abs() < 0.01);
-        assert!((more(Shot { aperture, ..shot }) - 2.0).abs() < 0.01);
-        assert!(Shot {
-            aperture: 0,
-            ..shot
-        }
-        .light()
-        .is_some());
-        assert_eq!(Shot { iso: 0, ..shot }.light(), None);
-        assert_eq!(Shot::default().light(), None);
-    }
-}

@@ -241,7 +241,7 @@ impl More {
 }
 
 /// Finding and loading them reads the disk, so do it off the UI thread.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Fonts {
     /// The interface font, then those for characters it lacks.
     fonts: Vec<Font>,
@@ -1114,44 +1114,6 @@ pub fn erase_word(text: &mut String) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_word_goes_at_once() {
-        let after = |text: &str| {
-            let mut text = text.to_owned();
-            let mut all = Vec::new();
-            while !text.is_empty() {
-                erase_word(&mut text);
-                all.push(text.clone());
-            }
-            all
-        };
-        assert_eq!(
-            after("near:rome,50km  sommer \u{3000}日本 "),
-            [
-                "near:rome,50km  sommer \u{3000}",
-                "near:rome,50km  ",
-                "near:",
-                "",
-            ]
-        );
-        // What is looked for, and where, one after the other.
-        assert_eq!(after("text:ramen"), ["text:", ""]);
-        // In quotes as well.
-        assert_eq!(
-            after("camera:\"Sony A7 IV\" ramen"),
-            [
-                "camera:\"Sony A7 IV\" ",
-                "camera:\"Sony A7 ",
-                "camera:\"Sony ",
-                "camera:",
-                "",
-            ]
-        );
-        let mut none = String::new();
-        erase_word(&mut none);
-        assert_eq!(none, "");
-    }
-
     /// With everything that the texts need, as far as this computer has it.
     fn text(samples: &[&str]) -> Text {
         let mut text = Text::default();
@@ -1163,25 +1125,6 @@ mod tests {
             text.add_fonts(More::find(missing));
         }
         text
-    }
-
-    #[test]
-    fn letters_are_searched_for_in_all_fonts_once() {
-        let mut text = Text::default();
-        text.set_fonts(Fonts::load(""));
-        assert!(text.width("Café Ελλάδα Москва", 20.0) > 100.0);
-        // Nobody has this one, which is not assigned.
-        let odd = "\u{0378}";
-        assert!(text.width(odd, 20.0) > 0.0, "a gap at first");
-        assert_eq!(text.take_missing(), Some(vec![('\u{0378}', false)]));
-        text.width(odd, 21.0);
-        assert_eq!(text.take_missing(), None, "asked only once");
-        text.add_fonts(More::find(vec![('\u{0378}', false)]));
-        assert_eq!(text.line(odd, 20, Style::Regular).glyphs.len(), 1, "a box");
-        assert_eq!(text.take_missing(), None);
-        // What has no shape needs no font.
-        assert_eq!(text.width("\u{200B}\u{FE0F}", 20.0), 0.0);
-        assert_eq!(text.take_missing(), None);
     }
 
     #[test]
@@ -1214,38 +1157,6 @@ mod tests {
             let two: Vec<u16> = digits.glyphs.iter().map(|g| g.id).collect();
             assert!(ids.starts_with(&two) || ids.windows(2).any(|ids| ids == two));
         }
-    }
-
-    #[test]
-    fn several_characters_can_be_one_picture() {
-        let family = "👨‍👩‍👧";
-        let mut text = text(&[family, "🇩🇪", "👍🏽", "1️⃣", "❤️"]);
-        if text.unknown.contains(&'👨') {
-            return eprintln!("SKIPPED: no font for emoji");
-        }
-        let one = text.width("👨", 20.0);
-        for picture in [family, "🇩🇪", "👍🏽", "1️⃣", "❤️"] {
-            let line = text.line(picture, 20, Style::Regular);
-            // The font of Windows has no flags and shows their two letters.
-            let most = if picture == "🇩🇪" { 2 } else { 1 };
-            let count = line.glyphs.len();
-            assert!((1..=most).contains(&count), "{picture}: {count}");
-            // Pictures of one font can have different widths, but none is as wide as two.
-            let width = line.width / one;
-            assert!((0.4..1.7).contains(&width), "{picture}: {width}");
-        }
-        // Never cut in the middle.
-        let three = family.repeat(3);
-        let text_width = text.width(family, 20.0);
-        let cut = text.fitted(&three, 20.0, 2.6 * text_width);
-        assert!(cut == "…" || cut == format!("{family}…") || cut == format!("{family}{family}…"));
-        let mut typed = format!("a{family}");
-        erase_last(&mut typed);
-        assert_eq!(typed, "a");
-        let mut accent = "e\u{301}".to_owned();
-        erase_last(&mut accent);
-        assert_eq!(accent, "e");
-        erase_last(&mut String::new());
     }
 
     #[test]

@@ -26,7 +26,6 @@ use crate::search;
 use crate::stats::Sampler;
 use crate::stereo;
 use crate::things::{place_keys, spots, Facts, Searches};
-use crate::trips::Trips;
 use crate::unfinished;
 use crate::video;
 use crate::volumes::{locate, volume_of, ListVolumes, Place};
@@ -51,7 +50,7 @@ use memories_ingest::{
     compare, is_video, read_metadata, scan_counting, scan_files, FoundFile, Metadata, Scan,
 };
 use memories_log::{debug, error, info, log_enabled, trace, warn, Level};
-use memories_online::update::Release;
+use memories_online::update::{Looked, Release, Track};
 use memories_online::Online;
 use memories_profile::scope;
 use memories_scheduler::{Job, Lane, Task};
@@ -98,6 +97,7 @@ fn note(event: &Event) {
         Event::Fatal(text) => error!("{text}"),
         Event::Problem(text) | Event::Warning(text) | Event::Critical(text) => warn!("{text}"),
         Event::Importer(text) => info!("{text}"),
+        Event::About(news, _) => note(news),
         Event::Unreadable(photo) => warn!("photo {} cannot be opened", photo.0),
         Event::Lightroom(news) => info!("Lightroom: {news:?}"),
         Event::Brought(how, result) => info!("import, {how:?}: {result:?}"),
@@ -185,7 +185,7 @@ pub(crate) enum Work {
     /// See [`crate::heic`].
     TryHeic(PhotoId),
     /// Asks for a version newer than this one. `true` if the user waits for the answer.
-    LookForUpdate(String, bool),
+    LookForUpdate(String, Track, bool),
     /// Puts a version in the place of this file, unless it is stopped.
     InstallUpdate(Release, PathBuf, Arc<AtomicBool>),
     /// Backs up the library before these changes.
@@ -209,6 +209,7 @@ pub(crate) enum Work {
     ListFolder(PathBuf),
     /// A photo whose file has this name.
     FindFile(ViewId, String),
+    PhotosOf(ViewId, Vec<PathBuf>),
     World,
     Pins(ViewId, Arc<Scene>),
     /// The files that can go because a better one of the same picture stays.
@@ -291,6 +292,7 @@ impl Work {
             Work::Devices => "look for devices",
             Work::ListFolder(_) => "list a folder",
             Work::FindFile(..) => "find a file",
+            Work::PhotosOf(..) => "find the photos of files",
             Work::World => "read the map",
             Work::Pins(..) => "places of photos",
             Work::ChooseRemovals => "choose duplicates",
@@ -508,12 +510,15 @@ impl Context {
                     heic::compare(&file, threads, &cancelled);
                 }
             }
-            Work::LookForUpdate(this, asked) => {
-                let found = Online::new().newer(this);
+            Work::LookForUpdate(this, track, asked) => {
+                let found = Online::new().newer(this, *track);
                 self.done(Command::LookedForUpdate(found.is_ok()));
                 match found {
-                    Ok(Some(release)) => self.event(Event::Update(Update::Found(release))),
-                    Ok(None) if *asked => self.event(Event::Update(Update::Latest)),
+                    Ok(Looked::New(release)) => self.event(Event::Update(Update::Found(release))),
+                    Ok(Looked::Nothing) if *asked => self.event(Event::Update(Update::Latest)),
+                    Ok(Looked::NoAlphas) if *asked => {
+                        self.event(Event::Update(Update::NoAlphas));
+                    }
                     Err(error) if *asked => {
                         self.event(Event::Update(Update::Failed(error.to_string())));
                     }
@@ -691,6 +696,7 @@ impl Context {
             }
             Work::Bring(shots, how, into) => {
                 let mut result = Brought::default();
+                let mut places = Vec::new();
                 let snapshot = self.catalog.snapshot();
                 let recent = unhashed_sizes(&snapshot);
                 for shot in shots {
@@ -708,7 +714,8 @@ impl Context {
                             self.note_contents(shot, &snapshot);
                         }
                         let mut from = Vec::new();
-                        let brought = bring::bring(&shot.placed(), *how, &known, &mut from);
+                        let brought =
+                            bring::bring(&shot.placed(), *how, &known, &mut from, &mut places);
                         // Where a file of a phone waited says nothing about it, but the
                         // place on the phone does.
                         if from
@@ -738,7 +745,7 @@ impl Context {
                         result.add(brought);
                     }
                 }
-                self.done(Command::Brought(result));
+                self.done(Command::Brought(result, places));
             }
             Work::Layout {
                 request,
@@ -831,7 +838,6 @@ impl Context {
                     words: &words,
                     places: &place_keys(snapshot, &spots, std::iter::empty()),
                     searches: &Searches::new(),
-                    trips: &Trips::find(&snapshot.photos),
                     spots: &spots,
                     today: *today,
                 };
@@ -948,6 +954,39 @@ impl Context {
                 });
                 let found = found.map(|(photo, _)| *photo);
                 self.event(Event::FileFound(*view, name.clone(), found));
+            }
+            Work::PhotosOf(view, files) => {
+                let snapshot = self.catalog.snapshot();
+                // The case of letters does not matter on some systems, and nowhere are two
+                // photos meant that differ only in that.
+                let same = |path: &Path| path.to_string_lossy().replace('\\', "/").to_lowercase();
+                let (beside, own): (Vec<&PathBuf>, Vec<&PathBuf>) = files
+                    .iter()
+                    .partition(|file| file.extension().is_some_and(|end| end == "xmp"));
+                let own: HashSet<String> = own.into_iter().map(|file| same(file)).collect();
+                let beside: HashSet<String> = beside
+                    .into_iter()
+                    .map(|file| same(&file.with_extension("")))
+                    .collect();
+                let roots: HashMap<FolderId, &Path> = snapshot
+                    .folders
+                    .iter()
+                    .map(|folder| (folder.id, &*folder.path))
+                    .collect();
+                let photos = &snapshot.photos;
+                let paths = self.catalog.paths().unwrap_or_default();
+                let wanted = paths.iter().filter(|(photo, path)| {
+                    let row = photos.position(*photo).filter(|row| !photos.missing[*row]);
+                    let root = row.and_then(|row| roots.get(&photos.folder[row]));
+                    root.is_some_and(|root| {
+                        let path = root.join(path);
+                        own.contains(&same(&path))
+                            || !beside.is_empty()
+                                && beside.contains(&same(&path.with_extension("")))
+                    })
+                });
+                let found = wanted.map(|(photo, _)| *photo).collect();
+                self.event(Event::PhotosOf(*view, found));
             }
             Work::World => {
                 let map = guarded(|| Some(memories_places::map::Map::load()));
@@ -1127,13 +1166,14 @@ impl Context {
             }
             Work::WriteTimes(files) => {
                 let done = crate::write_times::write_all(&self.library, files);
-                self.done(Command::TimesWritten(done));
+                let files = files.iter().map(|(path, _)| path.clone()).collect();
+                self.done(Command::TimesWritten(done, files));
                 let [jpeg, beside] = crate::write_times::kept(&self.library);
                 self.event(Event::OldDates { jpeg, beside });
             }
             Work::RestoreTimes => {
-                let done = crate::write_times::restore(&self.library);
-                self.done(Command::TimesRestored(done));
+                let (done, files) = crate::write_times::restore(&self.library);
+                self.done(Command::TimesRestored(done, files));
                 let [jpeg, beside] = crate::write_times::kept(&self.library);
                 self.event(Event::OldDates { jpeg, beside });
             }

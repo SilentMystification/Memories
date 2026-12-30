@@ -7,7 +7,9 @@ fn backups_are_made_and_restored_from_the_settings() {
     const FOLDER: u64 = 72;
     const RESTORE: u64 = 1 << 23;
     const YES: u64 = 3011;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let second = test.photos.with_file_name("second");
     test.input(Input::Key(Key::Settings));
     test.rest();
@@ -35,186 +37,10 @@ fn backups_are_made_and_restored_from_the_settings() {
     assert!(path.exists());
 }
 
-/// The levels belong to the whole process, so this is the only test that changes them.
-#[test]
-fn the_log_has_two_levels() {
-    use memories_log::{levels, LevelFilter, Levels};
-    const LOG: u64 = 56;
-    let _alone = LOG_LEVELS.write().unwrap_or_else(|all| all.into_inner());
-    let Some(mut test) = Test::new() else { return };
-    test.input(Input::Key(Key::Settings));
-    test.rest();
-    test.reveal(LOG + 1);
-    let rect = test.viewer.target_rect(LOG + 1).unwrap();
-    // The right end is everything.
-    test.tap(Touch, [rect.x + rect.w - 2.0, rect.center()[1]]);
-    let (console, file) = (LevelFilter::Off, LevelFilter::Trace);
-    assert_eq!(levels(), Levels { console, file });
-    assert_eq!(test.shared.preferences().log, levels());
-    let rect = test.viewer.target_rect(LOG).unwrap();
-    test.tap(Mouse, rect.center());
-    assert!(levels().console > LevelFilter::Off && levels().file == file);
-    for _ in 0..2 {
-        test.input(Input::Key(Key::Undo));
-        test.rest();
-    }
-    test.until("both off", |_| levels() == Levels::OFF);
-}
-
-/// The recorder belongs to the whole process, so this is the only test that uses it.
-#[test]
-fn the_speed_is_recorded_and_saved() {
-    const RECORD: u64 = 48;
-    let Some(mut test) = Test::new() else { return };
-    let folder = test._dir.path().join("data").join("profiles");
-    // Once with Shift+F4, once with a finger.
-    for (number, key) in [(1, true), (2, false)] {
-        if key {
-            test.input(Input::Key(Key::Profile));
-            test.until("a notice", |t| t.titles().contains(&"Recording the speed"));
-            test.input(Input::Key(Key::Rescan));
-            test.frame();
-            test.input(Input::Key(Key::Profile));
-        } else {
-            test.input(Input::Key(Key::Settings));
-            test.rest();
-            test.tap_control(Touch, RECORD);
-            test.until("a notice", |t| t.titles().contains(&"Recording the speed"));
-            test.input(Input::Key(Key::Rescan));
-            test.tap_control(Touch, RECORD);
-        }
-        test.until("the file", |t| t.titles().contains(&"Recording saved"));
-        let file = folder.join(format!("profile-{number}.json"));
-        let path = file.display().to_string();
-        assert!(test.shared.notices().any(|n| n.note == path), "{path}");
-        let trace = std::fs::read_to_string(&file).unwrap();
-        for part in ["frame", "frame: plan", "take news", "engine: command"] {
-            assert!(trace.contains(&format!("{{\"name\":\"{part}\"")), "{part}");
-        }
-        // It may be sent to somebody.
-        assert!(!trace.contains(".jpg") && !trace.contains("photos/"));
-        assert!(file.with_extension("txt").exists());
-    }
-}
-
-#[test]
-fn the_debug_overlay_measures_only_while_it_is_on() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    // The photos drift otherwise, and so do the pixels around them.
-    test.tap_control(Mouse, SETTINGS);
-    test.tap_control(Mouse, MOTION);
-    test.tap_control(Mouse, CLOSE);
-    let plain = test.pixels();
-    assert_eq!(test.shared.measurements(), None);
-    assert_eq!(test.viewer.overlay_rect(), None);
-
-    test.input(Input::Key(Key::Debug));
-    assert!(test.shared.is_measuring());
-    test.until("two measurements", |t| !t.shared.is_measuring());
-    test.rest();
-    // In the lower left corner, but clear of the line with the photo's text.
-    let rect = test.viewer.overlay_rect().unwrap();
-    assert_eq!(rect.x, 12.0);
-    assert!(rect.y > 60.0 && rect.x + rect.w < 400.0, "{rect:?}");
-    assert_eq!(rect.y + rect.h, 600.0 - 12.0 - 40.0 - 12.0);
-    let line = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
-    let pixel = |all: &[u32], x: f32, y: f32| all[y as usize * line + x as usize];
-    let with = test.pixels();
-    let [x, y] = rect.center();
-    for at in [[rect.x + 5.0, rect.y + 20.0], [x, rect.y + rect.h - 3.0]] {
-        let [before, after] = [&plain, &with].map(|all| pixel(all, at[0], at[1]));
-        assert_ne!(before, after, "nothing drawn at {at:?}");
-    }
-    assert_eq!(pixel(&plain, 790.0, 590.0), pixel(&with, 790.0, 590.0));
-
-    // It asks for no frames, and does not keep the pointer from the photos.
-    assert!(!test.frame());
-    let before = test.viewer.view();
-    test.input(Input::Wheel([x, y], 1.0));
-    test.rest();
-    assert!(test.viewer.view().zoom > before.zoom);
-    test.input(Input::Down(Mouse, 7, [x, y]));
-    test.input(Input::Move(Mouse, 7, [x + 40.0, y]));
-    assert_ne!(test.viewer.view().x, before.x);
-    test.input(Input::Up(Mouse, 7, [x + 40.0, y]));
-    test.rest();
-
-    // Nor does it measure while no window can be seen.
-    test.shared.set_hidden(true);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_millis(1500) {
-        test.frame();
-    }
-    assert_eq!(test.shared.measurements(), Some(0));
-    test.shared.set_hidden(false);
-    test.until("measuring again", |t| !t.shared.is_measuring());
-
-    // The same key turns it off, and then nothing is measured any more.
-    test.input(Input::Key(Key::Debug));
-    test.frame();
-    assert_eq!(test.shared.measurements(), None);
-    assert_eq!(test.viewer.overlay_rect(), None);
-
-    // The switch in the settings does the same, for those without a keyboard.
-    for kind in [Touch, Mouse] {
-        test.tap_control(kind, SETTINGS);
-        // It is at the end of the panel, which is taller than the window.
-        test.input(Input::Wheel([700.0, 300.0], -100.0));
-        test.rest();
-        test.tap_control(kind, OVERLAY);
-        assert!(test.shared.measurements().is_some(), "{kind:?}");
-        test.tap_control(kind, OVERLAY);
-        assert_eq!(test.shared.measurements(), None);
-        test.tap_control(kind, CLOSE);
-    }
-}
-
-#[test]
-fn controls_stay_clear_of_what_a_phone_covers() {
-    let Some(mut test) = Test::new() else { return };
-    let insets = [30.0, 90.0, 20.0, 40.0];
-    test.viewer.set_insets(insets);
-    test.viewer
-        .set_tabs(&["Library", "Rome", "Oslo", "Paris"], 2);
-    test.shared.report_problem("The disk is full");
-    test.rest();
-    let [w, h] = SIZE.map(|side| side as f32);
-    let check = |test: &Test, ids: &[u64]| {
-        for id in ids {
-            let rect = test.viewer.target_rect(*id);
-            let r = rect.unwrap_or_else(|| panic!("control {id} is not there"));
-            let inside = r.x >= insets[0] && r.y >= insets[1];
-            let inside = inside && r.x + r.w <= w - insets[2] && r.y + r.h <= h - insets[3];
-            assert!(inside, "{id}: {r:?}");
-        }
-    };
-    check(
-        &test,
-        &[900, 901, 902, TABS, TABS + 2, CLOSE_TAB, test.card()],
-    );
-    let free = |at: &Point| at[0] < 380.0 && (200.0..420.0).contains(&at[1]);
-    let mut places = (0..9).map(|i| test.viewer.photo_position(i));
-    let at = places.find(free).expect("a photo beside all controls");
-    test.menu(Touch, at);
-    check(&test, &[MENU_PHOTO, GROUP_TAB, ASSIGN_GROUP]);
-    test.tap_control(Touch, ASSIGN_PHOTO);
-    check(&test, &[PICKER_KEYS, PICKER_KEYS + 38]);
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-    test.tap_control(Touch, SETTINGS);
-    test.input(Input::Wheel([600.0, 300.0], -7.0));
-    test.rest();
-    check(&test, &[CLOSE, MOTION]);
-}
-
 /// Identifiers from welcome.rs and bring.rs.
 pub(crate) const WELCOME_FOLDER: u64 = 903;
 pub(crate) const WELCOME_IMPORT: u64 = 905;
-pub(crate) const WELCOME_DONE: u64 = 906;
 pub(crate) const WELCOME_LIGHTROOM: u64 = 907;
-pub(crate) const SETUP: u64 = 33;
 pub(crate) const IMPORT: u64 = 53;
 pub(crate) const BRING_CLOSE: u64 = 3200;
 pub(crate) const REFERENCE: u64 = 3201;
@@ -224,7 +50,7 @@ pub(crate) const PLACE: u64 = 3204;
 
 #[test]
 fn a_new_user_is_welcomed_until_there_is_a_folder() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let gone = |t: &Test, id| t.viewer.target_rect(id).is_none();
@@ -356,7 +182,9 @@ fn a_lightroom_catalog_is_imported_once_or_linked() {
     const ONCE: u64 = 3201;
     const LINK: u64 = 3202;
     const LINKED: u64 = 1 << 22;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let catalog = test.photos.with_file_name("My photos.lrcat");
     let sample = Sample::new(&catalog);
     sample.root(1, &format!("{}/", test.photos.display()), None);
@@ -424,44 +252,6 @@ impl Test {
         let at = self.viewer.photo_position(index);
         self.input(Input::Wheel(at, notches));
     }
-
-    /// An original of one of the photos, as if it had been decoded.
-    pub(crate) fn give(&mut self, index: usize, width: u32, full: bool) {
-        let photo = self.viewer.scene().photo_id(index);
-        let height = width * 2 / 3;
-        self.shared.give_original(Original {
-            key: 0,
-            photo,
-            width,
-            height,
-            orientation: 1,
-            rgba: vec![200; (width * height * 4) as usize],
-            full,
-            substitute: false,
-        });
-    }
-}
-
-#[test]
-fn any_photo_fills_the_window_with_f4_and_with_the_die() {
-    const DIE: u64 = 4313;
-    let Some(mut test) = Test::new() else { return };
-    assert_eq!(test.viewer.focused(), None);
-    let mut seen = std::collections::HashSet::new();
-    let mut before = None;
-    for turn in 0..6 {
-        // Once with F4, once with a finger.
-        match turn % 2 {
-            0 => test.input(Input::Key(Key::Random)),
-            _ => test.tap_control(Touch, DIE),
-        }
-        test.rest();
-        let now = test.viewer.focused();
-        assert!(now.is_some() && now != before, "another one: {now:?}");
-        seen.insert(now);
-        before = now;
-    }
-    assert!(seen.len() > 2, "{seen:?}");
 }
 
 #[test]
@@ -536,4 +326,122 @@ fn another_library_is_opened_from_the_menu_or_when_this_one_is_taken() {
     test.rest();
     test.tap_control(Mouse, RECENT_IN_MENU);
     assert_eq!(test.viewer.take_actions(), [lately]);
+}
+
+#[test]
+fn the_user_chooses_which_versions_to_hear_of() {
+    const UPDATE: u64 = 1767;
+    const TRACKS: u64 = 4350;
+    let Some(mut test) = Test::new() else { return };
+    test.quiet();
+    assert_eq!(test.shared.preferences().track, Track::Release);
+    let alpha = Release {
+        version: "0.4.2-7".into(),
+        file: None,
+        page: Some("https://github.com/a/b/actions/runs/5#artifacts".into()),
+    };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    test.tap_control(Touch, TRACKS + 2);
+    test.rest();
+    assert_eq!(test.shared.preferences().track, Track::Alpha);
+    test.shared.show_update(Update::Found(alpha.clone()));
+    test.rest();
+    assert_eq!(test.titles(), ["Memories 0.4.2-7 is there"]);
+    // Whoever has heard enough of it, or of all later ones, is not told again. The settings
+    // still have it.
+    const PASSED: u64 = 4353;
+    const UPDATES: u64 = 1766;
+    for control in [PASSED, UPDATES] {
+        test.tap_control(Touch, control);
+        // Another track takes the notice away.
+        test.tap_control(Touch, TRACKS);
+        test.tap_control(Touch, TRACKS + 2);
+        test.shared.show_update(Update::Found(alpha.clone()));
+        test.rest();
+        assert_eq!(test.titles(), [""; 0]);
+        test.tap_control(Touch, control);
+    }
+    test.shared.show_update(Update::Found(alpha.clone()));
+    test.rest();
+    assert_eq!(test.titles(), ["Memories 0.4.2-7 is there"]);
+    // GitHub only gives it to those who are signed in, so the browser fetches it.
+    test.tap_control(Touch, UPDATE);
+    let page = alpha.page.clone().unwrap();
+    assert_eq!(test.viewer.take_actions(), [Action::OpenPage(page)]);
+    // Then not any more: it is no beta.
+    test.tap_control(Mouse, TRACKS + 1);
+    test.rest();
+    assert_eq!(test.shared.preferences().track, Track::Beta);
+    assert_eq!(test.titles(), [""; 0]);
+}
+
+#[test]
+fn settings_are_found_by_typing() {
+    // Identifiers from panel.rs: something from each kind of settings, and the text box.
+    const MOTION: u64 = 25;
+    const NOTICES: u64 = 49;
+    const BACK_UP: u64 = 70;
+    const EXPORT_SIZE: u64 = 86;
+    const LIBRARY_TAB: u64 = 82;
+    const FIELD: u64 = 4960;
+    const EMPTY: u64 = 4961;
+    let Some(mut test) = Test::new() else { return };
+    test.input(Input::Key(Key::Settings));
+    test.rest();
+    let kinds = |t: &Test| [MOTION, NOTICES, BACK_UP, EXPORT_SIZE].map(|id| t.there(id));
+    assert_eq!(kinds(&test), [true, false, false, false]);
+    // Signs that are no words stay shortcuts until something was typed.
+    assert!(test.viewer.takes_text("b") && !test.viewer.takes_text("+"));
+
+    // It does not matter which kind of settings was open, and capital letters neither.
+    test.input(Input::Text("Back".into()));
+    test.input(Input::Text("up".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, true, false]);
+    // All words have to be there.
+    test.input(Input::Text(" longest".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false; 4]);
+    test.input(Input::Key(Key::EraseWord));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, true, false]);
+    test.input(Input::Key(Key::SelectAll));
+    test.input(Input::Paste("longest side".into()));
+    test.rest();
+    assert_eq!(kinds(&test), [false, false, false, true]);
+    // The sorting of photos has the same letters, and did not get them.
+    assert!(test.viewer.chosen().is_empty() && test.viewer.sorting().is_none());
+
+    // What is found can be used, and by its own name too.
+    test.tap_control(Touch, EMPTY);
+    test.rest();
+    assert_eq!(kinds(&test), [true, false, false, false]);
+    test.input(Input::Text("notifications".into()));
+    test.rest();
+    assert!(test.shared.preferences().notices);
+    test.tap_control(Touch, NOTICES);
+    assert!(!test.shared.preferences().notices);
+
+    // Another text box takes the letters while it is open.
+    test.input(Input::Key(Key::Search));
+    test.rest();
+    test.input(Input::Text("backup".into()));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(BACK_UP));
+
+    // Escape first goes back to all settings, and then closes them.
+    if !test.there(FIELD) {
+        test.input(Input::Key(Key::Settings));
+        test.rest();
+    }
+    test.input(Input::Text("export".into()));
+    test.rest();
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(test.there(FIELD) && test.there(LIBRARY_TAB) && !test.there(EMPTY));
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    assert!(!test.there(FIELD) && !test.viewer.wants_text());
 }

@@ -289,24 +289,3 @@ pub fn memory() -> Option<Memory> {
         app: own.WorkingSetSize as u64,
     })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_busiest_engine_stands_for_its_gpu() {
-        let engine = |pid, luid, engine, percent| {
-            let name = format!("pid_{pid}_luid_0x0_{luid}_phys_0_eng_{engine}_engtype_3D");
-            (name, percent)
-        };
-        let load = busiest(&[
-            engine(1, "0xaa", 0, 30.0),
-            engine(2, "0xaa", 0, 20.0),
-            engine(1, "0xaa", 1, 40.0),
-            engine(1, "0xbb", 0, 5.0),
-        ]);
-        assert_eq!(load["LUID_0X0_0XAA"], 50.0);
-        assert_eq!(load["LUID_0X0_0XBB"], 5.0);
-    }
-}

@@ -10,9 +10,11 @@ Nothing has to be configured, and no keys are needed. The first build downloads 
 | Trying a change on your computer | `cargo run --profile quick -p memories-app` | none | `target/quick/memories` |
 | Errors with details, live shaders | `cargo run -p memories-app` | none | `target/debug/memories` |
 | Measuring speed | `cargo run --release -p memories-app` | none | `target/release/memories` |
-| Windows, built by GitHub | push to a branch `dev/...`, workflow "Dev build" | none | "Artifacts" of the run |
-| All systems, built by GitHub | open a pull request | all, beside the builds | "Artifacts" of the run |
-| A release | merge into `main` | all, before the release | GitHub release |
+| Alpha, built by GitHub | push to any branch | none | "Artifacts" of the run, for a week |
+| Beta | push to `beta/...` | none | pre-release |
+| Release | the owner merges a pull request from `beta/...` into `main` | all, and they have to pass | GitHub release |
+
+How a change becomes a release: `releasing.md`.
 
 `cargo build` and `cargo run` never run tests; only `cargo test` does. The wait of ten minutes and more is that of a release on GitHub. The first `quick` build takes as long as any other, because it compiles all dependencies. After that an edit takes seconds, where `--release` optimizes everything together again. Measured times are in `development.md`, "Without waiting for the tests".
 
@@ -97,10 +99,10 @@ Sign the `.ipa` with your own Apple account to install it, for example with Side
 ```
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+packaging/test.sh   # all tests; `cargo test` does the same, but slower
 ```
 
-CI runs the same (`.github/workflows/ci.yml`). Tests that need a GPU skip if there is none.
+For a release GitHub runs the same (`.github/workflows/tests.yml`). Tests that need a GPU skip if there is none.
 
 Then try the app with photos made for the purpose. In PowerShell, write `$env:TEMP\photos` instead of `/tmp/photos`, and so on.
 
@@ -110,7 +112,7 @@ cargo run --release -p memories-app -- --data-dir /tmp/library /tmp/photos
 ```
 
 ## Without building
-Every merge into `main` publishes a release for all systems, named "Memories v0.2.3" and so on. The first number is 0 while the program is a beta, and 1 will be the first real release. The second is changed by hand in `Cargo.toml` when there is much that is new. The third counts the releases since then, and GitHub makes it. The format of the catalog has a number of its own, in the settings and in the notes of each release: a program upgrades catalogs with an older one, but cannot open newer ones. The settings show the number. A build of your own says where it stands: `0.2.6+25 (da71219)` is 25 commits after release 0.2.6, and the last of them is `da71219`. It is made by `crates/app/build.rs` from the tags; `git fetch --tags` gets those of newer releases. Runs of pull requests and of "Dev build" keep their builds at the bottom of the page, under "Artifacts".
+Releases and betas are on the releases page of GitHub, for all systems. What their numbers mean is in `releasing.md`. The format of the catalog has a number of its own, in the settings and in the notes of each release: a program upgrades catalogs with an older one, but cannot open newer ones. The settings show the number. A build of your own says where it stands: `0.2.6+25 (da71219)` is 25 commits after release 0.2.6, and the last of them is `da71219`. It is made by `crates/app/build.rs` from the tags; `git fetch --tags` gets those of newer releases. Runs for pull requests and alphas keep their builds at the bottom of the page, under "Artifacts".
 
 ## Where the app keeps its data
 | System | Folder |

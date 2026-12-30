@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::Arc;
 use std::sync::OnceLock;
 use winit::dpi::{LogicalSize, PhysicalSize};
-use winit::platform::android::activity::AndroidApp;
+use winit::platform::android::activity::{AndroidApp, WindowManagerFlags};
 use winit::window::{Window, WindowAttributes};
 
 pub const ONE_WINDOW: bool = true;
@@ -40,22 +40,27 @@ pub fn ask_for_cards() -> bool {
     if ASKED.swap(true, Relaxed) {
         return false;
     }
+    let page = "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION";
+    start_activity(page, "package:app.memories")
+}
+
+/// Asks the system for a program that does this with that address.
+fn start_activity(action: &str, address: &str) -> bool {
     let opened = with_activity(|env, activity| {
-        let package: JString = env.new_string("package:app.memories")?;
-        let package = env
+        let address: JString = env.new_string(address)?;
+        let address = env
             .call_static_method(
                 jni_str!("android/net/Uri"),
                 jni_str!("parse"),
                 jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
-                &[JValue::Object(&package)],
+                &[JValue::Object(&address)],
             )?
             .l()?;
-        let page: JString =
-            env.new_string("android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION")?;
+        let action: JString = env.new_string(action)?;
         let intent = env.new_object(
             jni_str!("android/content/Intent"),
             jni_sig!("(Ljava/lang/String;Landroid/net/Uri;)V"),
-            &[JValue::Object(&page), JValue::Object(&package)],
+            &[JValue::Object(&action), JValue::Object(&address)],
         )?;
         env.call_method(
             activity,
@@ -244,6 +249,7 @@ fn android_main(app: AndroidApp) {
     if APP.set(app).is_err() {
         std::process::exit(0);
     }
+    clear_up_package();
     let result = match data_dir {
         Some(dir) => {
             let library = crate::window::Library {
@@ -372,6 +378,200 @@ fn content_insets(window: &Window) -> [f32; 4] {
 /// Other apps cannot be asked yet.
 pub fn open_file(_: &std::path::Path) {}
 
+/// In the browser, which also downloads files.
+pub fn open_page(address: &str) {
+    if !start_activity("android.intent.action.VIEW", address) {
+        memories_log::warn!("no program opens pages");
+    }
+}
+
+/// Where a new version is downloaded to.
+pub fn package() -> Option<PathBuf> {
+    Some(app()?.internal_data_path()?.join("update.apk"))
+}
+
+/// Has the address of the package that the system was given, to take it away again.
+fn package_note() -> Option<PathBuf> {
+    Some(package()?.with_extension("address"))
+}
+
+/// Lets the system install what is at [`package`]. It asks the user, and ends this program.
+/// Copying takes a moment, so not on the thread of the window.
+pub fn install_package() {
+    std::thread::spawn(|| {
+        // Before Android 10 a program without Java code has no way to hand a file over.
+        let handed = AndroidApp::sdk_version() >= 29 && hand_over().is_some();
+        if !handed {
+            memories_log::warn!("the new version cannot be handed to Android");
+            open_page("https://github.com/SilentMystification/Memories/releases");
+        }
+    });
+}
+
+/// Puts the package among the downloads, where the system can read it, and opens it there.
+fn hand_over() -> Option<()> {
+    use std::os::fd::FromRawFd;
+    forget_package();
+    const KIND: &str = "application/vnd.android.package-archive";
+    let (address, file) = with_activity(|env, activity| {
+        let resolver = resolver(env, activity)?;
+        let values = env.new_object(
+            jni_str!("android/content/ContentValues"),
+            jni_sig!("()V"),
+            &[],
+        )?;
+        for (name, value) in [
+            ("_display_name", "Memories update.apk"),
+            ("mime_type", KIND),
+        ] {
+            let (name, value): (JString, JString) = (env.new_string(name)?, env.new_string(value)?);
+            env.call_method(
+                &values,
+                jni_str!("put"),
+                jni_sig!("(Ljava/lang/String;Ljava/lang/String;)V"),
+                &[JValue::Object(&name), JValue::Object(&value)],
+            )?;
+        }
+        let downloads = parse_address(env, "content://media/external/downloads")?;
+        let address = env
+            .call_method(
+                &resolver,
+                jni_str!("insert"),
+                jni_sig!("(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;"),
+                &[JValue::Object(&downloads), JValue::Object(&values)],
+            )?
+            .l()?;
+        if address.is_null() {
+            return Ok(None);
+        }
+        let mode: JString = env.new_string("w")?;
+        let file = env
+            .call_method(
+                &resolver,
+                jni_str!("openFileDescriptor"),
+                jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;"),
+                &[JValue::Object(&address), JValue::Object(&mode)],
+            )?
+            .l()?;
+        if file.is_null() {
+            return Ok(None);
+        }
+        let file = env
+            .call_method(&file, jni_str!("detachFd"), jni_sig!("()I"), &[])?
+            .i()?;
+        let text = env
+            .call_method(
+                &address,
+                jni_str!("toString"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        let text = env.cast_local::<JString>(text)?.try_to_string(env)?;
+        Ok(Some((text, file)))
+    })??;
+    let copied = || -> std::io::Result<()> {
+        // SAFETY: the system has just given it away, and nobody else closes it.
+        let mut to = unsafe { std::fs::File::from_raw_fd(file) };
+        let none = || std::io::Error::other("no folder");
+        std::fs::write(package_note().ok_or_else(none)?, &address)?;
+        let mut from = std::fs::File::open(package().ok_or_else(none)?)?;
+        std::io::copy(&mut from, &mut to)?;
+        to.sync_all()
+    };
+    if let Err(error) = copied() {
+        memories_log::error!("the new version cannot be copied: {error}");
+        return None;
+    }
+    with_activity(|env, activity| {
+        let address = parse_address(env, &address)?;
+        let action: JString = env.new_string("android.intent.action.VIEW")?;
+        let kind: JString = env.new_string(KIND)?;
+        let intent = env.new_object(
+            jni_str!("android/content/Intent"),
+            jni_sig!("(Ljava/lang/String;)V"),
+            &[JValue::Object(&action)],
+        )?;
+        env.call_method(
+            &intent,
+            jni_str!("setDataAndType"),
+            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;"),
+            &[JValue::Object(&address), JValue::Object(&kind)],
+        )?;
+        // FLAG_GRANT_READ_URI_PERMISSION: whoever installs it may read this one file.
+        env.call_method(
+            &intent,
+            jni_str!("addFlags"),
+            jni_sig!("(I)Landroid/content/Intent;"),
+            &[JValue::Int(1)],
+        )?;
+        env.call_method(
+            activity,
+            jni_str!("startActivity"),
+            jni_sig!("(Landroid/content/Intent;)V"),
+            &[JValue::Object(&intent)],
+        )?;
+        Ok(())
+    })
+}
+
+/// Takes away the package that was handed over, which is only needed until it is installed.
+/// Nothing but that: its address is that of a file which this program has made.
+fn forget_package() {
+    let Some(note) = package_note() else { return };
+    let Ok(address) = std::fs::read_to_string(&note) else {
+        return;
+    };
+    let _ = std::fs::remove_file(&note);
+    with_activity(|env, activity| {
+        let resolver = resolver(env, activity)?;
+        let address = parse_address(env, &address)?;
+        let none = JObject::null();
+        env.call_method(
+            &resolver,
+            jni_str!("delete"),
+            jni_sig!("(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I"),
+            &[
+                JValue::Object(&address),
+                JValue::Object(&none),
+                JValue::Object(&none),
+            ],
+        )?;
+        Ok(())
+    });
+}
+
+/// At the start: what the last update has left.
+fn clear_up_package() {
+    std::thread::spawn(|| {
+        forget_package();
+        if let Some(file) = package() {
+            let _ = std::fs::remove_file(file);
+        }
+    });
+}
+
+fn resolver<'a>(env: &mut Env<'a>, activity: &JObject) -> Result<JObject<'a>, jni::errors::Error> {
+    env.call_method(
+        activity,
+        jni_str!("getContentResolver"),
+        jni_sig!("()Landroid/content/ContentResolver;"),
+        &[],
+    )?
+    .l()
+}
+
+fn parse_address<'a>(env: &mut Env<'a>, address: &str) -> Result<JObject<'a>, jni::errors::Error> {
+    let address: JString = env.new_string(address)?;
+    env.call_static_method(
+        jni_str!("android/net/Uri"),
+        jni_str!("parse"),
+        jni_sig!("(Ljava/lang/String;)Landroid/net/Uri;"),
+        &[JValue::Object(&address)],
+    )?
+    .l()
+}
+
 /// The menu does not offer it here.
 pub fn show_file(_: &std::path::Path) {}
 
@@ -406,6 +606,61 @@ pub fn copy(text: String) -> Result<(), String> {
         Ok(())
     });
     copied.ok_or_else(|| "Android refused".into())
+}
+
+/// The text that was copied last, here or in another app.
+pub fn paste() -> Result<String, String> {
+    let pasted = with_activity(|env, activity| {
+        let service: JString = env.new_string("clipboard")?;
+        let clipboard = env
+            .call_method(
+                activity,
+                jni_str!("getSystemService"),
+                jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
+                &[JValue::Object(&service)],
+            )?
+            .l()?;
+        let clip = env
+            .call_method(
+                &clipboard,
+                jni_str!("getPrimaryClip"),
+                jni_sig!("()Landroid/content/ClipData;"),
+                &[],
+            )?
+            .l()?;
+        if clip.is_null() {
+            return Ok(String::new());
+        }
+        let item = env
+            .call_method(
+                &clip,
+                jni_str!("getItemAt"),
+                jni_sig!("(I)Landroid/content/ClipData$Item;"),
+                &[JValue::Int(0)],
+            )?
+            .l()?;
+        let text = env
+            .call_method(
+                &item,
+                jni_str!("coerceToText"),
+                jni_sig!("(Landroid/content/Context;)Ljava/lang/CharSequence;"),
+                &[JValue::Object(activity)],
+            )?
+            .l()?;
+        if text.is_null() {
+            return Ok(String::new());
+        }
+        let text = env
+            .call_method(
+                &text,
+                jni_str!("toString"),
+                jni_sig!("()Ljava/lang/String;"),
+                &[],
+            )?
+            .l()?;
+        env.cast_local::<JString>(text)?.try_to_string(env)
+    });
+    pasted.ok_or_else(|| "Android refused".into())
 }
 
 pub fn copy_files(_: &[std::path::PathBuf]) -> Result<(), String> {
@@ -519,5 +774,15 @@ pub fn album() -> Option<Arc<dyn Album>> {
 /// Call before looking for a GPU.
 pub fn prepare_gpu() {}
 
-/// The app is in front then, and Android keeps the screen on only for a while.
-pub fn keep_awake(_: bool) {}
+/// Asks the system not to switch the screen off, or lets it again. It counts only while the
+/// app is in front, and needs no permission.
+pub fn keep_awake(on: bool) {
+    if let Some(app) = app() {
+        let (flag, none) = (
+            WindowManagerFlags::KEEP_SCREEN_ON,
+            WindowManagerFlags::empty(),
+        );
+        let (add, remove) = if on { (flag, none) } else { (none, flag) };
+        app.set_window_flags(add, remove);
+    }
+}

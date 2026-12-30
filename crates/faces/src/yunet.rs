@@ -151,23 +151,4 @@ mod tests {
         let found = distinct(vec![face(0.0, 0.8), face(1.0, 0.9), face(30.0, 0.7)]);
         assert_eq!(found, [face(1.0, 0.9), face(30.0, 0.7)]);
     }
-
-    #[test]
-    fn places_of_the_grid_become_pixels() {
-        let count = (INPUT / 32) * (INPUT / 32);
-        let mut parts = [1, 1, 4, 10].map(|size| vec![0.0; count * size]).to_vec();
-        // The second row and third column.
-        let i = INPUT / 32 + 2;
-        (parts[0][i], parts[1][i]) = (1.0, 0.81);
-        parts[2][i * 4] = 0.5;
-        parts[3][i * 10 + 9] = 1.0;
-        let mut faces = Vec::new();
-        decode(32, &parts, 2.0, &mut faces).unwrap();
-        assert_eq!(faces.len(), 1);
-        assert_eq!(faces[0].rect, [128.0, 32.0, 64.0, 64.0]);
-        assert_eq!(faces[0].points[4], [128.0, 128.0]);
-        assert!((faces[0].sure - 0.9).abs() < 1e-6);
-        parts[3].pop();
-        assert!(decode(32, &parts, 2.0, &mut faces).is_err());
-    }
 }

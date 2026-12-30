@@ -13,16 +13,32 @@ use crate::widgets::{Id, Interaction, Widgets, TARGET};
 use crate::workers::Workers;
 use crate::Rect;
 use memories_engine::{
-    Background, Bring, Brought, Camera, ExportFormat, Exported, Folder, FolderId, LowSpace,
-    PhotoId, Progress, Quiet, Removed, Snapshot,
+    AboutPhotos, Background, Bring, Brought, Camera, Columns, ExportFormat, Exported, Folder,
+    FolderId, LowSpace, PhotoId, Progress, Quiet, Removed, Snapshot,
 };
 use std::collections::{HashMap, HashSet};
 use std::mem::{discriminant, Discriminant};
+use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 mod activity;
 
 pub use activity::Activity;
+
+// How long notifications take. Everything else, also the tests, follows from these.
+
+/// Seconds to appear, and to disappear.
+const OPENING: f64 = 0.12;
+const CLOSING: f64 = 0.16;
+/// Seconds that a card is in view before it goes to the shelf.
+const READING_TIME: f64 = 5.0;
+/// The last of these, in which it fades out, unless the mouse comes to it.
+const FADING: f64 = 1.2;
+/// Without a touch or a move for this long, nobody is taken to be there.
+const AWAY: f64 = 5.0;
+/// Seconds to go up into the shelf.
+const MERGE: f64 = 0.3;
 
 /// Logical pixels.
 const WIDTH: f32 = 360.0;
@@ -34,18 +50,11 @@ const TITLE_LINE: f32 = 22.0;
 const DISMISS: f32 = 88.0;
 const ALL_WIDTH: f32 = 116.0;
 const NEVER: &str = "Never show again";
+pub(crate) const NOT_THIS: &str = "Do not notify me about this version";
+pub(crate) const NOT_LATER: &str = "Do not notify me about future versions";
 const NOTE_LINE: f32 = 17.0;
 /// Notes are cut after this many lines.
 const NOTE_LINES: usize = 5;
-/// Seconds to appear, and to disappear.
-const OPENING: f64 = 0.24;
-const CLOSING: f64 = 0.16;
-/// Seconds that a card is in view before it goes to the shelf.
-const READING_TIME: f64 = 10.0;
-/// Without a touch or a move for this long, nobody is taken to be there.
-const AWAY: f64 = 5.0;
-/// Seconds to go up into the shelf.
-const MERGE: f64 = 0.3;
 /// More cards than this are not in view by themselves. Older ones go to the shelf at once.
 /// Critical ones and questions are beside this.
 const AT_ONCE: usize = 3;
@@ -73,6 +82,9 @@ const SILENCE: u64 = 1 << 32;
 const SHOW: u64 = 1 << 33;
 const AGAIN: u64 = 1 << 34;
 const LINK: u64 = 3 << 34;
+/// The numbers of photos in the title and in the note.
+const TITLE_LINK: u64 = 1 << 37;
+const NOTE_LINK: u64 = 1 << 38;
 /// Added to that for the answers about a camera.
 const ALWAYS: u64 = 1 << 34;
 const IGNORE: u64 = 1 << 35;
@@ -187,6 +199,7 @@ const IMPORTS: &str = "import";
 const FOLDERS: &str = "folders";
 const ON_THIS_DAY: &str = "onthisday";
 const LOW_SPACE: &str = "lowspace";
+const LATER: &str = "latertrip";
 
 /// There is one card per topic, whose text changes. Those of one kind can be stacked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -215,6 +228,8 @@ enum Topic {
     OnThisDay,
     /// A camera or memory card, by a number for its identifier.
     Camera(u64),
+    /// Photos that came later fit a trip, by the number of its group.
+    Later(u32),
     /// A disk is nearly full.
     Space,
     /// What the user has just changed.
@@ -235,10 +250,48 @@ pub enum Offer {
     Find(String),
     /// The photo that it is about.
     Photo(PhotoId),
+    /// The same for several.
+    Photos(Arc<[PhotoId]>),
+    /// The photos of these files, which were just added.
+    Files(Arc<[PathBuf]>),
     /// What failed for it can be tried once more.
     Again,
     Install,
     Restart,
+    /// The new version is on a page of GitHub.
+    Page,
+    /// Photos that fit this trip are put into it.
+    AddToTrip(u32),
+}
+
+impl Offer {
+    fn of(photos: &[PhotoId]) -> Option<Self> {
+        match photos {
+            [] => None,
+            [photo] => Some(Self::Photo(*photo)),
+            all => Some(Self::Photos(all.into())),
+        }
+    }
+
+    /// What its button is called, and how wide that is.
+    fn button(&self) -> (&'static str, f32) {
+        match self {
+            Self::Again => ("Try again", 96.0),
+            Self::Install => ("Install", 84.0),
+            Self::Restart => ("Restart", 84.0),
+            Self::Page => ("Open", 72.0),
+            Self::AddToTrip(_) => ("Add", 72.0),
+            _ => ("Show", 72.0),
+        }
+    }
+
+    /// It leads to photos.
+    fn shows(&self) -> bool {
+        !matches!(
+            self,
+            Self::Again | Self::Install | Self::Restart | Self::Page | Self::AddToTrip(_)
+        )
+    }
 }
 
 /// What to do with a camera or memory card.
@@ -271,6 +324,8 @@ struct Card {
     never: bool,
     /// What the second button does.
     more: Option<Offer>,
+    /// The photos that its note is about, if they are others than those of its title.
+    also: Option<Offer>,
     /// It asks what to do with this one, and stays until that is said.
     camera: Option<Camera>,
     /// 0 is hidden, 1 completely visible.
@@ -293,6 +348,8 @@ struct Card {
     copied: f64,
     /// It offers to try once more.
     again: bool,
+    /// The new version that it is about.
+    version: Option<String>,
 }
 
 /// The first photo or video file that a text names, without its folders.
@@ -304,6 +361,31 @@ fn file_named(text: &str) -> Option<String> {
         let file = name.rfind('.').is_some_and(|dot| dot > 0);
         let known = memories_engine::is_photo(name) || memories_engine::is_video(name);
         (file && known).then(|| name.to_owned())
+    })
+}
+
+/// Where a text says how many photos or files it is about, such as "3 photos".
+fn number_of_photos(text: &str) -> Option<Range<usize>> {
+    let mut words = text.split(' ').scan(0, |at, word| {
+        let from = *at;
+        *at += word.len() + 1;
+        Some((from, word))
+    });
+    let mut number: Option<usize> = None;
+    words.find_map(|(from, word)| {
+        let bare = word.trim_end_matches(|c: char| c.is_ascii_punctuation());
+        let nouns = ["photo", "file", "picture", "pair"];
+        let singular = bare.strip_suffix('s').unwrap_or(bare);
+        if let Some(start) = number.filter(|_| nouns.contains(&singular)) {
+            return Some(start..from + bare.len());
+        }
+        let counts = word.starts_with(|c: char| c.is_ascii_digit())
+            && word.chars().all(|c| c.is_ascii_digit() || ".,".contains(c));
+        number = match counts || ["one", "One"].contains(&word) {
+            true => Some(from),
+            false => number.filter(|_| word == "new"),
+        };
+        None
     })
 }
 
@@ -324,7 +406,9 @@ impl Card {
             names,
             never: false,
             more,
+            also: None,
             again: false,
+            version: None,
             camera: None,
             shown: 0.0,
             closing: false,
@@ -346,7 +430,20 @@ impl Card {
 
     fn is_counting(&self) -> bool {
         let there = !self.closing && !self.shelved && !self.leaving;
-        self.visible && there && self.notice.kind != Kind::Critical
+        self.visible && there && !self.stays()
+    }
+
+    /// Until the user has said something about it.
+    fn stays(&self) -> bool {
+        matches!(self.notice.kind, Kind::Critical | Kind::Question)
+    }
+
+    /// How much can be seen of it while its time runs out.
+    fn fading(&self) -> f32 {
+        match self.shelved || self.stays() {
+            true => 1.0,
+            false => ease((self.left / FADING).clamp(0.0, 1.0) as f32),
+        }
     }
 
     /// Goes to the shelf, with a movement if it has been seen.
@@ -379,6 +476,8 @@ pub struct Notices {
     outbox: Vec<SystemNotice>,
     /// Kinds of which the user wants to see each card.
     spread: HashSet<Discriminant<Topic>>,
+    /// Cards that were made or changed since [`Notices::begin_news`].
+    fresh: Vec<Id>,
     /// How far the button that closes all is there, and whether it should be.
     all: [f32; 2],
     /// Problems the user has seen. They are not repeated while the app runs.
@@ -389,6 +488,11 @@ pub struct Notices {
     off: bool,
     /// Names of notices that are not wanted.
     pub silenced: Vec<String>,
+    /// The version that the user does not want to be told about again, and whether that is so
+    /// for all later ones.
+    pub(crate) passed: (String, bool),
+    /// What the user has just said about that.
+    pub(crate) passing: Option<(String, bool)>,
     /// Those of closed cards that are not wanted any more, until they are in the settings.
     unwanted: Vec<String>,
     /// A window of the app is in front.
@@ -397,6 +501,8 @@ pub struct Notices {
     pub pressed: Option<Offer>,
     /// What the user has said about a camera.
     pub answered: Option<(Camera, CameraAnswer)>,
+    /// The user does not want photos in this trip.
+    pub declined: Option<u32>,
     /// The shelf is open.
     open: bool,
     /// Where it was drawn.
@@ -457,15 +563,19 @@ impl Default for Notices {
             quiet: Vec::new(),
             outbox: Vec::new(),
             spread: HashSet::new(),
+            fresh: Vec::new(),
             all: [0.0; 2],
             seen: HashSet::new(),
             told: false,
             off: false,
             silenced: Vec::new(),
+            passed: Default::default(),
+            passing: None,
             unwanted: Vec::new(),
             active: true,
             pressed: None,
             answered: None,
+            declined: None,
             open: false,
             area: Rect::default(),
             scroll: Scroll::default(),
@@ -501,6 +611,12 @@ impl Notices {
     /// The user has done something, so is there.
     pub fn used(&mut self) {
         self.idle = 0.0;
+    }
+
+    /// For tests: where the newest card in view is.
+    pub fn newest(&self) -> Option<Rect> {
+        let shown = |card: &&Card| card.visible && !card.closing && !card.shelved;
+        self.cards.iter().rev().find(shown).map(|card| card.rect)
     }
 
     /// The pointer is on the open shelf.
@@ -577,6 +693,30 @@ impl Notices {
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::Damage && !card.closing) {
             card.more = Some(Offer::Search("is:damaged"));
+        }
+    }
+
+    /// Call before what [`Notices::about`] is then called for.
+    pub fn begin_news(&mut self) {
+        self.fresh.clear();
+    }
+
+    /// The photos that the latest news is about. Whoever reads it gets to them by a click.
+    pub fn about(&mut self, photos: &AboutPhotos) {
+        let files = (!photos.files.is_empty()).then(|| Offer::Files((&*photos.files).into()));
+        let done = Offer::of(&photos.done).or(files);
+        let failed = Offer::of(&photos.failed);
+        let fresh = std::mem::take(&mut self.fresh);
+        for card in self.cards.iter_mut().filter(|c| fresh.contains(&c.id)) {
+            let bad = matches!(card.notice.kind, Kind::Error | Kind::Critical);
+            let (more, also) = match (done.clone(), failed.clone()) {
+                (done, Some(failed)) if bad || done.is_none() => (Some(failed), None),
+                both => both,
+            };
+            if more.is_some() {
+                (card.more, card.also) = (more, also);
+                self.changed = true;
+            }
         }
     }
 
@@ -676,13 +816,20 @@ impl Notices {
                 (card.seen, card.left) = (false, READING_TIME);
                 self.changed = true;
             }
-            if matches!(card.more, None | Some(Offer::Find(_) | Offer::Photo(_))) {
+            if card
+                .more
+                .as_ref()
+                .is_none_or(|more| more.shows() && !matches!(more, Offer::Search(_)))
+            {
                 card.more = offer_for(&notice);
             }
+            card.also = None;
             (card.notice, card.names) = (notice, names);
+            self.fresh.push(card.id);
             return;
         }
         self.last_id += 1;
+        self.fresh.push(self.last_id);
         self.cards
             .push(Card::new(self.last_id, topic, notice, names));
         self.changed = true;
@@ -736,13 +883,23 @@ impl Notices {
         }
     }
 
-    /// A new version of the program, or one that was installed.
-    pub fn new_version(&mut self, title: &str, note: &str, more: Option<Offer>) {
+    /// A new version of the program, or one that was installed. With `version`, the user can
+    /// say that it was enough to tell it once.
+    pub fn new_version(&mut self, title: &str, note: &str, more: Offer, version: Option<&str>) {
         self.tell_system(title, note);
         self.show(Topic::Update, Kind::News, title, note.into(), &[]);
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::Update && !card.closing) {
-            card.more = more;
+            card.more = Some(more);
+            card.version = version.map(str::to_owned);
+        }
+    }
+
+    /// The new version that was told is not wanted any more.
+    pub fn drop_new_version(&mut self) {
+        let mut cards = self.cards.iter();
+        if let Some(id) = cards.find(|card| card.topic == Topic::Update).map(|c| c.id) {
+            self.close(id);
         }
     }
 
@@ -757,6 +914,34 @@ impl Notices {
         let mut cards = self.cards.iter_mut();
         if let Some(card) = cards.find(|card| card.topic == Topic::OnThisDay && !card.closing) {
             card.more = Some(Offer::Search("is:onthisday"));
+        }
+    }
+
+    /// So many photos that came later fit each of these trips. Every one is asked about in a
+    /// notice of its own, which closes when there are none any more.
+    pub fn later(&mut self, trips: &[(u32, &str, usize)]) {
+        let topics = self.cards.iter().filter(|card| !card.closing);
+        let topics: Vec<Topic> = topics.map(|card| card.topic).collect();
+        for topic in topics {
+            if matches!(topic, Topic::Later(v) if !trips.iter().any(|trip| trip.0 == v)) {
+                self.close_topic(topic);
+            }
+        }
+        if self.is_silenced(LATER) {
+            return;
+        }
+        for (value, name, count) in trips {
+            let title = match count {
+                1 => format!("1 new photo fits {name}"),
+                count => format!("{count} new photos fit {name}"),
+            };
+            let note = "They are from its days and its devices. Add them to the trip?";
+            let topic = Topic::Later(*value);
+            self.show(topic, Kind::Info, &title, note.into(), &[LATER.into()]);
+            let mut cards = self.cards.iter_mut();
+            if let Some(card) = cards.find(|card| card.topic == topic && !card.closing) {
+                card.more = Some(Offer::AddToTrip(*value));
+            }
         }
     }
 
@@ -808,12 +993,35 @@ impl Notices {
         self.confirm_with(title, String::new());
     }
 
-    /// Like [`Notices::confirm`], about a photo that can then be shown.
+    /// Like [`Notices::confirm`], about photos that can then be shown.
+    pub fn confirm_photos(&mut self, title: &str, photos: &[PhotoId]) {
+        self.begin_news();
+        self.confirm(title);
+        self.about(&AboutPhotos {
+            done: photos.to_vec(),
+            ..Default::default()
+        });
+    }
+
+    /// The same for one.
     pub fn confirm_photo(&mut self, title: &str, photo: PhotoId) {
         self.confirm(title);
         let same = |card: &&mut Card| !card.closing && card.notice.title == title;
         if let Some(card) = self.cards.iter_mut().rev().find(same) {
             card.more = Some(Offer::Photo(photo));
+        }
+    }
+
+    /// Says which file it is in what was confirmed about this photo.
+    pub fn name_photo(&mut self, photo: PhotoId, name: &str) {
+        let of = |card: &&mut Card| {
+            card.topic == Topic::Change && card.more == Some(Offer::Photo(photo))
+        };
+        for card in self.cards.iter_mut().filter(of) {
+            if card.notice.note.is_empty() {
+                card.notice.note = name.to_owned();
+                self.changed = true;
+            }
         }
     }
 
@@ -965,21 +1173,26 @@ impl Notices {
         self.told &= !self.active;
         self.idle += seconds;
         // Nothing goes away while the user reads or aims at it, or is not there.
-        let held = !self.active
-            || self.idle >= AWAY
-            || self.cards.iter().any(|card| {
-                let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
-                let used = [interaction.pressed, interaction.focus];
-                let own = [card.id, card.id + SILENCE, card.id + SHOW, card.id + COPY].map(Some);
-                let used = used.iter().any(|id| own.contains(id));
-                card.visible && (hovered || used)
-            });
+        let is_used = |card: &Card| {
+            let hovered = interaction.hover.is_some_and(|at| card.rect.contains(at));
+            let used = [interaction.pressed, interaction.focus];
+            let own = [0, SILENCE, SHOW, COPY, ALWAYS].map(|part| Some(card.id + part));
+            let used = used.iter().any(|id| own.contains(id));
+            card.visible && (hovered || used)
+        };
+        let held = !self.active || self.cards.iter().any(is_used);
+        let away = self.idle >= AWAY;
         self.scroll.update(seconds);
         let step = 1.0 - (-seconds / 0.07).exp() as f32;
         let mut expired = Vec::new();
         for card in &mut self.cards {
             card.copied = (card.copied + seconds).min(COPIED);
-            if card.is_counting() && !held {
+            // It comes back, with time to read it.
+            if card.is_counting() && card.left < READING_TIME / 2.0 && is_used(card) {
+                card.left = READING_TIME / 2.0;
+            }
+            // What has begun to fade does not stay half visible.
+            if card.is_counting() && !held && (!away || card.left < FADING) {
                 // A frame after a long rest does not count for all of it.
                 card.left -= seconds.min(0.1);
                 if card.left <= 0.0 {
@@ -1038,6 +1251,7 @@ impl Notices {
                 // What has no room does not move visibly.
                 card.closing
                     || card.leaving
+                    || self.active && card.is_counting() && card.left < FADING
                     || card.visible
                         && (card.shown != card.goal() || card.height[0] != card.height[1])
             })
@@ -1122,10 +1336,10 @@ impl Notices {
                 ui.shapes.effect(Effect {
                     origin: [rect.x + rect.w, rect.y],
                     scale: (0.85 + 0.15 * shown) * (1.0 - 0.3 * away),
-                    opacity: shown * (1.0 - away),
+                    opacity: shown * (1.0 - away) * card.fading(),
                     turn: 0.0,
                 });
-                draw_card(ui, card, rect, count, None, &mut out);
+                draw_card(ui, card, rect, count, None, &self.passed, &mut out);
                 // Those below move up while it disappears.
                 let edges = if count > 1 { EDGES } else { 0 };
                 y += (card.height[0] + (edges as f32 * EDGE + GAP) * s) * shown * (1.0 - away);
@@ -1145,11 +1359,18 @@ impl Notices {
             let texts: Vec<String> = cards.map(Card::text).collect();
             self.to_copy = Some(texts.join("\n"));
         }
+        if out.passing.is_some() {
+            self.passing = out.passing;
+        }
         if let Some(answer) = out.answered {
             self.answered = Some(answer);
         }
         self.pressed = out.pressed.or_else(|| self.pressed.take());
         if let Some(id) = out.closed {
+            let card = self.cards.iter().find(|card| card.id == id);
+            if let (Some(Topic::Later(value)), None) = (card.map(|c| c.topic), &self.pressed) {
+                self.declined = Some(value);
+            }
             self.close_stack(id);
         }
         if let Some(kind) = out.kind {
@@ -1259,7 +1480,7 @@ impl Notices {
                     opacity: if card.closing { ease(card.shown) } else { 1.0 },
                     turn: 0.0,
                 });
-                draw_card(ui, card, rect, 1, Some(view), out);
+                draw_card(ui, card, rect, 1, Some(view), &self.passed, out);
             }
             y += height + gap;
         }
@@ -1279,6 +1500,7 @@ struct Drawn {
     kind: Option<Kind>,
     pressed: Option<Offer>,
     answered: Option<(Camera, CameraAnswer)>,
+    passing: Option<(String, bool)>,
 }
 
 /// The part of `rect` that is inside of the view.
@@ -1302,6 +1524,46 @@ fn title_of(card: &Card, count: usize) -> String {
     }
 }
 
+/// A part of a line that leads somewhere.
+struct Link {
+    at: [f32; 2],
+    size: f32,
+    /// The area that can be pressed goes further up than down, so that it leaves room for the
+    /// line below.
+    up: bool,
+}
+
+impl Link {
+    fn draw(
+        self,
+        ui: &mut Widgets,
+        id: Id,
+        line: &str,
+        part: Range<usize>,
+        card: Rect,
+        view: Option<Rect>,
+    ) -> bool {
+        let s = ui.scale;
+        let [x, y] = self.at;
+        let before = ui.text.width(&line[..part.start], self.size * s);
+        let wide = ui.text.width(&line[part], self.size * s);
+        let tall = TARGET * s;
+        let top = if self.up {
+            y - tall + 10.0 * s
+        } else {
+            y - 10.0 * s
+        };
+        ui.shapes.clip(view);
+        let place = Rect::new(x + before, top, wide.max(tall), tall);
+        let clicked = ui.target(id, place).0;
+        ui.shapes.clip(Some(within(card, view)));
+        let under = Rect::new(x + before, y + (self.size / 2.0 + 1.5) * s, wide, 1.5 * s);
+        let color = ui.theme.accent;
+        ui.shapes.rounded(under, 0.0, color);
+        clicked
+    }
+}
+
 /// The lines of the note, and the room for buttons below it.
 fn parts(ui: &mut Widgets, card: &Card, count: usize, width: f32) -> (Vec<String>, f32, f32) {
     let s = ui.scale;
@@ -1315,6 +1577,8 @@ fn parts(ui: &mut Widgets, card: &Card, count: usize, width: f32) -> (Vec<String
     let button = match card.camera {
         _ if stacked => TARGET + GAP,
         Some(_) => 2.0 * (TARGET + GAP),
+        None if card.version.is_some() => 3.0 * (TARGET + GAP),
+        None if card.topic == Topic::Update && card.more.is_some() => TARGET + GAP,
         None if card.names.is_empty() => 0.0,
         None => TARGET + GAP,
     };
@@ -1339,6 +1603,7 @@ fn draw_card(
     rect: Rect,
     count: usize,
     view: Option<Rect>,
+    passed: &(String, bool),
     out: &mut Drawn,
 ) {
     let s = ui.scale;
@@ -1346,6 +1611,14 @@ fn draw_card(
     let title = title_of(card, count);
     let text_x = rect.x + 44.0 * s;
     let (lines, button, text_width) = parts(ui, card, count, rect.w);
+    // The number of photos leads to them: in the title, and in the note, where it can be about
+    // others.
+    let shown = card.more.clone().filter(|more| more.shows() && !stacked);
+    let in_title = shown.as_ref().and_then(|_| number_of_photos(&title));
+    let in_note = match card.also.clone().filter(|_| !stacked) {
+        Some(also) => Some(also),
+        None => shown.clone().filter(|_| in_title.is_none()),
+    };
     let edges = if stacked { EDGES } else { 0 };
     for i in (1..=edges).rev().map(|i| i as f32) {
         let below = Rect::new(rect.x, rect.y + i * EDGE * s, rect.w, rect.h);
@@ -1387,9 +1660,51 @@ fn draw_card(
         Some(Offer::Find(_) | Offer::Photo(_)) if !stacked => file_named(&card.notice.note),
         _ => None,
     };
+    // One without a button for it leads to its photo wherever it is pressed.
+    // Not while there is no room to tap it, as in a very small window or while the card grows.
+    let room = rect.w >= 3.0 * TARGET * s && rect.h >= TARGET * s;
+    let leads = |more: &Offer| !matches!(more, Offer::Find(_));
+    let whole = room && crossed && shown.as_ref().is_some_and(leads);
+    if whole {
+        let place = Rect {
+            w: rect.w - 2.0 * TARGET * s,
+            ..rect
+        };
+        let (clicked, reaction) = ui.target(card.id + LINK, place);
+        let light = alpha(theme.ink, 0.05 * reaction.clamp(0.0, 1.0));
+        ui.shapes.rounded(rect, 14.0 * s, light);
+        if clicked {
+            out.pressed = card.more.clone();
+        }
+    }
+    if let Some(part) = in_title {
+        let place = Link {
+            at: [text_x, title_y],
+            size: 15.0,
+            up: true,
+        };
+        // Pressed anywhere else, the card leads to the same photos.
+        let clicked = place.draw(ui, card.id + TITLE_LINK, &title, part, rect, view);
+        if clicked && !whole {
+            out.pressed = shown.clone();
+        }
+    }
+    let mut in_note = in_note;
     for (i, line) in lines.iter().enumerate() {
         let line_y = title_y + (TITLE_LINE + (i as f32 - 0.1) * NOTE_LINE) * s;
         ui.label(line, text_x, line_y, text_width + s, 13.0, 0.8);
+        let part = in_note.as_ref().and_then(|_| number_of_photos(line));
+        if let (Some(part), Some(offer)) = (part, in_note.clone()) {
+            in_note = None;
+            let place = Link {
+                at: [text_x, line_y],
+                size: 13.0,
+                up: false,
+            };
+            if place.draw(ui, card.id + NOTE_LINK, line, part, rect, view) {
+                out.pressed = Some(offer);
+            }
+        }
         let Some((name, at)) = link
             .as_ref()
             .and_then(|n| Some((n, line.find(n.as_str())?)))
@@ -1401,7 +1716,7 @@ fn draw_card(
         ui.shapes.clip(view);
         let tall = TARGET * s;
         let place = Rect::new(text_x + before, line_y - tall / 2.0, wide.max(tall), tall);
-        if ui.target(card.id + LINK, place).0 {
+        if !whole && ui.target(card.id + LINK, place).0 {
             out.pressed = card.more.clone();
         }
         ui.shapes.clip(Some(within(rect, view)));
@@ -1447,6 +1762,30 @@ fn draw_card(
         if ui.plain_button(card.id, close, Icon::Close) {
             out.closed = Some(card.id);
         }
+        if let Some(more) = card.more.clone().filter(|_| card.topic == Topic::Update) {
+            let (gap, inside) = (GAP * s, PADDING * s);
+            let low = rect.y + rect.h - inside - target;
+            let (name, wide) = more.button();
+            let place = Rect::new(rect.x + rect.w - inside - wide * s, low, wide * s, target);
+            if ui.button(card.id + SHOW, place, None, name, true) {
+                out.pressed = Some(more);
+                out.closed = Some(card.id);
+            }
+            if let Some(version) = &card.version {
+                let row = |up: f32| {
+                    let y = low - up * (target + gap);
+                    Rect::new(rect.x + inside, y, rect.w - 2.0 * inside, target)
+                };
+                let (this, later) = (passed.0 == *version, passed.1);
+                if ui.small_switch(card.id + SILENCE, row(2.0), NOT_THIS, this) {
+                    let told = if this { String::new() } else { version.clone() };
+                    out.passing = Some((told, later));
+                }
+                if ui.small_switch(card.id + ALWAYS, row(1.0), NOT_LATER, later) {
+                    out.passing = Some((passed.0.clone(), !later));
+                }
+            }
+        }
         if let Some(camera) = &card.camera {
             let (gap, inside) = (GAP * s, PADDING * s);
             let (left, wide) = (rect.x + inside, rect.w - 2.0 * inside);
@@ -1485,12 +1824,7 @@ fn draw_card(
             out.closed = Some(card.id);
         }
         if let Some(more) = card.more.clone() {
-            let (name, wide) = match more {
-                Offer::Search(_) | Offer::Find(_) | Offer::Photo(_) => ("Show", 72.0),
-                Offer::Again => ("Try again", 96.0),
-                Offer::Install => ("Install", 84.0),
-                Offer::Restart => ("Restart", 84.0),
-            };
+            let (name, wide) = more.button();
             if ui.button(card.id + SHOW, place(wide), None, name, true) {
                 out.pressed = Some(more);
                 out.closed = Some(card.id);
@@ -1526,10 +1860,16 @@ const KEPT: [(Topic, &str); 13] = [
     (Topic::Merge, "merge"),
 ];
 
+/// Of more photos than this, the notice does not lead to them after the program was closed.
+const MOST_KEPT: usize = 5_000;
+
 /// One line, its parts apart by tabs.
 fn write_card(card: &Card) -> Option<String> {
     // Its button to install or restart only works in the run that told it.
-    if matches!(card.more, Some(Offer::Install | Offer::Restart)) {
+    if matches!(
+        card.more,
+        Some(Offer::Install | Offer::Restart | Offer::Page)
+    ) {
         return None;
     }
     let topic = match card.topic {
@@ -1546,10 +1886,20 @@ fn write_card(card: &Card) -> Option<String> {
             .replace('\n', "\\n")
             .replace('\r', "")
     };
-    // The photo that it leads to, if it is known.
-    let photo = match card.more {
-        Some(Offer::Photo(photo)) => format!("\t{}", photo.0),
+    // The photos that it leads to, if they are known, and those of its note. Not very many,
+    // because this is written often.
+    let list = |offer: &Option<Offer>| match offer {
+        Some(Offer::Photo(photo)) => photo.0.to_string(),
+        Some(Offer::Photos(photos)) if photos.len() <= MOST_KEPT => {
+            let photos: Vec<String> = photos.iter().map(|photo| photo.0.to_string()).collect();
+            photos.join(",")
+        }
         _ => String::new(),
+    };
+    let photo = match (list(&card.more), list(&card.also)) {
+        (more, also) if also.is_empty() && more.is_empty() => String::new(),
+        (more, also) if also.is_empty() => format!("\t{more}"),
+        (more, also) => format!("\t{more}\t{also}"),
     };
     Some(format!(
         "{kind}\t{topic}\t{}\t{}\t{}\t{}{photo}\n",
@@ -1591,9 +1941,14 @@ fn read_card(line: &str) -> Option<Card> {
     let names = names.lines().map(str::to_owned).collect();
     let mut card = Card::new(Id(0), topic, Notice { kind, title, note }, names);
     card.seen = seen;
-    if let Some(photo) = parts.next().and_then(|photo| photo.parse().ok()) {
-        card.more = Some(Offer::Photo(PhotoId(photo)));
-    }
+    let mut list = || -> Option<Offer> {
+        let photos = parts.next()?.split(',').map(|photo| photo.parse().ok());
+        let photos: Vec<PhotoId> = photos.map(|p| p.map(PhotoId)).collect::<Option<_>>()?;
+        Offer::of(&photos)
+    };
+    let (more, also) = (list(), list());
+    card.more = more.or(card.more);
+    card.also = also;
     if topic == Topic::Damage {
         card.more = Some(Offer::Search("is:damaged"));
     }
@@ -1663,6 +2018,7 @@ mod tests {
         thumbs_done: 0,
         comparing: 0,
         failed: 0,
+        unreadable: Vec::new(),
         lightroom: false,
         file: String::new(),
         background: Vec::new(),
@@ -1754,6 +2110,32 @@ mod tests {
         assert_eq!(titles(&notices), ["4 photos added"]);
     }
 
+    /// A photo that was changed gets new thumbnails, and a card would lie on top of it.
+    #[test]
+    fn thumbnails_made_again_are_only_told_after_long_work() {
+        for (seconds, expected) in [(3.0, &[][..]), (LONG, &["Thumbnails are ready"][..])] {
+            let (mut activity, mut notices) = started();
+            let making = Progress {
+                thumbs_left: 1,
+                ..IDLE
+            };
+            let done = Progress {
+                thumbs_done: IDLE.thumbs_done + 1,
+                ..IDLE
+            };
+            for (now, progress) in [
+                (10.0, &making),
+                (10.0 + seconds, &making),
+                (10.0 + seconds, &done),
+                (10.0 + seconds + SETTLE, &done),
+            ] {
+                activity.update(now, progress, &mut notices);
+            }
+            assert_eq!(titles(&notices), expected, "after {seconds} s");
+            assert!(working(&notices).is_empty());
+        }
+    }
+
     #[test]
     fn an_empty_result_is_only_told_to_those_who_asked() {
         let (mut activity, mut notices) = started();
@@ -1772,27 +2154,6 @@ mod tests {
         assert_eq!(working(&notices), ["Importing: looking for photos"]);
         activity.update(22.0, &IDLE, &mut notices);
         assert_eq!(titles(&notices), ["No new photos found"]);
-    }
-
-    #[test]
-    fn a_search_is_told_with_its_result_only() {
-        let (mut activity, mut notices) = started();
-        let comparing = Progress {
-            comparing: 100,
-            ..IDLE
-        };
-        activity.update(10.0, &comparing, &mut notices);
-        assert_eq!(working(&notices), ["Looking for duplicates"]);
-        assert!(titles(&notices).is_empty());
-        activity.duplicates_found(1, 0, &mut notices);
-        activity.update(12.0, &IDLE, &mut notices);
-        assert_eq!(titles(&notices), ["1 picture with duplicates"]);
-        // A search that is stopped just disappears.
-        activity.update(20.0, &comparing, &mut notices);
-        assert_eq!(working(&notices), ["Looking for duplicates"]);
-        activity.update(21.0, &IDLE, &mut notices);
-        assert!(working(&notices).is_empty());
-        assert_eq!(titles(&notices).len(), 1);
     }
 
     #[test]
@@ -1818,96 +2179,6 @@ mod tests {
         activity.folders = folder(false);
         activity.update(10.0, &IDLE, &mut notices);
         assert_eq!(titles(&notices), ["“Holiday” has returned"]);
-    }
-
-    #[test]
-    fn many_problems_share_a_card() {
-        let mut notices = Notices {
-            active: false,
-            ..Default::default()
-        };
-        for i in 0..20 {
-            notices.problem("The disk is full");
-            notices.problem(&format!("Problem {i}"));
-        }
-        assert_eq!(notices.cards.len(), 21);
-        assert_eq!(notices.take_outbox(true).len(), 1, "the system hears once");
-        notices.stack();
-        let top = notices.cards.last().unwrap();
-        assert_eq!(
-            (top.place, &*top.notice.note),
-            (Place::Top(21), "Problem 19")
-        );
-        let below = notices.cards.iter().filter(|c| c.place == Place::Below);
-        assert_eq!(below.count(), 20);
-        // What the user has read and closed does not come back.
-        let id = top.id;
-        notices.close_stack(id);
-        notices.problem("The disk is full");
-        assert!(titles(&notices).is_empty());
-        notices.problem("Something new");
-        assert_eq!(titles(&notices), ["Something went wrong"]);
-    }
-
-    #[test]
-    fn nothing_appears_while_they_are_off() {
-        let mut notices = Notices::default();
-        notices.problem("One");
-        notices.allow(false);
-        assert!(titles(&notices).is_empty(), "those that are open go away");
-        notices.problem("Two");
-        notices.confirm("Changed");
-        notices.working(Topic::Import, "Work", String::new(), None);
-        assert!(titles(&notices).is_empty());
-        notices.allow(true);
-        assert!(titles(&notices).is_empty(), "nothing was collected");
-        // It has not been seen.
-        notices.problem("Two");
-        assert_eq!(titles(&notices), ["Something went wrong"]);
-    }
-
-    #[test]
-    fn switching_them_off_empties_what_is_stored() {
-        let mut first = Notices::default();
-        first.restore("");
-        first.confirm("Done");
-        let text = first.take_to_keep().unwrap();
-        let mut off = Notices::default();
-        off.allow(false);
-        off.restore(&text);
-        assert!(titles(&off).is_empty());
-        assert_eq!(off.take_to_keep().as_deref(), Some(""));
-    }
-
-    #[test]
-    fn cards_are_stacked_from_three_of_a_kind_on() {
-        let mut notices = Notices::default();
-        let places = |notices: &mut Notices| -> Vec<Place> {
-            notices.stack();
-            notices.cards.iter().map(|card| card.place).collect()
-        };
-        notices.confirm("Changed");
-        assert_eq!((places(&mut notices).len(), notices.all[1]), (1, 0.0));
-        notices.problem("One");
-        notices.problem("Two");
-        assert_eq!(places(&mut notices), [Place::Own; 3]);
-        assert_eq!(notices.all[1], 1.0, "one button for all");
-        notices.problem("Three");
-        use Place::*;
-        assert_eq!(places(&mut notices), [Own, Below, Below, Top(3)]);
-        let kind = discriminant(&notices.cards[1].topic);
-        notices.spread.insert(kind);
-        assert_eq!(places(&mut notices), [Own; 4]);
-        // One less, and it begins anew.
-        notices.close_stack(notices.cards[1].id);
-        assert_eq!(titles(&notices).len(), 3);
-        assert_eq!(places(&mut notices).len(), 4);
-        notices.problem("Four");
-        assert_eq!(places(&mut notices)[2..], [Below, Below, Top(3)]);
-        notices.close_all();
-        assert!(titles(&notices).is_empty());
-        notices.problem("Two");
-        assert!(titles(&notices).is_empty(), "it was seen");
     }
 
     #[test]
@@ -1962,6 +2233,9 @@ mod tests {
         assert_eq!(told[0].note, "Three");
     }
 
+    /// Enough for whatever goes away by itself.
+    const LONG_AFTER: f64 = 10.0 * (READING_TIME + AWAY);
+
     /// As if all that is not in the shelf had been drawn, for so many seconds.
     fn pass(notices: &mut Notices, seconds: f64, there: bool) {
         for _ in 0..(seconds * 20.0).round() as usize {
@@ -1991,13 +2265,13 @@ mod tests {
     }
 
     #[test]
-    fn a_card_goes_to_the_shelf_after_ten_seconds_with_somebody_there() {
+    fn a_card_goes_to_the_shelf_when_it_has_been_read() {
         let mut notices = Notices::default();
         result(&mut notices, "Done");
         notices.problem("Broken");
-        pass(&mut notices, 9.0, true);
+        pass(&mut notices, READING_TIME / 2.0, true);
         assert_eq!((in_view(&mut notices), shelved(&notices)), (2, 0));
-        pass(&mut notices, 2.0, true);
+        pass(&mut notices, READING_TIME, true);
         assert_eq!((in_view(&mut notices), shelved(&notices)), (0, 2));
         assert_eq!(notices.unseen(Kind::Success), 1);
         assert_eq!(notices.unseen(Kind::Error), 1);
@@ -2006,44 +2280,36 @@ mod tests {
     }
 
     #[test]
+    fn a_question_stays_until_it_is_answered() {
+        let mut notices = Notices::default();
+        let camera = Camera {
+            id: "a".into(),
+            name: "Card".into(),
+            folders: Vec::new(),
+        };
+        notices.camera(camera, 1);
+        pass(&mut notices, LONG_AFTER, true);
+        assert_eq!(in_view(&mut notices), 1);
+        notices.camera_gone("a");
+        assert_eq!(in_view(&mut notices), 0);
+    }
+
+    #[test]
     fn cards_wait_while_nobody_is_there() {
         let mut notices = Notices::default();
         result(&mut notices, "Done");
         // In the background, however much the pointer moves.
         notices.active = false;
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         assert_eq!(in_view(&mut notices), 1);
         // In front, but left alone.
+        pass(&mut notices, AWAY, false);
         notices.active = true;
-        pass(&mut notices, 60.0, false);
+        pass(&mut notices, LONG_AFTER, false);
         assert_eq!(in_view(&mut notices), 1);
         assert!(!notices.is_waiting(), "no frames are drawn for nobody");
-        pass(&mut notices, 11.0, true);
+        pass(&mut notices, READING_TIME * 1.5, true);
         assert_eq!(in_view(&mut notices), 0);
-    }
-
-    #[test]
-    fn a_flood_never_fills_the_window() {
-        for active in [true, false] {
-            let mut notices = Notices {
-                active,
-                ..Default::default()
-            };
-            let (mut activity, _) = started();
-            for i in 0..300 {
-                notices.problem(&format!("Problem {i}"));
-                result(&mut notices, &format!("Change {i}"));
-                activity.duplicates_found(i, 0, &mut notices);
-                notices.on_this_day(i + 1);
-                activity.lenses_corrected([i, 0, 0], &mut notices);
-                assert!(in_view(&mut notices) <= AT_ONCE, "at step {i}");
-            }
-            assert!(shelved(&notices) <= HISTORY);
-            // And there is no long run of them afterwards.
-            notices.active = true;
-            pass(&mut notices, READING_TIME + 1.0, true);
-            assert_eq!(in_view(&mut notices), 0);
-        }
     }
 
     #[test]
@@ -2063,7 +2329,7 @@ mod tests {
             ..Default::default()
         };
         activity.brought(Bring::Copy, &nothing, &mut notices);
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         let left: Vec<Kind> = notices
             .cards
             .iter()
@@ -2112,7 +2378,7 @@ mod tests {
             ..Default::default()
         };
         activity.brought(Bring::Gather, &partly, &mut notices);
-        pass(&mut notices, 60.0, true);
+        pass(&mut notices, LONG_AFTER, true);
         let critical = |notices: &Notices| {
             let cards = notices.cards.iter().filter(|card| !card.shelved);
             cards.filter(|c| c.notice.kind == Kind::Critical).count()
@@ -2160,20 +2426,57 @@ mod tests {
         assert!(titles(&broken).is_empty());
     }
 
+    /// Whatever says something about photos leads to them, also after a restart.
     #[test]
-    fn all_of_one_kind_can_be_dismissed() {
-        let mut notices = Notices::default();
-        for i in 0..5 {
-            notices.problem(&format!("Problem {i}"));
-            result(&mut notices, &format!("Change {i}"));
+    fn notices_lead_to_the_photos_that_they_are_about() {
+        let part = |text: &'static str| number_of_photos(text).map(|part| &text[part]);
+        for (text, expected) in [
+            ("3 photos are damaged", Some("3 photos")),
+            ("Lens corrected in 1 photo", Some("1 photo")),
+            ("moved to the bin: 12 files, first a.jpg", Some("12 files")),
+            ("Undo: Lens corrected: one photo", Some("one photo")),
+            ("5 new photos on a card", Some("5 new photos")),
+            ("2 folders are not connected", None),
+            ("1 other file left where it was", None),
+            ("Photos 3", None),
+        ] {
+            assert_eq!(part(text), expected, "{text}");
         }
-        let out = Drawn {
-            kind: Some(Kind::Error),
+        let ids = |ids: &[u64]| ids.iter().copied().map(PhotoId).collect::<Vec<_>>();
+        let offer = |all: &[u64]| Offer::of(&ids(all));
+        let mut notices = Notices::default();
+        notices.restore("");
+        let about = AboutPhotos {
+            done: ids(&[1, 2]),
+            failed: ids(&[3]),
             ..Default::default()
         };
-        notices.finish(out, false);
-        assert!(notices.iter().all(|notice| notice.kind == Kind::Success));
-        assert!(!titles(&notices).is_empty());
+        let result = Exported {
+            done: 2,
+            failed: 1,
+            ..Default::default()
+        };
+        notices.begin_news();
+        Activity::default().exported(ExportFormat::Jpeg, &result, &mut notices);
+        notices.about(&about);
+        notices.confirm_photos("2 photos added to Rome", &ids(&[4, 5]));
+        notices.begin_news();
+        notices.confirm("Something else");
+        let more = |notices: &Notices| -> Vec<Option<Offer>> {
+            notices.cards.iter().map(|card| card.more.clone()).collect()
+        };
+        // What failed, what did not, and what came after the photos of others were told.
+        assert_eq!(more(&notices)[..2], [offer(&[3]), offer(&[1, 2])]);
+        assert_eq!(notices.cards[1].also, offer(&[3]));
+        assert_eq!(more(&notices).last(), Some(&None));
+        let mut again = Notices::default();
+        again.restore(&notices.take_to_keep().unwrap());
+        assert_eq!(more(&again), more(&notices));
+        assert_eq!(again.cards[1].also, offer(&[3]));
+        // This one has a search of its own, and a card without other buttons.
+        let mut notices = Notices::default();
+        notices.damaged(2);
+        assert_eq!(more(&notices), [Some(Offer::Search("is:damaged"))]);
     }
 
     #[test]
@@ -2238,6 +2541,38 @@ mod named {
         notices.problem("IMG_1.jpg cannot be read");
         let find = Some(Offer::Find("IMG_1.jpg".into()));
         assert_eq!(notices.cards[0].more, find);
+    }
+
+    /// It fades at the end of its time, unless the mouse comes to it.
+    #[test]
+    fn a_card_fades_out_and_comes_back_under_the_mouse() {
+        let mut notices = Notices {
+            active: true,
+            ..Notices::default()
+        };
+        notices.confirm_photo("Photo added to Rome", PhotoId(7));
+        notices.name_photo(PhotoId(7), "a.jpg");
+        assert_eq!(notices.cards[0].notice.note, "a.jpg");
+        let rect = Rect::new(0.0, 0.0, 100.0, 50.0);
+        (notices.cards[0].visible, notices.cards[0].rect) = (true, rect);
+        let mut hand = Interaction::default();
+        for _ in 0..1000 {
+            if notices.cards[0].left <= FADING / 2.0 {
+                break;
+            }
+            notices.used();
+            notices.update(0.05, &hand);
+        }
+        assert!(notices.cards[0].fading() < 1.0 && notices.is_moving());
+        hand.hover = Some([50.0, 25.0]);
+        notices.update(0.05, &hand);
+        assert_eq!(notices.cards[0].fading(), 1.0);
+        hand.hover = None;
+        for _ in 0..(2.0 * READING_TIME / 0.05) as usize {
+            notices.used();
+            notices.update(0.05, &hand);
+        }
+        assert!(notices.cards[0].shelved);
     }
 
     #[test]

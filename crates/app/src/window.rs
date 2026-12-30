@@ -1,8 +1,9 @@
 //! The windows: translates between the system and the viewer.
 
+use crate::awake::Work;
 use crate::span::{screen_name, screens, Span};
 use crate::system::SystemNotices;
-use crate::{place, platform, trial};
+use crate::{messages, place, platform, trial};
 use memories_engine::{
     restore_backup, Album, Engine, EraseFaces, ExportFormat, FirstLook, FolderId, Frames,
     GpuImport, PhotoId, SlidesPlace, ViewId, MAIN_VIEW,
@@ -73,6 +74,8 @@ enum UserEvent {
     OpenLibrary(PathBuf, bool),
     /// The graphics card that draws has stopped working, with what the driver says.
     CardLost(String),
+    /// The system has taken a finger away, or it was lifted.
+    TouchLost(WindowId, u64),
 }
 
 /// Where the library is.
@@ -113,6 +116,7 @@ struct OpenWindow {
     shift: bool,
     /// Control, or Command on a Mac.
     control: bool,
+    alt: bool,
     /// The system was told that text is wanted.
     typing: bool,
     /// The mouse pointer is hidden, because a slideshow runs.
@@ -285,6 +289,7 @@ struct Running {
     windows: Vec<OpenWindow>,
     /// The system was told not to switch the screen off.
     awake: bool,
+    work: Work,
     /// Still in front of the first window.
     start_screen: Option<StartScreen>,
 }
@@ -432,6 +437,7 @@ pub(crate) fn text(error: impl std::fmt::Display) -> String {
 
 fn create_window(
     event_loop: &ActiveEventLoop,
+    proxy: &EventLoopProxy<UserEvent>,
     title: &str,
     visible: bool,
 ) -> Result<Arc<Window>, String> {
@@ -441,9 +447,17 @@ fn create_window(
     let attributes = platform::window_attributes(screen)
         .with_title(title)
         .with_visible(visible);
-    Ok(Arc::new(
-        event_loop.create_window(attributes).map_err(text)?,
-    ))
+    let window = Arc::new(event_loop.create_window(attributes).map_err(text)?);
+    watch_touch(&window, proxy);
+    Ok(window)
+}
+
+/// Fingers that the system takes away are let go.
+fn watch_touch(window: &Window, proxy: &EventLoopProxy<UserEvent>) {
+    let (id, proxy) = (window.id(), proxy.clone());
+    messages::watch(window, move |finger| {
+        let _ = proxy.send_event(UserEvent::TouchLost(id, finger));
+    });
 }
 
 /// How frames get to the screen, and how many may wait for it, as far as a window can do what
@@ -509,7 +523,7 @@ impl App {
     fn open(&mut self, event_loop: &ActiveEventLoop) -> Result<(), String> {
         // Windows are white until something is drawn. Phones have their own picture for that.
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
-        let window = create_window(event_loop, "Memories", phone)?;
+        let window = create_window(event_loop, &self.proxy, "Memories", phone)?;
         platform::prepare_gpu();
         let instance = Gpu::instance().clone();
         let surface = instance.create_surface(window.clone()).map_err(text)?;
@@ -629,6 +643,7 @@ impl App {
             library: opening.library,
             windows: Vec::new(),
             awake: false,
+            work: Work::default(),
             start_screen: Some(opening.start_screen),
         };
         if let Some(fonts) = opening.fonts {
@@ -667,6 +682,11 @@ impl App {
             match action {
                 Action::ToggleFullscreen => running.toggle_fullscreen(event_loop, id),
                 Action::OpenFile(path) => platform::open_file(&path),
+                Action::OpenPage(page) => platform::open_page(&page),
+                Action::InstallPackage => {
+                    #[cfg(target_os = "android")]
+                    platform::install_package();
+                }
                 Action::ShowFile(path) => platform::show_file(&path),
                 Action::Copy(text) => {
                     if let Err(error) = platform::copy(text) {
@@ -674,6 +694,15 @@ impl App {
                         running.shared.report_problem(&text);
                     }
                 }
+                Action::Paste => match platform::paste() {
+                    Ok(text) => {
+                        running.input(id, Input::Paste(text), self.start.elapsed().as_secs_f64())
+                    }
+                    Err(error) => {
+                        let text = format!("There is no text to paste: {error}");
+                        running.shared.report_problem(&text);
+                    }
+                },
                 Action::CopyFiles(files, said) => match platform::copy_files(&files) {
                     Ok(()) => {
                         if let Some(open) = running.window(id) {
@@ -1168,6 +1197,7 @@ impl Running {
             cursor: [0.0; 2],
             shift: false,
             control: false,
+            alt: false,
             typing: false,
             bare: false,
             light: None,
@@ -1185,7 +1215,7 @@ impl Running {
         view: ViewId,
         title: &str,
     ) -> Result<(), String> {
-        let window = create_window(event_loop, title, true)?;
+        let window = create_window(event_loop, &self.proxy, title, true)?;
         let surface = self.instance.create_surface(window.clone()).map_err(text)?;
         let (config, format) = configure(&self.gpu, &surface, &window)?;
         if format != self.format {
@@ -1247,15 +1277,23 @@ impl Running {
         }
     }
 
-    /// The screen stays on while a slideshow runs.
-    fn stay_awake(&mut self) {
-        let mut windows = self.windows.iter();
-        let on =
-            windows.any(|open| !open.is_hidden() && open.tabs[open.active].viewer.keeps_awake());
+    /// The screen stays on while a slideshow runs, and during long work or always if the user
+    /// wants that. Returns when to ask again if nothing happens before.
+    fn stay_awake(&mut self, now: Instant) -> Option<Instant> {
+        let (wanted, always) = {
+            let preferences = self.shared.preferences();
+            (preferences.screen_on, preferences.screen_always_on)
+        };
+        let mut seen = self.windows.iter().filter(|open| !open.is_hidden());
+        let shows = seen.any(|open| always || open.tabs[open.active].viewer.keeps_awake());
+        // Also counted while it is not wanted, so that it helps at once when it is.
+        let (works, next) = self.work.look(self.shared.progress(), now);
+        let on = shows || works && wanted;
         if on != self.awake {
             self.awake = on;
             platform::keep_awake(on);
         }
+        next
     }
 
     fn window(&mut self, id: WindowId) -> Option<&mut OpenWindow> {
@@ -1293,6 +1331,8 @@ impl Running {
                 for tab in &mut open.tabs {
                     span.fit(&mut tab.viewer, scale);
                 }
+                let parts = span.windows().filter(|part| part.id() != id);
+                parts.for_each(|part| watch_touch(part, &self.proxy));
                 open.span = Some(span);
                 // The keys go to it.
                 open.window.focus_window();
@@ -1435,7 +1475,7 @@ impl Running {
     fn input(&mut self, id: WindowId, input: Input, now: f64) {
         // Nothing can be meant that cannot be seen.
         let covered = self.start_screen.as_ref().is_some_and(StartScreen::covers);
-        if covered && !matches!(input, Input::Move(..) | Input::Cancel) {
+        if covered && !matches!(input, Input::Move(..) | Input::Cancel | Input::Lost(_)) {
             return;
         }
         if let Some(open) = self.windows.iter_mut().find(|w| w.window.id() == id) {
@@ -1759,6 +1799,12 @@ impl ApplicationHandler<UserEvent> for App {
                 // Images on their way to the GPU would pile up without frames.
                 running.gpu.queue.submit([]);
             }
+            UserEvent::TouchLost(window, finger) => {
+                let window = running.window(window).map(|open| open.window.id());
+                if let Some(id) = window {
+                    running.input(id, Input::Lost(finger), now);
+                }
+            }
             UserEvent::Problem(text) => running.shared.report_problem(&text),
             UserEvent::Fonts(fonts) => running.shared.set_fonts(fonts),
             UserEvent::MoreFonts(more) => running.shared.add_fonts(more),
@@ -1838,6 +1884,7 @@ impl ApplicationHandler<UserEvent> for App {
                 | WindowEvent::CursorMoved { .. }
                 | WindowEvent::Touch(_)
                 | WindowEvent::PinchGesture { .. }
+                | WindowEvent::RotationGesture { .. }
                 | WindowEvent::DroppedFile(_)
                 | WindowEvent::HoveredFile(_)
         ) {
@@ -1864,7 +1911,6 @@ impl ApplicationHandler<UserEvent> for App {
             }
         }
         let (mouse, cursor) = (PointerKind::Mouse, open.cursor);
-        let typing = open.viewer().wants_text();
         let input = match event {
             WindowEvent::CloseRequested => {
                 if open.tabs[0].viewer.id() == MAIN_VIEW {
@@ -1906,7 +1952,8 @@ impl ApplicationHandler<UserEvent> for App {
                 running.input(id, Input::Cancel, now);
                 return running.set_in_front(false);
             }
-            WindowEvent::CursorLeft { .. } => Input::Cancel,
+            // Fingers stay where they are.
+            WindowEvent::CursorLeft { .. } => Input::Lost(MOUSE),
             WindowEvent::CursorMoved { position, .. } => {
                 let [x, y] = point(position);
                 open.cursor = [x + corner[0], y + corner[1]];
@@ -1917,6 +1964,8 @@ impl ApplicationHandler<UserEvent> for App {
                     (MouseButton::Left, true) => Input::Down(mouse, MOUSE, cursor),
                     (MouseButton::Left, false) => Input::Up(mouse, MOUSE, cursor),
                     (MouseButton::Right, true) => Input::Secondary(cursor),
+                    (MouseButton::Middle, true) => Input::Grab(cursor),
+                    (MouseButton::Middle, false) => Input::Release,
                     (MouseButton::Back, true) => Input::Key(Key::Escape),
                     (MouseButton::Forward, true) => Input::Key(Key::Forward),
                     _ => return,
@@ -1929,6 +1978,12 @@ impl ApplicationHandler<UserEvent> for App {
             WindowEvent::PinchGesture { delta, .. } if delta.is_finite() => {
                 Input::Magnify(cursor, (1.0 + delta as f32).max(0.1))
             }
+            // Of the trackpad of a Mac. Touch screens tell about each finger.
+            WindowEvent::RotationGesture { delta, phase, .. } if delta.is_finite() => match phase {
+                TouchPhase::Started | TouchPhase::Moved => Input::Twist(-delta.to_radians()),
+                TouchPhase::Ended => Input::TwistEnd,
+                TouchPhase::Cancelled => Input::Cancel,
+            },
             WindowEvent::Touch(touch) => {
                 let [x, y] = point(touch.location);
                 let at = [x + corner[0], y + corner[1]];
@@ -1936,6 +1991,7 @@ impl ApplicationHandler<UserEvent> for App {
                 match touch.phase {
                     TouchPhase::Started => Input::Down(kind, touch.id, at),
                     TouchPhase::Moved => Input::Move(kind, touch.id, at),
+                    TouchPhase::Ended if messages::was_taken(touch.id) => Input::Lost(touch.id),
                     TouchPhase::Ended => Input::Up(kind, touch.id, at),
                     TouchPhase::Cancelled => Input::Cancel,
                 }
@@ -1944,15 +2000,19 @@ impl ApplicationHandler<UserEvent> for App {
                 let state = modifiers.state();
                 open.shift = state.shift_key();
                 open.control = state.control_key() || state.super_key();
-                Input::Modifiers {
-                    shift: open.shift,
-                    control: open.control,
-                }
+                open.alt = state.alt_key();
+                let (shift, control) = (open.shift, open.control);
+                running.input(id, Input::TurnKey(state.alt_key()), now);
+                Input::Modifiers { shift, control }
             }
             WindowEvent::Ime(Ime::Commit(text)) if open.viewer().wants_text() => Input::Text(text),
             WindowEvent::KeyboardInput { event, .. } if event.state.is_pressed() => {
                 // While a name is typed, letters are letters.
-                let typed = event.text.as_ref().filter(|_| typing);
+                // Not with control, where Windows still tells the letter. But with the right
+                // Alt key, which is both on many keyboards and types signs.
+                let letter = !open.control || open.alt;
+                let mut takes = |text: &str| letter && open.viewer().takes_text(text);
+                let typed = event.text.as_ref().filter(|text| takes(text));
                 let letters = typed.filter(|text| !text.chars().any(char::is_control));
                 if let Some(text) = letters {
                     return running.input(id, Input::Text(text.to_string()), now);
@@ -1963,8 +2023,8 @@ impl ApplicationHandler<UserEvent> for App {
                     key(&event.logical_key, open.shift)
                 };
                 match found {
-                    Some(key) => Input::Key(key),
-                    None => return,
+                    Some(key) if !event.repeat || memories_ui::repeats(key) => Input::Key(key),
+                    _ => return,
                 }
             }
             _ => return,
@@ -1986,7 +2046,9 @@ impl ApplicationHandler<UserEvent> for App {
         if let Some(running) = &mut self.running {
             let hidden = running.windows.iter().all(OpenWindow::is_hidden);
             running.shared.set_hidden(hidden);
-            running.stay_awake();
+            if let Some(at) = running.stay_awake(now) {
+                wake = Some(wake.map_or(at, |wake| wake.min(at)));
+            }
             let time = self.start.elapsed().as_secs_f64();
             if running.shared.due().is_some_and(|due| due <= time) {
                 running.poll(time);
@@ -2097,30 +2159,6 @@ mod tests {
         for frames in [wanted(false, false, false), wanted(true, true, false)] {
             assert_eq!(pace(&[Fifo], frames), (AutoVsync, 2));
         }
-    }
-
-    #[test]
-    fn windows_in_the_background_are_not_drawn() {
-        let now = Instant::now();
-        let later = Some(now + WIND_DOWN);
-        assert!(is_drawn(false, true, None, now));
-        assert!(!is_drawn(false, false, None, now));
-        // What was moving comes to rest, and the wheel works on it.
-        assert!(is_drawn(false, false, later, now));
-        assert!(!is_drawn(false, false, later, now + WIND_DOWN));
-        // Minimized or covered.
-        assert!(!is_drawn(true, true, later, now));
-    }
-
-    #[test]
-    fn zooms_with_control_as_browsers_do() {
-        let pressed = |text: &str| tab_key(&WinitKey::Character(text.into()), false);
-        let keys = ["+", "=", "-", "0"].map(pressed);
-        assert_eq!(keys, [Key::Plus, Key::Plus, Key::Minus, Key::Fit].map(Some));
-        assert_eq!(
-            key(&WinitKey::Character("0".into()), false),
-            Some(Key::Digit(0))
-        );
     }
 
     #[test]

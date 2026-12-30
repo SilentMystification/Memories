@@ -54,12 +54,32 @@ impl Viewer {
         }
     }
 
+    /// What a notice is about: one photo in its place, and several in a view of their own.
+    pub(crate) fn show_photos(&mut self, shared: &mut Shared, photos: &[PhotoId]) {
+        if let [photo] = photos {
+            return self.jump_to(shared, *photo);
+        }
+        let view = memories_engine::View {
+            title: format!("{} photos", photos.len()),
+            photos: photos.to_vec(),
+            value: None,
+            criteria: Vec::new(),
+        };
+        self.open_view(shared, view, false);
+    }
+
     /// Fills the window with a photo, from wherever one is.
     pub(crate) fn jump_to(&mut self, shared: &mut Shared, photo: PhotoId) {
         self.close_panels();
         self.close_menu();
         self.close_picker();
         if let Some(own) = &mut self.people {
+            own.close();
+        }
+        if let Some(own) = &mut self.groups {
+            own.close();
+        }
+        if let Some(own) = &mut self.trips {
             own.close();
         }
         if let Some(own) = &mut self.atlas {
@@ -72,7 +92,7 @@ impl Viewer {
         if !self.arrive_at_photo() {
             match self.scene.search.is_empty() {
                 true => self.jumping_to = None,
-                false => shared.engine.search(""),
+                false => self.search_for(shared, ""),
             }
         }
     }
@@ -126,7 +146,7 @@ impl Viewer {
         let [focused, selected, editor] = [place.focused, place.selected, place.editor].map(find);
         self.close_menu();
         if let Some(found) = found {
-            shared.engine.search(&found);
+            self.search_for(shared, &found);
         }
         (self.focused, self.selected) = (focused, selected);
         self.camera.fly_view(place.view);

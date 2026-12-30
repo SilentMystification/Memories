@@ -12,7 +12,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
     const SAVE: u64 = 1756;
     const BRANCHES: u64 = 1770;
     const PHOTOS: u64 = 1800;
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     for (index, name) in [(0, "Rome"), (1, "Rome"), (4, "Italy"), (5, "Italy")] {
@@ -56,7 +56,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         (name.to_string(), count, merged.collect::<Vec<_>>())
     };
     let apart = [of("Italy", 2, &[]), of("Rome", 2, &[])];
-    for kind in [Touch, Mouse] {
+    for kind in BY_TOUCH {
         assert_eq!(now(&test), apart);
         test.input(Input::Key(Key::Home));
         test.rest();
@@ -88,7 +88,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
         test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, BRANCHES + 1);
         test.tap_control(kind, SEPARATE);
-        test.give_it_time();
+        test.finish();
         assert_eq!(now(&test), before);
         // Leaving asks first, and so does saving. "No" keeps the draft.
         for (control, by_key) in [(CLOSE, false), (CLOSE, true), (SAVE, false)] {
@@ -143,7 +143,7 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
                 test.until("neither", |t| now(t) == before);
             } else {
                 test.rest();
-                test.give_it_time();
+                test.finish();
                 assert!(!test.there(CLOSE));
                 assert_eq!(now(&test), before);
             }
@@ -158,13 +158,15 @@ fn what_was_merged_into_a_group_can_be_seen_and_changed() {
 #[test]
 fn a_missing_original_is_looked_for_from_the_menu() {
     const FIND_ORIGINAL: u64 = 1728;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let elsewhere = tempfile::tempdir().unwrap();
     let away = elsewhere.path().join("something else");
     std::fs::rename(&test.photos, &away).unwrap();
     test.input(Input::Key(Key::Rescan));
     test.until("the drive is gone", |t| t.viewer.scene().is_absent(0));
-    for kind in [Mouse, Touch] {
+    for kind in BY_TOUCH {
         test.input(Input::Key(Key::Home));
         test.rest();
         let at = test.viewer.photo_position(0);
@@ -201,11 +203,15 @@ fn a_missing_original_is_looked_for_from_the_menu() {
 /// goes away or comes back.
 #[test]
 fn a_duplicate_on_another_drive_is_opened_instead() {
-    for first_goes in [true, false] {
-        let Some(test) = Test::with_pixels() else {
-            return;
-        };
-        open_duplicates(test, first_goes);
+    if let Some(test) = Test::with_files() {
+        open_duplicates(test, true);
+    }
+}
+
+#[test]
+fn an_original_is_opened_instead_of_its_duplicate() {
+    if let Some(test) = Test::with_files() {
+        open_duplicates(test, false);
     }
 }
 
@@ -252,7 +258,7 @@ pub(crate) fn open_duplicates(mut test: Test, first_goes: bool) {
         // Gone without anybody noticing, as a drive that was just pulled out.
         std::fs::rename(other, away(other)).unwrap();
         let one = next(&mut test);
-        test.give_it_time();
+        test.finish();
         let photo = test.viewer.scene().photo_id(one);
         assert_eq!(test.shared.original_opacity(photo, test.now), None);
         // The other one is back, while the photo is open, and before a scan saw it leave.
@@ -264,7 +270,7 @@ pub(crate) fn open_duplicates(mut test: Test, first_goes: bool) {
         test.input(Input::Key(Key::Rescan));
         test.until("both are away", |t| offline(t) == 2);
         let one = next(&mut test);
-        test.give_it_time();
+        test.finish();
         std::fs::rename(away(other), other).unwrap();
         test.until("one is back", |t| offline(t) == 1);
         test.until_shown(one);
@@ -272,27 +278,5 @@ pub(crate) fn open_duplicates(mut test: Test, first_goes: bool) {
         test.until("both are back", |t| offline(t) == 0);
         let one = next(&mut test);
         test.until_shown(one);
-    }
-}
-
-#[test]
-fn a_new_version_is_only_looked_for_if_the_user_wants_it() {
-    const UPDATES: u64 = 1766;
-    const UPDATE: u64 = 1767;
-    let Some(mut test) = Test::new() else { return };
-    assert!(!test.shared.preferences().updates, "off at first");
-    for kind in [Touch, Mouse] {
-        test.tap_control(kind, SETTINGS);
-        test.turn_to(UPDATES);
-        test.tap_control(kind, UPDATES);
-        assert!(test.shared.preferences().updates);
-        test.tap_control(kind, UPDATES);
-        assert!(!test.shared.preferences().updates);
-        // Without a program that can be replaced, as in tests, nothing is asked.
-        test.tap_control(kind, UPDATE);
-        test.give_it_time();
-        assert!(test.titles().is_empty() && test.viewer.take_actions().is_empty());
-        test.input(Input::Key(Key::Escape));
-        test.rest();
     }
 }

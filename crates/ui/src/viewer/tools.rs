@@ -22,6 +22,7 @@ impl Viewer {
     pub(super) fn toggle_settings(&mut self) {
         self.arrivals.drawer.open = false;
         self.panel.drawer.open = !self.panel.drawer.open;
+        self.panel.filter.clear();
         self.help.drawer.open &= !self.panel.drawer.open;
     }
 
@@ -35,6 +36,196 @@ impl Viewer {
         let mut new = shared.preferences.clone();
         new.timeline = Some(!self.has_timeline(shared));
         shared.set_preferences(new);
+    }
+
+    /// From the cloud to the grid, or back.
+    pub(super) fn toggle_grid(&mut self, shared: &mut Shared) {
+        let mut new = shared.preferences.clone();
+        new.grid = !new.grid;
+        if new.grid {
+            self.shape_grid(shared);
+        }
+        shared.set_preferences(new);
+    }
+
+    /// From the colors of labels to those of groups, or back.
+    pub(super) fn toggle_group_colors(&mut self, shared: &mut Shared) {
+        let mut new = shared.preferences.clone();
+        new.group_colors = !new.group_colors;
+        shared.set_preferences(new);
+    }
+
+    /// Shows all groups, and what can be done with one of them.
+    pub(super) fn open_groups(&mut self, value: Option<u32>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.groups = Some(GroupsView::new(&self.scene, value));
+    }
+
+    /// Shows only the photos of a group, or everything again if that is done already.
+    fn search_for_group(&mut self, shared: &Shared, value: u32, again: bool) {
+        let known = self.scene.snapshot.fields.value(value);
+        let Some(name) = known.map(|value| value.name.as_str()) else {
+            return;
+        };
+        let text = complete_search("", "group", name);
+        let same = again && self.scene.search.trim() == text.trim();
+        self.search_for(shared, if same { "" } else { text.trim() });
+    }
+
+    pub(super) fn legend_act(&mut self, shared: &Shared, act: legend::Act) {
+        match act {
+            legend::Act::Toggle => {
+                self.legend.open = !self.legend.open;
+                self.legend.list.rewind();
+            }
+            legend::Act::Show(value) => self.search_for_group(shared, value, true),
+            legend::Act::Manage => self.open_groups(None),
+        }
+    }
+
+    pub(super) fn groups_act(&mut self, shared: &mut Shared, act: groups::Act) {
+        self.interaction.focus = None;
+        let Some(own) = &mut self.groups else {
+            return;
+        };
+        match act {
+            groups::Act::Close => own.close(),
+            groups::Act::Open(value) => own.open(value),
+            groups::Act::Show(value) => {
+                own.close();
+                self.search_for_group(shared, value, false);
+            }
+            groups::Act::Do(choice) => {
+                if matches!(choice, Choice::Merges(_)) {
+                    own.close();
+                }
+                self.choose(shared, choice);
+            }
+        }
+    }
+
+    pub(super) fn groups_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(own) = &mut self.groups else {
+            return;
+        };
+        let step = 120.0 * self.scale;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
+            Key::Escape | Key::Groups => own.close(),
+            Key::Enter | Key::Space => {
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+            }
+            Key::Up => own.list.scroll_by(-step),
+            Key::Down => own.list.scroll_by(step),
+            Key::Undo => shared.engine.undo(),
+            Key::Redo => shared.engine.redo(),
+            _ => {}
+        }
+    }
+
+    /// Shows the trips, or one of them. A group that is none becomes one.
+    pub(super) fn open_trips(&mut self, shared: &Shared, value: Option<u32>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.new_trip = None;
+        let known = value.and_then(|value| self.scene.snapshot.fields.value(value));
+        if let Some(group) = known.filter(|value| value.trip.is_none()) {
+            shared.engine.add_to_trip(Vec::new(), &group.name);
+            self.new_trip = Some(group.name.clone());
+        }
+        self.trips = Some(TripsView::new(&self.scene, value));
+    }
+
+    pub(super) fn trips_act(&mut self, shared: &mut Shared, act: trips::Act) {
+        self.interaction.focus = None;
+        let Some(own) = &mut self.trips else {
+            return;
+        };
+        match act {
+            trips::Act::Close => own.close(),
+            trips::Act::Back => drop(own.back(&self.scene)),
+            trips::Act::Open(value) => own.open(&self.scene, Some(value)),
+            trips::Act::New => {
+                // Whatever is chosen is probably what it is for.
+                let photos = self.choosing.photos();
+                self.pick_trip(photos);
+            }
+            trips::Act::Show(value) => {
+                own.close();
+                self.search_for_group(shared, value, false);
+            }
+            trips::Act::View(photos, title) => {
+                let view = View {
+                    title,
+                    photos,
+                    value: None,
+                    criteria: Vec::new(),
+                };
+                self.open_view(shared, view, false);
+            }
+            trips::Act::Rename(value) => self.choose(shared, Choice::Rename(value)),
+            trips::Act::Set(value, trip) => shared.engine.set_trip(value, trip),
+            trips::Act::Tab(beside) => own.tab(beside),
+            trips::Act::Clock(value, device, by) => {
+                shared.engine.move_trip_clock(value, device, by);
+            }
+            trips::Act::Match(device) => own.match_photos(&self.scene, device),
+            trips::Act::Choose(other, photo) => own.choose(other, photo),
+            trips::Act::Apply => {
+                if let (Some(value), Some((device, by))) = (own.trip(), own.matched()) {
+                    shared.engine.move_trip_clock(value, device, by);
+                }
+            }
+            trips::Act::Ask(photos) => {
+                let near = own.clues(&photos);
+                self.pick_place(photos, near);
+            }
+            trips::Act::Tell(photos, at) => {
+                let place = memories_engine::Telling::Place(Some(at));
+                shared.engine.tell(photos, place);
+            }
+            trips::Act::Add(photos, name) => shared.engine.add_to_trip(photos, &name),
+            trips::Act::Remove(photos, value) => shared.engine.unassign(photos, value),
+        }
+    }
+
+    pub(super) fn trips_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(own) = &mut self.trips else {
+            return;
+        };
+        let step = 120.0 * self.scale;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
+            Key::Escape => {
+                if !own.back(&self.scene) {
+                    own.close();
+                }
+            }
+            Key::Trips => own.close(),
+            Key::Enter | Key::Space => {
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+            }
+            Key::Up => own.main_list().scroll_by(-step),
+            Key::Down => own.main_list().scroll_by(step),
+            Key::Undo => shared.engine.undo(),
+            Key::Redo => shared.engine.redo(),
+            _ => {}
+        }
     }
 
     /// Goes to the photos of the marked months.
@@ -71,9 +262,7 @@ impl Viewer {
     }
 
     pub(super) fn go_on_with_update(&mut self, shared: &mut Shared) {
-        if shared.go_on_with_update() {
-            self.actions.push(Action::StartAgain);
-        }
+        self.actions.extend(shared.go_on_with_update());
     }
 
     /// Shows what was merged into a group.
@@ -116,7 +305,7 @@ impl Viewer {
                 self.pick(Purpose::Faces(faces), "Who is this?".into(), String::new());
             }
             Some(people::Order::Fetch) => shared.go_on_with_face_model(),
-            Some(people::Order::Search(text)) => shared.engine.search(&text),
+            Some(people::Order::Search(text)) => self.search_for(shared, &text),
             Some(people::Order::Rename(value)) => self.pick_name(value),
             Some(people::Order::Same(value)) => {
                 let title = format!("Who is the same person as {}?", name(value));
@@ -242,7 +431,8 @@ impl Viewer {
     /// Something is in front of the whole canvas.
     pub(super) fn is_covered(&self) -> bool {
         let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
-        let map = map || self.merges.is_some() || self.people.is_some();
+        let map = map || self.merges.is_some() || self.people.is_some() || self.groups.is_some();
+        let map = map || self.trips.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 
@@ -317,10 +507,12 @@ impl Viewer {
                 let field = known.map_or("Group", |field| &field.name);
                 shared.engine.assign(vec![photo], field, &name);
                 sorter.grouped(&scene, &name);
+                super::remember_given(shared, field, &[name]);
             }
             sorting::Act::AskGroup(photo) => {
                 let title = "Add photo to a group".into();
-                self.pick(Purpose::Assign(vec![photo]), title, String::new());
+                let photo = InPhotos::new(vec![photo], false);
+                self.pick(Purpose::Assign(photo), title, String::new());
             }
             sorting::Act::Undo => shared.engine.undo(),
             sorting::Act::Show(photos, title) => {
@@ -398,7 +590,7 @@ impl Viewer {
             Gesture::Zoom(at, factor) => sorter.zoom_by(&scene, inside, s, at, factor),
             Gesture::DoubleTap(at) => sorter.toggle_zoom(&scene, inside, s, Some(at)),
             Gesture::Fling(vx, vy) => return sorter.swipe(&scene, [vx, vy], s),
-            Gesture::Touch | Gesture::Tap(_) | Gesture::LongPress(_) => {}
+            Gesture::Touch | Gesture::Tap(_) | Gesture::LongPress(_) | Gesture::Twist(..) => {}
         }
         None
     }

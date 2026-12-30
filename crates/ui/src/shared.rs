@@ -12,7 +12,7 @@ use crate::screens::Screen;
 use crate::stereo::Pairs;
 use crate::text::{Fonts, Missing, More, Text};
 use crate::theme::{by_name, Theme};
-use crate::viewer::Viewer;
+use crate::viewer::{Action, Viewer};
 use memories_engine::{
     fields, Backup, Bring, Camera, CameraRule, Card, Edit, Engine, Event, ExportFormat, Folder,
     FolderId, Lightroom, PhotoId, Preferences, Progress, Scene, Shortage, SlidesPlace, Source,
@@ -76,6 +76,8 @@ pub struct Shared {
     /// What can be undone, and done again.
     pub(crate) history: [Option<String>; 2],
     pub(crate) progress: Progress,
+    /// Photos may fit a trip, and the user was not asked yet.
+    later_due: bool,
     pub(crate) notices: Notices,
     pub(crate) overlay: Overlay,
     /// A recording of the speed has ended and is being written.
@@ -95,10 +97,13 @@ pub struct Shared {
     /// For tests, which run on disks of any kind.
     #[doc(hidden)]
     pub any_space: bool,
+    /// The last question of a test whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
     /// The folder whose disk is watched.
     watched: Option<PathBuf>,
     /// What the main window shows.
-    library: Arc<Scene>,
+    pub(crate) library: Arc<Scene>,
     pub(crate) fatal: Option<String>,
     /// What makes thumbnails, if not simply the processor.
     pub(crate) importer: Option<String>,
@@ -116,6 +121,8 @@ pub struct Shared {
     /// The engine has told what the user prefers.
     preferences_known: bool,
     of_bursts: HashSet<ViewId>,
+    /// Windows that were opened for one photo, with the others around it.
+    begins_at: HashMap<ViewId, PhotoId>,
     /// What is known about the model for faces, once the user wants one.
     pub(crate) face_model: Option<FaceModelNews>,
     /// The same for the one that reads text.
@@ -196,6 +203,7 @@ impl Shared {
             recent: Vec::new(),
             history: Default::default(),
             progress: Progress::default(),
+            later_due: false,
             notices: Notices::default(),
             overlay: Overlay::default(),
             saving_recording: false,
@@ -203,6 +211,8 @@ impl Shared {
             spread: None,
             spread_asked: None,
             any_space: false,
+            asked: 0,
+            done: 0,
             watched: None,
             backups: Vec::new(),
             linked: Vec::new(),
@@ -220,6 +230,7 @@ impl Shared {
             frame_modes: [true; 2],
             preferences_known: false,
             of_bursts: HashSet::new(),
+            begins_at: HashMap::new(),
             face_model: None,
             old_dates: [0; 2],
             text_model: None,
@@ -409,6 +420,24 @@ impl Shared {
         self.notices.close_all();
     }
 
+    /// For tests: whether an import goes on, or has ended and its notice is still to come.
+    /// For tests: from when all that was asked for before is done, [`Self::is_done`].
+    #[doc(hidden)]
+    pub fn ask_when_done(&mut self) {
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+    }
+
+    #[doc(hidden)]
+    pub fn is_done(&self) -> bool {
+        self.done == self.asked
+    }
+
+    #[doc(hidden)]
+    pub fn is_importing(&self) -> bool {
+        self.activity.is_importing()
+    }
+
     /// The user has done something with the program, so is there to see notices.
     pub fn used(&mut self) {
         self.notices.used();
@@ -424,6 +453,12 @@ impl Shared {
     pub fn take_system_notices(&mut self) -> Vec<SystemNotice> {
         self.notices
             .take_outbox(self.preferences.notices && self.preferences.system_notices)
+    }
+
+    /// For tests: where the newest notice is.
+    #[doc(hidden)]
+    pub fn notice_rect(&self) -> Option<crate::Rect> {
+        self.notices.newest()
     }
 
     /// What the user is being told, oldest first.
@@ -560,6 +595,19 @@ impl Shared {
     pub fn search(&self, text: &str) {
         self.engine.search(text);
     }
+    /// For tests: what the user says about photos.
+    pub fn tell(&self, photos: Vec<PhotoId>, telling: memories_engine::Telling) {
+        self.engine.tell(photos, telling);
+    }
+    #[doc(hidden)]
+    pub fn set_trip(&self, group: u32, trip: memories_engine::Trip) {
+        self.engine.set_trip(group, Some(trip));
+    }
+
+    #[doc(hidden)]
+    pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+        self.engine.assign(photos, field, value);
+    }
 
     #[doc(hidden)]
     pub fn edit(&self, photos: Vec<PhotoId>, edit: Edit) {
@@ -612,8 +660,18 @@ impl Shared {
             self.notices.confirm_system();
         }
         self.notices.silenced = new.silenced.clone();
+        self.notices.passed = (new.passed_version.clone(), !new.updates);
         self.notices.allow(new.notices);
         self.photos.set_memory(new.settings.photo_memory);
+        let found = matches!(
+            self.update,
+            Some(Update::Found(_) | Update::Latest | Update::NoAlphas)
+        );
+        if found && self.preferences.track != new.track {
+            // That was about other versions.
+            self.update = None;
+            self.notices.drop_new_version();
+        }
         self.preferences = new.clone();
         self.engine.set_preferences(new);
     }
@@ -753,7 +811,7 @@ impl Shared {
             self.engine.save_profile();
         } else {
             memories_profile::start();
-            let note = "Do what is slow. Then press Shift+F4, or the switch in the settings.";
+            let note = "Do what is slow. Then press Shift+F3, or the switch in the settings.";
             self.notices
                 .confirm_with("Recording the speed", note.into());
         }
@@ -801,6 +859,15 @@ impl Shared {
         self.bound.get(&view).copied()
     }
 
+    /// The view that was made last begins with this photo.
+    pub(crate) fn begin_at(&mut self, photo: PhotoId) {
+        self.begins_at.insert(self.last_view, photo);
+    }
+
+    pub(crate) fn beginning(&self, view: ViewId) -> Option<PhotoId> {
+        self.begins_at.get(&view).copied()
+    }
+
     /// The view that was made last shows all shots of a burst.
     pub(crate) fn burst_opened(&mut self) {
         self.of_bursts.insert(self.last_view);
@@ -820,10 +887,27 @@ impl Shared {
     pub fn poll(&mut self, now: f64, windows: &mut [&mut Viewer]) {
         let _scope = scope("take news");
         while let Some(event) = self.engine.poll() {
+            let (event, about) = match event {
+                Event::About(news, photos) => (*news, Some(photos)),
+                news => (news, None),
+            };
+            self.notices.begin_news();
             match event {
+                // Never in each other.
+                Event::About(..) => {}
+                Event::PhotosOf(view, photos) => {
+                    if photos.is_empty() {
+                        let text = "These photos are not in the library yet";
+                        self.notices.confirm(text);
+                    } else if let Some(window) = windows.iter_mut().find(|w| w.id() == view) {
+                        window.show_photos(self, &photos);
+                    }
+                }
                 Event::Preferences(preferences) => {
                     self.preferences_known = true;
                     self.notices.silenced = preferences.silenced.clone();
+                    let passed = preferences.passed_version.clone();
+                    self.notices.passed = (passed, !preferences.updates);
                     self.notices.allow(preferences.notices);
                     // What was asked for at the start of the program counts more.
                     if self.preferences.log != preferences.log && !self.log_is_given {
@@ -833,6 +917,7 @@ impl Shared {
                     self.preferences = *preferences;
                     self.watch_space();
                 }
+                Event::Done(number) => self.done = number,
                 Event::KeptNotices(text) => self.notices.restore(&text),
                 Event::Critical(text) => self.notices.critical(&text),
                 Event::Warning(text) => self.notices.warning(&text),
@@ -851,6 +936,7 @@ impl Shared {
                             self.pairs.forget_failures();
                         }
                         self.activity.library(&scene.snapshot);
+                        self.later_due |= old.later != scene.later;
                     }
                     if again {
                         self.want_again();
@@ -906,6 +992,9 @@ impl Shared {
                     }
                 }
                 Event::Located(photo, path, has_raw) => {
+                    if let Some(name) = path.file_name() {
+                        self.notices.name_photo(photo, &name.to_string_lossy());
+                    }
                     for window in windows.iter_mut() {
                         window.located(photo, &path, has_raw);
                     }
@@ -1086,6 +1175,20 @@ impl Shared {
                 Event::Stats(_) if self.hidden => {}
                 Event::Stats(stats) => self.overlay.take(stats, now),
             }
+            if let Some(photos) = about {
+                self.notices.about(&photos);
+            }
+        }
+        // Not for each photo of an import.
+        if self.later_due && self.progress.is_idle() {
+            self.later_due = false;
+            let library = self.library.clone();
+            let fields = &library.snapshot.fields;
+            let trips = library.later.iter().filter_map(|(value, photos)| {
+                let name = fields.value(*value)?.name.as_str();
+                Some((*value, name, photos.len()))
+            });
+            self.notices.later(&trips.collect::<Vec<_>>());
         }
         self.activity.update(now, &self.progress, &mut self.notices);
         self.keep_notices();
@@ -1136,17 +1239,40 @@ impl Shared {
         self.send_wants(now)
     }
 
-    fn show_update(&mut self, news: Update) {
+    /// Also for tests, which ask nobody.
+    #[doc(hidden)]
+    pub fn show_update(&mut self, news: Update) {
+        let phone = cfg!(target_os = "android");
         match &news {
+            // The settings show it all the same, for those who look for it.
+            Update::Found(release)
+                if !self.preferences.updates
+                    || self.preferences.passed_version == release.version => {}
+            Update::Found(release) if release.page.is_some() => {
+                let title = format!("Memories {} is there", release.version);
+                let note = match release.is_alpha() {
+                    true => "An alpha build, for which GitHub wants you to sign in",
+                    false => "Its page on GitHub has the file to install",
+                };
+                let version = Some(release.version.as_str());
+                self.notices.new_version(&title, note, Offer::Page, version);
+            }
             Update::Found(release) if release.file.is_some() => {
                 let title = format!("Memories {} is there", release.version);
                 let note = "The library is backed up before it is installed";
-                self.notices.new_version(&title, note, Some(Offer::Install));
+                let version = Some(release.version.as_str());
+                self.notices
+                    .new_version(&title, note, Offer::Install, version);
+            }
+            Update::Ready(version) if phone => {
+                let title = format!("Memories {version} is downloaded");
+                let note = "Android asks you once more, and starts the new version after that";
+                self.notices.new_version(&title, note, Offer::Install, None);
             }
             Update::Ready(version) => {
                 let title = format!("Memories {version} is installed");
                 let note = "It is used from the next start on";
-                self.notices.new_version(&title, note, Some(Offer::Restart));
+                self.notices.new_version(&title, note, Offer::Restart, None);
             }
             Update::Failed(why) => {
                 let text = format!("Nothing was updated, because {why}");
@@ -1158,9 +1284,14 @@ impl Shared {
     }
 
     /// What the button about updates in the settings does, which depends on what is known.
-    /// Returns whether the program should start again.
-    pub(crate) fn go_on_with_update(&mut self) -> bool {
+    /// Returns what the program should do for it.
+    pub(crate) fn go_on_with_update(&mut self) -> Option<Action> {
         match self.update.take() {
+            Some(Update::Found(release)) if release.page.is_some() => {
+                let page = release.page.clone();
+                self.update = Some(Update::Found(release));
+                return page.map(Action::OpenPage);
+            }
             Some(Update::Found(release)) if release.file.is_some() => {
                 self.engine.install_update(release);
                 self.update = Some(Update::Loading(0.0));
@@ -1171,11 +1302,14 @@ impl Shared {
             }
             Some(Update::Ready(version)) => {
                 self.update = Some(Update::Ready(version));
-                return true;
+                return Some(match cfg!(target_os = "android") {
+                    true => Action::InstallPackage,
+                    false => Action::StartAgain,
+                });
             }
             _ => self.engine.look_for_update(),
         }
-        false
+        None
     }
 
     /// What the button about the model for searching does.

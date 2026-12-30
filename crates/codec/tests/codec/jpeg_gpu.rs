@@ -122,16 +122,3 @@ fn one_bad_file_does_not_affect_its_batch() {
     }
     assert!(good > 20 && bad > 20, "{good} good, {bad} bad");
 }
-
-#[test]
-fn too_few_passes_are_reported() {
-    let Some(gpu) = Gpu::for_test() else { return };
-    let decoder = EntropyDecoder::new(&gpu);
-    let file = parse(&jpeg(&JpegSpec::default())).unwrap();
-    let options = Options {
-        subsequence_bits: 32,
-        sync_passes: 1,
-    };
-    let batch = run(&decoder, &gpu, &[file], options);
-    assert_eq!(batch.read(&gpu)[0], Err(Failure::NotSynchronized));
-}

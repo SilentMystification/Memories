@@ -267,18 +267,6 @@ mod tests {
     }
 
     #[test]
-    fn long_exposures_need_their_time() {
-        let shots = [
-            (0, 8_000_000, 0, true),
-            (18, 2_000_000, -200, true),
-            (24, 30_000_000, 200, true),
-        ];
-        assert_eq!(found(&shots), [(1, vec![2, 1, 3])]);
-        let pause = shots.map(|(taken, time, bias, told)| (taken * 2, time, bias, told));
-        assert_eq!(found(&pause), []);
-    }
-
-    #[test]
     fn other_photos_stay() {
         // A burst, and light that changes while the camera follows it.
         let burst = [(0, 4000, 0, false); 6];

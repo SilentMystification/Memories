@@ -70,6 +70,7 @@ impl Coordinator {
                     left: all,
                     all,
                     result: Removed::default(),
+                    about: AboutPhotos::default(),
                 })
             }
             Err(_) => self.events.send(Event::Removed(Removed {
@@ -118,17 +119,12 @@ impl Coordinator {
         // Not through a saved search: that finds photos by what they are.
         let spots = things::spots(&snapshot);
         let places = things::place_keys(&snapshot, &spots, [].iter());
-        let trips = match things::needs_trips(&spots, [].iter()) {
-            true => Trips::find(photos),
-            false => Trips::default(),
-        };
         let words = self.desk.words(self.gallery.looks());
         let facts = Facts {
             snapshot: &snapshot,
             words: &words,
             places: &places,
             searches: &Searches::new(),
-            trips: &trips,
             spots: &spots,
             today: self.today,
         };
@@ -204,8 +200,10 @@ impl Coordinator {
         removing.result.bytes += moved.bytes;
         if let Some(Refusal::Skip(why)) = moved.refusal {
             removing.result.skipped.push(why);
+            removing.about.failed.push(step.photo);
         }
         if moved.files > 0 {
+            removing.about.done.push(step.shown.unwrap_or(step.heir));
             self.is_gone(step.folder, step.record, step.shown);
             self.layout_needed = true;
         }
@@ -216,6 +214,10 @@ impl Coordinator {
             return;
         };
         let mut result = removing.result;
+        let mut about = removing.about;
+        // One can have had several copies.
+        about.done.sort_unstable();
+        about.done.dedup();
         result.error = error;
         if let Some((steps, id)) = removing.steps {
             // Everything before this is in the catalog then.
@@ -235,7 +237,7 @@ impl Coordinator {
             }
         }
         let stopped = result.stopped;
-        self.events.send(Event::Removed(result));
+        self.tell_about(Event::Removed(result), about.done, about.failed);
         self.changed_by_user();
         if let Some((_, Stage::Remove)) = self.consolidating {
             // Whoever stops the first part does not want the second one either.

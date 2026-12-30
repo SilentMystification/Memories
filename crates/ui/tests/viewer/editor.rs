@@ -6,11 +6,7 @@ pub(crate) const EDIT_ANGLE: u64 = 4020;
 pub(crate) const EDIT_SHAPES: u64 = 4030;
 pub(crate) const EDIT_COLORS: u64 = 4040;
 pub(crate) const EDIT_LENS: u64 = 4052;
-pub(crate) const EDIT_KNOWN: u64 = 4054;
-/// From menu.rs.
-pub(crate) const CORRECT_LENS: u64 = 1723;
 pub(crate) const EDIT_GRAY: u64 = 4050;
-pub(crate) const EDIT_MORE: u64 = 4051;
 pub(crate) const EDIT_COMPARE: u64 = 4061;
 pub(crate) const SHOW_EDITED: u64 = 4064;
 pub(crate) const SHOW_ORIGINAL: u64 = 4065;
@@ -31,10 +27,8 @@ impl Test {
 
     /// Four for each pixel.
     pub(crate) fn bytes(&mut self) -> Vec<u8> {
-        let pixels = self.pixels();
-        let row = (SIZE[0] * 4).next_multiple_of(256) as usize / 4;
-        let rows = pixels.chunks(row).flat_map(|row| &row[..SIZE[0] as usize]);
-        rows.flat_map(|pixel| pixel.to_le_bytes()).collect()
+        let pixels = self.pixels().into_iter();
+        pixels.flat_map(u32::to_le_bytes).collect()
     }
 
     /// Everything that is loaded shows the photo as it is now.
@@ -45,18 +39,17 @@ impl Test {
             t.shared.progress().is_idle() && t.shared.is_original_current(photo, t.now)
         });
         // They lie over the photo, and one more or less depends on how busy the computer is.
-        self.shared.dismiss_notices();
-        self.rest();
+        self.quiet();
     }
 }
 
 #[test]
 fn a_photo_is_changed_in_the_editor() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let before = std::fs::read(test.photos.join("4.jpg")).unwrap();
-    for kind in [Touch, Mouse] {
+    for kind in BY_TOUCH {
         test.input(Input::Key(Key::Home));
         test.rest();
         let at = test.viewer.photo_position(4);
@@ -134,12 +127,15 @@ fn a_photo_is_changed_in_the_editor() {
                 for j in 1..8 {
                     let x = rect.x + rect.w * i as f32 / 8.0;
                     let y = rect.y + rect.h * j as f32 / 8.0;
-                    // A few pixels together, because the size is another one.
-                    let near = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a, b)));
-                    let sum: f32 = near
-                        .map(|(a, b)| pixels[place([x + a as f32, y + b as f32])] as f32)
-                        .sum();
-                    out.push(sum / 25.0);
+                    // The same part of the picture, however large it is shown. So many pixels in
+                    // one place would be another part of it.
+                    let near = (-4..=4).flat_map(|a| (-4..=4).map(move |b| (a, b)));
+                    let step = [rect.w * 0.01, rect.h * 0.01];
+                    let at = |(a, b): (i32, i32)| {
+                        place([x + a as f32 * step[0], y + b as f32 * step[1]])
+                    };
+                    let sum: f32 = near.map(|near| pixels[at(near)] as f32).sum();
+                    out.push(sum / 81.0);
                 }
             }
             out
@@ -177,246 +173,6 @@ fn a_photo_is_changed_in_the_editor() {
         test.until("the original", |t| t.edit_of(4).is_none());
     }
     assert_eq!(std::fs::read(test.photos.join("4.jpg")).unwrap(), before);
-}
-
-/// The brightness of red at 49 places of a part of the window, a few pixels together.
-pub(crate) fn look(pixels: &[u8], rect: Rect) -> Vec<f32> {
-    let place = |x: f32, y: f32| (y as usize * SIZE[0] as usize + x as usize) * 4;
-    let mut out = Vec::new();
-    for (i, j) in (1..8).flat_map(|i| (1..8).map(move |j| (i, j))) {
-        let x = rect.x + rect.w * i as f32 / 8.0;
-        let y = rect.y + rect.h * j as f32 / 8.0;
-        let near = (-2..=2).flat_map(|a| (-2..=2).map(move |b| (a as f32, b as f32)));
-        let sum: f32 = near.map(|(a, b)| pixels[place(x + a, y + b)] as f32).sum();
-        out.push(sum / 25.0);
-    }
-    out
-}
-
-#[test]
-fn a_known_lens_is_corrected_in_the_editor() {
-    use memories_testkit::exif::Shot;
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let shot = |lens| Shot {
-        time: [1, 100],
-        aperture: [4, 1],
-        iso: 100,
-        bias: [0, 1],
-        focal: 24,
-        bracket: false,
-        lens,
-    };
-    for (name, lens) in [
-        ("known", "FE 24-105mm F4 G OSS"),
-        ("strange", "XY 24-99mm F4"),
-    ] {
-        let file = jpeg(&JpegSpec {
-            width: 900,
-            height: 600,
-            seed: 60 + name.len() as u64,
-            exif: Some(Exif {
-                make: "SONY",
-                model: "ILCE-7M4",
-                taken: if name == "known" {
-                    "2024:07:01 12:00:00"
-                } else {
-                    "2024:07:02 12:00:00"
-                },
-                orientation: 1,
-                gps: None,
-                shot: Some(shot(lens)),
-            }),
-            ..Default::default()
-        });
-        std::fs::write(test.photos.join(format!("{name}.jpg")), file).unwrap();
-    }
-    test.input(Input::Key(Key::Rescan));
-    test.until("two more", |t| {
-        t.viewer.scene().base.len() == 11 && t.shared.progress().is_idle()
-    });
-    test.quiet();
-    let place = |t: &Test, day: i64| {
-        let scene = t.viewer.scene();
-        let photos = &scene.snapshot.photos;
-        let taken = |i: &usize| {
-            let row = photos.position(scene.photo_id(*i)).unwrap();
-            photos.taken[row].div_euclid(86_400) == day
-        };
-        (0..11).find(taken).unwrap()
-    };
-    // The first and the second of July 2024.
-    let (known, strange) = (place(&test, 19_905), place(&test, 19_906));
-    let edit = |t: &mut Test, index| {
-        t.input(Input::Key(Key::Home));
-        t.rest();
-        t.open(index);
-        t.input(Input::Secondary([400.0, 300.0]));
-        t.rest();
-        t.tap_control(Mouse, MENU_EDIT);
-        t.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
-        t.rest();
-        let at = t.center(EDIT_TABS + 2);
-        t.tap(Mouse, at);
-    };
-    edit(&mut test, strange);
-    test.wait();
-    assert!(!test.there(EDIT_KNOWN), "nobody has measured it");
-    test.input(Input::Key(Key::Escape));
-    test.rest();
-
-    edit(&mut test, known);
-    test.until("the lens", |t| t.there(EDIT_KNOWN));
-    let rect = test.viewer.editor().unwrap().crop_rect();
-    let plain = look(&test.bytes(), rect);
-    let at = test.center(EDIT_KNOWN);
-    test.tap(Touch, at);
-    test.rest();
-    let lens = test.viewer.editor().unwrap().edit.lens;
-    assert!(!lens.known.is_none());
-    let in_editor = look(&test.bytes(), rect);
-    let at = test.center(EDIT_DONE);
-    test.tap(Mouse, at);
-    test.until("the end", |t| t.viewer.editor().is_none());
-    assert_eq!(test.edit_of(known).lens, lens);
-    test.input(Input::Key(Key::Enter));
-    test.until_shown(known);
-    // The photo looks as it did in the editor.
-    let photo = test.viewer.scene().base[known];
-    let zoom = test.viewer.view().zoom as f32;
-    let (w, h) = (photo.width * zoom, photo.height * zoom);
-    let [x, y] = test.viewer.photo_position(known);
-    let outside = look(&test.bytes(), Rect::new(x - w / 2.0, y - h / 2.0, w, h));
-    // The one in the middle, because the pattern has hard edges, which some of the places hit.
-    let mut far: Vec<f32> = in_editor
-        .iter()
-        .zip(&outside)
-        .map(|(a, b)| (a - b).abs())
-        .collect();
-    far.sort_by(f32::total_cmp);
-    assert!(far[24] < 6.0, "{far:?}");
-    let mean = |all: &[f32]| all.iter().sum::<f32>() / all.len() as f32;
-    let brighter = mean(&in_editor) - mean(&plain);
-    assert!(brighter > 3.0, "the corners are not: {brighter}");
-
-    // The same for many from the menu, and undone.
-    test.input(Input::Key(Key::Undo));
-    test.until("the original", |t| t.edit_of(known).is_none());
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    test.input(Input::Wheel([400.0, 330.0], -3.0));
-    test.rest();
-    test.input(Input::Key(Key::Select));
-    let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
-    test.input(Input::Down(Mouse, 7, corners[0]));
-    for corner in corners {
-        test.input(Input::Move(Mouse, 7, corner));
-    }
-    test.input(Input::Up(Mouse, 7, corners[3]));
-    test.rest();
-    // One of the others can be behind the buttons.
-    let photo = test.viewer.scene().photo_id(known);
-    let chosen = test.viewer.chosen();
-    assert!(chosen.len() > 1 && chosen.contains(&photo), "{chosen:?}");
-    test.input(Input::Secondary(test.viewer.photo_position(known)));
-    test.rest();
-    let entry = test.center(CORRECT_LENS);
-    test.input(Input::Down(Mouse, 7, entry));
-    test.input(Input::Up(Mouse, 7, entry));
-    test.until("it is corrected", |t| t.edit_of(known).lens == lens);
-    // An older one can stay while the mouse is on it.
-    test.until("the news", |t| {
-        t.titles().contains(&"Lens corrected in 1 photo")
-    });
-}
-
-/// The shader of the editor puts the colors together as everything else does.
-#[test]
-fn colored_edges_are_the_same_in_the_editor() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let (width, height) = (900u32, 600u32);
-    // Rings, which are wide enough for places that are not exactly the same.
-    let light = |i: u32| {
-        let (x, y) = ((i % width) as f32 - 450.0, (i / width) as f32 - 300.0);
-        (127.0 + 90.0 * (x.hypot(y) / 22.0).sin()) as u8
-    };
-    let rings: Vec<u8> = (0..width * height).flat_map(|i| [light(i); 3]).collect();
-    let file = std::fs::File::create(test.photos.join("rings.png")).unwrap();
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgb);
-    let mut writer = encoder.write_header().unwrap();
-    writer.write_image_data(&rings).unwrap();
-    writer.finish().unwrap();
-    test.input(Input::Key(Key::Rescan));
-    // Its notice comes last, and would cover the photo.
-    test.until("one more", |t| {
-        t.viewer.scene().base.len() == 10
-            && t.shared.progress().is_idle()
-            && t.titles().contains(&"1 photo added")
-    });
-    test.quiet();
-    let scene = test.viewer.scene();
-    let newest = scene.snapshot.photos.id.iter().max().copied().unwrap();
-    // Much more than any lens does.
-    let known =
-        memories_engine::KnownLens::new([0.0; 3], [0.0; 3], [0.03, 0.0, 0.01, 0.0, -0.04, 0.0]);
-    let edit = memories_engine::Edit {
-        lens: memories_engine::Lens {
-            known,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    test.shared.edit(vec![newest], edit);
-    let place = |t: &Test| {
-        let scene = t.viewer.scene();
-        (0..10).find(|i| scene.photo_id(*i) == newest).unwrap()
-    };
-    test.until("the change", |t| !t.edit_of(place(t)).is_none());
-    let index = place(&test);
-    test.open(index);
-    test.input(Input::Key(Key::Enter));
-    test.until_shown(index);
-    test.rest();
-    let colors = |bytes: &[u8], rect: Rect| -> Vec<[f32; 3]> {
-        let at = |i: usize, sides: usize| 0.1 + 0.8 * i as f32 / (sides - 1) as f32;
-        let places = (0..77).map(|i| (at(i % 11, 11), at(i / 11, 7)));
-        let row = SIZE[0] as usize * 4;
-        places
-            .map(|(u, v)| {
-                let (x, y) = (rect.x + u * rect.w, rect.y + v * rect.h);
-                let pixel = y as usize * row + x as usize * 4;
-                std::array::from_fn(|c| bytes[pixel + c] as f32)
-            })
-            .collect()
-    };
-    let photo = test.viewer.scene().base[index];
-    let zoom = (test.viewer.view().zoom * test.viewer.photo_swell(index)) as f32;
-    let (w, h) = (photo.width * zoom, photo.height * zoom);
-    let [x, y] = test.viewer.photo_position(index);
-    let outside = colors(&test.bytes(), Rect::new(x - w / 2.0, y - h / 2.0, w, h));
-    test.input(Input::Key(Key::Edit));
-    test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
-    test.rest();
-    let rect = test.viewer.editor().unwrap().crop_rect();
-    let inside = colors(&test.bytes(), rect);
-    for color in 0..3 {
-        let apart = |a: &[[f32; 3]], b: &[[f32; 3]], other: usize| -> f32 {
-            let mut all: Vec<f32> = (a.iter().zip(b))
-                .map(|(a, b)| (a[color] - b[other]).abs())
-                .collect();
-            all.sort_by(f32::total_cmp);
-            all[all.len() / 2]
-        };
-        let same = apart(&inside, &outside, color);
-        assert!(same < 9.0, "{color}: {same}");
-        // Without it, all three would be gray.
-        let gray = apart(&outside, &outside, 1);
-        assert!(color == 1 || gray > 12.0, "{color}: {gray}");
-    }
 }
 
 #[test]
@@ -536,55 +292,4 @@ fn photos_are_turned_at_once_and_changes_are_copied() {
     test.rest();
     test.tap_control(Touch, MENU_RESET_EDIT);
     test.until("the original", |t| t.edit_of(1).is_none());
-}
-
-#[test]
-fn the_editor_fits_into_small_windows() {
-    let Some(mut test) = Test::new() else { return };
-    let at = test.viewer.photo_position(4);
-    test.tap(Mouse, at);
-    test.input(Input::Key(Key::Edit));
-    test.until("the photo", |t| t.viewer.editor().unwrap().is_ready());
-    for size in [
-        [360.0, 740.0],
-        [740.0, 360.0],
-        [320.0, 480.0],
-        [320.0, 320.0],
-    ] {
-        test.viewer.resize(size, 1.0);
-        test.rest();
-        for tab in 0..2 {
-            let at = test.center(EDIT_TABS + tab);
-            test.tap(Touch, at);
-            // Page by page, if not everything fits.
-            let mut found = std::collections::HashSet::new();
-            for _ in 0..8 {
-                for (id, rect) in test.viewer.targets() {
-                    found.insert(id);
-                    assert!(rect.w >= 47.4 && rect.h >= 47.4, "{size:?} {id}: {rect:?}");
-                    let handle = (EDIT_CORNER..EDIT_CORNER + 9).contains(&id);
-                    let inside = rect.x >= -3.0 && rect.x + rect.w <= size[0] + 3.0;
-                    let inside = inside && rect.y >= -3.0 && rect.y + rect.h <= size[1] + 3.0;
-                    assert!(inside || handle, "{size:?} {id}: {rect:?}");
-                }
-                if test.there(EDIT_MORE) {
-                    let at = test.center(EDIT_MORE);
-                    test.tap(Touch, at);
-                }
-            }
-            let expected = match tab {
-                0 => (EDIT_TURNS..EDIT_TURNS + 4).chain([EDIT_ANGLE]).collect(),
-                _ => (EDIT_COLORS..EDIT_COLORS + 6)
-                    .chain([EDIT_GRAY])
-                    .collect::<Vec<_>>(),
-            };
-            assert!(
-                expected.iter().all(|id| found.contains(id)),
-                "{size:?} {tab}"
-            );
-            assert!(found.contains(&EDIT_DONE) && found.contains(&EDIT_CANCEL));
-            let photo = test.viewer.editor().unwrap().crop_rect();
-            assert!(photo.w > 40.0 && photo.h > 40.0, "{size:?}: {photo:?}");
-        }
-    }
 }

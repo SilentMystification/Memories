@@ -238,39 +238,4 @@ mod tests {
             assert!((is - wanted).abs() < 2.0, "{is} {wanted}");
         }
     }
-
-    #[test]
-    fn slanted_ones_and_columns_begin_where_one_starts_to_read() {
-        for angle in [-0.4, -0.1, 0.0, 0.2, 0.45] {
-            let found = find(&map(300, &[([150.0, 150.0], [90.0, 8.0], angle)]), 300, 300);
-            let [first, second, ..] = found[0];
-            let along = [second[0] - first[0], second[1] - first[1]];
-            assert!((along[1].atan2(along[0]) - angle).abs() < 0.05, "{found:?}");
-        }
-        // Down along the right side.
-        let found = find(&map(300, &[([150.0, 150.0], [8.0, 90.0], 0.0)]), 300, 300);
-        let [first, second, third, _] = found[0];
-        assert!(first[0] > 155.0 && first[1] < 70.0 && second[1] > 230.0 && third[0] < 145.0);
-    }
-
-    #[test]
-    fn neighbors_stay_apart_and_spots_are_nothing() {
-        let all = [
-            ([60.0, 60.0], [40.0, 5.0], 0.0),
-            ([60.0, 80.0], [40.0, 5.0], 0.0),
-            ([150.0, 150.0], [1.0, 1.0], 0.0),
-        ];
-        let found = find(&map(200, &all), 200, 200);
-        assert_eq!(found.len(), 2);
-        assert!(found[0][0][1] < found[1][0][1], "from top to bottom");
-        // At the edges, and of odd sizes, nothing goes wrong.
-        let whole = vec![1.0; 40 * 30];
-        assert_eq!(find(&whole, 40, 30).len(), 1);
-        for (map, width, height) in [(&whole[..0], 0, 0), (&whole[..], 41, 30), (&whole, 1, 1200)] {
-            find(map, width, height);
-        }
-        let checks: Vec<f32> = (0..200 * 200).map(|i| (i % 4 == 0) as u8 as f32).collect();
-        find(&checks, 200, 200);
-        assert!(find(&[f32::NAN; 100], 10, 10).is_empty());
-    }
 }

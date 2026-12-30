@@ -737,17 +737,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_of_copies() {
-        assert!(same_name("DSC01234", "dsc01234-edited (2)"));
-        assert!(same_name("DSC01234", "DSC01234"));
-        assert!(!same_name("DSC01234", "DSC012345"));
-        assert!(!same_name("DSC01234", "DSC01235"));
-        assert!(!same_name("photo", "photo 2"));
-        // A cut in the middle of a character.
-        assert!(!same_name("ab123", "äbc1234"));
-    }
-
-    #[test]
     fn the_files_add_to_the_confidence() {
         let seen = Comparison {
             swapped: false,

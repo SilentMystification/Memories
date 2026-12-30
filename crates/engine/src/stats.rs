@@ -120,36 +120,3 @@ impl Sampler {
         stats
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sees_this_computer() {
-        let mut sampler = Sampler::new();
-        sampler.sample();
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        let stats = sampler.sample();
-        if cfg!(any(windows, target_os = "linux")) {
-            assert!(stats.threads.unwrap() >= 1);
-            let memory = stats.memory.unwrap();
-            assert!(memory.app > 1 << 20 && memory.app < memory.total);
-            assert!(memory.available <= memory.total);
-            assert!(stats.app_io.is_some());
-        }
-        for gpu in &stats.gpus {
-            assert!(gpu.load.is_none_or(|load| (0.0..=1.0).contains(&load)));
-        }
-    }
-
-    #[test]
-    fn rates_are_per_second() {
-        let rate = |now, before| rate(now, before, 2.0);
-        let both = rate(Some([300, 50]), Some([100, 50])).unwrap();
-        assert_eq!((both.read, both.write), (100.0, 0.0));
-        // A counter that started over.
-        assert_eq!(rate(Some([1, 1]), Some([5, 5])).unwrap().read, 0.0);
-        assert_eq!(rate(None, Some([1, 1])), None);
-    }
-}

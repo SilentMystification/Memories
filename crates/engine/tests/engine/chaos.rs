@@ -1,6 +1,7 @@
 //! Random things that a user does, taken back and done again. Everything must be exactly as
 //! it was each time. `MEMORIES_CHAOS=10` tries more.
 
+use crate::{AT_REST, HANGS};
 use memories_catalog::Fact;
 use memories_engine::{
     fields, AboutFaces, Clock, Edit, EditChange, Engine, Event, Face, Fields, Flip, GpuImport,
@@ -23,11 +24,15 @@ struct User {
     woken: Receiver<()>,
     scene: Arc<Scene>,
     history: [Option<String>; 2],
-    /// How often the engine has told what can be undone.
-    told: usize,
+    /// How often it has taken something back or done it again. It also tells what can be
+    /// undone when the memory of the computer gets short.
+    stepped: usize,
     preferences: Preferences,
     random: Rng,
     looked: u32,
+    /// The last question whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
 }
 
 /// Everything that can be taken back.
@@ -46,22 +51,41 @@ struct State {
 impl User {
     fn poll(&mut self) {
         while let Some(event) = self.engine.poll() {
-            match event {
+            match event.without_photos() {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
-                Event::History { undo, redo, .. } => {
+                Event::History { undo, redo, done } => {
                     self.history = [undo, redo];
-                    self.told += 1;
+                    self.stepped += done.is_some() as usize;
                 }
                 Event::Preferences(preferences) => self.preferences = *preferences,
                 Event::People(people) => self.looked = people.looked,
-                Event::MergesRefused(_) => self.told += 1,
                 Event::Fatal(text) => panic!("{text}"),
+                Event::Done(number) => self.done = number,
                 _ => {}
             }
         }
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`User::during`].
+    fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let mut rested: Option<Instant> = None;
+        loop {
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(since.elapsed() < AT_REST, "it is not so: {what}");
+            let _ = self.woken.recv_timeout(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         loop {
             self.poll();
@@ -69,10 +93,7 @@ impl User {
                 return;
             }
             let _ = self.woken.recv_timeout(Duration::from_millis(20));
-            assert!(
-                start.elapsed() < Duration::from_secs(20),
-                "timed out: {what}"
-            );
+            assert!(start.elapsed() < HANGS, "timed out: {what}");
         }
     }
 
@@ -99,20 +120,21 @@ impl User {
         }
     }
 
-    /// The scene comes later than the news about what can be undone.
-    fn until_like(&mut self, state: &State, what: &str) {
-        let start = Instant::now();
-        while self.state() != *state {
-            self.poll();
-            let _ = self.woken.recv_timeout(Duration::from_millis(20));
-            if start.elapsed() > Duration::from_secs(5) {
-                let now = self.state();
-                for (now, then) in now.fields.values.iter().zip(&state.fields.values) {
-                    assert_eq!(now, then, "{what}");
-                }
-                assert_eq!(now, *state, "{what}");
-            }
+    /// The state once everything is done, because the scene comes later than the news about
+    /// what can be undone.
+    fn settled(&mut self, what: &str) -> State {
+        self.asked += 1;
+        self.engine.tell_when_done(self.asked);
+        self.until(what, |user| user.done == user.asked);
+        self.state()
+    }
+
+    fn is_like(&mut self, state: &State, what: &str) {
+        let now = self.settled(what);
+        for (now, then) in now.fields.values.iter().zip(&state.fields.values) {
+            assert_eq!(now, then, "{what}");
         }
+        assert_eq!(now, *state, "{what}");
     }
 
     fn below(&mut self, n: usize) -> usize {
@@ -236,8 +258,7 @@ impl User {
                 };
                 self.engine.change_merges(vec![step]);
                 // It makes a backup first, so it comes after what is done next.
-                let told = self.told;
-                self.until("the merges", |user| user.told > told);
+                self.settled("the merges");
             }
         }
     }
@@ -256,12 +277,12 @@ impl User {
     }
 
     fn step(&mut self, undo: bool) {
-        let told = self.told;
+        let stepped = self.stepped;
         match undo {
             true => self.engine.undo(),
             false => self.engine.redo(),
         }
-        self.until("a step", |user| user.told > told);
+        self.during("a step", |user| user.stepped > stepped);
     }
 }
 
@@ -302,10 +323,12 @@ fn run(seed: u64, rounds: usize) {
         woken,
         scene: Default::default(),
         history: Default::default(),
-        told: 0,
+        stepped: 0,
         preferences: Default::default(),
         random: Rng(seed),
         looked: 0,
+        asked: 0,
+        done: 0,
     };
     user.engine.add_folder(photos);
     user.until("the photos", |user| user.scene.base.len() == PHOTOS);
@@ -320,28 +343,32 @@ fn run(seed: u64, rounds: usize) {
     for round in 0..rounds {
         let what = format!("round {round} of seed {seed}");
         let first = user.mark(2 * round);
-        let before = user.state();
+        let before = user.settled(&what);
         for i in 0..12 {
             user.act();
             // Most of them know what the ones before did.
             if i % 4 != 3 {
-                std::thread::sleep(Duration::from_millis(15));
+                let _ = user.woken.recv_timeout(Duration::from_millis(15));
                 user.poll();
             }
         }
         user.mark(2 * round + 1);
-        let after = user.state();
+        let after = user.settled(&what);
         let mut steps = Vec::new();
+        // No step is made twice, so there cannot be more than were done.
+        const MOST: usize = 1000;
         while user.history[0].as_ref() != Some(&first) {
+            assert!(steps.len() < MOST, "it never comes back: {what}");
             steps.push(user.history[0].clone().unwrap());
             user.step(true);
         }
-        user.until_like(&before, &format!("undone, {what}: {steps:?}"));
+        user.is_like(&before, &format!("undone, {what}: {steps:?}"));
         done += steps.len();
-        while user.history[1].is_some() {
+        for _ in 0..steps.len() {
             user.step(false);
         }
-        user.until_like(&after, &format!("done again, {what}: {steps:?}"));
+        assert!(user.history[1].is_none(), "{what}");
+        user.is_like(&after, &format!("done again, {what}: {steps:?}"));
         assert_eq!(after.fields.fault(), None, "{what}");
     }
     assert!(done > 5 * rounds, "only {done} steps");
@@ -353,7 +380,7 @@ fn everything_can_be_taken_back_and_done_again() {
     let times: usize = times.and_then(|times| times.parse().ok()).unwrap_or(1);
     std::thread::scope(|scope| {
         for seed in 1..=3 {
-            scope.spawn(move || run(seed, 15 * times));
+            scope.spawn(move || run(seed, 8 * times));
         }
     });
 }

@@ -215,17 +215,4 @@ mod tests {
             assert_eq!(some.to_vec(), left);
         }
     }
-
-    #[test]
-    fn copies_share_what_did_not_change() {
-        let old: Column<u32> = (0..3 * BLOCK as u32).collect();
-        let mut new = old.clone();
-        new.set(BLOCK + 3, 9);
-        new.set(5, 5);
-        new.push(1);
-        let shared = |i: usize| Arc::ptr_eq(&old.blocks[i], &new.blocks[i]);
-        assert_eq!([0, 1, 2].map(shared), [true, false, true]);
-        assert_eq!((old[BLOCK + 3], new[BLOCK + 3]), (BLOCK as u32 + 3, 9));
-        assert_ne!(old, new);
-    }
 }

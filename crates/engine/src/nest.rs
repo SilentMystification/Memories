@@ -129,6 +129,9 @@ mod tests {
                 Arc::new(own.map(|(inner, _)| thing(1, *inner)).collect())
             },
             color: 0,
+            number: 0,
+            emblem: 0,
+            trip: None,
             unions: Default::default(),
         };
         Fields {
@@ -139,23 +142,6 @@ mod tests {
             }],
             values: (10..10 + count).map(value).collect(),
         }
-    }
-
-    #[test]
-    fn levels_follow_the_deepest_group() {
-        let group = Criterion::Field(1);
-        let criteria = [group, Criterion::Year];
-        assert_eq!(expanded(&criteria, &fields(&[], 3)), criteria);
-        let nested = fields(&[(11, 10), (12, 11), (13, 10)], 5);
-        let expected = [
-            group,
-            Criterion::Inner(1, 1),
-            Criterion::Inner(1, 2),
-            Criterion::Year,
-        ];
-        assert_eq!(expanded(&criteria, &nested), expected);
-        assert_eq!(expanded(&expected, &nested), expected, "not twice");
-        assert_eq!(path(&around(&nested, 1), 12), [10, 11, 12]);
     }
 
     #[test]

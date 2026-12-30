@@ -200,6 +200,9 @@ pub struct Columns {
     pub captions: Texts,
     /// The directory that a photo came from, if the program has copied or moved it.
     pub origins: Texts,
+    /// Photos whose location is only a guess, and how fine. The engine fills it in; the catalog
+    /// has none.
+    pub guessed: std::collections::HashMap<PhotoId, crate::Finest>,
 }
 
 pub(crate) struct Row {
@@ -260,6 +263,7 @@ impl Columns {
         row.device = fact.device.unwrap_or(row.device);
         row.taken = fact.taken.unwrap_or(row.taken);
         row.lens = fact.lens.unwrap_or(row.lens);
+        row.location = fact.place.unwrap_or(row.location);
         match self.position(row.id) {
             Some(i) => {
                 self.folder.set(i, row.folder);

@@ -118,7 +118,7 @@ impl Coordinator {
         self.update_at = Instant::now() + UPDATE_INTERVAL;
         if let Some((version, _)) = self.program.clone() {
             let _ = self.submit(
-                Work::LookForUpdate(version, asked),
+                Work::LookForUpdate(version, self.preferences.track, asked),
                 Priority::Maintenance,
                 0,
             );
@@ -141,6 +141,28 @@ impl Coordinator {
             Priority::Maintenance
         };
         self.backing_up = self.submit(work, priority, 0).is_some();
+    }
+
+    /// When the next backup is due. Not in the middle of an import, and not of nothing.
+    ///
+    /// Making thumbnails is also what hashes photos. Whoever goes back to a backup without the
+    /// hashes waits for all of that again.
+    pub(super) fn next_backup(&self) -> Option<Instant> {
+        if self.in_memory
+            || self.backing_up
+            || !self.is_settled()
+            || self.scene.snapshot.photos.id.is_empty()
+        {
+            return None;
+        }
+        let arranging = self.layout_needed || self.layout_running;
+        let complete = self.missing.is_empty() && self.making.is_empty() && !arranging;
+        let patience = if complete {
+            Duration::ZERO
+        } else {
+            BACKUP_PATIENCE
+        };
+        Some(self.back_up_at + patience)
     }
 
     /// No photos are on their way from the disk into the catalog.
@@ -270,6 +292,7 @@ impl Coordinator {
             absent,
         } = found;
         let photos = seen.len();
+        let all = seen.clone();
         let before = self.catalog.snapshot().fields;
         let applied = self.catalog.apply_source(source.id, seen, given, stamp);
         let changed = match applied.wait() {
@@ -280,20 +303,26 @@ impl Coordinator {
             }
         };
         let after = self.catalog.snapshot().fields;
+        let mut about = all;
         if before != after {
             let name = format!("{changed} photos from Lightroom");
-            self.remember(name, Change::Fields(before, after));
+            let change = Change::Fields(before, after);
+            if !source.stamp.is_empty() {
+                about = change.photos();
+            }
+            self.remember(name, change);
             self.changed_by_user();
         }
         let first = source.stamp.is_empty();
         if first || changed > 0 {
-            self.events.send(Event::Lightroom(Lightroom::Done {
+            let news = Event::Lightroom(Lightroom::Done {
                 first,
                 photos,
                 changed,
                 unknown,
                 absent,
-            }));
+            });
+            self.tell_about(news, about, Vec::new());
         }
         if source.linked {
             self.sources_changed();

@@ -7,7 +7,6 @@
 
 use crate::scene::rows_of;
 use crate::search::Files;
-use crate::trips::Trips;
 use memories_catalog::fields::DEVICE_NAME;
 use memories_catalog::{By, Clause, Snapshot, Thing, Value, NO_LOCATION};
 use memories_cluster::{Criterion, NO_KEY};
@@ -74,7 +73,6 @@ pub(crate) struct Facts<'a> {
     pub words: &'a crate::reading::Words,
     pub places: &'a PlaceKeys,
     pub searches: &'a Searches,
-    pub trips: &'a Trips,
     pub spots: &'a Spots,
     /// In days since 1970, where the computer is.
     pub today: i64,
@@ -88,7 +86,8 @@ impl Facts<'_> {
                 let known = self.places.iter().find(|(other, _)| *other == level);
                 known.is_some_and(|(_, keys)| keys[row] == key)
             }
-            Criterion::Trip => self.trips.key(photos.taken[row]) == key,
+            // The same: a trip is a group.
+            Criterion::Trip => false,
             // Never part of a spot: see `Scene::thing`.
             Criterion::Inner(..) => true,
             Criterion::Import => Criterion::import_key(photos.import[row]) == key,
@@ -224,15 +223,6 @@ fn of_spots(spots: &Spots) -> impl Iterator<Item = Criterion> + '_ {
     clauses.map(|(criterion, _)| *criterion)
 }
 
-/// Whether trips have to be found.
-pub(crate) fn needs_trips<'a>(
-    spots: &Spots,
-    criteria: impl Iterator<Item = &'a Criterion>,
-) -> bool {
-    let mut all = criteria.copied().chain(of_spots(spots));
-    all.any(|criterion| criterion == Criterion::Trip)
-}
-
 /// Looks up where photos were taken, at the levels that these criteria and the
 /// keywords need.
 pub(crate) fn place_keys<'a>(
@@ -249,9 +239,8 @@ pub(crate) fn place_keys<'a>(
         .collect();
     levels.sort_unstable();
     levels.dedup();
-    let locations = &snapshot.photos.location;
     let keys = |level| {
-        let keys = memories_places::keys(locations.iter().copied(), level);
+        let keys = crate::travel::keys(&snapshot.photos, level).into_iter();
         keys.map(|key| key.unwrap_or(NO_KEY)).collect()
     };
     levels

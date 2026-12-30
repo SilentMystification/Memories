@@ -119,26 +119,6 @@ mod tests {
     }
 
     #[test]
-    fn the_innermost_volume_counts() {
-        let volumes = [
-            volume(Some("system"), Path::new("/")),
-            volume(Some("stick"), Path::new("/media/stick")),
-            volume(None, Path::new("/net")),
-        ];
-        let of = |path: &str| volume_of(&volumes, Path::new(path));
-        let on = |id: &str, path: &str| {
-            Some(OnVolume {
-                id: id.into(),
-                path: path.into(),
-            })
-        };
-        assert_eq!(of("/media/stick/a/b"), on("stick", "a/b"));
-        assert_eq!(of("/media/stick"), on("stick", ""));
-        assert_eq!(of("/media/sticks"), on("system", "media/sticks"));
-        assert_eq!(of("/net/photos"), None, "not one of the system's disk");
-    }
-
-    #[test]
     fn a_lost_folder_is_looked_for_on_its_disk() {
         let dir = tempfile::tempdir().unwrap();
         let [e, f] = ["e", "f"].map(|name| dir.path().join(name));

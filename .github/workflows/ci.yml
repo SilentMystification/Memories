@@ -1,99 +1,90 @@
-# Branches and pull requests: checks, tests, and builds to download from the run.
-# main: the same, then a GitHub release with those builds. It does not wait for macOS and iOS,
-# because GitHub often has no Mac for hours. Their builds are added to the release once they
-# are there; mac-again.yml asks again.
+# main: builds and all tests, and then a GitHub release with those builds.
+# beta/...: only the builds, and then a pre-release with them.
+# Pull requests into `main`: builds to download from the run.
+# All other branches: see alpha.yml. The whole way is in docs/releasing.md.
+#
+# The tests are in tests.yml, which runs by itself for pull requests.
+#
+# A release does not wait for macOS and iOS, because GitHub often has no Mac for hours.
+# Their builds are added to it once they are there; mac-again.yml asks again.
 name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "beta/**"]
   pull_request:
+    branches: [main]
 
 permissions:
   contents: read
 
 concurrency:
   group: ci-${{ github.ref }}
-  # A newer push replaces the run of a pull request, but never a release.
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # A newer push replaces the run of a pull request or a beta, but never a release.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  # Such as 0.2.3. The first two parts are those in Cargo.toml, and are changed there. The
-  # last one is the next after that of the latest release with the same two.
+  # See packaging/version.sh. All other jobs wait for this one, so nothing is built or
+  # released that has left out a step on its way.
   version:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.next.outputs.version }}
-      format: ${{ steps.next.outputs.format }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # For the notes, which tell what is new since another version.
+          fetch-depth: 0
+          filter: blob:none
+      # The owner may push to `main` as well.
+      - name: Only betas go into main
+        if: github.event_name == 'pull_request'
+        env:
+          FROM: ${{ github.event.pull_request.head.repo.full_name }}:${{ github.head_ref }}
+        run: |
+          if [[ $FROM != "$GITHUB_REPOSITORY":beta/* ]]; then
+            echo "::error::Only a pull request from a branch beta/... goes into main, not $FROM."
+            exit 1
+          fi
+      # A beta tells what is new since the last version, a release since the last release.
+      - name: Notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
+            before=$(git tag --list 'v*' --sort=v:refname | tail -1)
+          else
+            before=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          fi
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            packaging/notes.sh "$before" check
+          fi
+          packaging/notes.sh "$before" > notes.md
+          echo "Full list of changes: https://github.com/$GITHUB_REPOSITORY/compare/$before...$GITHUB_SHA" >> notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: notes
+          path: notes.md
       - id: next
         run: |
-          line=$(sed -n 's/^version = "\([0-9]*\.[0-9]*\)\..*/\1/p' Cargo.toml | head -1)
-          last=$(git ls-remote --tags --refs origin "v${line:?}.*" \
-            | sed -n "s|.*refs/tags/v$line\.\([0-9]*\)\$|\1|p" | sort -n | tail -1)
-          version=$line.$((${last:--1} + 1))
-          # Not a release, so another number tells which build it is.
-          if [ "$GITHUB_REF" != refs/heads/main ]; then
-            version=$version-dev.$GITHUB_RUN_NUMBER
-          fi
-          format=$(sed -n 's/.*const FORMAT: i64 = \([0-9]*\);/\1/p' crates/catalog/src/writer.rs)
+          case $GITHUB_REF in
+            refs/heads/main) version=$(packaging/version.sh release) ;;
+            refs/heads/beta/*) version=$(packaging/version.sh beta) ;;
+            # Not a release, so another number tells which build it is.
+            *) version=$(packaging/version.sh release)-dev.$GITHUB_RUN_NUMBER ;;
+          esac
           echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "format=${format:?}" >> "$GITHUB_OUTPUT"
 
-  lint:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      # Installs the version in rust-toolchain.toml.
-      - run: rustup show active-toolchain || rustup toolchain install
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-
-  test:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-latest
-          # Drawing without a GPU is slow there, so several computers share the tests.
-          - { os: windows-latest, part: 0 }
-          - { os: windows-latest, part: 1 }
-          - { os: windows-latest, part: 2 }
-          - { os: windows-latest, part: 3 }
-          - { os: windows-latest, part: 4 }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show active-toolchain || rustup toolchain install
-        shell: bash
-      - uses: Swatinem/rust-cache@v2
-        with:
-          # All of them compile the same.
-          shared-key: test
-      # A software Vulkan driver, so that shaders are tested on at least one system.
-      - if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers
-          echo MEMORIES_REQUIRE_GPU=1 >> "$GITHUB_ENV"
-          # For tests of what happens when a disk is full.
-          sudo mkdir /mnt/small
-          sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /mnt/small
-          echo MEMORIES_SMALL_DISK=/mnt/small >> "$GITHUB_ENV"
-      # Report every failure on a system at once.
-      - if: runner.os == 'Linux'
-        run: cargo test --workspace --no-fail-fast
-      - if: runner.os == 'Windows'
-        run: packaging/test.sh ${{ matrix.part }} 4
-        shell: bash
-      # Whether GitHub still answers as the updater expects.
-      - if: runner.os == 'Linux' || matrix.part == 0
-        run: cargo test -p memories-online -- --ignored
+  tests:
+    needs: version
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/tests.yml
+    with:
+      release: true
 
   build:
     needs: version
@@ -137,7 +128,6 @@ jobs:
             update-${{ matrix.name }}.*
           if-no-files-found: error
 
-  # Tests and build in one, to need fewer Macs.
   mac:
     needs: version
     env:
@@ -147,7 +137,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --no-fail-fast
       - run: cargo build --release --locked -p memories-app
       - name: Package
         run: |
@@ -172,9 +161,6 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          # The trials on emulated phones can fail long after building.
-          cache-on-failure: true
       # One key for all builds, so that a new one can be installed over an old one. Pull
       # requests from forks have no secrets, and get a key of their own.
       - name: Signing key
@@ -185,17 +171,33 @@ jobs:
             echo "$KEY" | base64 -d > "$RUNNER_TEMP/android.p12"
             echo "ANDROID_KEYSTORE=$RUNNER_TEMP/android.p12" >> "$GITHUB_ENV"
           fi
-      - run: packaging/android/build.sh memories-android.apk arm64-v8a x86_64
+      # The code has to grow over all kinds of builds: minutes since 1970.
+      - run: VERSION_CODE=$(($(date +%s) / 60)) packaging/android/build.sh memories-android.apk arm64-v8a x86_64
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          VERSION_CODE: ${{ github.run_number }}
           VERSION_NAME: ${{ needs.version.outputs.version }}
+      # The app downloads new versions itself, and checks them with this.
+      - run: |
+          hash=$(sha256sum < memories-android.apk | cut -d' ' -f1)
+          echo "$hash $(stat -c %s memories-android.apk)" | tee memories-android.apk.txt
       - uses: actions/upload-artifact@v4
         with:
           name: memories-android
-          path: memories-android.apk
+          path: |
+            memories-android.apk
+            memories-android.apk.txt
           if-no-files-found: error
-      # Starts it on an emulated phone and takes pictures of it.
+
+  # Starts it on an emulated phone and takes pictures of it.
+  try-android:
+    if: github.event_name == 'pull_request'
+    needs: android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: memories-android
       - run: sudo apt-get install -y imagemagick > /dev/null
       - run: packaging/android/try.sh memories-android.apk pictures
         timeout-minutes: 15
@@ -214,17 +216,24 @@ jobs:
       - uses: actions/checkout@v4
       - run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-        with:
-          # The trials on emulated phones can fail long after building.
-          cache-on-failure: true
-      - run: packaging/ios/build.sh memories-ios-unsigned.ipa
-        env:
-          VERSION_CODE: ${{ github.run_number }}
+      - run: VERSION_CODE=$(($(date +%s) / 60)) packaging/ios/build.sh memories-ios-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: memories-ios-unsigned
           path: memories-ios-unsigned.ipa
           if-no-files-found: error
+
+  try-ios:
+    if: github.event_name == 'pull_request'
+    needs: version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # The trial can fail long after building.
+          cache-on-failure: true
       - run: packaging/ios/build.sh simulator/Memories.app simulator
       - run: packaging/ios/try.sh simulator/Memories.app pictures
         timeout-minutes: 15
@@ -235,8 +244,9 @@ jobs:
           path: pictures
 
   release:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    needs: [version, lint, test, build, android]
+    # For a beta the tests are left out, which is none that failed.
+    if: github.event_name == 'push' && !failure() && !cancelled()
+    needs: [version, tests, build, android]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -246,22 +256,28 @@ jobs:
           path: builds
           pattern: memories-{windows-x64,linux-x64,android}
           merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: notes
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           VERSION: ${{ needs.version.outputs.version }}
-          FORMAT: ${{ needs.version.outputs.format }}
         run: |
-          gh release create "v$VERSION" builds/* \
+          title="Memories v$VERSION" kind=(--latest)
+          if [[ $GITHUB_REF == refs/heads/beta/* ]]; then
+            title+=" beta" kind=(--prerelease)
+          fi
+          gh release create "v$VERSION" builds/* "${kind[@]}" \
             --target "$GITHUB_SHA" \
-            --title "Memories v$VERSION" \
-            --notes "Catalog format $FORMAT. Older catalogs are upgraded, newer ones cannot be opened." \
-            --generate-notes
+            --title "$title" \
+            --notes-file notes.md
 
   # Each on its own, so that neither waits for the other.
   release-mac:
     needs: [version, release, mac]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.mac.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -278,6 +294,7 @@ jobs:
 
   release-ios:
     needs: [version, release, ios]
+    if: ${{ !cancelled() && needs.release.result == 'success' && needs.ios.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write

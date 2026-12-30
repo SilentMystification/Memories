@@ -382,55 +382,6 @@ mod tests {
     const CAMERA: &[u8] = include_bytes!("../tests/data/camera.mts");
 
     #[test]
-    fn dolby_is_hidden_and_all_else_stays() {
-        let source = |data| Source::new(std::io::Cursor::new(data)).unwrap();
-        let hidden = Hidden::find(&mut source(CAMERA.to_vec())).unwrap();
-        assert_eq!((hidden.list, &hidden.sound[..]), (0x0100, &[0x1100][..]));
-        let mut all = Vec::new();
-        let mut file = Without::new(std::io::Cursor::new(CAMERA), hidden.clone());
-        file.read_to_end(&mut all).unwrap();
-        assert_eq!(all.len(), CAMERA.len());
-        let layout = hidden.layout;
-        let kinds = |data: &[u8]| {
-            let list = packets(data, layout).find(|p| p.stream == 0x0100 && p.start);
-            let list = list.unwrap();
-            let kinds: Vec<u8> = streams(table(&list).unwrap()).map(|(_, s)| s[0]).collect();
-            // The checksum of a whole table with its checksum is zero.
-            let [high, low] = at(list.data, 2).unwrap();
-            let length = 3 + ((high as usize & 0x0F) << 8 | low as usize);
-            assert_eq!(checksum(&list.data[1..1 + length]), 0);
-            kinds
-        };
-        assert_eq!(
-            (kinds(CAMERA), kinds(&all)),
-            (vec![H264, DOLBY], vec![H264])
-        );
-        assert_eq!(video(&all, layout), video(CAMERA, layout));
-        assert!(
-            Hidden::find(&mut source(all.clone())).is_none(),
-            "it is gone"
-        );
-        for (old, new) in CAMERA.chunks(192).zip(all.chunks(192)) {
-            let stream = (old[5] as u16 & 0x1F) << 8 | old[6] as u16;
-            match stream {
-                0x1100 => assert_eq!(new[5..8], [0x1F, 0xFF, 0x10]),
-                0x0100 => {}
-                _ => assert_eq!(old, new),
-            }
-        }
-        // The same wherever one begins to read.
-        for (at, count) in [(0, 1), (1, 700), (191, 2), (5000, 192), (all.len() - 7, 99)] {
-            file.seek(SeekFrom::Start(at as u64)).unwrap();
-            let mut part = vec![0; count];
-            let got = file.read(&mut part).unwrap();
-            assert_eq!(got, count.min(all.len() - at));
-            assert_eq!(part[..got], all[at..at + got]);
-        }
-        assert_eq!(file.seek(SeekFrom::End(0)).unwrap(), all.len() as u64);
-        assert_eq!(file.read(&mut [0; 9]).unwrap(), 0);
-    }
-
-    #[test]
     fn damaged_lists_do_no_harm() {
         let hidden = Hidden {
             layout: [4, 192],

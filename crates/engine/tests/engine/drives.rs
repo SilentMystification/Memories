@@ -35,11 +35,19 @@ fn finds_photos_again_after_everything_moved() {
         ui.scene.base.len() == 8
             && ui.scene.copies.iter().sum::<u32>() == 9
             && ui.progress.is_idle()
-            && ui.progress.thumbs_done == 9
     });
     let known = &ui.scene.snapshot.photos;
     assert_eq!(known.len(), 9, "eight moved photos and one real copy");
-    assert_eq!(known.id.to_vec()[..8], before.snapshot.photos.id.to_vec());
+    // Thumbnails are stored under both, so the old ones are still good. How many were made says
+    // less: a slow computer may make one twice.
+    let keys = |scene: &Scene| {
+        let photos = &scene.snapshot.photos;
+        let keys = photos.id.iter().zip(photos.source_key.iter());
+        keys.take(8)
+            .map(|(id, key)| (*id, *key))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&ui.scene), keys(&before));
     assert!(known.missing.iter().all(|missing| !missing));
 
     // The root gets a new name, and the user says where it is.
@@ -49,9 +57,10 @@ fn finds_photos_again_after_everything_moved() {
     ui.engine.move_folder(folder, elsewhere.clone());
     let photos = elsewhere;
     ui.until("the remapped folder", |ui| {
-        ui.scene.snapshot.folders[0].path == photos && ui.progress.is_idle()
+        let there = ui.scene.snapshot.folders[0].path == photos;
+        // The copy is shown together with its photo again.
+        there && ui.progress.is_idle() && ui.scene.base.len() == 8
     });
-    assert_eq!(ui.scene.base.len(), 8);
 
     // It gets another name and is simply added again.
     let renamed = dir.path().join("renamed");
@@ -63,7 +72,11 @@ fn finds_photos_again_after_everything_moved() {
         ui.progress.is_idle() && snapshot.photos.folder.iter().all(|f| Some(*f) == new)
     });
     assert_eq!(ui.scene.snapshot.photos.len(), 9);
-    assert_eq!(ui.progress.thumbs_done, 9, "no thumbnail was made again");
+    assert_eq!(
+        keys(&ui.scene),
+        keys(&before),
+        "their thumbnails are still good"
+    );
     // Originals open from the new place.
     let photo = ui.scene.snapshot.photos.id[3];
     ui.engine.want(vec![want(photo, Source::Original(300))]);
@@ -87,11 +100,7 @@ fn a_disconnected_drive_is_replaced_for_a_while() {
     let best = ui.scene.photo_id(0);
     let away = dir.path().join("away");
     // Windows refuses while the folder is being read.
-    let start = Instant::now();
-    while let Err(error) = fs::rename(&drive, &away) {
-        assert!(start.elapsed() < Duration::from_secs(20), "{error}");
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    rename(&drive, &away);
     ui.engine.want(vec![want(best, Source::Original(600))]);
     ui.until("the substitute", |ui| !ui.originals.is_empty());
     assert_eq!(ui.originals[0].width, 300);
@@ -169,8 +178,7 @@ fn folders_are_found_when_their_disk_gets_another_letter() {
             && ui.progress.is_idle()
     });
     ui.engine.rescan();
-    std::thread::sleep(Duration::from_millis(300));
-    ui.until("rest", |ui| ui.progress.is_idle());
+    ui.settle();
     assert_eq!(ui.scene.snapshot.photos.id, all);
     assert!(ui.scene.snapshot.photos.missing.iter().all(|gone| !gone));
     assert_eq!(ui.problems, [""; 0]);
@@ -241,7 +249,8 @@ fn a_missing_original_is_looked_for_in_moved_folders() {
     for i in 0..4 {
         write_photo(&old.join(format!("{i}.jpg")), i, 1 + i as u32);
     }
-    let mut ui = Ui::start(&dir.path().join("data"));
+    // Not on the real drives, which can be large and slow.
+    let (_disks, mut ui) = Disks::start(dir.path());
     ui.engine.add_folder(old.clone());
     ui.until_imported(4);
     let photo = ui.scene.photo_id(0);
@@ -294,8 +303,7 @@ fn a_copy_of_a_disk_takes_its_place() {
     // The path works, so it does not matter that the old one is there as well.
     disks.plug("old", "drawer1", "G");
     ui.engine.rescan();
-    std::thread::sleep(Duration::from_millis(300));
-    ui.until("rest", |ui| ui.progress.is_idle());
+    ui.settle();
     assert_eq!(ui.scene.snapshot.folders[0].path, disks.at("E/DCIM"));
     // From now on, the new one is followed.
     disks.plug("new", "E", "F");
@@ -320,7 +328,6 @@ fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(large.clone());
     ui.engine.add_folder(small);
-    ui.until_imported(2);
     ui.until("one picture", |ui| ui.scene.copies == [2]);
     let photo = ui.scene.photo_id(0);
     assert_eq!(ui.scene.photo_size(0), (600, 400));

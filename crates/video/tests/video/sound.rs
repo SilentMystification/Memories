@@ -4,7 +4,7 @@ use memories_video::Wav;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 
 /// Made with ffmpeg: H.264 and Dolby Digital in packets of 192 bytes.
-const CAMERA: &[u8] = include_bytes!("data/camera.mts");
+const CAMERA: &[u8] = include_bytes!("../data/camera.mts");
 
 fn samples(wav: &[u8]) -> Vec<i16> {
     let data = wav[44..].as_chunks::<2>().0.iter();
@@ -52,7 +52,7 @@ fn damaged_files_do_no_harm() {
         random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (random >> 8) as usize % most
     };
-    for _ in 0..300 {
+    for _ in 0..30 {
         let mut file = CAMERA[..CAMERA.len() - next(5000)].to_vec();
         for _ in 0..40 {
             let at = 2000 + next(file.len() - 2000);

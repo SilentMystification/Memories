@@ -57,11 +57,35 @@ pub fn insets(window: &Window) -> [f32; 4] {
 /// Other apps cannot be asked yet.
 pub fn open_file(_: &std::path::Path) {}
 
+/// In the browser. Called on the main thread, as all of the window is.
+pub fn open_page(address: &str) {
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    let address = objc2_foundation::NSString::from_str(address);
+    let none: *mut AnyObject = std::ptr::null_mut();
+    // SAFETY: the methods have these arguments and results. The options are an empty
+    // dictionary, and nobody has to be told when it is done.
+    unsafe {
+        let url: *mut AnyObject = msg_send![class!(NSURL), URLWithString: &*address];
+        if url.is_null() {
+            return;
+        }
+        let app: *mut AnyObject = msg_send![class!(UIApplication), sharedApplication];
+        let options: *mut AnyObject = msg_send![class!(NSDictionary), dictionary];
+        let done: *mut objc2::ffi::objc_object = none.cast();
+        let _: () = msg_send![app, openURL: url, options: options, completionHandler: done];
+    }
+}
+
 /// The menu does not offer it here.
 pub fn show_file(_: &std::path::Path) {}
 
 /// The menu does not offer it here.
 pub fn copy(_: String) -> Result<(), String> {
+    Err("not on this device".into())
+}
+
+pub fn paste() -> Result<String, String> {
     Err("not on this device".into())
 }
 
@@ -137,4 +161,10 @@ pub fn prepare_gpu() {
     }
 }
 
-pub fn keep_awake(_: bool) {}
+/// Asks the system not to switch the screen off, or lets it again.
+pub fn keep_awake(on: bool) {
+    // The events of windows come on that thread.
+    if let Some(main) = objc2::MainThreadMarker::new() {
+        objc2_ui_kit::UIApplication::sharedApplication(main).setIdleTimerDisabled(on);
+    }
+}

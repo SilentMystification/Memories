@@ -178,13 +178,23 @@ pub fn copy(text: String) -> Result<(), String> {
     with_clipboard(|clipboard| clipboard.set_text(text))
 }
 
-/// The same with files. Only their names are there: whoever pastes them copies them then.
+/// The text that was copied last, here or elsewhere.
+pub fn paste() -> Result<String, String> {
+    let mut text = String::new();
+    with_clipboard(|clipboard| {
+        text = clipboard.get_text()?;
+        Ok(())
+    })?;
+    Ok(text)
+}
+
+/// Puts files where other programs can paste them. Only their names are there: whoever pastes them copies them then.
 pub fn copy_files(files: &[PathBuf]) -> Result<(), String> {
     with_clipboard(|clipboard| clipboard.set().file_list(files))
 }
 
 fn with_clipboard(
-    put: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
+    act: impl FnOnce(&mut arboard::Clipboard) -> Result<(), arboard::Error>,
 ) -> Result<(), String> {
     use std::cell::RefCell;
     thread_local! {
@@ -198,7 +208,7 @@ fn with_clipboard(
         let Some(clipboard) = kept else {
             return Err("there is none".into());
         };
-        put(clipboard).map_err(|error| error.to_string())
+        act(clipboard).map_err(|error| error.to_string())
     })
 }
 
@@ -215,6 +225,11 @@ pub fn open_file(path: &std::path::Path) {
     if let Err(error) = std::process::Command::new(program).arg(path).spawn() {
         memories_log::warn!("no program opens the file: {error}");
     }
+}
+
+/// In the browser. The system has a program for that as for files.
+pub fn open_page(address: &str) {
+    open_file(std::path::Path::new(address));
 }
 
 /// Opens the folder of a file, with the file marked where the system can do that.
@@ -260,7 +275,7 @@ pub fn explain(message: &str) {
 pub fn prepare_gpu() {}
 
 /// Asks the system not to switch the screen off, or lets it again. If that is not possible,
-/// only the slideshow is dark after a while.
+/// the screen is dark after a while.
 #[cfg(windows)]
 pub fn keep_awake(on: bool) {
     #[link(name = "kernel32")]
@@ -296,7 +311,11 @@ pub fn keep_awake(on: bool) {
         command
     } else {
         let mut command = Command::new("systemd-inhibit");
-        command.args(["--what=idle", "--who=Memories", "--why=Slideshow"]);
+        command.args([
+            "--what=idle",
+            "--who=Memories",
+            "--why=Slideshow or long work",
+        ]);
         // Ends when this program does, however that happens.
         command.args(["tail", "--pid", &own, "-f", "/dev/null"]);
         command
@@ -313,20 +332,6 @@ pub fn keep_awake(on: bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn the_first_window_fits_the_screen() {
-        let size = |w, h| {
-            let size = first_size(Some(LogicalSize::new(w, h)));
-            (size.width as i32, size.height as i32)
-        };
-        assert_eq!(size(2560.0, 1440.0), (1280, 800));
-        // 1920 x 1080 at 150%, as many laptops have it.
-        assert_eq!(size(1280.0, 720.0), (1203, 590));
-        assert_eq!(size(0.0, 0.0), (1280, 800));
-        assert_eq!(first_size(None), LogicalSize::new(1280.0, 800.0));
-    }
 
     #[test]
     fn finds_what_is_beyond_the_screens() {

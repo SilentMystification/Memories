@@ -17,13 +17,17 @@ mod commands;
 mod counted;
 mod dialog;
 mod editor;
+mod emblem;
+mod filter;
 mod finder;
 pub mod gesture;
+mod groups;
 mod help;
 mod icons;
 #[cfg(test)]
 mod ids;
 mod importing;
+mod legend;
 mod library;
 mod menu;
 mod merges;
@@ -55,6 +59,7 @@ mod text;
 pub mod theme;
 mod timeline;
 mod toolbar;
+mod trips;
 mod versions;
 mod video;
 mod viewer;
@@ -63,7 +68,7 @@ pub mod widgets;
 pub mod workers;
 
 #[doc(hidden)]
-pub use commands::key_for;
+pub use commands::{key_for, repeats};
 pub use gesture::{Input, Key, PointerKind};
 pub use notices::{Kind, Notice, SystemNotice};
 #[doc(hidden)]
@@ -74,7 +79,7 @@ pub use start::{Stage, StartScreen};
 pub use stereo::Mode as StereoMode;
 pub use text::{Fonts, Missing, More};
 pub use toolbar::BUTTONS as TOOLBAR;
-pub use viewer::{Action, Next, Viewer};
+pub use viewer::{Action, Next, Viewer, TYPING_REST};
 
 static VERSION: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
 

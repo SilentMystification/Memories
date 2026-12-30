@@ -6,7 +6,7 @@
 //! new number, write the library of the new one with
 //!
 //! ```text
-//! cargo test -p memories-catalog --test formats a_library_is_written -- --ignored
+//! cargo test -p memories-catalog --test catalog a_library_is_written -- --ignored
 //! ```
 //!
 //! and check below what is new in it. After a release with it, it goes into `RELEASED`.
@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 8] = [
+const RELEASED: [(i64, u64); 11] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
@@ -29,6 +29,9 @@ const RELEASED: [(i64, u64); 8] = [
     (29, 0x77af43642f846d43),
     (30, 0x20faace7616375b2),
     (31, 0x45421d8f0b9437a2),
+    (32, 0x5f8c5ecb7bca85f2),
+    (33, 0xae0beb1ea5054359),
+    (34, 0xe74a1edca9491884),
 ];
 
 /// FNV-1a.
@@ -125,6 +128,14 @@ fn fill(path: &Path) {
     c.finish_imports(1_700_000_900).wait().unwrap();
 
     c.color_value(magfest, 3).wait().unwrap();
+    c.emblem_value(magfest, 5).wait().unwrap();
+    c.set_trip(boston, Some(trip())).wait().unwrap();
+
+    let rome = Fact {
+        place: Some(ROME),
+        ..Default::default()
+    };
+    c.set_facts(vec![(ids[3], rome)]).wait().unwrap();
 
     c.tell_same(ids[0], ids[1], Some(false)).wait().unwrap();
 
@@ -180,6 +191,16 @@ fn fill(path: &Path) {
     c.came_from(vec![("/photos/e.jpg".into(), "/card/DCIM".into())])
         .wait()
         .unwrap();
+}
+
+const ROME: [i32; 2] = [41_900_000, 12_500_000];
+
+fn trip() -> Trip {
+    Trip {
+        finest: Some(Finest::State),
+        masters: [1, 2].into(),
+        asked: Some(PhotoId(5)),
+    }
 }
 
 /// All of a database as text.
@@ -343,6 +364,31 @@ fn check(catalog: &Catalog, format: i64) {
     }
     if format >= 21 {
         assert_eq!(group("Magfest").color, 3);
+    }
+    // Each group has a number of its own, and nothing else has one.
+    let numbers = fields
+        .values
+        .iter()
+        .map(|value| (value.field, value.number));
+    let (groups, others): (Vec<_>, Vec<_>) =
+        numbers.partition(|(field, _)| *field == fields::GROUP);
+    let own: BTreeSet<u32> = groups.iter().map(|(_, number)| *number).collect();
+    assert!(own.len() == groups.len() && !own.contains(&0), "{groups:?}");
+    assert!(others.iter().all(|(_, number)| *number == 0));
+    if format >= 33 {
+        assert_eq!(group("Magfest").emblem, 5);
+    }
+    if format >= 36 {
+        assert_eq!(group("Anime Boston").trip, Some(trip()));
+        assert_eq!(snapshot.photos.location[3], ROME);
+    } else if format == 34 {
+        // It had one master at most, and never asked.
+        let trip = Trip {
+            masters: [1].into(),
+            asked: Some(PhotoId(7)),
+            ..trip()
+        };
+        assert_eq!(group("Anime Boston").trip, Some(trip));
     }
     if format >= 24 {
         assert_eq!(

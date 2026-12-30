@@ -7,6 +7,7 @@
 
 use crate::fields::Value;
 use crate::unions::Union;
+use crate::writer::change;
 use crate::{Catalog, Columns, Error, Fields, Reply};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -85,10 +86,11 @@ impl People {
 }
 
 /// Format 27.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE face (
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE face (
              -- Not used again, because numbers in another file belong to it.
              id INTEGER PRIMARY KEY AUTOINCREMENT,
              photo INTEGER NOT NULL REFERENCES photo(id) ON DELETE CASCADE,
@@ -111,9 +113,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
          CREATE TABLE face_seen (
              photo INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,
              source_key INTEGER NOT NULL
-         ) STRICT;
-         PRAGMA user_version = 27;
-         COMMIT;",
+         ) STRICT;",
     )?;
     Ok(())
 }

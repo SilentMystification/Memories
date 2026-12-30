@@ -155,10 +155,24 @@ fn check(path: &Path) -> Result<(), Error> {
 pub fn back_up(catalog: &Path, folder: &Path, reason: Reason) -> Result<PathBuf, Error> {
     fs::create_dir_all(folder).map_err(file_error)?;
     let db = read_only(catalog)?;
-    let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime')";
-    let stamp: String = db.query_row(sql, [], |r| r.get(0))?;
+    let sql = "SELECT strftime('%Y-%m-%d-%H%M%S', 'now', 'localtime', ?1 || ' seconds')";
+    // Several backups can begin in the same second. Each takes the next one that no other has,
+    // of whatever kind, so that none is replaced and their order is that of their names.
+    let known = backups(folder);
+    let taken = |stamp: &str| {
+        let names = known.iter().filter_map(|b| b.path.file_name()?.to_str());
+        let start = format!("memories-{stamp}");
+        names.into_iter().any(|name| name.starts_with(&start))
+    };
+    let mut later = 0;
+    let stamp = loop {
+        let stamp: String = db.query_row(sql, [later], |r| r.get(0))?;
+        if !taken(&stamp) {
+            break stamp;
+        }
+        later += 1;
+    };
     let path = folder.join(format!("memories-{stamp}{}.db", reason.ending()));
-    // Two backups can begin in the same second.
     static NUMBER: AtomicU64 = AtomicU64::new(0);
     let part = path.with_extension(format!("{}.part", NUMBER.fetch_add(1, Relaxed)));
     let made = || -> Result<(), Error> {

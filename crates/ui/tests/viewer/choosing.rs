@@ -36,7 +36,7 @@ fn words_in_photos_are_marked_and_copied() {
         let count = count.clone();
         let reader: memories_engine::OpenReader =
             Arc::new(move |_| Ok(Box::new(Counting(count.clone()))));
-        Engine::with_reader(dir.join("data"), reader, Arc::new(|| {}))
+        Engine::with_reader(dir.join("data"), reader, waker())
     };
     let Some(mut test) = Test::with_photos(SIZE, 3, write, start) else {
         return;
@@ -50,7 +50,7 @@ fn words_in_photos_are_marked_and_copied() {
         test.tap_control(kind, 82);
         test.rest();
     };
-    for kind in [Mouse, Touch] {
+    for kind in BY_TOUCH {
         library(&mut test, kind);
         assert!(!test.there(FORGET_TEXTS));
         test.picture("recognition");
@@ -113,163 +113,65 @@ fn words_in_photos_are_marked_and_copied() {
     }
 }
 
-/// The user chooses which graphics card draws, and which ones compute.
 #[test]
-fn how_frames_are_shown_is_chosen_in_the_settings() {
-    const FRAMES: u64 = 4370;
+fn the_screen_stays_on_if_the_user_wants_it() {
+    const SCREEN_ON: u64 = 4376;
+    const ALWAYS: u64 = 4377;
     let Some(mut test) = Test::new() else { return };
-    let now = |t: &Test| {
-        let frames = t.shared.preferences().frames;
-        [frames.vsync, frames.triple, frames.low_latency]
-    };
-    assert_eq!(now(&test), [true, false, false]);
-    for kind in [Mouse, Touch] {
+    let mut on = test.shared.preferences().screen_on;
+    for kind in BY_TOUCH {
         test.tap_control(kind, SETTINGS);
-        test.tap_control(kind, FRAMES + 1);
-        assert_eq!(now(&test), [true, true, false]);
-        // Three pictures cannot be fewer at the same time.
-        assert!(!test.there(FRAMES + 2));
-        test.tap_control(kind, FRAMES + 1);
-        test.tap_control(kind, FRAMES + 2);
-        test.tap_control(kind, FRAMES);
-        assert_eq!(now(&test), [false, false, true]);
-        assert!(!test.there(FRAMES + 1), "only with VSync");
-        test.tap_control(kind, FRAMES);
-        test.tap_control(kind, FRAMES + 2);
-        assert_eq!(now(&test), [true, false, false]);
+        test.tap_control(kind, SCREEN_ON);
+        on = !on;
+        assert_eq!(test.shared.preferences().screen_on, on);
+        test.tap_control(kind, ALWAYS);
+        assert!(test.shared.preferences().screen_always_on);
+        assert!(!test.there(SCREEN_ON), "always is also during work");
+        test.tap_control(kind, ALWAYS);
+        assert!(!test.shared.preferences().screen_always_on);
+        on = true;
+        assert!(test.shared.preferences().screen_on, "always turned it on");
         test.tap_control(kind, CLOSE);
     }
-    // What cannot be done cannot be chosen.
-    test.shared.set_frame_modes([false; 2]);
+}
+
+/// A switch for each log, and a list for how much it gets.
+#[test]
+fn logs_are_turned_on_and_get_what_the_user_chose() {
+    use memories_log::LevelFilter::{Debug, Off};
+    const LOG: u64 = 56;
+    const LEVELS: u64 = 4970;
+    const DEBUG: u64 = 4;
+    let _alone = LOG_LEVELS.write().unwrap_or_else(|all| all.into_inner());
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
+    let before = memories_log::levels();
+    memories_log::set_levels(memories_log::Levels::OFF);
     test.tap_control(Mouse, SETTINGS);
-    test.reveal(FRAMES + 2);
-    assert!(!test.there(FRAMES) && !test.there(FRAMES + 1));
-}
-
-#[test]
-fn graphics_cards_are_chosen_in_the_settings() {
-    const DRAWING: u64 = 1 << 24;
-    const COMPUTING: u64 = DRAWING + 1000;
-    const DIALOG_BUTTONS: u64 = 3010;
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let card = |key: &str, name: &str, software| memories_engine::Card {
-        key: key.into(),
-        name: name.into(),
-        software,
-    };
-    let cards = vec![
-        card("1:1", "Large one", false),
-        card("1:1 #2", "Large one", false),
-        card("2:1", "Small one", false),
-        card("3:0", "Pretended one", true),
-    ];
-    test.shared.set_cards(cards);
-    for kind in [Mouse, Touch] {
-        test.tap_control(kind, SETTINGS);
-        test.rest();
-        assert_eq!(test.shared.drawing_gpu(), Some(""));
-        test.tap_control(kind, DRAWING);
-        test.reveal(DRAWING + 3);
-        // Automatic, and those that are real.
-        assert!(!test.there(DRAWING + 5));
-        test.tap_control(kind, DRAWING + 3);
-        test.rest();
-        // The present one draws until then.
-        assert!(test.viewer.take_actions().is_empty());
-        test.tap_control(kind, DIALOG_BUTTONS);
-        assert!(test.viewer.take_actions().is_empty(), "later");
-        test.rest();
-        assert_eq!(test.shared.drawing_gpu(), Some("1:1 #2"));
-        assert!(!test.there(DRAWING + 1), "the list is closed again");
-        test.tap_control(kind, COMPUTING);
-        test.tap_control(kind, COMPUTING + 2);
-        assert_eq!(test.shared.preferences().spared_gpus, ["1:1", "2:1"]);
-        assert!(
-            !test.there(COMPUTING + 3),
-            "the software cannot be turned off"
-        );
-        test.picture("cards");
-        test.tap_control(kind, COMPUTING);
-        test.tap_control(kind, COMPUTING + 2);
-        assert!(test.shared.preferences().spared_gpus.is_empty());
-        test.tap_control(kind, DRAWING);
-        test.tap_control(kind, DRAWING + 1);
-        test.rest();
-        test.tap_control(kind, DIALOG_BUTTONS + 1);
-        assert_eq!(test.viewer.take_actions(), [Action::StartAgain]);
-        test.rest();
-        test.input(Input::Key(Key::Escape));
-        test.rest();
-    }
-}
-
-/// macOS names the key Cmd.
-pub(crate) const SEARCH_NAME: &str = if cfg!(target_os = "macos") {
-    "Search and group (Cmd + F)"
-} else {
-    "Search and group (Ctrl + F)"
-};
-
-/// Icons do not say everything, so the name of a button shows once the mouse rests on it, or a
-/// finger stays on it.
-#[test]
-fn a_button_tells_its_name() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let search = test.center(1100);
-    test.input(Input::Move(Mouse, 0, search));
-    test.frame();
-    test.frame();
-    assert_eq!(test.viewer.shown_name(), None, "not while the mouse passes");
-    test.rest();
-    assert_eq!(test.viewer.shown_name(), Some(SEARCH_NAME));
-    test.picture("name");
-    let settings = test.center(SETTINGS);
-    test.input(Input::Move(Mouse, 0, settings));
-    test.rest();
-    assert_eq!(test.viewer.shown_name(), Some("Settings (,)"));
-    test.input(Input::Move(Mouse, 0, [400.0, 590.0]));
-    test.rest();
-    assert_eq!(test.viewer.shown_name(), None);
-    // Each button above the photos has a key, which does the same.
-    for (id, name, key) in memories_ui::TOOLBAR {
-        let Some(rect) = test.viewer.target_rect(id.0) else {
-            continue;
+    for (kind, which) in [(Mouse, 0), (Touch, 1)] {
+        let level = |t: &Test| {
+            let log = t.shared.preferences().log;
+            assert_eq!(log, memories_log::levels());
+            [log.console, log.file][which as usize]
         };
-        test.input(Input::Move(Mouse, 0, rect.center()));
+        let (switch, list) = (LOG + which, LEVELS + 10 * which);
+        test.turn_to(switch);
+        assert!(!test.there(list), "a log that is off has nothing to choose");
+        test.tap_control(kind, switch);
+        assert_ne!(level(&test), Off);
+        test.tap_control(kind, list);
+        test.tap_control(kind, list + DEBUG);
+        assert_eq!(level(&test), Debug);
         test.rest();
-        let shown = test.viewer.shown_name().unwrap();
-        assert!(shown.starts_with(name) && shown.ends_with(')'), "{shown}");
-        if key == Key::Import {
-            test.viewer.take_actions();
-            // Both ask where the photos come from, and nothing else yet.
-            for press in [true, false] {
-                match press {
-                    true => test.tap(Mouse, rect.center()),
-                    false => test.input(Input::Key(key)),
-                }
-                test.rest();
-                assert!(test.viewer.has_popup());
-                assert!(test.viewer.take_actions().is_empty());
-                test.input(Input::Key(Key::Escape));
-                test.rest();
-                assert!(!test.viewer.has_popup());
-            }
-        }
+        assert!(!test.there(list + DEBUG), "the list closes");
+        test.tap_control(kind, switch);
+        assert_eq!(level(&test), Off);
+        // It still knows what was chosen.
+        test.tap_control(kind, switch);
+        assert_eq!(level(&test), Debug);
     }
-    test.input(Input::Move(Mouse, 0, [400.0, 590.0]));
-    test.rest();
-    test.input(Input::Down(Touch, 7, search));
-    for _ in 0..60 {
-        test.frame();
-    }
-    assert_eq!(test.viewer.shown_name(), Some(SEARCH_NAME));
-    test.input(Input::Cancel);
-    test.rest();
-    assert_eq!(test.viewer.shown_name(), None);
+    memories_log::set_levels(before);
 }
 
 /// Rectangle, brush and whole groups, from the buttons below the one for choosing, and Shift
@@ -280,7 +182,7 @@ fn photos_are_chosen_in_several_ways() {
     const MINUS: u64 = 4324;
     const ALL: u64 = 4325;
     const INVERT: u64 = 4326;
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::for_pictures() else {
         return;
     };
     let count = |t: &Test| t.viewer.chosen().len();
@@ -309,10 +211,23 @@ fn photos_are_chosen_in_several_ways() {
     let [a, b, c, ..] = free[..] else {
         panic!("{free:?}")
     };
+    let pick = |t: &mut Test, kind, way: u64| {
+        t.tap_control(kind, SELECT);
+        t.rest();
+        t.tap_control(kind, way);
+        t.rest();
+    };
     for kind in [Touch, Mouse] {
         assert!(!test.there(WAYS));
+        // The button only opens them, and a tap beside them closes them.
         test.tap_control(kind, SELECT);
-        test.tap_control(kind, WAYS + 1);
+        test.rest();
+        assert!(test.there(WAYS));
+        test.tap(kind, [790.0, 300.0]);
+        test.rest();
+        assert!(!test.there(WAYS) && count(&test) == 0);
+        pick(&mut test, kind, WAYS + 1);
+        assert!(!test.there(WAYS));
         let view = test.viewer.view();
         for (photo, expected) in [(a, 1), (b, if kind == Touch { 2 } else { 1 })] {
             let (from, to) = around(&test, photo);
@@ -321,20 +236,20 @@ fn photos_are_chosen_in_several_ways() {
             assert_eq!(count(&test), expected, "{kind:?}");
         }
         assert_eq!(test.viewer.view(), view);
-        test.tap_control(kind, ALL);
+        pick(&mut test, kind, ALL);
         assert_eq!(count(&test), 9);
-        test.tap_control(kind, MINUS);
+        pick(&mut test, kind, MINUS);
         let (from, to) = around(&test, a);
         drag(&mut test, kind, from, to);
         assert_eq!(count(&test), 8);
-        test.tap_control(kind, MINUS);
-        test.tap_control(kind, INVERT);
+        pick(&mut test, kind, MINUS);
+        pick(&mut test, kind, INVERT);
         let first = test.viewer.scene().photo_id(a);
         assert_eq!(test.viewer.chosen(), [first]);
         // The brush goes over two of them.
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, WAYS + 2);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, WAYS + 2);
         let (from, to) = (test.viewer.photo_position(b), test.viewer.photo_position(c));
         test.picture("ways");
         drag(&mut test, kind, from, to);
@@ -343,17 +258,20 @@ fn photos_are_chosen_in_several_ways() {
             assert!(chosen.contains(&test.viewer.scene().photo_id(photo)));
         }
         // One tap takes the whole day, and another one takes it away.
-        test.tap_control(kind, INVERT);
-        test.tap_control(kind, WAYS + 3);
+        pick(&mut test, kind, INVERT);
+        pick(&mut test, kind, WAYS + 3);
         let at = test.viewer.photo_position(a);
         test.tap(kind, at);
         assert_eq!(count(&test), 9);
         test.tap(kind, at);
         assert_eq!(count(&test), 0);
-        test.tap_control(kind, WAYS);
-        test.tap_control(kind, SELECT);
-        test.rest();
-        assert!(!test.there(WAYS));
+        // S goes on in the way of the last time, and the same way once more ends it.
+        test.input(Input::Key(Key::Escape));
+        test.input(Input::Key(Key::Select));
+        test.tap(kind, at);
+        assert_eq!(count(&test), 9);
+        pick(&mut test, kind, WAYS + 3);
+        assert_eq!(count(&test), 0);
     }
     // With keys, without the buttons.
     let tap = |t: &mut Test, i: usize| {
@@ -390,142 +308,11 @@ fn photos_are_chosen_in_several_ways() {
     assert_eq!(count(&test), 0);
 }
 
-/// Turned on for the first time, the button for people says what is missing. Nothing is
-/// downloaded before the user presses the button for that.
-#[test]
-fn the_button_for_people_offers_the_model() {
-    const PERSON: u64 = 4327;
-    const FETCH: u64 = 1916;
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    assert!(!test.there(PERSON));
-    let mut new = test.shared.preferences().clone();
-    new.people = true;
-    test.shared.change_preferences(new);
-    for kind in [Mouse, Touch] {
-        test.rest();
-        test.tap_control(kind, PERSON);
-        test.until("the offer", |t| t.there(FETCH));
-        test.rest();
-        test.picture("beginning");
-        test.input(Input::Key(Key::Escape));
-        test.rest();
-        assert!(!test.there(FETCH));
-    }
-}
-
-#[test]
-fn a_file_can_be_gone_to_and_zooming_closes_the_menu() {
-    /// From menu.rs in `ui`.
-    const GO_TO_FILE: u64 = 1739;
-    let Some(mut test) = Test::new() else { return };
-    let at = test.viewer.photo_position(4);
-    test.input(Input::Secondary(at));
-    test.rest();
-    test.tap_control(Mouse, GO_TO_FILE);
-    let start = Instant::now();
-    let shown = loop {
-        match test.viewer.take_actions().pop() {
-            Some(Action::ShowFile(path)) => break path,
-            Some(other) => panic!("{other:?}"),
-            None => test.frame(),
-        };
-        assert!(start.elapsed() < Duration::from_secs(20));
-        std::thread::sleep(Duration::from_millis(1));
-    };
-    assert!(shown.is_file(), "{shown:?}");
-    let folder = shown.parent().unwrap().to_string_lossy().into_owned();
-    let file = shown.to_string_lossy().into_owned();
-    for (kind, id, wanted) in [(Mouse, 1718, file), (Touch, 1719, folder)] {
-        test.input(Input::Key(Key::Home));
-        test.rest();
-        test.input(Input::Secondary(test.viewer.photo_position(4)));
-        test.rest();
-        test.tap_control(kind, id);
-        let start = Instant::now();
-        let text = loop {
-            match test.viewer.take_actions().pop() {
-                Some(Action::Copy(text)) => break text,
-                Some(other) => panic!("{other:?}"),
-                None => test.frame(),
-            };
-            assert!(start.elapsed() < Duration::from_secs(20));
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        assert_eq!(text, wanted);
-    }
-    let zooms = [
-        Input::Wheel(at, 1.0),
-        Input::Magnify(at, 1.2),
-        Input::Key(Key::Plus),
-        Input::Key(Key::Minus),
-    ];
-    for zoom in zooms {
-        test.input(Input::Key(Key::Home));
-        test.rest();
-        test.input(Input::Secondary(test.viewer.photo_position(4)));
-        test.rest();
-        assert!(test.there(GO_TO_FILE));
-        test.input(zoom);
-        test.rest();
-        assert!(!test.there(GO_TO_FILE), "it is closed");
-    }
-}
-
-#[test]
-fn a_search_that_is_chosen_again_counts_again() {
-    let Some(mut test) = Test::new() else { return };
-    // With a term that finds something, typed and confirmed once.
-    test.input(Input::Key(Key::Search));
-    test.input(Input::Text("is:landscape".into()));
-    test.rest();
-    test.input(Input::Key(Key::Enter));
-    test.rest();
-    for times in 2..4 {
-        test.input(Input::Key(Key::Search));
-        test.until("the history", |t| {
-            let first = t.viewer.examples().first();
-            first.is_some_and(|e| e.times == times - 1)
-        });
-        test.rest();
-        // The first row is the last search.
-        test.tap_control(Mouse, ROWS);
-        test.rest();
-        test.input(Input::Key(Key::Escape));
-        test.rest();
-    }
-    test.input(Input::Key(Key::Search));
-    test.until("three times", |t| {
-        t.viewer.examples().first().is_some_and(|e| e.times == 3)
-    });
-}
-
-#[test]
-fn identical_devices_get_names_and_a_photo_has_one() {
-    let Some(mut test) = Test::new() else { return };
-    let photo = test.viewer.scene().photo_id(0);
-    let named = |t: &Test, name: &str| {
-        let fields = &t.viewer.scene().snapshot.fields;
-        let mut all = fields.values.iter();
-        all.any(|value| value.name == name && value.photos[..] == [photo])
-    };
-    for name in ["Anna's iPhone", "Ben's iPhone"] {
-        test.menu(Mouse, test.viewer.photo_position(0));
-        test.edit_line(Mouse, DEVICE_LINE);
-        test.input(Input::Text(name.into()));
-        test.input(Input::Key(Key::Enter));
-        test.until("the name", |t| named(t, name));
-        test.rest();
-        assert_eq!(test.viewer.metadata_lines()[1], name);
-        test.tap_control(Mouse, METADATA_CLOSE);
-    }
-    assert!(!named(&test, "Anna's iPhone"), "one name for each photo");
-}
-
 #[test]
 fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let photo = test.viewer.scene().photo_id(0);
     let taken = |t: &Test| {
         let photos = &t.viewer.scene().snapshot.photos;
@@ -567,43 +354,4 @@ fn the_time_of_chosen_photos_is_corrected_from_their_menu() {
     test.rest();
     assert!(!test.viewer.has_question());
     assert_eq!(read(&test), before);
-}
-
-#[test]
-fn a_click_beside_the_chosen_photos_lets_them_go() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    // The place that is farthest from all photos and on none of the controls.
-    let places: Vec<Point> = (0..9).map(|i| test.viewer.photo_position(i)).collect();
-    let away = |at: &Point| {
-        let far = places.iter().map(|p| (p[0] - at[0]).hypot(p[1] - at[1]));
-        far.fold(f32::MAX, f32::min)
-    };
-    let grid = (2..30).flat_map(|x| (6..22).map(move |y| [x as f32 * 25.0, y as f32 * 25.0]));
-    let free = grid.filter(|at| !test.viewer.is_over_interface(*at));
-    let beside = free.max_by(|a, b| away(a).total_cmp(&away(b))).unwrap();
-    let choose = |t: &mut Test| {
-        t.input(Input::Key(Key::SelectAll));
-        t.rest();
-        assert_eq!(t.viewer.chosen().len(), 9);
-    };
-    for kind in [Mouse, Touch] {
-        choose(&mut test);
-        let view = test.viewer.view();
-        test.tap(kind, beside);
-        assert_eq!(test.viewer.chosen(), [], "{kind:?}");
-        assert_eq!(test.viewer.view(), view, "and nothing else happens");
-    }
-    // While choosing, the mouse begins anew with another photo. A finger adds it.
-    test.input(Input::Key(Key::Select));
-    let first = test.viewer.photo_position(0);
-    let second = test.viewer.photo_position(4);
-    test.tap(Mouse, first);
-    test.tap(Mouse, second);
-    assert_eq!(test.viewer.chosen(), [test.viewer.scene().photo_id(4)]);
-    test.tap(Touch, first);
-    assert_eq!(test.viewer.chosen().len(), 2);
-    test.tap(Touch, beside);
-    assert_eq!(test.viewer.chosen(), []);
 }

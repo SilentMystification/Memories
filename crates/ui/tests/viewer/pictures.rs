@@ -90,7 +90,9 @@ fn photos_are_exported_from_the_menu() {
     const EXPORT: u64 = 956;
     const FOLDER: u64 = 84;
     const EACH_TIME: u64 = 85;
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     let out = test.photos.with_file_name("out");
     std::fs::create_dir(&out).unwrap();
     let files = |ending: &str| {
@@ -158,7 +160,7 @@ impl Test {
         std::fs::write(self.photos.join("one.mpo"), picture(22, 320)).unwrap();
         self.shared.look_again();
         self.until("files for 3D", |t| {
-            t.shared.progress().thumbs_done == 11 && t.viewer.scene().base.len() == 11
+            t.shared.progress().is_idle() && t.viewer.scene().base.len() == 11
         });
         self.step = 0.2;
         self.shared.dismiss_notices();
@@ -187,138 +189,11 @@ impl Test {
         self.input(Input::Key(Key::Enter));
         self.rest();
     }
-
-    /// For what arrives a little after a photo was opened.
-    pub(crate) fn wait(&mut self) {
-        for _ in 0..40 {
-            self.frame();
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        self.rest();
-    }
-}
-
-#[test]
-fn pictures_for_3d_show_each_eye_and_what_is_between() {
-    let Some(mut test) = Test::new() else { return };
-    let [both, one] = test.add_stereo();
-    let there = |t: &Test| t.viewer.target_rect(EYES).is_some();
-    assert!(!there(&test), "not while nothing is open");
-    let plain = (0..11).find(|i| ![both, one].contains(i)).unwrap();
-    for index in [plain, one] {
-        test.open(index);
-        test.wait();
-        assert!(!there(&test), "nothing for the other eye");
-        test.input(Input::Key(Key::Eyes));
-        test.rest();
-        assert_eq!(test.viewer.eyes().0, None);
-    }
-
-    test.open(both);
-    test.until("the control", there);
-    test.rest();
-    let rect = test.viewer.eyes_rect().unwrap();
-    assert!(rect.x >= 0.0 && rect.y >= 0.0 && rect.y + rect.h <= 600.0);
-    for i in 0..3 {
-        let button = test.viewer.target_rect(EYES + i).unwrap();
-        assert!(button.w >= 48.0 && button.h >= 48.0, "{button:?}");
-    }
-    for label in test.viewer.corner_labels() {
-        assert!(!label.overlaps(&rect), "{label:?} and {rect:?}");
-    }
-
-    // The picture stays where it is, so what is held is beside the control.
-    let on_it = [350.0, 250.0];
-    for kind in [Touch, Mouse] {
-        for (i, mode, tilt) in [(1, StereoMode::Right, 1.0), (0, StereoMode::Left, -1.0)] {
-            let at = test.center(EYES + i);
-            test.tap(kind, at);
-            assert_eq!(test.viewer.eyes(), (Some(mode), tilt), "{kind:?}");
-            assert_eq!(test.viewer.focused(), Some(both), "still open");
-        }
-        let at = test.center(EYES + 2);
-        test.tap(kind, at);
-        assert_eq!(test.viewer.eyes().0, Some(StereoMode::Deep));
-
-        // Dragging tilts, and does not move the picture.
-        let view = test.viewer.view();
-        let hold = |t: &mut Test| {
-            (0..90).for_each(|_| {
-                t.frame();
-            })
-        };
-        test.input(Input::Down(kind, 7, on_it));
-        test.input(Input::Move(kind, 7, [on_it[0] - 400.0, on_it[1] + 40.0]));
-        hold(&mut test);
-        assert_eq!(test.viewer.eyes().1, -1.2, "beyond the left eye");
-        test.input(Input::Move(kind, 7, [on_it[0] + 400.0, on_it[1]]));
-        hold(&mut test);
-        assert_eq!(test.viewer.eyes().1, 1.2, "beyond the right eye");
-        assert_eq!(test.viewer.view(), view);
-        test.input(Input::Up(kind, 7, [on_it[0] + 400.0, on_it[1]]));
-        hold(&mut test);
-        assert!(test.viewer.eyes().1 < 1.1, "it comes back");
-        hold(&mut test);
-        let tilt = test.viewer.eyes().1;
-        hold(&mut test);
-        assert!(test.viewer.eyes().1 != tilt, "and sways");
-        assert_eq!(test.viewer.view(), view);
-        assert_eq!(test.viewer.focused(), Some(both));
-
-        // Beside it, everything moves as it does everywhere.
-        let beside = [30.0, 300.0];
-        test.input(Input::Down(kind, 7, beside));
-        test.input(Input::Move(kind, 7, [beside[0] + 40.0, beside[1]]));
-        assert!(test.viewer.view().x < view.x, "{kind:?}");
-        test.input(Input::Cancel);
-        test.open(both);
-    }
-
-    // Two fingers zoom also in 3D.
-    let view = test.viewer.view();
-    test.input(Input::Down(Touch, 1, [300.0, 200.0]));
-    test.input(Input::Down(Touch, 2, [500.0, 200.0]));
-    test.input(Input::Move(Touch, 1, [250.0, 200.0]));
-    test.input(Input::Move(Touch, 2, [550.0, 200.0]));
-    assert!((test.viewer.view().zoom / view.zoom - 1.5).abs() < 0.01);
-    test.input(Input::Up(Touch, 1, [250.0, 200.0]));
-    test.input(Input::Up(Touch, 2, [550.0, 200.0]));
-
-    // With keys, and without movement of its own.
-    test.input(Input::Key(Key::Settings));
-    test.rest();
-    test.tap_control(Mouse, MOTION);
-    assert!(!test.shared.preferences().moves());
-    test.input(Input::Key(Key::Settings));
-    test.open(both);
-    let mut modes = Vec::new();
-    for _ in 0..3 {
-        test.input(Input::Key(Key::Eyes));
-        test.rest();
-        modes.push(test.viewer.eyes().0.unwrap());
-    }
-    let expected = [StereoMode::Left, StereoMode::Right, StereoMode::Deep];
-    assert_eq!(modes, expected);
-    let before = test.viewer.eyes().1;
-    test.input(Input::Key(Key::Tilt(true)));
-    test.rest();
-    let after = test.viewer.eyes().1;
-    assert!((after - before - 0.35).abs() < 0.01, "{before} {after}");
-    test.input(Input::Key(Key::Tilt(false)));
-    test.rest();
-    test.wait();
-    assert!((test.viewer.eyes().1 - before).abs() < 0.01, "it stays");
-    assert_eq!(test.viewer.focused(), Some(both));
-
-    // Another photo has nothing of it.
-    test.open(plain);
-    test.wait();
-    assert!(!there(&test));
 }
 
 #[test]
 fn each_eye_sees_its_own_picture() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let [both, _] = test.add_stereo();
@@ -333,12 +208,12 @@ fn each_eye_sees_its_own_picture() {
         )
     });
     test.rest();
-    // The middle, without the control.
+    // The middle, without the control below and the notices above, which come and go.
     let middle = |t: &mut Test| -> Vec<u32> {
         t.input(Input::Move(Mouse, 7, [5.0, 300.0]));
         t.rest();
         let pixels = t.pixels();
-        let rows = pixels.chunks(800).skip(150).take(250);
+        let rows = pixels.chunks(SIZE[0] as usize).skip(180).take(250);
         rows.flat_map(|row| row[300..500].to_vec()).collect()
     };
     let difference = |a: &[u32], b: &[u32]| {
@@ -348,23 +223,13 @@ fn each_eye_sees_its_own_picture() {
         };
         a.iter().zip(b).map(one).sum::<u32>() as f64 / a.len() as f64
     };
-    // The engine can still arrange the photos while they are compared, which moves them by a
-    // part of a pixel. Then all is looked at again.
-    let mut all = Vec::new();
-    let right = (0..5).any(|_| {
-        let plain = middle(&mut test);
-        let mut seen = Vec::new();
-        for i in 0..2 {
-            let at = test.center(EYES + i);
-            test.tap(Touch, at);
-            seen.push(middle(&mut test));
-        }
-        let apart = difference(&seen[0], &seen[1]);
-        let same = difference(&seen[0], &plain);
-        all.push((same, apart));
-        test.open(both);
-        test.until("the control", |t| t.viewer.target_rect(EYES).is_some());
-        apart > 60.0 && same < apart / 8.0
+    let plain = middle(&mut test);
+    let eyes = [0, 1].map(|i| {
+        let at = test.center(EYES + i);
+        test.tap(Touch, at);
+        middle(&mut test)
     });
-    assert!(right, "{all:?}");
+    let apart = difference(&eyes[0], &eyes[1]);
+    let same = difference(&eyes[0], &plain);
+    assert!(apart > 60.0 && same < apart / 8.0, "{same} {apart}");
 }

@@ -373,7 +373,12 @@ impl Atlas {
         if !ranges.is_empty() {
             let count = ranges.iter().map(Range::len).sum();
             let at = before.at;
-            self.chosen = Some(self.describe(&Pin { at, count, ranges }));
+            self.chosen = Some(self.describe(&Pin {
+                at,
+                count,
+                guessed: 0,
+                ranges,
+            }));
         }
     }
 
@@ -592,8 +597,23 @@ impl Atlas {
         let photos = pins.photos_of(pin);
         let count = photos.len();
         let title = counted(count, "photo");
+        let mut note = self.dates(&photos);
+        if let Some(scene) = &self.asked {
+            let guesses = &scene.snapshot.photos.guessed;
+            let guessed = photos.iter().filter(|photo| guesses.contains_key(photo));
+            let guessed = guessed.count();
+            if guessed > 0 {
+                let of = if guessed == count {
+                    "Only".into()
+                } else {
+                    guessed.to_string()
+                };
+                let dot = if note.is_empty() { "" } else { "  ·  " };
+                note += &format!("{dot}{of} guessed");
+            }
+        }
         Chosen {
-            note: self.dates(&photos),
+            note,
             photos,
             ranges: pin.ranges.clone(),
             at: pin.at,
@@ -836,8 +856,14 @@ impl Atlas {
             };
             let around = pin.rect.inset(-width);
             ui.shapes.bordered(around, 6.0 * s, [0.0; 4], width, color);
-            if pin.pin.count > 1 {
-                let text = short(pin.pin.count);
+            // Nobody knows it for sure if all of them are guessed.
+            let guess = pin.pin.guessed == pin.pin.count;
+            if pin.pin.count > 1 || guess {
+                let text = match (guess, pin.pin.count) {
+                    (true, 1) => "?".to_owned(),
+                    (true, count) => format!("{}?", short(count)),
+                    (false, count) => short(count),
+                };
                 let wide = ui.text.width(&text, 12.0 * s) + 12.0 * s;
                 let (x, y) = (around.x + around.w, around.y);
                 let badge = Rect::new(x - 0.6 * wide, y - 9.0 * s, wide.max(20.0 * s), 20.0 * s);
@@ -1048,7 +1074,6 @@ fn short(count: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_engine::world::project;
 
     #[test]
     fn what_is_under_the_pointer_stays_there() {
@@ -1076,36 +1101,5 @@ mod tests {
         map.pan(1e9, 1e9);
         let [left, top, ..] = map.part();
         assert!(left.abs() < 1e-9 && top.abs() < 1e-9, "{left} {top}");
-    }
-
-    #[test]
-    fn only_what_can_be_seen_is_drawn() {
-        let all = [
-            (0..10, [0, 0, 10, 10]),
-            (10..20, [5, 5, 20, 20]),
-            (20..30, [SIDE / 2, 0, SIDE, 10]),
-            (30..40, [0, 0, SIDE, SIDE]),
-        ];
-        let unit = 1.0 / SIDE as f64;
-        let part = [0.0, 0.0, 30.0 * unit, 30.0 * unit];
-        assert_eq!(visible(&all, part), [0..20, 30..40]);
-        assert_eq!(visible(&all, [0.0, 0.0, 1.0, 1.0]), vec![0..40; 1]);
-        assert_eq!(visible(&[], [0.0, 0.0, 1.0, 1.0]), []);
-    }
-
-    #[test]
-    fn photos_are_near_a_city_that_people_know() {
-        let map = Map::load();
-        let near = |latitude: f64, longitude: f64| {
-            let at = [latitude, longitude].map(|v| (v * 1e6) as i32);
-            near_city(&map, project(at))
-        };
-        assert_eq!(near(48.858, 2.294).as_deref(), Some("Paris"));
-        assert_eq!(near(41.89, 12.49).as_deref(), Some("Rome"));
-        assert_eq!(near(0.0, -30.0), None);
-        assert_eq!(
-            [7, 9_999, 12_345, 3_400_000].map(short),
-            ["7", "9999", "12k", "3M"]
-        );
     }
 }

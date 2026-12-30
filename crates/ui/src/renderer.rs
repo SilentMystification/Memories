@@ -35,8 +35,11 @@ pub struct Globals {
     pub shakes: [[f32; 4]; 4],
     /// Of the outlines, sRGB.
     pub labels: [[f32; 4]; 5],
+    /// The colors of groups, see [`crate::emblem::palette`].
+    pub groups: [[[u32; 4]; 32]; 2],
     pub glow: [f32; 4],
-    /// How far every other photo of the base layer has faded, 0 to 1. The rest is unused.
+    /// How far every other photo of the base layer has faded, 0 to 1, and 1 if photos have the
+    /// colors of their groups. The rest is unused.
     pub far: [f32; 4],
     /// First and last of the marked months, as in the photos, and how far all others have
     /// faded, 0 to 1. The rest is unused.
@@ -45,6 +48,9 @@ pub struct Globals {
     pub bob: [f32; 4],
     /// The seed of the photo that does not, and whether there is one.
     pub still: [u32; 4],
+    /// By how much the view is turned, clockwise: the angle, its cosine and its sine. The rest
+    /// is unused.
+    pub turn: [f32; 4],
 }
 
 /// Matches `Photo` in photos.wgsl.
@@ -56,8 +62,8 @@ pub struct PhotoQuad {
     pub uv: [f32; 4],
     pub layer: u32,
     pub alpha: f32,
-    /// EXIF orientation by which the image is turned while it is drawn. In the next
-    /// byte, the color label counted from 1. See also [`BARE`].
+    /// EXIF orientation by which the image is turned while it is drawn. Above
+    /// that byte, the number of a color: see [`mark_of`]. See also [`BARE`].
     pub turn: u32,
     /// By which the photo is tilted, clockwise in radians.
     pub angle: f32,
@@ -67,7 +73,21 @@ pub struct PhotoQuad {
 }
 
 /// Added to [`PhotoQuad::turn`], shows only the photo, without a frame and round corners.
-pub const BARE: u32 = 1 << 16;
+pub const BARE: u32 = 1 << 24;
+
+/// Added to the color of a group, which tells it from that of a label.
+const GROUPS: u32 = 8;
+
+/// The color of a photo for [`PhotoQuad::turn`]: its label from 1 or that of its group. 0 for
+/// none. The same as `mark` in photos.wgsl.
+pub fn mark_of(photo: &memories_engine::BasePhoto, by_group: bool) -> u32 {
+    let mark = match (by_group, photo.slot_of_group()) {
+        (false, _) => photo.label(),
+        (true, 0) => 0,
+        (true, slot) => GROUPS + slot,
+    };
+    mark << 8
+}
 
 /// Types made only of 32-bit numbers, without padding between them.
 ///

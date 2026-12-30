@@ -33,6 +33,7 @@ const LINES: Id = crate::widgets::Id(3301);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Line {
     Taken,
+    Place,
     Device,
     Lens,
     Status,
@@ -41,8 +42,9 @@ pub enum Line {
 }
 
 impl Line {
-    const ALL: [Line; 6] = [
+    const ALL: [Line; 7] = [
         Self::Taken,
+        Self::Place,
         Self::Device,
         Self::Lens,
         Self::Status,
@@ -53,11 +55,12 @@ impl Line {
     fn name(self) -> &'static str {
         match self {
             Self::Taken => "Date taken",
+            Self::Place => "Place",
             Self::Device => "Device",
             Self::Lens => "Lens",
             Self::Status => "Status",
             Self::Note => "Note",
-            Self::Keywords => "Keywords",
+            Self::Keywords => "Tags",
         }
     }
 }
@@ -121,6 +124,7 @@ fn shown(snapshot: &Snapshot, photos: &[PhotoId], line: Line) -> Shown {
             let taken = known.taken[row];
             (taken != memories_engine::NO_DATE).then(|| memories_engine::time_text(taken))
         })),
+        Line::Place => uniform(rows().map(|row| place_of(known, row))),
         Line::Device => {
             // The name that the user has given says more than that of the model.
             let field = by_name(fields::DEVICE_NAME);
@@ -145,6 +149,16 @@ fn shown(snapshot: &Snapshot, photos: &[PhotoId], line: Line) -> Shown {
                 .map(|photo| known.notes.get(photo).map(|note| note.to_string())),
         ),
         Line::Keywords => of_field(snapshot, photos, snapshot.fields.keywords()),
+    }
+}
+
+/// The town, or what is guessed.
+pub fn place_of(photos: &memories_engine::Columns, row: usize) -> Option<String> {
+    use memories_engine::{place_name, Finest};
+    let at = photos.location[row];
+    match photos.guessed.get(&photos.id[row]) {
+        Some(finest) => Some(format!("Probably {}", place_name(at, *finest)?)),
+        None => place_name(at, Finest::City),
     }
 }
 

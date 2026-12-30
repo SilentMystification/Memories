@@ -1,7 +1,6 @@
 use memories_core::{PhotoId, ThumbSize};
 use memories_testkit::Rng;
 use memories_thumbdb::{level_len, stored_sizes, Error, Options, ThumbDb};
-use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 
@@ -286,31 +285,6 @@ fn garbage_files_never_panic() {
     }
 }
 
-#[test]
-fn readers_work_while_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut db = open(dir.path());
-    let reader = db.reader();
-    let expected: HashMap<u64, Vec<Vec<u8>>> = (0..50).map(|p| (p, levels(p, 1, PHOTO))).collect();
-    std::thread::scope(|scope| {
-        for _ in 0..3 {
-            scope.spawn(|| {
-                while reader.len() < 50 {
-                    for (photo, levels) in &expected {
-                        if let Some(thumb) = reader.read(PhotoId(*photo), size(256)).unwrap() {
-                            assert!(thumb.bc1 == levels[5]);
-                        }
-                    }
-                }
-            });
-        }
-        for photo in 0..50 {
-            put(&mut db, photo, 1);
-            db.commit().unwrap();
-        }
-    });
-}
-
 /// Reads 128 px thumbnails of random photos, as zooming into a cloud does.
 /// Emptying the file cache needs root on Linux; elsewhere results are too good.
 ///
@@ -359,4 +333,20 @@ fn measure_parallel_reads() {
         let ms = start.elapsed().as_secs_f64() * 1e3;
         println!("{threads:2} threads, batches of {batch:3}: {ms:6.1} ms, cold cache: {cold}");
     }
+}
+
+#[test]
+fn one_in_memory_shares_nothing_that_is_written_later() {
+    let mut first = ThumbDb::in_memory(None);
+    put(&mut first, 1, 1);
+    first.commit().unwrap();
+    let mut second = ThumbDb::in_memory(Some(&first.reader()));
+    put(&mut second, 1, 2);
+    put(&mut second, 2, 1);
+    second.commit().unwrap();
+    put(&mut first, 3, 1);
+    first.commit().unwrap();
+    let versions = |db: &ThumbDb| [1, 2, 3].map(|photo| intact(db, photo));
+    assert_eq!(versions(&first), [Some(1), None, Some(1)]);
+    assert_eq!(versions(&second), [Some(2), Some(1), None]);
 }

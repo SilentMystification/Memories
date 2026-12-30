@@ -56,6 +56,44 @@ fn groups_of_the_user_work_like_all_others() {
     assert_eq!(ui.scene.base.len(), 7, "one is in two groups");
     let inside: Vec<String> = sizes(&ui, 2).into_iter().map(|(name, _)| name).collect();
     assert_eq!(inside, ["No person", "Anna", "No person", "No person"]);
+    // Each photo has the color of the group that it is shown in, also the one that is in two.
+    let shown = (0..ui.scene.base.len()).map(|i| {
+        let color = ui.scene.base[i].slot_of_group();
+        let group = ui.scene.group_of_photo(i);
+        let own = group.and_then(|id| ui.scene.snapshot.fields.value(id));
+        assert_eq!(color, own.map_or(0, memories_engine::group_slot) as u32);
+        (own.map_or("", |own| &own.name), ui.scene.photo_id(i))
+    });
+    let mut shown: Vec<(&str, PhotoId)> = shown.filter(|(name, _)| !name.is_empty()).collect();
+    shown.sort_unstable();
+    let mut colored = vec![
+        ("Best of", a),
+        ("Best of", b),
+        ("Rome", a),
+        ("Rome", copied),
+    ];
+    colored.sort_unstable();
+    assert_eq!(shown, colored);
+    let known = |(id, count): &(u32, u32)| {
+        let value = ui.scene.snapshot.fields.value(*id).unwrap();
+        (value.name.clone(), *count)
+    };
+    let key: Vec<(String, u32)> = ui.scene.colored.iter().map(known).collect();
+    assert_eq!(key, [("Rome".to_owned(), 2), ("Best of".to_owned(), 2)]);
+
+    // A search for whatever is in a group shows all groups, however photos are grouped.
+    group_by(&mut ui, &[Criterion::Year]);
+    ui.engine.search("has:group:");
+    ui.until("all in groups", |ui| ui.scene.search == "has:group:");
+    // As before, but nothing for photos without a group.
+    assert_eq!(sizes(&ui, 1), expected[..2]);
+    let shown = (ui.scene.layout.groups[0].count, ui.scene.base.len());
+    assert_eq!(shown, (3, 4), "one is in two groups");
+    ui.engine.search("");
+    ui.until("the usual groups", |ui| {
+        ui.scene.criteria == [Criterion::Year] && ui.scene.base.len() == 6
+    });
+    group_by(&mut ui, &preferences.criteria);
 
     // The copy takes over when the file that was shown is gone.
     ui.engine.locate(copied);
@@ -77,55 +115,6 @@ fn groups_of_the_user_work_like_all_others() {
     ui.engine.remove_value(anna);
     ui.until("one criterion", |ui| ui.scene.criteria.len() == 1);
     assert_eq!(ui.problems, Vec::<String>::new());
-}
-
-#[test]
-fn photos_are_grouped_by_where_they_were_taken() {
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    photos_of_a_journey(&photos);
-    let before = listing(&photos);
-    let mut ui = Ui::start(&data);
-    ui.engine.add_folder(photos.clone());
-    ui.until_imported(5);
-    let city = [Criterion::Location(Level::City)];
-    group_by(&mut ui, &city);
-    let expected = [
-        ("Berlin", 2),
-        ("Paris", 1),
-        ("Sydney", 1),
-        ("Unknown place", 1),
-    ];
-    assert_eq!(sizes(&ui.scene, 1), expected);
-    // One level inside another.
-    let nested = [Level::Continent, Level::Country].map(Criterion::Location);
-    group_by(&mut ui, &nested);
-    let expected = [("Europe", 3), ("Oceania", 1), ("Unknown place", 1)];
-    assert_eq!(sizes(&ui.scene, 1), expected);
-    let countries = [
-        ("Australia", 1),
-        ("France", 1),
-        ("Germany", 2),
-        ("Unknown place", 1),
-    ];
-    assert_eq!(sizes(&ui.scene, 2), countries);
-    // The same in a view of only some photos.
-    let view = View {
-        title: "Some".into(),
-        photos: ui.scene.snapshot.photos.id.to_vec()[1..3].to_vec(),
-        value: None,
-        criteria: vec![Criterion::Location(Level::Country)],
-    };
-    ui.engine.open_view(3, view);
-    ui.until("the view", |ui| ui.views.contains_key(&3));
-    assert_eq!(sizes(&ui.views[&3], 1), [("France", 1), ("Germany", 1)]);
-
-    drop(ui);
-    let mut ui = Ui::start(&data);
-    ui.until("the start", |ui| ui.scene.base.len() == 5);
-    assert_eq!(ui.scene.criteria, nested);
-    assert_eq!(sizes(&ui.scene, 2), countries);
-    assert_eq!(listing(&photos), before);
 }
 
 #[test]
@@ -190,7 +179,7 @@ fn bursts_are_shown_as_one_photo() {
 }
 
 #[test]
-fn trips_are_groups_and_can_have_keywords() {
+fn trips_are_what_the_user_made_and_can_have_keywords() {
     let dir = tempfile::tempdir().unwrap();
     let photos = dir.path().join("photos");
     for day in 1..=9 {
@@ -205,8 +194,20 @@ fn trips_are_groups_and_can_have_keywords() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(photos.clone());
     ui.until_imported(9);
+    // Days far from home are none by themselves.
     group_by(&mut ui, &[Criterion::Trip]);
-    let expected = [("Not on a trip", 6), ("Paris, June 2024", 3)];
+    assert_eq!(sizes(&ui.scene, 1), [("Not on a trip", 9)]);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.to_vec();
+    ui.engine.assign(ids[5..8].to_vec(), "Group", "Paris");
+    let paris = |ui: &Ui| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.with_name(fields::GROUP, "Paris").map(|v| v.id)
+    };
+    ui.until("the group", |ui| paris(ui).is_some());
+    let trip = memories_engine::Trip::default();
+    ui.engine.set_trip(paris(&ui).unwrap(), Some(trip));
+    ui.until("the trip", |ui| ui.scene.labels.len() == 3);
+    let expected = [("Not on a trip", 6), ("Paris", 3)];
     assert_eq!(sizes(&ui.scene, 1), expected);
     let trip = ui.scene.labels.iter().position(|l| l.starts_with("Paris"));
     let thing = ui.scene.thing(trip.unwrap() as u32).unwrap();
@@ -218,94 +219,85 @@ fn trips_are_groups_and_can_have_keywords() {
 }
 
 #[test]
-fn groups_stay_where_the_user_remembers_them() {
+fn a_trip_guesses_places_and_corrects_a_clock() {
+    use memories_engine::{Telling, TripPlace, NO_DEVICE};
     let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    // Every second day.
-    for i in 0..12 {
-        write_photo(&photos.join(format!("{i}.jpg")), 200 + i, 1 + 2 * i as u32);
+    let photos = dir.path().join("photos");
+    for day in 1..=4 {
+        let at = (day % 2 == 1).then_some(PARIS);
+        write_photo_at(&photos.join(format!("{day}.jpg")), day as u64, day, at);
     }
-    let places = |ui: &Ui| -> HashMap<PhotoId, (f32, f32)> {
-        let scene = &ui.scene;
-        let photos = scene.layout.photos.iter().enumerate();
-        photos
-            .map(|(i, p)| (scene.photo_id(i), (p.x, p.y)))
-            .collect()
-    };
-    let moved = |old: &HashMap<PhotoId, (f32, f32)>, new: &HashMap<PhotoId, (f32, f32)>| {
-        let distance = old
-            .iter()
-            .map(|(id, (x, y))| (new[id].0 - x).hypot(new[id].1 - y));
-        distance.fold(0.0, f32::max)
-    };
-    let mut ui = Ui::start(&data);
+    let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(photos.clone());
-    ui.until_imported(12);
-    let before = places(&ui);
-    drop(ui);
-    // A photo from between the others, found after a restart.
-    write_photo(&photos.join("new.jpg"), 300, 2);
-    let mut ui = Ui::start(&data);
-    ui.until("the start", |ui| ui.scene.base.len() >= 12);
-    ui.until_imported(13);
-    let after = places(&ui);
-    let radius = ui.scene.layout.groups[0].radius as f32;
-    assert!(
-        moved(&before, &after) < 0.25 * radius,
-        "{before:?} {after:?}"
+    ui.until_imported(4);
+    let ids: Vec<PhotoId> = ui.scene.snapshot.photos.id.to_vec();
+    let trip = |ui: &Ui| {
+        let fields = &ui.scene.snapshot.fields;
+        fields.with_name(fields::GROUP, "Paris").map(|v| v.id)
+    };
+    ui.engine.assign(ids[..3].to_vec(), "Group", "Paris");
+    ui.until("the group", |ui| trip(ui).is_some());
+    let value = trip(&ui).unwrap();
+    assert!(ui.scene.trip(value).is_none(), "an ordinary group");
+    // The places come at once, although no file has changed.
+    ui.engine.add_to_trip(Vec::new(), "Paris");
+    ui.until("the guess", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 1
+    });
+    ui.engine.add_to_trip(ids[3..].to_vec(), "Paris");
+    ui.until("the other one", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 2
+    });
+    ui.engine.search("is:guessed");
+    ui.until("both", |ui| ui.scene.base.len() == 2);
+    ui.engine.search("");
+    ui.until("all", |ui| ui.scene.base.len() == 4);
+
+    // Its clock was wrong during the trip.
+    let device = ui.scene.snapshot.photos.device[0];
+    assert_ne!(device, NO_DEVICE);
+    let taken = ui.scene.snapshot.photos.taken[0];
+    for hours in [1, 2] {
+        ui.engine.move_trip_clock(value, device, 3600);
+        ui.until("the clock", |ui| {
+            ui.scene.snapshot.photos.taken[0] == taken + hours * 3600
+        });
+    }
+    assert_eq!(ui.scene.trip(value).unwrap().devices[0].shift, Some(7200));
+    ui.engine.undo();
+    ui.until("one step back", |ui| {
+        ui.scene.snapshot.photos.taken[0] == taken + 3600
+    });
+
+    // The user knows better where one of them was taken, and can take it back.
+    let tell = |at| Telling::Place(at);
+    ui.engine.tell(
+        vec![ids[1]],
+        tell(Some(KREUZBERG.map(|v| (v * 1e6) as i32))),
     );
+    ui.until("the place", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 1
+    });
+    let about = ui.scene.trip(value).unwrap();
+    assert!(about.parts.iter().any(|p| p.place == TripPlace::Told));
+    ui.engine.tell(vec![ids[1]], tell(None));
+    ui.until("the guess", |ui| {
+        ui.scene.snapshot.photos.guessed.len() == 2
+    });
 
-    // Hiding a folder and showing it again brings everything back.
-    let folder = ui.scene.snapshot.folders[0].id;
-    ui.engine.set_folder_enabled(folder, false);
-    ui.until("nothing", |ui| ui.scene.base.is_empty());
-    ui.engine.set_folder_enabled(folder, true);
-    ui.until("all", |ui| ui.scene.base.len() == 13);
-    assert!(moved(&after, &places(&ui)) < 0.01 * radius);
-}
-
-#[test]
-fn another_spacing_keeps_the_arrangement_and_can_be_undone() {
-    let dir = tempfile::tempdir().unwrap();
-    let (photos, data) = (dir.path().join("photos"), dir.path().join("data"));
-    for i in 0..24 {
-        write_photo(&photos.join(format!("{i}.jpg")), 200 + i, 1 + i as u32 / 3);
-    }
-    let places = |ui: &Ui| -> HashMap<PhotoId, (f32, f32)> {
-        let photos = ui.scene.layout.photos.iter().enumerate();
-        photos
-            .map(|(i, p)| (ui.scene.photo_id(i), (p.x, p.y)))
-            .collect()
-    };
-    let set = |ui: &mut Ui, spacing: u8| {
-        let new = Preferences {
-            spacing,
-            ..Default::default()
-        };
-        ui.engine.set_preferences(new);
-        ui.until("the spacing", |ui| ui.scene.spacing == spacing);
-        (places(ui), ui.scene.layout.groups[0].radius as f32)
-    };
-    let mut ui = Ui::start(&data);
+    // Later photos of the same days are offered, until the user has decided.
+    let at = photos.join("new.jpg");
+    write_photo_at(&at, 9, 2, None);
     ui.engine.add_folder(photos.clone());
-    ui.until_imported(24);
-    let (usual, wide) = set(&mut ui, 100);
-    let (close, narrow) = set(&mut ui, 65);
-    assert!(narrow < wide, "{narrow} {wide}");
-    // Groups are where they were, seen as a whole.
-    for (id, (x, y)) in &usual {
-        let away = (close[id].0 / narrow - x / wide).hypot(close[id].1 / narrow - y / wide);
-        assert!(away < 0.4, "{away}");
-    }
-    set(&mut ui, 80);
-    assert_eq!(set(&mut ui, 100).0, usual);
-    assert_eq!(set(&mut ui, 65).0, close);
-    drop(ui);
-    // It is remembered, with all places.
-    let mut ui = Ui::start(&data);
-    ui.until("the start", |ui| ui.scene.base.len() == 24);
-    assert_eq!(ui.scene.spacing, 65);
-    assert_eq!(places(&ui), close);
+    ui.until("the offer", |ui| ui.scene.later.len() == 1);
+    let new = ui.scene.later[0].1.clone();
+    assert_eq!((ui.scene.later[0].0, new.len()), (value, 1));
+    ui.engine.add_to_trip(new.clone(), "Paris");
+    ui.until("no offer", |ui| ui.scene.later.is_empty());
+    // One that was taken out is not offered again.
+    ui.engine.unassign(new, value);
+    ui.until("four again", |ui| ui.scene.trip(value).unwrap().photos == 4);
+    assert!(ui.scene.later.is_empty());
 }
 
 #[test]
@@ -448,7 +440,9 @@ fn merged_groups_are_changed_after_a_backup() {
     assert_eq!(value(&ui, "Italy"), None);
     // A backup is not possible, so nothing is done either.
     ui.problems.clear();
-    fs::remove_dir_all(data.join("backups")).unwrap();
+    // Not while another one is written there. A virus scanner can still read the last one.
+    ui.settle();
+    rename(&data.join("backups"), &data.join("old backups"));
     fs::write(data.join("backups"), b"in the way").unwrap();
     ui.engine.change_merges(vec![Step::Separate(italy)]);
     ui.until("the refusal", |ui| !ui.problems.is_empty());

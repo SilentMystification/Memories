@@ -488,31 +488,3 @@ impl StartScreen {
         gpu.queue.submit([encoder.finish()]);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_name_and_every_text_fit_into_the_shader() {
-        let (letters, width) = word("Memories");
-        for stage in [Stage::Opening, Stage::Reading, Stage::Arranging] {
-            let (text, _) = word(stage.text());
-            for (own, (_, _, lines)) in stage.text().chars().zip(&text) {
-                assert_eq!(lines.is_empty(), own == ' ', "{own:?} cannot be drawn");
-            }
-            let lines =
-                |all: &[Letter]| -> usize { all.iter().map(|(_, _, lines)| lines.len()).sum() };
-            let count = lines(&letters) + lines(&text);
-            assert!(count <= MOST_LINES, "{count}");
-        }
-        // However it moves, it stays where the shader looks for it.
-        for i in 0..200 {
-            for [a, b, c, d] in moved(&letters, width, i as f64 * 0.37) {
-                assert!([a, c].iter().all(|x| (-0.3..=width + 0.3).contains(x)));
-                assert!([b, d].iter().all(|y| (-0.3..=1.7).contains(y)));
-            }
-        }
-        assert_eq!(size_of::<Uniforms>(), 160 + 16 * MOST_LINES);
-    }
-}

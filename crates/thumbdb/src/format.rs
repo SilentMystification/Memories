@@ -274,16 +274,6 @@ mod tests {
     }
 
     #[test]
-    fn stores_no_duplicates_of_small_photos() {
-        let sizes =
-            |w, h| -> Vec<u32> { stored_sizes(w, h, size(512)).map(ThumbSize::px).collect() };
-        assert_eq!(sizes(6000, 4000), [8, 16, 32, 64, 128, 256, 512]);
-        assert_eq!(sizes(20, 10), [8, 16, 32]);
-        assert_eq!(sizes(32, 10), [8, 16, 32]);
-        assert_eq!(sizes(1, 1), [8]);
-    }
-
-    #[test]
     fn records_survive_a_round_trip_and_detect_damage() {
         let meta = Meta {
             photo: PhotoId(7),

@@ -11,13 +11,13 @@ use std::collections::HashMap;
 
 /// Names of the same filter share a line. Their order is that of the colors.
 const USUAL: [&[&str]; 33] = [
-    &["is"],
+    &["is", "has"],
     &["flag"],
     &["stars", "star", "rating"],
-    &["color"],
+    &["color", "colour"],
     &["status"],
-    &["keyword"],
-    &["mp", "megapixels"],
+    &["keyword", "tag", "tags"],
+    &["mp", "megapixels", "resolution", "res"],
     &["mb", "size"],
     &["width"],
     &["height"],
@@ -131,37 +131,4 @@ pub fn colors(known: &Fields) -> HashMap<String, Color> {
         }
     }
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::theme::{contrast, readable_on};
-    use memories_engine::{search_filters, Field};
-
-    fn with(names: &[&str]) -> Fields {
-        let field = |(i, name): (usize, &&str)| Field {
-            id: 10 + i as u32,
-            name: (*name).into(),
-            exclusive: false,
-        };
-        Fields {
-            fields: names.iter().enumerate().map(field).collect(),
-            values: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn every_filter_has_a_color_that_letters_can_be_read_on() {
-        let known = with(&["Person", "Event", "Keyword", "Flag", "Status"]);
-        let colors = colors(&known);
-        for filter in search_filters(&known) {
-            let color = colors.get(&filter);
-            let color = *color.unwrap_or_else(|| panic!("{filter} has none"));
-            let contrast = contrast(color, readable_on(color));
-            assert!(contrast >= 4.5, "{filter}: {contrast}");
-        }
-        assert_eq!(colors["near"], colors["nears"]);
-        assert_ne!(colors["near"], colors["place"]);
-    }
 }

@@ -1,5 +1,6 @@
 //! Pairs of photos that may be the same picture, and what the user said about them.
 
+use crate::writer::change;
 use crate::{Catalog, Columns, Error, Reply};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection};
@@ -43,10 +44,8 @@ impl Columns {
 }
 
 /// Format 22.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(&format!(
-        "BEGIN; {SCHEMA} PRAGMA user_version = 22; COMMIT;"
-    ))?;
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(db, to, SCHEMA)?;
     Ok(())
 }
 

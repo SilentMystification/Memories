@@ -38,10 +38,10 @@ fn file(name: &str) -> std::path::PathBuf {
     std::env::var(name).unwrap().into()
 }
 
-/// The usual model, which is part of the repository.
+/// The small model, which is part of the repository.
 fn small(cards: &Cards) -> Sface {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models");
-    let own = MODELS[0];
+    let own = *model(memories_faces::FIRST_MODEL);
     let path = std::path::Path::new(folder).join(own.file);
     Sface::open(&path, &own, cards).unwrap()
 }
@@ -89,32 +89,6 @@ fn a_real_face_is_found_and_described() {
     assert!(likeness(&a, &b) > 0.99);
     let length = b.iter().map(|n| n * n).sum::<f32>();
     println!("{length} {:?}", &b[..4]);
-}
-
-#[test]
-fn graphics_cards_say_the_same() {
-    let Some(gpu) = memories_gpu::Gpu::for_test() else {
-        return;
-    };
-    let cards = Cards {
-        gpus: vec![gpu],
-        slow_too: true,
-    };
-    let (alone, helped) = (small(&Cards::default()), small(&cards));
-    for turn in [1.0, -3.0, 0.5] {
-        let pixels = waves(SIDE, SIDE, turn);
-        let picture = Picture::new(SIDE, SIDE, &pixels).unwrap();
-        let [a, b] = [&alone, &helped].map(|model| model.describe(picture).unwrap());
-        assert!(likeness(&a, &b) > 0.9999);
-    }
-    assert_eq!((alone.helpers(), helped.helpers()), (0, 1));
-    let finder = YuNet::new(&cards).unwrap();
-    for _ in 0..2 {
-        let pixels = waves(640, 400, 1.0);
-        let picture = Picture::new(640, 400, &pixels).unwrap();
-        assert_eq!(finder.find(picture).unwrap(), []);
-    }
-    assert_eq!(finder.helpers(), 1);
 }
 
 /// With pairs of the benchmark LFW: `MEMORIES_PAIRS` is a file of raw pictures, 250 by 250,

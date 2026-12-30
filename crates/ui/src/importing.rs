@@ -169,7 +169,7 @@ impl Importing {
             ui.label(text, left + 14.0 * s, y + row / 2.0, inner, 15.0, 0.55);
             y += row + gap;
         }
-        let note = "A phone has to be unlocked, and may ask you to allow it.";
+        let note = "Unlock a phone first. It may ask you to allow it.";
         if choice(ui, &mut y, AGAIN, "Look again", note) {
             pressed = Some(Source::LookAgain);
         }

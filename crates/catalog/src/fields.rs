@@ -3,8 +3,10 @@
 
 use crate::graph::{self, Thing};
 use crate::unions::{self, Step, Union};
+use crate::writer::change;
 use crate::writer::{Catalog, Reply, Writer};
 use crate::Error;
+use crate::{marks, trips};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
 use std::sync::Arc;
@@ -78,6 +80,16 @@ pub struct Field {
     pub exclusive: bool,
 }
 
+impl Field {
+    /// How the user sees it. Keywords are called tags on the screen.
+    pub fn shown(&self) -> &str {
+        match self.name.as_str() {
+            KEYWORD => "Tag",
+            name => name,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Value {
     pub id: u32,
@@ -90,6 +102,14 @@ pub struct Value {
     /// That the user has given to the group itself, from 1. 0 for none. Only the UI knows how
     /// they look.
     pub color: u8,
+    /// Of groups, from 1: no other one of this library ever has the same. 0 for values of other
+    /// fields.
+    pub number: u32,
+    /// Of groups: that the user has chosen, from 1. 0 for the one that follows from the number.
+    /// Only the UI knows how they look.
+    pub emblem: u8,
+    /// Of groups that are trips.
+    pub trip: Option<crate::Trip>,
     /// What was merged into it, the oldest first.
     pub unions: Arc<Vec<Union>>,
 }
@@ -221,6 +241,21 @@ impl Catalog {
             photos.sort_unstable();
             photos.dedup();
             w.assign(&photos, field, value)
+        })
+    }
+
+    /// Makes a field without any value, so that it can be chosen before a photo has one.
+    /// Returns the one that is there if it has this name already.
+    pub fn add_field(&self, name: &str) -> Reply<u32> {
+        let name = cleaned(name);
+        self.command(move |w| {
+            let field = w.field_named(&name.ok_or(Error::NotFound)?)?;
+            let id = field.id;
+            let fields = Arc::make_mut(&mut w.state.fields);
+            if fields.field(id).is_none() {
+                fields.fields.push(field);
+            }
+            Ok(id)
         })
     }
 
@@ -373,7 +408,7 @@ impl Catalog {
 
 impl Writer {
     /// Writes down all links as they are in memory now. There are few of them.
-    pub(crate) fn restore_fields(&mut self, target: Arc<Fields>) -> Result<(), Error> {
+    pub(crate) fn restore_fields(&mut self, mut target: Arc<Fields>) -> Result<(), Error> {
         let now = self.state.fields.clone();
         let db = &self.db;
         let gone = |value: &&Value| target.value(value.id).is_none();
@@ -415,6 +450,12 @@ impl Writer {
                 let sql = "UPDATE thing SET color = ?1 WHERE id = ?2";
                 db.execute(sql, params![value.color, value.id])?;
             }
+            if old.as_ref().is_some_and(|old| old.emblem != value.emblem) {
+                marks::set_emblem(db, value.id, value.emblem)?;
+            }
+            if old.as_ref().and_then(|old| old.trip.as_ref()) != value.trip.as_ref() {
+                trips::store(db, value.id, value.trip.as_ref())?;
+            }
             let photos = old.map(|old| old.photos).unwrap_or_default();
             let missing = |all: &[PhotoId], photo: &PhotoId| all.binary_search(photo).is_err();
             for photo in photos.iter().filter(|photo| missing(&value.photos, photo)) {
@@ -439,6 +480,7 @@ impl Writer {
                 .map_or(!value.unions.is_empty(), |old| old.unions != value.unions)
         };
         unions::store(&self.db, target.values.iter().filter(changed))?;
+        marks::load(&self.db, Arc::make_mut(&mut target))?;
         self.state.fields = target;
         if !same {
             self.store_things()?;
@@ -498,24 +540,30 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn assign(
-        &mut self,
-        photos: &[PhotoId],
-        field: String,
-        value: String,
-    ) -> Result<u32, Error> {
-        let db = &self.db;
-        let exclusive = field.eq_ignore_ascii_case(DEVICE_NAME);
+    /// The field on the disk with this name, which is made if there is none.
+    fn field_named(&self, name: &str) -> Result<Field, Error> {
+        let exclusive = name.eq_ignore_ascii_case(DEVICE_NAME);
         let sql = "INSERT OR IGNORE INTO field (name, exclusive) VALUES (?1, ?2)";
-        db.execute(sql, params![field, exclusive])?;
+        self.db.execute(sql, params![name, exclusive])?;
         let sql = "SELECT id, name, exclusive FROM field WHERE name = ?1";
-        let field = db.query_row(sql, [&field], |r| {
+        let field = self.db.query_row(sql, [name], |r| {
             Ok(Field {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 exclusive: r.get(2)?,
             })
         })?;
+        Ok(field)
+    }
+
+    pub(crate) fn assign(
+        &mut self,
+        photos: &[PhotoId],
+        field: String,
+        value: String,
+    ) -> Result<u32, Error> {
+        let field = self.field_named(&field)?;
+        let db = &self.db;
         let sql = "INSERT OR IGNORE INTO thing (field, name) VALUES (?1, ?2)";
         db.execute(sql, params![field.id, value])?;
         let sql = "SELECT id, name FROM thing WHERE kind = 1 AND field = ?1 AND name = ?2";
@@ -543,7 +591,8 @@ impl Writer {
         if fields.field(field.id).is_none() {
             fields.fields.push(field.clone());
         }
-        if fields.value(id).is_none() {
+        let new = fields.value(id).is_none();
+        if new {
             // New IDs are the highest.
             fields.values.push(Value {
                 id,
@@ -552,8 +601,14 @@ impl Writer {
                 photos: Default::default(),
                 things: Default::default(),
                 color: 0,
+                number: 0,
+                emblem: 0,
+                trip: None,
                 unions: Default::default(),
             });
+        }
+        if new && field.id == GROUP {
+            marks::load(&self.db, fields)?;
         }
         for known in fields.values_mut() {
             if known.id == id {
@@ -567,12 +622,11 @@ impl Writer {
 }
 
 /// Format 21.
-pub(crate) fn add_colors(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         ALTER TABLE thing ADD COLUMN color INTEGER NOT NULL DEFAULT 0;
-         PRAGMA user_version = 21;
-         COMMIT;",
+pub(crate) fn add_colors(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "ALTER TABLE thing ADD COLUMN color INTEGER NOT NULL DEFAULT 0;",
     )?;
     Ok(())
 }
@@ -598,6 +652,9 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
                 photos: Default::default(),
                 things: Default::default(),
                 color: r.get(3)?,
+                number: 0,
+                emblem: 0,
+                trip: None,
                 unions: Default::default(),
             })
         })?
@@ -616,7 +673,10 @@ pub(crate) fn load(db: &Connection) -> Result<Fields, Error> {
         value.things = Arc::new(things);
     }
     unions::load(db, &mut values)?;
-    Ok(Fields { fields, values })
+    let mut fields = Fields { fields, values };
+    marks::load(db, &mut fields)?;
+    trips::load(db, &mut fields)?;
+    Ok(fields)
 }
 
 #[cfg(test)]

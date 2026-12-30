@@ -24,10 +24,10 @@ use crate::prune::{Moved, OpenBin, Refusal, CAN_REMOVE};
 use crate::reading::{Desk, OpenReader};
 use crate::review::{Removal, Step};
 use crate::scene::{self, Request, Scene, View};
+use crate::search;
 use crate::stats::{self, Memory, Sampler, Stats};
 use crate::things::{self, Facts, Searches};
 use crate::tiny::TinyAtlas;
-use crate::trips::Trips;
 use crate::unfinished::{was_moved, Asked, Entry, Going, Unfinished};
 use crate::volumes::ListVolumes;
 use crate::work::{
@@ -36,8 +36,8 @@ use crate::work::{
 };
 use crate::Forget;
 use crate::{
-    Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace, Source, ViewId,
-    Want, BACKUPS, MAIN_VIEW,
+    AboutPhotos, Album, Background, Event, Preferences, Progress, Quiet, Removed, SlidesPlace,
+    Source, ViewId, Want, BACKUPS, MAIN_VIEW,
 };
 use memories_catalog::Unseen;
 use memories_catalog::{
@@ -45,7 +45,7 @@ use memories_catalog::{
     Source as Origin, Thing, LONGEST_NOTE, NO_DEVICE,
 };
 use memories_catalog::{Snapshot, PERSON};
-use memories_cluster::{layout_name, Criterion, Places, MOST_CRITERIA};
+use memories_cluster::{layout_name, Criterion, Places, Shape, MOST_CRITERIA};
 use memories_core::{FolderId, KnownLens, PhotoId, Priority, Settings, ThumbSize};
 use memories_ingest::FoundFile;
 use memories_log::{debug, info, warn, LevelFilter};
@@ -85,6 +85,15 @@ const PARALLEL_EXPORTS: usize = 2;
 const CAMERA_INTERVAL: Duration = Duration::from_secs(3);
 /// Between two looks whether missing drives are back.
 const DRIVE_INTERVAL: Duration = Duration::from_secs(3);
+/// Whether nothing is spread over time to leave the computer to others. For tests.
+pub(crate) static HURRY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn soon(usual: Duration) -> Duration {
+    match HURRY.load(std::sync::atomic::Ordering::Relaxed) {
+        true => (usual / 50).min(Duration::from_millis(60)),
+        false => usual,
+    }
+}
 /// Slideshows that begin together.
 const MOST_SHOWS: usize = 16;
 
@@ -98,6 +107,8 @@ const HASH_INTERVAL: Duration = Duration::from_secs(10);
 const CHECK_BATCH: usize = 8;
 /// Shortest time between progress reports and between tiny image updates.
 const REPORT_INTERVAL: Duration = Duration::from_millis(100);
+/// Between two looks whether all is done, if a test has asked for that.
+const QUESTION_INTERVAL: Duration = Duration::from_millis(2);
 /// Time between two measurements for the debug overlay.
 const STATS_INTERVAL: Duration = Duration::from_secs(1);
 /// Quiet time after a change on disk before the folder is scanned again.
@@ -115,13 +126,17 @@ const DAY_INTERVAL: Duration = Duration::from_secs(10 * 60);
 const GREETED: &str = "on_this_day";
 /// Until the first look for a new version after the start, between two looks, and after one
 /// without an answer.
-const UPDATE_FIRST: Duration = Duration::from_secs(20);
+const UPDATE_FIRST: Duration = Duration::from_secs(3);
 const UPDATE_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 const UPDATE_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// People are guessed after so many batches of photos with new faces.
 const FACES_NEW: usize = 24;
 /// The search knows new texts after so many photos.
 const TEXTS_NEW: usize = 200;
+/// The setting with the version of the search for copies that has looked at all photos, and that
+/// of this program. A better one looks at all of them again.
+const SEARCHED: &str = "copies_searched";
+const SEARCH_VERSION: &str = "2";
 /// The setting with what the user has searched for.
 const HABITS: &str = "searches";
 /// The notices that are not dismissed, as the window wrote them.
@@ -133,6 +148,8 @@ fn seconds_now() -> u64 {
 }
 /// Time between two backups.
 const BACKUP_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+/// For so long it waits for the thumbnails of an import.
+const BACKUP_PATIENCE: Duration = Duration::from_secs(60 * 60);
 /// After one that has failed.
 const BACKUP_AGAIN: Duration = Duration::from_secs(60 * 60);
 /// Time between two looks whether a linked catalog of Lightroom has changed.
@@ -165,6 +182,7 @@ pub(crate) enum Command {
     ListFolder(PathBuf),
     TryAgain,
     FindFile(ViewId, String),
+    PhotosOf(ViewId, Vec<PathBuf>),
     World,
     Pins(ViewId, Arc<Scene>),
     /// `true` if only identical files may go.
@@ -172,6 +190,7 @@ pub(crate) enum Command {
     StopRemoving,
     ShowAllPhotos,
     OpenView(ViewId, View),
+    ShapeGrid(ViewId, Shape),
     CloseView(ViewId),
     Locate(PhotoId),
     Stereo(Vec<PhotoId>),
@@ -179,6 +198,7 @@ pub(crate) enum Command {
     Files(ViewId, Vec<PhotoId>),
     AsJpeg(ViewId, Vec<PhotoId>),
     Assign(Vec<PhotoId>, String, String),
+    AddCategory(String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
     Note(Vec<PhotoId>, String),
@@ -239,10 +259,10 @@ pub(crate) enum Command {
     Tell(Vec<PhotoId>, Telling),
     /// The user has confirmed it.
     WriteTimes(Vec<PhotoId>),
-    TimesWritten(crate::TimesWritten),
+    TimesWritten(crate::TimesWritten, Vec<PathBuf>),
     /// The user has confirmed it.
     RestoreTimes,
-    TimesRestored(crate::TimesRestored),
+    TimesRestored(crate::TimesRestored, Vec<PathBuf>),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -259,6 +279,12 @@ pub(crate) enum Command {
     ChangeMerges(Vec<memories_catalog::Step>),
     /// The number of a group, and its color.
     ColorValue(u32, u8),
+    EmblemValue(u32, u8),
+    SetTrip(u32, Option<memories_catalog::Trip>),
+    /// Puts photos into the trip with this name.
+    AddToTrip(Vec<PhotoId>, String),
+    /// The clock of a device goes so many seconds later during a trip.
+    TripClock(u32, u32, i64),
     RemoveValue(u32),
     /// A group, and the name of the one that it goes into.
     Nest(u32, Option<String>),
@@ -284,6 +310,10 @@ pub(crate) enum Command {
     TakeBack(Arc<Scene>),
     /// For tests: as if the computer had this much from now on.
     PretendMemory(Memory),
+    /// For tests, see [`crate::Engine::tell_when_done`].
+    TellWhenDone(u64),
+    /// For tests, see [`crate::Engine::pretend_held`].
+    PretendHeld(bool),
     BackUp,
     /// Whether that was possible.
     BackedUp(bool),
@@ -301,7 +331,8 @@ pub(crate) enum Command {
     /// The number is that of the files that come from a phone after these.
     Planned(Bring, PathBuf, Vec<Shot>, Brought, usize),
     /// Some of it is done.
-    Brought(Brought),
+    /// And where the photos are now.
+    Brought(Brought, Vec<PathBuf>),
     /// One photo is written, or why not.
     Exported(PhotoId, Result<(), String>),
     /// Photos left to make JPEG files of, and all of them.
@@ -386,6 +417,7 @@ struct Bringing {
     jobs: usize,
     photos: usize,
     result: Brought,
+    places: Vec<PathBuf>,
     /// Files that come from a phone after these.
     rest: usize,
     request: Asking,
@@ -401,6 +433,7 @@ struct Asking {
     paths: Vec<PathBuf>,
     /// The batches before this one, and how many photos there are in all, or 0.
     so_far: Brought,
+    places: Vec<PathBuf>,
     all: usize,
 }
 
@@ -422,6 +455,7 @@ struct Exporting {
     running: Vec<PhotoId>,
     all: usize,
     result: Exported,
+    about: AboutPhotos,
     /// In the list of unfinished work.
     id: u32,
 }
@@ -436,6 +470,7 @@ struct Removing {
     left: usize,
     all: usize,
     result: Removed,
+    about: AboutPhotos,
 }
 
 /// What is kept while the debug overlay is shown.
@@ -456,6 +491,9 @@ struct Coordinator {
     /// Only for [`Work::Metadata`].
     headers: Lane<Work>,
     reads: Lane<(PhotoId, ThumbSize)>,
+    /// Jobs of [`Self::work`] submit to these two.
+    gpus: Lane<work::GpuJob>,
+    store: Lane<work::Store>,
     preferences: Preferences,
     /// Tell which graphics cards there are.
     asks_cards: bool,
@@ -473,6 +511,8 @@ struct Coordinator {
     duplicates: Option<Arc<Vec<DuplicateSet>>>,
     /// Shown in windows of their own.
     views: Vec<(ViewId, Arc<View>)>,
+    /// How large photos are in the grid of each window.
+    shapes: HashMap<ViewId, Shape>,
     searching: bool,
     /// The user asked for the result, so show it.
     show_found: bool,
@@ -504,16 +544,13 @@ struct Coordinator {
     /// Folders to scan at a given time.
     scan_at: HashMap<FolderId, Instant>,
     /// RAW files of photos after this one may need a hash. Done when idle.
-    raw_after: Option<PhotoId>,
-    hashing_raw: bool,
+    raw_pass: Pass,
     history: History,
     /// Only what these words find is shown.
     search_text: String,
     /// The same for photos of which the location was never looked for.
-    locate_after: Option<PhotoId>,
-    locating: bool,
-    created_after: Option<PhotoId>,
-    dating: bool,
+    locations_pass: Pass,
+    creations_pass: Pass,
     files: VecDeque<(FolderId, Vec<FoundFile>)>,
     file_jobs: usize,
     files_in_jobs: usize,
@@ -583,8 +620,7 @@ struct Coordinator {
     /// The models for faces are ready, and the user wants them to be used.
     faces_open: bool,
     /// Photos up to this one were looked at. `None` if there are no more.
-    faces_after: Option<PhotoId>,
-    finding_unseen: bool,
+    faces_pass: Pass,
     to_look: VecDeque<Unseen>,
     /// How many are looked at now, and how many at most.
     looking: usize,
@@ -600,9 +636,8 @@ struct Coordinator {
     opening_looks: bool,
     /// The wish changed while it was opened.
     looks_wish: bool,
-    looks_after: Option<PhotoId>,
+    looks_pass: Pass,
     to_see: VecDeque<Unseen>,
-    finding_unsighted: bool,
     seeing: usize,
     seen_new: usize,
     fetching_look: Option<Arc<AtomicBool>>,
@@ -612,8 +647,7 @@ struct Coordinator {
     /// The user has changed that since it began.
     texts_wish: bool,
     /// Photos up to this one are in `to_read`, or were read. `None` if there are no more.
-    texts_after: Option<PhotoId>,
-    finding_unread: bool,
+    texts_pass: Pass,
     to_read: VecDeque<Unseen>,
     /// How many are read now, and how many at most.
     reading: usize,
@@ -636,6 +670,14 @@ struct Coordinator {
     cameras: Vec<String>,
     cameras_at: Instant,
     looking_for_cameras: bool,
+    /// Who waits until everything is done, and whether a look for cameras and one for drives
+    /// have to begin first.
+    questions: Vec<u64>,
+    /// See [`Command::PretendHeld`].
+    held: bool,
+    /// Nothing is there to be copied into a backup.
+    in_memory: bool,
+    looks_due: [bool; 2],
     /// The next look for missing drives, and what the last one has seen.
     drives_at: Instant,
     looking_for_drives: bool,
@@ -650,6 +692,8 @@ struct Coordinator {
     memory_at: Option<Instant>,
     pretended: Option<Memory>,
     backing_up: bool,
+    /// The user asked for one while another was made. That may go to another folder.
+    backup_asked: bool,
     failed: HashSet<PhotoId>,
     /// Photos that got another file while a thumbnail was made from the old one.
     again: HashSet<PhotoId>,
@@ -688,6 +732,26 @@ pub(crate) struct Outside {
     pub faces: OpenFaces,
     pub reader: OpenReader,
     pub looker: OpenLooker,
+    /// One that is only in memory, instead of the files in the folder.
+    pub library: Option<(Arc<Catalog>, ThumbDb)>,
+}
+
+impl Outside {
+    /// For tests: nothing that is connected to this computer.
+    pub fn pretended() -> Self {
+        Self {
+            album: None,
+            volumes: crate::volumes::of_this_computer(),
+            removable: Arc::new(Vec::new),
+            phones: memories_phone::none(),
+            watch: false,
+            bin: crate::prune::of_this_computer(),
+            faces: crate::people::real_models(),
+            reader: crate::reading::real_reader(),
+            looker: crate::looking::real_looker(),
+            library: None,
+        }
+    }
 }
 
 pub(crate) fn run(
@@ -705,7 +769,8 @@ pub(crate) fn run(
     let last = known.iter().find(|b| b.reason == backup::Reason::Usual);
     // The clock may have been wrong.
     let age = last.map_or(BACKUP_INTERVAL, |b| b.made.elapsed().unwrap_or_default());
-    let opened = open(&data_dir);
+    let in_memory = outside.library.is_some();
+    let opened = outside.library.map_or_else(|| open(&data_dir), Ok);
     events.send(Event::Backups(
         backup::backups(&data_dir.join(BACKUPS)),
         false,
@@ -714,7 +779,6 @@ pub(crate) fn run(
         Ok(opened) => opened,
         Err(message) => return events.send(Event::Fatal(message)),
     };
-    let catalog = Arc::new(catalog);
     let reader = db.reader();
     let preferences = settings::load(&catalog);
     let notices = catalog.setting(NOTICES).ok().flatten();
@@ -731,13 +795,17 @@ pub(crate) fn run(
         snapshot.folders.len(),
         started.elapsed()
     );
+    let searched = catalog.setting(SEARCHED).ok().flatten();
+    let search_due = !snapshot.photos.is_empty() && searched.as_deref() != Some(SEARCH_VERSION);
     drop(snapshot);
     let recovery = db.recovery();
     if recovery != Default::default() {
         warn!("thumbnails were repaired: {recovery:?}");
     }
     events.send(Event::Preferences(Box::new(preferences.clone())));
-    FirstLook::keep(&data_dir, &preferences);
+    if !in_memory {
+        FirstLook::keep(&data_dir, &preferences);
+    }
 
     let mut scheduler = Scheduler::new();
     let own = commands.clone();
@@ -844,10 +912,10 @@ pub(crate) fn run(
         library: data_dir.clone(),
         last_original: last_original.clone(),
         hands: hands.clone(),
-        gpus,
+        gpus: gpus.clone(),
         catalog: catalog.clone(),
         reader: reader.clone(),
-        store,
+        store: store.clone(),
         watcher: watcher.clone(),
         max_original,
         album: outside.album,
@@ -886,6 +954,8 @@ pub(crate) fn run(
         work,
         headers,
         reads,
+        gpus,
+        store,
         preferences: preferences.clone(),
         asks_cards: mode != GpuImport::Off,
         import_limit: cores * 2,
@@ -896,11 +966,12 @@ pub(crate) fn run(
         epoch: 1,
         duplicates: None,
         views: Vec::new(),
+        shapes: HashMap::new(),
         searching: false,
         show_found: false,
         consolidating: None,
         emptied: Vec::new(),
-        search_due: false,
+        search_due,
         merging: 0,
         search_wide: false,
         last_search: None,
@@ -913,14 +984,11 @@ pub(crate) fn run(
         scanning: HashSet::new(),
         chosen: HashSet::new(),
         scan_at: HashMap::new(),
-        raw_after: None,
-        hashing_raw: false,
+        raw_pass: Pass::default(),
         history: History::with_limit(Shortage::None.history()),
         search_text: String::new(),
-        locate_after: None,
-        locating: false,
-        created_after: Some(PhotoId(0)),
-        dating: false,
+        locations_pass: Pass::default(),
+        creations_pass: Pass::from_the_start(),
         files: VecDeque::new(),
         file_jobs: 0,
         files_in_jobs: 0,
@@ -976,8 +1044,7 @@ pub(crate) fn run(
         habits,
         began: seconds_now(),
         faces_open: false,
-        faces_after: Some(PhotoId(0)),
-        finding_unseen: false,
+        faces_pass: Pass::from_the_start(),
         to_look: VecDeque::new(),
         looking: 0,
         most_looking: looking(cores, preferences.processor_limit),
@@ -990,17 +1057,15 @@ pub(crate) fn run(
         looks_open: false,
         opening_looks: false,
         looks_wish: false,
-        looks_after: Some(PhotoId(0)),
+        looks_pass: Pass::from_the_start(),
         to_see: VecDeque::new(),
-        finding_unsighted: false,
         seeing: 0,
         seen_new: 0,
         fetching_look: None,
         texts_open: false,
         opening_texts: false,
         texts_wish: false,
-        texts_after: Some(PhotoId(0)),
-        finding_unread: false,
+        texts_pass: Pass::from_the_start(),
         to_read: VecDeque::new(),
         reading: 0,
         most_reading: (cores * 3 / 4).max(1),
@@ -1014,6 +1079,10 @@ pub(crate) fn run(
         cameras: Vec::new(),
         cameras_at: Instant::now(),
         looking_for_cameras: false,
+        questions: Vec::new(),
+        held: false,
+        in_memory,
+        looks_due: [false; 2],
         drives_at: Instant::now(),
         looking_for_drives: false,
         drives: Seen::new(),
@@ -1021,6 +1090,7 @@ pub(crate) fn run(
         looking_at_space: false,
         low: Vec::new(),
         backing_up: false,
+        backup_asked: false,
         progress: Progress::default(),
         reported: Progress::default(),
         last_report: Instant::now(),
@@ -1031,7 +1101,7 @@ pub(crate) fn run(
     info!("library closed");
 }
 
-fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
+fn open(data_dir: &Path) -> Result<(Arc<Catalog>, ThumbDb), String> {
     std::fs::create_dir_all(data_dir)
         .map_err(|error| format!("Cannot create {}: {error}", data_dir.display()))?;
     // The thumbnail database is locked first, so a second instance of the app
@@ -1049,7 +1119,7 @@ fn open(data_dir: &Path) -> Result<(Catalog, ThumbDb), String> {
         backup::tidy(&folder);
     }
     let catalog = Catalog::open(&path).map_err(|error| error.to_string())?;
-    Ok((catalog, db))
+    Ok((Arc::new(catalog), db))
 }
 
 fn read_thumbs(
@@ -1083,6 +1153,10 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Grouping"
     } else if old.spacing != new.spacing {
         "Photo Density"
+    } else if old.grid != new.grid {
+        "Grid or cloud"
+    } else if old.group_colors != new.group_colors {
+        "Colors of labels or groups"
     } else if old.theme != new.theme {
         "Background"
     } else if old.font != new.font {
@@ -1095,6 +1169,42 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Logging"
     } else {
         "Settings"
+    }
+}
+
+/// Goes through all photos in the order of their numbers, a part at a time.
+#[derive(Default)]
+struct Pass {
+    /// All up to this one are done. `None` if there are no more.
+    after: Option<PhotoId>,
+    /// A part is being done.
+    running: bool,
+    /// There are new photos since that part began, which it may not have seen.
+    again: bool,
+}
+
+impl Pass {
+    fn from_the_start() -> Self {
+        Self {
+            after: Some(PhotoId(0)),
+            ..Self::default()
+        }
+    }
+
+    /// What was done already is found to be done, and left out.
+    fn restart(&mut self) {
+        self.after = Some(PhotoId(0));
+        self.again = self.running;
+    }
+
+    /// A part is done, and goes on after `last`. `false` if all begins again instead.
+    fn ended(&mut self, last: Option<PhotoId>) -> bool {
+        self.running = false;
+        let counts = !std::mem::take(&mut self.again);
+        if counts {
+            self.after = last;
+        }
+        counts
     }
 }
 
@@ -1122,14 +1232,25 @@ impl Coordinator {
         self.open_texts();
         self.open_looks();
         loop {
+            let quiet = self.is_quiet();
             self.schedule();
+            // Nothing ran before, and nothing has begun now. What ran has sent its results
+            // before, so nothing in the inbox means that all is done.
+            let quiet = quiet && self.is_quiet();
             let command = match self.next_deadline() {
+                _ if quiet => inbox.recv_timeout(Duration::ZERO),
+                // Nobody tells when the last job has ended.
+                _ if !self.questions.is_empty() => inbox.recv_timeout(QUESTION_INTERVAL),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
             };
             match command {
                 Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
                 Ok(command) => self.try_to_handle(command),
+                Err(RecvTimeoutError::Timeout) if quiet => {
+                    let answers = std::mem::take(&mut self.questions).into_iter();
+                    answers.for_each(|number| self.events.send(Event::Done(number)));
+                }
                 Err(RecvTimeoutError::Timeout) => {}
             }
             // Take what else has arrived, so that work is planned once for all.
@@ -1140,6 +1261,23 @@ impl Coordinator {
                 self.try_to_handle(command);
             }
         }
+    }
+
+    /// Somebody waits for that, and nothing runs or has to be told.
+    fn is_quiet(&self) -> bool {
+        let looks = [self.may_find_cameras(), self.misses_drives()];
+        !self.questions.is_empty()
+            && !(self.looks_due[0] && looks[0] || self.looks_due[1] && looks[1])
+            && (self.held || !(self.search_due || self.hashes_new))
+            && !(self.layout_needed || self.layout_running || self.tiny_changed)
+            && self.progress == self.reported
+            // A change that the system told of waits a little for more of them.
+            && self.scan_at.is_empty()
+            && (self.held || self.work.is_idle())
+            && self.headers.is_idle()
+            && self.reads.is_idle()
+            && self.gpus.is_idle()
+            && self.store.is_idle()
     }
 
     /// An error in one command must not end all others, or the program would still be there,
@@ -1175,7 +1313,8 @@ impl Coordinator {
                 Asked::Remove(files) => {
                     let result = self.note_removed(&files);
                     self.unfinished.done(id);
-                    self.events.send(Event::Removed(result));
+                    let done = files.iter().filter_map(|file| file.shown).collect();
+                    self.tell_about(Event::Removed(result), done, Vec::new());
                 }
             }
         }
@@ -1199,6 +1338,7 @@ impl Coordinator {
             all: photos.len(),
             waiting: photos.into(),
             running: Vec::new(),
+            about: AboutPhotos::default(),
             result: Exported {
                 folder: how.folder.clone(),
                 ..Default::default()
@@ -1269,13 +1409,13 @@ impl Coordinator {
     fn next_deadline(&self) -> Option<Instant> {
         let mut deadlines: Vec<Instant> = self.scan_at.values().copied().collect();
         if self.layout_needed && !self.layout_running {
-            deadlines.extend(self.last_layout.map(|at| at + LAYOUT_INTERVAL));
+            deadlines.extend(self.last_layout.map(|at| at + soon(LAYOUT_INTERVAL)));
         }
         if self.search_due && !self.searching {
-            deadlines.extend(self.last_search.map(|at| at + SEARCH_INTERVAL));
+            deadlines.extend(self.last_search.map(|at| at + soon(SEARCH_INTERVAL)));
         }
         if self.tiny_changed || self.progress != self.reported {
-            deadlines.push(self.last_report + REPORT_INTERVAL);
+            deadlines.push(self.last_report + soon(REPORT_INTERVAL));
         }
         if self.is_counting() {
             deadlines.push(self.count_at);
@@ -1283,9 +1423,7 @@ impl Coordinator {
         if !self.sources.is_empty() && !self.reading_sources && self.is_settled() {
             deadlines.push(self.look_at);
         }
-        if !self.backing_up && self.is_settled() && !self.scene.snapshot.photos.id.is_empty() {
-            deadlines.push(self.back_up_at);
-        }
+        deadlines.extend(self.next_backup());
         if self.greeted || self.may_greet() {
             deadlines.push(self.day_at);
         }
@@ -1327,6 +1465,7 @@ impl Coordinator {
         let of_user = matches!(
             command,
             Command::Assign(..)
+                | Command::AddCategory(..)
                 | Command::Unassign(..)
                 | Command::Clear(..)
                 | Command::Tag(..)
@@ -1335,6 +1474,9 @@ impl Coordinator {
                 | Command::RenameValue(..)
                 | Command::ChangeMerges(..)
                 | Command::ColorValue(..)
+                | Command::EmblemValue(..)
+                | Command::SetTrip(..)
+                | Command::AddToTrip(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
         );
@@ -1348,12 +1490,13 @@ impl Coordinator {
             count => format!("{count} photos"),
         };
         Some(match command {
+            Command::AddCategory(name) => format!("Category {name}"),
             Command::Assign(photos, _, value) => format!("{value} for {}", count(photos)),
             Command::Unassign(photos, value) => {
                 format!("{} taken from {}", known(value), count(photos))
             }
             Command::Clear(photos, field) => {
-                let name = fields.field(*field).map_or("Value", |f| f.name.as_str());
+                let name = fields.field(*field).map_or("Value", |f| f.shown());
                 format!("{name} taken from {}", count(photos))
             }
             Command::Tag(_, keyword) => format!("{keyword} for a group"),
@@ -1366,6 +1509,10 @@ impl Coordinator {
             Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
             Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
             Command::ColorValue(value, _) => format!("Color of {}", known(value)),
+            Command::EmblemValue(value, _) => format!("Emblem of {}", known(value)),
+            Command::AddToTrip(photos, name) if photos.is_empty() => format!("Trip {name}"),
+            Command::AddToTrip(photos, name) => format!("{name} for {}", count(photos)),
+            Command::SetTrip(value, _) => format!("Trip {}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
             Command::Nest(value, None) => format!("{} taken out", known(value)),
@@ -1496,12 +1643,20 @@ impl Coordinator {
             }
             self.after(result);
         }
-        let count = |why| found.iter().filter(|(_, known)| *known == Err(why)).count();
-        self.events.send(Event::LensesCorrected {
-            corrected: found.iter().filter(|(_, known)| known.is_ok()).count(),
-            unknown: count(NoLens::Unknown),
-            already: count(NoLens::Already),
-        });
+        let those = |fits: &dyn Fn(&Result<KnownLens, NoLens>) -> bool| -> Vec<PhotoId> {
+            let found = found.iter().filter(|(_, known)| fits(known));
+            found.map(|(photo, _)| *photo).collect()
+        };
+        let corrected = those(&|known| known.is_ok());
+        let unknown = those(&|known| *known == Err(NoLens::Unknown));
+        let already = those(&|known| *known == Err(NoLens::Already));
+        let news = Event::LensesCorrected {
+            corrected: corrected.len(),
+            unknown: unknown.len(),
+            already: already.len(),
+        };
+        let others = if unknown.is_empty() { already } else { unknown };
+        self.tell_about(news, corrected, others);
     }
 
     /// Puts a group into another one, or takes it out of all.
@@ -1570,6 +1725,7 @@ impl Coordinator {
                 Telling::Camera(_) => "Camera",
                 Telling::Taken(_) | Telling::Later(_) => "Date",
                 Telling::Lens(_) => "Lens",
+                Telling::Place(_) => "Place",
             };
             let name = match count {
                 1 => format!("{what} of one photo"),
@@ -1749,13 +1905,33 @@ impl Coordinator {
 
     fn remember(&mut self, name: String, change: Change) {
         self.history.add(name, change);
-        self.send_history(None);
+        self.send_history();
     }
 
-    /// Tells what can be undone now, and what just was.
-    fn send_history(&self, done: Option<String>) {
+    /// Tells what can be undone now.
+    fn send_history(&self) {
         let [undo, redo] = self.history.names();
+        let done = None;
         self.events.send(Event::History { undo, redo, done });
+    }
+
+    /// News with the photos that it is about.
+    fn tell_about(&self, news: Event, done: Vec<PhotoId>, failed: Vec<PhotoId>) {
+        let about = AboutPhotos {
+            done,
+            failed,
+            files: Vec::new(),
+        };
+        self.events.send(Event::About(Box::new(news), about));
+    }
+
+    /// The same for files that may not be in the library yet.
+    fn tell_about_files(&self, news: Event, files: Vec<PathBuf>) {
+        let about = AboutPhotos {
+            files,
+            ..Default::default()
+        };
+        self.events.send(Event::About(Box::new(news), about));
     }
 
     /// Takes the last action back, or does it again.
@@ -1764,8 +1940,10 @@ impl Coordinator {
             return;
         };
         let side = !undo as usize;
+        let photos = action.change.photos();
         let result = match action.change {
             Change::Fields(before, after) => {
+                self.people_due = true;
                 let target = if undo { before } else { after };
                 self.catalog.restore_fields(target).wait()
             }
@@ -1788,6 +1966,7 @@ impl Coordinator {
             Change::Preferences(both) => {
                 let [before, after] = *both;
                 let new = if undo { before } else { after };
+                let new = new.with_last_used_of(&self.preferences);
                 self.events.send(Event::Preferences(Box::new(new.clone())));
                 self.set_preferences(new);
                 Ok(())
@@ -1795,14 +1974,16 @@ impl Coordinator {
         };
         let done = match result {
             Ok(()) => {
-                let what = if undo { "Undone" } else { "Done again" };
+                let what = if undo { "Undo" } else { "Redo" };
                 Some(format!("{what}: {}", action.name))
             }
             // The folder may be gone. The rest can still be undone.
             Err(_) => None,
         };
         self.history.moved(undo);
-        self.send_history(done);
+        let [undo, redo] = self.history.names();
+        let news = Event::History { undo, redo, done };
+        self.tell_about(news, photos, Vec::new());
         self.changed_by_user();
     }
 
@@ -1834,9 +2015,12 @@ impl Coordinator {
             // Not waited for. A lost preference is not worth a message.
             self.catalog.save_setting(name.into(), value);
         }
-        FirstLook::keep(&self.data, new);
+        if !self.in_memory {
+            FirstLook::keep(&self.data, new);
+        }
         if old.criteria != new.criteria
             || old.spacing != new.spacing
+            || old.grid != new.grid
             || old.bursts != new.bursts
             || old.settings.max_thumb != new.settings.max_thumb
         {
@@ -1855,7 +2039,8 @@ impl Coordinator {
             self.last_arranged = Some(scene.clone());
         }
         let places_name = work::places_name(&scene.criteria, scene.spacing);
-        let (places, new) = if same {
+        // Nor has a grid anything to remember.
+        let (places, new) = if same || scene.layout.is_grid() {
             (places, Vec::new())
         } else {
             let places = self.keep_places(&places_name, &scene, places);
@@ -1948,4 +2133,26 @@ fn priority(want: &Want) -> Priority {
 /// How many photos are looked at for faces at once.
 fn looking(cores: usize, percent: u8) -> usize {
     (cores * usize::from(percent) / 100).max(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Photos can arrive while a part is being done that began before.
+    #[test]
+    fn a_pass_begins_again_for_new_photos() {
+        let mut pass = Pass::from_the_start();
+        pass.running = true;
+        pass.restart();
+        assert!(!pass.ended(None), "it has not seen the new ones");
+        assert_eq!((pass.after, pass.running), (Some(PhotoId(0)), false));
+        pass.running = true;
+        assert!(pass.ended(Some(PhotoId(7))));
+        assert_eq!(pass.after, Some(PhotoId(7)));
+        // While nothing runs, it only begins at the start.
+        pass.restart();
+        pass.running = true;
+        assert!(pass.ended(None) && pass.after.is_none());
+    }
 }

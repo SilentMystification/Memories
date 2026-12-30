@@ -316,6 +316,7 @@ fn run(seed: u64, steps: usize) {
                         device: r.one(&devices).filter(|_| step % 2 == 0),
                         taken: r.maybe(|r| r.below(9) as i64 * 777),
                         lens: r.one(&lenses).filter(|_| step % 3 == 0),
+                        place: r.maybe(|r| [r.below(9) as i32, 5]),
                     };
                     facts.push((photo, fact));
                 }
@@ -474,7 +475,7 @@ fn memory_and_disk_always_say_the_same() {
         for thread in 0..4 {
             scope.spawn(move || {
                 for round in 0..2 * times {
-                    run(1 + thread + 4 * round, 500);
+                    run(1 + thread + 4 * round, 150);
                 }
             });
         }

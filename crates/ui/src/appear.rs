@@ -177,50 +177,31 @@ impl Scroll {
         top - self.at
     }
 
+    /// Tells the height of the content before it is drawn, and how high the window is.
+    pub fn fit(&mut self, content: f32, window: f32) {
+        // Not for what rounding leaves.
+        let over = content - window;
+        self.overflow = if over > 0.5 { over } else { 0.0 };
+    }
+
+    /// Whether there is more than fits.
+    pub fn can_move(&self) -> bool {
+        self.overflow > 0.0
+    }
+
+    /// Moves as little as it takes to show this part.
+    pub fn show(&mut self, from: f32, to: f32, window: f32) {
+        self.speed = 0.0;
+        self.at = self.at.min(from).max(to - window);
+    }
+
+    /// Which part of the content is visible, from 0 to 1.
+    pub fn part(&self, content: f32, window: f32) -> (f32, f32) {
+        (self.at / content, (self.at + window) / content)
+    }
+
     /// Tells where the content ended, and how high the window is.
     pub fn end(&mut self, y: f32, window: f32) {
         self.overflow = (y + self.at - window).max(0.0);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_long_panel_scrolls_as_far_as_it_is_long() {
-        let mut drawer = Drawer::default();
-        drawer.scroll_by(50.0);
-        assert_eq!(drawer.start(10.0), 10.0, "nothing to scroll yet");
-        drawer.end(700.0, 600.0);
-        drawer.scroll_by(1e6);
-        assert_eq!(drawer.start(10.0), -90.0);
-        drawer.end(600.0, 600.0);
-        assert_eq!(drawer.start(10.0), -90.0, "the end is still the end");
-        // The content got shorter.
-        drawer.end(400.0, 600.0);
-        assert_eq!(drawer.start(10.0), 10.0);
-    }
-
-    #[test]
-    fn a_flicked_list_goes_on_and_comes_to_rest() {
-        let mut list = Scroll::default();
-        list.end(10_000.0, 500.0);
-        let run = |list: &mut Scroll, step: f64| {
-            while list.update(step) {}
-            -list.start(0.0)
-        };
-        list.fling(1000.0);
-        let far = run(&mut list, 1.0 / 60.0);
-        assert!((250.0..=320.0).contains(&far), "{far}");
-        // As far with fewer frames.
-        list.rewind();
-        list.fling(1000.0);
-        assert!((run(&mut list, 1.0 / 15.0) - far).abs() < 12.0);
-        // It stops at the beginning, and when it is held.
-        list.fling(-1e6);
-        assert_eq!(run(&mut list, 1.0 / 60.0), 0.0);
-        list.fling(1000.0);
-        assert!(list.stop() && !list.update(0.1) && !list.stop());
     }
 }

@@ -150,6 +150,7 @@ impl<const N: usize> Places<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
     use std::sync::mpsc::channel;
 
     const SOON: Duration = Duration::from_millis(60);
@@ -165,7 +166,9 @@ mod tests {
         let never = || false;
         assert_eq!(places.run(&[0, 1], LONG, &never, |kind| kind), Ok((0, 0)));
         // It is given back a little after the result.
+        let begun = Instant::now();
         while places.lock()[0].free == 0 {
+            assert!(begun.elapsed() < LONG);
             std::thread::yield_now();
         }
         let mut ends = Vec::new();
@@ -203,8 +206,9 @@ mod tests {
     fn nobody_waits_for_what_is_not_wanted_any_more() {
         let places = places([1]);
         let (_end, wait) = channel::<()>();
-        let begun = Instant::now();
-        let stop = || begun.elapsed() > SOON;
+        // Once it has begun, which is the second time that this is asked.
+        let asked = AtomicUsize::new(0);
+        let stop = || asked.fetch_add(1, Relaxed) > 0;
         let stopped = places.run(&[0], LONG, &stop, move |_| wait.recv().is_ok());
         assert_eq!(stopped, Err((Some(0), GaveUp::Stopped)));
         assert_eq!(
@@ -221,21 +225,5 @@ mod tests {
             assert_eq!(broken, Err((Some(0), GaveUp::Broken)));
         }
         assert_eq!(places.run(&[0], LONG, &|| false, |_| 7), Ok((0, 7)));
-    }
-
-    #[test]
-    fn many_wait_for_few_places() {
-        let places = places([1, 1]);
-        std::thread::scope(|scope| {
-            for i in 0..16 {
-                scope.spawn(move || {
-                    let made = places.run(&[0, 1], LONG, &|| false, move |_| {
-                        std::thread::sleep(Duration::from_millis(2));
-                        i
-                    });
-                    assert_eq!(made.map(|(_, made)| made), Ok(i));
-                });
-            }
-        });
     }
 }

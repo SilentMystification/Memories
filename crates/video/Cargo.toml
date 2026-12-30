@@ -25,6 +25,11 @@ windows = { workspace = true, features = [
 # Part of `windows`. Its macro for news of the player needs the name.
 windows-core.workspace = true
 
+[target.'cfg(target_os = "android")'.dependencies]
+memories-log.workspace = true
+# The decoders and the sound of the system. Already part of the build through `winit`.
+ndk-sys = { version = "0.6", features = ["audio", "media"] }
+
 [dev-dependencies]
 memories-testkit.workspace = true
 

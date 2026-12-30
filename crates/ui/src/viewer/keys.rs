@@ -30,6 +30,12 @@ impl Viewer {
         if self.people.as_ref().is_some_and(PeopleView::is_open) {
             return self.people_key(shared, key);
         }
+        if self.groups.as_ref().is_some_and(GroupsView::is_open) {
+            return self.groups_key(shared, key);
+        }
+        if self.trips.as_ref().is_some_and(TripsView::is_open) {
+            return self.trips_key(shared, key);
+        }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
         }
@@ -88,6 +94,10 @@ impl Viewer {
                     self.show_marked();
                 }
             }
+            Key::Plus | Key::Minus if self.scrolls() => {
+                self.close_menu();
+                self.step_grid(shared, center, key == Key::Plus);
+            }
             Key::Plus | Key::Minus => {
                 self.close_menu();
                 let by = if key == Key::Plus { 1.6 } else { 1.0 / 1.6 };
@@ -106,8 +116,12 @@ impl Viewer {
                 }
             }
             Key::Search if self.is_main() => self.open_search(),
-            Key::Select if self.choosing.active => self.choosing.stop(),
-            Key::Select => self.choosing.active = !self.is_single(),
+            Key::Select if self.choosing.active => {
+                self.ways_open = false;
+                self.choosing.stop();
+            }
+            Key::Select if self.is_single() => self.choosing.active = false,
+            Key::Select => self.start_choosing(shared),
             Key::SelectAll if !self.is_single() => self.choose_all(),
             Key::Invert if !self.is_single() => self.choosing.invert(&self.scene),
             Key::SelectAll | Key::Invert => {}
@@ -151,6 +165,7 @@ impl Viewer {
             Key::Slides => self.start_usual_show(shared),
             Key::Random if !self.is_single() => self.open_random(None),
             Key::Random => {}
+            Key::RandomBack => self.random_back(),
             Key::Map if !self.is_single() => self.open_map_at_photo(shared),
             Key::Map => {}
             Key::Sort if !self.is_single() => self.open_usual_sorter(),
@@ -189,11 +204,12 @@ impl Viewer {
                 self.actions.push(Action::SelectTab(next));
             }
             Key::CloseTab if !self.is_main() => self.actions.push(Action::CloseWindow),
-            Key::Digit(1..) | Key::Backspace | Key::EraseWord => {}
+            Key::Digit(1..) | Key::Backspace | Key::EraseWord | Key::Cut => {}
             Key::NextTab(_) | Key::CloseTab => {}
             Key::Home | Key::Digit(0) => {
                 (self.focused, self.selected) = (None, None);
                 self.camera.show_all();
+                self.camera.turn_upright();
             }
             Key::Escape if self.close_arrival() || self.close_menu() => {}
             Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
@@ -208,7 +224,7 @@ impl Viewer {
             Key::Escape if self.timeline.is_marked() => self.timeline.clear(),
             // Back to everything.
             Key::Escape if !self.scene.search.is_empty() && self.shows_all() => {
-                shared.engine.search("");
+                self.search_for(shared, "");
                 self.cleared_search = true;
             }
             Key::Escape if !self.is_main() && self.shows_all() => {
@@ -258,6 +274,11 @@ impl Viewer {
             _ if !self.is_main() => {}
             Key::Settings => self.toggle_settings(),
             Key::Timeline => self.toggle_timeline(shared),
+            Key::Grid if self.is_single() => {}
+            Key::Grid => self.toggle_grid(shared),
+            Key::GroupColors => self.toggle_group_colors(shared),
+            Key::Groups => self.open_groups(None),
+            Key::Trips => self.open_trips(shared, None),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Import => self.open_importing(shared),
             Key::People if shared.preferences.people => self.open_people(shared, None),

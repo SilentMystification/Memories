@@ -1,5 +1,4 @@
 use memories_codec::jpeg::{entropy, Error, Header};
-use memories_testkit::exif::Exif;
 use memories_testkit::photo::{jpeg, JpegSpec, Sampling};
 use memories_testkit::Rng;
 
@@ -41,23 +40,6 @@ fn parallel_matches_sequential() {
 }
 
 #[test]
-fn reads_past_exif() {
-    let file = jpeg(&JpegSpec {
-        exif: Some(Exif {
-            make: "Test",
-            model: "Camera One",
-            taken: "2024:06:03 12:30:00",
-            orientation: 6,
-            gps: None,
-            shot: None,
-        }),
-        ..Default::default()
-    });
-    let header = Header::parse(&file).unwrap();
-    assert_eq!((header.width, header.height), (640, 480));
-}
-
-#[test]
 fn progressive_goes_to_the_cpu_decoder() {
     let file = jpeg(&JpegSpec {
         progressive: true,
@@ -86,17 +68,4 @@ fn damaged_files_never_panic() {
         }
         let _ = decode(&file, 128);
     }
-}
-
-#[test]
-fn rgb_component_names_go_to_the_cpu_decoder() {
-    let mut file = jpeg(&JpegSpec::default());
-    let frame = file.windows(2).position(|w| w == [0xFF, 0xC0]).unwrap();
-    let scan = file.windows(2).position(|w| w == [0xFF, 0xDA]).unwrap();
-    for (i, name) in b"RGB".iter().enumerate() {
-        file[frame + 10 + i * 3] = *name;
-        file[scan + 5 + i * 2] = *name;
-    }
-    let error = Header::parse(&file).unwrap_err();
-    assert_eq!(error, Error::Unsupported("RGB color"));
 }

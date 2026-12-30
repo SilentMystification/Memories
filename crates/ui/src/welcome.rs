@@ -211,7 +211,7 @@ pub fn draw_absence(
             [
                 format!("It was in {}", path.display()),
                 "If it is on a disk that is not connected, connect it and try again. If you have moved the folder, find it.".into(),
-                "It holds your groups, stars, keywords and thumbnails. Your photos are not part of it.".into(),
+                "It holds your groups, stars, tags and thumbnails. Your photos are not part of it.".into(),
             ],
             vec![
                 button(PLACE, "Find the library…", true, Start::Place),

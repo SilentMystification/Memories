@@ -55,6 +55,124 @@ pub enum Wish {
     Pace(u16, bool),
 }
 
+/// What was pressed in the controls at the bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Press {
+    Step(bool),
+    /// To begin or to pause.
+    Play,
+    Wish(Wish),
+}
+
+/// The controls at the bottom, of a slideshow and of a window that was opened for a photo.
+pub struct Strip {
+    pub opacity: f32,
+    pub playing: bool,
+    pub shuffled: bool,
+    pub seconds: u16,
+    /// There is no other photo to go to.
+    pub alone: bool,
+}
+
+/// How much room they need above the lower edge of the window, in logical pixels.
+pub const STRIP: f32 = TARGET + 12.0;
+
+/// Seconds until these controls are out of the way, for a window with a photo.
+pub fn strip_wanted(idle: f64) -> bool {
+    idle < IDLE
+}
+
+pub fn draw_strip(ui: &mut Widgets, area: Rect, strip: Strip) -> Option<Press> {
+    if strip.opacity == 0.0 {
+        return None;
+    }
+    let mut press = None;
+    let s = ui.scale;
+    let (gap, target) = (6.0 * s, TARGET * s);
+    // Without the times, if there is no room.
+    let clock = 64.0 * s;
+    let all = 8.0 * target + 10.0 * gap + clock;
+    let few = 6.0 * target + 7.0 * gap;
+    let roomy = area.w >= all;
+    let width = match (strip.alone, roomy) {
+        (true, _) => 2.0 * target + 3.0 * gap,
+        (_, true) => all,
+        _ => few,
+    };
+    let rect = Rect::new(
+        area.x + (area.w - width) / 2.0,
+        area.y + area.h - target - 2.0 * gap,
+        width,
+        target + 2.0 * gap,
+    );
+    ui.shapes.effect(Effect {
+        origin: rect.center(),
+        scale: 1.0,
+        opacity: strip.opacity,
+        turn: 0.0,
+    });
+    ui.surface(rect, 16.0);
+    let mut x = rect.x + gap;
+    let mut place = |wide: f32| {
+        let rect = Rect::new(x, rect.y + gap, wide, target);
+        x += wide + gap;
+        rect
+    };
+    if !strip.alone {
+        let back = ui.called("Previous photo");
+        if back.plain_button(BACK, place(target), Icon::Left) {
+            press = Some(Press::Step(false));
+        }
+        let (icon, name) = match strip.playing {
+            true => (Icon::Pause, "Pause"),
+            false => (Icon::Play, "Slideshow from here"),
+        };
+        if ui.called(name).plain_button(PAUSE, place(target), icon) {
+            press = Some(Press::Play);
+        }
+        let next = ui.called("Next photo");
+        if next.plain_button(NEXT, place(target), Icon::Right) {
+            press = Some(Press::Step(true));
+        }
+        let shuffled = strip.shuffled;
+        let pace = |seconds, shuffled| Some(Press::Wish(Wish::Pace(seconds, shuffled)));
+        if ui.switch_button(SHUFFLE, place(target), Icon::Shuffle, shuffled) {
+            press = pace(strip.seconds, !shuffled);
+        }
+        if roomy {
+            let now = SECONDS.iter().position(|n| *n >= strip.seconds);
+            let now = now.unwrap_or(SECONDS.len() - 1);
+            let faster = ui.called("Faster");
+            if faster.plain_button(FASTER, place(target), Icon::Minus) && now > 0 {
+                press = pace(SECONDS[now - 1], shuffled);
+            }
+            let middle = place(clock);
+            let text = match strip.seconds {
+                60.. => format!("{} min", strip.seconds / 60),
+                seconds => format!("{seconds} s"),
+            };
+            let wide = ui.text.width(&text, 14.0 * s);
+            let [cx, cy] = middle.center();
+            ui.label(&text, cx - wide / 2.0, cy, clock, 14.0, 0.9);
+            let slower = ui.called("Slower");
+            let more = now + 1 < SECONDS.len();
+            if slower.plain_button(SLOWER, place(target), Icon::Plus) && more {
+                press = pace(SECONDS[now + 1], shuffled);
+            }
+        }
+    }
+    let full = ui.called("Full screen");
+    if full.plain_button(FULL, place(target), Icon::ShowAll) {
+        press = Some(Press::Wish(Wish::Fullscreen));
+    }
+    let close = ui.called("Close");
+    if close.plain_button(CLOSE, place(target), Icon::Close) {
+        press = Some(Press::Wish(Wish::Close));
+    }
+    ui.shapes.effect(Effect::NONE);
+    press
+}
+
 pub struct Show {
     pub source: Source,
     /// In the order of the show.
@@ -208,16 +326,17 @@ impl Show {
         };
         match self.before {
             Some((before, t)) => {
-                // The old one stays below until the new one is half there, so that it does
-                // not get dark in between.
-                let old = (2.0 - 2.0 * t as f32).clamp(0.0, 1.0);
+                // The old one goes to black before the new one comes from there: they rarely
+                // have the same shape, and one would be seen beside the other.
+                let old = (1.0 - 2.0 * t as f32).clamp(0.0, 1.0);
+                let new = (2.0 * t as f32 - 1.0).clamp(0.0, 1.0);
                 out.push(Slide {
                     photo: before,
                     opacity: ease(old),
                 });
                 out.push(Slide {
                     photo,
-                    opacity: ease(t as f32),
+                    opacity: ease(new),
                 });
             }
             None => out.push(Slide {
@@ -330,102 +449,27 @@ impl Show {
 
     /// The controls at the bottom, which are only there while they are wanted.
     pub fn draw(&mut self, ui: &mut Widgets, area: Rect) -> Option<Wish> {
-        let mut wish = None;
-        if self.controls == 0.0 {
-            return wish;
-        }
-        let s = ui.scale;
-        let (gap, target) = (6.0 * s, TARGET * s);
-        // Without the times, if there is no room.
-        let clock = 64.0 * s;
-        let all = 8.0 * target + 10.0 * gap + clock;
-        let few = 6.0 * target + 7.0 * gap;
-        let roomy = area.w >= all;
-        let width = if roomy { all } else { few };
-        let rect = Rect::new(
-            area.x + (area.w - width) / 2.0,
-            area.y + area.h - target - 2.0 * gap,
-            width,
-            target + 2.0 * gap,
-        );
-        let effect = Effect {
-            origin: rect.center(),
-            scale: 1.0,
-            opacity: self.controls * self.shown(),
-            turn: 0.0,
-        };
-        ui.shapes.effect(effect);
         ui.inert |= !self.open;
-        ui.surface(rect, 16.0);
-        let mut x = rect.x + gap;
-        let mut place = |wide: f32| {
-            let rect = Rect::new(x, rect.y + gap, wide, target);
-            x += wide + gap;
-            rect
-        };
-        if ui
-            .called("Previous photo")
-            .plain_button(BACK, place(target), Icon::Left)
-        {
-            self.step(false);
-        }
-        let icon = if self.paused { Icon::Play } else { Icon::Pause };
-        if ui.plain_button(PAUSE, place(target), icon) {
-            self.paused = !self.paused;
-        }
-        if ui
-            .called("Next photo")
-            .plain_button(NEXT, place(target), Icon::Right)
-        {
-            self.step(true);
-        }
-        let shuffled = self.shuffled;
-        if ui.switch_button(SHUFFLE, place(target), Icon::Shuffle, shuffled) {
-            wish = Some(Wish::Pace(self.seconds, !shuffled));
-        }
-        if roomy {
-            let now = SECONDS.iter().position(|n| *n >= self.seconds);
-            let now = now.unwrap_or(SECONDS.len() - 1);
-            if ui
-                .called("Faster")
-                .plain_button(FASTER, place(target), Icon::Minus)
-                && now > 0
-            {
-                wish = Some(Wish::Pace(SECONDS[now - 1], shuffled));
-            }
-            let middle = place(clock);
-            let text = match self.seconds {
-                60.. => format!("{} min", self.seconds / 60),
-                seconds => format!("{seconds} s"),
-            };
-            let wide = ui.text.width(&text, 14.0 * s);
-            let [cx, cy] = middle.center();
-            ui.label(&text, cx - wide / 2.0, cy, clock, 14.0, 0.9);
-            if ui
-                .called("Slower")
-                .plain_button(SLOWER, place(target), Icon::Plus)
-                && now + 1 < SECONDS.len()
-            {
-                wish = Some(Wish::Pace(SECONDS[now + 1], shuffled));
-            }
-        }
-        if ui
-            .called("Full screen")
-            .plain_button(FULL, place(target), Icon::ShowAll)
-        {
-            wish = Some(Wish::Fullscreen);
-        }
-        if ui
-            .called("End the slideshow")
-            .plain_button(CLOSE, place(target), Icon::Close)
-        {
-            wish = Some(Wish::Close);
-        }
-        ui.shapes.effect(Effect::NONE);
+        let pressed = draw_strip(
+            ui,
+            area,
+            Strip {
+                opacity: self.controls * self.shown(),
+                playing: !self.paused,
+                shuffled: self.shuffled,
+                seconds: self.seconds,
+                alone: false,
+            },
+        );
         if ui.interaction.pressed.is_some() || ui.interaction.focus.is_some() {
             self.idle = 0.0;
         }
-        wish
+        match pressed? {
+            Press::Step(forward) => self.step(forward),
+            Press::Play => self.paused = !self.paused,
+            Press::Wish(wish) => return Some(wish),
+        }
+        None
     }
 
     /// Another pace or order, from now on.
@@ -470,7 +514,20 @@ mod tests {
         let mut own = show(3, false);
         assert!((until_next(&mut own, true) - 5.0).abs() < 0.11);
         assert_eq!(own.slides().len(), 2, "both during the change");
-        assert!((until_next(&mut own, true) - 6.2).abs() < 0.21);
+        let mut both = Vec::new();
+        while own.before.is_some() {
+            assert!(both.len() < 1000);
+            both.push(own.slides().iter().map(|slide| slide.opacity).collect());
+            own.update(0.05, true, true, false);
+        }
+        let seen = |i: usize| both.iter().any(|two: &Vec<f32>| two[i] > 0.5);
+        assert!(seen(0) && seen(1));
+        assert!(
+            both.iter().all(|two| two[0] == 0.0 || two[1] == 0.0),
+            "never together"
+        );
+        // The change is over, so it is the time of the photo alone.
+        assert!((until_next(&mut own, true) - 5.0).abs() < 0.11);
         until_next(&mut own, true);
         assert_eq!(own.current(), Some(PhotoId(1)), "from the start again");
         // One that is not loaded is waited for, but not forever.

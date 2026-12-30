@@ -1,8 +1,14 @@
 //! Libraries as older versions of the program left them, for tests of the upgrade.
 
+/// The format from which the steps here go back. It stays: `Catalog::back_to` takes away whatever
+/// newer ones have added.
+pub const FROM: i64 = 33;
+
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TRIGGER badge_new;
+DROP TABLE badge;
 DROP TABLE body;
 DROP TABLE origin;
 DROP TABLE arrival;
@@ -51,7 +57,7 @@ DROP TABLE layout;
 /// [`TO_FORMAT_12`].
 pub const SLOTS_OF_FORMAT_16: &str = slots_of_format_16!();
 
-/// SQL that turns a catalog of the format of today into one of format 12, without the things that had
+/// SQL that turns a catalog of the format [`FROM`] into one of format 12, without the things that had
 /// keywords. Foreign keys have to be off.
 pub const TO_FORMAT_12: &str = concat!(
     slots_of_format_16!(),

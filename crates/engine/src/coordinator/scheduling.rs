@@ -34,12 +34,12 @@ impl Coordinator {
         // A folder being scanned must not be due in the past, or this would spin.
         for folder in &self.scanning {
             if let Some(at) = self.scan_at.get_mut(folder) {
-                *at = (*at).max(now + WATCH_DELAY);
+                *at = (*at).max(now + super::soon(WATCH_DELAY));
             }
         }
 
         if self.count_at <= now {
-            self.count_at = now + COUNT_INTERVAL;
+            self.count_at = now + super::soon(COUNT_INTERVAL);
         }
         self.sample(now);
         self.look_at_memory(now);
@@ -61,9 +61,7 @@ impl Coordinator {
                 self.files_in_jobs += count;
             }
         }
-        // Not in the middle of an import, and not of nothing.
-        let photos = !self.scene.snapshot.photos.id.is_empty();
-        if self.back_up_at <= now && !self.backing_up && photos && self.is_settled() {
+        if self.next_backup().is_some_and(|at| at <= now) {
             self.back_up(false);
         }
 
@@ -73,15 +71,17 @@ impl Coordinator {
 
         self.forget_emptied();
         if self.may_find_cameras() && self.cameras_at <= now {
-            self.cameras_at = now + CAMERA_INTERVAL;
+            self.cameras_at = now + super::soon(CAMERA_INTERVAL);
             let work = Work::Cameras(self.cameras.clone());
             self.looking_for_cameras = self.submit(work, Priority::Maintenance, 0).is_some();
+            self.looks_due[0] &= !self.looking_for_cameras;
         }
         if self.misses_drives() && self.drives_at <= now {
-            self.drives_at = now + DRIVE_INTERVAL;
+            self.drives_at = now + super::soon(DRIVE_INTERVAL);
             self.looking_for_drives = self
                 .submit(Work::Drives, Priority::Maintenance, 0)
                 .is_some();
+            self.looks_due[1] &= !self.looking_for_drives;
         }
         if self.space_at <= now && !self.looking_at_space {
             // More often while something fills the disk.
@@ -123,19 +123,22 @@ impl Coordinator {
         }
 
         let idle = self.scanning.is_empty() && self.file_jobs == 0 && self.making.is_empty();
-        if let Some(after) = self.raw_after.filter(|_| idle && !self.hashing_raw) {
+        if let Some(after) = self
+            .raw_pass
+            .after
+            .filter(|_| idle && !self.raw_pass.running)
+        {
             let submitted = self.submit(Work::HashRaw(after), Priority::Maintenance, 0);
-            self.hashing_raw = submitted.is_some();
+            self.raw_pass.running = submitted.is_some();
         }
         if self.faces_open {
             // After the thumbnails, because this takes longer and nobody waits for it.
             let quiet = idle && self.missing.is_empty();
-            if let Some(after) = self
-                .faces_after
-                .filter(|_| quiet && !self.finding_unseen && self.to_look.len() < self.most_looking)
-            {
+            if let Some(after) = self.faces_pass.after.filter(|_| {
+                quiet && !self.faces_pass.running && self.to_look.len() < self.most_looking
+            }) {
                 let work = Work::Recognition(Recognition::FindUnseen(after, self.scene.clone()));
-                self.finding_unseen = self.submit(work, Priority::Maintenance, 1).is_some();
+                self.faces_pass.running = self.submit(work, Priority::Maintenance, 1).is_some();
             }
             while quiet && self.looking < self.most_looking {
                 let Some(photo) = self.to_look.pop_front() else {
@@ -160,11 +163,12 @@ impl Coordinator {
         }
         if self.texts_open && idle && self.missing.is_empty() {
             if let Some(after) = self
-                .texts_after
-                .filter(|_| self.to_read.len() < self.most_reading && !self.finding_unread)
+                .texts_pass
+                .after
+                .filter(|_| self.to_read.len() < self.most_reading && !self.texts_pass.running)
             {
                 let work = Work::Recognition(Recognition::FindUnread(after, self.scene.clone()));
-                self.finding_unread = self.submit(work, Priority::Maintenance, 2).is_some();
+                self.texts_pass.running = self.submit(work, Priority::Maintenance, 2).is_some();
             }
             while self.reading < self.most_reading {
                 let Some(photo) = self.to_read.pop_front() else {
@@ -182,12 +186,13 @@ impl Coordinator {
             // Each takes one processor for a moment, and the model much memory.
             let most = (self.most_reading / 2).max(1);
             if let Some(after) = self
-                .looks_after
-                .filter(|_| self.to_see.len() < most && !self.finding_unsighted)
+                .looks_pass
+                .after
+                .filter(|_| self.to_see.len() < most && !self.looks_pass.running)
             {
                 let work = Work::Recognition(Recognition::FindUnsighted(after, self.scene.clone()));
                 let submitted = self.submit(work, Priority::Maintenance, 2);
-                self.finding_unsighted = submitted.is_some();
+                self.looks_pass.running = submitted.is_some();
             }
             while self.seeing < most {
                 let Some(photo) = self.to_see.pop_front() else {
@@ -201,13 +206,21 @@ impl Coordinator {
                 self.seeing += submitted.is_some() as usize;
             }
         }
-        if let Some(after) = self.created_after.filter(|_| idle && !self.dating) {
+        if let Some(after) = self
+            .creations_pass
+            .after
+            .filter(|_| idle && !self.creations_pass.running)
+        {
             let submitted = self.submit(Work::Created(after), Priority::Maintenance, 0);
-            self.dating = submitted.is_some();
+            self.creations_pass.running = submitted.is_some();
         }
-        if let Some(after) = self.locate_after.filter(|_| idle && !self.locating) {
+        if let Some(after) = self
+            .locations_pass
+            .after
+            .filter(|_| idle && !self.locations_pass.running)
+        {
             let submitted = self.submit(Work::Locate(after), Priority::Maintenance, 0);
-            self.locating = submitted.is_some();
+            self.locations_pass.running = submitted.is_some();
         }
 
         if idle && !self.checking && !self.to_check.is_empty() {
@@ -219,21 +232,21 @@ impl Coordinator {
         }
 
         // Quietly, so that every picture is shown once and at its best.
-        let rested = |at: Instant| at.elapsed() >= SEARCH_INTERVAL;
+        let rested = |at: Instant| at.elapsed() >= super::soon(SEARCH_INTERVAL);
         if idle && self.search_due && !self.searching && self.last_search.is_none_or(rested) {
             self.search(Priority::Maintenance);
         }
 
         let long_ago = self
             .last_layout
-            .is_none_or(|at| at.elapsed() >= HASH_INTERVAL);
+            .is_none_or(|at| at.elapsed() >= super::soon(HASH_INTERVAL));
         if self.hashes_new && (idle || long_ago) {
             self.hashes_new = false;
             self.layout_needed = true;
         }
         let waited = self
             .last_layout
-            .is_none_or(|at| at.elapsed() >= LAYOUT_INTERVAL);
+            .is_none_or(|at| at.elapsed() >= super::soon(LAYOUT_INTERVAL));
         if self.layout_needed && !self.layout_running && waited {
             self.start_layout();
         }
@@ -288,6 +301,10 @@ impl Coordinator {
             lightroom: self.sources_due || self.reading_sources && self.reading_for_user,
             background: self.quiet_work(),
             file: String::new(),
+            unreadable: match self.failed.len() == self.progress.unreadable.len() {
+                true => std::mem::take(&mut self.progress.unreadable),
+                false => self.failed.iter().copied().collect(),
+            },
             ..self.progress
         };
         let Progress {
@@ -302,7 +319,7 @@ impl Coordinator {
             let file = self.file.lock().unwrap_or_else(PoisonError::into_inner);
             self.progress.file.clone_from(&file);
         }
-        if self.last_report.elapsed() >= REPORT_INTERVAL {
+        if self.last_report.elapsed() >= super::soon(REPORT_INTERVAL) {
             if self.tiny_changed {
                 self.last_report = now;
                 self.send_tiny();
@@ -326,24 +343,24 @@ impl Coordinator {
             Some(last) => photos.position(last).map_or(0, |at| at + 1),
         };
         let waiting = self.to_read.len() + self.reading;
-        let read = until(self.texts_after).saturating_sub(waiting);
+        let read = until(self.texts_pass.after).saturating_sub(waiting);
         let unknown = [0; 2];
         [
             (self.searching, Background::Duplicates, unknown),
             (self.checking, Background::Damage, unknown),
-            (self.locating, Background::Locations, unknown),
-            (self.hashing_raw, Background::RawFiles, unknown),
+            (self.locations_pass.running, Background::Locations, unknown),
+            (self.raw_pass.running, Background::RawFiles, unknown),
             (
-                self.looking > 0 || self.finding_unseen,
+                self.looking > 0 || self.faces_pass.running,
                 Background::Faces,
-                [until(self.faces_after), all],
+                [until(self.faces_pass.after), all],
             ),
             (self.reading > 0, Background::Texts, [read, all]),
             (
                 self.seeing > 0,
                 Background::Looks,
                 [
-                    until(self.looks_after).saturating_sub(self.to_see.len() + self.seeing),
+                    until(self.looks_pass.after).saturating_sub(self.to_see.len() + self.seeing),
                     all,
                 ],
             ),
@@ -368,7 +385,7 @@ impl Coordinator {
             info!("memory: {level:?}, {} MB left", memory.available >> 20);
             self.shortage = level;
             self.history.set_limit(level.history());
-            self.send_history(None);
+            self.send_history();
             self.events.send(Event::Shortage(level));
         }
     }
@@ -506,6 +523,7 @@ impl Coordinator {
             let request = Asking {
                 paths: Vec::new(),
                 so_far: done.result,
+                places: done.places,
                 all: done.photos,
                 ..done.request
             };
@@ -539,7 +557,7 @@ impl Coordinator {
         self.unfinished.done(id);
         let news = done.how != Bring::Reference && !(again && nothing);
         if news || done.result.failed > 0 {
-            self.events.send(Event::Brought(done.how, done.result));
+            self.tell_about_files(Event::Brought(done.how, done.result), done.places);
         }
         if !self.to_bring.is_empty() {
             self.schedule_bringing();
@@ -572,7 +590,7 @@ impl Coordinator {
             if let Some(done) = self.exporting.pop_front() {
                 self.unfinished.done(done.id);
                 let event = Event::Exported(done.how.format, done.result);
-                self.events.send(event);
+                self.tell_about(event, done.about.done, done.about.failed);
             }
         }
     }
@@ -606,7 +624,19 @@ impl Coordinator {
             _ => true,
         };
         let criteria = self.preferences.criteria.iter().filter(exists);
-        let criteria: Vec<Criterion> = criteria.copied().collect();
+        // Whoever searches for "group:" sees all groups, and in them what is usual.
+        let asked = match self.duplicates {
+            None => search::asked(&snapshot.fields, &self.search_text),
+            Some(_) => Vec::new(),
+        };
+        let mut wanted: Vec<Criterion> = asked.into_iter().map(Criterion::Field).collect();
+        for criterion in criteria {
+            if !wanted.contains(criterion) {
+                wanted.push(*criterion);
+            }
+        }
+        wanted.truncate(MOST_CRITERIA);
+        let criteria = wanted;
         let criteria = nest::expanded(&criteria, &snapshot.fields);
         let spacing = self.preferences.spacing;
         let slots = self.slots.get(&layout_name(&criteria)).cloned();
@@ -619,6 +649,8 @@ impl Coordinator {
             snapshot,
             criteria,
             spacing,
+            grid: self.preferences.grid,
+            shapes: self.shapes.clone(),
             epoch: self.epoch,
             max: self.preferences.settings.max_thumb,
             duplicates: self.duplicates.clone(),
@@ -645,7 +677,7 @@ impl Coordinator {
     /// Sends what was found for faces to the windows, if it is time.
     pub(super) fn show_faces(&mut self) {
         let waiting = self.looking + self.to_look.len();
-        let done = waiting == 0 && self.faces_after.is_none();
+        let done = waiting == 0 && self.faces_pass.after.is_none();
         if is_due(self.faces_new, FACES_NEW, done) {
             self.faces_new = 0;
             self.people_due = true;
@@ -656,7 +688,7 @@ impl Coordinator {
 
     pub(super) fn show_texts(&mut self) {
         let waiting = self.reading + self.to_read.len();
-        let done = waiting == 0 && self.texts_after.is_none();
+        let done = waiting == 0 && self.texts_pass.after.is_none();
         if is_due(self.texts_new, TEXTS_NEW, done) {
             self.texts_new = 0;
             self.layout_needed = true;
@@ -665,7 +697,7 @@ impl Coordinator {
 
     pub(super) fn show_looks(&mut self) {
         let waiting = self.seeing + self.to_see.len();
-        let done = waiting == 0 && self.looks_after.is_none();
+        let done = waiting == 0 && self.looks_pass.after.is_none();
         if is_due(self.seen_new, TEXTS_NEW, done) {
             self.seen_new = 0;
             self.layout_needed = true;

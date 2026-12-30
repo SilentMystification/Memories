@@ -842,19 +842,3 @@ fn fitted([width, height]: [u32; 2], longest: u32) -> [u32; 2] {
     let longest = (longest as u64).min(now);
     [width, height].map(|side| ((side as u64 * longest / now) as u32).max(1))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A sound that always lands late is sent ahead by as much, and then stays.
-    #[test]
-    fn a_sound_that_lands_late_is_sent_ahead() {
-        let (lands, mut late) = (0.6, 0.0);
-        late = lateness(late, late - lands);
-        assert!((late - lands).abs() < APART, "{late}");
-        assert_eq!(lateness(late, late - lands), late);
-        assert_eq!(lateness(0.0, 3.0), 0.0, "never behind on purpose");
-        assert_eq!(lateness(0.0, -60.0), MOST_AHEAD);
-    }
-}

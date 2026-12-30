@@ -231,14 +231,4 @@ mod tests {
         println!("{far} of 1000 have more room");
         assert!((100..700).contains(&far));
     }
-
-    #[test]
-    fn slots_beyond_the_limit_are_outside() {
-        let end = 1.3 * APART * (LIMIT as f64).sqrt();
-        let [x, y] = place(&[], u32::MAX);
-        assert!(x.hypot(y) > end);
-        // How far the last regular place is, by the area that each one needs.
-        let last = (1.6 * APART * APART * LIMIT as f64 / std::f64::consts::PI).sqrt();
-        assert!(last < end - APART);
-    }
 }

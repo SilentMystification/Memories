@@ -136,27 +136,26 @@ const SFACE: Kind = Kind {
     source: "https://github.com/opencv/opencv_zoo",
 };
 
-/// The first one is the usual one: it is the smallest download, the fastest, and with 600 pairs
-/// of the benchmark LFW no other was better.
+/// The first one is the usual one. With 600 pairs of the benchmark LFW no other was better.
 pub const MODELS: [Model; 3] = [
-    Model {
-        id: "sface-2021dec-w8",
-        name: "SFace, small",
-        note: "Recommended. Nearly the same results",
-        file: "sface-small.onnx",
-        address: "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/sface-small.onnx",
-        hash: "be61b4b78fd3afc0c9045d21ae2fb674012e08b096a32f6628256ebd0ac28552",
-        bytes: 9_936_172,
-        kind: SFACE,
-    },
     Model {
         id: "sface-2021dec",
         name: "SFace",
-        note: "The original, from its makers",
+        note: "Recommended. The original, from its makers",
         file: "sface-full.onnx",
         address: "https://media.githubusercontent.com/media/opencv/opencv_zoo/main/models/face_recognition_sface/face_recognition_sface_2021dec.onnx",
         hash: "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
         bytes: 38_696_353,
+        kind: SFACE,
+    },
+    Model {
+        id: "sface-2021dec-w8",
+        name: "SFace, small",
+        note: "A lighterweight model for lower end computers",
+        file: "sface-small.onnx",
+        address: "https://raw.githubusercontent.com/SilentMystification/Memories/main/models/sface-small.onnx",
+        hash: "be61b4b78fd3afc0c9045d21ae2fb674012e08b096a32f6628256ebd0ac28552",
+        bytes: 9_936_172,
         kind: SFACE,
     },
     Model {
@@ -186,6 +185,9 @@ pub fn model(id: &str) -> &'static Model {
         .find(|model| model.id == id)
         .unwrap_or(&MODELS[0])
 }
+
+/// The usual one before there was a choice.
+pub const FIRST_MODEL: &str = "sface-2021dec-w8";
 
 /// The numbers of one face have length 1, so the likeness of two is their product.
 pub type Numbers = Vec<f32>;

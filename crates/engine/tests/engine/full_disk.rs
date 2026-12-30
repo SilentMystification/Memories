@@ -2,12 +2,13 @@
 //!
 //! ```text
 //! mkdir /tmp/small && sudo mount -t tmpfs -o size=12m,mode=777 tmpfs /tmp/small
-//! MEMORIES_SMALL_DISK=/tmp/small cargo test -p memories-engine --test full_disk
+//! MEMORIES_SMALL_DISK=/tmp/small cargo test -p memories-engine --test engine full_disk
 //! ```
 //!
 //! Without the variable, the tests do nothing.
 #![cfg(unix)]
 
+use crate::{AT_REST, HANGS};
 use memories_engine::{
     Bring, Brought, Engine, Event, ExportFormat, Exported, GpuImport, LowSpace, PhotoId, Progress,
     Scene, MAIN_VIEW,
@@ -118,29 +119,40 @@ struct Ui {
     brought: Vec<Brought>,
     exported: Vec<Exported>,
     low: Vec<LowSpace>,
+    /// The library could not be opened.
+    fatal: bool,
+    /// The last question whether everything is done, and the last answer.
+    asked: u64,
+    done: u64,
 }
 
 impl Ui {
     fn start(data: &Path) -> Self {
         Self {
-            engine: Engine::start(data.to_owned(), GpuImport::Off, Arc::new(|| {})),
+            engine: Engine::undisturbed(data.to_owned(), GpuImport::Off, None, Arc::new(|| {})),
             scene: Default::default(),
             progress: Default::default(),
             problems: Vec::new(),
             brought: Vec::new(),
             exported: Vec::new(),
             low: Vec::new(),
+            fatal: false,
+            asked: 0,
+            done: 0,
         }
     }
 
     fn poll(&mut self) {
         while let Some(event) = self.engine.poll() {
-            match event {
+            match event.without_photos() {
                 Event::Scene(MAIN_VIEW, scene) => self.scene = scene,
                 Event::Progress(progress) => self.progress = progress,
-                Event::Problem(text) | Event::Warning(text) | Event::Fatal(text) => {
-                    self.problems.push(text)
+                Event::Problem(text) | Event::Warning(text) => self.problems.push(text),
+                Event::Fatal(text) => {
+                    self.fatal = true;
+                    self.problems.push(text);
                 }
+                Event::Done(number) => self.done = number,
                 Event::Brought(_, result) => self.brought.push(result),
                 Event::Exported(_, result) => self.exported.push(result),
                 Event::LowSpace(disk) => self.low.push(disk),
@@ -149,18 +161,47 @@ impl Ui {
         }
     }
 
-    fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+    /// Until all work is done and this is so. What is so for a moment only, while work goes on,
+    /// is not enough: how long that lasts differs between computers. See [`Ui::during`].
+    fn until(&mut self, what: &str, condition: impl Fn(&Self) -> bool) {
+        let mut rested: Option<Instant> = None;
+        loop {
+            self.asked += 1;
+            self.engine.tell_when_done(self.asked);
+            self.during(what, |t| t.fatal || t.done == t.asked);
+            if condition(self) {
+                return;
+            }
+            // Nothing is left to do, so only what comes by itself could change it.
+            let since = rested.get_or_insert_with(Instant::now);
+            assert!(
+                since.elapsed() < AT_REST,
+                "it is not so: {what}; {:?} {:?}",
+                self.progress,
+                self.problems
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Until this is so, also in the middle of the work.
+    fn during(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
         let start = Instant::now();
         loop {
             self.poll();
             if done(self) {
                 return;
             }
-            let waited = start.elapsed() < Duration::from_secs(60);
+            let waited = start.elapsed() < HANGS;
             let (shown, problems) = (self.scene.base.len(), &self.problems);
             assert!(waited, "{what}: {shown} {:?} {problems:?}", self.progress);
             std::thread::sleep(Duration::from_millis(5));
         }
+    }
+
+    /// Until all that was asked for is done, or nothing can be.
+    fn finish(&mut self) {
+        self.until("everything is done", |_| true);
     }
 
     /// Pictures that look alike are shown as one, so files are counted.
@@ -208,19 +249,14 @@ fn the_library_survives_a_full_disk() {
     for i in 0..20 {
         ui.engine.assign(ids.clone(), "Group", &format!("{i}"));
     }
-    std::thread::sleep(Duration::from_millis(1500));
-    ui.poll();
+    ui.finish();
     // What is shown is what is stored.
     assert!(ui.has("Before", 5), "{:?}", ui.groups());
     drop(ui);
 
     // It opens while the disk is still full, or says why not, and harms nothing.
     let mut ui = Ui::start(&data);
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(3) {
-        ui.poll();
-        std::thread::sleep(Duration::from_millis(10));
-    }
+    ui.finish();
     drop(ui);
 
     fs::remove_file(filler).unwrap();

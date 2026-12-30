@@ -37,7 +37,7 @@ impl Viewer {
 
     /// Begins a slideshow of the window as soon as there are photos in it.
     pub fn begin_slides(&mut self) {
-        self.show_begins = true;
+        (self.show_begins, self.strip) = (true, true);
     }
 
     /// The group whose slideshow runs here, `None` for all photos. For remembering it.
@@ -66,11 +66,12 @@ impl Viewer {
 
     /// The mouse would only be in the way.
     pub fn hides_cursor(&self) -> bool {
-        self.show.as_ref().is_some_and(Show::is_quiet)
+        self.show.as_ref().is_some_and(Show::is_quiet) && !self.show_waits()
     }
 
     pub(super) fn show_wish(&mut self, shared: &mut Shared, wish: slideshow::Wish) {
         match wish {
+            slideshow::Wish::Close if self.strip => self.actions.push(Action::CloseWindow),
             slideshow::Wish::Close => self.end_show(),
             slideshow::Wish::Fullscreen => self.actions.push(Action::ToggleFullscreen),
             slideshow::Wish::Pace(seconds, shuffled) => {
@@ -85,7 +86,13 @@ impl Viewer {
         }
     }
 
+    /// In a window for photos: the photo stays that the slideshow has come to.
     pub(super) fn end_show(&mut self) {
+        let open = self.show.as_ref().is_some_and(Show::is_open);
+        if let Some(index) = self.index_of_slide().filter(|_| self.strip && open) {
+            self.open_photo(Some(index));
+            self.camera.jump();
+        }
         if let Some(show) = &mut self.show {
             show.close();
             self.interaction.focus = None;
@@ -93,6 +100,12 @@ impl Viewer {
     }
 
     pub(super) fn show_key(&mut self, key: Key) {
+        if key == Key::Escape && self.close_menu() {
+            return;
+        }
+        if key == Key::Menu {
+            return self.open_menu_of_slide([self.size[0] / 2.0, self.size[1] / 2.0]);
+        }
         let Some(show) = &mut self.show else { return };
         show.stir();
         match key {
@@ -108,13 +121,88 @@ impl Viewer {
         }
     }
 
-    /// Of the photo that a slideshow is at, if it is a video.
-    pub(super) fn film_of_show(&self) -> Option<usize> {
+    /// Of the photo that a slideshow is at.
+    fn index_of_slide(&self) -> Option<usize> {
         let photo = self.show.as_ref()?.current()?;
-        let photos = &self.scene.snapshot.photos;
-        let row = photos.position(photo).filter(|row| photos.is_video(*row))?;
+        let row = self.scene.snapshot.photos.position(photo)?;
         let first = self.scene.near.places(row).first();
         first.map(|index| *index as usize)
+    }
+
+    /// The same, if it is a video.
+    pub(super) fn film_of_show(&self) -> Option<usize> {
+        let index = self.index_of_slide()?;
+        self.scene.is_video(index).then_some(index)
+    }
+
+    /// A photo fills this window that was made for photos.
+    pub(super) fn has_strip(&self) -> bool {
+        self.strip && self.focused.is_some() && !self.is_covered()
+    }
+
+    /// Something was pressed in the controls below a photo that stays.
+    pub(super) fn strip_pressed(&mut self, shared: &mut Shared, press: slideshow::Press) {
+        match press {
+            slideshow::Press::Step(forward) => {
+                self.key(shared, if forward { Key::Right } else { Key::Left });
+            }
+            slideshow::Press::Play => {
+                let first = self.focused.map(|index| self.scene.photo_id(index));
+                self.start_show(shared, slideshow::Source::All, first);
+            }
+            slideshow::Press::Wish(wish) => self.show_wish(shared, wish),
+        }
+    }
+
+    /// What a finger or the mouse does beside the controls of a slideshow.
+    pub(super) fn show_gesture(&mut self, gesture: Gesture) {
+        match gesture {
+            Gesture::Tap(_) if self.close_picker() || self.close_menu() => {}
+            Gesture::LongPress(at) => self.open_menu_of_slide(at),
+            Gesture::Zoom(..) if self.strip => self.end_show(),
+            _ => {}
+        }
+    }
+
+    /// The same menu as for this photo among all others.
+    pub(super) fn open_menu_of_slide(&mut self, at: Point) {
+        let open = self.show.as_ref().is_some_and(Show::is_open);
+        let Some(index) = self.index_of_slide().filter(|_| open) else {
+            return;
+        };
+        let group = self.scene.base[index].group;
+        let (offers, last) = (self.offers(), &self.last_groups);
+        let group = Some(group).filter(|group| *group > 0);
+        self.menu = Menu::new(at, &self.scene, Some(index), group, 0, offers, last);
+        self.interaction.focus = None;
+    }
+
+    /// Something is asked in front of a slideshow, which waits for that.
+    fn show_waits(&self) -> bool {
+        self.menu.is_some()
+            || self.picker.is_some()
+            || self.dialog.is_some()
+            || self.metadata.is_some()
+    }
+
+    /// Whether this choice in a menu leads to something else than the slideshow.
+    pub(super) fn leaves_show(choice: &Choice) -> bool {
+        matches!(
+            choice,
+            Choice::Photo(_)
+                | Choice::Group(_)
+                | Choice::Random(_)
+                | Choice::Edit(_)
+                | Choice::OnMap(_)
+                | Choice::Faces(_)
+                | Choice::Sort(_)
+                | Choice::Merges(_)
+                | Choice::Groups(_)
+                | Choice::Trips(_)
+                | Choice::Review(_)
+                | Choice::ExportPhoto(..)
+                | Choice::ExportGroup(..)
+        )
     }
 
     pub(super) fn place_of_slide(&self, photo: PhotoId) -> Option<Place> {
@@ -145,6 +233,7 @@ impl Viewer {
             self.start_show(shared, slideshow::Source::All, None);
         }
         let film = self.film_of_show();
+        let waits = self.show_waits();
         let ready =
             |photo: Option<PhotoId>| photo.is_some_and(|photo| self.is_slide_ready(shared, photo));
         let Some(show) = &self.show else {
@@ -167,7 +256,7 @@ impl Viewer {
             }
             plays = show.started && !ended;
         }
-        show.update(seconds, here, next, plays);
+        show.update(seconds, here, next, plays || waits);
         let busy = show.is_busy();
         self.show.take_if(|show| show.is_gone());
         busy
@@ -306,6 +395,11 @@ impl Viewer {
     }
 
     /// For tests.
+    #[doc(hidden)]
+    pub fn figures(&self) -> Rect {
+        self.library.rect()
+    }
+
     #[doc(hidden)]
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()

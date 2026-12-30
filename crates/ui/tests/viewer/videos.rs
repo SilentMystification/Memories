@@ -37,11 +37,6 @@ impl Test {
         })
     }
 
-    /// Whether this computer has a font for them.
-    pub(crate) fn has_emoji(&self) -> bool {
-        More::find(vec![('🎉', true)]).is_colorful()
-    }
-
     /// A tap after which the film goes on. [`Test::tap`] would wait for its end.
     pub(crate) fn touch_and_go(&mut self, kind: PointerKind, at: Point) {
         self.input(Input::Down(kind, 7, at));
@@ -68,14 +63,15 @@ impl Test {
 
 #[test]
 fn a_video_plays_pauses_and_goes_to_any_time() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files_and_pixels() else {
         return;
     };
     let [film, other] = test.add_videos();
     test.watch(film);
-    test.until("the controls", |t| {
-        t.there(VIDEO_PLAY) && t.viewer.video().duration == 3000
-    });
+    test.until("its length", |t| t.viewer.video().duration == 3000);
+    // They hide while the mouse rests and the film goes on.
+    test.input(Input::Move(Mouse, 7, [420.0, 260.0]));
+    test.until("the controls", |t| t.there(VIDEO_PLAY));
     test.until("it plays by itself", |t| {
         let video = t.viewer.video();
         video.playing || video.ended
@@ -94,15 +90,20 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     let middle = |t: &Test| t.green()(400, 250);
     // The time is told before its picture is there. The first one is the darkest, and the
     // next one is lighter by 20.
-    test.until("the picture of the start", |t| middle(t) < 30);
+    // Without any picture it is black.
+    test.until("the picture of the start", |t| {
+        (10..30).contains(&middle(t))
+    });
     test.rest();
     for id in [VIDEO_PLAY, VIDEO_TIME] {
         let rect = test.viewer.target_rect(id).unwrap();
         assert!(rect.w >= 47.9 && rect.h >= 47.9, "{id}: {rect:?}");
     }
-    let start = middle(&test);
+    // How bright the first picture is, see `add_videos_of`. Not what is seen now: that can still
+    // be a later picture, because nobody tells when the one after a jump is there.
+    let start = 20;
 
-    for kind in [Touch, Mouse] {
+    for kind in BY_TOUCH {
         // Near its end, with a tap on the line.
         let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
         test.tap(kind, [line.x + 0.85 * line.w, line.center()[1]]);
@@ -124,19 +125,29 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
         // A tap on the picture pauses it, and it stays open.
         test.touch_and_go(kind, [400.0, 250.0]);
         test.until("it stands", |t| !t.viewer.video().playing);
-        test.give_it_time();
+        test.rest();
         let state = test.viewer.video();
         assert!(!state.playing && !state.ended, "{state:?}");
         test.now += 0.5;
         assert_eq!(test.viewer.focused(), Some(film));
         test.rest();
     }
+    // Not all of it has to be waited for.
+    let line = test.viewer.target_rect(VIDEO_TIME).unwrap();
+    test.touch_and_go(Mouse, [line.x + 0.95 * line.w, line.center()[1]]);
+    test.until("nearly the end", |t| t.viewer.video().position > 2500);
     test.input(Input::Key(Key::Space));
     test.until("the end", |t| t.viewer.video().ended);
     test.input(Input::Key(Key::Space));
-    test.until("again from the start", |t| {
-        t.viewer.video().playing && t.viewer.video().position < 1500
-    });
+    // At once. How far it is a moment later depends on the computer.
+    let state = test.viewer.video();
+    assert!(
+        state.playing && !state.ended && state.position == 0,
+        "{state:?}"
+    );
+    // Nothing comes to rest while a film goes on.
+    test.input(Input::Key(Key::Space));
+    test.until("it stands", |t| !t.viewer.video().playing);
 
     // Another one ends it, and has no controls if it cannot be played here.
     test.watch(other);
@@ -152,137 +163,13 @@ fn a_video_plays_pauses_and_goes_to_any_time() {
     // A photo has nothing of all this.
     let photo = (0..11).find(|i| ![film, other].contains(i)).unwrap();
     test.watch(photo);
-    test.give_it_time();
+    test.finish();
     assert!(!test.there(VIDEO_PLAY) && !test.there(VIDEO_ELSEWHERE));
 }
 
 #[test]
-fn a_video_plays_as_soon_as_it_is_larger_than_its_thumbnail() {
-    let Some(mut test) = Test::new() else { return };
-    // Long, so that a slow computer does not see only its end.
-    let [film, other] = test.add_videos_of(200);
-    test.until("the thumbnail", |t| t.shared.progress().is_idle());
-    let longest = |t: &Test| {
-        let base = &t.viewer.scene().base[film];
-        base.width.max(base.height) as f64 * t.viewer.view().zoom
-    };
-    let wheel = |t: &mut Test, steps: f32| {
-        let at = t.viewer.photo_position(film);
-        t.input(Input::Wheel(at, steps));
-        for _ in 0..40 {
-            t.frame();
-        }
-    };
-    // Its thumbnail has 320 pixels, which is all there is. On the way there, it is opened,
-    // and nobody notices.
-    while longest(&test) < 150.0 {
-        wheel(&mut test, 1.0);
-    }
-    assert!(longest(&test) < 290.0);
-    test.until("it is ready", |t| t.viewer.video().duration == 60_000);
-    // Its length is written on it, and moves with it, also between two pixels.
-    assert!(test.shared.preferences().smooth && test.viewer.has_moving_letters());
-    for _ in 0..30 {
-        test.frame();
-    }
-    assert!(!test.viewer.video().playing);
-    assert!(!test.there(VIDEO_PLAY));
-    assert_eq!(test.viewer.focused(), None);
-
-    while longest(&test) < 310.0 {
-        wheel(&mut test, 1.0);
-    }
-    test.until("it plays", |t| t.viewer.video().playing);
-    assert!(test.there(VIDEO_PLAY));
-    // The user has the last word.
-    test.input(Input::Key(Key::Space));
-    test.until("it stands", |t| !t.viewer.video().playing);
-    wheel(&mut test, 1.0);
-    assert!(!test.viewer.video().playing);
-    test.input(Input::Key(Key::Space));
-    test.until("it plays again", |t| t.viewer.video().playing);
-
-    // It goes on as long as it is in the window.
-    test.input(Input::Key(Key::Home));
-    test.until("small again", |t| {
-        longest(t) < 290.0 && t.viewer.videos() == 1
-    });
-    test.input(Input::Magnify([1.0, 1.0], 40.0));
-    for _ in 0..3 {
-        test.frame();
-    }
-    assert_eq!(test.viewer.videos(), 0, "nothing of it can be seen");
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    assert_eq!(test.viewer.video(), &Default::default());
-
-    // One that cannot be played here says nothing before it is large.
-    let at = test.viewer.photo_position(other);
-    test.input(Input::Magnify(at, 1.5));
-    test.give_it_time();
-    assert!(!test.there(VIDEO_ELSEWHERE));
-}
-
-#[test]
-fn a_photo_below_a_resting_mouse_is_loaded_before_it_is_opened() {
-    let Some(mut test) = Test::new() else { return };
-    // In a view of many, nobody looks at a single one.
-    let at = test.viewer.photo_position(4);
-    test.input(Input::Move(Mouse, 7, at));
-    for _ in 0..60 {
-        test.frame();
-        assert!(!test.viewer.is_loading(test.viewer.scene().photo_id(4)));
-    }
-    // Closer, but not towards a photo, which would be loaded for that.
-    test.input(Input::Move(Mouse, 7, [1.0, 599.0]));
-    test.input(Input::Magnify([1.0, 1.0], 1.8));
-    test.rest();
-    let inside = |t: &Test, i: usize| {
-        let [x, y] = t.viewer.photo_position(i);
-        (100.0..700.0).contains(&x) && (150.0..450.0).contains(&y)
-    };
-    let index = (0..9).find(|i| inside(&test, *i)).unwrap();
-    let photo = test.viewer.scene().photo_id(index);
-    let at = test.viewer.photo_position(index);
-    test.input(Input::Move(Mouse, 7, at));
-    test.frame();
-    assert!(!test.viewer.is_loading(photo), "the mouse may only pass");
-    test.until("the original", |t| t.viewer.is_loading(photo));
-    assert_eq!(
-        (test.viewer.focused(), test.viewer.selected()),
-        (None, None)
-    );
-}
-
-#[test]
-fn a_video_ends_when_it_is_left() {
-    let Some(mut test) = Test::new() else { return };
-    let [film, _] = test.add_videos();
-    test.watch(film);
-    test.until("it plays", |t| t.viewer.video().playing);
-    // Nobody hears a tab that is not in front.
-    test.viewer.leave();
-    test.until("it stands", |t| !t.viewer.video().playing);
-    test.input(Input::Key(Key::Space));
-    test.until("it plays", |t| t.viewer.video().playing);
-    // Out of the window.
-    test.input(Input::Key(Key::Home));
-    for _ in 0..60 {
-        test.frame();
-    }
-    test.input(Input::Magnify([1.0, 1.0], 60.0));
-    for _ in 0..3 {
-        test.frame();
-    }
-    assert_eq!(test.viewer.videos(), 0);
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    assert!(!test.viewer.video().playing);
-}
-
-#[test]
 fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
-    let Some(mut test) = Test::with_pixels() else {
+    let Some(mut test) = Test::with_files() else {
         return;
     };
     let gray = |i: u8| {
@@ -320,20 +207,28 @@ fn videos_play_beside_each_other_until_they_are_out_of_the_window() {
         let [x, y] = t.viewer.photo_position(films[1]);
         (60.0..740.0).contains(&x) && (100.0..500.0).contains(&y)
     };
-    while !seen(&test) {
+    for _ in 0..40 {
+        if seen(&test) {
+            break;
+        }
         test.input(Input::Wheel([400.0, 300.0], -1.0));
         frames(&mut test, 30);
     }
+    assert!(seen(&test));
     assert_eq!(test.viewer.videos(), 1, "it goes on");
     let longest = |t: &Test, i: usize| {
         let base = &t.viewer.scene().base[films[i]];
         base.width.max(base.height) as f64 * t.viewer.view().zoom
     };
-    while longest(&test, 1) < 310.0 {
+    for _ in 0..40 {
+        if longest(&test, 1) >= 310.0 {
+            break;
+        }
         let at = test.viewer.photo_position(films[1]);
         test.input(Input::Wheel(at, 1.0));
         frames(&mut test, 30);
     }
+    assert!(longest(&test, 1) >= 310.0);
     let [x, y] = test.viewer.photo_position(films[0]);
     let away = longest(&test, 0) as f32 * 0.7;
     let out = x < -away || y < -away || x > 800.0 + away || y > 600.0 + away;

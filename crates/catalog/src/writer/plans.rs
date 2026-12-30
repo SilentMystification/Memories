@@ -107,6 +107,7 @@ fn use_all(c: &Catalog) {
         device: Some(c.device("New".into()).wait().unwrap()),
         taken: Some(1),
         lens: Some(c.lens("Old 50mm".into()).wait().unwrap()),
+        place: Some([1, 2]),
     };
     c.set_facts(vec![(ids[0], fact)]).wait().unwrap();
     c.set_facts(vec![(ids[0], Default::default())])

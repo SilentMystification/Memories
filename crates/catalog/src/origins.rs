@@ -1,6 +1,7 @@
 //! The directory that a photo came from, for those that the program has copied or moved. For
 //! all others it is where they are.
 
+use crate::writer::change;
 use crate::{Catalog, Error, Folder, Reply, Texts};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -9,17 +10,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Format 30.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE origin (
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE origin (
              photo INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,
              path TEXT NOT NULL
          ) STRICT;
          -- Of files that are copied and not yet in the library, by where they were put.
-         CREATE TABLE arrival (path TEXT PRIMARY KEY, origin TEXT NOT NULL) STRICT;
-         PRAGMA user_version = 30;
-         COMMIT;",
+         CREATE TABLE arrival (path TEXT PRIMARY KEY, origin TEXT NOT NULL) STRICT;",
     )?;
     Ok(())
 }

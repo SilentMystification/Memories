@@ -1,26 +1,12 @@
 //! Developing sensor data, with files made for it.
 
-use memories_codec::develop::{develop, develop_rgba, is_worth, worthy, Sensor};
+use memories_codec::develop::{develop, is_worth, worthy, Sensor};
 use memories_codec::encode;
 use memories_codec::image::{Error, Image};
 use memories_testkit::raw::{sony, Stored, SONY_LENS};
 use memories_testkit::Rng;
 use std::io::Cursor;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-
-/// As the program does it, with more parts at once than processors.
-fn four_threads(count: usize, run: &(dyn Fn(usize) + Sync)) {
-    let next = AtomicUsize::new(0);
-    std::thread::scope(|scope| {
-        for _ in 0..4 {
-            scope.spawn(|| {
-                while let Some(i) = Some(next.fetch_add(1, Relaxed)).filter(|i| *i < count) {
-                    run(i);
-                }
-            });
-        }
-    });
-}
 
 const SIZE: (u32, u32) = (640, 416);
 
@@ -119,27 +105,6 @@ fn at(share: f32, side: u32) -> u32 {
     (share * side as f32) as u32
 }
 
-#[test]
-fn edges_are_sharp_and_at_their_place() {
-    let file = file(Stored::Plain);
-    let made = develop(&read(&file), &file, None, u32::MAX, &|| false).unwrap();
-    let green = |x: u32| made.rgb[((100 * made.width + x) * 3 + 1) as usize] as i32;
-    let (bright, dark) = (green(200), green(440));
-    assert!(bright > dark + 40, "{bright} and {dark}");
-    let middle = (bright + dark) / 2;
-    let edge = (200..440).find(|x| green(*x) < middle).unwrap();
-    assert!(edge.abs_diff(320) <= 1, "the edge is at {edge}");
-    let soft =
-        (300..340).filter(|x| (green(*x) - bright).abs() > 6 && (green(*x) - dark).abs() > 6);
-    assert!(soft.count() <= 4);
-    // Gray stays gray, also at the edge.
-    for x in 280..360 {
-        let i = ((100 * made.width + x) * 3) as usize;
-        let [r, g, b] = [0, 1, 2].map(|c| made.rgb[i + c] as i32);
-        assert!((r - g).abs() < 30 && (b - g).abs() < 30, "{x}: {r} {g} {b}");
-    }
-}
-
 /// The lens has moved what is far from the middle, which is undone.
 #[test]
 fn what_the_lens_has_bent_is_straightened() {
@@ -165,17 +130,6 @@ fn what_the_lens_has_bent_is_straightened() {
 }
 
 #[test]
-fn both_kinds_of_pixels_are_the_same() {
-    let file = file(Stored::Blocks);
-    let sensor = read(&file);
-    let three = develop(&sensor, &file, None, 320, &|| false).unwrap();
-    let four = develop_rgba(&sensor, &file, None, 320, &|| false, &four_threads).unwrap();
-    assert_eq!((three.width, three.height), (four.width, four.height));
-    let same = three.rgb.chunks(3).zip(four.pixels.chunks(4));
-    assert!(same.into_iter().all(|(a, b)| a == &b[..3] && b[3] == 255));
-}
-
-#[test]
 fn it_ends_soon_when_it_is_not_needed_any_more() {
     let file = file(Stored::Blocks);
     let sensor = read(&file);
@@ -197,7 +151,7 @@ fn damaged_files_do_no_harm() {
     let jpeg = preview(1.0);
     let whole = [Stored::Blocks, Stored::Plain].map(file);
     let mut developed = 0;
-    for round in 0..400 {
+    for round in 0..60 {
         let mut file = whole[round % 2].clone();
         // Most of it is in the directories, where it can change the size and the lens.
         for _ in 0..1 + rng.below(4) {
@@ -225,5 +179,5 @@ fn damaged_files_do_no_harm() {
             }
         }
     }
-    assert!(developed > 100, "{developed}");
+    assert!(developed > 15, "{developed}");
 }

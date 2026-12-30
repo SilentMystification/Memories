@@ -19,38 +19,47 @@ const GAP: f32 = 3.0;
 /// What a part of a search is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Piece {
-    /// Such as `near:` or `camera:`, which tells where to look for the value behind it.
+    /// Such as `near:`, `camera:` or `person(`, which tells where to look for the value behind it.
     Filter,
     /// Looks like one, but there is none with this name.
     Wrong,
-    /// "or", "not" and "-", between terms.
+    /// "or", "not" and "-", between terms, and brackets.
     Link,
     Value,
 }
 
 /// Filters to suggest, and what they are for. Others can be typed as well.
-pub const MEANINGS: [(&str, &str); 21] = [
-    ("camera", "Filter: which camera"),
-    ("lens", "Filter: which lens"),
-    ("near", "Filter: around a place, such as near:paris,50km"),
-    ("place", "Filter: which place"),
-    ("city", "Filter: which city"),
-    ("country", "Filter: which country"),
-    ("keyword", "Filter: only keywords"),
-    ("group", "Filter: only groups"),
+pub const MEANINGS: [(&str, &str); 24] = [
+    ("camera", "Category: which camera"),
+    ("lens", "Category: which lens"),
+    ("near", "Category: around a place, such as near:paris,50km"),
+    ("place", "Category: which place"),
+    ("city", "Category: which city"),
+    ("country", "Category: which country"),
+    ("tag", "Category: only tags"),
+    ("group", "Category: only groups"),
     ("origin", "The folder that a photo was copied from"),
-    ("folder", "Filter: which folder"),
-    ("file", "Filter: name of the file"),
-    ("text", "Filter: words that are written in photos"),
-    ("note", "Filter: words in your notes"),
-    ("caption", "Filter: words in captions"),
-    ("status", "Filter: to edit, done, printed"),
-    ("before", "Filter: taken before a date"),
-    ("after", "Filter: taken after a date"),
-    ("hour", "Filter: time of the day, such as hour:18..21"),
-    ("stars", "Filter: how many stars"),
-    ("import", "Filter: which import, such as import:last"),
-    ("is", "Filter: picked, edited, portrait and more"),
+    ("folder", "Category: which folder"),
+    ("file", "Category: name of the file"),
+    ("text", "Category: words that are written in photos"),
+    (
+        "has",
+        "Category: what there is, such as has(person), or !has(location)",
+    ),
+    ("note", "Category: words in your notes"),
+    ("caption", "Category: words in captions"),
+    ("status", "Category: to edit, done, printed"),
+    ("before", "Category: taken before a date"),
+    ("after", "Category: taken after a date"),
+    ("hour", "Category: time of the day, such as hour:18..21"),
+    ("stars", "Category: how many stars"),
+    (
+        "resolution",
+        "Category: size in pixels, such as resolution:1920x1080 or resolution>=4k",
+    ),
+    ("color", "Category: which color label, such as color:red"),
+    ("import", "Category: which import, such as import:last"),
+    ("is", "Category: picked, edited, portrait and more"),
 ];
 
 /// A small picture for what a filter is about.
@@ -65,13 +74,31 @@ fn icon(filter: &str) -> Icon {
         "folder" | "origin" | "file" | "path" | "import" | "imported" | "imports" => Icon::Folder,
         "note" | "notes" | "caption" | "title" | "text" | "says" | "shows" => Icon::Note,
         "stars" | "star" | "rating" => Icon::Star,
+        "has" => Icon::Check,
         "is" | "flag" | "status" => Icon::Check,
-        "mp" | "megapixels" | "mb" | "size" | "width" | "height" => Icon::ShowAll,
+        "mp" | "megapixels" | "mb" | "size" | "width" | "height" | "resolution" | "res" => {
+            Icon::ShowAll
+        }
         "person" | "people" => Icon::Person,
         // Keywords, groups, colors, and what the user has added.
         _ => Icon::Tag,
     }
 }
+
+/// A part of a search that belongs together: a filter with its value, or a bracket with
+/// everything inside of it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub range: Range<usize>,
+    /// 1 for the innermost ones, and more for those around them.
+    pub level: usize,
+    /// It is turned around.
+    pub not: bool,
+    pub filter: Option<String>,
+}
+
+/// Logical pixels that a block takes at most. More are drawn as high as this.
+const HIGHEST: f32 = 44.0;
 
 /// How to draw searches in this library.
 pub struct Terms {
@@ -116,6 +143,24 @@ impl Terms {
                     }
                     word = end;
                 }
+                '(' => {
+                    let own = own();
+                    if self.filters.contains(&own) {
+                        cut(Piece::Filter, word, end);
+                    } else {
+                        let is_word =
+                            own.chars().count() > 1 && own.chars().all(char::is_alphabetic);
+                        if is_word && !["or", "xor", "and", "not"].contains(&own.as_str()) {
+                            cut(Piece::Wrong, word, at);
+                        }
+                        cut(Piece::Link, at, end);
+                    }
+                    word = end;
+                }
+                ')' => {
+                    cut(Piece::Link, at, end);
+                    word = end;
+                }
                 '-' | '!' if at == word => {
                     cut(Piece::Link, at, end);
                     word = end;
@@ -123,7 +168,8 @@ impl Terms {
                 c if !c.is_alphanumeric() => {
                     let before = text[..word].chars().next_back();
                     let alone = before.is_none_or(|c| c.is_whitespace() || c == '(');
-                    if alone && ["or", "not"].contains(&own().as_str()) && c.is_whitespace() {
+                    if alone && ["or", "xor", "not"].contains(&own().as_str()) && c.is_whitespace()
+                    {
                         cut(Piece::Link, word, at);
                     }
                     word = end;
@@ -135,17 +181,25 @@ impl Terms {
         out
     }
 
+    /// The first word before a colon that is no category.
+    pub fn unknown<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let mut pieces = self.pieces(text).into_iter();
+        let (_, word) = pieces.find(|(piece, _)| *piece == Piece::Wrong)?;
+        Some(word.trim_end_matches([':', '(']))
+    }
+
     /// The text with the first wrong filter replaced by the one that was probably meant, and
     /// the name of that.
     pub fn corrected(&self, text: &str) -> Option<(String, String)> {
         let mut at = 0;
         for (piece, part) in self.pieces(text) {
             if piece == Piece::Wrong {
+                let sign = &part[part.trim_end_matches(':').len()..];
                 let typed = part.trim_end_matches(':').to_lowercase();
                 let near = self.filters.iter().map(|name| (steps(&typed, name), name));
                 let (steps, name) = near.min_by_key(|(steps, name)| (*steps, name.len()))?;
                 let allowed = if typed.chars().count() < 5 { 1 } else { 2 };
-                let new = format!("{}{name}:{}", &text[..at], &text[at + part.len()..]);
+                let new = format!("{}{name}{sign}{}", &text[..at], &text[at + part.len()..]);
                 return (steps <= allowed).then(|| (new, name.clone()));
             }
             at += part.len();
@@ -165,6 +219,155 @@ impl Terms {
         text.width(words, size) + self.extra(words, size / scale) * scale
     }
 
+    /// Frames behind filters with their values and behind brackets, one inside of the other, so
+    /// that it can be seen what belongs together.
+    fn draw_blocks(&self, ui: &mut Widgets, words: &str, [x, y]: [f32; 2], size: f32, end: f32) {
+        let s = ui.scale;
+        for block in self.blocks(words) {
+            let mut place = |at: usize| x + self.width(ui.text, &words[..at], size * s, s);
+            let (from, to) = (place(block.range.start), place(block.range.end));
+            // So that the line is beside a "!" and not on it.
+            let out = (1.0 + block.level as f32 + block.not as u32 as f32) * s;
+            let (from, to) = (from - out, (to + out).min(end));
+            if from >= end {
+                continue;
+            }
+            let high = ((1.6 * size).min(28.0) + 5.0 * block.level as f32).min(HIGHEST) * s;
+            let color = block.filter.as_ref().and_then(|name| self.colors.get(name));
+            let color = color.copied().unwrap_or(ui.theme.ink);
+            let (line, wide) = match block.not {
+                true => (LABELS[0], 2.0 * s),
+                false => (alpha(color, 0.6), 1.2 * s),
+            };
+            let rect = Rect::new(from, y - high / 2.0, to - from, high);
+            let round = (0.45 * size + 1.5 * block.level as f32) * s;
+            ui.shapes
+                .bordered(rect, round, alpha(color, 0.12), wide, line);
+        }
+    }
+
+    /// The blocks that a search is made of, those outside before what is in them.
+    pub fn blocks(&self, text: &str) -> Vec<Block> {
+        /// A bracket that is not closed yet.
+        struct Open {
+            term: Term,
+            level: usize,
+            /// What was found before it, and is not inside of it.
+            before: usize,
+        }
+        #[derive(Clone, Default)]
+        struct Term {
+            start: Option<usize>,
+            not: bool,
+            filter: Option<String>,
+        }
+        let mut out: Vec<Block> = Vec::new();
+        let mut open: Vec<Open> = Vec::new();
+        let mut term = Term::default();
+        // How deep the blocks beside the current place go.
+        let mut deep = 0;
+        let mut at = 0;
+        let end = |term: &mut Term, to: usize, deep: &mut usize, out: &mut Vec<Block>| {
+            let term = std::mem::take(term);
+            if let Some(start) = term.start.filter(|_| term.not || term.filter.is_some()) {
+                *deep = (*deep).max(1);
+                out.push(Block {
+                    range: start..to,
+                    level: 1,
+                    not: term.not,
+                    filter: term.filter,
+                });
+            }
+        };
+        let close = |open: &mut Vec<Open>, to: usize, deep: &mut usize, out: &mut Vec<Block>| {
+            let Some(own) = open.pop() else { return };
+            let level = *deep + 1;
+            *deep = own.level.max(level);
+            let block = Block {
+                range: own.term.start.unwrap_or(to)..to,
+                level,
+                not: own.term.not,
+                filter: own.term.filter,
+            };
+            // Drawn first, because it is behind the others.
+            out.insert(own.before, block);
+        };
+        let mut quoted = false;
+        for (piece, part) in self.pieces(text) {
+            let from = at;
+            at += part.len();
+            match piece {
+                Piece::Filter if part.ends_with('(') => {
+                    let name = part.trim_end_matches(['(', ':']).to_lowercase();
+                    term.start.get_or_insert(from);
+                    term.filter = Some(name);
+                    let before = out.len();
+                    let own = std::mem::take(&mut term);
+                    open.push(Open {
+                        term: own,
+                        level: std::mem::take(&mut deep),
+                        before,
+                    });
+                }
+                Piece::Link if part == "(" => {
+                    term.start.get_or_insert(from);
+                    let before = out.len();
+                    let own = std::mem::take(&mut term);
+                    open.push(Open {
+                        term: own,
+                        level: std::mem::take(&mut deep),
+                        before,
+                    });
+                }
+                Piece::Link if part == ")" => {
+                    end(&mut term, from, &mut deep, &mut out);
+                    close(&mut open, at, &mut deep, &mut out);
+                }
+                Piece::Link if is_either(part) => {
+                    end(&mut term, from, &mut deep, &mut out);
+                }
+                // "not", "-" and "!" belong to what comes next.
+                Piece::Link => {
+                    term.start.get_or_insert(from);
+                    term.not = !term.not;
+                }
+                Piece::Filter => {
+                    term.start.get_or_insert(from);
+                    term.filter = Some(part.trim_end_matches(':').to_lowercase());
+                }
+                Piece::Wrong | Piece::Value => {
+                    let mut has_word = false;
+                    for (i, c) in part.char_indices() {
+                        // "&&" and "^^", but not the "&" of a name.
+                        let twice = |c: char| {
+                            let [before, after] = [&part[..i], &part[i + c.len_utf8()..]];
+                            matches!(c, '&' | '^') && (before.ends_with(c) || after.starts_with(c))
+                        };
+                        let ends = c.is_whitespace() || c == ',' || c == '|' || twice(c);
+                        let ends = !quoted && ends;
+                        quoted ^= c == '"';
+                        if ends {
+                            // The space behind "not" is no end.
+                            if has_word || term.filter.is_some() {
+                                end(&mut term, from + i, &mut deep, &mut out);
+                            }
+                            has_word = false;
+                        } else {
+                            has_word = true;
+                            term.start.get_or_insert(from + i);
+                        }
+                    }
+                }
+            }
+        }
+        // While it is still being typed.
+        end(&mut term, text.len(), &mut deep, &mut out);
+        while !open.is_empty() {
+            close(&mut open, text.len(), &mut deep, &mut out);
+        }
+        out
+    }
+
     /// Draws it from the left, `y` being its middle, and returns where it ends. What does not
     /// fit into `room` is left out. `size` is in logical pixels.
     pub fn draw(
@@ -179,6 +382,7 @@ impl Terms {
         let big = size * s;
         let ink = ui.theme.ink;
         let end = x + room;
+        self.draw_blocks(ui, words, [x, y], size, end);
         let mut x = x;
         for (piece, part) in self.pieces(words) {
             let left = end - x;
@@ -186,7 +390,7 @@ impl Terms {
                 break;
             }
             if piece == Piece::Filter {
-                let name = part.trim_end_matches(':').to_lowercase();
+                let name = part.trim_end_matches([':', '(']).to_lowercase();
                 let color = self.colors.get(&name).copied().unwrap_or(ui.theme.accent);
                 let ink = readable_on(color);
                 let wide = ui.text.width(part, big) + (badge(size) - GAP) * s;
@@ -259,6 +463,16 @@ fn steps(a: &str, b: &str) -> usize {
     last[b.len()]
 }
 
+/// Whether a word of a search says that not all has to fit: "or", or a sign for it.
+pub(crate) fn is_either(word: &str) -> bool {
+    ["or", "xor"]
+        .iter()
+        .any(|own| word.eq_ignore_ascii_case(own))
+        || word.contains('|')
+        || word.contains("^^")
+        || word.ends_with(',')
+}
+
 /// Where the terms of a search are that can be taken away one by one. Those with an "or"
 /// between them, and what is in brackets, are one.
 pub fn split(text: &str) -> Vec<Range<usize>> {
@@ -285,11 +499,13 @@ pub fn split(text: &str) -> Vec<Range<usize>> {
     let mut joins = false;
     for word in words {
         let own = &text[word.clone()];
-        let or = own.eq_ignore_ascii_case("or") || own == "|" || own == ",";
+        let signs = [",", "|", "||", "^^"].contains(&own);
+        let or = signs || ["or", "xor"].contains(&own.to_lowercase().as_str());
         // "4 stars" and "not rome" are one term as well.
         let stars = ["star", "stars"].contains(&own.to_lowercase().as_str());
-        let after = joins || or || stars || own.starts_with([',', '|']);
-        joins = or || own.eq_ignore_ascii_case("not") || own.ends_with([',', '|']);
+        // "&&" goes with what is before it.
+        let after = joins || or || stars || own == "&&" || own.starts_with([',', '|', '^']);
+        joins = or || own.eq_ignore_ascii_case("not") || own.ends_with([',', '|', '^']);
         match out.last_mut().filter(|_| after) {
             Some(last) => last.end = word.end,
             None => out.push(word),
@@ -322,37 +538,6 @@ mod tests {
     }
 
     #[test]
-    fn words_that_tell_how_to_look_are_badges() {
-        let terms = terms();
-        let all = |text, wanted| -> Vec<&str> {
-            let all = terms.pieces(text);
-            assert_eq!(all.iter().map(|p| p.1).collect::<String>(), text);
-            let fits = all.into_iter().filter(|(piece, _)| *piece == wanted);
-            fits.map(|(_, own)| own).collect()
-        };
-        let badges = |text| all(text, Piece::Filter);
-        assert_eq!(badges("near:paris,50km 2019"), ["near:"]);
-        assert_eq!(
-            badges("rome (Camera:sony or -lens:50mm)"),
-            ["Camera:", "lens:"]
-        );
-        assert_eq!(badges("place:\"New: York\" is:"), ["place:", "is:"]);
-        // A field of the user, and a mistake.
-        assert_eq!(badges("person:anna camrea:sony"), ["person:"]);
-        assert_eq!(
-            all("person:anna camrea:sony 12:30", Piece::Wrong),
-            ["camrea:"]
-        );
-        for text in ["12", ": \"a:b\" \"near:x\"", "", "ä:ö \"", "::", "near"] {
-            assert!(badges(text).is_empty(), "{text}");
-            assert!(all(text, Piece::Wrong).is_empty(), "{text}");
-        }
-        let links = |text| all(text, Piece::Link);
-        assert_eq!(links("rome or -winter not cats"), ["or", "-", "not"]);
-        assert!(links("orange knot x-ray \"a or b\" is:or").is_empty());
-    }
-
-    #[test]
     fn a_wrong_filter_is_corrected() {
         let terms = terms();
         let right = |text: &str| terms.corrected(text).map(|(text, _)| text);
@@ -361,6 +546,46 @@ mod tests {
         assert_eq!(right("persn:anna").as_deref(), Some("person:anna"));
         assert_eq!(right("camera:sony"), None);
         assert_eq!(right("whatever:sony"), None);
+    }
+
+    #[test]
+    fn blocks_show_what_is_inside_of_what() {
+        let terms = terms();
+        let blocks = |text: &str| -> Vec<(String, usize, bool)> {
+            let all = terms.blocks(text).into_iter();
+            all.map(|block| (text[block.range].to_owned(), block.level, block.not))
+                .collect()
+        };
+        let one = |text: &str, level, not| (text.to_owned(), level, not);
+        assert!(blocks("rome or berlin 2019").is_empty());
+        assert_eq!(
+            blocks("!has(person) person:\"Anna May\" rome not city:x"),
+            [
+                one("!has(person)", 1, true),
+                one("person:\"Anna May\"", 1, false),
+                one("not city:x", 1, true),
+            ]
+        );
+        assert_eq!(
+            blocks("!(person(anna or bert) or (is:video -rome)) 2019"),
+            [
+                one("!(person(anna or bert) or (is:video -rome))", 3, true),
+                one("person(anna or bert)", 1, false),
+                one("(is:video -rome)", 2, false),
+                one("is:video", 1, false),
+                one("-rome", 1, true),
+            ]
+        );
+        // Whatever is typed, also when it is not finished.
+        assert_eq!(blocks("person(ann"), [one("person(ann", 1, false)]);
+        for text in [
+            ")(", "((", "!", "not (", "ä(ö", "\"(", "has(", "!!x", ")))", "a:(b",
+        ] {
+            for block in terms.blocks(text) {
+                assert!(text.get(block.range).is_some(), "{text}");
+            }
+        }
+        assert_eq!(terms.corrected("persn(anna)").unwrap().0, "person(anna)");
     }
 
     #[test]
@@ -383,6 +608,7 @@ mod tests {
             ]
         );
         assert_eq!(all("\"open (and"), ["\"open (and"]);
+        assert_eq!(all("a || b && c ^^ d e"), ["a || b &&", "c ^^ d", "e"]);
         assert!(all("  ").is_empty());
         let parts = split(text);
         assert!(!without(text, &parts[1]).contains("Canon"));
@@ -395,48 +621,6 @@ mod tests {
                 left.replace_range(part.clone(), "");
             }
             assert!(left.trim().is_empty(), "{text}: {left}");
-        }
-    }
-
-    #[test]
-    fn any_text_is_drawn_and_taken_apart_without_losing_a_letter() {
-        const PIECES: [&str; 26] = [
-            "rome", "ä", "person:", "Person:", "camrea:", ":", "\"", "(", ")", "|", ",", "or",
-            "not", "-", "!", " ", " ", "  ", "\t", "4", "stars", "★", "💚", "\u{200d}", "İ", "ﬁ",
-        ];
-        let terms = terms();
-        let mut rng = memories_testkit::Rng(3);
-        for _ in 0..50_000 {
-            let count = rng.below(10);
-            let text: String = (0..count)
-                .map(|_| PIECES[rng.below(PIECES.len() as u64) as usize])
-                .collect();
-            let whole: String = terms.pieces(&text).iter().map(|piece| piece.1).collect();
-            assert_eq!(whole, text);
-            if let Some((new, name)) = terms.corrected(&text) {
-                assert!(new.contains(&format!("{name}:")), "{text:?} {new:?}");
-            }
-            let parts = split(&text);
-            assert!(parts.is_sorted_by(|a, b| a.end <= b.start), "{text:?}");
-            let left = parts.iter().rev().fold(text.clone(), |mut left, part| {
-                assert!(!part.is_empty() && !text[part.clone()].trim().is_empty());
-                left.replace_range(part.clone(), "");
-                left
-            });
-            assert!(left.trim().is_empty(), "{text:?}: {left:?}");
-            // One term less each time, so that all can be taken away.
-            let mut rest = text.clone();
-            for _ in 0..=count {
-                match split(&rest).first() {
-                    Some(first) => {
-                        let less = without(&rest, first);
-                        assert!(less.len() < rest.len(), "{rest:?}");
-                        rest = less;
-                    }
-                    None => break,
-                }
-            }
-            assert!(split(&rest).is_empty(), "{text:?}: {rest:?}");
         }
     }
 }

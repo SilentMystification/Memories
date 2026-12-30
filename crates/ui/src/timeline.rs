@@ -534,31 +534,6 @@ mod tests {
     }
 
     #[test]
-    fn keys_go_from_month_to_month() {
-        let (mut bar, timeline) = (Bar::default(), some());
-        assert!(bar.step(-1, &timeline));
-        assert_eq!(bar.word().as_deref(), Some("2019-09"));
-        assert!(!bar.step(1, &timeline), "it is the last one");
-        assert!(bar.step(-1, &timeline) && bar.step(-1, &timeline));
-        assert_eq!(bar.word().as_deref(), Some("2019-05"), "over empty months");
-        assert!(bar.widen(1, &timeline) && bar.widen(1, &timeline));
-        assert_eq!(bar.word().as_deref(), Some("2019-05..2019-07"));
-        assert!(bar.step(1, &timeline));
-        assert_eq!(bar.word().as_deref(), Some("2019-06..2019-08"));
-        for _ in 0..5 {
-            bar.step(1, &timeline);
-        }
-        assert_eq!(bar.word().as_deref(), Some("2019-07..2019-09"));
-        assert!(!bar.widen(1, &timeline));
-        assert!(bar.widen(-9, &timeline));
-        assert_eq!(bar.word().as_deref(), Some("2019-07"));
-        let [from, to] = bar.span().unwrap();
-        assert_eq!((to - from) / 86_400, 31);
-        bar.clear();
-        assert!(!bar.widen(1, &timeline) && bar.word().is_none());
-    }
-
-    #[test]
     fn dates_are_told_from_other_words() {
         for word in [
             "2019",

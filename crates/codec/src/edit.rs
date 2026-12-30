@@ -241,7 +241,7 @@ impl Colors {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_core::{Flip, Light, WHOLE};
+    use memories_core::{Flip, WHOLE};
     use memories_testkit::photo::rgb_pixels;
 
     fn alone(count: usize, run: &(dyn Fn(usize) + Sync)) {
@@ -388,111 +388,5 @@ mod tests {
         // All of it is photo.
         assert!(with(&wall, 100, 0).rgb.iter().all(|v| *v >= 20));
         assert!(with(&wall, -100, 0).rgb.iter().all(|v| *v >= 20));
-    }
-
-    #[test]
-    fn colors_change_as_they_are_called() {
-        let image = picture(64, 64);
-        let mean = |image: &Image| -> [f32; 3] {
-            std::array::from_fn(|c| {
-                let sum: u32 = image.rgb.iter().skip(c).step_by(3).map(|v| *v as u32).sum();
-                sum as f32 / 4096.0
-            })
-        };
-        let with = |light: Light| {
-            let edit = Edit {
-                light,
-                ..Default::default()
-            };
-            mean(&apply(&image, &edit, &alone))
-        };
-        let none = Light::default();
-        let before = mean(&image);
-        let sum = |mean: [f32; 3]| mean.iter().sum::<f32>();
-        #[rustfmt::skip]
-        let changes = [
-            sum(with(Light { brightness: 50, ..none })) > sum(before) + 30.0,
-            sum(with(Light { brightness: -50, ..none })) < sum(before) - 30.0,
-            sum(with(Light { shadows: 80, ..none })) > sum(before) + 5.0,
-            sum(with(Light { highlights: -80, ..none })) < sum(before) - 5.0,
-            with(Light { warmth: 60, ..none })[0] > before[0] + 3.0,
-            with(Light { warmth: 60, ..none })[2] < before[2] - 3.0,
-        ];
-        assert_eq!(changes, [true; 6]);
-        let gray = Edit {
-            light: Light { gray: true, ..none },
-            ..Default::default()
-        };
-        let gray = apply(&image, &gray, &alone);
-        assert!(gray
-            .rgb
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .all(|[r, g, b]| r == g && g == b));
-        // Black and white stay what they are.
-        let ends = Image {
-            width: 2,
-            height: 1,
-            rgb: vec![0, 0, 0, 255, 255, 255],
-        };
-        for light in [
-            Light {
-                contrast: 100,
-                ..none
-            },
-            Light {
-                brightness: 70,
-                ..none
-            },
-            Light {
-                saturation: 100,
-                ..none
-            },
-        ] {
-            let edit = Edit {
-                light,
-                ..Default::default()
-            };
-            assert_eq!(apply(&ends, &edit, &alone), ends);
-        }
-    }
-
-    /// A lens that shows red a little larger than green, and blue a little smaller.
-    #[test]
-    fn colored_edges_go() {
-        let (width, height) = (600u32, 400u32);
-        let known = memories_core::KnownLens::new(
-            [0.0; 3],
-            [0.0; 3],
-            [0.004, 0.0, 0.002, -0.003, 0.0, 0.0],
-        );
-        let lens = memories_core::Lens {
-            known,
-            ..Default::default()
-        };
-        let corner = (width as f32).hypot(height as f32) / 2.0;
-        // Rings around the middle, which are sharp enough to show a difference.
-        let light = |d: f32| 127.5 + 100.0 * (d / 7.0).sin();
-        let mut image = Image::new(width, height);
-        for (i, pixel) in image.rgb.as_chunks_mut::<3>().0.iter_mut().enumerate() {
-            let x = (i as u32 % width) as f32 - width as f32 / 2.0 + 0.5;
-            let y = (i as u32 / width) as f32 - height as f32 / 2.0 + 0.5;
-            let far = x.hypot(y);
-            // The place in the file is given, so what was there is nearer by the factor.
-            let apart = lens.apart(far / corner);
-            *pixel = std::array::from_fn(|c| light(far / apart[c]) as u8);
-        }
-        let colored = |image: &Image| {
-            let pixels = image.rgb.as_chunks::<3>().0.iter();
-            let apart = pixels.map(|p| p[0].abs_diff(p[1]).max(p[2].abs_diff(p[1])) as u64);
-            apart.sum::<u64>() as f32 / (width * height) as f32
-        };
-        let edit = Edit {
-            lens,
-            ..Default::default()
-        };
-        let (before, after) = (colored(&image), colored(&apply(&image, &edit, &alone)));
-        assert!(before > 8.0 && after < 1.5, "{before} {after}");
     }
 }

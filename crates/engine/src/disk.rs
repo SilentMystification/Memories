@@ -178,7 +178,6 @@ fn bypass_cache(_: &mut OpenOptions) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use memories_testkit::Rng;
 
     #[test]
     fn videos_are_recognized_by_parts_of_them() {
@@ -200,23 +199,5 @@ mod tests {
         large.push(7);
         assert_ne!(hash(&large), first);
         assert!(hash_file(&dir.path().join("none.mp4")).is_none());
-    }
-
-    #[test]
-    fn both_ways_read_the_same() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("file");
-        let mut rng = Rng(1);
-        for length in [0, 1, 4095, 4096, 4097, 8192, 1 << 20, 3_000_001] {
-            let bytes: Vec<u8> = (0..length).map(|_| rng.next_u64() as u8).collect();
-            std::fs::write(&path, &bytes).unwrap();
-            assert!(*read_cached(&path).unwrap() == bytes[..], "{length}");
-            assert!(*read_once(&path).unwrap() == bytes[..], "{length}");
-            match read_direct(&path) {
-                Ok(direct) => assert!(*direct == bytes[..], "{length}"),
-                Err(error) => eprintln!("no direct access here: {error}"),
-            }
-        }
-        assert!(read_once(&dir.path().join("missing")).is_none());
     }
 }

@@ -21,6 +21,7 @@ impl Coordinator {
                     return;
                 };
                 let mut result = std::mem::take(&mut request.so_far);
+                let places = std::mem::take(&mut request.places);
                 result.add(planned);
                 let done = result.photos + result.known + result.failed;
                 self.bringing = Some(Bringing {
@@ -30,12 +31,14 @@ impl Coordinator {
                     photos: done + shots.iter().map(Shot::photos).sum::<usize>() + rest,
                     waiting: shots.into(),
                     result,
+                    places,
                     rest,
                     request,
                 });
             }
-            Command::Brought(result) => {
+            Command::Brought(result, places) => {
                 if let Some(bringing) = &mut self.bringing {
+                    bringing.places.extend(places);
                     bringing.jobs -= 1;
                     bringing.result.add(result);
                 }
@@ -65,6 +68,10 @@ impl Coordinator {
                 if let Some(running) = self.exporting.front_mut() {
                     if let Some(at) = running.running.iter().position(|p| *p == photo) {
                         running.running.swap_remove(at);
+                    }
+                    match result.is_ok() {
+                        true => running.about.done.push(photo),
+                        false => running.about.failed.push(photo),
                     }
                     running.result.add(result);
                 }
@@ -126,6 +133,10 @@ impl Coordinator {
             }
             Command::DuplicatesFound(found) => {
                 self.searching = false;
+                if found.is_some() {
+                    self.catalog
+                        .save_setting(SEARCHED.into(), SEARCH_VERSION.into());
+                }
                 let consolidating = matches!(self.consolidating, Some((_, Stage::Search)));
                 if (self.show_found || consolidating) && self.search_due {
                     return self.search(Priority::Import);
@@ -147,8 +158,11 @@ impl Coordinator {
                 }
                 if let Some(sets) = &found {
                     let pairs = self.catalog.snapshot().photos.pairs.clone();
-                    let open = pairs.values().filter(|pair| pair.same.is_none()).count();
-                    self.events.send(Event::DuplicatesFound(sets.len(), open));
+                    let open = pairs.iter().filter(|(_, pair)| pair.same.is_none());
+                    let open: Vec<_> = open.map(|((a, b), _)| [*a, *b]).collect();
+                    let news = Event::DuplicatesFound(sets.len(), open.len());
+                    let first = sets.iter().filter_map(|set| set.photos.first().copied());
+                    self.tell_about(news, first.collect(), open.concat());
                 }
                 match found {
                     Some(sets) if sets.is_empty() => {}
@@ -220,7 +234,16 @@ impl Coordinator {
                 self.views.push((id, Arc::new(view)));
                 self.changed_by_user();
             }
-            Command::CloseView(id) => self.views.retain(|(other, _)| *other != id),
+            Command::CloseView(id) => {
+                self.views.retain(|(other, _)| *other != id);
+                self.shapes.remove(&id);
+            }
+            Command::ShapeGrid(id, shape) => {
+                let before = self.shapes.insert(id, shape);
+                if self.preferences.grid && before != Some(shape) {
+                    self.changed_by_user();
+                }
+            }
             Command::Edit(photos, change) => self.edit(photos, change),
             Command::Note(photos, text) => self.note(photos, &text),
             Command::FindOriginal(photo) => {
@@ -258,7 +281,7 @@ impl Coordinator {
             }
             Command::FacesOpened(result) => {
                 self.faces_open = result.is_ok() && self.preferences.people;
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
                 self.people_due = true;
                 self.events.send(Event::FaceModel(match result {
@@ -267,10 +290,8 @@ impl Coordinator {
                 }));
             }
             Command::UnseenFound(photos, after) => {
-                self.finding_unseen = false;
-                if self.faces_open {
+                if self.faces_pass.ended(after) && self.faces_open {
                     self.to_look.extend(photos);
-                    self.faces_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_faces();
@@ -294,7 +315,7 @@ impl Coordinator {
                     return self.open_texts();
                 }
                 self.texts_open = result.is_ok() && self.preferences.texts;
-                self.texts_after = Some(PhotoId(0));
+                self.texts_pass.restart();
                 self.layout_needed = true;
                 self.events.send(Event::TextModel(match result {
                     Ok(()) => FaceModelNews::Ready,
@@ -302,10 +323,8 @@ impl Coordinator {
                 }));
             }
             Command::UnreadFound(photos, after) => {
-                self.finding_unread = false;
-                if self.texts_open {
+                if self.texts_pass.ended(after) && self.texts_open {
                     self.to_read.extend(photos);
-                    self.texts_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_texts();
@@ -359,7 +378,7 @@ impl Coordinator {
                     return self.open_looks();
                 }
                 self.looks_open = result.is_ok() && self.preferences.looks;
-                self.looks_after = Some(PhotoId(0));
+                self.looks_pass.restart();
                 self.layout_needed = true;
                 self.events.send(Event::LookModel(match result {
                     Ok(()) => FaceModelNews::Ready,
@@ -367,10 +386,8 @@ impl Coordinator {
                 }));
             }
             Command::UnsightedFound(photos, after) => {
-                self.finding_unsighted = false;
-                if self.looks_open {
+                if self.looks_pass.ended(after) && self.looks_open {
                     self.to_see.extend(photos);
-                    self.looks_after = after;
                 }
                 // This answer can come after the last photo was done.
                 self.show_looks();
@@ -421,7 +438,7 @@ impl Coordinator {
                 let _ = self.submit(work, Priority::Visible, 0);
             }
             Command::StartedOver(result) => {
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
                 // What they had loaded is gone, and all begins when they are open again.
                 if self.preferences.texts {
@@ -525,7 +542,10 @@ impl Coordinator {
                 self.merging = self.merging.saturating_sub(1);
                 match result {
                     Ok(()) => self.edit(vec![photo], EditChange::Merged(true)),
-                    Err(why) => self.problem(format!("The exposures were not merged: {why}")),
+                    Err(why) => {
+                        let text = format!("The exposures were not merged: {why}");
+                        self.events.send(Event::PhotoProblem(text, photo, false));
+                    }
                 }
             }
             Command::Tell(photos, telling) => self.tell(photos, telling),
@@ -541,23 +561,29 @@ impl Coordinator {
                 let files = photos.into_iter().filter_map(file).collect();
                 let _ = self.submit(Work::WriteTimes(files), Priority::Visible, 0);
             }
-            Command::TimesWritten(done) => {
-                self.events.send(Event::Warning(done.text()));
+            Command::TimesWritten(done, files) => {
+                self.tell_about_files(Event::Warning(done.text()), files);
                 // The changed files are read again.
                 self.rescan();
             }
             Command::RestoreTimes => {
                 let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
             }
-            Command::TimesRestored(done) => {
-                self.events.send(Event::Warning(done.text()));
+            Command::TimesRestored(done, files) => {
+                self.tell_about_files(Event::Warning(done.text()), files);
                 self.rescan();
             }
             Command::Plain(photo, px) => {
                 let work = Work::Plain(photo, px);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
+            Command::AddCategory(name) => {
+                let result = self.catalog.add_field(&name).wait();
+                self.after(result.map(drop));
+            }
             Command::Assign(photos, field, value) => {
+                // Who is in a photo says something about its faces.
+                self.people_due |= field == crate::PEOPLE_FIELD;
                 let photos = self.all_versions(photos);
                 // Such as "Conventions/Magfest".
                 let names: Vec<&str> = value.split('/').map(str::trim).collect();
@@ -605,9 +631,21 @@ impl Coordinator {
                 self.after(result);
             }
             Command::Unassign(photos, value) => {
+                self.people_due = true;
                 let photos = self.all_versions(photos);
+                let newest = photos.iter().max().copied();
                 let result = self.catalog.unassign(photos, value).wait();
                 self.after(result);
+                // The program does not ask whether they belong to it.
+                let fields = self.catalog.snapshot().fields;
+                let trip = fields.value(value).and_then(|value| value.trip.clone());
+                if let Some(mut trip) = trip {
+                    if trip.asked < newest {
+                        trip.asked = newest;
+                        let result = self.catalog.set_trip(value, Some(trip)).wait();
+                        self.after(result);
+                    }
+                }
             }
             Command::Clear(photos, field) => {
                 let photos = self.all_versions(photos);
@@ -640,6 +678,42 @@ impl Coordinator {
             Command::ColorValue(value, color) => {
                 let result = self.catalog.color_value(value, color).wait();
                 self.after(result);
+            }
+            Command::EmblemValue(value, emblem) => {
+                let result = self.catalog.emblem_value(value, emblem).wait();
+                self.after(result);
+            }
+            Command::SetTrip(value, trip) => {
+                let result = self.catalog.set_trip(value, trip).wait();
+                self.after(result);
+            }
+            Command::AddToTrip(photos, name) => {
+                if !photos.is_empty() {
+                    self.act(Command::Assign(photos, "Group".into(), name.clone()));
+                }
+                let snapshot = self.catalog.snapshot();
+                // As for a group: the last part of "Travel/Rome".
+                let fields = &snapshot.fields;
+                let last = || name.rsplit('/').next().map(str::trim);
+                let known = fields
+                    .with_name(fields::GROUP, &name)
+                    .or_else(|| fields.with_name(fields::GROUP, last()?));
+                let Some(value) = known.filter(|value| value.trip.is_none()) else {
+                    return;
+                };
+                let trip = memories_catalog::Trip {
+                    finest: Some(memories_catalog::Finest::City),
+                    // Those that are there already can be seen beside the trip.
+                    asked: snapshot.photos.id.last().copied(),
+                    ..Default::default()
+                };
+                self.act(Command::SetTrip(value.id, Some(trip)));
+            }
+            Command::TripClock(value, device, by) => {
+                let snapshot = self.catalog.snapshot();
+                if let Some(clock) = crate::travel::clock(&snapshot, value, device, by) {
+                    self.set_clock(clock);
+                }
             }
             Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
             Command::RemoveValue(value) => {
@@ -750,8 +824,15 @@ impl Coordinator {
             Command::SetPreferences(new) => {
                 let (old, new) = (self.preferences.clone(), *new);
                 if old != new {
-                    let name = name_of_change(&old, &new).to_owned();
-                    self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                    if old.track != new.track {
+                        // If at all, then now.
+                        self.update_at = Instant::now();
+                    }
+                    // What was used last is no choice of the user, so nobody wants to undo it.
+                    if !new.differs_only_in_last_used(&old) {
+                        let name = name_of_change(&old, &new).to_owned();
+                        self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                    }
                 }
                 self.set_preferences(new);
             }
@@ -766,8 +847,16 @@ impl Coordinator {
                 self.pretended = Some(memory);
                 self.memory_at = None;
             }
+            Command::PretendHeld(held) => self.held = held,
+            Command::TellWhenDone(number) => {
+                self.questions.push(number);
+                self.looks_due = [true; 2];
+                (self.cameras_at, self.drives_at) = (Instant::now(), Instant::now());
+            }
             Command::BackUp => {
-                if !self.backing_up {
+                if self.backing_up {
+                    self.backup_asked = true;
+                } else {
                     self.back_up(true);
                 }
             }
@@ -775,6 +864,9 @@ impl Coordinator {
                 self.backing_up = false;
                 let wait = if done { BACKUP_INTERVAL } else { BACKUP_AGAIN };
                 self.back_up_at = Instant::now() + wait;
+                if std::mem::take(&mut self.backup_asked) {
+                    self.back_up(true);
+                }
             }
             Command::WatchStats(false) => self.watch = None,
             Command::WatchStats(true) => {
@@ -827,17 +919,14 @@ impl Coordinator {
             }
             Command::FolderMoved(from, to) => self.folder_moved(&from, &to),
             Command::RawHashed(last) => {
-                self.hashing_raw = false;
-                self.raw_after = last;
+                self.raw_pass.ended(last);
             }
             Command::CreatedRead(last) => {
-                self.dating = false;
-                self.created_after = last;
+                self.creations_pass.ended(last);
                 self.layout_needed |= last.is_none();
             }
             Command::LocationsRead(last, found) => {
-                self.locating = false;
-                self.locate_after = last;
+                self.locations_pass.ended(last);
                 // Shown together with the next hashes, not after every few photos.
                 self.hashes_new |= found;
             }
@@ -854,16 +943,20 @@ impl Coordinator {
                     None => self.problem(text),
                 }
             }
+            Command::PhotosOf(view, files) => {
+                let work = Work::PhotosOf(view, files);
+                let _ = self.headers.submit(Task::new(Priority::Visible, work));
+            }
             Command::FindFile(view, name) => {
                 let work = Work::FindFile(view, name);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
             // What was done already is found to be done, and left out.
             Command::TryAgain => {
-                self.faces_after = Some(PhotoId(0));
+                self.faces_pass.restart();
                 self.to_look.clear();
-                self.texts_after = Some(PhotoId(0));
-                self.looks_after = Some(PhotoId(0));
+                self.texts_pass.restart();
+                self.looks_pass.restart();
                 self.to_see.clear();
             }
             Command::LayoutFailed => self.layout_running = false,
@@ -873,13 +966,13 @@ impl Coordinator {
             Command::Scanned { folder, files } => {
                 debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);
-                self.raw_after = Some(PhotoId(0));
-                self.locate_after = Some(PhotoId(0));
-                self.created_after = Some(PhotoId(0));
-                self.faces_after = Some(PhotoId(0));
+                self.raw_pass.restart();
+                self.locations_pass.restart();
+                self.creations_pass.restart();
+                self.faces_pass.restart();
                 self.to_look.clear();
-                self.texts_after = Some(PhotoId(0));
-                self.looks_after = Some(PhotoId(0));
+                self.texts_pass.restart();
+                self.looks_pass.restart();
                 self.to_see.clear();
                 for chunk in files.chunks(METADATA_BATCH) {
                     self.files.push_back((folder, chunk.to_vec()));
@@ -1001,7 +1094,8 @@ impl Coordinator {
                 let snapshot = self.catalog.snapshot();
                 for folder in snapshot.folders.iter() {
                     if paths.iter().any(|path| path.starts_with(&folder.path)) {
-                        self.scan_at.insert(folder.id, Instant::now() + WATCH_DELAY);
+                        self.scan_at
+                            .insert(folder.id, Instant::now() + super::soon(WATCH_DELAY));
                     }
                 }
             }

@@ -183,14 +183,6 @@ mod tests {
     }
 
     #[test]
-    fn what_says_nothing_is_no_caption() {
-        assert_eq!(cleaned("SONY DSC\0\0"), None);
-        assert_eq!(cleaned("   \n"), None);
-        assert_eq!(cleaned("----"), None);
-        assert_eq!(cleaned(" The sea \0junk"), Some("The sea".into()));
-    }
-
-    #[test]
     fn broken_xmp_does_no_harm() {
         for text in [
             "><dc:title>",

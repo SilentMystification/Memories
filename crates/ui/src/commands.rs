@@ -31,6 +31,8 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("Back", Key::Escape),
     ("Forward", Key::Forward),
     ("Enter", Key::Enter),
+    // While a group is chosen: and others.
+    ("Ctrl+Enter", Key::Enter),
     ("Space", Key::Space),
     ("Tab", Key::Tab(false)),
     ("Shift+Tab", Key::Tab(true)),
@@ -50,8 +52,9 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     (",", Key::Settings),
     ("F1", Key::Help),
     ("F3", Key::Debug),
+    ("Shift+F3", Key::Profile),
     ("F4", Key::Random),
-    ("Shift+F4", Key::Profile),
+    ("Shift+F4", Key::RandomBack),
     // The library. The key with the tilde, with or without shift: on some keyboards it waits
     // for another letter, so there are others.
     ("Ctrl+f", Key::Search),
@@ -59,6 +62,10 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("`", Key::Search),
     ("/", Key::Search),
     ("t", Key::Timeline),
+    ("v", Key::Grid),
+    ("h", Key::GroupColors),
+    ("F9", Key::Groups),
+    ("j", Key::Trips),
     ("o", Key::AddFolder),
     ("Ctrl+i", Key::Import),
     ("Ctrl+r", Key::Rescan),
@@ -88,6 +95,7 @@ pub(crate) const KEYS: &[(&str, Key)] = &[
     ("b", Key::Original),
     ("Ctrl+c", Key::CopyFile),
     ("Ctrl+Shift+c", Key::CopyJpeg),
+    ("Ctrl+x", Key::Cut),
     ("Ctrl+v", Key::PasteEdit),
     ("Ctrl+z", Key::Undo),
     ("Ctrl+Shift+z", Key::Redo),
@@ -118,6 +126,12 @@ pub fn key_for(text: &str, shift: bool, ctrl: bool) -> Option<Key> {
         .flatten()
         .or_else(own)
         .or_else(|| find(format!("{held}{small}")))
+}
+
+/// Whether a key that is held down does this again and again. Not with random photos: one
+/// press is one step.
+pub fn repeats(key: Key) -> bool {
+    !matches!(key, Key::Random | Key::RandomBack)
 }
 
 /// The stroke of a command as people write it, such as "Ctrl + I".
@@ -161,7 +175,11 @@ mod tests {
         assert_eq!(key_for("Left", true, false), Some(Key::Tilt(false)));
         assert_eq!(key_for("Esc", true, false), Some(Key::Escape));
         assert_eq!(key_for("g", false, true), None);
-        assert_eq!(key_for("j", false, false), None);
+        assert_eq!(key_for("j", false, false), Some(Key::Trips));
+        for (shift, back) in [(false, Key::Random), (true, Key::RandomBack)] {
+            assert_eq!(key_for("F4", shift, false), Some(back));
+            assert!(!repeats(back) && repeats(Key::Right));
+        }
     }
 
     /// Every key that the help names does something.

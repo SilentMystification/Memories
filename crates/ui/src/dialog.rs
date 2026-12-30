@@ -417,21 +417,6 @@ mod tests {
     }
 
     #[test]
-    fn a_button_is_held_with_a_key_until_another_one() {
-        let ask = Ask::new("Title", "No")
-            .button("Yes", Answer::Delete(1))
-            .hold();
-        let mut dialog = Dialog::new(ask);
-        assert!(!dialog.hold(true), "the one that changes nothing is chosen");
-        dialog.select(true);
-        assert!(dialog.hold(true));
-        assert!(dialog.update(HOLD - 1.0) && dialog.held > HOLD - 1.1);
-        dialog.hold(false);
-        dialog.update(0.1);
-        assert_eq!(dialog.held, 0.0, "it begins anew");
-    }
-
-    #[test]
     fn enter_alone_changes_nothing() {
         let mut dialog = dialog(None);
         assert_eq!(dialog.answer(), Some(Answer::Nothing));

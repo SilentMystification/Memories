@@ -39,6 +39,12 @@ impl Viewer {
         self.camera.to_window(x, y + 0.96 * radius)
     }
 
+    /// For tests: where a place on the canvas is in the window.
+    #[doc(hidden)]
+    pub fn canvas_position(&self, [x, y]: [f64; 2]) -> Point {
+        self.camera.to_window(x, y)
+    }
+
     /// For tests: where a photo is in the window.
     #[doc(hidden)]
     pub fn photo_position(&self, index: usize) -> Point {
@@ -120,6 +126,12 @@ impl Viewer {
     #[doc(hidden)]
     pub fn photo_swell(&self, index: usize) -> f64 {
         self.motion.swell(&self.scene, index)
+    }
+
+    /// For tests: by how much the view is turned, clockwise in radians.
+    #[doc(hidden)]
+    pub fn turn(&self) -> f64 {
+        self.camera.turn()
     }
 
     /// For tests: by how much a photo is tilted, clockwise in radians.

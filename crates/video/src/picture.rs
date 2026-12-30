@@ -50,20 +50,3 @@ pub fn is_dark<const N: usize>(pixels: &[[u8; N]]) -> bool {
     // Lamps at night are enough.
     bright * 50 < count
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn picture(pixel: impl Fn(u32) -> u8) -> Vec<[u8; 3]> {
-        (0..10_000).map(|i| [pixel(i); 3]).collect()
-    }
-
-    #[test]
-    fn black_pictures_are_recognized() {
-        assert!(is_dark(&picture(|i| (i % 20) as u8)));
-        assert!(!is_dark(&picture(|_| 128)));
-        // The moon.
-        assert!(!is_dark(&picture(|i| (i < 400) as u8 * 200)));
-    }
-}

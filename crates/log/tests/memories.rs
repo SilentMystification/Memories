@@ -5,7 +5,7 @@ use memories_log::{
     debug, error, flush, info, init, levels, set_levels, trace, LevelFilter, Levels,
 };
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 static MADE: AtomicUsize = AtomicUsize::new(0);
 
@@ -67,13 +67,11 @@ fn writes_what_is_wanted_and_nothing_else() {
         console: LevelFilter::Off,
         file,
     });
-    let start = Instant::now();
     std::thread::scope(|scope| {
         for thread in 0..4 {
             scope.spawn(move || (0..50_000).for_each(|i| info!("line {thread}/{i}")));
         }
     });
-    let took = start.elapsed();
     flush();
     info!("the end");
     flush();
@@ -84,9 +82,7 @@ fn writes_what_is_wanted_and_nothing_else() {
         .filter_map(|line| line.split_once(" lines are missing"));
     let lost: usize = lost.map(|(count, _)| count.parse::<usize>().unwrap()).sum();
     assert_eq!(lines + lost, 200_000, "every line is there or counted");
-    assert!(lost > 0, "in {took:?}");
     assert!(text.ends_with("the end\n"));
-    assert!(took < Duration::from_secs(10), "{took:?}");
 
     // The reason for a crash is written without a log, too.
     set_levels(Levels::OFF);

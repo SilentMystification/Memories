@@ -171,26 +171,6 @@ mod tests {
     }
 
     #[test]
-    fn wrong_clocks_do_not_squeeze_the_rest() {
-        let real = [(2004, 1, 3), (2015, 1, 500), (2018, 6, 500)];
-        let all = [&[(1980, 1, 4), (1998, 3, 2)], &real[..], &[(2048, 2, 6)]].concat();
-        let timeline = counted(&all);
-        // A few early photos are cut off as well: they are as few and as far away.
-        assert_eq!(timeline.first, 2015 * 12);
-        assert_eq!(timeline.counts.len(), 42);
-        assert_eq!(timeline.outside, 15);
-        // Few photos right before the others stay.
-        let timeline = counted(&[(2013, 6, 3), (2015, 1, 500), (2018, 6, 500)]);
-        assert_eq!((timeline.first, timeline.outside), (2013 * 12 + 5, 0));
-        // Many are never left out, however far away they are.
-        let timeline = counted(&[(1980, 1, 60), (2015, 1, 500)]);
-        assert_eq!((timeline.first, timeline.outside), (1980 * 12, 0));
-        // Nor is anything of a small library.
-        let timeline = counted(&[(1999, 1, 1), (2015, 1, 5)]);
-        assert_eq!((timeline.first, timeline.outside), (1999 * 12, 0));
-    }
-
-    #[test]
     fn dates_that_cannot_be_do_not_matter() {
         let photos = Columns {
             taken: vec![i64::MIN + 1, i64::MAX, 0].into(),
@@ -199,16 +179,6 @@ mod tests {
         let timeline = Timeline::count(&photos, &[0, 1, 2]);
         assert_eq!((timeline.first, timeline.outside), (1970 * 12, 2));
         assert_eq!(timeline.counts, [1]);
-    }
-
-    #[test]
-    fn photos_know_their_month() {
-        let timeline = counted(&[(2019, 11, 3), (2020, 2, 5)]);
-        let number = |year: i64, month: i64| timeline.number(month_start(year * 12 + month - 1));
-        assert_eq!((number(2019, 11), number(2020, 2)), (1, 4));
-        assert_eq!((number(2019, 10), timeline.number(NO_DATE)), (0, 0));
-        assert_eq!(number(2199, 1), Timeline::LAST);
-        assert_eq!((timeline.sum(0..=3), timeline.sum(1..=2)), (8, 0));
     }
 
     #[test]

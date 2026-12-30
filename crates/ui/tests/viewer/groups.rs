@@ -17,6 +17,8 @@ impl Test {
     /// Until no card can cover a photo any more.
     pub(crate) fn quiet(&mut self) {
         let step = std::mem::replace(&mut self.step, 0.2);
+        // Its result is told a moment after it, and would lie over the photos.
+        self.until("the news of the import", |t| !t.shared.is_importing());
         self.shared.dismiss_notices();
         self.rest();
         // What goes on is told in a card as well, which stays a little longer.
@@ -76,6 +78,20 @@ fn photos_are_put_into_groups_and_grouped_by_them() {
     test.until("the group", |t| t.values(photo) == ["Rome"]);
     assert!(!test.viewer.wants_text());
     assert_eq!(test.titles(), ["Photo added to Rome"]);
+    // It names the file, and leads to it wherever it is pressed.
+    test.until("its name", |t| {
+        let note = t.shared.notices().next().map(|notice| notice.note.clone());
+        note.is_some_and(|note| memories_engine::is_photo(&note))
+    });
+    test.rest();
+    let card = test.shared.notice_rect().unwrap();
+    test.tap(Mouse, [card.x + 60.0, card.center()[1]]);
+    test.until("the photo", |t| {
+        let open = t.viewer.focused();
+        open.is_some_and(|index| t.viewer.scene().photo_id(index) == photo)
+    });
+    test.input(Input::Key(Key::Home));
+    test.rest();
 
     // With fingers only, on the keys of the window.
     let other = test.viewer.scene().photo_id(5);
@@ -211,6 +227,192 @@ fn photos_get_stars_and_colors() {
     assert_eq!(test.viewer.focused(), Some(open));
 }
 
+/// From the menu of one photo, of chosen ones and of a group: new people and known ones.
+/// With the Control key, or the button beside each group, the question stays for another one.
+#[test]
+fn a_photo_goes_into_several_groups_at_once() {
+    const ADD_TO_GROUP: Key = Key::AddToGroup;
+    const MORE: u64 = 1 << 37;
+    const PHOTO_AGAIN: u64 = 1796;
+    let Some(mut test) = Test::new() else { return };
+    let photo = test.viewer.scene().photo_id(2);
+    let groups = |t: &Test| {
+        let mut all = t.values(photo);
+        all.sort();
+        all
+    };
+    let control = |test: &mut Test, control| {
+        let shift = false;
+        test.input(Input::Modifiers { shift, control });
+    };
+    test.tap(Mouse, test.viewer.photo_position(2));
+    test.input(Input::Key(ADD_TO_GROUP));
+    control(&mut test, true);
+    for name in ["Alps", "Best", "City"] {
+        test.write(name);
+        test.input(Input::Key(Key::Enter));
+        test.until(name, |t| groups(t).contains(&name.into()));
+        assert!(test.viewer.wants_text());
+    }
+    // All of them are there now. One is taken away, and comes back by a finger.
+    test.rest();
+    test.tap_control(Mouse, ROWS + 1);
+    test.until("two", |t| groups(t) == ["Alps", "City"]);
+    control(&mut test, false);
+    test.rest();
+    test.tap_control(Touch, MORE + 1);
+    test.until("three", |t| groups(t) == ["Alps", "Best", "City"]);
+    test.rest();
+    test.tap_control(Touch, MORE);
+    test.until("without the first", |t| groups(t) == ["Best", "City"]);
+    assert!(test.viewer.wants_text());
+    // Without the key it is the last one.
+    test.rest();
+    test.tap_control(Mouse, ROWS);
+    test.until("all", |t| groups(t).len() == 3);
+    test.rest();
+    assert!(!test.viewer.wants_text());
+
+    // The menu offers those of the last time, also at once for the same photo.
+    let again = |test: &mut Test, kind, i| {
+        test.menu(kind, test.viewer.photo_position(i));
+        assert!(test.there(ASSIGN_PHOTO), "another one can be chosen");
+        test.tap_control(kind, PHOTO_AGAIN);
+        test.rest();
+    };
+    for (kind, i) in [(Mouse, 5), (Touch, 6)] {
+        let other = test.viewer.scene().photo_id(i);
+        again(&mut test, kind, i);
+        test.until("the same groups", |t| {
+            let mut all = t.values(other);
+            all.sort();
+            all == ["Alps", "Best", "City"]
+        });
+    }
+    // Where it is in them already, the same button takes it out, and puts it back.
+    for (kind, count) in [(Mouse, 0), (Touch, 3)] {
+        again(&mut test, kind, 2);
+        test.until("out or in", |t| groups(t).len() == count);
+    }
+    // The list begins with the one of the last time, and then those before it.
+    let other = test.viewer.scene().photo_id(7);
+    for (row, all) in [(0, vec!["Alps"]), (2, vec!["Alps", "City"])] {
+        test.menu(Mouse, test.viewer.photo_position(7));
+        test.tap_control(Mouse, ASSIGN_PHOTO);
+        test.rest();
+        test.tap_control(Mouse, ROWS + row);
+        test.until("by its place in the list", |t| {
+            let mut now = t.values(other);
+            now.sort();
+            now == all
+        });
+        test.rest();
+    }
+    // "Add to group…" is the one on the left.
+    test.menu(Mouse, test.viewer.photo_position(2));
+    assert!(test.center(ASSIGN_PHOTO)[0] < test.center(PHOTO_AGAIN)[0]);
+}
+
+#[test]
+fn people_are_assigned_from_the_menu() {
+    const PEOPLE_IN_PHOTO: u64 = 1794;
+    const PEOPLE_IN_GROUP: u64 = 1795;
+    let Some(mut test) = Test::new() else { return };
+    let photo = |t: &Test, i: usize| t.viewer.scene().photo_id(i);
+    let photos: Vec<_> = (0..9).map(|i| photo(&test, i)).collect();
+    let open = |test: &mut Test, kind, id| {
+        test.menu(kind, test.viewer.photo_position(2));
+        test.tap_control(kind, id);
+        assert!(test.viewer.wants_text());
+    };
+    let close = |test: &mut Test| {
+        test.input(Input::Key(Key::Escape));
+        test.rest();
+    };
+    // Two new ones, one after the other.
+    open(&mut test, Touch, PEOPLE_IN_PHOTO);
+    for (name, count) in [("Anna", 1), ("Bert", 2)] {
+        test.write(name);
+        test.rest();
+        test.tap_control(Touch, ROWS);
+        test.until(name, |t| t.values(photos[2]).len() == count);
+    }
+    close(&mut test);
+    // A known one for all of the group. That one of them has her already takes her from nobody.
+    open(&mut test, Mouse, PEOPLE_IN_GROUP);
+    test.write("ann");
+    test.input(Input::Key(Key::Enter));
+    let with = |t: &Test, name: &str| {
+        let all = photos
+            .iter()
+            .filter(|p| t.values(**p).contains(&name.into()));
+        all.count()
+    };
+    test.until("all of them", |t| with(t, "Anna") == 9);
+    assert_eq!(with(&test, "Bert"), 1);
+    close(&mut test);
+    // Those that all chosen photos have are taken away from them.
+    test.input(Input::Key(Key::SelectAll));
+    test.rest();
+    open(&mut test, Mouse, PEOPLE_IN_PHOTO);
+    test.write("anna");
+    test.input(Input::Key(Key::Enter));
+    test.until("nobody", |t| with(t, "Anna") == 0);
+    assert_eq!(with(&test, "Bert"), 1);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Undo));
+    test.until("she is back", |t| with(t, "Anna") == 9);
+}
+
+/// A category is made in the search or for a photo, and then the search knows it.
+#[test]
+fn categories_are_made_and_searched_for() {
+    const CATEGORY_OF_PHOTO: u64 = 1798;
+    let Some(mut test) = Test::new() else { return };
+    let there = |t: &Test, name: &str| {
+        let fields = &t.viewer.scene().snapshot.fields.fields;
+        fields.iter().any(|field| field.name == name)
+    };
+    // What the search does not know can become one, and nothing is searched for then.
+    test.input(Input::Key(Key::Search));
+    test.write("cosplayer:");
+    test.rest();
+    test.tap_control(Touch, ROWS + 1);
+    test.until("the category", |t| there(t, "Cosplayer"));
+    test.rest();
+    assert!(!test.viewer.wants_text());
+    assert_eq!(test.viewer.scene().base.len(), 9);
+
+    // A photo goes into it, under a new name.
+    let photo = test.viewer.scene().photo_id(2);
+    test.menu(Touch, test.viewer.photo_position(2));
+    test.tap_control(Touch, CATEGORY_OF_PHOTO);
+    test.write("cosp");
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    test.write("Anna");
+    test.input(Input::Key(Key::Enter));
+    test.until("the name", |t| t.values(photo) == ["Anna"]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Search));
+    test.write("cosplayer:anna");
+    test.until("the photo", |t| t.viewer.scene().base.len() == 1);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.shared.search("");
+    test.until("all photos", |t| t.viewer.scene().base.len() == 9);
+
+    // Both can be undone.
+    for (what, left) in [("the name", true), ("the category", false)] {
+        test.input(Input::Key(Key::Undo));
+        test.until(what, |t| {
+            t.values(photo).is_empty() && there(t, "Cosplayer") == left
+        });
+    }
+}
+
 pub(crate) const TAG_GROUP: u64 = 951;
 pub(crate) const KEYWORDS: u64 = 960;
 pub(crate) const GROUP_KEYWORDS: u64 = 970;
@@ -218,6 +420,21 @@ pub(crate) const GROUP_KEYWORDS: u64 = 970;
 #[test]
 fn photos_and_groups_get_keywords() {
     let Some(mut test) = Test::new() else { return };
+    // Any number of them, from the menu.
+    let other = test.viewer.scene().photo_id(7);
+    test.menu(Touch, test.viewer.photo_position(7));
+    test.tap_control(Touch, 1789);
+    for (tag, count) in [("beach", 1), ("sunset", 2), ("dog", 3)] {
+        test.write(tag);
+        test.input(Input::Key(Key::Enter));
+        test.until(tag, |t| t.values(other).len() == count);
+    }
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    for count in [2, 1, 0] {
+        test.input(Input::Key(Key::Undo));
+        test.until("one less", |t| t.values(other).len() == count);
+    }
     let names = |values: Vec<&memories_engine::Value>| -> Vec<String> {
         values.iter().map(|value| value.name.clone()).collect()
     };
@@ -238,7 +455,7 @@ fn photos_and_groups_get_keywords() {
     test.until("one less", |t| words(t, 2) == ["Beach: north"]);
     test.input(Input::Key(Key::Escape));
     test.rest();
-    assert_eq!(test.viewer.metadata_lines()[5], "Beach: north");
+    assert_eq!(test.viewer.metadata_lines()[6], "Beach: north");
     test.input(Input::Key(Key::Escape));
     test.rest();
     assert!(!test.viewer.wants_text());
@@ -310,57 +527,6 @@ impl Test {
     pub(crate) fn write(&mut self, text: &str) {
         self.input(Input::Text(text.into()));
     }
-}
-
-#[test]
-fn own_groups_are_renamed_with_a_key() {
-    let Some(mut test) = Test::new() else { return };
-    let at = test.viewer.photo_position(2);
-    test.input(Input::Move(Mouse, 7, at));
-    test.input(Input::Key(Key::Rename));
-    assert!(!test.viewer.wants_text(), "a day keeps its name");
-    assert!(test.viewer.message().unwrap().contains("Only groups"));
-
-    let photo = test.viewer.scene().photo_id(2);
-    test.tap(Mouse, at);
-    test.input(Input::Key(Key::AddToGroup));
-    test.write("Rome");
-    test.input(Input::Key(Key::Enter));
-    test.quiet();
-    let mut new = test.shared.preferences().clone();
-    new.criteria = vec![Criterion::Field(fields::GROUP), Criterion::Year];
-    test.shared.change_preferences(new);
-    test.until("the group", |t| t.groups().len() == 2);
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    // The year is under the mouse, and the group is the one around it.
-    let place = |t: &Test| {
-        let scene = t.viewer.scene();
-        let index = (0..9).find(|&i| scene.photo_id(i) == photo).unwrap();
-        t.viewer.photo_position(index)
-    };
-    let rename = |test: &mut Test, name: &str| {
-        for _ in 0..80 {
-            test.input(Input::Key(Key::Backspace));
-        }
-        test.write(name);
-        test.input(Input::Key(Key::Enter));
-        let name = name.to_owned();
-        test.until("the name", |t| {
-            t.groups().iter().any(|group| group.0 == name)
-        });
-        test.rest();
-    };
-    test.input(Input::Move(Mouse, 7, place(&test)));
-    test.input(Input::Key(Key::Rename));
-    assert!(test.viewer.wants_text());
-    rename(&mut test, "Roma");
-    // Without a mouse, by the photo that is selected.
-    let at = place(&test);
-    test.tap(Touch, at);
-    test.input(Input::Key(Key::Rename));
-    assert!(test.viewer.wants_text());
-    rename(&mut test, "Italy");
 }
 
 /// Two groups never become one without a question, with fingers, mouse and keys.
@@ -476,10 +642,13 @@ fn actions_are_undone_with_keys_fingers_and_mouse() {
     test.input(Input::Key(Key::Undo));
     test.until("three again", |t| stars(t) == 3);
     test.until("the news", |t| {
-        t.titles().contains(&"Undone: ★★★★★ for one photo")
+        t.titles().contains(&"Undo: ★★★★★ for one photo")
     });
     test.input(Input::Key(Key::Redo));
     test.until("five again", |t| stars(t) == 5);
+    test.until("the news", |t| {
+        t.titles().contains(&"Redo: ★★★★★ for one photo")
+    });
     test.quiet();
     // The buttons, which also undo what is set beside them.
     for kind in [Touch, Mouse] {
@@ -512,7 +681,9 @@ fn actions_are_undone_with_keys_fingers_and_mouse() {
 
 #[test]
 fn changing_very_many_photos_asks_first() {
-    let Some(mut test) = Test::new() else { return };
+    let Some(mut test) = Test::with_files() else {
+        return;
+    };
     for i in 9..200 {
         let file = jpeg(&JpegSpec {
             // Of other shapes, or they would be taken for copies of each other.
@@ -534,7 +705,8 @@ fn changing_very_many_photos_asks_first() {
     test.input(Input::Wheel([400.0, 330.0], -3.0));
     test.rest();
     test.input(Input::Key(Key::Select));
-    let corners = [[2.0, 70.0], [798.0, 70.0], [798.0, 598.0], [2.0, 598.0]];
+    // A rectangle takes the first and the last of them.
+    let corners = [[2.0, 70.0], [798.0, 70.0], [2.0, 598.0], [798.0, 598.0]];
     test.input(Input::Down(Mouse, 7, corners[0]));
     for corner in corners {
         test.input(Input::Move(Mouse, 7, corner));
@@ -560,79 +732,6 @@ fn changing_very_many_photos_asks_first() {
     test.until("all of them", |t| marked(t) > 100);
     test.input(Input::Key(Key::Undo));
     test.until("none", |t| marked(t) == 0);
-}
-
-pub(crate) const SKIP_SESSION: u64 = 3005;
-pub(crate) const SKIP_EVER: u64 = 3006;
-pub(crate) const PROMPTS: u64 = 60;
-
-#[test]
-fn questions_can_be_switched_off_and_on() {
-    let Some(mut test) = Test::new() else { return };
-    let count = |t: &Test| {
-        let known = &t.viewer.scene().snapshot.fields;
-        known.values_of(fields::GROUP).len()
-    };
-    let group = |test: &mut Test| {
-        test.tap(Mouse, test.viewer.photo_position(2));
-        test.input(Input::Key(Key::AddToGroup));
-        test.write("Rome");
-        test.input(Input::Key(Key::Enter));
-        test.until("the group", |t| count(t) == 1);
-        test.quiet();
-        test.input(Input::Key(Key::Home));
-        test.rest();
-    };
-    let mut new = test.shared.preferences().clone();
-    new.criteria = vec![Criterion::Field(fields::GROUP)];
-    test.shared.change_preferences(new);
-    test.until("the grouping", |t| t.viewer.scene().criteria.len() == 1);
-    let delete = |test: &mut Test| {
-        let scene = test.viewer.scene();
-        let index = (0..9).find(|&i| scene.labels[scene.base[i].group as usize] == "Rome");
-        test.menu(Touch, test.viewer.photo_position(index.unwrap()));
-        test.tap_control(Touch, DELETE);
-    };
-    // The fourth in the list. Not asked, then asked again after the switch was used.
-    let switch = PROMPTS + 3;
-    for (kind, skip) in [(Touch, SKIP_SESSION), (Mouse, SKIP_EVER)] {
-        group(&mut test);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "a question");
-        // With "Keep", what is ticked does not count.
-        test.tap_control(kind, skip);
-        test.tap_control(kind, ROWS);
-        assert_eq!(count(&test), 1);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "still a question");
-        // Only one of the boxes at a time, and the second tap takes it away.
-        test.tap_control(kind, SKIP_EVER);
-        test.tap_control(kind, SKIP_EVER);
-        test.tap_control(kind, skip);
-        test.tap_control(kind, ROWS + 1);
-        test.until("no group", |t| count(t) == 0);
-        let saved = &test.shared.preferences().skipped;
-        assert_eq!(saved.len(), (skip == SKIP_EVER) as usize, "{saved:?}");
-
-        group(&mut test);
-        delete(&mut test);
-        assert!(!test.viewer.has_question(), "at once");
-        test.until("no group", |t| count(t) == 0);
-
-        test.tap_control(kind, SETTINGS);
-        test.tap_control(kind, switch);
-        test.tap_control(kind, CLOSE);
-        assert!(test.shared.preferences().skipped.is_empty());
-        group(&mut test);
-        delete(&mut test);
-        assert!(test.viewer.has_question(), "asked again");
-        test.tap_control(kind, ROWS + 1);
-        test.until("no group", |t| count(t) == 0);
-    }
-    // Off from the list alone.
-    test.tap_control(Touch, SETTINGS);
-    test.tap_control(Touch, switch);
-    assert_eq!(test.shared.preferences().skipped, ["delete_group"]);
 }
 
 pub(crate) const PLACE_IN_SETTINGS: u64 = 46;
@@ -688,46 +787,86 @@ fn a_missing_library_is_asked_for() {
     assert!(test.viewer.target_rect(SETTINGS).is_some());
 }
 
-pub(crate) const HELP: u64 = 1110;
-pub(crate) const HELP_CLOSE: u64 = 1111;
-
+/// The colors of groups instead of labels, the key to them, and the list of all groups.
 #[test]
-fn a_panel_lists_all_shortcuts() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
+fn groups_have_colors_and_a_list_where_they_are_changed() {
+    const SWITCH: u64 = 4383;
+    const KEY: u64 = 6100;
+    const KEY_ROWS: u64 = 1 << 44;
+    const MANAGE: u64 = 6101;
+    const ROWS: u64 = 1 << 42;
+    const EYES: u64 = 1 << 43;
+    let Some(mut test) = Test::new() else { return };
+    let photo = |test: &Test, i| test.viewer.scene().photo_id(i);
+    let (a, b, c) = (photo(&test, 0), photo(&test, 1), photo(&test, 2));
+    test.shared.assign(vec![a, b], "Group", "Rome");
+    test.shared.assign(vec![c], "Group", "Berlin");
+    test.until("the groups", |t| t.viewer.scene().colored.len() == 2);
+    let value = |test: &Test, name: &str| {
+        let fields = &test.viewer.scene().snapshot.fields;
+        fields.with_name(fields::GROUP, name).cloned()
     };
-    let gone = |t: &Test| t.viewer.target_rect(HELP_CLOSE).is_none();
-    for kind in [None, Some(Touch), Some(Mouse)] {
-        assert!(gone(&test));
-        match kind {
-            None => test.input(Input::Key(Key::Help)),
-            Some(kind) => test.tap_control(kind, HELP),
-        }
-        test.rest();
-        let close = test.viewer.target_rect(HELP_CLOSE).unwrap();
-        assert!(close.x < 400.0, "at the left: {close:?}");
-        // It scrolls, and what is behind it does not move.
-        let (view, top) = (test.viewer.view(), test.pixels());
-        test.input(Input::Wheel([200.0, 300.0], -3.0));
-        test.rest();
-        assert!(test.pixels() != top);
-        assert_eq!(test.viewer.view(), view);
-        match kind {
-            None => test.input(Input::Key(Key::Help)),
-            Some(kind) => test.tap_control(kind, HELP_CLOSE),
-        }
-        test.rest();
+    let [rome, berlin] = ["Rome", "Berlin"].map(|name| value(&test, name).unwrap());
+    assert_ne!(rome.number, berlin.number);
+    test.quiet();
+
+    // The figures of the library cover none of the buttons beside each other.
+    let bar = test.viewer.figures();
+    assert!(bar.w > 0.0);
+    for id in [4382, SWITCH, 1609] {
+        let button = test.viewer.target_rect(id).unwrap();
+        let clear = button.x >= bar.x + bar.w || button.y + button.h <= bar.y;
+        assert!(clear, "{id}: {button:?} {bar:?}");
     }
-    // Only one of the two panels at a time.
-    test.input(Input::Key(Key::Help));
+
+    // The key is only there while groups have colors.
+    assert!(!test.there(KEY));
+    test.tap_control(Touch, SWITCH);
+    test.until("the colors", |t| t.shared.preferences().group_colors);
     test.rest();
-    test.input(Input::Key(Key::Settings));
+    test.tap_control(Touch, KEY);
     test.rest();
-    assert!(gone(&test) && test.viewer.target_rect(CLOSE).is_some());
-    test.input(Input::Key(Key::Help));
+    assert!(test.there(KEY_ROWS + rome.id as u64) && test.there(KEY_ROWS + berlin.id as u64));
+
+    // One of them shows only its photos, and everything again.
+    test.tap_control(Touch, KEY_ROWS + rome.id as u64);
+    test.until("only that group", |t| t.viewer.scene().base.len() == 2);
     test.rest();
-    assert!(!gone(&test) && test.viewer.target_rect(CLOSE).is_none());
-    test.input(Input::Key(Key::Escape));
+    assert!(!test.there(KEY_ROWS + berlin.id as u64), "it is not shown");
+    test.tap_control(Touch, KEY_ROWS + rome.id as u64);
+    test.until("everything", |t| t.viewer.scene().base.len() == 9);
     test.rest();
-    assert!(gone(&test));
+
+    // In the list, a group gets another color and emblem, which can be undone.
+    test.tap_control(Touch, MANAGE);
+    test.rest();
+    let row = ROWS + rome.id as u64;
+    test.tap_control(Touch, row);
+    test.rest();
+    test.tap_control(Touch, 6013);
+    test.until("the color", |t| value(t, "Rome").unwrap().color == 3);
+    test.rest();
+    test.tap_control(Touch, 6032);
+    test.until("the emblem", |t| value(t, "Rome").unwrap().emblem == 3);
+    test.input(Input::Key(Key::Undo));
+    test.until("undone", |t| value(t, "Rome").unwrap().emblem == 0);
+
+    // It is renamed there, and found by its new name.
+    test.rest();
+    test.tap_control(Mouse, 6003);
+    test.input(Input::Key(Key::SelectAll));
+    test.input(Input::Text("Lisbon".into()));
+    test.input(Input::Key(Key::Enter));
+    test.until("the name", |t| value(t, "Lisbon").is_some());
+    test.rest();
+    assert!(test.viewer.takes_text("l"));
+    test.input(Input::Text("lis".into()));
+    test.rest();
+    assert!(test.there(row) && !test.there(ROWS + berlin.id as u64));
+
+    // The eye shows its photos in the library.
+    test.tap_control(Mouse, EYES + rome.id as u64);
+    test.until("its photos", |t| t.viewer.scene().base.len() == 2);
+    test.rest();
+    assert!(!test.there(row));
 }

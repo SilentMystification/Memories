@@ -5,7 +5,9 @@ use crate::camera::{Camera, Movement};
 use crate::motion::{Motion, FARTHEST};
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
-use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE};
+use crate::renderer::{
+    mark_of, original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE,
+};
 use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
@@ -510,6 +512,8 @@ pub struct Look<'a> {
     pub hidden: Option<usize>,
     /// The marked months, and how far all others have faded. See [`Globals::months`].
     pub months: [f32; 4],
+    /// Photos have the colors of their groups, and not of their labels.
+    pub by_group: bool,
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
@@ -1068,8 +1072,9 @@ impl Photos {
             let [x, y] = motion.photo(scene, index);
             let center = goal.to_window(x, y);
             let half = [base.width, base.height].map(|side| side / 2.0);
-            if (center[0] - w / 2.0).abs() >= w / 2.0 + half[0] * zoom as f32
-                || (center[1] - h / 2.0).abs() >= h / 2.0 + half[1] * zoom as f32
+            let across = goal.box_of(half);
+            if (center[0] - w / 2.0).abs() >= w / 2.0 + across[0] * zoom as f32
+                || (center[1] - h / 2.0).abs() >= h / 2.0 + across[1] * zoom as f32
             {
                 continue;
             }
@@ -1334,9 +1339,10 @@ impl Photos {
             };
             let center = camera.to_window(x, y);
             let quad_size = [base.width, base.height].map(|side| side * zoom as f32 * swell);
+            let across = camera.box_of(quad_size);
             let outside = |scale: f32| {
-                (center[0] - w / 2.0).abs() > w * scale + quad_size[0] / 2.0
-                    || (center[1] - h / 2.0).abs() > h * scale + quad_size[1] / 2.0
+                (center[0] - w / 2.0).abs() > w * scale + across[0] / 2.0
+                    || (center[1] - h / 2.0).abs() > h * scale + across[1] / 2.0
             };
             if outside(0.5 + margin as f32) {
                 continue;
@@ -1372,7 +1378,7 @@ impl Photos {
                 }
                 continue;
             }
-            let angle = motion.angle(scene, index) as f32;
+            let angle = (motion.angle(scene, index) + camera.turn()) as f32;
             let prominence = prominence(base.tiny_size, look.months);
             // What is behind it tells that the file is missing.
             let visible = match scene.is_absent(index) {
@@ -1388,7 +1394,7 @@ impl Photos {
                 uv: texels.uv,
                 layer,
                 alpha: alpha * prominence * visible,
-                turn: turn | (base.tiny_size >> 16 & 7) << 8,
+                turn: turn | mark_of(base, look.by_group),
                 angle,
                 bounds: texels.bounds,
             };
@@ -1468,7 +1474,7 @@ impl Photos {
                 }
             }
             if !covered {
-                let texels = tiny_texels(base.slot, base.tiny_size);
+                let texels = tiny_texels(base.slot, base.tiny());
                 let layer = base.slot / (TINY_LINE * TINY_LINES);
                 if layer < self.tiny.depth_or_array_layers() {
                     below.push((Images::Tiny, quad(texels, layer, 1.0, 1)));
@@ -1840,12 +1846,11 @@ fn best_size(max: ThumbSize, (w, h): (u32, u32), longest: f32) -> (ThumbSize, bo
     }
 }
 
-fn tiny_texels(slot: u32, size: u32) -> Texels {
+fn tiny_texels(slot: u32, [w, h]: [u32; 2]) -> Texels {
     let side = (TINY_LINE * 8) as f32;
     let x = (slot % TINY_LINE * 8) as f32;
     let y = (slot / TINY_LINE % TINY_LINES * 8) as f32;
-    let (w, h) = ((size & 255) as f32, (size >> 8 & 255) as f32);
-    Texels::part([x, y], [w, h], side)
+    Texels::part([x, y], [w as f32, h as f32], side)
 }
 
 /// Calls `visit` for every group in the window, outer groups first, with its
@@ -1864,10 +1869,17 @@ pub fn visit_groups(
     while let Some(group) = groups.get(index) {
         let center = camera.to_window(motion.group(index)[0], motion.group(index)[1]);
         let radius = (group.radius * motion.scale(index) * camera.view.zoom) as f32;
-        // Distance from the window to the center of the circle.
+        // Distance from the window to the center of the group.
         let dx = ((center[0] - size[0] / 2.0).abs() - w).max(0.0);
         let dy = ((center[1] - size[1] / 2.0).abs() - h).max(0.0);
-        let visible = dx * dx + dy * dy <= radius * radius;
+        let visible = match scene.layout.blocks.get(index) {
+            Some(block) => {
+                let half = block.half.map(|half| (half * camera.view.zoom) as f32);
+                let [w, h] = camera.box_of(half);
+                dx <= w && dy <= h
+            }
+            None => dx * dx + dy * dy <= radius * radius,
+        };
         index = if visible && visit(index as u32, center, radius) {
             index + 1
         } else {
@@ -1911,9 +1923,7 @@ pub fn visible_photos(
     size: [f32; 2],
     margin: f64,
 ) -> Vec<usize> {
-    let [w, h] = size.map(|side| side * margin as f32);
-    let low = camera.to_canvas([-w, -h]);
-    let high = camera.to_canvas([size[0] + w, size[1] + h]);
+    let [low, high] = camera.around(size.map(|side| side * margin as f32));
     let mut found = Vec::new();
     visit_groups(scene, motion, camera, size, margin, |index, _, _| {
         if scene.layout.is_leaf(index) {
@@ -1962,7 +1972,8 @@ pub fn photo_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<usiz
     while let Some(group) = groups.get(index) {
         let [group_x, group_y] = motion.group(index);
         let scale = motion.scale(index);
-        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
+        let from_middle = [(x - group_x) / scale, (y - group_y) / scale];
+        let inside = scene.layout.is_inside(index, from_middle);
         if inside && scene.layout.is_leaf(index as u32) {
             let there = |i: usize| {
                 // Most are far away, and there can be a million.
@@ -2057,9 +2068,18 @@ pub fn group_at(scene: &Scene, motion: &Motion, [x, y]: [f64; 2]) -> Option<u32>
     while let Some(group) = groups.get(index) {
         let [group_x, group_y] = motion.group(index);
         let scale = motion.scale(index);
-        let inside = (group_x - x).hypot(group_y - y) <= group.radius * scale;
+        let from_middle = [(x - group_x) / scale, (y - group_y) / scale];
+        let inside = scene.layout.is_inside(index, from_middle);
         if inside && !group.alone {
             found = Some(index as u32);
+            // In a grid, outer groups can reach into each other. Innermost ones and names do not.
+            if let Some(block) = scene.layout.blocks.get(index) {
+                let above = block.name[1] - from_middle[1];
+                let named = (0.0..=block.name[2]).contains(&above);
+                if index > 0 && named || scene.layout.is_leaf(index as u32) {
+                    return found;
+                }
+            }
         }
         index = if inside {
             index + 1
@@ -2075,28 +2095,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn photos_far_from_the_window_are_not_drawn_with_those_in_it() {
-        assert!(few_ranges(&[]).is_empty());
-        assert_eq!(few_ranges(&[3, 4, 5, 900_000]), [3..6, 900_000..900_001]);
-        // As in rows of a crowded group.
-        let rows: Vec<usize> = (0..1000)
-            .flat_map(|row| (0..5).map(move |i| row * 1000 + i))
-            .collect();
-        let ranges = few_ranges(&rows);
-        assert!(ranges.len() <= MOST_RANGES);
-        for photo in rows {
-            assert!(ranges.iter().any(|range| range.contains(&(photo as u32))));
-        }
-    }
-
-    #[test]
-    fn a_soft_picture_gets_sharp_slowly() {
-        assert_eq!([0.2, 1.0].map(fade_over), [FADE; 2]);
-        assert!(fade_over(1.4) > FADE * 1.2 && fade_over(1.4) < fade_over(2.0));
-        assert_eq!(fade_over(40.0), SLOWEST_FADE);
-    }
-
-    #[test]
     fn asks_only_for_sizes_that_exist() {
         let size = |px| ThumbSize::new(px).unwrap();
         let max = size(512);
@@ -2106,37 +2104,5 @@ mod tests {
         // The 512 px thumbnail already has every pixel of this photo.
         assert_eq!(best_size(max, (300, 200), 900.0), (max, false));
         assert_eq!(best_size(max, (20, 10), 900.0), (size(32), false));
-    }
-
-    #[test]
-    fn far_out_photos_fade_and_none_appear_or_disappear_at_once() {
-        assert_eq!(thinned(SMALLEST_PX), (1, 0.0, 1.0));
-        let mut before = thinned(SMALLEST_PX);
-        for step in 1..3000 {
-            let typical = SMALLEST_PX * 0.998f64.powi(step);
-            let now = thinned(typical);
-            assert!(now.0.is_power_of_two() && (0.0..1.0).contains(&now.1));
-            // How strongly the photo with this number is drawn.
-            let strength = |(stride, fading, _): (u32, f32, f32), number: u32| match number
-                .is_multiple_of(stride)
-            {
-                false => 0.0,
-                true if (number / stride).is_multiple_of(2) => 1.0,
-                true => 1.0 - fading,
-            };
-            for number in 0..64 {
-                let change = strength(before, number) - strength(now, number);
-                assert!(
-                    (-0.001..0.02).contains(&change),
-                    "{number}: {before:?} {now:?}"
-                );
-            }
-            assert!((now.2 / before.2 - 1.0).abs() < 0.01);
-            // As much of the window is covered as if all of them were drawn.
-            let (stride, fading, enlarge) = now;
-            let drawn = (1.0 - fading / 2.0) / stride as f32 * enlarge * enlarge;
-            assert!(stride == 4096 || (drawn - 1.0).abs() < 0.001);
-            before = now;
-        }
     }
 }

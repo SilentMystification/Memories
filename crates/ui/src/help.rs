@@ -24,6 +24,9 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl 0"], "Fill the window with a photo"),
             (&["Drag", "Arrows"], "Move"),
             (&["Home"], "Show everything"),
+            (&["V"], "Grid or cloud"),
+            (&["H"], "Colors of labels or groups"),
+            (&["Alt drag"], "Turn the view, as two fingers do"),
             (&["Esc"], "Back out, close what is open"),
             (&["F", "F11"], "Full screen"),
         ],
@@ -49,6 +52,10 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Enter"], "Open it in the whole window"),
             (&["←", "→"], "Next photo while one is open"),
             (&["Right click", "M"], "Menu"),
+            (
+                &["Middle drag"],
+                "Move the view, also while you choose photos",
+            ),
             (&["0 to 5"], "Stars"),
             (&["6 to 9"], "Color"),
             (&["P"], "Pick, and on to the next one"),
@@ -56,8 +63,8 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["E"], "3D picture: left, right, 3D"),
             (&["Shift ←", "Shift →"], "Tilt it in 3D"),
             (&["Space"], "Play or pause a video"),
-            (&["K"], "Keywords"),
-            (&["G"], "Add to a group"),
+            (&["K"], "Tags"),
+            (&["G"], "Add to a group, with Ctrl to several"),
             (&["F2"], "Rename a group you made"),
         ],
     ),
@@ -69,7 +76,7 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Shift click"], "Choose all from the last one to this one"),
             (&["Shift drag"], "Add photos"),
             (&["Ctrl drag"], "Take photos away"),
-            (&["Ctrl A"], "Choose all"),
+            (&["Ctrl A"], "Choose all, also of a text"),
             (&["Ctrl Shift I"], "Choose the others instead"),
             (&["Esc"], "Choose none"),
         ],
@@ -158,11 +165,15 @@ pub const SHORTCUTS: [(&str, Rows); 11] = [
             (&["Ctrl I"], "Import a folder"),
             (&["O"], "Show a folder where it is"),
             (&["F7"], "People, with Facial Recognition"),
+            (&["F9"], "All groups"),
+            (&["J"], "Trips"),
             (&["Ctrl R"], "Look for new and changed files"),
             (&["Ctrl Tab"], "Next tab"),
             (&["Ctrl W"], "Close the tab"),
             (&["F3"], "Debug overlay"),
-            (&["Shift F4"], "Record the speed, and save it"),
+            (&["F4"], "A random photo"),
+            (&["Shift F4"], "Back to the random photo before"),
+            (&["Shift F3"], "Record the speed, and save it"),
         ],
     ),
 ];
@@ -229,7 +240,14 @@ impl Help {
                 }
                 // Below each other, whatever the keys are, as far as they allow it.
                 let at = (left + 150.0 * s).max(x + 5.0 * s);
-                ui.label(what, at, middle, (left + width - at).max(1.0), 14.0, 0.95);
+                let room = (left + width - at).max(1.0);
+                if ui.text.width(what, 14.0 * s) > room {
+                    // On a line of its own in a narrow window.
+                    y += 0.8 * ROW * s;
+                    ui.label(what, left, middle + 0.8 * ROW * s, width, 14.0, 0.95);
+                } else {
+                    ui.label(what, at, middle, room, 14.0, 0.95);
+                }
                 y += ROW * s;
             }
         }

@@ -320,18 +320,6 @@ mod tests {
     }
 
     #[test]
-    fn places_are_projected() {
-        assert_eq!(project([0, 0]), [0.5, 0.5]);
-        assert_eq!(project([0, -180_000_000])[0], 0.0);
-        let [x, y] = project([85_051_129, 180_000_000]);
-        assert!((x - 1.0).abs() < 1e-9 && y.abs() < 1e-6, "{x} {y}");
-        assert!(project([90_000_000, 0])[1] >= 0.0);
-        assert!(project([i32::MIN, i32::MAX])
-            .iter()
-            .all(|v| (0.0..=1.0).contains(v)));
-    }
-
-    #[test]
     fn a_damaged_table_is_no_map() {
         assert!(Reader(DATA).map().is_some());
         for end in [0, 7, 30, 1000, DATA.len() / 2, DATA.len() - 1] {

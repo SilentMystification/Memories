@@ -250,7 +250,18 @@ impl Gpu {
     /// Best GPU for a test, or `None` after saying that the test is skipped.
     /// With `MEMORIES_REQUIRE_GPU` set, a missing GPU fails the test instead.
     pub fn for_test() -> Option<Self> {
-        let gpu = Self::all().into_iter().next();
+        // Asking the drivers is slow, and so is opening cards that nobody needs.
+        static BEST: OnceLock<Option<(wgpu::Adapter, String)>> = OnceLock::new();
+        let best = BEST.get_or_init(|| {
+            let mut all = Self::find(Self::instance()).into_iter();
+            all.find_map(|found| {
+                let gpu = Self::first_of(found.adapters, &found.card.key)?;
+                Some((gpu.adapter, gpu.key))
+            })
+        });
+        let gpu = best
+            .as_ref()
+            .and_then(|(adapter, key)| Self::open(adapter.clone(), key).ok());
         match &gpu {
             Some(gpu) => eprintln!("GPU test on {} ({:?})", gpu.info.name, gpu.info.backend),
             None if std::env::var_os("MEMORIES_REQUIRE_GPU").is_some() => {
@@ -259,6 +270,31 @@ impl Gpu {
             None => eprintln!("SKIPPED: no GPU, so this shader is not verified here"),
         }
         gpu
+    }
+
+    /// For tests that do not look at pixels: checks everything that is asked of it, and draws
+    /// nothing. Needs no driver, and any number of them can work side by side.
+    #[cfg(feature = "pretend")]
+    pub fn pretend() -> Option<Self> {
+        static ONLY: OnceLock<Option<wgpu::Adapter>> = OnceLock::new();
+        let adapter = ONLY.get_or_init(|| {
+            let mut wanted = wgpu::InstanceDescriptor::new_without_display_handle();
+            wanted.backends = wgpu::Backends::NOOP;
+            wanted.backend_options.noop = wgpu::NoopBackendOptions {
+                enable: true,
+                // Like a usual card, not one without limits.
+                limits: Some(wgpu::Limits {
+                    max_texture_dimension_2d: 16_384,
+                    ..Default::default()
+                }),
+                features: Some(wgpu::Features::TEXTURE_COMPRESSION_BC),
+                ..Default::default()
+            };
+            let instance = wgpu::Instance::new(wanted);
+            let all = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::NOOP));
+            all.into_iter().next()
+        });
+        Self::open(adapter.clone()?, "pretend").ok()
     }
 
     /// Copies a buffer back and waits. For tests and tools: it stalls.

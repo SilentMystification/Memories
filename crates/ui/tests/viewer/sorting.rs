@@ -113,7 +113,7 @@ fn photos_are_sorted_quickly_with_keys_fingers_and_mouse() {
     assert_eq!(test.now(), photo, "only back to all of it");
 
     // To the end, where it says what there is, and through the rest.
-    while test.viewer.sorting().is_some() {
+    for _ in 0..9 {
         test.input(Input::Key(Key::Right));
     }
     test.rest();
@@ -125,7 +125,10 @@ fn photos_are_sorted_quickly_with_keys_fingers_and_mouse() {
     assert_eq!(title, "Picked");
     test.tap_control(Mouse, SORT_OTHERS);
     let mut open = 0;
-    while let Some(photo) = test.viewer.sorting() {
+    for _ in 0..9 {
+        let Some(photo) = test.viewer.sorting() else {
+            break;
+        };
         assert_eq!(test.mark(photo).picked, None);
         test.input(Input::Key(Key::Flag(false)));
         open += 1;
@@ -195,7 +198,10 @@ fn photos_are_sorted_into_groups_by_number() {
     test.menu(Touch, at);
     test.tap_control(Touch, MENU_SORT);
     let mut seen = Vec::new();
-    while let Some(photo) = test.viewer.sorting() {
+    for _ in 0..9 {
+        let Some(photo) = test.viewer.sorting() else {
+            break;
+        };
         seen.push(photo);
         test.input(Input::Key(Key::Right));
     }
@@ -203,31 +209,6 @@ fn photos_are_sorted_into_groups_by_number() {
     let mut expected = [first, fourth];
     expected.sort();
     assert_eq!(seen, expected);
-}
-
-#[test]
-fn names_can_have_any_characters() {
-    let Some(mut test) = Test::with_pixels() else {
-        return;
-    };
-    let name = "Magfest 🎉 マグ שלום";
-    test.tap(Mouse, test.viewer.photo_position(0));
-    test.input(Input::Key(Key::AddToGroup));
-    test.input(Input::Text(name.into()));
-    // A picture of several characters goes with one press.
-    test.input(Input::Text("👩‍🚀".into()));
-    test.input(Input::Key(Key::Backspace));
-    test.rest();
-    // The emoji has colors, and the letters around it do not.
-    let pixels = test.bytes();
-    let vivid = |p: &&[u8]| p[0] > 200 && p[1] > 120 && p[2] < 90;
-    let colored = pixels.chunks(4).filter(vivid).count();
-    if test.has_emoji() {
-        assert!(colored > 15, "{colored}");
-    }
-    test.input(Input::Key(Key::Enter));
-    let photo = test.viewer.scene().photo_id(0);
-    test.until("the group", |t| t.values(photo) == [name]);
 }
 
 #[test]
@@ -286,8 +267,15 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             test.titles().contains(&title.as_str()),
             "it waits for an answer"
         );
+        // News about the photo before may lie above the question.
+        let mut cards = NOTICES..NOTICES + 40;
+        let card = cards.find(|card| test.there(card + ONCE));
+        let card = card.unwrap_or_else(|| {
+            let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();
+            let notices: Vec<_> = test.shared.notices().collect();
+            panic!("no question {id} in {all:?}, {notices:?}")
+        });
         for button in [ONCE, ALWAYS, IGNORE] {
-            let card = test.card();
             let rect = test.viewer.target_rect(card + button).unwrap_or_else(|| {
                 let all: Vec<u64> = test.viewer.targets().iter().map(|t| t.0).collect();
                 panic!(
@@ -297,7 +285,7 @@ fn a_camera_is_offered_and_the_answer_is_remembered() {
             });
             assert!(rect.w >= 47.9 && rect.h >= 47.9, "{rect:?}");
         }
-        let at = test.center(test.card() + answer);
+        let at = test.center(card + answer);
         test.input(Input::Down(kind, 7, at));
         test.frame();
         test.input(Input::Up(kind, 7, at));

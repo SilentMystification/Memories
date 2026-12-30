@@ -14,8 +14,8 @@ This app will **NEVER** submit anything to the internet.
 
 It will **NEVER** harvest any data from you and anything that is put into this application will never leave the machine it's running on.
 
-I have done everything in my power to minimize any web interaction. The two exceptions to this are both opt in:
+I have done everything in my power to minimize any web interaction. The two exceptions to this are:
 
-Automatic Updater - To download the latest release of the application
+Automatic Updater - To look for and download the latest release of the application. You can switch it off in the settings.
 
-Facial Recognition and Reading Text **DOWNLOAD ONLY** - The models run entirely locally and do not submit anything to the internet. But they are too large to reasonably include with every release so they can be downloaded and updated from within the application.
+Facial Recognition and Reading Text **DOWNLOAD ONLY** - Opt in. The models run entirely locally and do not submit anything to the internet. But they are too large to reasonably include with every release so they can be downloaded and updated from within the application.

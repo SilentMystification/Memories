@@ -9,6 +9,7 @@ use crate::icons::Icon;
 use crate::menu::marks;
 use crate::panel::criterion_name;
 use crate::picker::{Answer, Picker};
+use crate::terms::is_either;
 use crate::theme::{alpha, LABELS};
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
@@ -38,6 +39,12 @@ const FLAGS: Id = crate::widgets::Id(1150);
 const ON_THIS_DAY: Id = crate::widgets::Id(1650);
 const CLOSE: Id = crate::widgets::Id(1155);
 const CLEAR: Id = crate::widgets::Id(1156);
+const COPY: Id = crate::widgets::Id(1157);
+const PASTE: Id = crate::widgets::Id(1158);
+/// Two buttons, where there is room for one column only.
+const TABS: Id = crate::widgets::Id(1163);
+/// The program cannot use the clipboard there yet.
+const CLIPBOARD: bool = !cfg!(target_os = "ios");
 
 /// Words that say whether a photo was picked or rejected, or has no stars.
 const FLAG_WORDS: [(&str, &str); 3] = [
@@ -56,13 +63,21 @@ pub enum Find {
     /// Search for this instead.
     Text(String),
     Answer(Answer),
+    /// Copy the search, or put a copied one there.
+    Copy,
+    Paste,
 }
 
 #[derive(Default)]
 pub struct Finder {
     pub drawer: Drawer,
+    /// Where there is one column only: whether that has the groups and what to show only, and
+    /// not the suggestions.
+    pub filtering: bool,
     /// Where it was drawn.
     area: Rect,
+    /// Where the scrolled part of it begins.
+    top: f32,
     /// Height of everything in it.
     content: f32,
 }
@@ -87,9 +102,7 @@ fn has(text: &str, word: &str) -> bool {
 pub(crate) fn with_word(text: &str, old: impl Fn(&str) -> bool, new: Option<&str>) -> String {
     let kept: Vec<&str> = text.split_whitespace().filter(|word| !old(word)).collect();
     // The new word is for all of what is there, not only for the last part.
-    let alternatives = kept
-        .iter()
-        .any(|word| word.eq_ignore_ascii_case("or") || word.ends_with(','));
+    let alternatives = kept.iter().any(|word| is_either(word));
     let mut out = kept.join(" ");
     if let Some(new) = new {
         if alternatives && !is_bracketed(&out) {
@@ -119,7 +132,7 @@ fn is_bracketed(text: &str) -> bool {
         }
     }
     let mut words = outside.split_whitespace();
-    !words.any(|word| word.eq_ignore_ascii_case("or") || word.ends_with(','))
+    !words.any(is_either)
 }
 
 /// One column.
@@ -147,8 +160,8 @@ impl Finder {
     /// Scrolls so that the control with the keyboard focus is visible.
     pub fn reveal(&mut self, target: Rect, scale: f32) {
         let end = self.area.y + self.area.h - (TARGET + 2.0 * GAP) * scale;
-        if target.y < self.area.y {
-            self.drawer.scroll_by(target.y - self.area.y);
+        if target.y < self.top {
+            self.drawer.scroll_by(target.y - self.top);
         } else if target.y + target.h > end {
             self.drawer.scroll_by(target.y + target.h - end);
         }
@@ -185,6 +198,8 @@ impl Finder {
             false => inside.w,
         };
         let width = (WIDTH * s).min(most).min(inside.w);
+        let inner = width - 2.0 * padding;
+        let two = inner >= WIDE * s;
         let bar = target + gap;
         let first = 420.0 * s;
         let content = if self.content > 0.0 {
@@ -192,7 +207,12 @@ impl Finder {
         } else {
             first
         };
-        let height = (content + bar).min(HIGHEST * inside.h).max(bar + target);
+        let height = match two {
+            true => content + bar,
+            // It stays as high as it is when the other one of its two parts is shown.
+            false => HIGHEST * inside.h,
+        };
+        let height = height.min(HIGHEST * inside.h).max(bar + target);
         let height = height.min(inside.h);
         let hidden = (1.0 - shown) * (height + inside.y);
         let area = Rect::new(
@@ -203,27 +223,69 @@ impl Finder {
         );
         self.area = area;
         ui.surface(area, 16.0);
-        let view = Rect::new(area.x, area.y, area.w, height - bar);
-        ui.clip(Some(view));
-        let top = self.drawer.start(area.y);
-        let inner = width - 2.0 * padding;
-        let two = inner >= WIDE * s;
         let half = (inner - 2.0 * padding) / 2.0;
         let mut find = None;
+        let mut picker = picker;
+        // Above what is scrolled, so that the way to the other part is always there.
+        let mut head = 0.0;
+        if !two {
+            let left = area.x + padding;
+            let mut y = area.y + gap;
+            if let Some(picker) = &mut picker {
+                if picker.draw_field(ui, Rect::new(left, y, inner, target)) {
+                    self.filtering = false;
+                }
+                y += target + gap;
+            }
+            let wide = (inner - gap) / 2.0;
+            for (i, name) in ["Suggestions", "Filter and group"].into_iter().enumerate() {
+                let rect = Rect::new(left + i as f32 * (wide + gap), y, wide, target);
+                let front = self.filtering == (i == 1);
+                if ui.button(TABS + i as u64, rect, None, name, front) {
+                    self.filtering = i == 1;
+                }
+            }
+            head = y + target - area.y;
+        }
+        let view = Rect::new(
+            area.x,
+            area.y + head,
+            area.w,
+            (height - bar - head).max(0.0),
+        );
+        self.top = view.y;
+        ui.clip(Some(view));
+        let top = self.drawer.start(view.y);
 
         let mut column = Column {
             left: area.x + padding,
             width: if two { half } else { inner },
             y: top + gap,
         };
+        let mut lowest = column.y;
         if let Some(picker) = picker {
             let known = &snapshot.fields;
-            let (answer, end) = picker.draw_search(ui, column.left, column.y, column.width, known);
-            find = answer.map(Find::Answer);
-            column.y = end;
+            // It has all of the height and stays where it is, and only its suggestions are
+            // scrolled. Where not even a few of them fit, all moves together.
+            let field = if two { 0.0 } else { target + gap };
+            let least = picker.least_height(column.width, s) - field;
+            let stays = view.h - gap >= least;
+            let height = (view.h - gap).max(least);
+            let y = if stays { view.y + gap } else { column.y };
+            let at = [column.left, y, column.width];
+            if two || !self.filtering {
+                let (answer, end) = match two {
+                    true => picker.draw_search(ui, at, height, view, known),
+                    false => picker.draw_suggestions(ui, at, height, view, known),
+                };
+                find = answer.map(Find::Answer);
+                // For the height of the window.
+                lowest = if stays { top + gap + least } else { end };
+            } else {
+                picker.hide_suggestions();
+            }
         }
         // The groups and what to show only are beside it, if there is room.
-        let mut lowest = column.y;
         if two {
             column = Column {
                 left: area.x + padding + half + 2.0 * padding,
@@ -231,9 +293,11 @@ impl Finder {
                 y: top,
             };
         }
-        find = find.or(grouping(ui, &mut column, preferences, snapshot));
-        find = find.or(filters(ui, &mut column, text, snapshot));
-        lowest = lowest.max(column.y);
+        if two || self.filtering {
+            find = find.or(grouping(ui, &mut column, preferences, snapshot));
+            find = find.or(filters(ui, &mut column, text, snapshot));
+            lowest = lowest.max(column.y);
+        }
         self.content = lowest - top;
         self.drawer.end(lowest, view.y + view.h);
         ui.clip(None);
@@ -253,6 +317,21 @@ impl Finder {
             let clear = Rect::new(area.x + padding, y, wide, target);
             if ui.button(CLEAR, clear, None, "Show all", false) {
                 find = Some(Find::Text(String::new()));
+            }
+        }
+        // At the right, for those without a keyboard.
+        if CLIPBOARD && room >= 2.0 * target + gap {
+            let paste = Rect::new(area.x + area.w - padding - target, y, target, target);
+            let copy = Rect::new(paste.x - gap - target, y, target, target);
+            let named = ui.called("Paste a search");
+            if named.plain_button(PASTE, paste, Icon::Paste) {
+                find = Some(Find::Paste);
+            }
+            if !text.trim().is_empty() {
+                let named = ui.called("Copy this search");
+                if named.plain_button(COPY, copy, Icon::Copy) {
+                    find = Some(Find::Copy);
+                }
             }
         }
         ui.inert = false;
@@ -296,17 +375,19 @@ fn filters(ui: &mut Widgets, column: &mut Column, text: &str, snapshot: &Snapsho
         .map(|value| format!("{COLOR}{}", value.name.to_lowercase()))
         .collect();
     if !words.is_empty() {
+        // Both ways to write it are the same.
+        let usual = text.replace("colour:", COLOR);
         let rect = row(column);
         let tapped = marks(ui, COLORS, rect, rect, |ui, n, at| {
-            let on = words.get(n).is_some_and(|word| has(text, word));
+            let on = words.get(n).is_some_and(|word| has(&usual, word));
             let line = if on { 3.0 * s } else { 0.0 };
             let ink = ui.theme.ink;
             ui.shapes.circle(at, 12.0 * s, LABELS[n], line, ink);
         });
         if let Some(word) = tapped.and_then(|n| words.get(n)) {
-            let new = (!has(text, word)).then_some(word.as_str());
+            let new = (!has(&usual, word)).then_some(word.as_str());
             let old = |word: &str| word.to_lowercase().starts_with(COLOR);
-            find = Some(Find::Text(with_word(text, old, new)));
+            find = Some(Find::Text(with_word(&usual, old, new)));
         }
         column.y += target + gap;
     }

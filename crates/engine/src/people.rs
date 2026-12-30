@@ -6,7 +6,7 @@ use memories_codec::image::Image;
 use memories_core::PhotoId;
 use memories_faces::who::{guess, packed, Guesses, One};
 use memories_faces::{upright, Cards, Describer, Finder, Model, Picture, Sface, YuNet, SIDE};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -123,6 +123,33 @@ pub struct PeopleGuess {
     pub looked: u32,
 }
 
+/// Faces that can only be one person: the user has said who is in the photo, and all others of
+/// these people and faces are known.
+fn likely(faces: &BTreeMap<u32, Face>, fields: &Fields, people: &People) -> HashMap<u32, u32> {
+    let mut open: HashMap<PhotoId, Vec<u32>> = HashMap::new();
+    let mut named: HashSet<(PhotoId, u32)> = HashSet::new();
+    for (id, face) in faces.iter().filter(|(_, face)| !face.told.ignored) {
+        match people.of(face) {
+            Some(person) => drop(named.insert((face.photo, person))),
+            None => open.entry(face.photo).or_default().push(*id),
+        }
+    }
+    let mut missing: HashMap<PhotoId, Vec<u32>> = HashMap::new();
+    let field = fields.fields.iter().find(|field| field.name == PERSON);
+    for value in field.map_or(Vec::new(), |field| fields.values_of(field.id)) {
+        for photo in value.photos.iter() {
+            if open.contains_key(photo) && !named.contains(&(*photo, value.id)) {
+                missing.entry(*photo).or_default().push(value.id);
+            }
+        }
+    }
+    let one = |(photo, who): (PhotoId, Vec<u32>)| match (&open[&photo][..], &who[..]) {
+        ([face], [person]) => Some((*face, *person)),
+        _ => None,
+    };
+    missing.into_iter().filter_map(one).collect()
+}
+
 pub(crate) fn guess_people(
     eyes: &Eyes,
     faces: &BTreeMap<u32, Face>,
@@ -131,6 +158,7 @@ pub(crate) fn guess_people(
 ) -> Option<Guesses> {
     let numbers = eyes.numbers.all().ok()?;
     let people = People::new(fields);
+    let likely = likely(faces, fields, &people);
     let mut all = Vec::with_capacity(faces.len());
     for (id, face) in faces.iter().filter(|(_, face)| !face.told.ignored) {
         let Some(numbers) = numbers.get(id) else {
@@ -140,6 +168,7 @@ pub(crate) fn guess_people(
             face: *id,
             numbers,
             person: people.of(face),
+            likely: likely.get(id).copied(),
             not: face
                 .told
                 .not
@@ -255,4 +284,71 @@ pub enum FaceModelNews {
     /// It has to be downloaded first.
     Missing,
     Failed(String),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use memories_catalog::{Field, Value};
+
+    /// Only a face that can be nobody else is taken for the one who was assigned.
+    #[test]
+    fn who_is_in_a_photo_says_whose_face_it_is() {
+        let face = |photo, person| Face {
+            photo: PhotoId(photo),
+            told: FaceTold {
+                person,
+                ..FaceTold::default()
+            },
+            found: FoundFace {
+                rect: [0; 4],
+                sure: 0,
+            },
+        };
+        let ignored = |photo| {
+            let mut face = face(photo, None);
+            face.told.ignored = true;
+            face
+        };
+        let value = |id, photos: &[u64]| Value {
+            id,
+            field: 4,
+            name: format!("Person {id}"),
+            photos: Arc::new(photos.iter().map(|id| PhotoId(*id)).collect()),
+            things: Default::default(),
+            color: 0,
+            number: 0,
+            emblem: 0,
+            trip: None,
+            unions: Default::default(),
+        };
+        let fields = Fields {
+            fields: vec![Field {
+                id: 4,
+                name: PERSON.into(),
+                exclusive: false,
+            }],
+            // Anna is in all of them, and Bert in the third.
+            values: vec![value(1, &[1, 2, 3, 4, 6]), value(2, &[3])],
+        };
+        let faces = [
+            (10, face(1, None)),
+            // Two faces, and nobody knows which of them is hers.
+            (20, face(2, None)),
+            (21, face(2, None)),
+            // Bert is known, so the other one is Anna.
+            (30, face(3, Some(2))),
+            (31, face(3, None)),
+            // She is known, so the other one is somebody else.
+            (40, face(4, Some(1))),
+            (41, face(4, None)),
+            // Nobody was assigned.
+            (50, face(5, None)),
+            (60, face(6, None)),
+            (61, ignored(6)),
+        ];
+        let people = People::new(&fields);
+        let found = likely(&faces.into(), &fields, &people);
+        assert_eq!(found, [(10, 1), (31, 1), (60, 1)].into());
+    }
 }

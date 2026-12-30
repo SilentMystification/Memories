@@ -1,6 +1,7 @@
 //! Texts about photos: notes of the user, and captions that other programs have written into
 //! the files. Nothing of it is ever written into a file.
 
+use crate::writer::change;
 use crate::{Catalog, Columns, Error, Reply};
 use memories_core::PhotoId;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -14,10 +15,11 @@ pub type Texts = Arc<BTreeMap<PhotoId, Arc<str>>>;
 
 /// Format 24. Photos are looked at again, because their captions were not read before. The
 /// user may have made a field with the name of the status already, which stays as it is.
-pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
-    db.execute_batch(
-        "BEGIN;
-         CREATE TABLE note (
+pub(crate) fn upgrade(db: &Connection, to: i64) -> Result<(), Error> {
+    change(
+        db,
+        to,
+        "CREATE TABLE note (
              photo INTEGER PRIMARY KEY REFERENCES photo(id) ON DELETE CASCADE,
              text TEXT NOT NULL
          ) STRICT;
@@ -34,9 +36,7 @@ pub(crate) fn upgrade(db: &Connection) -> Result<(), Error> {
              SELECT id, 'Done' FROM field WHERE name = 'Status';
          INSERT OR IGNORE INTO thing (field, name)
              SELECT id, 'Printed' FROM field WHERE name = 'Status';
-         UPDATE photo SET located = 0 WHERE duration = 0;
-         PRAGMA user_version = 24;
-         COMMIT;",
+         UPDATE photo SET located = 0 WHERE duration = 0;",
     )?;
     Ok(())
 }

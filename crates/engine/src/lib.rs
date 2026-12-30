@@ -20,6 +20,7 @@ mod failing;
 mod first_look;
 mod gather;
 mod gpu_import;
+mod grouped;
 mod habits;
 mod heic;
 mod history;
@@ -47,7 +48,7 @@ mod stereo;
 mod things;
 mod timeline;
 mod tiny;
-mod trips;
+mod travel;
 mod unfinished;
 mod video;
 mod volumes;
@@ -70,18 +71,19 @@ pub use failing::{is_failure, ENCOUNTERED};
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
+pub use grouped::{slot as group_slot, Grouped, OWN_COLORS};
 pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
 pub use looking::{Looks, OpenLooker};
 pub use memories_catalog::TextLine;
 pub use memories_catalog::{
-    fields, Came, Clock, Column, Columns, Field, Fields, Folder, Import, Kind, Snapshot, Step,
-    Thing, Union, Value, NO_DATE,
+    fields, Came, Clock, Column, Columns, Field, Fields, Finest, Folder, Import, Kind, Snapshot,
+    Step, Thing, Trip, Union, Value, NO_DATE,
 };
-pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE};
+pub use memories_catalog::{Face, FaceTold, People, LONGEST_NOTE, NO_DEVICE};
 pub use memories_cluster::{
-    liveliness, tilt, Criterion, Group, Layout, Level, Placed, DRIFT, GROUP_DRIFT, MAX_LEVELS,
-    MOST_CRITERIA, ROCKING, TILT,
+    liveliness, tilt, Block, Criterion, Group, Layout, Level, Placed, Shape, DRIFT, GROUP_DRIFT,
+    MAX_LEVELS, MOST_CRITERIA, ROCKING, TILT,
 };
 pub use memories_codec::{image::Rgba, stereo::Depth};
 pub use memories_core::{
@@ -95,7 +97,7 @@ pub use memories_ingest::{is_photo, is_video};
 pub use memories_lenses::CREDIT as LENSES_CREDIT;
 pub use memories_lightroom::is_catalog as is_lightroom_catalog;
 pub use memories_looking::{Looker, Model as LookModel, MODELS as LOOK_MODELS};
-pub use memories_online::update::{clear_up as clear_up_after_update, Release};
+pub use memories_online::update::{clear_up as clear_up_after_update, Release, Track};
 pub use memories_phone::{Item as PhoneItem, Phone, Phones};
 pub use memories_places::map as world;
 pub use memories_places::CREDIT as PLACES_CREDIT;
@@ -140,7 +142,9 @@ pub use stereo::Stereo;
 pub use things::{PlaceKeys, Searches, Spot, Spots};
 pub use timeline::{month_of, month_start, Timeline};
 pub use tiny::{TinyLines, TINY_LINE, TINY_LINE_BYTES};
-pub use trips::Trips;
+pub use travel::{
+    find_towns, place_name, AboutTrip, TripClue, TripConflict, TripDevice, TripPart, TripPlace,
+};
 pub use video::Opened;
 
 pub use memories_catalog::backup::{Backup, Reason};
@@ -150,10 +154,12 @@ pub use memories_catalog::backup::{Backup, Reason};
 pub enum Update {
     /// There is none. Only told if the user has asked.
     Latest,
+    /// The same, and there are no alpha builds now, which the user would like.
+    NoAlphas,
     Found(Release),
     /// How much of it is there, from 0 to 1.
     Loading(f32),
-    /// It runs from the next start on.
+    /// It runs from the next start on. On Android the system has to install it now.
     Ready(String),
     Stopped,
     /// Why it was not possible. Everything is as it was.
@@ -208,6 +214,10 @@ pub struct Preferences {
     /// Distance between photos in percent of the usual one. One of
     /// [`Preferences::SPACINGS`].
     pub spacing: u8,
+    /// Photos are in rows and columns, and not in a cloud.
+    pub grid: bool,
+    /// Photos have the colors of their groups, and not those of their labels.
+    pub group_colors: bool,
     /// Looking for faces keeps at most this share of the processors busy, in percent.
     pub processor_limit: u8,
     /// And recognition lets a graphics card work at most this share of the time.
@@ -229,8 +239,13 @@ pub struct Preferences {
     pub look_model: String,
     /// The ID of one of [`FACE_MODELS`].
     pub face_model: String,
-    /// Looks for a new version once a day, which asks GitHub. Off until the user wants it.
+    /// Looks for a new version at each start and once a day, which asks GitHub. Without it, only
+    /// when the user presses the button.
     pub updates: bool,
+    /// The version that the user does not want to be told about again.
+    pub passed_version: String,
+    /// Which versions it looks for.
+    pub track: Track,
     /// Remembers what the user searches for, to suggest it. Only in the library.
     pub habits: bool,
     /// Nothing leaves its place by itself, whatever the next two say. What answers to
@@ -250,6 +265,16 @@ pub struct Preferences {
     /// Also tells the operating system what happened while no window is in
     /// front.
     pub system_notices: bool,
+    /// The screen stays on during long work. Only the program with the windows interprets it.
+    pub screen_on: bool,
+    /// Also without work, as long as a window can be seen.
+    pub screen_always_on: bool,
+    /// How photos were chosen the last time, as the program with the windows names it.
+    pub choosing: String,
+    /// Names of the groups that photos were added to the last time, all in one go.
+    pub last_groups: Vec<String>,
+    /// What photos were given lately, each as "Group: Name", the latest first.
+    pub recent_values: Vec<String>,
     /// Whether the bar with all months is shown, if the user has chosen that. Otherwise
     /// windows that are wide enough show it.
     pub timeline: Option<bool>,
@@ -352,19 +377,36 @@ impl Preferences {
     }
 }
 
+impl Preferences {
+    /// With the groups and names that were given last there.
+    fn with_last_used_of(mut self, other: &Self) -> Self {
+        self.last_groups.clone_from(&other.last_groups);
+        self.recent_values.clone_from(&other.recent_values);
+        self
+    }
+
+    fn differs_only_in_last_used(&self, other: &Self) -> bool {
+        self != other && self.clone().with_last_used_of(other) == *other
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
             settings: Settings::default(),
             criteria: vec![Criterion::Year, Criterion::Day],
             spacing: 100,
+            grid: false,
+            group_colors: false,
             processor_limit: 90,
             card_limit: 90,
             theme: "Midnight".into(),
             font: String::new(),
             bursts: true,
             habits: true,
-            updates: false,
+            updates: true,
+            passed_version: String::new(),
+            track: Track::Release,
             people: false,
             texts: false,
             looks: false,
@@ -377,6 +419,12 @@ impl Default for Preferences {
             frames: Frames::default(),
             notices: true,
             system_notices: false,
+            // Phones stop programs when it goes off. Computers go on.
+            screen_on: cfg!(any(target_os = "android", target_os = "ios")),
+            screen_always_on: false,
+            choosing: String::new(),
+            last_groups: Vec::new(),
+            recent_values: Vec::new(),
             timeline: None,
             silenced: Vec::new(),
             screens: Vec::new(),
@@ -458,6 +506,8 @@ pub struct Progress {
     pub comparing: usize,
     /// Photos that could not be read.
     pub failed: usize,
+    /// Those of them that are in the library.
+    pub unreadable: Vec<PhotoId>,
     /// A catalog of Lightroom is being read, or will be when the folders are.
     pub lightroom: bool,
     /// Name of the file that was begun last by any of this, or empty.
@@ -480,6 +530,16 @@ impl Progress {
             + self.lightroom as usize
             == 0
     }
+}
+
+/// The photos that some news is about, so that whoever reads it can look at them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AboutPhotos {
+    pub done: Vec<PhotoId>,
+    /// Those with which something is wrong.
+    pub failed: Vec<PhotoId>,
+    /// Files whose photos may not be in the library yet: see [`Engine::photos_of`].
+    pub files: Vec<PathBuf>,
 }
 
 /// How the removal of duplicates went.
@@ -532,6 +592,10 @@ pub enum Event {
         jpeg: usize,
         beside: usize,
     },
+    /// Any other news, and the photos that it is about.
+    About(Box<Event>, AboutPhotos),
+    /// Answer to [`Engine::photos_of`].
+    PhotosOf(ViewId, Vec<PhotoId>),
     /// Photos were newly found to be damaged. So many are now.
     Damaged(usize),
     /// Sent once at the start: what was last given to [`Engine::keep_notices`].
@@ -652,10 +716,23 @@ pub enum Event {
     Backups(Vec<Backup>, bool),
     /// Answer to [`Engine::save_profile`]: the file, or why there is none.
     Profiled(Result<PathBuf, String>),
+    /// Answer to [`Engine::tell_when_done`].
+    #[doc(hidden)]
+    Done(u64),
     /// Something the user should know, such as a full disk.
     Problem(String),
     /// The library cannot be opened. No more events follow.
     Fatal(String),
+}
+
+impl Event {
+    /// The news itself, for who does not show the photos.
+    pub fn without_photos(self) -> Self {
+        match self {
+            Self::About(news, _) => *news,
+            other => other,
+        }
+    }
 }
 
 /// One image the UI would like to draw but does not have.
@@ -690,6 +767,33 @@ impl Engine {
         memories_online::forbid();
     }
 
+    /// For tests: every engine of this process looks for drives, cameras and changed folders,
+    /// arranges photos and reports much more often. Each test calls it, so all have the same.
+    pub fn hurry() {
+        coordinator::HURRY.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// For tests: [`Event::Done`] with this number comes once everything asked for before is
+    /// done and told, and nothing more begins because of it. By then it has also looked for
+    /// drives and cameras again. What is only planned for later does not count.
+    #[doc(hidden)]
+    pub fn tell_when_done(&self, number: u64) {
+        self.send(Command::TellWhenDone(number));
+    }
+
+    /// For tests: as if the system had told that these files have changed.
+    #[doc(hidden)]
+    pub fn pretend_changed(&self, paths: Vec<PathBuf>) {
+        self.send(Command::DiskChanged(paths));
+    }
+
+    /// For tests that hold back what photos are made of: [`Engine::tell_when_done`] does not
+    /// wait for that.
+    #[doc(hidden)]
+    pub fn pretend_held(&self, held: bool) {
+        self.send(Command::PretendHeld(held));
+    }
+
     /// One without a library. It does nothing and has no news.
     pub fn idle() -> Self {
         Self {
@@ -719,6 +823,39 @@ impl Engine {
         Self::with_outside(data_dir, gpus, album, outside, waker)
     }
 
+    /// For tests: like [`Engine::with_album`], but nothing happens that the test has not asked
+    /// for. Folders are not watched, and what is connected to this computer is not there.
+    #[doc(hidden)]
+    pub fn undisturbed(
+        data_dir: PathBuf,
+        gpus: GpuImport,
+        album: Option<Arc<dyn Album>>,
+        waker: Waker,
+    ) -> Self {
+        let none = Arc::new(Vec::new) as ListVolumes;
+        let outside = (volumes::of_this_computer(), none, false);
+        Self::with_outside(data_dir, gpus, album, outside, waker)
+    }
+
+    /// For tests: everything is in memory. The library begins with what these have, and photos
+    /// are only those of an album. The folder does not have to be there, and is only made for
+    /// what a test does beyond that. No two engines may share it.
+    #[doc(hidden)]
+    pub fn in_memory(
+        data_dir: PathBuf,
+        library: (Arc<memories_catalog::Catalog>, memories_thumbdb::ThumbDb),
+        album: Arc<dyn Album>,
+        waker: Waker,
+    ) -> Self {
+        let outside = coordinator::Outside {
+            album: Some(album),
+            volumes: Arc::new(Vec::new),
+            library: Some(library),
+            ..coordinator::Outside::pretended()
+        };
+        Self::with(data_dir, GpuImport::Off, outside, waker)
+    }
+
     /// For tests: with disks that can be exchanged.
     #[doc(hidden)]
     pub fn with_volumes(
@@ -740,15 +877,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_phones(data_dir: PathBuf, phones: Arc<dyn Phones>, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
             phones,
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -757,16 +887,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_bin(data_dir: PathBuf, gpus: GpuImport, bin: OpenBin, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            // Nothing that is connected to this computer.
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
             bin,
-            faces: people::real_models(),
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -775,15 +897,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_faces(data_dir: PathBuf, gpus: GpuImport, faces: OpenFaces, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
             faces,
-            reader: reading::real_reader(),
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -793,15 +908,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_looker(data_dir: PathBuf, looker: OpenLooker, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
-            reader: reading::real_reader(),
             looker,
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -810,15 +918,8 @@ impl Engine {
     #[doc(hidden)]
     pub fn with_reader(data_dir: PathBuf, reader: OpenReader, waker: Waker) -> Self {
         let outside = coordinator::Outside {
-            album: None,
-            volumes: volumes::of_this_computer(),
-            removable: Arc::new(Vec::new),
-            phones: memories_phone::none(),
-            watch: false,
-            bin: prune::of_this_computer(),
-            faces: people::real_models(),
             reader,
-            looker: looking::real_looker(),
+            ..coordinator::Outside::pretended()
         };
         Self::with(data_dir, GpuImport::Off, outside, waker)
     }
@@ -843,6 +944,7 @@ impl Engine {
             faces: people::real_models(),
             reader: reading::real_reader(),
             looker: looking::real_looker(),
+            library: None,
         };
         Self::with(data_dir, gpus, outside, waker)
     }
@@ -1059,6 +1161,11 @@ impl Engine {
         self.send(Command::TryAgain);
     }
 
+    /// The photos of these files. That of an `.xmp` file is the one beside it.
+    pub fn photos_of(&self, view: ViewId, files: Vec<PathBuf>) {
+        self.send(Command::PhotosOf(view, files));
+    }
+
     /// Looks for a photo by the name of its file, for a message that names one.
     pub fn find_file(&self, view: ViewId, name: String) {
         self.send(Command::FindFile(view, name));
@@ -1152,6 +1259,11 @@ impl Engine {
         self.send(Command::OpenView(id, view));
     }
 
+    /// How many photos are in a row of the grid of a window. It gets a new scene.
+    pub fn shape_grid(&self, id: ViewId, shape: Shape) {
+        self.send(Command::ShapeGrid(id, shape));
+    }
+
     pub fn close_view(&self, id: ViewId) {
         self.send(Command::CloseView(id));
     }
@@ -1160,6 +1272,11 @@ impl Engine {
     /// are created if they are new. All files of the same pictures get it.
     pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
         self.send(Command::Assign(photos, field.into(), value.into()));
+    }
+
+    /// Makes a category without photos, such as "Cosplayer". In the catalog it is a field.
+    pub fn add_category(&self, name: &str) {
+        self.send(Command::AddCategory(name.into()));
     }
 
     /// Changes how photos are shown, never their files. All files of the same pictures are
@@ -1266,6 +1383,27 @@ impl Engine {
     /// Gives a group a color, see [`Value::color`]. 0 takes it away.
     pub fn color_group(&self, value: u32, color: u8) {
         self.send(Command::ColorValue(value, color));
+    }
+
+    /// Makes a trip of a group, or with `None` an ordinary one again. See [`AboutTrip`].
+    pub fn set_trip(&self, value: u32, trip: Option<Trip>) {
+        self.send(Command::SetTrip(value, trip));
+    }
+
+    /// Puts photos into a group and makes a trip of it if it is none. Without photos, only that.
+    pub fn add_to_trip(&self, photos: Vec<PhotoId>, name: &str) {
+        self.send(Command::AddToTrip(photos, name.to_owned()));
+    }
+
+    /// The clock of a device showed `by` seconds too little during the days of a trip, besides
+    /// what is corrected already. No file is changed.
+    pub fn move_trip_clock(&self, value: u32, device: u32, by: i64) {
+        self.send(Command::TripClock(value, device, by));
+    }
+
+    /// Gives a group an emblem, see [`Value::emblem`]. 0 for the one that it has by itself.
+    pub fn emblem_of_group(&self, value: u32, emblem: u8) {
+        self.send(Command::EmblemValue(value, emblem));
     }
 
     /// Takes a value away again. See [`Value::id`].

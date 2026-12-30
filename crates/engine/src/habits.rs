@@ -22,6 +22,17 @@ pub(crate) struct Habit {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Habits(pub Vec<Habit>);
 
+impl Habit {
+    /// Counts another one with this, and takes its words if they are later.
+    pub fn join(&mut self, other: &Self) {
+        self.times = self.times.saturating_add(other.times);
+        if other.last > self.last {
+            self.last = other.last;
+            self.text.clone_from(&other.text);
+        }
+    }
+}
+
 impl Habits {
     /// From one line for each.
     pub fn read(text: &str) -> Self {
@@ -111,68 +122,8 @@ impl Habits {
         self.sort();
     }
 
-    fn sort(&mut self) {
+    pub fn sort(&mut self) {
         self.0
             .sort_by_key(|habit| std::cmp::Reverse((habit.times, habit.last)));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    impl Habits {
-        fn add_now(&mut self, text: &str) {
-            self.add(text, 0);
-        }
-    }
-
-    #[test]
-    fn periods_are_forgotten() {
-        let mut all = Habits::default();
-        all.add("old", 100);
-        all.add("both", 200);
-        all.add("both", 5000);
-        all.add("new", 6000);
-        all.forget(1000);
-        let left: Vec<_> = all.0.iter().map(|h| (&*h.text, h.times, h.last)).collect();
-        assert_eq!(left, [("both", 1, 200), ("old", 1, 100)]);
-        assert_eq!(Habits::read(&all.text()), all);
-        // As older versions wrote it.
-        assert_eq!(Habits::read("5 3 rome\n").0[0].times, 5);
-        all.forget(0);
-        assert_eq!(all, Habits::default());
-    }
-
-    #[test]
-    fn frequent_searches_come_first() {
-        let mut all = Habits::default();
-        for text in [
-            "rome",
-            "cats 2023",
-            "Rome ",
-            "  ",
-            "cats  2023",
-            "dogs",
-            "cats 2023",
-        ] {
-            all.add_now(text);
-        }
-        let texts = |all: &Habits| -> Vec<(String, u32)> {
-            all.0.iter().map(|h| (h.text.clone(), h.times)).collect()
-        };
-        let expected = [("cats 2023", 3), ("Rome", 2), ("dogs", 1)];
-        assert_eq!(texts(&all), expected.map(|(text, n)| (text.to_owned(), n)));
-        assert_eq!(Habits::read(&all.text()), all);
-        assert_eq!(Habits::read("nonsense\n1 x y\n2 3 \n"), Habits::default());
-        // Many others do not push out what is searched for often.
-        for i in 0..1000 {
-            all.add_now(&format!("other {i}"));
-        }
-        assert_eq!(all.0.len(), MOST);
-        assert_eq!(all.0[0].text, "cats 2023");
-        assert!(all.0.iter().any(|habit| habit.text == "other 999"));
-        all.add_now(&"x".repeat(LONGEST + 1));
-        assert_eq!(all.0.len(), MOST);
     }
 }

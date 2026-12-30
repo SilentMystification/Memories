@@ -8,6 +8,7 @@ use crate::shape::Effect;
 use crate::terms::{split, without, Terms};
 use crate::theme::{alpha, mix, readable_on, FILTER};
 use crate::widgets::{Id, Widgets, TARGET};
+use crate::workers::is_gone;
 use crate::{Key, Point, Rect};
 use memories_engine::CAN_REMOVE;
 
@@ -26,6 +27,8 @@ const CHOSEN: Id = crate::widgets::Id(1102);
 const LEAVE_SEARCH: Id = crate::widgets::Id(1103);
 const HELP: Id = crate::widgets::Id(1110);
 pub const TIMELINE: Id = crate::widgets::Id(1609);
+pub const GRID: Id = crate::widgets::Id(4382);
+pub const GROUP_COLORS: Id = crate::widgets::Id(4383);
 pub const SLIDES: Id = crate::widgets::Id(4310);
 pub const MAP: Id = crate::widgets::Id(4311);
 pub const SORT: Id = crate::widgets::Id(4312);
@@ -39,12 +42,15 @@ const INVERT: Id = crate::widgets::Id(4326);
 const PEOPLE: Id = crate::widgets::Id(4327);
 
 /// What each button is called, and what the key does that does the same. At the left, those
-/// with function keys come after the others, in the order of their keys.
-pub const BUTTONS: [(Id, &str, Key); 12] = [
+/// with function keys come after the others, in the order of their keys. What only changes how
+/// the library looks is in the lower right corner instead.
+pub const BUTTONS: [(Id, &str, Key); 14] = [
     (ADD_FOLDER, "Import", Key::Import),
     (SHOW_ALL, "Show all photos", Key::Home),
     (CHOOSE, "Choose photos", Key::Select),
     (TIMELINE, "Timeline", Key::Timeline),
+    (GRID, "Grid or cloud", Key::Grid),
+    (GROUP_COLORS, "Colors of labels or groups", Key::GroupColors),
     (RANDOM, "A random photo", Key::Random),
     (SLIDES, "Slideshow", Key::Slides),
     (MAP, "Photos on the map", Key::Map),
@@ -56,7 +62,7 @@ pub const BUTTONS: [(Id, &str, Key); 12] = [
 ];
 
 /// Such as "Timeline (T)".
-fn named(id: Id) -> String {
+pub fn named(id: Id) -> String {
     let known = BUTTONS.iter().find(|(own, ..)| *own == id);
     let Some((_, name, key)) = known else {
         return String::new();
@@ -84,6 +90,38 @@ const ROOMY: f32 = 420.0;
 
 /// The same for the slideshow and the map, which are in menus and in the settings as well.
 const WIDE: f32 = 900.0;
+/// On phones that lie on their side, where all are beside each other and lines are below them.
+const WIDE_PHONE: f32 = 640.0;
+
+/// In a window that is higher than wide, the buttons at the left are below each other. Of
+/// these, as many as there is room for, and the first ones first. The search and those at the
+/// right stay at the top.
+const SPARE: [Id; 4] = [MAP, RANDOM, SLIDES, SORT];
+/// All the others of the column, which are always there.
+const NEEDED: usize = 4;
+
+/// Between buttons below each other, at least. They move together before one is left out.
+const LEAST_GAP: f32 = 2.0;
+
+/// The height for buttons below each other. The line with messages stays free.
+fn height(inside: Rect, s: f32) -> f32 {
+    inside.h - (3.0 * MARGIN + 40.0) * s
+}
+
+/// How many buttons fit below each other.
+fn rows(inside: Rect, s: f32) -> usize {
+    let free = height(inside, s) + LEAST_GAP * s;
+    (free / ((TARGET + LEAST_GAP) * s)).max(0.0) as usize
+}
+
+/// What the buttons take at the left of `inside`, or nothing if they are in a row at the top:
+/// in a window of the size `window` that is wide, or too small for a column.
+pub fn column(window: [f32; 2], inside: Rect, s: f32) -> f32 {
+    match window[1] > window[0] && rows(inside, s) >= NEEDED {
+        true => (MARGIN + TARGET) * s,
+        false => 0.0,
+    }
+}
 
 /// What was pressed.
 #[derive(Clone, Debug, PartialEq)]
@@ -91,9 +129,9 @@ pub enum Tool {
     AddFolder,
     ShowAll,
     Search,
-    /// Begin or end choosing photos.
+    /// Show or hide the ways to choose photos.
     Choose,
-    /// Choose them like this.
+    /// Choose them like this, or no longer if that is so already.
     Way(Way),
     /// Take photos away, or add them again.
     Minus,
@@ -101,8 +139,6 @@ pub enum Tool {
     Invert,
     /// Shows whose faces were found.
     People,
-    /// Shows or hides the bar with all months.
-    Timeline,
     /// Fills the window with any of its photos.
     Random,
     /// Shows the photos of the window one after the other.
@@ -140,11 +176,13 @@ pub struct Toolbar<'a> {
     pub choosing: Option<usize>,
     /// Fingers and mouse choose, and how.
     pub way: Option<Way>,
+    /// How they do it, or did the last time.
+    pub usual_way: Way,
+    /// The ways to choose are shown.
+    pub ways: bool,
     pub minus: bool,
     /// How far the ways to choose have grown out of their button.
     pub grown: f32,
-    /// The bar with all months is there.
-    pub timeline: bool,
     pub help: bool,
     /// The user wants faces to be recognized.
     pub people: bool,
@@ -157,110 +195,130 @@ pub struct Toolbar<'a> {
     pub duplicates: Option<usize>,
     /// Pairs that may be the same picture.
     pub possible: usize,
+    /// How much can be seen of the lines that say why not all photos are there.
+    pub clear: f32,
     /// Covered by what slides in from above.
     pub finding: bool,
     pub panel_open: bool,
+    /// The same for the buttons if they are a column, which can always be pressed.
+    pub faint: f32,
+    /// From [`column`].
+    pub column: f32,
     /// Of the gear.
     pub angle: f32,
 }
 
 impl Toolbar<'_> {
-    /// `inside` is the part of the window that nothing else covers.
-    pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> Option<Tool> {
+    /// `inside` is the part of the window that nothing else covers. Also returns where the
+    /// lines are that step back in front of a photo.
+    pub fn draw(&self, ui: &mut Widgets, inside: Rect) -> (Option<Tool>, Option<Rect>) {
         if self.setup || self.finding {
-            return None;
+            return (None, None);
         }
         let s = ui.scale;
         let (margin, target) = (MARGIN * s, TARGET * s);
         let step = target + GAP * s;
         let top = inside.y + margin;
         let mut tool = None;
+        let tall = self.column > 0.0;
+        let photos = !self.single && !self.empty;
+        let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let needed = NEEDED - usize::from(!self.people);
+        let spare = SPARE.into_iter().filter(|_| photos);
+        let spare: Vec<Id> = match tall {
+            true => spare.take(rows(inside, s).saturating_sub(needed)).collect(),
+            // The last ones are at the right, where it is seen whether there is room.
+            false => spare
+                .filter(|id| match *id {
+                    RANDOM => inside.w >= ROOMY * s,
+                    SLIDES | MAP | SORT => inside.w >= if phone { WIDE_PHONE } else { WIDE } * s,
+                    _ => true,
+                })
+                .collect(),
+        };
+        let fits = |id: Id| spare.contains(&id);
+        // The next place in the column.
+        let mut low = top;
+        let count = (needed + spare.len()) as f32;
+        let gap = (height(inside, s) - count * target) / (count - 1.0);
+        let down = target + gap.clamp(LEAST_GAP * s, GAP * s);
+        let mut next = || {
+            let rect = Rect::new(inside.x + margin, low, target, target);
+            low += down;
+            rect
+        };
 
-        // From the left. Those with a function key are last, in the order of the keys.
-        let mut x = inside.x + margin;
+        // In a row they are above most photos, and in a column in front of them.
+        let faint = Effect {
+            opacity: if tall && self.way.is_none() && !self.ways {
+                self.faint
+            } else {
+                1.0
+            },
+            ..Effect::NONE
+        };
+        ui.shapes.effect(faint);
+
+        // From the left, or from above. Those with a function key are last, in the order of the keys.
+        let mut x = inside.x + margin + if tall { step } else { 0.0 };
         let mut chooser = None;
+        let chooser_icon = Icon::Chooser(self.usual_way, self.way.is_some() && self.minus);
         let left = [
             (self.main, ADD_FOLDER, Icon::AddFolder, Tool::AddFolder),
             (true, SHOW_ALL, Icon::ShowAll, Tool::ShowAll),
-            (
-                !self.single && !self.empty,
-                CHOOSE,
-                Icon::Select,
-                Tool::Choose,
-            ),
-            (
-                self.main && !self.empty && inside.w >= ROOMY * s,
-                TIMELINE,
-                Icon::Timeline,
-                Tool::Timeline,
-            ),
-            (
-                !self.single && !self.empty && inside.w >= ROOMY * s,
-                RANDOM,
-                Icon::Dice,
-                Tool::Random,
-            ),
-            (
-                !self.single && !self.empty && inside.w >= WIDE * s,
-                SLIDES,
-                Icon::Play,
-                Tool::Slides,
-            ),
-            (
-                !self.single && !self.empty && inside.w >= WIDE * s,
-                MAP,
-                Icon::Pin,
-                Tool::Map,
-            ),
+            (photos, CHOOSE, chooser_icon, Tool::Choose),
+            (fits(RANDOM), RANDOM, Icon::Dice, Tool::Random),
+            (fits(SLIDES), SLIDES, Icon::Play, Tool::Slides),
+            (fits(MAP), MAP, Icon::Pin, Tool::Map),
             (
                 self.main && !self.empty && self.people,
                 PEOPLE,
                 Icon::Person,
                 Tool::People,
             ),
-            (
-                !self.single && !self.empty && inside.w >= WIDE * s,
-                SORT,
-                Icon::Check,
-                Tool::Sort,
-            ),
+            (fits(SORT), SORT, Icon::Check, Tool::Sort),
         ];
         for (_, id, icon, what) in left.into_iter().filter(|(shown, ..)| *shown) {
-            let rect = Rect::new(x, top, target, target);
+            let rect = match tall {
+                true => next(),
+                false => Rect::new(x, top, target, target),
+            };
+            if !tall {
+                x += step;
+            }
             if id == CHOOSE {
                 chooser = Some(rect);
             }
             if ui.called(&named(id)).icon_button(id, rect, icon) {
                 tool = Some(what);
             }
-            let on = match id {
-                CHOOSE => self.way.is_some(),
-                TIMELINE => self.timeline,
-                _ => false,
-            };
-            if on {
+            if id == CHOOSE && self.way.is_some() {
                 ui.outline(rect);
             }
-            x += step;
         }
+        // Not on phones, which have no keys.
+        let extras = self.main && !phone;
 
         // What slides in from above hangs in the middle, or beside the others if there is
         // no room for it.
         let mut middle = None;
         if self.main && !self.empty {
             let center = inside.x + (inside.w - target) / 2.0;
-            let free = center >= x && center + 3.0 * step <= inside.x + inside.w;
+            // In a column, what is at the right makes room if it has to.
+            let right = if tall && !extras { 1.0 } else { 3.0 };
+            let free = center >= x && (tall || center + right * step <= inside.x + inside.w);
             let at = if free { center } else { x };
+            let rect = Rect::new(at, top, target, target);
             if free {
                 middle = Some(center);
-            } else {
-                x += step;
             }
-            if ui.called(&named(SEARCH)).icon_button(
-                SEARCH,
-                Rect::new(at, top, target, target),
-                Icon::Down,
-            ) {
+            if tall || !free {
+                x = at + step;
+            }
+            if ui
+                .called(&named(SEARCH))
+                .icon_button(SEARCH, rect, Icon::Down)
+            {
                 tool = Some(Tool::Search);
             }
         }
@@ -268,6 +326,11 @@ impl Toolbar<'_> {
         // From the right.
         let gear = Rect::new(inside.x + inside.w - margin - target, top, target, target);
         let question = Rect::new(gear.x - step, top, target, target);
+        let more = Rect::new(question.x - step, top, target, target);
+        // Not where there is no room for it.
+        let (has_more, has_question) = (extras && more.x >= x, extras && question.x >= x);
+        // Where the lines end that are beside the buttons.
+        let end = middle.unwrap_or(more.x - margin);
         if self.main && !self.panel_open {
             if ui.called(&named(SETTINGS)).turning_button(
                 SETTINGS,
@@ -277,22 +340,17 @@ impl Toolbar<'_> {
             ) {
                 tool = Some(Tool::Settings);
             }
-            // Not on phones, which have no keys, nor where there is no room for it.
-            let phone = cfg!(any(target_os = "android", target_os = "ios"));
-            if !phone
-                && question.x >= x
+            if has_question
                 && ui
                     .called(&named(HELP))
                     .icon_button(HELP, question, Icon::Help)
             {
                 tool = Some(Tool::Help);
             }
-            if !phone && question.x >= x && self.help {
+            if has_question && self.help {
                 ui.outline(question);
             }
-            let more = Rect::new(question.x - step, question.y, target, target);
-            if !phone
-                && more.x >= x
+            if has_more
                 && ui
                     .called("Library and program")
                     .icon_button(MORE, more, Icon::More)
@@ -301,14 +359,20 @@ impl Toolbar<'_> {
             }
         }
 
+        ui.shapes.effect(Effect::NONE);
         let ways = chooser.filter(|_| self.grown > 0.01);
         let ways = ways.and_then(|from| self.draw_ways(ui, inside, from, &mut tool));
 
         // Beside the buttons, or below them if the window is narrow.
+        let right = inside.x + inside.w - margin;
         let start = x + 4.0 * s;
-        let end = middle.unwrap_or(question.x - step - margin);
         let beside = end - margin - start;
-        let mut line = if beside >= LINE[1] * s {
+        let mut line = if tall {
+            let x = inside.x + self.column + margin;
+            // Below the search and the gear, where they are.
+            let y = top + if self.main { target + margin } else { 0.0 };
+            Rect::new(x, y, (right - x).min(LINE[0] * s), target)
+        } else if beside >= LINE[1] * s {
             Rect::new(start, top, beside.min(LINE[0] * s), target)
         } else {
             // Not where the ways to choose are.
@@ -332,6 +396,8 @@ impl Toolbar<'_> {
         let possible = possible.map(|n| format!("Possible duplicates: {n}…"));
         let duplicates = duplicates.map(|sets| format!("{sets} duplicated  ·  Show all photos"));
         let below = [line.x, line.y + target];
+        let mut lines: Option<Rect> = None;
+        let inert = ui.inert;
         for (label, id, main, what) in [
             (choosing, CHOSEN, true, Tool::Chosen(below)),
             (search, LEAVE_SEARCH, false, Tool::LeaveSearch),
@@ -340,14 +406,34 @@ impl Toolbar<'_> {
             (possible, RESOLVE, false, Tool::Resolve),
         ] {
             let Some(label) = label else { continue };
+            // What is chosen is what the user works with, and stays.
+            let stays = id == CHOSEN;
+            if !stays {
+                if self.clear == 0.0 {
+                    continue;
+                }
+                ui.inert = inert || is_gone(self.clear);
+                ui.shapes.effect(Effect {
+                    opacity: self.clear,
+                    ..Effect::NONE
+                });
+            }
+            if let Some(ways) = ways.filter(|ways| tall && line.y + line.h > ways.y) {
+                // These are where the ways to choose come out, and make room.
+                let free = ways.y + ways.h + margin;
+                line.y += (free - line.y).max(0.0) * self.grown;
+            }
             if let Some(text) = self.search.filter(|_| id == LEAVE_SEARCH) {
                 // Not all photos are there, which must not be overlooked.
                 // Wider than the others, and below the buttons if there is more room.
-                let room = inside.w - 2.0 * margin;
+                let room = match tall {
+                    true => right - line.x,
+                    false => inside.w - 2.0 * margin,
+                };
                 // Notices are at the right.
                 let free = (room - (NOTICES + MARGIN) * s).max(LINE[0] * s);
                 let most = (SEARCHED * s).min(free).min(room);
-                let own = match beside >= most {
+                let own = match tall || beside >= most {
                     true => Rect { w: most, ..line },
                     false => Rect {
                         x: inside.x + margin,
@@ -359,8 +445,8 @@ impl Toolbar<'_> {
                 line.y = own.y;
                 let (what, height) = self.filter_box(ui, own, text);
                 tool = what.or(tool);
-                line.y += height - target;
-                line.y += target + margin;
+                lines = Some(Rect { h: height, ..own });
+                line.y += height + margin;
                 continue;
             }
             ui.surface(line, 14.0);
@@ -378,13 +464,22 @@ impl Toolbar<'_> {
             } else if ui.button(id, line, None, &label, main) {
                 tool = Some(what);
             }
+            if !stays {
+                // They are below each other.
+                let all = lines.unwrap_or(line);
+                let (left, right) = (all.x.min(line.x), (all.x + all.w).max(line.x + line.w));
+                let low = line.y + line.h;
+                lines = Some(Rect::new(left, all.y, right - left, low - all.y));
+            }
             line.y += target + margin;
         }
-        tool
+        ui.shapes.effect(Effect::NONE);
+        ui.inert = inert;
+        (tool, lines)
     }
 
-    /// The ways to choose photos, which grow down from the button `from`. Returns where they
-    /// are.
+    /// The ways to choose photos, which grow down from the button `from`, or to the right if
+    /// the buttons are below each other. Returns where they are.
     fn draw_ways(
         &self,
         ui: &mut Widgets,
@@ -418,8 +513,10 @@ impl Toolbar<'_> {
         // Beside each other as well, in a window that is not high.
         let rows = ((inside.y + inside.h - from.y - from.h) / step).floor() as usize;
         let rows = rows.max(1);
+        let across = ((inside.x + inside.w - from.x - from.w) / step).floor() as usize;
+        let across = across.max(1);
         let inert = ui.inert;
-        ui.inert |= self.way.is_none();
+        ui.inert |= !self.ways;
         let grown = self.grown;
         let mut area = from;
         // The last ones come out from behind the others.
@@ -430,13 +527,17 @@ impl Toolbar<'_> {
             .into_iter()
             .rev()
         {
-            let (row, column) = (i % rows + 1, i / rows);
+            let (row, column) = match self.column > 0.0 {
+                true => (i / across, i % across + 1),
+                false => (i % rows + 1, i / rows),
+            };
             let rect = Rect {
                 x: from.x + column as f32 * step * grown,
                 y: from.y + row as f32 * step * grown,
                 ..from
             };
             area.w = area.w.max(rect.x + rect.w - from.x);
+            area.h = area.h.max(rect.y + rect.h - from.y);
             ui.shapes.effect(Effect {
                 opacity: grown,
                 ..Effect::NONE

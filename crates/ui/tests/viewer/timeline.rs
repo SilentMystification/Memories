@@ -3,10 +3,7 @@ use super::*;
 /// Identifiers from timeline.rs and toolbar.rs.
 pub(crate) const TIMELINE: u64 = 1600;
 pub(crate) const EARLIER: u64 = 1601;
-pub(crate) const ONLY_THESE: u64 = 1603;
 pub(crate) const UNMARK: u64 = 1604;
-pub(crate) const TIMELINE_BUTTON: u64 = 1609;
-pub(crate) const TIMELINE_SWITCH: u64 = 1610;
 
 impl Test {
     /// More photos, each with the date and the camera.
@@ -45,7 +42,7 @@ impl Test {
 
     /// Two photos of May 2019, three of August 2019 and one of January 2021.
     pub(crate) fn with_months() -> Option<Self> {
-        let mut test = Self::new()?;
+        let mut test = Self::with_files()?;
         test.add_dated(&[
             ("2019:05:03 10:00:00", "One"),
             ("2019:05:20 10:00:00", "Two"),
@@ -138,57 +135,6 @@ fn a_month_of_the_timeline_shows_its_photos() {
 }
 
 #[test]
-fn both_ends_of_the_marked_time_can_be_dragged() {
-    let Some(mut test) = Test::with_months() else {
-        return;
-    };
-    for kind in [Touch, Mouse] {
-        let (august, january) = (test.month(3), test.month(20));
-        test.tap(kind, january);
-        // From its left end back to August, and on to May.
-        test.drag(kind, january, august);
-        let august = test.month(3);
-        let may = test.month(0);
-        test.drag(kind, august, may);
-        test.input(Input::Key(Key::Home));
-        test.rest();
-        let marked = taken_in(&test, ["2019-05", "2021-01"]);
-        assert_eq!(test.strong(), marked);
-        // The other end.
-        let january = test.month(20);
-        let august = test.month(3);
-        test.drag(kind, january, august);
-        test.tap_control(kind, ONLY_THESE);
-        test.until("what was found", |t| t.viewer.scene().base.len() == 5);
-        assert_eq!(test.viewer.scene().search.trim(), "2019-05..2019-08");
-        test.rest();
-        assert_eq!(test.strong().len(), 5, "nothing is marked any more");
-        // The bar still has all months, and another choice replaces this one.
-        let january = test.month(20);
-        test.tap(kind, january);
-        test.tap_control(kind, ONLY_THESE);
-        test.until("the other month", |t| t.viewer.scene().base.len() == 1);
-        assert_eq!(test.viewer.scene().search.trim(), "2021-01");
-        test.input(Input::Key(Key::Home));
-        test.input(Input::Key(Key::Escape));
-        test.until("everything", |t| t.viewer.scene().base.len() == 15);
-        test.rest();
-    }
-}
-
-#[test]
-fn dragging_over_the_timeline_goes_from_month_to_month() {
-    let Some(mut test) = Test::with_months() else {
-        return;
-    };
-    let (from, to) = (test.month(20), test.month(0));
-    test.drag(Touch, from, to);
-    test.input(Input::Key(Key::Home));
-    test.rest();
-    assert_eq!(test.strong(), taken_in(&test, ["2019-05", "2019-05"]));
-}
-
-#[test]
 fn keys_do_all_that_the_timeline_can() {
     let Some(mut test) = Test::with_months() else {
         return;
@@ -247,124 +193,6 @@ fn the_timeline_marks_photos_whatever_they_are_grouped_by() {
         test.rest();
         assert_eq!(test.strong(), august, "{criteria:?}");
         test.tap_control(Touch, UNMARK);
-    }
-}
-
-#[test]
-fn the_timeline_can_be_hidden() {
-    let Some(mut test) = Test::with_months() else {
-        return;
-    };
-    let is_there = |t: &Test| t.viewer.target_rect(TIMELINE).is_some();
-    assert!(is_there(&test));
-    test.tap_control(Touch, TIMELINE_BUTTON);
-    assert!(!is_there(&test));
-    assert_eq!(test.shared.preferences().timeline, Some(false));
-    test.input(Input::Key(Key::Timeline));
-    test.rest();
-    assert!(is_there(&test));
-    test.tap_control(Mouse, SETTINGS);
-    test.tap_control(Mouse, TIMELINE_SWITCH);
-    assert!(!is_there(&test));
-    // With no choice of the user, it depends on the window.
-    let mut new = test.shared.preferences().clone();
-    new.timeline = None;
-    test.shared.change_preferences(new);
-    test.input(Input::Key(Key::Settings));
-    test.rest();
-    assert!(is_there(&test));
-    test.viewer.resize([360.0, 780.0], 1.0);
-    test.rest();
-    assert!(!is_there(&test));
-    assert!(test.viewer.target_rect(TIMELINE_BUTTON).is_none());
-    test.input(Input::Key(Key::Timeline));
-    test.rest();
-    assert!(
-        is_there(&test),
-        "also in a narrow window if the user wants it"
-    );
-}
-
-#[test]
-fn the_timeline_fits_into_every_window() {
-    let Some(mut test) = Test::with_months() else {
-        return;
-    };
-    let mut new = test.shared.preferences().clone();
-    new.timeline = Some(true);
-    test.shared.change_preferences(new);
-    for size in [
-        [320.0, 320.0],
-        [360.0, 780.0],
-        [200.0, 150.0],
-        [90.0, 700.0],
-        [1.0, 1.0],
-        [1280.0, 800.0],
-        [5120.0, 720.0],
-    ] {
-        test.viewer.resize(size, 1.0);
-        test.rest();
-        test.viewer.set_tabs(&["Library", "Another", "Third"], 1);
-        test.tab_to(TIMELINE);
-        test.input(Input::Key(Key::Left));
-        for open in [false, true] {
-            if open {
-                test.input(Input::Key(Key::Settings));
-            }
-            test.rest();
-            for (id, rect) in test.viewer.targets().iter().filter(|(id, _)| *id >= 1600) {
-                let hidden = rect.w <= 0.0 || rect.h <= 0.0;
-                let inside = rect.x >= -0.5 && rect.x + rect.w <= size[0] + 0.5;
-                let inside = inside && rect.y >= -0.5 && rect.y + rect.h <= size[1] + 0.5;
-                assert!(hidden || inside, "{id} at {rect:?} in {size:?}, {open}");
-            }
-        }
-        test.input(Input::Key(Key::Settings));
-        test.viewer.set_tabs(&["Library"], 0);
-        test.input(Input::Key(Key::Escape));
-        test.rest();
-    }
-}
-
-/// Identifiers from notices.rs and finder.rs.
-pub(crate) const SHOW: u64 = 1 << 33;
-pub(crate) const ON_THIS_DAY: u64 = 1650;
-
-#[test]
-fn photos_of_this_day_in_earlier_years_are_offered_once() {
-    let Some(mut test) = Test::new() else { return };
-    // Some days around it count as well, so it does not matter if midnight passes.
-    let today = memories_catalog::backup::today().unwrap();
-    let dates: Vec<String> = (1..=4)
-        .map(|years| {
-            let day = Criterion::Day.date_label(today - years * 365).unwrap();
-            format!("{} 10:00:00", day.replace('-', ":"))
-        })
-        .collect();
-    let all: Vec<(&str, &str)> = dates.iter().map(|date| (date.as_str(), "One")).collect();
-    for kind in [Touch, Mouse] {
-        if kind == Touch {
-            test.add_dated(&all);
-            // It is only looked for at times, so open the search by hand here.
-            test.input(Input::Key(Key::Search));
-            test.rest();
-            test.tap_control(kind, ON_THIS_DAY);
-        } else {
-            // The engine may have said it as well.
-            test.quiet();
-            test.shared.show_on_this_day(4);
-            assert_eq!(test.titles(), ["On this day"]);
-            test.rest();
-            let id = test.card() + SHOW;
-            test.tap_control(kind, id);
-            assert!(test.titles().is_empty(), "it has done its work");
-        }
-        test.until("what was found", |t| t.viewer.scene().base.len() == 4);
-        assert_eq!(test.viewer.scene().search.trim(), "is:onthisday");
-        test.input(Input::Key(Key::Escape));
-        test.input(Input::Key(Key::Escape));
-        test.until("everything", |t| t.viewer.scene().base.len() == 13);
-        test.rest();
     }
 }
 

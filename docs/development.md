@@ -23,18 +23,20 @@ The text that new users see is in `crates/ui/src/welcome.txt`. It is a placehold
 ```
 cargo run -p memories-app -- --data-dir /tmp/library --screenshot out.png --keys settings
 ```
-This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
+`--search TEXT` types into the search first. This works on machines without a display, so agents can look at their changes. `--help` lists the keys.
 
 ## Random tests
-Some tests do random things and check what must always be true: `chaos.rs` in `catalog` and `engine`, `whatever_the_user_does_nothing_is_lost` in `prune.rs`, and those in `unions.rs`. `MEMORIES_CHAOS=10 cargo test -p memories-engine --test chaos` tries ten times as much. A failure names its seed. After a change to what they cover, run them with more.
+Some tests do random things and check what must always be true: `chaos.rs` in `catalog` and `engine`, `whatever_the_user_does_nothing_is_lost` in `prune.rs`, and those in `unions.rs`. `MEMORIES_CHAOS=10 cargo test -p memories-engine --test engine chaos` tries ten times as much. A failure names its seed. After a change to what they cover, run them with more.
 
 ## GPU tests
+The tests of the viewer check all drawing calls on a pretended card (`Gpu::pretend`), which draws nothing. A test that looks at pixels begins with `Test::with_pixels`. `MEMORIES_PICTURES=<folder>` saves pictures of the tests that make some, drawn by the real card.
+
 `MEMORIES_GPU=intel` leaves only GPUs with that in their name, for the app, tests and measurements.
 
 They skip, and say so, when there is no GPU. `MEMORIES_REQUIRE_GPU=1` makes that a failure. On Debian and Ubuntu, `mesa-vulkan-drivers` provides a software driver: fine for correctness, meaningless for speed.
 
 ## Builds
-Every pull request has builds for Windows, macOS and Linux at the bottom of its CI run. Merging into `main` publishes a release, after all tests. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
+GitHub builds every push: see `releasing.md`. The builds are not signed, so Windows and macOS warn when they are opened. To move to a newer Rust, change `rust-toolchain.toml`.
 
 ### Without waiting for the tests
 On your own computer: `cargo build --profile quick -p memories-app`, then start `target/quick/memories`. This is optimized like a release, but without optimization across crates. Do not measure speed with it.
@@ -45,11 +47,7 @@ On your own computer: `cargo build --profile quick -p memories-app`, then start 
 | All of our crates, dependencies ready | 17 s | 59 s |
 | Everything, the first time | 115 s | 105 s |
 
-On GitHub: the workflow "Dev build" (`.github/workflows/dev-build.yml`) makes that build with no tests and no release.
-- Push to a branch whose name starts with `dev/`: `git push origin HEAD:dev/try`. This builds for Windows.
-- Or start it by hand: Actions, "Dev build", "Run workflow", then choose the branch and the system. GitHub offers this only once the file is on `main`.
-
-The program is at the bottom of the run, under "Artifacts". The first build of a branch compiles all dependencies, unless the workflow has run for `main` before.
+On GitHub: push to any branch, and the workflow "Alpha" makes that build with no tests and no release.
 
 ## Measurements
 ```
@@ -102,11 +100,11 @@ A crash is written to the file even if everything is off. Lines of `wgpu` arrive
 **Never log coordinates or the words of a search**, because logs are sent to others. Names of files are in it.
 
 ## Finding what is slow
-**Inside the program.** Press Shift+F4, do what is slow, press Shift+F4 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
+**Inside the program.** Press Shift+F3, do what is slow, press Shift+F3 again. A notice says where the recording is: `profiles/profile-1.json` in the folder of the library, and the next number each time.
 - The `.json` file is a time line of all threads. Drag it into https://ui.perfetto.dev, which reads it in the browser, or `chrome://tracing`.
 - The `.txt` file beside it is a table: how often each part ran, its total, mean and longest time, and "own", which leaves out the parts inside it.
 
-`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. Shift+F4 ends and saves such a recording early, in the folder of the library.
+`--profile FILE` records from the start of the program to its end, and works with `--screenshot` too. Shift+F3 ends and saves such a recording early, in the folder of the library.
 
 Any build can do it. Measure speed with `--release`. While nothing is recorded, a measured part costs less than a nanosecond, and about 70 while it is, on the cloud machine. A recording contains the names of parts of the program, thread names, times and numbers, but no names of files, places or people, so it can be sent to others.
 
@@ -120,7 +118,7 @@ Not in it: the time that a GPU takes to draw. "frame: draw" is only the processo
 
 `frame_speed` times drawing on each GPU of the computer at three window sizes, to see how weak a one is enough. `MEMORIES_GPU=intel` leaves only GPUs with that in their name. With no GPU at all, on 4 cloud cores and 1,000 photos: 5 to 7 ms at 1280x720, 11 to 12 ms at 1920x1080, 43 to 45 ms at 3840x2160.
 
-`large_library` makes a library of any size and opens it twice, with the time, the longest frame and the memory of each step. `DETAILS=1` shows what took the time. `LIMITS=1` fails if something took much longer than usual on the cloud machine; it is meant for a million photos. A smaller check with limits runs with all tests: `cargo test -p memories-engine --test large -- --nocapture`.
+`large_library` makes a library of any size and opens it twice, with the time, the longest frame and the memory of each step. `DETAILS=1` shows what took the time. `LIMITS=1` fails if something took much longer than usual on the cloud machine; it is meant for a million photos.
 
 ## Which computers
 A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is not enough. Compressed textures (BC1) are used if there are any; without them thumbnails need eight times the memory. No old GPU was tried.
@@ -146,11 +144,17 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Remove duplicates | "Remove duplicates…" beside the duplicates that were found, or in the menu of a photo with copies | the same | in the review: left and right for the picture, 1 to 9 for its files, Enter to choose, Delete to move, Esc to close |
 | Correct the clock of a camera | "Edit metadata" in the menu of a photo, then "Date taken"; "Correct the time of …" in the menu of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |
-| Show or hide the timeline | the button with bars; in narrow windows "Timeline" in the settings | the same | T |
+| Change between the cloud and a grid | the button in the lower right corner | the same | V |
+| Colors of labels or of groups | the button beside that | the same | H |
+| Which color is which group | the button with a key, if groups have colors | the same | Tab |
+| All groups: change, show or delete them | "All groups" in that list or below ⋯ | the same | F9 |
+| In the grid: scroll | drag | wheel, or drag | Up, Down |
+| In the grid: larger or smaller photos | pinch | Ctrl and wheel | +, - |
+| Show or hide the timeline | the button with bars in the lower right corner, or "Timeline" in the settings | the same | T |
 | Go to a month in the timeline | tap it, or slide over the bar | click, or drag | Tab to the bar, then left, right |
 | Mark more months | drag an end of the marked time | the same | + and - while the bar has the focus |
 | Show only the marked months; mark none | buttons above the bar | the same | Enter; Escape |
-| Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it and a finger; they add | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
+| Choose photos: draw around them, a rectangle, a brush or whole groups | button, then one of those below it, and a finger; they add. The button shows the way that is used | the same; dragging begins anew, with Shift it adds, with Ctrl it takes away | S |
 | Choose single photos, or a range | tap them while the button is on | Ctrl+click; Shift+click from the last one | |
 | Take photos away; choose all; the others instead | buttons below the one for choosing | the same | Ctrl+A, Ctrl+Shift+I |
 | What a button does | hold a finger on it | rest on it | |
@@ -171,6 +175,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | On the map: what is at a place | "Show" or "Slideshow" on its card | the same | Enter; A |
 | Slideshow of the photos of the window, or of the chosen ones | the button with a triangle in wide windows, or the menu of chosen photos | the same | F5, A |
 | A random photo of those of the window | the button with a die, or long press a group | the die, or right click a group | F4 |
+| Back to the random photo before, and so on | "Back to the last random photo" in the menu with three dots | the same | Shift+F4 |
 | Slideshow of a group, in a window of its own | "Slideshow of …" in its menu | the same | |
 | In a slideshow: controls | tap | move the mouse | Space pauses, left and right, F for full screen, Escape ends it |
 | Start the slideshows of several screens again | "Remember slideshows" in the settings, then "Start the remembered slideshows" | the same | the comma key, then Tab |
@@ -179,8 +184,9 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | A color for the title of a group; the same again takes it away | dots in its menu | the same | |
 | Put a group into another one | "Put … into another group…" in its menu, or a name such as Conventions/Magfest | the same | G and the name |
 | All shortcuts | | button with ? | F1 |
-| Date, device, lens, status, note and keywords of a photo or of all chosen ones, in one window | long press, "Edit metadata" | right click, the same | |
-| Keywords | long press, "Edit metadata", "Keywords" | right click, the same | K |
+| Date, device, lens, status, note and tags of a photo or of all chosen ones, in one window | long press, "Metadata" | right click, the same | |
+| Tags | long press, "Tags" | right click, the same | K |
+| Trips: make one, places, clocks, photos from the same days | "Trips…" in the menu with three dots; "Add … to trip…" in the menu of a photo or group | the same | J |
 | Menu: open, new window, details | long press | right click | M or the menu key |
 | Stars, color of the selected or open photo | menu | menu | 0 to 5, 6 to 9 |
 | Add the selected or open photo to a group | menu | menu | G |
@@ -194,7 +200,7 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Settings, add folder, rescan, find duplicates | buttons | buttons | comma, O (import: Ctrl+I), Ctrl+R, D |
 | Full screen | | | F11 or F |
 | Debug overlay | "System" in the settings | the same | F3 |
-| Record the speed; the same again saves it | "System" in the settings | the same | Shift+F4 |
+| Record the speed; the same again saves it | "System" in the settings | the same | Shift+F3 |
 | Reach any control | | | Tab, Enter |
 
 The list on the F1 panel is in `crates/ui/src/help.rs` and has to be changed together with `key` in `crates/app/src/window.rs`.

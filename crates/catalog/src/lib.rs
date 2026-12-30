@@ -18,6 +18,7 @@ mod facts;
 pub mod fields;
 mod graph;
 mod imports;
+mod marks;
 mod origins;
 pub use directories::{directory_key, Directories, DIRECTORY};
 pub use origins::FROM_PHONE;
@@ -27,10 +28,11 @@ mod serials;
 mod shots;
 mod sources;
 mod texts;
+mod trips;
 mod unions;
 mod writer;
 
-pub use clocks::{with as with_clock, Clock};
+pub use clocks::{corrected, original, with as with_clock, Clock};
 pub use column::Column;
 pub use columns::{
     shot_name, Columns, Condition, Device, Folder, Kind, OnVolume, Role, Snapshot, NO_DATE,
@@ -49,6 +51,7 @@ pub use pairs::{Pair, Pairs};
 pub use sights::{SeenPhoto, Sights};
 pub use sources::{Given, Source};
 pub use texts::{Texts, LONGEST_NOTE};
+pub use trips::{Finest, Trip};
 pub use unions::{Step, Union};
 pub use writer::{
     source_key, Catalog, ContentHash, FileRecord, Found, Known, Located, NewPhoto, Paths, RawFile,
