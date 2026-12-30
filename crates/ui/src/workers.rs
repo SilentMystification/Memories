@@ -30,7 +30,7 @@ const BEGINS: f64 = 1.0;
 /// would come and go with each of them.
 const LINGERS: f64 = 3.0;
 /// How much of it can be seen up close.
-const FAINT: f32 = 0.15;
+pub const FAINT: f32 = 0.15;
 /// It steps back while the photo grows between these shares of the size at which it fills the
 /// window, and is gone above the last.
 const STEPS: [f32; 2] = [0.5, 0.95];

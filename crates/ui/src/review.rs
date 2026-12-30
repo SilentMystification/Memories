@@ -418,13 +418,26 @@ impl Reviewing {
         let columns = columns.min(buttons.len()).max(1);
         let width = (right - left + gap) / columns as f32 - gap;
         let width = width.min(WIDEST * s);
-        let rows = buttons.len().div_ceil(columns) as f32;
+        // Long labels get a row of their own if there is room for one more.
+        let mut places: Vec<(usize, usize, bool)> = Vec::new();
+        let roomy = inside.h > (least + 200.0) * s;
+        let (mut row, mut next) = (0, 0);
+        for (_, label, ..) in &buttons {
+            let long = columns == 2 && ui.text.width(label, 15.0 * s) + 24.0 * s > width;
+            let whole = long && roomy;
+            if next == columns || whole && next > 0 {
+                (row, next) = (row + 1, 0);
+            }
+            places.push((row, next, whole));
+            next = if whole { columns } else { next + 1 };
+        }
+        let rows = places.last().map_or(0, |(row, ..)| row + 1) as f32;
         let mut bottom = inside.y + inside.h - padding - rows * (target + gap) + gap;
-        for (i, (id, label, main, what)) in buttons.iter().enumerate() {
+        for ((id, label, main, what), (row, column, whole)) in buttons.iter().zip(places) {
             let rect = Rect::new(
-                left + (i % columns) as f32 * (width + gap),
-                bottom + (i / columns) as f32 * (target + gap),
-                width,
+                left + column as f32 * (width + gap),
+                bottom + row as f32 * (target + gap),
+                if whole { right - left } else { width },
                 target,
             );
             if ui.button(*id, rect, None, label, *main) {

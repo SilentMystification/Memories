@@ -80,6 +80,7 @@ impl Viewer {
         let failed = shared.fatal.is_some();
         // An empty library, not one that is still being read.
         let empty = shared.is_ready() && shared.folders().is_empty();
+        let column = self.column(shared);
         let library = shared.library_folder().to_owned();
         let known = if self.setup && !empty {
             setup_lines(shared, &self.scene.snapshot)
@@ -414,10 +415,6 @@ impl Viewer {
         }
         let inside = Rect::new(left, top, w - left - right, h - top - bottom);
         // What is at the left makes room for the buttons if they are there.
-        let column = match empty {
-            true => 0.0,
-            false => column([w, h], inside, s),
-        };
         let toolbar = Toolbar {
             column,
             main,
@@ -441,6 +438,7 @@ impl Viewer {
             duplicates: (self.scene.duplicates)
                 .then(|| self.scene.layout.groups.len().saturating_sub(1)),
             clear: self.veil.clear(),
+            faint: self.veil.clear().max(workers::FAINT),
             finding: self.finder.drawer.open,
             panel_open: self.panel.is_open(),
             // Turns slowly, like the cloud.

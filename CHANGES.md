@@ -9,10 +9,11 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta moves the buttons to the left side in windows that are higher than wide. A phone now has room for more of them.
+This beta shows the button for the map on phones again. It also corrects menus and other screens in portrait mode.
 
 ## Features
 - In a window that is higher than wide, the buttons are in a column at the left.
+- The column becomes faint in front of an open photo. Groups stay beside it.
 - Phones in portrait mode also show the buttons for the slideshow, the map and quick sorting.
 - SFace is now the default model for faces. Your library keeps the model that it uses now.
 - Set each log with a switch and a list of levels.
@@ -36,6 +37,10 @@ This beta moves the buttons to the left side in windows that are higher than wid
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- The menu of a photo no longer shortens its entries in a narrow window. "More…" shows the other entries.
+- In a narrow window, quick sorting shows all five stars.
+- In a narrow window, the shortcuts and the buttons for duplicates show their full text.
+- The button for the map no longer disappears on phones, in portrait and landscape mode.
 - In a narrow window or on a phone, the search has tabs for its suggestions and its filters.
 - "Back up now" makes a backup also while an automatic backup is in progress.
 - Two fingers must turn further before the view rotates. The compass is more transparent.

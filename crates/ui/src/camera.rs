@@ -52,6 +52,9 @@ pub struct Camera {
     room: Option<[f32; 2]>,
     /// Kept free at each side and above and below by what is fitted into the window, in pixels.
     margin: Option<[f32; 2]>,
+    /// What the buttons take at the left of the window, and how much of it is kept free now.
+    column: f32,
+    aside: f32,
     /// The zoom at which the photo that is zoomed in on is shown pixel by pixel.
     exact: f64,
     /// Canvas position that was zoomed around or flown to last.
@@ -128,6 +131,8 @@ impl Camera {
             size,
             room: None,
             margin: None,
+            column: 0.0,
+            aside: 0.0,
             exact: 0.0,
             zoom_point: [0.0; 2],
             pinching: 0.0,
@@ -147,8 +152,40 @@ impl Camera {
         self.room = room;
     }
 
+    /// Where the view has its middle: beside the buttons if these are at the left.
     fn center(&self) -> [f64; 2] {
-        [self.size[0] as f64 / 2.0, self.size[1] as f64 / 2.0]
+        let across = self.size[0] as f64 + self.aside as f64;
+        [across / 2.0, self.size[1] as f64 / 2.0]
+    }
+
+    /// The view as it is around the middle of the whole window.
+    pub fn in_window(&self) -> View {
+        let [x, y] = self.to_canvas(self.size.map(|side| side / 2.0));
+        let zoom = self.view.zoom;
+        View { x, y, zoom }
+    }
+
+    /// The buttons take `column` at the left. Everything there is, and groups, are shown beside
+    /// them. An open `photo` gets the whole window.
+    pub fn set_column(&mut self, column: f32, photo: bool) {
+        let aside = if photo { 0.0 } else { column };
+        if (self.column, self.aside) == (column, aside) {
+            return;
+        }
+        let all = self.fit_round(self.extent * 2.0);
+        let home = [self.target.x, self.target.y] == [0.0; 2]
+            && (self.target.zoom / all - 1.0).abs() < 1e-6;
+        // Nothing jumps. A flight still leads to the same goal.
+        let [dx, dy] = self.along([(aside - self.aside) as f64 / 2.0, 0.0]);
+        (self.column, self.aside) = (column, aside);
+        self.view.x += dx / self.view.zoom;
+        self.view.y += dy / self.view.zoom;
+        if home {
+            self.show_all();
+        } else if !photo && !self.flying {
+            self.target.x += dx / self.target.zoom;
+            self.target.y += dy / self.target.zoom;
+        }
     }
 
     pub fn to_canvas(&self, at: Point) -> [f64; 2] {
@@ -439,11 +476,16 @@ impl Camera {
 
     /// The same for something round, which needs the same room however it is turned.
     fn fit_round(&self, across: f64) -> f64 {
-        self.fit_upright(across, across)
+        self.fit_inside(across, across, self.column)
     }
 
     fn fit_upright(&self, width: f64, height: f64) -> f64 {
+        self.fit_inside(width, height, 0.0)
+    }
+
+    fn fit_inside(&self, width: f64, height: f64, column: f32) -> f64 {
         let [w, h] = self.room.unwrap_or(self.size);
+        let w = (w - column).max(1.0);
         let margin = self.margin.unwrap_or([w * 0.05, h * 0.05]);
         let left = |side: f32, margin: f32| (side - 2.0 * margin.min(side * 0.1)) as f64;
         (left(w, margin[0]) / width).min(left(h, margin[1]) / height)
@@ -468,8 +510,9 @@ impl Camera {
     pub fn sees_all(&self) -> bool {
         let radius = self.extent * self.view.zoom;
         let (middle, [cx, cy]) = (self.to_window(0.0, 0.0), self.center());
-        let fits = |at: f32, half: f64| (at as f64 - half).abs() + radius <= half;
-        self.frame.is_none() && fits(middle[0], cx) && fits(middle[1], cy)
+        let fits = |at: f32, from: f64, half: f64| (at as f64 - from).abs() + radius <= half;
+        let half = cx - self.aside as f64;
+        self.frame.is_none() && fits(middle[0], cx, half) && fits(middle[1], cy, cy)
     }
 
     pub fn shortest_side(&self) -> f64 {

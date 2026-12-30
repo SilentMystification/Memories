@@ -12,6 +12,21 @@ impl Viewer {
         workers::sight((self.camera.view.zoom / self.camera.fit(w, h)) as f32)
     }
 
+    /// What the buttons take at the left of the window. See [`column`].
+    pub(super) fn column(&self, shared: &Shared) -> f32 {
+        let s = self.scale;
+        let [left, top, right, below] = self.insets;
+        let bottom = below + ease(self.tabs.shown) * TAB_BAR * s + self.timeline.height(s);
+        let [w, h] = self.size;
+        let inside = Rect::new(left, top, w - left - right, h - top - bottom);
+        // One photo in a window of its own has hardly any buttons, and gets the room.
+        let empty = shared.is_ready() && shared.folders().is_empty();
+        match empty || !self.is_main() && self.scene.base.len() < 2 {
+            true => 0.0,
+            false => column(self.size, inside, s),
+        }
+    }
+
     /// How much can be seen of the filter, for tests.
     pub fn sight_of_filter(&self) -> f32 {
         self.veil.clear()

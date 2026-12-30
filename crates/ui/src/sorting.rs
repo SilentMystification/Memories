@@ -554,9 +554,11 @@ impl Sorter {
             }
             x += target + gap;
         } else {
-            let fitting = ((free + gap) / (target + gap)) as usize;
-            let count = fitting.min(5);
-            let used = count as f32 * (target + gap) + switch;
+            // Closer to each other before one is left out.
+            let step = (free / 5.0).clamp(target + 2.0 * s, target + gap);
+            let count = (free / step + 0.001) as usize;
+            let count = count.min(5);
+            let used = count as f32 * step + switch;
             x += (room - used).max(0.0) / 2.0;
             for n in 0..count {
                 let rect = Rect::new(x, row(1.0), target, target);
@@ -565,7 +567,7 @@ impl Sorter {
                 if ui.button(TARGETS + n as u64, rect, None, "★", given) {
                     act = self.number(n as u8 + 1);
                 }
-                x += target + gap;
+                x += step;
             }
         }
         let rect = Rect::new(x, row(1.0), switch, target);

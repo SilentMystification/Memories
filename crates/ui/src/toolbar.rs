@@ -85,17 +85,27 @@ const ROOMY: f32 = 420.0;
 
 /// The same for the slideshow and the map, which are in menus and in the settings as well.
 const WIDE: f32 = 900.0;
+/// On phones that lie on their side, where all are beside each other and lines are below them.
+const WIDE_PHONE: f32 = 640.0;
 
 /// In a window that is higher than wide, the buttons are below each other at the left. Of
 /// these, as many as there is room for, and the first ones first.
-const SPARE: [Id; 7] = [TIMELINE, RANDOM, MORE, HELP, SLIDES, MAP, SORT];
+const SPARE: [Id; 7] = [MAP, TIMELINE, RANDOM, MORE, SLIDES, SORT, HELP];
 /// All the others, which are always there.
 const NEEDED: usize = 6;
 
-/// How many buttons fit below each other. The line with messages stays free.
+/// Between buttons below each other, at least. They move together before one is left out.
+const LEAST_GAP: f32 = 2.0;
+
+/// The height for buttons below each other. The line with messages stays free.
+fn height(inside: Rect, s: f32) -> f32 {
+    inside.h - (3.0 * MARGIN + 40.0) * s
+}
+
+/// How many buttons fit below each other.
 fn rows(inside: Rect, s: f32) -> usize {
-    let free = inside.h - (3.0 * MARGIN + 40.0 - GAP) * s;
-    (free / ((TARGET + GAP) * s)).max(0.0) as usize
+    let free = height(inside, s) + LEAST_GAP * s;
+    (free / ((TARGET + LEAST_GAP) * s)).max(0.0) as usize
 }
 
 /// What the buttons take at the left of `inside`, or nothing if they are in a row at the top:
@@ -184,6 +194,8 @@ pub struct Toolbar<'a> {
     /// Covered by what slides in from above.
     pub finding: bool,
     pub panel_open: bool,
+    /// The same for the buttons if they are a column, which can always be pressed.
+    pub faint: f32,
     /// From [`column`].
     pub column: f32,
     /// Of the gear.
@@ -205,6 +217,7 @@ impl Toolbar<'_> {
         let tall = self.column > 0.0;
         let photos = !self.single && !self.empty;
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
+        let needed = NEEDED - usize::from(!self.people);
         let spare = SPARE.into_iter().filter(|id| match *id {
             TIMELINE => self.main && !self.empty,
             // Not on phones, which have no keys.
@@ -212,12 +225,12 @@ impl Toolbar<'_> {
             _ => photos,
         });
         let spare: Vec<Id> = match tall {
-            true => spare.take(rows(inside, s) - NEEDED).collect(),
+            true => spare.take(rows(inside, s).saturating_sub(needed)).collect(),
             // The last ones are at the right, where it is seen whether there is room.
             false => spare
                 .filter(|id| match *id {
                     TIMELINE | RANDOM => inside.w >= ROOMY * s,
-                    SLIDES | MAP | SORT => inside.w >= WIDE * s,
+                    SLIDES | MAP | SORT => inside.w >= if phone { WIDE_PHONE } else { WIDE } * s,
                     _ => true,
                 })
                 .collect(),
@@ -225,11 +238,25 @@ impl Toolbar<'_> {
         let fits = |id: Id| spare.contains(&id);
         // The next place in the column.
         let mut low = top;
+        let count = (needed + spare.len()) as f32;
+        let gap = (height(inside, s) - count * target) / (count - 1.0);
+        let down = target + gap.clamp(LEAST_GAP * s, GAP * s);
         let mut next = || {
             let rect = Rect::new(inside.x + margin, low, target, target);
-            low += step;
+            low += down;
             rect
         };
+
+        // In a row they are above most photos, and in a column in front of them.
+        let faint = Effect {
+            opacity: if tall && self.way.is_none() {
+                self.faint
+            } else {
+                1.0
+            },
+            ..Effect::NONE
+        };
+        ui.shapes.effect(faint);
 
         // From the left, or from above. Those with a function key are last, in the order of the keys.
         let mut x = inside.x + margin;
@@ -346,6 +373,7 @@ impl Toolbar<'_> {
             }
         }
 
+        ui.shapes.effect(Effect::NONE);
         let ways = chooser.filter(|_| self.grown > 0.01);
         let ways = ways.and_then(|from| self.draw_ways(ui, inside, from, &mut tool));
 

@@ -232,7 +232,14 @@ impl Help {
                 }
                 // Below each other, whatever the keys are, as far as they allow it.
                 let at = (left + 150.0 * s).max(x + 5.0 * s);
-                ui.label(what, at, middle, (left + width - at).max(1.0), 14.0, 0.95);
+                let room = (left + width - at).max(1.0);
+                if ui.text.width(what, 14.0 * s) > room {
+                    // On a line of its own in a narrow window.
+                    y += 0.8 * ROW * s;
+                    ui.label(what, left, middle + 0.8 * ROW * s, width, 14.0, 0.95);
+                } else {
+                    ui.label(what, at, middle, room, 14.0, 0.95);
+                }
                 y += ROW * s;
             }
         }

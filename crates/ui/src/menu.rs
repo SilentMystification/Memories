@@ -254,6 +254,8 @@ const CAN_EXPORT: bool = !cfg!(any(target_os = "android", target_os = "ios"));
 /// Logical pixels.
 const WIDTH: f32 = 300.0;
 const GAP: f32 = 6.0;
+/// Of a column, at least. In a window that is not wide, the others are on another page.
+const LEAST: f32 = 200.0;
 /// Least width of a column in a small window.
 const NARROWEST: f32 = 66.0;
 /// Seconds to open completely.
@@ -753,7 +755,9 @@ impl Menu {
         // Beside each other if they do not fit below each other.
         let fitting = ((h - gap) / (row + gap)).floor().max(1.0) as usize;
         // Never narrower than a finger. What does not fit then is on another page.
-        let most = ((w - gap) / (NARROWEST * s + gap)).floor().max(1.0) as usize;
+        // A tiny window has so few rows that words are shortened.
+        let least = if fitting < 5 { NARROWEST } else { LEAST };
+        let most = ((w - gap) / (least * s + gap)).floor().max(1.0) as usize;
         let pages = match count <= fitting * most {
             true => 1,
             false => count.div_ceil((fitting * most - 1).max(1)),

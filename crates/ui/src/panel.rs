@@ -679,7 +679,7 @@ impl Panel {
                     (
                         SMOOTH,
                         "Smooth Animation",
-                        "Softer edges and more frames. Uses more power",
+                        "Softer edges, more frames, more power",
                         preferences.smooth,
                         |new| &mut new.smooth,
                     ),
@@ -755,10 +755,7 @@ impl Panel {
                 }
                 y += toggle.h + gap;
                 let toggle = Rect::new(left, y, width, 56.0 * s);
-                let (name, note) = (
-                    "Always keep the screen on",
-                    "As long as Memories can be seen. Uses more power",
-                );
+                let (name, note) = ("Always keep the screen on", "While Memories is visible");
                 if ui.toggle(SCREEN_ALWAYS_ON, toggle, name, note, always) {
                     set(&|new| {
                         new.screen_always_on = !always;
@@ -1064,7 +1061,7 @@ impl Panel {
                     }
                     // What it was before it was turned off.
                     let usual = self.log_levels[i].unwrap_or(LevelFilter::Info);
-                    let list = 130.0 * s;
+                    let list = 116.0 * s;
                     let toggle = Rect::new(left, y, width - list - gap, target);
                     if ui.toggle(LOG + i as u64, toggle, name, "", on) {
                         *level = if on { LevelFilter::Off } else { usual };
@@ -1417,7 +1414,7 @@ impl Panel {
                         }
                         y += target + gap;
                     }
-                    let note = "Which group plays in which window, on which screen";
+                    let note = "Groups, windows and screens";
                     let at = [left, y, width];
                     let texts = ["Remember slideshows", note];
                     if row_button(ui, SLIDES, at, texts, "Remember") {
@@ -1428,7 +1425,7 @@ impl Panel {
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
                     let toggle = Rect::new(left, y, width, 56.0 * s);
                     let label = "Offer to import";
-                    let note = "When a camera or memory card is connected";
+                    let note = "From connected cameras and cards";
                     if ui.toggle(ASK_CAMERAS, toggle, label, note, preferences.ask_cameras) {
                         let mut new = preferences.clone();
                         new.ask_cameras = !new.ask_cameras;
@@ -1523,7 +1520,7 @@ impl Panel {
                         }
                         y += rect.h + 2.0 * s;
                     }
-                    let text = "Folders that you import keep their names. Files keep theirs too";
+                    let text = "Imported folders and files keep their names";
                     ui.label(text, left, y + 8.0 * s, width, 12.0, 0.7);
                     y += 28.0 * s;
                     let rect = Rect::new(left, y, width, target);
@@ -1541,7 +1538,7 @@ impl Panel {
                 let text = last.map_or("No backup yet".into(), |last| {
                     format!("Last one {}", ago(last.made.elapsed().unwrap_or_default()))
                 });
-                let note = "Each day: groups, stars, keywords and settings, not your photos";
+                let note = "Daily, without the photos themselves";
                 ui.two_lines(left, y + target / 2.0, width, &text, note);
                 y += target + gap;
                 let desktop = !cfg!(any(target_os = "android", target_os = "ios"));
@@ -1602,7 +1599,7 @@ impl Panel {
                 heading(ui, &mut y, "Folder");
                 let folder = preferences.export.folder.as_ref();
                 let text = folder.map_or("Ask each time".into(), |path| path.display().to_string());
-                let note = "Outside of the library, or copies would show up as new photos";
+                let note = "A folder outside the library";
                 if row_button(ui, EXPORT, [left, y, width], [&text, note], "Choose…") {
                     step = Some(Change::ExportFolder);
                 }
@@ -1643,7 +1640,7 @@ impl Panel {
                 y += target + gap;
                 let plain = preferences.export.plain;
                 let rect = Rect::new(left, y, width, target);
-                let note = "Crops, turns and colors of your own are in the copies";
+                let note = "Copies have your crops and colors";
                 if ui.toggle(EXPORT_CHANGES, rect, "With your changes", note, !plain) {
                     set(&|new| new.export.plain = !plain);
                 }

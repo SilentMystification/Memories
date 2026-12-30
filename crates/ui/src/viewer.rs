@@ -1609,6 +1609,8 @@ impl Viewer {
             size: [self.scene.base[0].width, self.scene.base[0].height].map(f64::from),
             pixels: self.scene.photo_size(0).0 as f64,
         });
+        let column = self.column(shared);
+        self.camera.set_column(column, self.focused.is_some());
         let mut busy = self.while_fitting(|camera| camera.update(seconds));
         busy |= self.arriving.is_some();
         let moving = busy;
@@ -1987,7 +1989,7 @@ impl Viewer {
         }
 
         let theme = shared.theme();
-        let view = self.camera.view;
+        let view = self.camera.in_window();
         let [time, lean, reach] = self.motion.globals(&self.scene);
         let marks = self.marks_strength(shared.preferences.settings.max_thumb.px());
         let [breath_time, breath] = self.motion.breath();

@@ -447,13 +447,14 @@ fn the_buttons_are_a_column_in_a_tall_window() {
     const WAYS: std::ops::Range<u64> = 4320..4327;
     const ALL: u64 = 4325;
     // In their order, from Import to the settings.
-    const COLUMN: [u64; 11] = [
-        901, 902, 1101, 1609, 4313, 4310, 4311, 1100, 4314, 1110, 900,
+    const COLUMN: [u64; 12] = [
+        901, 902, 1101, 1609, 4313, 4310, 4311, 4312, 1100, 4314, 1110, 900,
     ];
     let Some(mut test) = Test::for_pictures() else {
         return;
     };
-    test.viewer.resize([420.0, 860.0], 1.0);
+    // Hardly high enough, as on a phone with bars of the system.
+    test.viewer.resize([420.0, 680.0], 1.0);
     let places = |t: &Test| -> Vec<Rect> {
         let rects = COLUMN.iter().filter_map(|id| t.viewer.target_rect(*id));
         rects.collect()
@@ -493,10 +494,41 @@ fn the_buttons_are_a_column_in_a_tall_window() {
         }
     }
 
+    // Groups are beside the buttons, and an open photo has the whole width.
+    test.input(Input::Key(Key::Escape));
+    test.input(Input::Key(Key::Home));
+    test.rest();
+    let end = column[0].x + column[0].w;
+    for i in 0..9 {
+        assert!(test.viewer.photo_position(i)[0] > end);
+    }
+    // The menu of a photo does not shorten its entries.
+    test.menu(Touch, test.viewer.photo_position(0));
+    assert!(test.viewer.target_rect(1739).unwrap().w > 200.0);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Random));
+    test.rest();
+    let open = test.viewer.focused().unwrap();
+    assert!((test.viewer.photo_position(open)[0] - 210.0).abs() < 5.0);
+    // The buttons are faint in front of it, and can still be pressed.
+    test.tap_control(Touch, 902);
+    test.rest();
+    assert_eq!(test.viewer.focused(), None);
+    // All stars fit when photos are sorted.
+    test.viewer.resize([360.0, 780.0], 1.0);
+    test.input(Input::Key(Key::Sort));
+    test.rest();
+    assert!((4520..4525).all(|id| test.there(id)));
+    test.input(Input::Key(Key::Sort));
+    test.rest();
+
     // A low one keeps those that are needed most, and a tiny one has no room for a column.
     test.viewer.resize([400.0, 480.0], 1.0);
     test.rest();
-    assert!([901, 1101, 1100, 900].iter().all(|id| test.there(*id)));
+    assert!([901, 1101, 1100, 900, 4311]
+        .iter()
+        .all(|id| test.there(*id)));
     assert!(!test.there(4310));
     test.viewer.resize([860.0, 420.0], 1.0);
     test.rest();
