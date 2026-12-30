@@ -12,6 +12,9 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This version adds update tracks and a search in the settings. Android plays videos and gets updates.
 
 ## Features
+- SFace is now the default model for faces. Your library keeps the model that it uses now.
+- Set each log with a switch and a list of levels.
+- The settings have shorter names and descriptions.
 - Videos play in the Android app. They do not open another app.
 - The settings have a search. Open the settings and type.
 - Android can look for new versions. A button in the settings downloads them.

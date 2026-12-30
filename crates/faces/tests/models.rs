@@ -38,10 +38,10 @@ fn file(name: &str) -> std::path::PathBuf {
     std::env::var(name).unwrap().into()
 }
 
-/// The usual model, which is part of the repository.
+/// The small model, which is part of the repository.
 fn small(cards: &Cards) -> Sface {
     let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../models");
-    let own = MODELS[0];
+    let own = *model(memories_faces::FIRST_MODEL);
     let path = std::path::Path::new(folder).join(own.file);
     Sface::open(&path, &own, cards).unwrap()
 }

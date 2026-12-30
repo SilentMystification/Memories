@@ -13,6 +13,9 @@ pub const TARGET: f32 = 48.0;
 
 /// Height of a switch whose note has two lines.
 pub const LONG_NOTE: f32 = 72.0;
+/// The height of a switch without its note, and of each line of that.
+const NOTE_FROM: f32 = 40.0;
+const NOTE_LINE: f32 = 16.0;
 
 /// Identifies a control between frames.
 /// The number of a control, by which it is told apart from all others. Parts that have a
@@ -714,6 +717,13 @@ impl<'a> Widgets<'a> {
             .draw_styled(self.shapes, text, at, size, color, style, moving);
     }
 
+    /// How high a [`Widgets::toggle`] of this width has to be to show all of its note.
+    pub fn toggle_height(&mut self, note: &str, width: f32) -> f32 {
+        let s = self.scale;
+        let lines = self.text.wrapped(note, 12.0 * s, width - 80.0 * s, 6);
+        (NOTE_FROM + NOTE_LINE * lines.len().max(1) as f32) * s
+    }
+
     /// A row with a label, a smaller note and a switch.
     pub fn toggle(&mut self, id: Id, rect: Rect, label: &str, note: &str, on: bool) -> bool {
         let (clicked, reaction) = self.target(id, rect);
@@ -740,11 +750,16 @@ impl<'a> Widgets<'a> {
         let width = switch.x - rect.x - 24.0 * s;
         let (left, middle) = (rect.x + 12.0 * s, rect.center()[1]);
         // A high one has room for a longer note.
-        if rect.h >= LONG_NOTE * s {
-            let lines = self.text.wrapped(note, 12.0 * s, width, 2);
-            if let [first, second] = &lines[..] {
-                self.two_lines(left, middle - 8.0 * s, width, label, first);
-                self.label(second, left, middle + 18.0 * s, width, 12.0, 0.7);
+        let room = ((rect.h / s - NOTE_FROM) / NOTE_LINE + 0.01) as usize;
+        if room > 1 {
+            let lines = self.text.wrapped(note, 12.0 * s, width, room);
+            if let [first, more @ ..] = &lines[..] {
+                let top = middle - more.len() as f32 * NOTE_LINE / 2.0 * s;
+                self.two_lines(left, top, width, label, first);
+                for (i, line) in more.iter().enumerate() {
+                    let y = top + (10.0 + (i + 1) as f32 * NOTE_LINE) * s;
+                    self.label(line, left, y, width, 12.0, 0.7);
+                }
                 return clicked;
             }
         }

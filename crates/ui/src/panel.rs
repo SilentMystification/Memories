@@ -159,6 +159,10 @@ pub struct Panel {
     fonts: bool,
     /// The list of graphics cards to draw with is shown.
     cards: bool,
+    /// The lists of what is logged are shown: on the console, in the file.
+    log_lists: [bool; 2],
+    /// What was logged last, for when it is turned on again.
+    log_levels: [Option<LevelFilter>; 2],
     /// The background colors that the user mixed last, to go back to them.
     own: Option<Own>,
     /// The color at the edge is being mixed, not the one in the middle.
@@ -199,6 +203,8 @@ const FIND_DUPLICATES: Id = Id(52);
 const IMPORT_PHOTOS: Id = Id(53);
 const IMPORT_LIGHTROOM: Id = Id(54);
 const LOG: Id = crate::widgets::Id(56);
+/// For each of the two, a button and the list that it opens, ten numbers apart.
+const LOG_LEVELS: Id = crate::widgets::Id(4970);
 /// Fonts count up from here. The first stands for the usual one.
 const FONTS: Id = crate::widgets::Id(1 << 20);
 /// Catalogs of Lightroom count up from here.
@@ -395,7 +401,7 @@ impl Panel {
         let gap = GAP * s;
 
         let field = Rect::new(left, above + gap, width - target - gap, target);
-        self.filter.draw(ui, FILTER, field, "Search the settings");
+        self.filter.draw(ui, FILTER, field, "Search Settings...");
         let words = self.filter.words();
         let searching = !words.is_empty();
         let close = Rect::new(left + width - target, above + gap, target, target);
@@ -688,9 +694,8 @@ impl Panel {
                         set(&|new| *switch(new) = !on);
                     }
                 }
-                let toggle = Rect::new(left, y, width, 56.0 * s);
-                let note = "A bar at the bottom to jump to any month or year";
-                if ui.toggle(TIMELINE, toggle, "Timeline", note, self.timeline) {
+                let toggle = Rect::new(left, y, width, target);
+                if ui.toggle(TIMELINE, toggle, "Timeline", "", self.timeline) {
                     set(&|new| new.timeline = Some(!self.timeline));
                 }
                 y += toggle.h + gap;
@@ -718,17 +723,16 @@ impl Panel {
                 }
             }
             Tab::System => {
-                let toggle = Rect::new(left, y, width, 56.0 * s);
+                let toggle = Rect::new(left, y, width, target);
                 let notices = preferences.notices;
-                let note = "What is done, and what went wrong";
-                if ui.toggle(NOTICES, toggle, "Notifications", note, notices) {
+                if ui.toggle(NOTICES, toggle, "Notifications", "", notices) {
                     set(&|new| new.notices = !notices);
                 }
                 y += toggle.h + gap;
                 // Phones have no way to show them yet.
                 if !cfg!(any(target_os = "android", target_os = "ios")) {
-                    let toggle = Rect::new(left, y, width, 56.0 * s);
-                    let note = "When Memories is in the background";
+                    let note = "Use notifications when Memories is in the background";
+                    let toggle = Rect::new(left, y, width, ui.toggle_height(note, width));
                     let on = preferences.system_notices;
                     if !notices {
                         ui.disabled_toggle(toggle, "System notifications", note, false);
@@ -756,7 +760,11 @@ impl Panel {
                     "As long as Memories can be seen. Uses more power",
                 );
                 if ui.toggle(SCREEN_ALWAYS_ON, toggle, name, note, always) {
-                    set(&|new| new.screen_always_on = !always);
+                    set(&|new| {
+                        new.screen_always_on = !always;
+                        // It is part of it, and stays on after it.
+                        new.screen_on |= !always;
+                    });
                 }
                 y += toggle.h + gap;
                 heading(ui, &mut y, "Ask me before");
@@ -838,7 +846,7 @@ impl Panel {
                         None if key.is_empty() => format!("Automatic: {}", shared.gpu),
                         None => format!("Not connected. Drawn by {}", shared.gpu),
                     };
-                    ui.label("Draws the windows", left, y + 8.0 * s, width, 13.0, 0.85);
+                    ui.label("UI drawing", left, y + 8.0 * s, width, 13.0, 0.85);
                     y += 22.0 * s;
                     let arrow = [Icon::Down, Icon::Up][self.cards as usize];
                     let button = Rect::new(left, y, width, target);
@@ -865,14 +873,20 @@ impl Panel {
                         ui.label(note, left, y + 6.0 * s, width, 12.0, 0.7);
                         y += 24.0 * s;
                     }
-                    ui.label("Help the processor", left, y + 8.0 * s, width, 13.0, 0.85);
+                    ui.label(
+                        "GPU accelerated compute",
+                        left,
+                        y + 8.0 * s,
+                        width,
+                        13.0,
+                        0.85,
+                    );
                     y += 22.0 * s;
                     for (i, card) in real.iter().enumerate() {
-                        let toggle = Rect::new(left, y, width, 56.0 * s);
+                        let toggle = Rect::new(left, y, width, target);
                         y += toggle.h + gap;
                         let on = !preferences.spared_gpus.contains(&card.key);
-                        let note = "Thumbnails, faces and text, where it is faster";
-                        if ui.toggle(COMPUTING + i as u64, toggle, &card.name, note, on) {
+                        if ui.toggle(COMPUTING + i as u64, toggle, &card.name, "", on) {
                             set(&|new| match on {
                                 true => new.spared_gpus.push(card.key.clone()),
                                 false => new.spared_gpus.retain(|key| *key != card.key),
@@ -888,51 +902,25 @@ impl Panel {
                 heading(ui, &mut y, "Frames");
                 let frames = preferences.frames;
                 let [can_triple, can_tear] = shared.frame_modes;
-                let missing = "This graphics card or system does not have it";
                 let vsync = frames.vsync || !can_tear;
                 let triple = vsync && can_triple;
-                let waits = match () {
-                    _ if !can_triple => missing,
-                    _ if vsync => "The newest frame is shown. More fluid, uses more power",
-                    _ => "Only with VSync",
-                };
-                let delay = match triple && frames.triple {
-                    true => "Not together with triple buffering",
-                    false => "Prepares no frame ahead. Slow computers can stutter",
-                };
+                let waits = !(triple && frames.triple);
                 type Part = fn(&mut Preferences) -> &mut bool;
-                let parts: [(&str, &str, bool, bool, Part); 3] = [
-                    (
-                        "VSync",
-                        match can_tear {
-                            true => "No torn pictures. Without it, the delay is shorter",
-                            false => "Always on with this graphics card or system",
-                        },
-                        vsync,
-                        can_tear,
-                        |new| &mut new.frames.vsync,
-                    ),
-                    (
-                        "Triple buffering",
-                        waits,
-                        triple && frames.triple,
-                        triple,
-                        |new| &mut new.frames.triple,
-                    ),
-                    (
-                        "Low latency",
-                        delay,
-                        frames.low_latency && !(triple && frames.triple),
-                        !(triple && frames.triple),
-                        |new| &mut new.frames.low_latency,
-                    ),
+                let parts: [(&str, bool, bool, Part); 3] = [
+                    ("VSync", vsync, can_tear, |new| &mut new.frames.vsync),
+                    ("Triple buffering", !waits, triple, |new| {
+                        &mut new.frames.triple
+                    }),
+                    ("Low latency", frames.low_latency && waits, waits, |new| {
+                        &mut new.frames.low_latency
+                    }),
                 ];
-                for (i, (name, note, on, usable, part)) in parts.into_iter().enumerate() {
-                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                for (i, (name, on, usable, part)) in parts.into_iter().enumerate() {
+                    let toggle = Rect::new(left, y, width, target);
                     y += toggle.h + gap;
                     if !usable {
-                        ui.disabled_toggle(toggle, name, note, on);
-                    } else if ui.toggle(FRAMES + i as u64, toggle, name, note, on) {
+                        ui.disabled_toggle(toggle, name, "", on);
+                    } else if ui.toggle(FRAMES + i as u64, toggle, name, "", on) {
                         set(&|new| *part(new) = !on);
                     }
                 }
@@ -940,11 +928,8 @@ impl Panel {
                 // Apple allows none from elsewhere.
                 if !cfg!(target_os = "ios") {
                     heading(ui, &mut y, "New Versions");
-                    let toggle = Rect::new(left, y, width, LONG_NOTE * s);
-                    let (name, note) = (
-                        "Automatic Updater",
-                        "Checks for updates daily, nothing about you is sent",
-                    );
+                    let toggle = Rect::new(left, y, width, 56.0 * s);
+                    let (name, note) = ("Automatic Updater", "Checks for app updates daily");
                     if ui.toggle(UPDATES, toggle, name, note, preferences.updates) {
                         let mut new = preferences.clone();
                         new.updates = !new.updates;
@@ -1069,18 +1054,47 @@ impl Panel {
                 let levels = memories_log::levels();
                 let mut chosen = levels;
                 let rows = [
-                    ("Log on the console", &mut chosen.console),
-                    ("Log in a file", &mut chosen.file),
+                    ("Console Logging", &mut chosen.console),
+                    ("Log to a file", &mut chosen.file),
                 ];
                 for (i, (name, level)) in rows.into_iter().enumerate() {
-                    let room = 150.0 * s;
-                    ui.two_lines(left, y + target / 2.0, room, name, level_words(*level));
-                    let slider = Rect::new(left + room, y, (width - room).max(target), target);
-                    let now = memories_log::ALL.iter().position(|other| other == level);
-                    let now = now.unwrap_or(0);
-                    let step = ui.slider(LOG + i as u64, slider, memories_log::ALL.len(), now);
-                    *level = memories_log::ALL[step];
+                    let on = *level != LevelFilter::Off;
+                    if on {
+                        self.log_levels[i] = Some(*level);
+                    }
+                    // What it was before it was turned off.
+                    let usual = self.log_levels[i].unwrap_or(LevelFilter::Info);
+                    let list = 130.0 * s;
+                    let toggle = Rect::new(left, y, width - list - gap, target);
+                    if ui.toggle(LOG + i as u64, toggle, name, "", on) {
+                        *level = if on { LevelFilter::Off } else { usual };
+                    }
+                    let first = LOG_LEVELS + 10 * i as u64;
+                    let open = on && self.log_lists[i];
+                    let button = Rect::new(left + width - list, y, list, target);
                     y += target + gap;
+                    if !on {
+                        ui.blocked_button(button, level_name(usual));
+                    } else {
+                        let arrow = [Icon::Down, Icon::Up][open as usize];
+                        if ui.button(first, button, Some(arrow), level_name(usual), open) {
+                            self.log_lists[i] = !open;
+                        }
+                    }
+                    if open {
+                        let all = memories_log::ALL.into_iter();
+                        let all = all.filter(|other| *other != LevelFilter::Off);
+                        for (row, other) in all.enumerate() {
+                            let rect = Rect::new(left, y, width, target);
+                            y += target + 2.0 * s;
+                            let id = first + 1 + row as u64;
+                            if ui.button(id, rect, None, level_name(other), other == usual) {
+                                *level = other;
+                                self.log_lists[i] = false;
+                            }
+                        }
+                        y += gap;
+                    }
                 }
                 if chosen != levels {
                     change = Some(Change::Log(chosen));
@@ -1221,9 +1235,10 @@ impl Panel {
                     }
                     y += target + gap;
                 }
-                let toggle = Rect::new(left, y, width, LONG_NOTE * s);
                 let name = "Search by content";
-                let note = "Type shows:beach to find beaches. NEVER sends anything to the internet";
+                let note = "Scene awareness to search for things like: shows:beach shows:dog \
+                            shows:cat etc... NEVER sends anything to the internet.";
+                let toggle = Rect::new(left, y, width, ui.toggle_height(note, width));
                 if ui.toggle(LOOKS, toggle, name, note, preferences.looks) {
                     let mut new = preferences.clone();
                     new.looks = !new.looks;
@@ -1677,13 +1692,13 @@ fn ago(time: Duration) -> String {
     }
 }
 
-fn level_words(level: LevelFilter) -> &'static str {
+fn level_name(level: LevelFilter) -> &'static str {
     match level {
         LevelFilter::Off => "Off",
         LevelFilter::Error => "Errors",
-        LevelFilter::Warn => "And warnings",
-        LevelFilter::Info => "And what happens",
-        LevelFilter::Debug => "And details",
+        LevelFilter::Warn => "Warnings",
+        LevelFilter::Info => "Info",
+        LevelFilter::Debug => "Debug",
         LevelFilter::Trace => "Everything",
     }
 }

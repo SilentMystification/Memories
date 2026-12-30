@@ -129,9 +129,47 @@ fn the_screen_stays_on_if_the_user_wants_it() {
         assert!(!test.there(SCREEN_ON), "always is also during work");
         test.tap_control(kind, ALWAYS);
         assert!(!test.shared.preferences().screen_always_on);
-        assert_eq!(test.shared.preferences().screen_on, on);
+        on = true;
+        assert!(test.shared.preferences().screen_on, "always turned it on");
         test.tap_control(kind, CLOSE);
     }
+}
+
+/// A switch for each log, and a list for how much it gets.
+#[test]
+fn logs_are_turned_on_and_get_what_the_user_chose() {
+    use memories_log::LevelFilter::{Debug, Off};
+    const LOG: u64 = 56;
+    const LEVELS: u64 = 4970;
+    const DEBUG: u64 = 4;
+    let _alone = LOG_LEVELS.write().unwrap_or_else(|all| all.into_inner());
+    let Some(mut test) = Test::new() else { return };
+    let before = memories_log::levels();
+    memories_log::set_levels(memories_log::Levels::OFF);
+    test.tap_control(Mouse, SETTINGS);
+    for (kind, which) in [(Mouse, 0), (Touch, 1)] {
+        let level = |t: &Test| {
+            let log = t.shared.preferences().log;
+            assert_eq!(log, memories_log::levels());
+            [log.console, log.file][which as usize]
+        };
+        let (switch, list) = (LOG + which, LEVELS + 10 * which);
+        test.turn_to(switch);
+        assert!(!test.there(list), "a log that is off has nothing to choose");
+        test.tap_control(kind, switch);
+        assert_ne!(level(&test), Off);
+        test.tap_control(kind, list);
+        test.tap_control(kind, list + DEBUG);
+        assert_eq!(level(&test), Debug);
+        test.rest();
+        assert!(!test.there(list + DEBUG), "the list closes");
+        test.tap_control(kind, switch);
+        assert_eq!(level(&test), Off);
+        // It still knows what was chosen.
+        test.tap_control(kind, switch);
+        assert_eq!(level(&test), Debug);
+    }
+    memories_log::set_levels(before);
 }
 
 /// Rectangle, brush and whole groups, from the buttons below the one for choosing, and Shift

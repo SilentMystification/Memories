@@ -242,6 +242,10 @@ fn read(get: impl Fn(&str) -> Option<String>) -> Preferences {
             (setting.read)(&mut out, &value);
         }
     }
+    // Its faces were found before there was a choice, and are not looked for again.
+    if out.people && get("face_model").is_none() {
+        out.face_model = memories_faces::FIRST_MODEL.into();
+    }
     out
 }
 
@@ -292,6 +296,23 @@ mod tests {
             low_latency: true,
         };
         assert_eq!(kept(&other), other);
+    }
+
+    #[test]
+    fn a_library_with_faces_keeps_the_model_that_found_them() {
+        let model = |rows: &[(&str, &str)]| {
+            let row = |name: &str| rows.iter().find(|row| row.0 == name);
+            read(|name| row(name).map(|row| row.1.to_owned())).face_model
+        };
+        assert_eq!(model(&[]), "sface-2021dec");
+        let people = ("recognize_people", "true");
+        assert_eq!(model(&[people]), "sface-2021dec-w8");
+        let small = ("face_model", "sface-2021dec-w8");
+        assert_eq!(model(&[small]), "sface-2021dec-w8");
+        assert_eq!(
+            model(&[people, ("face_model", "auraface-v1")]),
+            "auraface-v1"
+        );
     }
 
     /// Each name is in the catalog of users. A second use of one would overwrite the first.
