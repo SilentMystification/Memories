@@ -298,6 +298,56 @@ struct Results {
     names: Vec<Hint>,
 }
 
+/// The two numbers of a resolution at the end of a search, as far as they are typed: "" or
+/// "1920", and after an "x" the second one.
+fn dimensions(text: &str) -> Option<(&str, Option<&str>)> {
+    let last = text.rsplit(|c: char| c.is_whitespace() || "()|,!-".contains(c));
+    let last = last.into_iter().next()?;
+    let at = last.find([':', '<', '>', '='])?;
+    let (filter, value) = last.split_at(at);
+    if !["resolution", "res"].contains(&filter.to_lowercase().as_str()) {
+        return None;
+    }
+    let value = value.trim_start_matches([':', '<', '>', '=']);
+    let value = value.rsplit_once("..").map_or(value, |(_, to)| to);
+    let (width, height) = match value.split_once('x') {
+        Some((width, height)) => (width, Some(height)),
+        None => (value, None),
+    };
+    let number = |text: &str| text.bytes().all(|b| b.is_ascii_digit());
+    let known = number(width) && height.is_none_or(|own| number(own) && !width.is_empty());
+    known.then_some((width, height))
+}
+
+/// What is still to be filled in there.
+fn blanks(text: &str) -> Option<&'static str> {
+    match dimensions(text)? {
+        ("", _) => Some("width x height"),
+        (_, None) => Some(" x height"),
+        (_, Some("")) => Some("height"),
+        _ => None,
+    }
+}
+
+/// Adds a letter to a search. The "x" between the numbers of a resolution is there already, so
+/// a space goes on behind it. Another one, or a word, is for those who want only one number.
+fn add_letter(text: &mut String, letter: char) {
+    let between = matches!(letter, ' ' | 'x' | 'X' | '*' | '×');
+    match dimensions(text) {
+        Some((width, None)) if !width.is_empty() && between => text.push('x'),
+        Some((_, Some(""))) if letter == ' ' => {
+            text.pop();
+            text.push(' ');
+        }
+        Some((_, Some(""))) if between => {}
+        Some((_, Some(""))) if letter.is_alphabetic() => {
+            text.pop();
+            text.extend([' ', letter]);
+        }
+        _ => text.push(letter),
+    }
+}
+
 /// Phones have a keyboard of their own, which is shown while text is typed.
 const SYSTEM_KEYBOARD: bool = cfg!(any(target_os = "android", target_os = "ios"));
 
@@ -1185,8 +1235,13 @@ impl Picker {
         if self.all {
             self.text.clear();
         }
-        let letters = text.chars().filter(|c| !c.is_control());
-        self.text.extend(letters);
+        let mut letters = text.chars().filter(|c| !c.is_control());
+        match (letters.next(), letters.next()) {
+            (Some(letter), None) if self.is_search() => add_letter(&mut self.text, letter),
+            (first, second) => self
+                .text
+                .extend(first.into_iter().chain(second).chain(letters)),
+        }
         let longest = match self.purpose {
             Purpose::Note(_) => LONGEST_NOTE,
             Purpose::Search => LONGEST_SEARCH,
@@ -1257,6 +1312,12 @@ impl Picker {
     /// Takes over the selected suggestion as text.
     pub fn complete(&mut self, known: &Fields) {
         if self.is_search() {
+            // On to the second number.
+            let first = matches!(dimensions(&self.text), Some((width, None)) if !width.is_empty());
+            if first && self.selected == 0 {
+                self.text.push('x');
+                return self.edited(known);
+            }
             // The first one only shows what there is.
             let mut rows = self.suggestions.iter().skip(self.selected.max(1));
             if let Some(Answer::Search(text)) = rows.next().and_then(|row| row.answer.clone()) {
@@ -1533,8 +1594,9 @@ impl Picker {
             let at = [text_x, middle];
             let x = self.terms.draw(ui, shown_text, at, 16.0, room + 8.0 * s);
             end = x - text_x;
-            // What the Tab key would add.
-            if let Some(rest) = self.rest() {
+            // What is to be filled in, or what the Tab key would add.
+            let blanks = blanks(&self.text).filter(|_| self.selected == 0);
+            if let Some(rest) = blanks.map(str::to_owned).or_else(|| self.rest()) {
                 let left = (room - end - 4.0 * s).max(0.0);
                 let rest = ui.text.fitted(&rest, size, left);
                 let ink = alpha(theme.ink, 0.45);
@@ -1806,6 +1868,33 @@ impl Picker {
 mod tests {
     use super::*;
     use memories_engine::Field;
+
+    #[test]
+    fn a_resolution_has_two_numbers_to_fill_in() {
+        let typed = |letters: &str| {
+            let mut text = String::new();
+            letters.chars().for_each(|c| add_letter(&mut text, c));
+            text
+        };
+        for (letters, text, rest) in [
+            ("resolution:", "resolution:", Some("width x height")),
+            ("rome res>=", "rome res>=", Some("width x height")),
+            ("resolution:1920", "resolution:1920", Some(" x height")),
+            ("resolution:1920 ", "resolution:1920x", Some("height")),
+            ("resolution:1920×", "resolution:1920x", Some("height")),
+            ("resolution:1920 x", "resolution:1920x", Some("height")),
+            ("resolution:1920 1080", "resolution:1920x1080", None),
+            ("resolution:19 10 rome", "resolution:19x10 rome", None),
+            // Only one of them.
+            ("resolution:1920  rome", "resolution:1920 rome", None),
+            ("resolution:1920 rome", "resolution:1920 rome", None),
+            ("resolution:4k rome", "resolution:4k rome", None),
+            ("width:1920 x", "width:1920 x", None),
+        ] {
+            assert_eq!(typed(letters), text, "{letters}");
+            assert_eq!(blanks(&typed(letters)), rest, "{letters}");
+        }
+    }
 
     fn known() -> Fields {
         let field = |id, name: &str, exclusive| Field {

@@ -12,6 +12,7 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 This beta gives groups their own colors, and adds categories and tags of your own. Older versions cannot open the library after this update.
 
 ## Features
+- After `resolution:`, the search shows the places for the width and the height. Press space between them.
 - The search accepts `resolution:`, such as `resolution:1920x1080`, `resolution:4k` or `resolution>=12mp`.
 - Hold the middle mouse button and move the mouse to pan. This also works while you choose photos.
 - The notices for Ctrl+Z and Ctrl+Y now say "Undo" and "Redo".
