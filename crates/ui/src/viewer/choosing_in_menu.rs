@@ -49,11 +49,26 @@ impl Viewer {
                 let photos = InPhotos::new(photos, false);
                 self.pick(Purpose::People(photos), title, String::new());
             }
+            Choice::NewCategory => self.pick_category(None),
+            Choice::CategoryOfPhoto(index) => {
+                let photos = self.acted_on(index);
+                let photos = match photos.len() {
+                    1 => InPhotos::new(self.scene.copies_of(index), true),
+                    _ => InPhotos::new(photos, false),
+                };
+                self.pick_category(Some(photos));
+            }
+            Choice::CategoryOfGroup(index) => {
+                let photos = InPhotos::new(self.scene.photos_in(index), false);
+                self.pick_category(Some(photos));
+            }
             Choice::Unassign(index, value) => {
                 let photos = vec![self.scene.photo_id(index)];
                 shared.engine.unassign(photos, value);
             }
             Choice::ColorGroup(value, color) => shared.engine.color_group(value, color),
+            Choice::EmblemGroup(value, emblem) => shared.engine.emblem_of_group(value, emblem),
+            Choice::Groups(value) => self.open_groups(value),
             Choice::SortChosen(_) => self.open_usual_sorter(),
             Choice::Sort(index) => {
                 let name = self.scene.layout.groups[index as usize].name;

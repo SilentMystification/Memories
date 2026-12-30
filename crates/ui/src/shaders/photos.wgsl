@@ -122,24 +122,56 @@ fn tilt(seed: u32) -> f32 {
     return tilted + bob(seed).z;
 }
 
+// Added to the color of a group. The same as in renderer.rs.
+const GROUPS = 8u;
+
+// The color label of a photo, or the color of its group. The same as `mark_of` in renderer.rs.
+fn mark(tiny_size: u32) -> u32 {
+    if globals.far.y == 0.0 {
+        return extractBits(tiny_size, 16u, 3u);
+    }
+    let slot = extractBits(tiny_size, 4u, 4u) | extractBits(tiny_size, 12u, 4u) << 4u;
+    return select(GROUPS + slot, 0u, slot == 0u);
+}
+
+fn own_color(label: u32) -> vec3f {
+    if label < GROUPS {
+        return to_linear(globals.labels[min(label - 1u, 4u)].rgb);
+    }
+    let slot = min(label - GROUPS, 255u);
+    return to_linear(unpack4x8unorm(globals.groups[slot / 4u][slot % 4u]).rgb);
+}
+
 // A thin line just inside the edge of a photo sets it apart from the background
 // and from its neighbors. It fades out where photos are only a few pixels large,
 // and costs no more than a few instructions.
 //
-// `label` is the color that the user gave the photo, counted from 1. Its line is
-// wider, and can be seen from further away.
-fn outlined(color: vec3f, from_edge: f32, half_size: vec2f, label: u32) -> vec3f {
+// `label` is the color that the user gave the photo, counted from 1, or `GROUPS` and that of
+// its group. Its line is wider, and can be seen from further away. With the colors of groups, a
+// photo that is only a few pixels large has that color as a whole, and all others step back.
+fn outlined(picture: vec3f, from_edge: f32, half_size: vec2f, label: u32) -> vec3f {
     let shortest = 2.0 * min(half_size.x, half_size.y) / globals.scale;
     let width = clamp(shortest * 0.02, 1.0, 2.0) * globals.scale;
     let visible = smoothstep(7.0, 24.0, shortest) * globals.outline.a;
+    var color = picture;
+    if globals.far.y > 0.0 {
+        let small = 1.0 - smoothstep(10.0, 44.0, shortest);
+        let grey = dot(picture, vec3f(0.2126, 0.7152, 0.0722));
+        if label > GROUPS {
+            let own = own_color(label) * mix(0.6, 1.3, sqrt(clamp(grey, 0.0, 1.0)));
+            color = mix(picture, own, 0.82 * small);
+        } else {
+            let behind = mix(vec3f(grey), to_linear(globals.outside.rgb), 0.55);
+            color = mix(picture, behind, 0.85 * small);
+        }
+    }
     let plain = mix(color, globals.outline.rgb, visible * clamp(width + 0.5 - from_edge, 0.0, 1.0));
-    if label == 0u || label > 5u {
+    if label == 0u {
         return plain;
     }
     let wide = clamp(shortest * 0.06, 1.5, 6.0) * globals.scale;
     let strong = smoothstep(2.0, 6.0, shortest) * globals.marks;
-    let own = to_linear(globals.labels[label - 1u].rgb);
-    return mix(plain, own, strong * clamp(wide + 0.5 - from_edge, 0.0, 1.0));
+    return mix(plain, own_color(label), strong * clamp(wide + 0.5 - from_edge, 0.0, 1.0));
 }
 
 // From the middle of the window, as the view is turned.
@@ -171,7 +203,7 @@ fn glance(photo: BasePhoto) -> vec3f {
     let texels = vec2f(textureDimensions(images));
     let lines = u32(texels.y) / 8u;
     let corner_texel = vec2f(vec2u(photo.slot % SLOTS_PER_LINE, line % lines) * 8u);
-    let tiny = vec2f(f32(photo.tiny_size & 255u), f32((photo.tiny_size >> 8u) & 255u));
+    let tiny = vec2f(f32(photo.tiny_size & 15u), f32((photo.tiny_size >> 8u) & 15u));
     let near = (corner_texel + 0.3 * tiny) / texels;
     let far = (corner_texel + 0.7 * tiny) / texels;
     let layer = line / lines;
@@ -264,7 +296,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     let texels = vec2f(textureDimensions(images));
     let lines = u32(texels.y) / 8u;
     let corner_texel = vec2f(vec2u(photo.slot % SLOTS_PER_LINE, line % lines) * 8u);
-    let tiny = vec2f(f32(photo.tiny_size & 255u), f32((photo.tiny_size >> 8u) & 255u));
+    let tiny = vec2f(f32(photo.tiny_size & 15u), f32((photo.tiny_size >> 8u) & 15u));
     var out: Varying;
     out.position = to_clip(center + turned(offset, angle));
     // Half a texel inside, so that neighbors in the atlas do not show.
@@ -272,7 +304,7 @@ fn base_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -
     out.from_center = offset;
     out.half_size = size * 0.5;
     out.layer = line / lines;
-    out.label = extractBits(photo.tiny_size, 16u, 3u);
+    out.label = mark(photo.tiny_size);
     out.alpha = select(1.0, 1.0 - globals.far.x, (i & 1u) == 1u) * prominence(photo.tiny_size);
     out.overall = overall(photo, i * globals.stride, place);
     out.bounds = vec4f(corner_texel + 0.5, corner_texel + max(tiny - 0.5, vec2f(0.5))) / texels.xyxy;
@@ -349,7 +381,7 @@ fn stored(at: vec2f, turn: u32) -> vec2f {
 }
 
 // Added to the label of a photo that has no frame and no round corners.
-const BARE = 256u;
+const BARE = 65536u;
 
 @vertex
 fn photo_vertex(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Varying {

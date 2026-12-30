@@ -78,6 +78,8 @@ fn key(name: &str) -> Option<Key> {
         "select" => Key::Select,
         "timeline" => Key::Timeline,
         "grid" => Key::Grid,
+        "group-colors" => Key::GroupColors,
+        "groups" => Key::Groups,
         "map" => Key::Map,
         _ => return None,
     })

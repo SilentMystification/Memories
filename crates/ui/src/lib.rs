@@ -17,14 +17,17 @@ mod commands;
 mod counted;
 mod dialog;
 mod editor;
+mod emblem;
 mod filter;
 mod finder;
 pub mod gesture;
+mod groups;
 mod help;
 mod icons;
 #[cfg(test)]
 mod ids;
 mod importing;
+mod legend;
 mod library;
 mod menu;
 mod merges;

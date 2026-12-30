@@ -79,6 +79,10 @@ pub enum Key {
     Timeline,
     /// From the cloud to the grid, or back.
     Grid,
+    /// Photos have the colors of their labels, or of their groups.
+    GroupColors,
+    /// Shows the list of all groups.
+    Groups,
     /// Turns a photo by a quarter, clockwise with `true`.
     Turn(bool),
     /// Begins or ends a slideshow.

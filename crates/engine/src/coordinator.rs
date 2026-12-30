@@ -195,6 +195,7 @@ pub(crate) enum Command {
     Files(ViewId, Vec<PhotoId>),
     AsJpeg(ViewId, Vec<PhotoId>),
     Assign(Vec<PhotoId>, String, String),
+    AddCategory(String),
     Edit(Vec<PhotoId>, EditChange),
     Merge(Vec<PhotoId>),
     Note(Vec<PhotoId>, String),
@@ -275,6 +276,7 @@ pub(crate) enum Command {
     ChangeMerges(Vec<memories_catalog::Step>),
     /// The number of a group, and its color.
     ColorValue(u32, u8),
+    EmblemValue(u32, u8),
     RemoveValue(u32),
     /// A group, and the name of the one that it goes into.
     Nest(u32, Option<String>),
@@ -1143,6 +1145,8 @@ fn name_of_change(old: &Preferences, new: &Preferences) -> &'static str {
         "Photo Density"
     } else if old.grid != new.grid {
         "Grid or cloud"
+    } else if old.group_colors != new.group_colors {
+        "Colors of labels or groups"
     } else if old.theme != new.theme {
         "Background"
     } else if old.font != new.font {
@@ -1451,6 +1455,7 @@ impl Coordinator {
         let of_user = matches!(
             command,
             Command::Assign(..)
+                | Command::AddCategory(..)
                 | Command::Unassign(..)
                 | Command::Clear(..)
                 | Command::Tag(..)
@@ -1459,6 +1464,7 @@ impl Coordinator {
                 | Command::RenameValue(..)
                 | Command::ChangeMerges(..)
                 | Command::ColorValue(..)
+                | Command::EmblemValue(..)
                 | Command::RemoveValue(..)
                 | Command::Nest(..)
         );
@@ -1472,6 +1478,7 @@ impl Coordinator {
             count => format!("{count} photos"),
         };
         Some(match command {
+            Command::AddCategory(name) => format!("Category {name}"),
             Command::Assign(photos, _, value) => format!("{value} for {}", count(photos)),
             Command::Unassign(photos, value) => {
                 format!("{} taken from {}", known(value), count(photos))
@@ -1490,6 +1497,7 @@ impl Coordinator {
             Command::RenameValue(value, name, _) => format!("{} renamed to {name}", known(value)),
             Command::ColorValue(value, 0) => format!("Color of {} removed", known(value)),
             Command::ColorValue(value, _) => format!("Color of {}", known(value)),
+            Command::EmblemValue(value, _) => format!("Emblem of {}", known(value)),
             Command::RemoveValue(value) => format!("{} deleted", known(value)),
             Command::Nest(value, Some(outer)) => format!("{} put into {outer}", known(value)),
             Command::Nest(value, None) => format!("{} taken out", known(value)),
@@ -1942,6 +1950,7 @@ impl Coordinator {
             Change::Preferences(both) => {
                 let [before, after] = *both;
                 let new = if undo { before } else { after };
+                let new = new.with_last_used_of(&self.preferences);
                 self.events.send(Event::Preferences(Box::new(new.clone())));
                 self.set_preferences(new);
                 Ok(())

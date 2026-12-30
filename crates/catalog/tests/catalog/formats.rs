@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 
 /// Released formats, of which there has to be a library, and a sum over its text. If an upgrade
 /// breaks something, the program is wrong and not the library.
-const RELEASED: [(i64, u64); 8] = [
+const RELEASED: [(i64, u64); 9] = [
     (14, 0x73003ca0b731719e),
     (20, 0xecb2f0dd10d0fe93),
     (23, 0x02eaa2fc2d514650),
@@ -29,6 +29,7 @@ const RELEASED: [(i64, u64); 8] = [
     (29, 0x77af43642f846d43),
     (30, 0x20faace7616375b2),
     (31, 0x45421d8f0b9437a2),
+    (32, 0x5f8c5ecb7bca85f2),
 ];
 
 /// FNV-1a.
@@ -125,6 +126,7 @@ fn fill(path: &Path) {
     c.finish_imports(1_700_000_900).wait().unwrap();
 
     c.color_value(magfest, 3).wait().unwrap();
+    c.emblem_value(magfest, 5).wait().unwrap();
 
     c.tell_same(ids[0], ids[1], Some(false)).wait().unwrap();
 
@@ -343,6 +345,19 @@ fn check(catalog: &Catalog, format: i64) {
     }
     if format >= 21 {
         assert_eq!(group("Magfest").color, 3);
+    }
+    // Each group has a number of its own, and nothing else has one.
+    let numbers = fields
+        .values
+        .iter()
+        .map(|value| (value.field, value.number));
+    let (groups, others): (Vec<_>, Vec<_>) =
+        numbers.partition(|(field, _)| *field == fields::GROUP);
+    let own: BTreeSet<u32> = groups.iter().map(|(_, number)| *number).collect();
+    assert!(own.len() == groups.len() && !own.contains(&0), "{groups:?}");
+    assert!(others.iter().all(|(_, number)| *number == 0));
+    if format >= 33 {
+        assert_eq!(group("Magfest").emblem, 5);
     }
     if format >= 24 {
         assert_eq!(

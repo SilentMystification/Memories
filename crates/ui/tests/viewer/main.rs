@@ -358,7 +358,7 @@ impl Test {
     }
 
     fn graphics(pixels: [u32; 2]) -> Option<Gpu> {
-        match pixels == SIZE {
+        match pixels == SIZE || std::env::var_os("MEMORIES_PICTURES").is_some() {
             true => Gpu::for_test(),
             false => Gpu::pretend(),
         }
@@ -465,7 +465,11 @@ impl Test {
     /// Saves what is drawn, for somebody who wants to see it.
     fn picture(&mut self, name: &str) {
         if let Some(folder) = std::env::var_os("MEMORIES_PICTURES") {
-            let file = Path::new(&folder).join(format!("{name}-{}x{}.rgba", SIZE[0], SIZE[1]));
+            let file = Path::new(&folder).join(format!(
+                "{name}-{}x{}.rgba",
+                self.texture.width(),
+                self.texture.height()
+            ));
             std::fs::write(file, self.bytes()).unwrap();
         }
     }

@@ -29,32 +29,33 @@ pub enum Piece {
 }
 
 /// Filters to suggest, and what they are for. Others can be typed as well.
-pub const MEANINGS: [(&str, &str); 22] = [
-    ("camera", "Filter: which camera"),
-    ("lens", "Filter: which lens"),
-    ("near", "Filter: around a place, such as near:paris,50km"),
-    ("place", "Filter: which place"),
-    ("city", "Filter: which city"),
-    ("country", "Filter: which country"),
-    ("keyword", "Filter: only keywords"),
-    ("group", "Filter: only groups"),
+pub const MEANINGS: [(&str, &str); 23] = [
+    ("camera", "Category: which camera"),
+    ("lens", "Category: which lens"),
+    ("near", "Category: around a place, such as near:paris,50km"),
+    ("place", "Category: which place"),
+    ("city", "Category: which city"),
+    ("country", "Category: which country"),
+    ("keyword", "Category: only keywords"),
+    ("group", "Category: only groups"),
     ("origin", "The folder that a photo was copied from"),
-    ("folder", "Filter: which folder"),
-    ("file", "Filter: name of the file"),
-    ("text", "Filter: words that are written in photos"),
+    ("folder", "Category: which folder"),
+    ("file", "Category: name of the file"),
+    ("text", "Category: words that are written in photos"),
     (
         "has",
-        "Filter: what there is, such as has(person), or !has(location)",
+        "Category: what there is, such as has(person), or !has(location)",
     ),
-    ("note", "Filter: words in your notes"),
-    ("caption", "Filter: words in captions"),
-    ("status", "Filter: to edit, done, printed"),
-    ("before", "Filter: taken before a date"),
-    ("after", "Filter: taken after a date"),
-    ("hour", "Filter: time of the day, such as hour:18..21"),
-    ("stars", "Filter: how many stars"),
-    ("import", "Filter: which import, such as import:last"),
-    ("is", "Filter: picked, edited, portrait and more"),
+    ("note", "Category: words in your notes"),
+    ("caption", "Category: words in captions"),
+    ("status", "Category: to edit, done, printed"),
+    ("before", "Category: taken before a date"),
+    ("after", "Category: taken after a date"),
+    ("hour", "Category: time of the day, such as hour:18..21"),
+    ("stars", "Category: how many stars"),
+    ("color", "Category: which color label, such as color:red"),
+    ("import", "Category: which import, such as import:last"),
+    ("is", "Category: picked, edited, portrait and more"),
 ];
 
 /// A small picture for what a filter is about.
@@ -172,6 +173,13 @@ impl Terms {
         }
         cut(Piece::Value, text.len(), text.len());
         out
+    }
+
+    /// The first word before a colon that is no category.
+    pub fn unknown<'a>(&self, text: &'a str) -> Option<&'a str> {
+        let mut pieces = self.pieces(text).into_iter();
+        let (_, word) = pieces.find(|(piece, _)| *piece == Piece::Wrong)?;
+        Some(word.trim_end_matches([':', '(']))
     }
 
     /// The text with the first wrong filter replaced by the one that was probably meant, and

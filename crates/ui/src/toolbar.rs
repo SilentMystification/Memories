@@ -28,6 +28,7 @@ const LEAVE_SEARCH: Id = crate::widgets::Id(1103);
 const HELP: Id = crate::widgets::Id(1110);
 pub const TIMELINE: Id = crate::widgets::Id(1609);
 pub const GRID: Id = crate::widgets::Id(4382);
+pub const GROUP_COLORS: Id = crate::widgets::Id(4383);
 pub const SLIDES: Id = crate::widgets::Id(4310);
 pub const MAP: Id = crate::widgets::Id(4311);
 pub const SORT: Id = crate::widgets::Id(4312);
@@ -43,12 +44,13 @@ const PEOPLE: Id = crate::widgets::Id(4327);
 /// What each button is called, and what the key does that does the same. At the left, those
 /// with function keys come after the others, in the order of their keys. What only changes how
 /// the library looks is in the lower right corner instead.
-pub const BUTTONS: [(Id, &str, Key); 13] = [
+pub const BUTTONS: [(Id, &str, Key); 14] = [
     (ADD_FOLDER, "Import", Key::Import),
     (SHOW_ALL, "Show all photos", Key::Home),
     (CHOOSE, "Choose photos", Key::Select),
     (TIMELINE, "Timeline", Key::Timeline),
     (GRID, "Grid or cloud", Key::Grid),
+    (GROUP_COLORS, "Colors of labels or groups", Key::GroupColors),
     (RANDOM, "A random photo", Key::Random),
     (SLIDES, "Slideshow", Key::Slides),
     (MAP, "Photos on the map", Key::Map),

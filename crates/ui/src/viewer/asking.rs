@@ -1,6 +1,7 @@
 //! Search, choosing many photos, pickers and questions.
 
 use super::*;
+use crate::filter::Filter;
 use crate::importing::{Importing, Source};
 use crate::metadata::{Line, Metadata};
 use memories_engine::{Bring, Camera, PEOPLE_FIELD};
@@ -12,6 +13,7 @@ impl Viewer {
     pub fn wants_text(&self) -> bool {
         let phone = cfg!(any(target_os = "android", target_os = "ios"));
         self.is_picking() && !(phone && self.finder.filtering)
+            || self.finds_groups() && (self.groups_filter().is_some_and(|own| own.active) || !phone)
             || self.finds_settings() && (self.panel.filter.active || !phone)
     }
 
@@ -22,8 +24,24 @@ impl Viewer {
         }
         // Space presses the button that was chosen with the Tab key.
         let presses = self.interaction.focus.is_some() && text == " ";
-        let begins = self.panel.filter.active || text.starts_with(char::is_alphanumeric);
-        self.finds_settings() && begins && !presses
+        let groups = self.finds_groups();
+        let filter = match groups {
+            true => self.groups_filter(),
+            false => Some(&self.panel.filter),
+        };
+        let begins =
+            filter.is_some_and(|own| own.active) || text.starts_with(char::is_alphanumeric);
+        (groups || self.finds_settings()) && begins && !presses
+    }
+
+    fn groups_filter(&self) -> Option<&Filter> {
+        self.groups.as_ref().map(|own| &own.filter)
+    }
+
+    /// The list of all groups is open, and nothing in front of it has a use for letters.
+    pub(super) fn finds_groups(&self) -> bool {
+        let open = self.groups.as_ref().is_some_and(GroupsView::is_open);
+        open && !self.has_question() && !self.is_picking()
     }
 
     pub(super) fn is_picking(&self) -> bool {
@@ -39,16 +57,23 @@ impl Viewer {
         self.panel.is_open() && !self.is_covered() && !asked
     }
 
-    /// What was typed in the settings.
+    /// What was typed in the settings, or in the list of groups.
     pub(super) fn find_setting(&mut self, text: &str) {
         self.interaction.focus = None;
+        if let Some(own) = &mut self.groups {
+            own.filter.typed(text);
+            return own.list.rewind();
+        }
         self.panel.filter.typed(text);
         self.panel.drawer.scroll_by(f32::MIN);
     }
 
-    /// Returns whether the text box of the settings has a use for this key.
+    /// Returns whether the text box of the settings or of the groups has a use for this key.
     pub(super) fn filter_key(&mut self, key: Key) -> bool {
-        let filter = &mut self.panel.filter;
+        let filter = match &mut self.groups {
+            Some(own) => &mut own.filter,
+            None => &mut self.panel.filter,
+        };
         if !filter.active {
             return false;
         }
@@ -72,6 +97,10 @@ impl Viewer {
             _ => return false,
         }
         if !matches!(key, Key::Left | Key::Right | Key::Enter) {
+            if let Some(own) = &mut self.groups {
+                own.list.rewind();
+                return true;
+            }
             self.panel.drawer.scroll_by(f32::MIN);
         }
         true
@@ -510,6 +539,7 @@ impl Viewer {
         } else if let Answer::AddKeyword(..)
         | Answer::RemoveKeyword(..)
         | Answer::AddPerson(..)
+        | Answer::AddToCategory(..)
         | Answer::RemovePerson(..) = answer
         {
             // Stays open for more of them, and shows what there is.
@@ -617,6 +647,28 @@ impl Viewer {
             }
             Answer::RemoveKeyword(Target::Thing(thing), value) => {
                 shared.engine.untag(thing, value);
+            }
+            Answer::Category { photos, name, new } => {
+                if new {
+                    shared.engine.add_category(&name);
+                }
+                match photos {
+                    Some(photos) => {
+                        let title = name.clone();
+                        self.pick(Purpose::InCategory(photos, name), title, String::new());
+                    }
+                    None => {
+                        // Typed in the search, it was not meant to be searched for.
+                        if !self.typed_search.is_empty() {
+                            self.search_for(shared, "");
+                        }
+                        let title = format!("Category {name} is ready. Add photos in their menu");
+                        shared.notices.confirm(&title);
+                    }
+                }
+            }
+            Answer::AddToCategory(files, category, name) => {
+                self.do_to_all(shared, files, Deed::Assign(category, name));
             }
             Answer::Unassign(files, value) => {
                 let known = self.scene.snapshot.fields.value(value);
@@ -1209,6 +1261,15 @@ impl Viewer {
             }
         };
         self.pick(Purpose::People(photos), title, String::new());
+    }
+
+    /// Asks which category these photos go into, or only for the name of a new one.
+    pub(super) fn pick_category(&mut self, photos: Option<InPhotos>) {
+        let title = match photos {
+            Some(_) => "Which category?",
+            None => "New category",
+        };
+        self.pick(Purpose::Category(photos), title.into(), String::new());
     }
 
     /// Picks or rejects photos. `None` takes both away.

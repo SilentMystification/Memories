@@ -45,6 +45,8 @@ const KEYS: &[Key] = &[
     Key::Invert,
     Key::Timeline,
     Key::Grid,
+    Key::GroupColors,
+    Key::Groups,
     Key::Turn(true),
     Key::Turn(false),
     Key::Slides,

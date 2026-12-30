@@ -197,6 +197,7 @@ impl Viewer {
                 | Choice::Faces(_)
                 | Choice::Sort(_)
                 | Choice::Merges(_)
+                | Choice::Groups(_)
                 | Choice::Review(_)
                 | Choice::ExportPhoto(..)
                 | Choice::ExportGroup(..)
@@ -393,6 +394,11 @@ impl Viewer {
     }
 
     /// For tests.
+    #[doc(hidden)]
+    pub fn figures(&self) -> Rect {
+        self.library.rect()
+    }
+
     #[doc(hidden)]
     pub fn editor(&self) -> Option<&Editor> {
         self.editor.as_ref()

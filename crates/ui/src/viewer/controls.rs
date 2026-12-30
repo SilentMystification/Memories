@@ -220,6 +220,44 @@ impl Viewer {
             }
             return;
         }
+        if let Some(own) = &mut self.groups {
+            let window = Rect::new(0.0, 0.0, w, h);
+            if own.covers() {
+                ui.shapes.clear();
+            }
+            ui.inert = !own.is_open();
+            ui.shapes.effect(Effect {
+                origin: window.center(),
+                scale: 1.0,
+                opacity: own.shown(),
+                turn: 0.0,
+            });
+            ui.shapes.rounded(window, 0.0, theme.outside);
+            let inside = Rect::new(left, top, w - left - right, h - top - below);
+            let act = own.draw(&mut ui, window, inside);
+            ui.shapes.effect(Effect::NONE);
+            ui.inert = false;
+            self.review_shapes = ui.shapes.list.len() as u32;
+            // Questions about one of them are in front of it.
+            let known = &self.scene.snapshot.fields;
+            let picker = self.picker.as_mut();
+            let answer = picker.and_then(|picker| picker.draw(&mut ui, inside, known));
+            let dialog = self.dialog.as_mut();
+            let other = dialog.and_then(|dialog| dialog.draw(&mut ui, window, inside));
+            ui.finish();
+            let summoned = self.picker.as_mut().is_some_and(Picker::take_summon);
+            let groups = self.groups.as_mut();
+            if groups.is_some_and(|own| own.filter.take_summon()) || summoned {
+                self.actions.push(Action::ShowKeyboard);
+            }
+            if let Some(answer) = answer.or(other) {
+                self.answer(shared, answer);
+            }
+            if let Some(act) = act {
+                self.groups_act(shared, act);
+            }
+            return;
+        }
         if let Some(own) = &mut self.people {
             own.model.clone_from(&shared.face_model);
             own.model_size = face_model(&shared.preferences.face_model).bytes;
@@ -596,7 +634,9 @@ impl Viewer {
         let mut original = None;
         let mut edit = None;
         let mut turn_back = false;
-        let (mut regrid, mut retime) = (false, false);
+        let (mut regrid, mut retime, mut recolor) = (false, false, false);
+        let mut keyed = None;
+        let by_group = shared.preferences.group_colors;
         let grid = shared.preferences.grid;
         if !setup {
             let last = h - bottom - 2.0 * margin - 40.0 * s;
@@ -614,8 +654,14 @@ impl Viewer {
                 false => corner.x -= target + 8.0 * s,
             };
             let side = self.panel.rect([w, h], s).x.min(w - right) - margin - target;
+            // The grid, the colors and the timeline beside each other.
+            let row = if tall {
+                side
+            } else {
+                side - 2.0 * (target + 8.0 * s)
+            };
             let up = if crowded { 48.0 * s } else { 0.0 }
-                + self.library.lift([side, side + target], 8.0 * s);
+                + self.library.lift([row, side + target], 8.0 * s);
             let mut corner = Rect::new(side, h - bottom - margin - target - up, target, target);
             if side > left + 3.0 * target {
                 if editable.is_some() && self.show.is_none() {
@@ -633,6 +679,16 @@ impl Viewer {
                         .icon_button(GRID, corner, icon);
                     taken.push(corner);
                     next(&mut corner);
+                    recolor = ui.called(&toolbar::named(GROUP_COLORS)).icon_button(
+                        GROUP_COLORS,
+                        corner,
+                        Icon::Colors,
+                    );
+                    if by_group {
+                        ui.outline(corner);
+                    }
+                    taken.push(corner);
+                    next(&mut corner);
                     if main {
                         let name = toolbar::named(TIMELINE);
                         retime = ui
@@ -644,6 +700,22 @@ impl Viewer {
                         taken.push(corner);
                         next(&mut corner);
                     }
+                }
+                // Beside all of these in a high window, and above them in a wide one.
+                let there = by_group && !empty && !single && self.focused.is_none();
+                if there && !self.scene.colored.is_empty() && self.show.is_none() {
+                    let step = target + 8.0 * s;
+                    let first = Rect::new(side, h - bottom - margin - target - up, target, target);
+                    let place = match tall {
+                        true => Rect::new(first.x - step, first.y, target, target),
+                        false => Rect::new(first.x, first.y - step, target, target),
+                    };
+                    let room = Rect::new(area.x + column, area.y + margin + target, area.w, area.h);
+                    let scene = &self.scene;
+                    keyed = self.legend.draw(&mut ui, scene, place, tall, room);
+                    taken.push(place);
+                } else {
+                    self.legend.hide();
                 }
                 if turn != 0.0 {
                     turn_back = ui.turning_button(TURN_BACK, corner, Icon::Compass, turn);
@@ -793,6 +865,12 @@ impl Viewer {
         }
         if retime {
             self.toggle_timeline(shared);
+        }
+        if recolor {
+            self.toggle_group_colors(shared);
+        }
+        if let Some(act) = keyed {
+            self.legend_act(shared, act);
         }
         if regrid {
             self.toggle_grid(shared);

@@ -5,8 +5,8 @@ use crate::columns::{
 use crate::directories::directory_of;
 use crate::imports::Batch;
 use crate::{
-    clocks, created, edits, faces, facts, fields, graph, imports, origins, pairs, serials, shots,
-    sources, texts, unions, Error,
+    clocks, created, edits, faces, facts, fields, graph, imports, marks, origins, pairs, serials,
+    shots, sources, texts, unions, Error,
 };
 use memories_core::{FolderId, PhotoId, Shot};
 use memories_log::{error, info};
@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-pub(crate) const FORMAT: i64 = 32;
+pub(crate) const FORMAT: i64 = 33;
 const SCHEMA: &str = "
 CREATE TABLE folder (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -314,6 +314,7 @@ fn make_tables(db: &Connection) -> Result<(), Error> {
     origins::upgrade(db)?;
     serials::upgrade(db)?;
     created::upgrade(db)?;
+    marks::upgrade(db)?;
     Ok(())
 }
 
@@ -382,6 +383,7 @@ impl Catalog {
                     origins::upgrade,
                     serials::upgrade,
                     created::upgrade,
+                    marks::upgrade,
                 ];
                 info!("the library is upgraded from format {format} to {FORMAT}");
                 for upgrade in &steps[format as usize - 1..] {

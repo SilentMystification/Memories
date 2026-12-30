@@ -594,6 +594,11 @@ impl Shared {
     }
 
     #[doc(hidden)]
+    pub fn assign(&self, photos: Vec<PhotoId>, field: &str, value: &str) {
+        self.engine.assign(photos, field, value);
+    }
+
+    #[doc(hidden)]
     pub fn edit(&self, photos: Vec<PhotoId>, edit: Edit) {
         self.engine
             .edit(photos, memories_engine::EditChange::Edited(edit));

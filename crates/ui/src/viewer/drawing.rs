@@ -283,8 +283,8 @@ impl Viewer {
             center: self.photo_position(index),
             size: [base.width * side, base.height * side],
             alpha: 1.0,
-            // The color label.
-            turn: (base.tiny_size >> 16 & 7) << 8,
+            // The color label, or that of its group.
+            turn: mark_of(base, self.by_group),
             angle: self.angle_of(index),
             ..Default::default()
         }
@@ -564,23 +564,27 @@ impl Viewer {
         self.shapes.effect(Effect::NONE);
     }
 
-    /// Stars and color, in the lower left corner of a photo.
+    /// Stars and color, or the emblem of its group, in the lower left corner of a photo.
     pub(super) fn draw_marks(&mut self, shared: &mut Shared) {
         let theme = shared.theme();
         let s = self.scale;
         let zoom = self.camera.view.zoom as f32;
         let shown = self.badges_shown();
-        if self.scene.marks.is_empty() || shown == 0.0 {
+        let marked = !self.scene.marks.is_empty() || self.by_group;
+        if !marked || shown == 0.0 {
             return;
         }
         let in_view = visible_photos(&self.scene, &self.motion, &self.camera, self.size, 0.0);
         for index in in_view {
-            let Some(mark) = self.scene.marks.get(&self.scene.photo_id(index)) else {
+            let mark = self.scene.marks.get(&self.scene.photo_id(index)).copied();
+            let group = self.group_shown(index).cloned();
+            if mark.is_none() && group.is_none() {
                 continue;
-            };
+            }
+            let mark = mark.unwrap_or_default();
             let [x, y] = self.photo_position(index);
             let photo = &self.scene.base[index];
-            let (size, dot) = (11.0 * s, 14.0 * s);
+            let (size, dot) = (11.0 * s, if group.is_some() { 18.0 } else { 14.0 } * s);
             let flag = match mark.picked {
                 None => "",
                 Some(true) => "✓",
@@ -589,8 +593,13 @@ impl Viewer {
             let text = format!("{flag}{}", "★".repeat(mark.stars.into()));
             let stars = shared.text.width(&text, size);
             let color = mark.color.and_then(|n| LABELS.get(n as usize));
-            let dots = if color.is_some() { dot } else { 0.0 };
-            let between = if color.is_some() && !text.is_empty() {
+            let color = color.filter(|_| !self.by_group);
+            let dotted = color.is_some() || group.is_some();
+            if !dotted && text.is_empty() {
+                continue;
+            }
+            let dots = if dotted { dot } else { 0.0 };
+            let between = if dotted && !text.is_empty() {
                 3.0 * s
             } else {
                 0.0
@@ -617,6 +626,10 @@ impl Viewer {
                 let at = [left + dot / 2.0, middle];
                 self.shapes.circle(at, 5.0 * s, *color, 0.0, *color);
             }
+            if let Some(group) = &group {
+                let at = [left + dot / 2.0, middle];
+                emblem::draw(&mut self.shapes, group, at, 9.0 * s);
+            }
             let left = left + dots + between;
             // It moves with its photo, also between two pixels.
             let smooth = shared.preferences.smooth;
@@ -626,6 +639,12 @@ impl Viewer {
                 .draw_styled(shapes, &text, at, size, theme.ink, Style::Regular, smooth);
         }
         self.shapes.effect(Effect::NONE);
+    }
+
+    /// The group whose emblem a photo has, if groups are shown.
+    fn group_shown(&self, index: usize) -> Option<&Value> {
+        let group = self.scene.group_of_photo(index).filter(|_| self.by_group)?;
+        self.scene.snapshot.fields.value(group)
     }
 
     /// Marks the words that were searched for where they are written, as with a pen.
@@ -705,6 +724,7 @@ impl Viewer {
             let (w, h) = (photo.width * swell, photo.height * swell);
             // The stars and the color have the other half.
             let marked = self.scene.marks.contains_key(&self.scene.photo_id(index));
+            let marked = marked || self.group_shown(index).is_some();
             let mut room = w * if marked { 0.5 } else { 1.0 } - 8.0 * s;
             let [mut right, bottom] = self.beside(index, at, w / 2.0 - 5.0 * s, h / 2.0 - 5.0 * s);
             let corner = [right, bottom];
@@ -1038,7 +1058,7 @@ impl Viewer {
         let theme = shared.theme();
         let height = text.height;
         // One of the user's own color has a thin outline, to be read on everything.
-        let own = color_of(&self.scene, index).map(|color| theme.readable(color));
+        let own = color_of(&self.scene, index, self.by_group).map(|color| theme.readable(color));
         let faint = |color: Color| alpha(color, color[3] * strength);
         let color = faint(own.unwrap_or(alpha(theme.ink, if edge { 1.0 } else { 0.88 })));
         let moving = shared.preferences.smooth;

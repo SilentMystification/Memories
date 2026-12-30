@@ -209,6 +209,9 @@ impl Value {
             photos: Arc::new(photos),
             things: Arc::new(things),
             color: union.color,
+            // `Writer::restore_fields` knows them.
+            number: 0,
+            emblem: 0,
             unions: Arc::new(union.inner),
         };
         Some((value, union.held))
@@ -819,6 +822,8 @@ mod tests {
             photos: Arc::new(photos.iter().copied().map(PhotoId).collect()),
             things: Default::default(),
             color: 0,
+            number: 0,
+            emblem: 0,
             unions: Default::default(),
         }
     }
@@ -1123,6 +1128,7 @@ mod tests {
         for pair in ids.windows(2) {
             all.apply(&Step::Merge(pair[0], pair[1])).unwrap();
         }
+        all.values.last_mut().unwrap().number = 1;
         c.restore_fields(Arc::new(all.clone())).wait().unwrap();
         drop(c);
         let c = Catalog::open(&dir.path().join("c.db")).unwrap();
@@ -1143,7 +1149,10 @@ mod tests {
         let mut all = (*c.snapshot().fields).clone();
         let first = all.values.last().unwrap().id + 1;
         all.values
-            .extend([first, first + 1].map(|id| value(id, GROUP, &[])));
+            .extend([(first, 1), (first + 1, 2)].map(|(id, number)| Value {
+                number,
+                ..value(id, GROUP, &[])
+            }));
         c.restore_fields(Arc::new(all.clone())).wait().unwrap();
         let steps = vec![Step::Merge(first, first + 1), Step::Separate(9999)];
         assert!(c.change_merges(steps).wait().is_err());

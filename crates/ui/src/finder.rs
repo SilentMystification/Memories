@@ -375,17 +375,19 @@ fn filters(ui: &mut Widgets, column: &mut Column, text: &str, snapshot: &Snapsho
         .map(|value| format!("{COLOR}{}", value.name.to_lowercase()))
         .collect();
     if !words.is_empty() {
+        // Both ways to write it are the same.
+        let usual = text.replace("colour:", COLOR);
         let rect = row(column);
         let tapped = marks(ui, COLORS, rect, rect, |ui, n, at| {
-            let on = words.get(n).is_some_and(|word| has(text, word));
+            let on = words.get(n).is_some_and(|word| has(&usual, word));
             let line = if on { 3.0 * s } else { 0.0 };
             let ink = ui.theme.ink;
             ui.shapes.circle(at, 12.0 * s, LABELS[n], line, ink);
         });
         if let Some(word) = tapped.and_then(|n| words.get(n)) {
-            let new = (!has(text, word)).then_some(word.as_str());
+            let new = (!has(&usual, word)).then_some(word.as_str());
             let old = |word: &str| word.to_lowercase().starts_with(COLOR);
-            find = Some(Find::Text(with_word(text, old, new)));
+            find = Some(Find::Text(with_word(&usual, old, new)));
         }
         column.y += target + gap;
     }

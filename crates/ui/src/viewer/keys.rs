@@ -30,6 +30,9 @@ impl Viewer {
         if self.people.as_ref().is_some_and(PeopleView::is_open) {
             return self.people_key(shared, key);
         }
+        if self.groups.as_ref().is_some_and(GroupsView::is_open) {
+            return self.groups_key(shared, key);
+        }
         if self.editor.as_ref().is_some_and(Editor::is_open) {
             return self.editor_key(shared, key);
         }
@@ -267,6 +270,8 @@ impl Viewer {
             Key::Timeline => self.toggle_timeline(shared),
             Key::Grid if self.is_single() => {}
             Key::Grid => self.toggle_grid(shared),
+            Key::GroupColors => self.toggle_group_colors(shared),
+            Key::Groups => self.open_groups(None),
             Key::AddFolder => self.actions.push(Action::PickFolder(None)),
             Key::Import => self.open_importing(shared),
             Key::People if shared.preferences.people => self.open_people(shared, None),

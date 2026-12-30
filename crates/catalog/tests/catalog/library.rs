@@ -1498,6 +1498,36 @@ fn a_group_keeps_its_color() {
 }
 
 #[test]
+fn a_group_keeps_its_number_and_emblem() {
+    let c = Catalog::in_memory(None).unwrap();
+    let new = |name: &str| c.assign(Vec::new(), "Group", name).wait().unwrap();
+    let (one, two) = (new("One"), new("Two"));
+    let badge = |id| {
+        let fields = c.snapshot().fields;
+        fields.value(id).map(|value| (value.number, value.emblem))
+    };
+    assert_eq!([badge(one), badge(two)], [Some((1, 0)), Some((2, 0))]);
+    let keyword = c.assign(Vec::new(), "Keyword", "Sun").wait().unwrap();
+    assert_eq!(badge(keyword), Some((0, 0)));
+    assert!(c.emblem_value(keyword, 1).wait().is_err());
+    c.emblem_value(two, 4).wait().unwrap();
+    // Its number is not for another one after it is gone, and it gets it back.
+    let before = c.snapshot().fields;
+    c.remove_value(two).wait().unwrap();
+    let three = new("Three");
+    assert_eq!(badge(three), Some((3, 0)));
+    c.restore_fields(before.clone()).wait().unwrap();
+    assert_eq!([badge(two), badge(three)], [Some((2, 4)), None]);
+    // The choice of an emblem can be undone, and merging and separating changes nothing.
+    c.emblem_value(two, 0).wait().unwrap();
+    c.restore_fields(before).wait().unwrap();
+    assert_eq!(badge(two), Some((2, 4)));
+    c.rename_value(two, "One", true).wait().unwrap();
+    c.change_merges(vec![Step::Separate(two)]).wait().unwrap();
+    assert_eq!([badge(one), badge(two)], [Some((1, 0)), Some((2, 4))]);
+}
+
+#[test]
 fn merged_groups_are_remembered_and_can_be_separated() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("catalog.db");

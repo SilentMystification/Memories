@@ -9,9 +9,17 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 - Change the summary when it does not describe the next version. Use two sentences or less.
 
 ## Summary
-This beta adds a grid as a second way to show the library. The names of groups are easier to see from all distances.
+This beta gives groups their own colors, and lets you make your own categories. Older versions cannot open the library after this update.
 
 ## Features
+- Make your own category, such as `cosplayer:`. Use "New category…" in the menu, or type its name in the search.
+- "Category…" in the menu of a photo or folder gives it a name in a category. The search then finds it.
+- The search now says "category" for words such as `person:` and `camera:`.
+- Each group has its own color and emblem. They stay the same, and you can change them.
+- A button at the bottom right, or the H key, shows the colors of groups instead of labels.
+- A key button shows which color belongs to which group. Select a group there to see only its photos.
+- "All groups…" in the menu, or F9, opens a list of your groups. You can search and change groups there.
+- `color:` appears in the suggestions of the search. You can also write `colour:`.
 - From far away, the name of a group is in the middle of its cloud.
 - If the name of a group is out of sight, a line at the top shows it.
 - Buttons for the view, such as the timeline, are now at the bottom right.
@@ -43,6 +51,9 @@ This beta adds a grid as a second way to show the library. The names of groups a
 - The screen can stay on during long work, or at all times.
 
 ## Fixes
+- One Ctrl+Z is sufficient to undo the last group of a photo. Before, some steps did nothing.
+- The end of a video is no longer missed if Windows does not report it.
+- The figures of the library no longer go below the buttons at the bottom right.
 - The menu of a photo no longer shortens its entries in a narrow window. "More…" shows the other entries.
 - In a narrow window, quick sorting shows all five stars.
 - In a narrow window, the shortcuts and the buttons for duplicates show their full text.

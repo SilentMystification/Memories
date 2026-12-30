@@ -171,6 +171,11 @@ const SETTINGS: &[Setting] = &[
     setting!("grid", |p| (p.grid as u8).to_string(), |p, value| p.grid =
         value == "1"),
     setting!(
+        "group_colors",
+        |p| (p.group_colors as u8).to_string(),
+        |p, value| p.group_colors = value == "1"
+    ),
+    setting!(
         "processor_limit",
         |p| p.processor_limit.to_string(),
         |p, value| {
@@ -274,6 +279,7 @@ mod tests {
         let mut other = Preferences {
             spacing: Preferences::SPACINGS[0],
             grid: true,
+            group_colors: true,
             theme: "Paper".into(),
             choosing: "brush".into(),
             bursts: false,

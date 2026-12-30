@@ -56,6 +56,30 @@ fn groups_of_the_user_work_like_all_others() {
     assert_eq!(ui.scene.base.len(), 7, "one is in two groups");
     let inside: Vec<String> = sizes(&ui, 2).into_iter().map(|(name, _)| name).collect();
     assert_eq!(inside, ["No person", "Anna", "No person", "No person"]);
+    // Each photo has the color of the group that it is shown in, also the one that is in two.
+    let shown = (0..ui.scene.base.len()).map(|i| {
+        let color = ui.scene.base[i].slot_of_group();
+        let group = ui.scene.group_of_photo(i);
+        let own = group.and_then(|id| ui.scene.snapshot.fields.value(id));
+        assert_eq!(color, own.map_or(0, memories_engine::group_slot) as u32);
+        (own.map_or("", |own| &own.name), ui.scene.photo_id(i))
+    });
+    let mut shown: Vec<(&str, PhotoId)> = shown.filter(|(name, _)| !name.is_empty()).collect();
+    shown.sort_unstable();
+    let mut colored = vec![
+        ("Best of", a),
+        ("Best of", b),
+        ("Rome", a),
+        ("Rome", copied),
+    ];
+    colored.sort_unstable();
+    assert_eq!(shown, colored);
+    let known = |(id, count): &(u32, u32)| {
+        let value = ui.scene.snapshot.fields.value(*id).unwrap();
+        (value.name.clone(), *count)
+    };
+    let key: Vec<(String, u32)> = ui.scene.colored.iter().map(known).collect();
+    assert_eq!(key, [("Rome".to_owned(), 2), ("Best of".to_owned(), 2)]);
 
     // A search for whatever is in a group shows all groups, however photos are grouped.
     group_by(&mut ui, &[Criterion::Year]);

@@ -25,11 +25,14 @@ mod touch;
 
 /// Below the open photo, if it was changed.
 pub const SHOW_ORIGINAL: crate::widgets::Id = crate::widgets::Id(4065);
+use crate::emblem;
 use crate::finder::{with_word, Find, Finder};
 use crate::gesture::{flick, follow, Gesture, Input, Key, PointerKind, Recognizer, DOUBLE_TAP};
+use crate::groups::{self, GroupsView};
 use crate::help::Help;
 use crate::icons::Icon;
 use crate::importing;
+use crate::legend::{self, Legend};
 use crate::library::Library;
 use crate::menu::{color_of, own_group, own_value, whole_value, Choice, Menu};
 use crate::merges::{self, Merges};
@@ -47,7 +50,7 @@ use crate::picker::{Answer, Deed, InPhotos, Picker, Purpose, Target, WrongClock}
 use crate::pointing::Pointing;
 use crate::promise;
 use crate::prompts::{Prompt, Skip};
-use crate::renderer::{Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
+use crate::renderer::{mark_of, Draw, FrameData, Globals, PhotoQuad, Shrinker, BARE};
 use crate::resolve::{self, Resolving};
 use crate::review::{self, Order, Reviewing};
 use crate::shape::{Effect, Shapes};
@@ -60,19 +63,19 @@ use crate::terms::Terms;
 use crate::text::Style;
 use crate::theme::{alpha, Color, GLOW, LABELS};
 use crate::timeline::{self, Act, Bar, Goal};
-use crate::toolbar::{self, column, Tool, Toolbar, GRID, TIMELINE};
+use crate::toolbar::{self, column, Tool, Toolbar, GRID, GROUP_COLORS, TIMELINE};
 use crate::video::{Screen, Wish};
 use crate::welcome::{self, Start};
 use crate::widgets::{Interaction, Widgets, TARGET};
 use crate::workers::{is_gone, Veil};
 use crate::{video, workers, Point, Rect};
+use memories_engine::{complete_search, AboutFaces, Example, PeopleGuess, Value};
 use memories_engine::{
     face_model, fields, groups_around, import_label, is_lightroom_catalog, lens_names, Backup,
     Compared, Criterion, EditChange, EraseFaces, ExportFormat, FolderId, KnownLens, NoLens, Opened,
     Original, OriginalSearch, PhotoId, Removed, Review, Scene, Shot, Source, Trouble, View, ViewId,
     CAN_REMOVE, MAIN_VIEW,
 };
-use memories_engine::{AboutFaces, Example, PeopleGuess};
 use memories_gpu::wgpu;
 use memories_log::{debug, log_enabled, trace, Level};
 use memories_profile::scope;
@@ -417,6 +420,10 @@ pub struct Viewer {
     resolving: Option<Resolving>,
     /// What was merged into a group, in front of everything.
     merges: Option<Merges>,
+    groups: Option<GroupsView>,
+    legend: Legend,
+    /// Photos have the colors of their groups, and not of their labels.
+    by_group: bool,
     /// Who is in the photos.
     people: Option<PeopleView>,
     /// Photos one after the other, in front of everything.
@@ -606,6 +613,9 @@ impl Viewer {
             opened: 0.0,
             resolving: None,
             merges: None,
+            groups: None,
+            legend: Legend::default(),
+            by_group: false,
             people: None,
             examples: Default::default(),
             wants_examples: false,
@@ -1022,6 +1032,9 @@ impl Viewer {
         if let Some(own) = &mut self.merges {
             own.renew(&scene);
         }
+        if let Some(own) = &mut self.groups {
+            own.renew(&scene);
+        }
         if let Some(own) = &mut self.people {
             own.renew(&scene);
         }
@@ -1164,6 +1177,12 @@ impl Viewer {
         if list.is_some() {
             return list;
         }
+        if let Some(own) = &mut self.groups {
+            return own.contains(at).then_some(&mut own.list);
+        }
+        if self.legend.contains(at) {
+            return Some(&mut self.legend.list);
+        }
         let browsing = self.browsing.as_mut().filter(|own| own.contains(at));
         if let Some(own) = browsing {
             return Some(&mut own.list.scroll);
@@ -1182,8 +1201,12 @@ impl Viewer {
         Some(&mut drawer.scroll)
     }
 
-    /// The pointer is on suggestions that do not all fit.
+    /// The pointer is on suggestions that do not all fit, or on a list of groups.
     fn over_suggestions(&mut self, at: Point) -> bool {
+        let groups = self.groups.as_ref().is_some_and(|own| own.contains(at));
+        if groups || self.groups.is_none() && self.legend.contains(at) {
+            return true;
+        }
         let picker = self.picker.as_mut();
         picker.is_some_and(|own| own.list_at(at).is_some())
     }
@@ -1451,8 +1474,11 @@ impl Viewer {
             Input::Key(key) if self.is_picking() && self.picker_key(shared, key) => {
                 self.search_after_typing();
             }
-            Input::Key(key) if self.finds_settings() && self.filter_key(key) => {}
-            Input::Paste(text) | Input::Text(text) if self.finds_settings() => {
+            Input::Key(key)
+                if (self.finds_groups() || self.finds_settings()) && self.filter_key(key) => {}
+            Input::Paste(text) | Input::Text(text)
+                if self.finds_groups() || self.finds_settings() =>
+            {
                 self.find_setting(&text);
             }
             Input::Key(key) if self.browsing.as_ref().is_some_and(Browser::is_open) => {
@@ -1724,6 +1750,12 @@ impl Viewer {
             busy |= own.update(seconds);
         }
         self.merges.take_if(|own| own.is_gone());
+        if let Some(own) = &mut self.groups {
+            busy |= own.update(seconds);
+        }
+        self.groups.take_if(|own| own.is_gone());
+        busy |= self.legend.list.update(seconds);
+        self.by_group = shared.preferences.group_colors;
         if let Some(own) = &mut self.people {
             busy |= own.update(seconds);
         }
@@ -1927,6 +1959,7 @@ impl Viewer {
                 .filter(|_| self.eyes.covers())
                 .map(|(i, _)| i),
             months,
+            by_group: self.by_group,
             importing: shared.progress.files_left + shared.progress.thumbs_left > 0,
             now,
         };
@@ -1971,7 +2004,12 @@ impl Viewer {
                 .plan_slides(&shared.gpu, &places, &self.loading, max, now);
         }
         let negative = resolving.and_then(Resolving::quad);
-        let resolving = resolving.is_some() || merges.is_some() || people.is_some();
+        let there = |own: &&GroupsView| own.covers() && shared.absence.is_none();
+        let groups = self.groups.as_ref().filter(there).is_some();
+        if groups {
+            plan.draw_nothing();
+        }
+        let resolving = resolving.is_some() || merges.is_some() || people.is_some() || groups;
         let edited = self.editor.as_ref().filter(|_| shared.absence.is_none());
         let editing = edited.and_then(Editor::quad);
         if edited.is_some_and(Editor::covers) {
@@ -2063,8 +2101,14 @@ impl Viewer {
                 self.base.piece() as f32,
             ],
             labels: LABELS,
+            groups: emblem::palette(),
             glow: GLOW,
-            far: [plan.fading, 0.0, 0.0, 0.0],
+            far: [
+                plan.fading,
+                (self.by_group && !reviewing) as u32 as f32,
+                0.0,
+                0.0,
+            ],
             months,
             bob,
             still,

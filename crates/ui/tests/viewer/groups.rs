@@ -365,6 +365,54 @@ fn people_are_assigned_from_the_menu() {
     test.until("she is back", |t| with(t, "Anna") == 9);
 }
 
+/// A category is made in the search or for a photo, and then the search knows it.
+#[test]
+fn categories_are_made_and_searched_for() {
+    const CATEGORY_OF_PHOTO: u64 = 1798;
+    let Some(mut test) = Test::new() else { return };
+    let there = |t: &Test, name: &str| {
+        let fields = &t.viewer.scene().snapshot.fields.fields;
+        fields.iter().any(|field| field.name == name)
+    };
+    // What the search does not know can become one, and nothing is searched for then.
+    test.input(Input::Key(Key::Search));
+    test.write("cosplayer:");
+    test.rest();
+    test.tap_control(Touch, ROWS + 1);
+    test.until("the category", |t| there(t, "Cosplayer"));
+    test.rest();
+    assert!(!test.viewer.wants_text());
+    assert_eq!(test.viewer.scene().base.len(), 9);
+
+    // A photo goes into it, under a new name.
+    let photo = test.viewer.scene().photo_id(2);
+    test.menu(Touch, test.viewer.photo_position(2));
+    test.tap_control(Touch, CATEGORY_OF_PHOTO);
+    test.write("cosp");
+    test.input(Input::Key(Key::Enter));
+    test.rest();
+    test.write("Anna");
+    test.input(Input::Key(Key::Enter));
+    test.until("the name", |t| t.values(photo) == ["Anna"]);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.input(Input::Key(Key::Search));
+    test.write("cosplayer:anna");
+    test.until("the photo", |t| t.viewer.scene().base.len() == 1);
+    test.input(Input::Key(Key::Escape));
+    test.rest();
+    test.shared.search("");
+    test.until("all photos", |t| t.viewer.scene().base.len() == 9);
+
+    // Both can be undone.
+    for (what, left) in [("the name", true), ("the category", false)] {
+        test.input(Input::Key(Key::Undo));
+        test.until(what, |t| {
+            t.values(photo).is_empty() && there(t, "Cosplayer") == left
+        });
+    }
+}
+
 pub(crate) const TAG_GROUP: u64 = 951;
 pub(crate) const KEYWORDS: u64 = 960;
 pub(crate) const GROUP_KEYWORDS: u64 = 970;
@@ -719,4 +767,88 @@ fn a_missing_library_is_asked_for() {
     test.shared.set_absence(None);
     test.rest();
     assert!(test.viewer.target_rect(SETTINGS).is_some());
+}
+
+/// The colors of groups instead of labels, the key to them, and the list of all groups.
+#[test]
+fn groups_have_colors_and_a_list_where_they_are_changed() {
+    const SWITCH: u64 = 4383;
+    const KEY: u64 = 6100;
+    const KEY_ROWS: u64 = 1 << 44;
+    const MANAGE: u64 = 6101;
+    const ROWS: u64 = 1 << 42;
+    const EYES: u64 = 1 << 43;
+    let Some(mut test) = Test::new() else { return };
+    let photo = |test: &Test, i| test.viewer.scene().photo_id(i);
+    let (a, b, c) = (photo(&test, 0), photo(&test, 1), photo(&test, 2));
+    test.shared.assign(vec![a, b], "Group", "Rome");
+    test.shared.assign(vec![c], "Group", "Berlin");
+    test.until("the groups", |t| t.viewer.scene().colored.len() == 2);
+    let value = |test: &Test, name: &str| {
+        let fields = &test.viewer.scene().snapshot.fields;
+        fields.with_name(fields::GROUP, name).cloned()
+    };
+    let [rome, berlin] = ["Rome", "Berlin"].map(|name| value(&test, name).unwrap());
+    assert_ne!(rome.number, berlin.number);
+    test.quiet();
+
+    // The figures of the library cover none of the buttons beside each other.
+    let bar = test.viewer.figures();
+    assert!(bar.w > 0.0);
+    for id in [4382, SWITCH, 1609] {
+        let button = test.viewer.target_rect(id).unwrap();
+        let clear = button.x >= bar.x + bar.w || button.y + button.h <= bar.y;
+        assert!(clear, "{id}: {button:?} {bar:?}");
+    }
+
+    // The key is only there while groups have colors.
+    assert!(!test.there(KEY));
+    test.tap_control(Touch, SWITCH);
+    test.until("the colors", |t| t.shared.preferences().group_colors);
+    test.rest();
+    test.tap_control(Touch, KEY);
+    test.rest();
+    assert!(test.there(KEY_ROWS + rome.id as u64) && test.there(KEY_ROWS + berlin.id as u64));
+
+    // One of them shows only its photos, and everything again.
+    test.tap_control(Touch, KEY_ROWS + rome.id as u64);
+    test.until("only that group", |t| t.viewer.scene().base.len() == 2);
+    test.rest();
+    assert!(!test.there(KEY_ROWS + berlin.id as u64), "it is not shown");
+    test.tap_control(Touch, KEY_ROWS + rome.id as u64);
+    test.until("everything", |t| t.viewer.scene().base.len() == 9);
+    test.rest();
+
+    // In the list, a group gets another color and emblem, which can be undone.
+    test.tap_control(Touch, MANAGE);
+    test.rest();
+    let row = ROWS + rome.id as u64;
+    test.tap_control(Touch, row);
+    test.rest();
+    test.tap_control(Touch, 6013);
+    test.until("the color", |t| value(t, "Rome").unwrap().color == 3);
+    test.rest();
+    test.tap_control(Touch, 6032);
+    test.until("the emblem", |t| value(t, "Rome").unwrap().emblem == 3);
+    test.input(Input::Key(Key::Undo));
+    test.until("undone", |t| value(t, "Rome").unwrap().emblem == 0);
+
+    // It is renamed there, and found by its new name.
+    test.rest();
+    test.tap_control(Mouse, 6003);
+    test.input(Input::Key(Key::SelectAll));
+    test.input(Input::Text("Lisbon".into()));
+    test.input(Input::Key(Key::Enter));
+    test.until("the name", |t| value(t, "Lisbon").is_some());
+    test.rest();
+    assert!(test.viewer.takes_text("l"));
+    test.input(Input::Text("lis".into()));
+    test.rest();
+    assert!(test.there(row) && !test.there(ROWS + berlin.id as u64));
+
+    // The eye shows its photos in the library.
+    test.tap_control(Mouse, EYES + rome.id as u64);
+    test.until("its photos", |t| t.viewer.scene().base.len() == 2);
+    test.rest();
+    assert!(!test.there(row));
 }

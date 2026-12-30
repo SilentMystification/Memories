@@ -48,6 +48,89 @@ impl Viewer {
         shared.set_preferences(new);
     }
 
+    /// From the colors of labels to those of groups, or back.
+    pub(super) fn toggle_group_colors(&mut self, shared: &mut Shared) {
+        let mut new = shared.preferences.clone();
+        new.group_colors = !new.group_colors;
+        shared.set_preferences(new);
+    }
+
+    /// Shows all groups, and what can be done with one of them.
+    pub(super) fn open_groups(&mut self, value: Option<u32>) {
+        self.close_panels();
+        self.close_menu();
+        self.close_picker();
+        self.interaction.focus = None;
+        self.groups = Some(GroupsView::new(&self.scene, value));
+    }
+
+    /// Shows only the photos of a group, or everything again if that is done already.
+    fn search_for_group(&mut self, shared: &Shared, value: u32, again: bool) {
+        let known = self.scene.snapshot.fields.value(value);
+        let Some(name) = known.map(|value| value.name.as_str()) else {
+            return;
+        };
+        let text = complete_search("", "group", name);
+        let same = again && self.scene.search.trim() == text.trim();
+        self.search_for(shared, if same { "" } else { text.trim() });
+    }
+
+    pub(super) fn legend_act(&mut self, shared: &Shared, act: legend::Act) {
+        match act {
+            legend::Act::Toggle => {
+                self.legend.open = !self.legend.open;
+                self.legend.list.rewind();
+            }
+            legend::Act::Show(value) => self.search_for_group(shared, value, true),
+            legend::Act::Manage => self.open_groups(None),
+        }
+    }
+
+    pub(super) fn groups_act(&mut self, shared: &mut Shared, act: groups::Act) {
+        self.interaction.focus = None;
+        let Some(own) = &mut self.groups else {
+            return;
+        };
+        match act {
+            groups::Act::Close => own.close(),
+            groups::Act::Open(value) => own.open(value),
+            groups::Act::Show(value) => {
+                own.close();
+                self.search_for_group(shared, value, false);
+            }
+            groups::Act::Do(choice) => {
+                if matches!(choice, Choice::Merges(_)) {
+                    own.close();
+                }
+                self.choose(shared, choice);
+            }
+        }
+    }
+
+    pub(super) fn groups_key(&mut self, shared: &mut Shared, key: Key) {
+        let Some(own) = &mut self.groups else {
+            return;
+        };
+        let step = 120.0 * self.scale;
+        match key {
+            Key::Tab(backwards) => self.interaction.move_focus(backwards),
+            Key::Fullscreen => self.actions.push(Action::ToggleFullscreen),
+            Key::Escape if self.interaction.focus.is_some() => self.interaction.focus = None,
+            Key::Escape | Key::Groups => own.close(),
+            Key::Enter | Key::Space => {
+                if let Some(id) = self.interaction.focus {
+                    self.interaction.clicked = Some(id);
+                    self.interaction.pointer = None;
+                }
+            }
+            Key::Up => own.list.scroll_by(-step),
+            Key::Down => own.list.scroll_by(step),
+            Key::Undo => shared.engine.undo(),
+            Key::Redo => shared.engine.redo(),
+            _ => {}
+        }
+    }
+
     /// Goes to the photos of the marked months.
     pub(super) fn show_marked(&mut self) {
         let Some(span) = self.timeline.span() else {
@@ -251,7 +334,7 @@ impl Viewer {
     /// Something is in front of the whole canvas.
     pub(super) fn is_covered(&self) -> bool {
         let map = self.atlas.is_some() || self.sorter.is_some() || self.resolving.is_some();
-        let map = map || self.merges.is_some() || self.people.is_some();
+        let map = map || self.merges.is_some() || self.people.is_some() || self.groups.is_some();
         self.review.is_some() || self.editor.is_some() || self.show.is_some() || map
     }
 

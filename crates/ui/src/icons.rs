@@ -77,6 +77,12 @@ pub enum Icon {
     /// Photos in rows and columns, and in groups.
     Grid,
     Cloud,
+    /// Three colors.
+    Colors,
+    /// For what tells which color is which.
+    Key,
+    /// Shows something.
+    Eye,
 }
 
 impl Icon {
@@ -134,6 +140,9 @@ impl Icon {
             Self::Compass => "Turn the view back",
             Self::Grid => "Show as a grid",
             Self::Cloud => "Show as a cloud",
+            Self::Colors => "Colors",
+            Self::Key => "Which color is which group",
+            Self::Eye => "Show",
         }
     }
 }
@@ -574,6 +583,31 @@ pub fn draw(shapes: &mut Shapes, icon: Icon, center: Point, r: f32, angle: f32, 
                 let around: Vec<[f32; 2]> = around.map(|[dx, dy]| [x + dx, y + dy]).collect();
                 path(&around);
             }
+        }
+        Icon::Colors => {
+            for (x, y) in [(0.0, -0.42), (-0.42, 0.34), (0.42, 0.34)] {
+                let around = arc(0.55, 0.0, TAU).into_iter();
+                let around: Vec<[f32; 2]> = around.map(|[dx, dy]| [x + dx, y + dy]).collect();
+                path(&around);
+            }
+        }
+        Icon::Key => {
+            let head = arc(0.42, 0.0, TAU).into_iter();
+            let head: Vec<[f32; 2]> = head.map(|[x, y]| [x - 0.5, y]).collect();
+            path(&head);
+            path(&[[-0.08, 0.0], [0.95, 0.0], [0.95, 0.42]]);
+            path(&[[0.55, 0.0], [0.55, 0.32]]);
+        }
+        Icon::Eye => {
+            let lid = |up: f32| -> Vec<[f32; 2]> {
+                let at = |i: i32| i as f32 / 8.0 - 1.0;
+                (0..=16)
+                    .map(|i| [at(i), up * 0.62 * (1.0 - at(i) * at(i))])
+                    .collect()
+            };
+            path(&lid(1.0));
+            path(&lid(-1.0));
+            path(&arc(0.26, 0.0, TAU));
         }
         Icon::Warning => {
             path(&[[0.0, -0.85], [0.95, 0.8], [-0.95, 0.8], [0.0, -0.85]]);

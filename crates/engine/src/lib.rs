@@ -20,6 +20,7 @@ mod failing;
 mod first_look;
 mod gather;
 mod gpu_import;
+mod grouped;
 mod habits;
 mod heic;
 mod history;
@@ -70,6 +71,7 @@ pub use failing::{is_failure, ENCOUNTERED};
 pub use first_look::FirstLook;
 pub use gather::{LowSpace, Spread};
 pub use gpu_import::GpuImport;
+pub use grouped::{slot as group_slot, Grouped, OWN_COLORS};
 pub use lenses::{names as lens_names, NoLens};
 pub use lightroom::Lightroom;
 pub use looking::{Looks, OpenLooker};
@@ -212,6 +214,8 @@ pub struct Preferences {
     pub spacing: u8,
     /// Photos are in rows and columns, and not in a cloud.
     pub grid: bool,
+    /// Photos have the colors of their groups, and not those of their labels.
+    pub group_colors: bool,
     /// Looking for faces keeps at most this share of the processors busy, in percent.
     pub processor_limit: u8,
     /// And recognition lets a graphics card work at most this share of the time.
@@ -368,6 +372,19 @@ impl Preferences {
     }
 }
 
+impl Preferences {
+    /// With the groups and names that were given last there.
+    fn with_last_used_of(mut self, other: &Self) -> Self {
+        self.last_groups.clone_from(&other.last_groups);
+        self.recent_values.clone_from(&other.recent_values);
+        self
+    }
+
+    fn differs_only_in_last_used(&self, other: &Self) -> bool {
+        self != other && self.clone().with_last_used_of(other) == *other
+    }
+}
+
 impl Default for Preferences {
     fn default() -> Self {
         Self {
@@ -375,6 +392,7 @@ impl Default for Preferences {
             criteria: vec![Criterion::Year, Criterion::Day],
             spacing: 100,
             grid: false,
+            group_colors: false,
             processor_limit: 90,
             card_limit: 90,
             theme: "Midnight".into(),
@@ -1250,6 +1268,11 @@ impl Engine {
         self.send(Command::Assign(photos, field.into(), value.into()));
     }
 
+    /// Makes a category without photos, such as "Cosplayer". In the catalog it is a field.
+    pub fn add_category(&self, name: &str) {
+        self.send(Command::AddCategory(name.into()));
+    }
+
     /// Changes how photos are shown, never their files. All files of the same pictures are
     /// changed.
     pub fn edit(&self, photos: Vec<PhotoId>, change: EditChange) {
@@ -1354,6 +1377,11 @@ impl Engine {
     /// Gives a group a color, see [`Value::color`]. 0 takes it away.
     pub fn color_group(&self, value: u32, color: u8) {
         self.send(Command::ColorValue(value, color));
+    }
+
+    /// Gives a group an emblem, see [`Value::emblem`]. 0 for the one that it has by itself.
+    pub fn emblem_of_group(&self, value: u32, emblem: u8) {
+        self.send(Command::EmblemValue(value, emblem));
     }
 
     /// Takes a value away again. See [`Value::id`].

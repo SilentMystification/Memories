@@ -171,15 +171,15 @@ fn passing_many_photos_quickly_loads_none_of_them() {
 }
 
 impl Test {
-    /// The rows of the window one after another, each `SIZE[0]` long.
+    /// The rows of the window one after another, each as long as it is wide.
     pub(crate) fn pixels(&self) -> Vec<u32> {
-        assert_eq!(self.texture.width(), SIZE[0], "use Test::with_pixels");
+        let (width, height) = (self.texture.width(), self.texture.height());
+        assert_ne!(width, UNSEEN[0], "use Test::with_pixels");
         let test = self;
-        let row = SIZE[0] * 4;
-        assert_eq!(row % 256, 128, "rows need padding to 256 bytes");
+        let row = width * 4;
         let padded = row.next_multiple_of(256);
         let buffer =
-            memories_gpu::storage_buffer(&test.gpu, "pixels", (padded / 4 * SIZE[1]) as u64);
+            memories_gpu::storage_buffer(&test.gpu, "pixels", (padded / 4 * height) as u64);
         let mut encoder = test.gpu.device.create_command_encoder(&Default::default());
         encoder.copy_texture_to_buffer(
             test.texture.as_image_copy(),
@@ -197,7 +197,7 @@ impl Test {
         // The rows of the buffer are longer than those of the window.
         let pixels = test.gpu.read_u32(&buffer);
         let rows = pixels.chunks(padded as usize / 4);
-        rows.flat_map(|row| &row[..SIZE[0] as usize])
+        rows.flat_map(|row| &row[..width as usize])
             .copied()
             .collect()
     }
@@ -205,7 +205,8 @@ impl Test {
     /// Green of the last frame.
     pub(crate) fn green(&self) -> impl Fn(i32, i32) -> i32 {
         let pixels = self.pixels();
-        move |x, y| (pixels[y as usize * SIZE[0] as usize + x as usize] >> 8 & 255) as i32
+        let width = self.texture.width() as usize;
+        move |x, y| (pixels[y as usize * width + x as usize] >> 8 & 255) as i32
     }
 }
 

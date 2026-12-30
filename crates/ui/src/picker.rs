@@ -11,9 +11,9 @@ use crate::theme::alpha;
 use crate::widgets::{Id, Widgets, TARGET};
 use crate::{Point, Rect};
 use memories_engine::{
-    complete_search, fields, group_path, groups_around, parse_time, shift_text, time_text,
-    EditChange, EraseFaces, Example, Fields, FolderId, Forget, Hint, PhotoId, Removal, Scene,
-    Telling, Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
+    complete_search, fields, group_path, groups_around, parse_time, search_filters, shift_text,
+    time_text, EditChange, EraseFaces, Example, Fields, FolderId, Forget, Hint, PhotoId, Removal,
+    Scene, Telling, Thing, Value, LONGEST_NOTE, PEOPLE_FIELD,
 };
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -60,6 +60,10 @@ pub enum Purpose {
     /// Who is in these photos. As `Keywords`, but one that only some of them have goes to
     /// the others too.
     People(InPhotos),
+    /// The category that these photos go into, or only the name of a new one.
+    Category(Option<InPhotos>),
+    /// The names in this category. As `People`.
+    InCategory(InPhotos, String),
     Rename(u32),
     /// The right time of a photo, whose camera had another one.
     Clock(Box<WrongClock>),
@@ -183,6 +187,14 @@ pub enum Answer {
     AddKeyword(Target, String),
     RemoveKeyword(Target, u32),
     AddPerson(Vec<PhotoId>, String),
+    /// Goes on with the names in this category, if there are photos for it.
+    Category {
+        photos: Option<InPhotos>,
+        name: String,
+        new: bool,
+    },
+    /// The category, and the name in it.
+    AddToCategory(Vec<PhotoId>, String, String),
     RemovePerson(Vec<PhotoId>, u32),
     /// Keep what was found, and close.
     Found,
@@ -406,13 +418,15 @@ fn suggest(known: &Fields, photos: &InPhotos, recent: &[String], text: &str) -> 
             .iter()
             .any(|f| f.exclusive && same(&f.name, &field));
         if !exists && !closed {
+            let first = field != "Group" && !known.fields.iter().any(|f| same(&f.name, &field));
+            let note = if first { "New category" } else { "" };
             out.push(Suggestion {
                 label: String::new(),
                 field,
                 value,
                 new: true,
                 given: None,
-                note: String::new(),
+                note: note.into(),
                 answer: None,
                 divided: false,
             });
@@ -657,11 +671,48 @@ fn suggest_people(known: &Fields, faces: &[u32], text: &str) -> Vec<Suggestion> 
     out
 }
 
-/// Those who are in all of the photos come first, then who is in many photos.
-fn suggest_people_in(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Suggestion> {
+/// The categories that photos can go into, and what is typed as a new one. Without photos only
+/// that. What the search could not find by its name is refused.
+fn suggest_categories(known: &Fields, photos: &Option<InPhotos>, text: &str) -> Vec<Suggestion> {
     let typed = text.trim();
     let small = typed.to_lowercase();
-    let field = known.fields.iter().find(|field| field.name == PEOPLE_FIELD);
+    let answer = |name: &str, new| Answer::Category {
+        photos: photos.clone(),
+        name: name.to_owned(),
+        new,
+    };
+    let keywords = known.keywords();
+    let own = known.fields.iter().filter(|field| {
+        let other = field.id == fields::GROUP || Some(field.id) == keywords;
+        photos.is_some() && !field.exclusive && !other
+    });
+    let mut out: Vec<Suggestion> = own
+        .filter(|field| field.name.to_lowercase().contains(&small))
+        .map(|field| Suggestion::of(field.name.clone(), "", answer(&field.name, false)))
+        .collect();
+    if typed.is_empty() || out.iter().any(|own| own.label.to_lowercase() == small) {
+        return out;
+    }
+    let refused = |why: &str| Suggestion {
+        answer: None,
+        ..Suggestion::of(typed.to_owned(), why, Answer::Nothing)
+    };
+    let word = typed.chars().count() > 1 && typed.chars().all(char::is_alphabetic);
+    out.push(if !word {
+        refused("Use one word with letters only")
+    } else if search_filters(known).contains(&small) {
+        refused("This category is there already")
+    } else {
+        Suggestion::of(typed.to_owned(), "New category", answer(typed, true))
+    });
+    out
+}
+
+/// Those who are in all of the photos come first, then who is in many photos.
+fn suggest_in(known: &Fields, photos: &InPhotos, category: &str, text: &str) -> Vec<Suggestion> {
+    let typed = text.trim();
+    let small = typed.to_lowercase();
+    let field = known.fields.iter().find(|field| field.name == category);
     let people = field.map_or(Vec::new(), |field| known.values_of(field.id));
     let exists = people
         .iter()
@@ -679,7 +730,7 @@ fn suggest_people_in(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Sugge
         };
         let suggestion = Suggestion {
             label: value.name.clone(),
-            field: PEOPLE_FIELD.into(),
+            field: category.into(),
             value: value.name.clone(),
             new: false,
             given: given.then_some(value.id),
@@ -695,7 +746,7 @@ fn suggest_people_in(known: &Fields, photos: &InPhotos, text: &str) -> Vec<Sugge
     if !exists && !typed.is_empty() {
         out.push(Suggestion {
             label: String::new(),
-            field: PEOPLE_FIELD.into(),
+            field: category.into(),
             value: typed.to_owned(),
             new: true,
             given: None,
@@ -998,8 +1049,20 @@ impl Picker {
         let mut out = vec![Suggestion::of(show, note, Answer::Found)];
         if let Some((text, name)) = self.terms.corrected(&self.text) {
             let label = format!("Did you mean {name}:?");
-            let note = "This filter does not exist";
+            let note = "This category does not exist";
             out.push(Suggestion::of(label, note, Answer::Search(text)));
+        }
+        if let Some(word) = self.terms.unknown(&self.text) {
+            let mut letters = word.chars();
+            let first = letters.next().into_iter().flat_map(char::to_uppercase);
+            let name: String = first.chain(letters).collect();
+            let answer = Answer::Category {
+                photos: None,
+                name: name.clone(),
+                new: true,
+            };
+            let label = format!("New category “{name}”");
+            out.push(Suggestion::of(label, "To put photos into", answer));
         }
         // What the user has searched for before and begins like this.
         let small = self.text.trim_start().to_lowercase().replace('"', "");
@@ -1027,7 +1090,9 @@ impl Picker {
         });
         let word = self.text[start..].to_lowercase();
         let quoted = self.text.matches('"').count() % 2 == 1;
-        let filter = MEANINGS.iter().filter(|(name, _)| name.starts_with(&word));
+        let filter = MEANINGS.iter().filter(|(name, _)| {
+            name.starts_with(&word) || *name == "color" && "colour".starts_with(&word)
+        });
         for (name, note) in filter
             .filter(|_| word.chars().count() > 1 && !quoted)
             .take(2)
@@ -1063,7 +1128,9 @@ impl Picker {
         self.suggestions = match &self.purpose {
             Purpose::Assign(photos) => suggest(known, photos, &self.recent, &self.text),
             Purpose::Keywords(target) => suggest_keywords(known, &self.text, target),
-            Purpose::People(photos) => suggest_people_in(known, photos, &self.text),
+            Purpose::People(photos) => suggest_in(known, photos, PEOPLE_FIELD, &self.text),
+            Purpose::Category(photos) => suggest_categories(known, photos, &self.text),
+            Purpose::InCategory(photos, name) => suggest_in(known, photos, name, &self.text),
             Purpose::Clock(wrong) => suggest_times(wrong, &self.text),
             Purpose::Camera(photos, names, told) => {
                 suggest_cameras(photos, names, *told, &self.text)
@@ -1263,7 +1330,16 @@ impl Picker {
                     None => Answer::AddPerson(files, chosen.value.clone()),
                 })
             }
+            Purpose::InCategory(photos, category) => {
+                let chosen = self.suggestions.get(row)?;
+                let (files, name) = (photos.files.clone(), chosen.value.clone());
+                Some(match chosen.given {
+                    Some(value) => Answer::RemovePerson(files, value),
+                    None => Answer::AddToCategory(files, category.clone(), name),
+                })
+            }
             Purpose::Search
+            | Purpose::Category(_)
             | Purpose::ForgetSearches
             | Purpose::Clock(_)
             | Purpose::Camera(..)
@@ -1421,7 +1497,9 @@ impl Picker {
                 Purpose::Search => "Places, dates, cameras, keywords, stars…",
                 Purpose::ForgetSearches => "Choose how far back",
                 Purpose::Keywords(_) => "Keyword",
-                Purpose::People(_) => "Name, also a new one",
+                Purpose::People(_) | Purpose::InCategory(..) => "Name, also a new one",
+                Purpose::Category(Some(_)) => "Category, also a new one",
+                Purpose::Category(None) => "One word, such as Cosplayer",
                 Purpose::Clock(_) => "Date and time",
                 Purpose::Camera(..) => "Name of the camera",
                 Purpose::Nest(..) => "Name of the group around it",
@@ -1432,7 +1510,7 @@ impl Picker {
                 Purpose::Time(..) => "The right time, or a shift such as +1h",
                 Purpose::Status(..) => "Name, also a new one",
                 Purpose::DeviceName(..) => "Such as Anna's iPhone 13",
-                Purpose::Assign(_) => "Name, or a filter of your own: Cosplay: Name",
+                Purpose::Assign(_) => "Name of the group, also a new one",
             };
             ui.label(hint, text_x + 4.0 * s, middle, room, 15.0, 0.5);
         }
@@ -1738,6 +1816,8 @@ mod tests {
             photos: Default::default(),
             things: Default::default(),
             color: 0,
+            number: 0,
+            emblem: 0,
             unions: Default::default(),
         };
         Fields {
@@ -1785,6 +1865,8 @@ mod tests {
                 photos: Default::default(),
                 things: std::sync::Arc::new(vec![Thing::Search(thing.to_owned())]),
                 color: 0,
+                number: 0,
+                emblem: 0,
                 unions: Default::default(),
             });
         }
@@ -1809,6 +1891,18 @@ mod tests {
         picker.clear(&known);
         picker.typed("BEACH", &known);
         assert_eq!(labels(&picker), ["Beach"], "not a second one");
+    }
+
+    #[test]
+    fn the_filter_for_colors_is_offered_in_both_spellings() {
+        let known = known();
+        for typed in ["col", "color", "colou"] {
+            let title = "Search".to_owned();
+            let mut picker = Picker::new(Purpose::Search, title, String::new(), &known, false);
+            picker.typed(typed, &known);
+            let found = |s: &Suggestion| s.answer == Some(Answer::Search("color:".into()));
+            assert!(picker.suggestions.iter().any(found), "{typed}");
+        }
     }
 
     #[test]
@@ -1862,6 +1956,23 @@ mod tests {
         recent.insert(0, "Group: Trip to Rome".into());
         assert_eq!(names(&recent, "")[0], "Trip to Rome");
         assert_eq!(names(&recent, "rom")[0], "Roman");
+        // What is made is told, a category of the user too.
+        let made = |text: &str| suggest(&known, &photos, &recent, text).pop().unwrap();
+        let first = made("Cosplayer: Anna");
+        assert!(first.new && first.note == "New category");
+        assert_eq!((&*first.field, &*first.value), ("Cosplayer", "Anna"));
+        for known in ["person: Berta", "Berlin"] {
+            assert!(made(known).new && made(known).note.is_empty(), "{known}");
+        }
+        // Only names that the search can find become categories.
+        let photos = Some(photos.clone());
+        for (text, new) in [("Cosplayer", true), ("Camera", false), ("Two words", false)] {
+            let last = suggest_categories(&known, &photos, text).pop().unwrap();
+            assert_eq!(last.answer.is_some(), new, "{text}");
+        }
+        let there = suggest_categories(&known, &photos, "person");
+        assert_eq!(there.len(), 1);
+        assert!(suggest_categories(&known, &None, "").is_empty());
         rename_recent(&mut recent, "Group: Gone", "Group: New");
         rename_recent(&mut recent, "Group: Trip to Rome", "Group: New");
         assert_eq!(recent, ["Group: New", "Person: Roman", "Group: romance"]);
@@ -1894,6 +2005,3 @@ mod tests {
         assert_eq!(picker.answer(), assign("Person", "Romana"), "only one");
     }
 }
-
-#[cfg(test)]
-mod shift_tests {}

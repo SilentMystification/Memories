@@ -14,7 +14,7 @@ const USUAL: [&[&str]; 33] = [
     &["is", "has"],
     &["flag"],
     &["stars", "star", "rating"],
-    &["color"],
+    &["color", "colour"],
     &["status"],
     &["keyword", "tag", "tags"],
     &["mp", "megapixels"],

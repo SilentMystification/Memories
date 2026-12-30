@@ -5,7 +5,9 @@ use crate::camera::{Camera, Movement};
 use crate::motion::{Motion, FARTHEST};
 use crate::originals::{self, Candidate};
 use crate::overlay::Originals;
-use crate::renderer::{original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE};
+use crate::renderer::{
+    mark_of, original_texture, Draw, PhotoQuad, Pieces, Renderer, Shrinker, BARE,
+};
 use crate::versions::Versions;
 use crate::{Point, Rect};
 use memories_codec::bc1;
@@ -510,6 +512,8 @@ pub struct Look<'a> {
     pub hidden: Option<usize>,
     /// The marked months, and how far all others have faded. See [`Globals::months`].
     pub months: [f32; 4],
+    /// Photos have the colors of their groups, and not of their labels.
+    pub by_group: bool,
     /// Thumbnails are still being made.
     pub importing: bool,
     pub now: f64,
@@ -1390,7 +1394,7 @@ impl Photos {
                 uv: texels.uv,
                 layer,
                 alpha: alpha * prominence * visible,
-                turn: turn | (base.tiny_size >> 16 & 7) << 8,
+                turn: turn | mark_of(base, look.by_group),
                 angle,
                 bounds: texels.bounds,
             };
@@ -1470,7 +1474,7 @@ impl Photos {
                 }
             }
             if !covered {
-                let texels = tiny_texels(base.slot, base.tiny_size);
+                let texels = tiny_texels(base.slot, base.tiny());
                 let layer = base.slot / (TINY_LINE * TINY_LINES);
                 if layer < self.tiny.depth_or_array_layers() {
                     below.push((Images::Tiny, quad(texels, layer, 1.0, 1)));
@@ -1842,12 +1846,11 @@ fn best_size(max: ThumbSize, (w, h): (u32, u32), longest: f32) -> (ThumbSize, bo
     }
 }
 
-fn tiny_texels(slot: u32, size: u32) -> Texels {
+fn tiny_texels(slot: u32, [w, h]: [u32; 2]) -> Texels {
     let side = (TINY_LINE * 8) as f32;
     let x = (slot % TINY_LINE * 8) as f32;
     let y = (slot / TINY_LINE % TINY_LINES * 8) as f32;
-    let (w, h) = ((size & 255) as f32, (size >> 8 & 255) as f32);
-    Texels::part([x, y], [w, h], side)
+    Texels::part([x, y], [w as f32, h as f32], side)
 }
 
 /// Calls `visit` for every group in the window, outer groups first, with its

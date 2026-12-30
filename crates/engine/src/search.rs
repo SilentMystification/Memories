@@ -666,7 +666,7 @@ fn term(scope: &str, value: &str, phrase: bool) -> Term {
 
 /// Filters that every library has: what can be before a colon and tells where to look for the
 /// value behind it.
-const FILTERS: [&str; 49] = [
+const FILTERS: [&str; 51] = [
     "has",
     "tag",
     "tags",
@@ -716,6 +716,8 @@ const FILTERS: [&str; 49] = [
     "country",
     "continent",
     "keywords",
+    "colour",
+    "colours",
 ];
 
 /// All filters of a library, in small letters: "camera", or "person" for a field of the user.
@@ -725,8 +727,22 @@ pub fn filters(fields: &memories_catalog::Fields) -> Vec<String> {
     FILTERS.map(str::to_owned).into_iter().chain(own).collect()
 }
 
-/// The field of the user that is meant by this. People say "tag" for a keyword, unless they
-/// have a field with that name.
+/// What a filter is called here. People say "tag" for a keyword and "colour" for a color, unless
+/// they have a field with that name.
+fn usual_name<'a>(all: &Fields, scope: &'a str) -> &'a str {
+    let (names, usual) = match scope {
+        "tag" | "tags" => (["tag", "tags"], "keyword"),
+        "colour" | "colours" => (["colour", "colours"], "color"),
+        _ => return scope,
+    };
+    let own = |field: &memories_catalog::Field| names.contains(&&*plain(&field.name));
+    match all.fields.iter().any(own) {
+        true => scope,
+        false => usual,
+    }
+}
+
+/// The field of the user that is meant by this.
 fn field_of(all: &Fields, kind: &str) -> Option<u32> {
     let named = |kind: &str| {
         let mut own = all.fields.iter();
@@ -736,11 +752,10 @@ fn field_of(all: &Fields, kind: &str) -> Option<u32> {
         });
         own.map(|field| field.id)
     };
-    match kind {
+    match usual_name(all, kind) {
         "star" | "stars" | "rating" => Some(fields::RATING),
         "people" => named(&plain(memories_catalog::PERSON)),
-        "tag" | "tags" => named(kind).or_else(|| named("keyword")),
-        _ => named(kind),
+        kind => named(kind),
     }
 }
 
@@ -1661,14 +1676,8 @@ impl Search<'_> {
         Some(self.rows(|row| fits(row) && words[row] == most))
     }
 
-    /// People say "tag" for a keyword, unless they have a field with that name.
     fn meant<'b>(&self, scope: &'b str) -> &'b str {
-        let mut own = self.facts.snapshot.fields.fields.iter();
-        let is_tag = ["tag", "tags"].contains(&scope);
-        match is_tag && !own.any(|field| ["tag", "tags"].contains(&&*plain(&field.name))) {
-            true => "keyword",
-            false => scope,
-        }
+        usual_name(&self.facts.snapshot.fields, scope)
     }
 
     fn asks_nothing(&mut self, query: &Query) -> bool {
@@ -2135,7 +2144,8 @@ impl Search<'_> {
         }
         for field in &snapshot.fields.fields {
             let own = plain(&field.name);
-            let scoped = own == word.scope || format!("{own}s") == word.scope;
+            let scope = self.meant(&word.scope);
+            let scoped = own == scope || format!("{own}s") == scope;
             if !(any || scoped) || field.id == fields::RATING {
                 continue;
             }
@@ -2338,6 +2348,8 @@ mod tests {
             photos: Arc::new(photos.iter().map(|id| PhotoId(*id)).collect()),
             things: Default::default(),
             color: 0,
+            number: 0,
+            emblem: 0,
             unions: Default::default(),
         };
         let field = |id, name: &str| Field {
@@ -2407,6 +2419,7 @@ mod tests {
                 fields: vec![
                     field(1, "Group"),
                     field(2, "Rating"),
+                    field(3, "Color"),
                     field(4, "Keyword"),
                     field(5, "Flag"),
                     field(6, "Person"),
@@ -2414,6 +2427,7 @@ mod tests {
                 values: vec![
                     value(1, 2, "★", &[3]),
                     value(4, 2, "★★★★", &[1]),
+                    value(6, 3, "Red", &[2]),
                     value(20, 4, "Holiday", &[1]),
                     value(21, 5, "Picked", &[2]),
                     value(22, 6, "Anna May", &[3]),
@@ -2559,6 +2573,8 @@ mod tests {
             "person:anna",
             "keyword:holiday",
             "keywords:hol",
+            "color:red",
+            "colour:red",
         ] {
             assert!(!rows(text).is_empty(), "{text}");
             let filter = text.split(':').next().unwrap();
@@ -2638,6 +2654,10 @@ mod tests {
             ("has(person)", &[2]),
             ("has:person !has(tag)", &[2]),
             ("has(person or tag)", &[0, 2]),
+            // Both ways to write it.
+            ("has(color)", &[1]),
+            ("!has(colour)", &[0, 2, 3]),
+            ("!colour:", &[0, 2, 3]),
             ("has(tag, location) !has(person)", &[0, 1]),
             ("!has(group)", &[0, 1, 2, 3]),
             ("has:group:", &[]),
@@ -2847,6 +2867,8 @@ mod tests {
                 photos: Arc::new(photos.map(PhotoId).into()),
                 things: Default::default(),
                 color: 0,
+                number: 0,
+                emblem: 0,
                 unions: Default::default(),
             });
         }
@@ -3084,6 +3106,8 @@ mod tests {
                 photos,
                 things: Default::default(),
                 color: 0,
+                number: 0,
+                emblem: 0,
                 unions: Default::default(),
             })
         };

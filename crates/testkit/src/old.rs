@@ -3,6 +3,8 @@
 macro_rules! slots_of_format_16 {
     () => {
         "
+DROP TRIGGER badge_new;
+DROP TABLE badge;
 DROP TABLE body;
 DROP TABLE origin;
 DROP TABLE arrival;

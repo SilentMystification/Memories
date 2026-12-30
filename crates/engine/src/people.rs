@@ -317,6 +317,8 @@ mod tests {
             photos: Arc::new(photos.iter().map(|id| PhotoId(*id)).collect()),
             things: Default::default(),
             color: 0,
+            number: 0,
+            emblem: 0,
             unions: Default::default(),
         };
         let fields = Fields {

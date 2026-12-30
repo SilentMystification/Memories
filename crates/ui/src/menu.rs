@@ -2,6 +2,7 @@
 //! or the menu key.
 
 use crate::appear::Fade;
+use crate::emblem;
 use crate::icons::Icon;
 use crate::overlay::bytes;
 use crate::people::faces_in;
@@ -87,6 +88,10 @@ pub enum Choice {
     Sort(u32),
     /// A color for the title of a group, or 0.
     ColorGroup(u32, u8),
+    /// One of the emblems from 1.
+    EmblemGroup(u32, u8),
+    /// The list of all groups, and what can be done with one of them.
+    Groups(Option<u32>),
     SortChosen(usize),
     SlidesChosen(usize),
     Group(u32),
@@ -102,6 +107,9 @@ pub enum Choice {
     UnassignLast(usize),
     PeopleInPhoto(usize),
     PeopleInGroup(u32),
+    CategoryOfPhoto(usize),
+    CategoryOfGroup(u32),
+    NewCategory,
     /// Take a value from a photo.
     Unassign(usize, u32),
     /// Clockwise or back.
@@ -178,6 +186,8 @@ const COPIES: Id = crate::widgets::Id(915);
 const REVIEW: Id = crate::widgets::Id(1413);
 const ASSIGN_PHOTO: Id = crate::widgets::Id(916);
 const ASSIGN_GROUP: Id = crate::widgets::Id(917);
+const CATEGORY_OF_PHOTO: Id = crate::widgets::Id(1798);
+const CATEGORY_OF_GROUP: Id = crate::widgets::Id(1799);
 const PHOTO_AGAIN: Id = crate::widgets::Id(1796);
 const GROUP_AGAIN: Id = crate::widgets::Id(1797);
 const PEOPLE_IN_PHOTO: Id = crate::widgets::Id(1794);
@@ -225,6 +235,9 @@ pub const USUAL_LIBRARY: Id = crate::widgets::Id(3342);
 pub const BACK_UP: Id = crate::widgets::Id(3343);
 pub const RESCAN: Id = crate::widgets::Id(3344);
 pub const DUPLICATES: Id = crate::widgets::Id(3345);
+pub const GROUPS: Id = crate::widgets::Id(3348);
+pub const NEW_CATEGORY: Id = crate::widgets::Id(3349);
+pub const EMBLEM: Id = crate::widgets::Id(3347);
 /// And the numbers after it, one for each recent library.
 pub const RECENT: u64 = 3350;
 pub const METADATA: Id = crate::widgets::Id(1791);
@@ -332,6 +345,8 @@ impl Menu {
             let label = format!("Open {}", folder.display());
             add(Id(RECENT + i as u64), &label, Choice::Recent(i));
         }
+        add(GROUPS, "All groups…", Choice::Groups(None));
+        add(NEW_CATEGORY, "New category…", Choice::NewCategory);
         add(BACK_UP, "Back up the library now", Choice::BackUp);
         add(RESCAN, "Look for new and changed files", Choice::Rescan);
         add(DUPLICATES, "Find duplicates", Choice::FindDuplicates);
@@ -536,11 +551,21 @@ impl Menu {
                     Part(PHOTO_AGAIN, label, last),
                 ]));
             }
+            entries.push(Entry::Halves([
+                Part(
+                    PEOPLE_IN_PHOTO,
+                    "People…".into(),
+                    Choice::PeopleInPhoto(index),
+                ),
+                Part(
+                    CATEGORY_OF_PHOTO,
+                    "Category…".into(),
+                    Choice::CategoryOfPhoto(index),
+                ),
+            ]));
             let mut add = |id, label: &str, choice| {
                 entries.push(Entry::Button(id, label.to_owned(), choice));
             };
-            let label = format!("Assign people to {what}…");
-            add(PEOPLE_IN_PHOTO, &label, Choice::PeopleInPhoto(index));
             let label = format!("Edit metadata of {what}…");
             add(METADATA, &label, Choice::Metadata(index));
             let shown = scene.photo_at(index).filter(|_| many < 2);
@@ -669,11 +694,21 @@ impl Menu {
                     Part(GROUP_AGAIN, label, Choice::AssignGroupAgain(index)),
                 ]));
             }
+            entries.push(Entry::Halves([
+                Part(
+                    PEOPLE_IN_GROUP,
+                    "People…".into(),
+                    Choice::PeopleInGroup(index),
+                ),
+                Part(
+                    CATEGORY_OF_GROUP,
+                    "Category…".into(),
+                    Choice::CategoryOfGroup(index),
+                ),
+            ]));
             let mut add = |id, label: String, choice| {
                 entries.push(Entry::Button(id, label, choice));
             };
-            let label = "Assign people to folder…".into();
-            add(PEOPLE_IN_GROUP, label, Choice::PeopleInGroup(index));
             // A camera has its clock to correct, further down.
             if photo.is_none() && scene.of_device(index).is_none() {
                 let label = "Correct the time of folder…".into();
@@ -709,6 +744,8 @@ impl Menu {
                 };
                 let field = scene.snapshot.fields.value(value).map(|value| value.field);
                 if field == Some(fields::GROUP) {
+                    let label = "Emblem and color of group…".into();
+                    add(EMBLEM, label, Choice::Groups(Some(value)));
                     let label = "Put group into another one…".into();
                     add(NEST, label, Choice::Nest(value));
                 }
@@ -991,8 +1028,9 @@ pub fn whole_value(scene: &Scene, group: u32) -> Option<u32> {
     own_value(scene, group)
 }
 
-/// The color that the user gave to a group, or to the closest one around it.
-pub fn color_of(scene: &Scene, group: u32) -> Option<Color> {
+/// The color of a group, or of the closest one around it: that the user gave to it, or also the
+/// one that it has by itself, while these are shown.
+pub fn color_of(scene: &Scene, group: u32, by_group: bool) -> Option<Color> {
     let groups = &scene.layout.groups;
     let mut next = Some(group);
     while let Some(index) = next {
@@ -1000,6 +1038,9 @@ pub fn color_of(scene: &Scene, group: u32) -> Option<Color> {
         let color = value.and_then(|value| (value.color as usize).checked_sub(1));
         if let Some(color) = color.and_then(|color| GROUP_COLORS.get(color)) {
             return Some(*color);
+        }
+        if let Some(color) = value.filter(|_| by_group).and_then(emblem::color) {
+            return Some(color);
         }
         let parent = groups.get(index as usize)?.parent;
         next = Some(parent).filter(|parent| (*parent as usize) < groups.len());

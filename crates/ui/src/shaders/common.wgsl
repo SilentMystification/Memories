@@ -21,8 +21,10 @@ struct Globals {
     // Photos that shake: number from 1, extra angle, size.
     shakes: array<vec4f, 4>,
     labels: array<vec4f, 5>, // Colors of outlines, sRGB.
+    groups: array<vec4u, 64>, // Colors of groups, four in each, sRGB.
     glow: vec4f,        // Color behind photos with stars, sRGB.
-    far: vec4f,         // How far every other photo has faded, 0 to 1.
+    // How far every other photo has faded, 0 to 1, and 1 if photos have the colors of groups.
+    far: vec4f,
     // First and last of the marked months, and how far all others have faded.
     months: vec4f,
     // Photos that bob: clock, how far in photo units, largest angle. And the seed of the

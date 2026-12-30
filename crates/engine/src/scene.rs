@@ -1,4 +1,5 @@
 use crate::brackets::{self, without_brackets, Brackets};
+use crate::grouped::Grouped;
 use crate::near::Near;
 use crate::nest;
 use crate::reading::{self, Words};
@@ -39,15 +40,42 @@ pub struct BasePhoto {
     pub height: f32,
     /// Position of the 8 px image. See [`crate::TinyLines`].
     pub slot: u32,
-    /// Size of the 8 px image: width, then height in the next byte. Above them, in
-    /// three bits each, the color label counted from 1, and the stars. Above those,
-    /// [`Timeline::number`].
+    /// Size of the 8 px image: the width in the lowest four bits, and the height in those of
+    /// the next byte. The rest of both bytes is the color of its group: see [`Self::slot`].
+    /// Above them, in three bits each, the color label counted from 1, and the stars. Above
+    /// those, [`Timeline::number`].
     pub tiny_size: u32,
     /// Index of the group that directly holds the photo.
     pub group: u32,
     /// Any number that stays the same for a photo. Its movement and tilt follow
     /// from the bits.
     pub seed: u32,
+}
+
+impl BasePhoto {
+    const SLOT: u32 = 0xF0F0;
+
+    /// The color of its group: see [`crate::group_slot`].
+    pub fn slot_of_group(&self) -> u32 {
+        self.tiny_size >> 4 & 15 | self.tiny_size >> 8 & 0xF0
+    }
+
+    /// The color label from 1, or 0.
+    pub fn label(&self) -> u32 {
+        self.tiny_size >> 16 & 7
+    }
+
+    /// Width and height of the 8 px image.
+    pub fn tiny(&self) -> [u32; 2] {
+        [self.tiny_size & 15, self.tiny_size >> 8 & 15]
+    }
+
+    fn set_marks(&mut self, mark: Option<&Mark>, slot: u8) {
+        let slot = slot as u32;
+        let slot = (slot & 15) << 4 | (slot & 0xF0) << 8;
+        let mark = mark.map_or(0, Mark::bits) << 16;
+        self.tiny_size = self.tiny_size & !(63 << 16 | Self::SLOT) | mark | slot;
+    }
 }
 
 /// What the user thinks of a photo, at a glance.
@@ -109,6 +137,11 @@ pub struct Scene {
     pub troubles: HashMap<PhotoId, Trouble>,
     /// Photos with stars or a color.
     pub marks: Arc<HashMap<PhotoId, Mark>>,
+    /// The group that each photo has its color from.
+    pub grouped: Arc<Grouped>,
+    /// The groups that photos of this scene have their color from, with the number of these
+    /// photos. The largest first.
+    pub colored: Arc<Vec<(u32, u32)>>,
     /// What is written in photos.
     pub words: Arc<Words>,
     /// Where photos were taken, as far as groups and keywords need it.
@@ -763,6 +796,10 @@ pub(crate) fn build(
     let share = spacing as f64 / 100.0;
     let all = duplicates.is_some();
     let marks = Arc::new(marks(facts, &best));
+    let grouped = Grouped::new(&snapshot.fields, photos.len(), |group| {
+        rows_with(facts, group, &best)
+    });
+    let grouped = Arc::new(grouped);
     drop(step);
     let searching = !all && !search.trim().is_empty();
     let step = scope("layout: timeline").of(once.len());
@@ -792,7 +829,7 @@ pub(crate) fn build(
         scene.trips = trips.clone();
         scene.spots = spots.clone();
         scene.today = today;
-        set_marks(scene, marks.clone(), last.as_deref());
+        set_marks(scene, marks.clone(), grouped.clone(), last.as_deref());
     };
     let step = scope("layout: arrange").of(once.len());
     let mut arranged = 0;
@@ -952,26 +989,50 @@ fn best_versions(versions: &HashMap<u32, Vec<u32>>) -> HashMap<u32, u32> {
         .collect()
 }
 
-fn set_marks(scene: &mut Scene, marks: Arc<HashMap<PhotoId, Mark>>, last: Option<&Scene>) {
+fn set_marks(
+    scene: &mut Scene,
+    marks: Arc<HashMap<PhotoId, Mark>>,
+    grouped: Arc<Grouped>,
+    last: Option<&Scene>,
+) {
     let same = |last: &&Scene| scene.arranged > 0 && last.arranged == scene.arranged;
-    if let Some(last) = last.filter(same).filter(|last| last.marks == marks) {
+    let equal = |last: &&Scene| last.marks == marks && last.grouped == grouped;
+    if let Some(last) = last.filter(same).filter(equal) {
         (scene.marks, scene.base) = (last.marks.clone(), last.base.clone());
+        scene.grouped = last.grouped.clone();
+        scene.colored = last.colored.clone();
         scene.near = last.near.clone();
         scene.glowing = last.glowing.clone();
         return;
     }
     let id = &scene.snapshot.photos.id;
-    let marked = |bits: u32| bits >> 16 & 63 != 0;
-    if !marks.is_empty() || scene.base.iter().any(|photo| marked(photo.tiny_size)) {
+    let marked = |bits: u32| bits & (63 << 16 | BasePhoto::SLOT) != 0;
+    if !marks.is_empty()
+        || !grouped.is_empty()
+        || scene.base.iter().any(|photo| marked(photo.tiny_size))
+    {
+        // In a group that is shown, a photo has the color of that one.
+        let shown = (0..scene.layout.groups.len() as u32).map(|group| scene.group_around(group));
+        let shown: Vec<Option<u32>> = shown.collect();
+        let mut colored: HashMap<u32, u32> = HashMap::new();
         let base = Arc::make_mut(&mut scene.base);
         for (photo, placed) in base.iter_mut().zip(&scene.layout.photos) {
+            let shown = shown.get(photo.group as usize).copied().flatten();
+            let group = shown.or(grouped.of(placed.row));
+            if let Some(group) = group {
+                *colored.entry(group).or_default() += 1;
+            }
+            let slot = grouped.slot_of(group);
             let mark = marks.get(&id[placed.row as usize]);
-            photo.tiny_size = photo.tiny_size & !(63 << 16) | mark.map_or(0, Mark::bits) << 16;
+            photo.set_marks(mark, slot);
         }
+        let mut colored: Vec<(u32, u32)> = colored.into_iter().collect();
+        colored.sort_unstable_by_key(|(group, count)| (std::cmp::Reverse(*count), *group));
+        scene.colored = Arc::new(colored);
         let stars = base.iter().filter(|photo| photo.tiny_size >> 19 & 7 > 0);
         scene.glowing = Arc::new(stars.copied().collect());
     }
-    scene.marks = marks;
+    (scene.marks, scene.grouped) = (marks, grouped);
 }
 
 fn marks(facts: Facts, best: &HashMap<u32, u32>) -> HashMap<PhotoId, Mark> {
@@ -1582,6 +1643,8 @@ fn assemble(
         versions: HashMap::new(),
         timeline: Timeline::default(),
         marks: Default::default(),
+        grouped: Default::default(),
+        colored: Default::default(),
         snapshot,
         criteria,
         spacing: 100,

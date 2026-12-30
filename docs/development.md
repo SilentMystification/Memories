@@ -145,6 +145,9 @@ A GPU with Direct3D 12 at feature level 11.0, Vulkan or Metal. OpenGL alone is n
 | Correct the clock of a camera | "Edit metadata" in the menu of a photo, then "Date taken"; "Correct the time of …" in the menu of a camera | the same | |
 | Photos of this day in earlier years | "On this day" in the search, and a notice once a day | the same | |
 | Change between the cloud and a grid | the button in the lower right corner | the same | V |
+| Colors of labels or of groups | the button beside that | the same | H |
+| Which color is which group | the button with a key, if groups have colors | the same | Tab |
+| All groups: change, show or delete them | "All groups" in that list or below ⋯ | the same | F9 |
 | In the grid: scroll | drag | wheel, or drag | Up, Down |
 | In the grid: larger or smaller photos | pinch | Ctrl and wheel | +, - |
 | Show or hide the timeline | the button with bars in the lower right corner, or "Timeline" in the settings | the same | T |

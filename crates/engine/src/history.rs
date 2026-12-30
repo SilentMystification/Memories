@@ -205,6 +205,8 @@ mod tests {
                 photos: Arc::new(photos),
                 things: Default::default(),
                 color: 0,
+                number: 0,
+                emblem: 0,
                 unions: Default::default(),
             };
             Fields {

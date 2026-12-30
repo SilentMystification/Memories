@@ -573,6 +573,10 @@ impl Coordinator {
                 let work = Work::Plain(photo, px);
                 let _ = self.headers.submit(Task::new(Priority::Visible, work));
             }
+            Command::AddCategory(name) => {
+                let result = self.catalog.add_field(&name).wait();
+                self.after(result.map(drop));
+            }
             Command::Assign(photos, field, value) => {
                 // Who is in a photo says something about its faces.
                 self.people_due |= field == crate::PEOPLE_FIELD;
@@ -658,6 +662,10 @@ impl Coordinator {
             }
             Command::ColorValue(value, color) => {
                 let result = self.catalog.color_value(value, color).wait();
+                self.after(result);
+            }
+            Command::EmblemValue(value, emblem) => {
+                let result = self.catalog.emblem_value(value, emblem).wait();
                 self.after(result);
             }
             Command::Nest(value, outer) => self.nest(value, outer.as_deref()),
@@ -773,8 +781,11 @@ impl Coordinator {
                         // If at all, then now.
                         self.update_at = Instant::now();
                     }
-                    let name = name_of_change(&old, &new).to_owned();
-                    self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                    // What was used last is no choice of the user, so nobody wants to undo it.
+                    if !new.differs_only_in_last_used(&old) {
+                        let name = name_of_change(&old, &new).to_owned();
+                        self.remember(name, Change::Preferences(Box::new([old, new.clone()])));
+                    }
                 }
                 self.set_preferences(new);
             }
