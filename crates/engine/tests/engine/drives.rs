@@ -328,7 +328,6 @@ fn a_file_on_a_drive_that_is_away_is_not_tried_first() {
     let mut ui = Ui::start(&dir.path().join("data"));
     ui.engine.add_folder(large.clone());
     ui.engine.add_folder(small);
-    ui.until_imported(2);
     ui.until("one picture", |ui| ui.scene.copies == [2]);
     let photo = ui.scene.photo_id(0);
     assert_eq!(ui.scene.photo_size(0), (600, 400));
