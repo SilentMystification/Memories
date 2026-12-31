@@ -720,6 +720,7 @@ impl Viewer {
                 imports_none: self.scene.snapshot.imports.is_empty(),
                 history: &shared.history,
                 old_dates: shared.old_dates,
+                ignored: &shared.ignored,
                 side_files: shared.side_files,
                 gpu: &shared.gpu.info.name,
                 cards: &shared.cards,

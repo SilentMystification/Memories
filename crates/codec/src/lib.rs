@@ -9,6 +9,7 @@ pub mod fuse;
 pub mod image;
 pub mod jpeg;
 pub mod mpo;
+pub mod other;
 pub mod raw;
 pub mod stereo;
 

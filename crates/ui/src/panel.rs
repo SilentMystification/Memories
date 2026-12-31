@@ -315,6 +315,8 @@ pub struct Shown<'a> {
     pub history: &'a [Option<String>; 2],
     /// JPEG files and `.xmp` files with old dates that can be put back.
     pub old_dates: [usize; 2],
+    /// Files in the folders that cannot be shown.
+    pub ignored: &'a str,
     /// `.xmp` files that the program wrote for other programs.
     pub side_files: usize,
     pub gpu: &'a str,
@@ -1360,6 +1362,10 @@ impl Panel {
                         }
                         y += target + gap;
                     }
+                }
+                if !shared.ignored.is_empty() {
+                    ui.label(shared.ignored, left, y + 10.0 * s, width, 12.0, 0.7);
+                    y += 28.0 * s;
                 }
                 let half = (width - gap) / 2.0;
                 let add = Rect::new(left, y, half, target);

@@ -41,7 +41,11 @@ fn finds_photos_and_pairs_raw_files() {
     ] {
         write(dir.path(), path);
     }
+    write(dir.path(), "b/film.MKV");
+    write(dir.path(), "b/deep/film.mkv");
+    write(dir.path(), "b/._x.avif");
     let result = scan(dir.path(), &|| false);
+    assert_eq!(result.ignored, [("MKV".to_owned(), 2)].into());
     let files: Vec<_> = result
         .files
         .iter()

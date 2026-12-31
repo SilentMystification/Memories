@@ -1,0 +1,301 @@
+//! TIFF, WebP and GIF files. Cameras rarely make them, but scanners, editors and the web do.
+
+use crate::image::{message, over_white, Error, Image};
+use std::io::{BufRead, Cursor, Seek, SeekFrom};
+use tiff::decoder::{Decoder, DecodingResult, Limits};
+use tiff::tags::Tag;
+use tiff::ColorType;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Tiff,
+    WebP,
+    Gif,
+}
+
+/// From this size on, the first picture of a TIFF file with others inside is no preview.
+const WHOLE: u32 = 1000;
+
+/// `None` for all other files, also for RAW files that are based on TIFF. The whole file has
+/// to be there, because a TIFF file can have its description at the end.
+pub fn kind<T: BufRead + Seek>(file: &mut T) -> Option<Kind> {
+    let mut head = [0; 12];
+    file.seek(SeekFrom::Start(0)).ok()?;
+    file.read_exact(&mut head).ok()?;
+    file.seek(SeekFrom::Start(0)).ok()?;
+    if head.starts_with(b"RIFF") && head.ends_with(b"WEBP") {
+        return Some(Kind::WebP);
+    }
+    if head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a") {
+        return Some(Kind::Gif);
+    }
+    if !head.starts_with(b"II*\0") && !head.starts_with(b"MM\0*") {
+        return None;
+    }
+    let found = is_picture(file).unwrap_or(false);
+    file.seek(SeekFrom::Start(0)).ok()?;
+    found.then_some(Kind::Tiff)
+}
+
+/// Whether the first picture is the photo itself, and not the preview of a RAW file.
+fn is_picture<T: BufRead + Seek>(file: &mut T) -> Option<bool> {
+    let mut decoder = Decoder::new(file).ok()?;
+    let mut has = |tag| matches!(decoder.find_tag(tag), Ok(Some(_)));
+    // The version of DNG, and what Canon and Sony say about their sensor data.
+    let raw = [50706, 50752, 50740, 33421]
+        .into_iter()
+        .any(|tag| has(Tag::Unknown(tag)));
+    let more = has(Tag::SubIfd);
+    // Previews of RAW files are JPEG files of the old way, which is number 6.
+    let old: Option<u16> = decoder.find_tag_unsigned(Tag::Compression).ok()?;
+    let (width, height) = decoder.dimensions().ok()?;
+    let known = decoder.colortype().is_ok() || is_palette(&mut decoder);
+    Some(known && !raw && old != Some(6) && (!more || width.max(height) >= WHOLE))
+}
+
+fn is_palette<T: BufRead + Seek>(decoder: &mut Decoder<T>) -> bool {
+    matches!(
+        decoder.find_tag_unsigned(Tag::PhotometricInterpretation),
+        Ok(Some(3u16))
+    )
+}
+
+/// Of a file in memory, unless it cannot be one of these.
+pub(crate) fn kind_of(file: &[u8]) -> Option<Kind> {
+    kind(&mut Cursor::new(file))
+}
+
+/// As stored, before it is turned.
+pub fn size<T: BufRead + Seek>(kind: Kind, file: T) -> Option<(u32, u32)> {
+    match kind {
+        Kind::Tiff => Decoder::new(file).ok()?.dimensions().ok(),
+        Kind::WebP => Some(image_webp::WebPDecoder::new(file).ok()?.dimensions()),
+        Kind::Gif => {
+            let decoder = gif::DecodeOptions::new().read_info(file).ok()?;
+            Some((decoder.width().into(), decoder.height().into()))
+        }
+    }
+}
+
+/// The color profile in the file.
+pub(crate) fn icc(file: &[u8]) -> Option<Vec<u8>> {
+    let mut data = Cursor::new(file);
+    match kind(&mut data)? {
+        Kind::Tiff => {
+            let mut decoder = Decoder::new(data).ok()?;
+            decoder.get_tag_u8_vec(Tag::IccProfile).ok()
+        }
+        Kind::WebP => {
+            let mut decoder = image_webp::WebPDecoder::new(data).ok()?;
+            decoder.icc_profile().ok()?
+        }
+        Kind::Gif => None,
+    }
+}
+
+/// The first picture of the file. Its size was checked before.
+pub(crate) fn decode(kind: Kind, file: &[u8]) -> Result<Image, Error> {
+    match kind {
+        Kind::Tiff => decode_tiff(file),
+        Kind::WebP => {
+            let mut decoder = image_webp::WebPDecoder::new(Cursor::new(file)).map_err(message)?;
+            let (width, height) = decoder.dimensions();
+            let mut pixels = vec![0; decoder.output_buffer_size().ok_or(Error::TooLarge)?];
+            decoder.read_image(&mut pixels).map_err(message)?;
+            let rgb = match decoder.has_alpha() {
+                true => over_white::<4>(&pixels),
+                false => pixels,
+            };
+            Ok(Image { width, height, rgb })
+        }
+        Kind::Gif => decode_gif(file),
+    }
+}
+
+fn decode_gif(file: &[u8]) -> Result<Image, Error> {
+    let mut options = gif::DecodeOptions::new();
+    options.set_color_output(gif::ColorOutput::RGBA);
+    let mut decoder = options.read_info(Cursor::new(file)).map_err(message)?;
+    let (width, height) = (decoder.width() as usize, decoder.height() as usize);
+    let frame = decoder.read_next_frame().map_err(message)?;
+    let frame = frame.ok_or_else(|| message("no picture"))?;
+    let colors = over_white::<4>(&frame.buffer);
+    let mut rgb = vec![255; width * height * 3];
+    let (left, across) = (frame.left as usize, frame.width as usize);
+    let shown = across.min(width.saturating_sub(left)) * 3;
+    // The picture can fill only a part, or go beyond the edge.
+    for (y, line) in colors.chunks_exact((across * 3).max(1)).enumerate() {
+        let at = ((frame.top as usize + y) * width + left) * 3;
+        if let Some(to) = rgb.get_mut(at..at + shown).filter(|to| !to.is_empty()) {
+            to.copy_from_slice(&line[..shown]);
+        }
+    }
+    let (width, height) = (width as u32, height as u32);
+    Ok(Image { width, height, rgb })
+}
+
+fn decode_tiff(file: &[u8]) -> Result<Image, Error> {
+    // The number of pixels was checked. Each has five values at the most, of up to 8 bytes.
+    let mut limits = Limits::default();
+    limits.decoding_buffer_size = 2 << 30;
+    limits.intermediate_buffer_size = 1 << 30;
+    limits.ifd_value_size = 64 << 20;
+    let decoder = Decoder::new(Cursor::new(file)).map_err(message)?;
+    let mut decoder = decoder.with_limits(limits);
+    let (width, height) = decoder.dimensions().map_err(message)?;
+    let planes: Option<u16> = decoder
+        .find_tag_unsigned(Tag::PlanarConfiguration)
+        .map_err(message)?;
+    if is_palette(&mut decoder) {
+        return Err(message("a color table is not supported"));
+    }
+    let color = decoder.colortype().map_err(message)?;
+    let samples = color.num_samples() as usize;
+    if planes == Some(2) && samples > 1 {
+        return Err(message("separate colors are not supported"));
+    }
+    let bits = color.bit_depth();
+    let values = eight_bits(decoder.read_image().map_err(message)?)?;
+    let values = match bits {
+        1 | 2 | 4 => unpacked(&values, width as usize * samples, bits),
+        _ => values,
+    };
+    let rgb = match color {
+        ColorType::RGB(_) => values,
+        ColorType::RGBA(_) => over_white::<4>(&values),
+        ColorType::Gray(_) => values.iter().flat_map(|&g| [g; 3]).collect(),
+        ColorType::GrayA(_) => over_white::<2>(&values),
+        ColorType::CMYK(_) => printed(values.as_chunks::<4>().0),
+        ColorType::YCbCr(_) => from_ycc(values.as_chunks::<3>().0),
+        _ => return Err(message("unexpected colors")),
+    };
+    Ok(Image { width, height, rgb })
+}
+
+/// The upper bits of each value. Parts of one are linear light.
+fn eight_bits(values: DecodingResult) -> Result<Vec<u8>, Error> {
+    let light = |v: f32| crate::image::to_srgb((v.clamp(0.0, 1.0) * 65_535.0 + 0.5) as u16);
+    Ok(match values {
+        DecodingResult::U8(values) => values,
+        DecodingResult::U16(values) => values
+            .iter()
+            .map(|v| ((*v as u32 * 255 + 32_767) / 65_535) as u8)
+            .collect(),
+        DecodingResult::U32(values) => values.iter().map(|v| (v >> 24) as u8).collect(),
+        DecodingResult::F16(values) => values.iter().map(|v| light(v.to_f32())).collect(),
+        DecodingResult::F32(values) => values.iter().map(|v| light(*v)).collect(),
+        DecodingResult::F64(values) => values.iter().map(|v| light(*v as f32)).collect(),
+        _ => return Err(message("unexpected numbers")),
+    })
+}
+
+/// Several values are in one byte, and each line begins with a new one.
+fn unpacked(packed: &[u8], per_line: usize, bits: u8) -> Vec<u8> {
+    let in_byte = 8 / bits as usize;
+    let most = (1u32 << bits) - 1;
+    let lines = packed.chunks(per_line.div_ceil(in_byte).max(1));
+    lines
+        .flat_map(|line| {
+            (0..per_line).map(move |i| {
+                let byte = line.get(i / in_byte).copied().unwrap_or(0) as u32;
+                let shift = 8 - bits as usize * (i % in_byte + 1);
+                ((byte >> shift & most) * 255 / most) as u8
+            })
+        })
+        .collect()
+}
+
+/// Inks to light, without the profile of the printer.
+fn printed(pixels: &[[u8; 4]]) -> Vec<u8> {
+    let light = |ink: u8, black: u8| ((255 - ink as u32) * (255 - black as u32) / 255) as u8;
+    let all = pixels.iter();
+    all.flat_map(|[c, m, y, k]| [light(*c, *k), light(*m, *k), light(*y, *k)])
+        .collect()
+}
+
+fn from_ycc(pixels: &[[u8; 3]]) -> Vec<u8> {
+    let all = pixels.iter();
+    all.flat_map(|&[y, b, r]| {
+        let (y, b, r) = (y as f32, b as f32 - 128.0, r as f32 - 128.0);
+        [
+            y + 1.402 * r,
+            y - 0.344_136 * b - 0.714_136 * r,
+            y + 1.772 * b,
+        ]
+        .map(|v| (v + 0.5).clamp(0.0, 255.0) as u8)
+    })
+    .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::image::{self, dimensions};
+    use crate::raw::is_raw;
+
+    const RGB: &[u8] = include_bytes!("../tests/data/rgb.tif");
+    const WEBP: &[u8] = include_bytes!("../tests/data/photo.webp");
+    const GIF: &[u8] = include_bytes!("../tests/data/moving.gif");
+
+    /// The middle of each quarter: red, green, blue and white.
+    fn is_the_picture(file: &[u8], colors: [[u8; 3]; 4], off: u8) {
+        assert_eq!(dimensions(file), Some((40, 24)));
+        let picture = image::decode(file).unwrap();
+        assert_eq!((picture.width, picture.height), (40, 24));
+        for (i, color) in colors.into_iter().enumerate() {
+            let at = ((6 + i / 2 * 12) * 40 + 10 + i % 2 * 20) * 3;
+            let found = &picture.rgb[at..at + 3];
+            let near = found.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= off);
+            assert!(near, "{i}: {found:?} instead of {color:?}");
+        }
+    }
+
+    const COLORS: [[u8; 3]; 4] = [[200, 30, 30], [30, 180, 40], [40, 50, 210], [240, 240, 240]];
+
+    #[test]
+    fn pictures_are_decoded() {
+        is_the_picture(RGB, COLORS, 0);
+        is_the_picture(WEBP, COLORS, 0);
+        // The first of its pictures, and the colors of a table.
+        is_the_picture(GIF, COLORS, 1);
+        is_the_picture(include_bytes!("../tests/data/jpeg.tif"), COLORS, 6);
+        is_the_picture(include_bytes!("../tests/data/cmyk.tif"), COLORS, 1);
+        let gray = [[81; 3], [119; 3], [65; 3], [240; 3]];
+        is_the_picture(include_bytes!("../tests/data/gray.tif"), gray, 1);
+    }
+
+    #[test]
+    fn a_page_of_a_fax_has_black_and_white() {
+        let page = image::decode(include_bytes!("../tests/data/fax.tif")).unwrap();
+        assert!(page.rgb.iter().all(|value| [0, 255].contains(value)));
+        // The last quarter is nearly white, and the third one dark.
+        let mean = |x: usize| {
+            let rows = (14..22).flat_map(|y| (x..x + 16).map(move |x| (y * 40 + x) * 3));
+            let values: Vec<u32> = rows.map(|at| page.rgb[at] as u32).collect();
+            values.iter().sum::<u32>() / values.len() as u32
+        };
+        assert!(mean(22) > 200 && mean(2) < 120, "{} {}", mean(22), mean(2));
+    }
+
+    #[test]
+    fn raw_files_and_tiff_files_are_told_apart() {
+        assert!(!is_raw(RGB) && kind_of(RGB) == Some(Kind::Tiff));
+        for file in [WEBP, GIF] {
+            assert!(!is_raw(file));
+        }
+    }
+
+    #[test]
+    fn damaged_files_never_panic() {
+        for file in [RGB, WEBP, GIF] {
+            for end in 0..file.len() {
+                let _ = image::decode(&file[..end]);
+            }
+            for at in 0..file.len() {
+                let mut file = file.to_vec();
+                file[at] ^= 0xFF;
+                let _ = image::decode(&file);
+            }
+        }
+    }
+}

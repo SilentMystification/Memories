@@ -74,7 +74,11 @@ impl Context {
             }
         }
         let attached = self.catalog.raw_files(folder)?;
+        let ignored = found.ignored.clone();
         let changes = compare(found, &known, &attached);
+        if !changes.offline {
+            self.done(Command::Ignored(folder, ignored));
+        }
         if changes.offline != entry.offline {
             self.catalog
                 .set_folder_offline(folder, changes.offline)

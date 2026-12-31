@@ -1,18 +1,27 @@
 use memories_catalog::{FileRecord, RawFile};
 use memories_core::PhotoId;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 /// A file for 3D (`mpo`) is a JPEG for one eye with another one behind it for the other eye.
 /// The first one is shown.
-const PHOTOS: [&str; 7] = ["jpg", "jpeg", "mpo", "png", "heic", "heif", "hif"];
+const PHOTOS: [&str; 11] = [
+    "jpg", "jpeg", "mpo", "png", "heic", "heif", "hif", "tif", "tiff", "webp", "gif",
+];
 const RAW: [&str; 14] = [
     "3fr", "arw", "cr2", "cr3", "dng", "erf", "nef", "nrw", "orf", "pef", "raf", "raw", "rw2",
     "srw",
 ];
 
 const VIDEOS: [&str; 8] = ["mp4", "m4v", "mov", "3gp", "3g2", "avi", "mts", "m2ts"];
+
+/// Other names of pictures and videos, which cannot be shown. The user is told about them.
+const UNKNOWN: [&str; 38] = [
+    "avif", "jxl", "bmp", "jp2", "jfif", "jpe", "psd", "psb", "tga", "exr", "hdr", "x3f", "mrw",
+    "crw", "rwl", "iiq", "gpr", "sr2", "srf", "kdc", "dcr", "mef", "fff", "mos", "mkv", "webm",
+    "wmv", "asf", "mpg", "mpeg", "m2v", "vob", "mod", "tod", "flv", "ogv", "dv", "insv",
+];
 
 /// A photo file or video on disk, or a RAW file without one. Paths are relative to the folder, with `/`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,6 +43,8 @@ pub struct Scan {
     /// Relative directories that could not be read. Photos in them are not
     /// assumed to be gone. An empty string is the folder itself.
     pub unreadable: Vec<String>,
+    /// How many pictures and videos there are of each type that cannot be shown.
+    pub ignored: BTreeMap<String, usize>,
 }
 
 /// Opens a file of the user for reading. Anything else with the name of a photo is refused: a
@@ -73,6 +84,8 @@ pub fn scan_counting(root: &Path, cancelled: &dyn Fn() -> bool, found: &dyn Fn(u
 /// Finds some files directly in `root`, by their names.
 pub fn scan_files(root: &Path, names: &[String], cancelled: &dyn Fn() -> bool) -> Scan {
     let mut out = list(root, false, cancelled, &|_| {});
+    // The others in the folder do not belong to the library.
+    out.ignored.clear();
     let names: HashSet<&String> = names.iter().collect();
     out.files.retain(|file| {
         let raw = file.raw.as_ref().map(|raw| &raw.path);
@@ -130,6 +143,9 @@ fn list(root: &Path, deep: bool, cancelled: &dyn Fn() -> bool, counted: &dyn Fn(
             let is_raw = RAW.contains(&extension.as_str());
             let is_video = VIDEOS.contains(&extension.as_str());
             if !is_raw && !is_video && !PHOTOS.contains(&extension.as_str()) {
+                if UNKNOWN.contains(&extension.as_str()) {
+                    *out.ignored.entry(extension.to_uppercase()).or_default() += 1;
+                }
                 continue;
             }
             // Follows a link to a file.

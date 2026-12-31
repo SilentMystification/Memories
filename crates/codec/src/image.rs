@@ -2,6 +2,7 @@
 
 use crate::color::Profile;
 use crate::jpeg::{self, entropy, Header};
+use crate::other;
 use std::sync::{LazyLock, Mutex, PoisonError};
 use zune_heic::HeifDecoder;
 use zune_jpeg::zune_core::{
@@ -208,7 +209,11 @@ pub fn dimensions(head: &[u8]) -> Option<(u32, u32)> {
     if head.starts_with(PNG) {
         return size(head.get(16..20)?).zip(size(head.get(20..24)?));
     }
-    let mut rest = head.strip_prefix(JPEG)?;
+    if !head.starts_with(JPEG) {
+        let kind = other::kind_of(head)?;
+        return other::size(kind, std::io::Cursor::new(head));
+    }
+    let mut rest = &head[JPEG.len()..];
     loop {
         let marker = *rest.get(1)?;
         if rest[0] != 0xFF {
@@ -273,7 +278,7 @@ fn jpeg_options(scale: Option<JpegScale>) -> DecoderOptions {
         .set_max_height(1 << 16)
 }
 
-/// Decodes a JPEG, PNG or HEIC file, in its own color space. See [`Profile`].
+/// Decodes a JPEG, PNG, HEIC, TIFF, WebP or GIF file, in its own color space. See [`Profile`].
 pub fn decode(file: &[u8]) -> Result<Image, Error> {
     decode_reduced(file, u32::MAX)
 }
@@ -291,6 +296,8 @@ pub fn decode_reduced(file: &[u8], longest: u32) -> Result<Image, Error> {
         decode_png(file)?
     } else if is_heic(file) {
         decode_heic(file, 1)?
+    } else if let Some(kind) = other::kind_of(file) {
+        other::decode(kind, file)?
     } else {
         let (width, height, rgb) = decode_jpeg(file, size, longest, ColorSpace::RGB)?;
         Image { width, height, rgb }
@@ -393,7 +400,7 @@ fn decode_heic(file: &[u8], threads: usize) -> Result<Image, Error> {
 }
 
 /// Transparent areas become white. The last of `N` channels is opacity.
-fn over_white<const N: usize>(pixels: &[u8]) -> Vec<u8> {
+pub(crate) fn over_white<const N: usize>(pixels: &[u8]) -> Vec<u8> {
     let over = |c: u8, a: u8| ((c as u32 * a as u32 + 255 * (255 - a as u32) + 127) / 255) as u8;
     let pixels = pixels.as_chunks::<N>().0.iter();
     pixels

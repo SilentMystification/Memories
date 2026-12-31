@@ -422,3 +422,22 @@ fn what_was_said_is_written_beside_the_photos() {
     }
     assert!(!text.to_lowercase().contains("gps"));
 }
+
+#[test]
+fn files_that_cannot_be_shown_are_told_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let photos = dir.path().join("photos");
+    write_photo(&photos.join("a.jpg"), 1, 1);
+    let data = include_bytes!("../../../codec/tests/data/rgb.tif");
+    fs::write(photos.join("b.tif"), data).unwrap();
+    fs::write(photos.join("film.mkv"), "x").unwrap();
+    let mut ui = Ui::start(&dir.path().join("data"));
+    ui.engine.add_folder(photos.clone());
+    ui.until_imported(2);
+    ui.until("told", |ui| ui.ignored.last().is_some_and(|told| told.1));
+    assert_eq!(ui.ignored.last().unwrap().0, [("MKV".to_owned(), 1)].into());
+    ui.ignored.clear();
+    ui.engine.rescan();
+    ui.until("again", |ui| !ui.ignored.is_empty());
+    assert!(ui.ignored.iter().all(|(all, new)| all.len() == 1 && !new));
+}

@@ -602,6 +602,9 @@ pub enum Event {
         jpeg: usize,
         beside: usize,
     },
+    /// Pictures and videos in the folders that cannot be shown, by their type. `true` if there
+    /// are more than the user was told about.
+    Ignored(std::collections::BTreeMap<String, usize>, bool),
     /// Answer to [`Engine::write_side_files`].
     SideFiles(SideFiles),
     /// How many `.xmp` files [`Engine::undo_side_files`] is about.

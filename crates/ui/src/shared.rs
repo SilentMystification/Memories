@@ -52,6 +52,8 @@ pub enum Absence {
 pub struct Shared {
     /// See [`memories_engine::Event::OldDates`].
     pub old_dates: [usize; 2],
+    /// Files in the folders that cannot be shown, as a text. Empty without any.
+    pub ignored: String,
     /// `.xmp` files that the program wrote for other programs.
     pub side_files: usize,
     /// Photos with an `.xmp` file of another program, until the user was asked about them.
@@ -237,6 +239,7 @@ impl Shared {
             begins_at: HashMap::new(),
             face_model: None,
             old_dates: [0; 2],
+            ignored: String::new(),
             side_files: 0,
             others_files: Vec::new(),
             text_model: None,
@@ -935,6 +938,22 @@ impl Shared {
                             .warning(&format!(".xmp files. {}", done.text())),
                     }
                     self.others_files = done.others;
+                }
+                Event::Ignored(all, new) => {
+                    let count: usize = all.values().sum();
+                    let types = all.iter().map(|(kind, count)| format!("{count} {kind}"));
+                    let types = types.collect::<Vec<_>>().join(", ");
+                    self.ignored = match count {
+                        0 => String::new(),
+                        1 => format!("1 file cannot be shown: {types}"),
+                        _ => format!("{count} files cannot be shown: {types}"),
+                    };
+                    if new {
+                        self.notices.warning(&format!(
+                            "{}. Memories does not support these types",
+                            self.ignored
+                        ));
+                    }
                 }
                 Event::SideFilesKept(count) => self.side_files = count,
                 Event::OldDates { jpeg, beside } => self.old_dates = [jpeg, beside],

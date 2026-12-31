@@ -55,6 +55,10 @@ objc2-metal = "0.3"
 objc2-photos = "0.3"
 objc2-ui-kit = "0.3"
 png = "0.18"
+# TIFF, WebP and GIF of scanners, editors and the web. All in Rust, and none starts programs.
+gif = "0.14"
+image-webp = "0.2"
+tiff = "0.11"
 pollster = "1"
 log = { version = "0.4", features = ["std"] }
 kamadak-exif = "0.6"

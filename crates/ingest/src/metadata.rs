@@ -3,11 +3,12 @@ use crate::scan::is_video;
 use exif::{Context, In, Tag, Value};
 use memories_codec::develop;
 use memories_codec::image::{dimensions, heic_decoder, heic_size, is_heic};
+use memories_codec::other;
 use memories_codec::raw;
 use memories_codec::zune_core::bytestream::{ZByteReaderTrait, ZCursor};
 use memories_core::Shot;
 use memories_video::{time, Info, Taken};
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::Path;
 
 /// Nearly always enough for the headers.
@@ -56,6 +57,10 @@ pub fn read_metadata(path: &Path) -> io::Result<Metadata> {
         // The metadata can be anywhere in the file, so let it be searched.
         file.rewind()?;
         return Metadata::of_heic(BufReader::new(file)).ok_or_else(unreadable);
+    }
+    let mut whole = BufReader::new(&mut file);
+    if let Some(kind) = other::kind(&mut whole) {
+        return Metadata::of_other(kind, &mut whole).ok_or_else(unreadable);
     }
     if raw::is_raw(&head) {
         return Metadata::of_raw(&head, &mut file).ok_or_else(unreadable);
@@ -118,6 +123,17 @@ impl Metadata {
         Some(out)
     }
 
+    /// What is said about them can be at the end of the file, so all of it is needed.
+    fn of_other<T: BufRead + Seek>(kind: other::Kind, file: &mut T) -> Option<Self> {
+        let size = other::size(kind, &mut *file)?;
+        file.rewind().ok()?;
+        let mut head = Vec::new();
+        file.by_ref().take(HEAD).read_to_end(&mut head).ok()?;
+        file.rewind().ok()?;
+        let exif = exif::Reader::new().read_from_container(file);
+        Self::new(size, exif.ok(), &head)
+    }
+
     /// The size is that of what can be shown: the preview, or the sensor data if we develop it.
     fn of_raw<T: Read + Seek>(head: &[u8], file: &mut T) -> Option<Self> {
         let preview = raw::find_preview(file)?;
@@ -169,6 +185,10 @@ impl Metadata {
     pub fn parse(head: &[u8]) -> Option<Self> {
         if is_heic(head) {
             return Self::of_heic(ZCursor::new(head));
+        }
+        let mut whole = io::Cursor::new(head);
+        if let Some(kind) = other::kind(&mut whole) {
+            return Self::of_other(kind, &mut whole);
         }
         if raw::is_raw(head) {
             let start = &head[..head.len().min(HEAD as usize)];
@@ -546,6 +566,24 @@ mod tests {
         assert_eq!(read_metadata(Path::new(path)).unwrap(), expected);
         let file = std::fs::read(path).unwrap();
         assert_eq!(Metadata::parse(&file), Some(expected));
+    }
+
+    #[test]
+    fn reads_tiff_and_webp() {
+        let files: [&[u8]; 2] = [
+            include_bytes!("../../codec/tests/data/rgb.tif"),
+            include_bytes!("../../codec/tests/data/photo.webp"),
+        ];
+        for file in files {
+            let read = Metadata::parse(file).unwrap();
+            // Turned by its orientation.
+            assert_eq!((read.width, read.height), (24, 40));
+            assert_eq!(read.orientation, 6);
+            assert_eq!(read.device.as_deref(), Some("Maker Model"));
+            assert!(read.taken.is_some());
+        }
+        let gif = include_bytes!("../../codec/tests/data/moving.gif");
+        assert_eq!(Metadata::parse(gif).unwrap().width, 40);
     }
 
     #[test]

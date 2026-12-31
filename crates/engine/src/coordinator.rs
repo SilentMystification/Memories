@@ -54,7 +54,7 @@ use memories_scheduler::{Job, Lane, LaneConfig, Scheduler, Task, Ticket};
 use memories_thumbdb::{Options, Reader, ThumbDb};
 use notify::Watcher as _;
 use std::cmp::Reverse;
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -141,6 +141,8 @@ const SEARCH_VERSION: &str = "2";
 const HABITS: &str = "searches";
 /// The notices that are not dismissed, as the window wrote them.
 const NOTICES: &str = "notices";
+/// How many files that cannot be shown the user was told about.
+const IGNORED: &str = "ignored";
 
 fn seconds_now() -> u64 {
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
@@ -267,6 +269,8 @@ pub(crate) enum Command {
     WriteSideFiles(Option<Vec<PhotoId>>, bool),
     /// The user has confirmed it.
     UndoSideFiles,
+    /// Pictures and videos in a folder that cannot be shown, by their type.
+    Ignored(FolderId, BTreeMap<String, usize>),
     /// A thing and a keyword.
     Tag(Thing, String),
     Untag(Thing, u32),
@@ -542,6 +546,7 @@ struct Coordinator {
     tiny_changed: bool,
 
     scanning: HashSet<FolderId>,
+    ignored: HashMap<FolderId, BTreeMap<String, usize>>,
     /// Folders that the user has just added. They are what is at their path now,
     /// whichever disk that is.
     chosen: HashSet<FolderId>,
@@ -987,6 +992,7 @@ pub(crate) fn run(
         tiny: TinyAtlas::default(),
         tiny_changed: false,
         scanning: HashSet::new(),
+        ignored: HashMap::new(),
         chosen: HashSet::new(),
         scan_at: HashMap::new(),
         raw_pass: Pass::default(),
@@ -1939,6 +1945,25 @@ impl Coordinator {
             ..Default::default()
         };
         self.events.send(Event::About(Box::new(news), about));
+    }
+
+    /// Tells about files that cannot be shown, once for all folders, and again only if there
+    /// are more.
+    fn tell_ignored(&mut self) {
+        let snapshot = self.catalog.snapshot();
+        self.ignored
+            .retain(|folder, _| snapshot.folder(*folder).is_some());
+        let mut all: BTreeMap<String, usize> = BTreeMap::new();
+        for (kind, count) in self.ignored.values().flatten() {
+            *all.entry(kind.clone()).or_default() += count;
+        }
+        let count: usize = all.values().sum();
+        let told = self.catalog.setting(IGNORED).ok().flatten();
+        let told = told.and_then(|told| told.parse().ok()).unwrap_or(0);
+        if count > told {
+            let _ = self.catalog.save_setting(IGNORED.into(), count.to_string());
+        }
+        self.events.send(Event::Ignored(all, count > told));
     }
 
     /// Takes the last action back, or does it again.

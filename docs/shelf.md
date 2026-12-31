@@ -36,7 +36,13 @@ The user agreed to these on 2026-12-31. They are not shelved.
 
 1. ~~**Export to `.xmp`**~~: done on 2026-12-31.
 2. **Backup check**: compare the library with a second disk, say which photos exist only once, and copy only those.
-3. **More file types**: TIFF, WebP, GIF and AVIF. Say how many files a scan ignored.
+3. **All common file types, and the less common ones** (user, 2026-12-31: "We should support all common file types", "Unpopular formats should also be added"):
+   - Done: TIFF, WebP, GIF (first picture only), and a count of files that cannot be shown.
+   - Simple: BMP, JFIF, JPE, TGA, ICO, PNM, QOI, DDS, HDR, EXR.
+   - RAW: RWL, GPR, SR2, SRF, KDC, DCR, MEF, FFF, IIQ, MOS, MRW, CRW, X3F. Samples are needed.
+   - New: AVIF (its fast decoder needs an assembler on each build machine, and we have to turn the photo) and JPEG XL.
+   - Videos: MKV, WebM, WMV, ASF, MPG, MPEG, VOB, MOD, TOD, FLV, OGV.
+   - Editors and others: PSD, PSB, JPEG 2000, SVG, PDF. GIF and WebP that move.
 4. **Live Photos**: join an iPhone photo and its short video into one.
 5. **Best photo of a burst**: suggest the sharpest one with open eyes. First asked for on 2026-12-26 ("finding the best of similar photos").
 6. **Cleanup page**: blurred photos, screenshots, very large videos and duplicates in one place. It only suggests.

@@ -12,6 +12,8 @@ GitHub makes the notes of each beta and release from this file, with `packaging/
 You can now see your photos in a calendar, by year, month, week or day. You can also export your stars, tags, groups and people to `.xmp` files.
 
 ## Features
+- TIFF, WebP and GIF files are now in the library. An animated GIF shows its first picture.
+- The program tells you how many pictures and videos in your folders it cannot show.
 - Export stars, colors, tags, groups and people to `.xmp` files for other programs. Use the settings or the photo menu.
 - If another program made an `.xmp` file, the export does not change it. The program asks you what to do later.
 - You can undo the export in the settings.

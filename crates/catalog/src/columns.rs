@@ -72,9 +72,10 @@ impl Condition {
 
 /// The types of files that there are, as people know them. Never stored, so the order can
 /// change.
-const KINDS: [&str; 24] = [
+const KINDS: [&str; 27] = [
     "JPG", "PNG", "HEIC", "MPO", "3FR", "ARW", "CR2", "CR3", "DNG", "ERF", "NEF", "NRW", "ORF",
-    "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS",
+    "PEF", "RAF", "RAW", "RW2", "SRW", "MP4", "M4V", "MOV", "3GP", "AVI", "MTS", "TIF", "WEBP",
+    "GIF",
 ];
 
 /// A number for the name of a file, without its folder, its type and the case of letters.
@@ -114,6 +115,7 @@ impl Kind {
             ("JPEG", "JPG"),
             ("HEIF", "HEIC"),
             ("HIF", "HEIC"),
+            ("TIFF", "TIF"),
             ("3G2", "3GP"),
             ("M2TS", "MTS"),
         ];
@@ -127,7 +129,7 @@ impl Kind {
 
     pub fn role(self) -> Role {
         match self.name() {
-            None | Some("JPG" | "PNG" | "HEIC") => Role::Picture,
+            None | Some("JPG" | "PNG" | "HEIC" | "TIF" | "WEBP" | "GIF") => Role::Picture,
             Some("MPO") => Role::Stereo,
             Some("MP4" | "M4V" | "MOV" | "3GP" | "AVI" | "MTS") => Role::Video,
             Some(_) => Role::Raw,

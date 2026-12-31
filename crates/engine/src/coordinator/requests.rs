@@ -573,6 +573,7 @@ impl Coordinator {
             Command::UndoSideFiles => {
                 let _ = self.submit(Work::UndoSideFiles, Priority::Visible, 0);
             }
+            Command::Ignored(folder, found) => drop(self.ignored.insert(folder, found)),
             Command::RestoreTimes => {
                 let _ = self.submit(Work::RestoreTimes, Priority::Visible, 0);
             }
@@ -973,6 +974,9 @@ impl Coordinator {
             Command::Scanned { folder, files } => {
                 debug!("folder {}: {} new or changed files", folder.0, files.len());
                 self.scanning.remove(&folder);
+                if self.scanning.is_empty() {
+                    self.tell_ignored();
+                }
                 self.raw_pass.restart();
                 self.locations_pass.restart();
                 self.creations_pass.restart();

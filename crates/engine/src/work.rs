@@ -1455,6 +1455,7 @@ fn album_scan(photos: &[AlbumPhoto]) -> Scan {
     Scan {
         files,
         unreadable: Vec::new(),
+        ignored: Default::default(),
     }
 }
 

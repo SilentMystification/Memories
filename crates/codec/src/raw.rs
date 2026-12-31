@@ -1,6 +1,7 @@
 //! Finds the preview pictures that cameras store inside RAW files. For files whose
 //! preview is small, `develop` makes a picture of the sensor data.
 
+use crate::other;
 use std::collections::HashSet;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -17,8 +18,9 @@ const MAX_FILE: u64 = 1 << 30;
 
 /// Whether this is the start of a RAW file: based on TIFF, as most are, or from
 /// Fujifilm (RAF) or Canon (CR3).
+/// Without the whole file, a TIFF file that is a picture itself can be taken for one.
 pub fn is_raw(head: &[u8]) -> bool {
-    tiff_order(head).is_some() || is_raf(head) || is_cr3(head)
+    tiff_order(head).is_some() && other::kind_of(head).is_none() || is_raf(head) || is_cr3(head)
 }
 
 fn is_raf(head: &[u8]) -> bool {

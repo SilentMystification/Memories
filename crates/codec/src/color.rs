@@ -2,6 +2,7 @@
 //! spaces are converted, or they would look dull.
 
 use crate::image::{heic_decoder, is_heic, Image, Rgba};
+use crate::other;
 use zune_jpeg::zune_core::bytestream::ZCursor;
 
 /// Larger profiles are not for cameras or screens.
@@ -60,7 +61,8 @@ impl Profile {
             let decoder = heic_decoder(ZCursor::new(file)).ok()?;
             return Self::parse(decoder.icc_data()?);
         }
-        Self::parse(&icc_of_jpeg(file).or_else(|| icc_of_png(file))?)
+        let icc = icc_of_jpeg(file).or_else(|| icc_of_png(file));
+        Self::parse(&icc.or_else(|| other::icc(file))?)
     }
 
     fn new(curves: [&dyn Fn(f32) -> f32; 3], columns: [[f32; 3]; 3]) -> Option<Self> {
